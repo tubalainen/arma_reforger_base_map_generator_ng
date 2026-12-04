@@ -203,6 +203,13 @@ class EnfusionProjectGenerator:
         # surface_assignments accumulated as splines are emitted, then written
         # to surface_assignments.json by the map_generator pipeline.
         self.surface_assignments: dict[str, str] = {}
+        # One entry per road SplineShapeEntity actually written to
+        # roads.layer, recorded here as it is emitted. The import manifest
+        # reads this instead of re-deriving from road_data, which would be
+        # wrong: splines are skipped when too short or out of bounds, clipped
+        # to the terrain, and split into `_partN` chunks. Only the generator
+        # knows the names that really ended up in the layer file.
+        self.road_splines: list[dict] = []
         # Reset on each `generate_all` so a generator reused across requests
         # never carries naming state forward — see _reset_naming_state().
         self._namer: Optional[EntityNamer] = None
@@ -224,9 +231,10 @@ class EnfusionProjectGenerator:
         )
 
     def _reset_naming_state(self) -> None:
-        """Re-create the EntityNamer + clear surface assignments."""
+        """Re-create the EntityNamer + clear per-run emission bookkeeping."""
         self._namer = EntityNamer(self.terrain_width, self.terrain_depth)
         self.surface_assignments = {}
+        self.road_splines = []
 
     def _record_surface(self, entity_name: str, surface: Optional[str]) -> None:
         if surface:
@@ -851,6 +859,28 @@ class EnfusionProjectGenerator:
                     f' }}\n'
                     f'}}'
                 )
+
+                # Record the spline exactly as emitted, for import_manifest.json.
+                # `prefab_fq` is null when the prefab is not in the Atlas 2
+                # GUID catalogue: a bare path silently resolves to nothing in
+                # Workbench, so it is better for a consumer to see null and
+                # fall back to a Resource Browser search than to paste a path
+                # that fails quietly.
+                self.road_splines.append({
+                    "entity": entity_name,
+                    "layer": "roads",
+                    "prefab": prefab_name,
+                    "prefab_fq": fq,
+                    "osm_id": road.get("osm_id"),
+                    "road_name": road_name or None,
+                    "highway_type": road.get("highway_type"),
+                    "surface": road.get("surface"),
+                    "width_m": road.get("width_m"),
+                    "expected_paint_surface": paints or None,
+                    "point_count": len(local_points),
+                    "part": part_idx + 1 if len(chunks) > 1 else None,
+                    "part_count": len(chunks) if len(chunks) > 1 else None,
+                })
 
         if skipped > 0:
             logger.info(f"Skipped {skipped} road segments with < 2 points")

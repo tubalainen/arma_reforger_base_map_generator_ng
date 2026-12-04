@@ -23,6 +23,10 @@ from config.enfusion import (
     SURFACE_MATERIAL_ALTERNATIVES,
     SURFACE_MATERIAL_VERIFIED,
     SURFACE_IMPORT_ORDER,
+    SURFACE_BASE,
+    IMPORT_MANIFEST_FILENAME,
+    mask_import_order,
+    parse_grid_string,
     DEFAULT_ADDON_DIR,
     MANDATORY_BOOTSTRAP_KEYS,
     WORLD_PREFABS,
@@ -91,17 +95,12 @@ class SetupGuideGenerator:
         self.is_square = self.face_x == self.face_z
 
     def _parse_dimensions(self) -> tuple[int, int]:
-        """Parse ``heightmap.dimensions`` ("WxH") into vertex counts."""
-        parts = str(self.hm.get("dimensions", "")).lower().split("x")
-        try:
-            vx = int(parts[0])
-        except (ValueError, IndexError):
-            return (0, 0)
-        try:
-            vz = int(parts[1])
-        except (ValueError, IndexError):
-            vz = vx
-        return (vx, vz)
+        """Parse ``heightmap.dimensions`` ("WxH") into vertex counts.
+
+        Delegates to ``config.enfusion.parse_grid_string`` so the guide and
+        ``import_manifest.json`` cannot disagree about which axis is which.
+        """
+        return parse_grid_string(self.hm.get("dimensions"))
 
     @property
     def grid_size_str(self) -> str:
@@ -238,8 +237,13 @@ class SetupGuideGenerator:
         total_blocks = self.surf.get("block_saturation", {}).get("total_blocks", 0)
 
         # Material table — only surfaces actually generated for this area.
-        present_ordered = ["grass"] + [
-            s for s in SURFACE_IMPORT_ORDER if s in self.surfaces_present and s != "grass"
+        # "Surfaces present" — every generated mask plus the filled base
+        # layer. NOT the mask import order (that is mask_import_order(),
+        # which excludes the base surface); this list answers "what did the
+        # generator produce for this map".
+        present_ordered = [SURFACE_BASE] + [
+            s for s in SURFACE_IMPORT_ORDER
+            if s in self.surfaces_present and s != SURFACE_BASE
         ]
         mat_rows = []
         for surface_name in present_ordered:
@@ -349,6 +353,7 @@ Import order is in `surface_assignments.json` (`surface_import_order`). Per Atla
 | `surface_assignments.json` | Mask → material map + Atlas 2 import order |
 | `Reference/roads_reference.csv` | Per-segment road prefab list |
 | `Reference/metadata.json` | Full per-generation data-source record |
+| `{IMPORT_MANIFEST_FILENAME}` | Machine-readable import contract — every value in this guide, for tooling |
 
 ### Gotchas worth re-reading
 
@@ -654,20 +659,12 @@ The default surface covers 100% of your terrain as the base layer.
         # for surfaces that were actually generated AND have non-trivial
         # coverage on the terrain — walking the user through a "rock" import
         # for a flat coastal map (0.0% rock) wastes time and breeds distrust
-        # of the guide.
-        def _has_meaningful_coverage(surface_name: str) -> bool:
-            entry = self.coverage_per_surface.get(surface_name, {})
-            try:
-                pct = float(entry.get("percentage", 0.0))
-            except (TypeError, ValueError):
-                pct = 0.0
-            return pct > 0.0
-
-        present_ordered = [
-            s
-            for s in SURFACE_IMPORT_ORDER
-            if s in self.surfaces_present and _has_meaningful_coverage(s)
-        ]
+        # of the guide. That filtering now lives in mask_import_order(), which
+        # import_manifest.json reads too, so the guide's Step 3.4 table and
+        # the manifest's mask list cannot drift apart.
+        present_ordered = mask_import_order(
+            self.surfaces_present, self.coverage_per_surface
+        )
 
         lines.append(f"""### Step 3.3: Add Surface Materials
 
@@ -1144,6 +1141,7 @@ of one building — and are version-specific.
 | `Reference/roads_reference.csv` | Road type/surface/width for manual prefab setup |
 | `Reference/features.json` | Lakes, rivers, forests, buildings |
 | `Reference/metadata.json` | Full generation metadata |
+| `{IMPORT_MANIFEST_FILENAME}` | Machine-readable import contract (schema-versioned) |
 | `Reference/osm_*.geojson` | Raw OpenStreetMap data |
 | `surface_assignments.json` | Spline → surface mask mapping + Atlas 2 import order (v1.4.0) |"""
 

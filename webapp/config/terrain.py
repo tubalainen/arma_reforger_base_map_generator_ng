@@ -11,6 +11,14 @@ DEFAULT_GRID_CELL_SIZE = 2         # metres per face
 # Terrain grid size must be an integer multiple of this.
 TERRAIN_TILE_FACES = 128
 
+# "Blocks per tile" in the New Terrain dialog; 4 is the engine default and the
+# value SETUP_GUIDE.md tells the user to keep. Named here so the generated
+# import manifest can state it instead of hardcoding a 4 somewhere downstream.
+# tests/test_import_manifest.py asserts
+# BLOCKS_PER_TILE * BLOCK_FACE_SIZE == TERRAIN_TILE_FACES, so these three
+# cannot drift apart.
+BLOCKS_PER_TILE = 4
+
 # Largest terrain grid size we allow (faces per axis). 16384 faces at 2 m is a
 # 32.768 km map; the heightmap PNG is ~0.5 GB at that size.
 MAX_TERRAIN_GRID_SIZE = 16384
