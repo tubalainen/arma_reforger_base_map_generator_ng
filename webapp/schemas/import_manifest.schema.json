@@ -1,0 +1,230 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tubalainen/arma_reforger_base_map_generator_ng/schemas/import_manifest.schema.json",
+  "title": "Arma Reforger base map import manifest",
+  "description": "Machine-readable import contract emitted at the root of every generated map package. States every value SETUP_GUIDE.md gives a human, so a tool can drive the Workbench import without parsing prose or re-deriving numbers. Checked by webapp/tests/test_import_manifest.py; a consumer must refuse a schema_version it does not know.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "generator",
+    "project",
+    "terrain",
+    "heightmap",
+    "surfaces",
+    "roads",
+    "verification"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "description": "Bumped only on a breaking layout change (key removed/renamed, meaning or unit changed). Adding an optional key does not bump it.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "generator": {
+      "type": "object",
+      "required": ["name", "app_version"],
+      "properties": {
+        "name": { "type": "string" },
+        "app_version": {
+          "description": "APP_VERSION from webapp/config/enfusion.py.",
+          "type": "string"
+        },
+        "generated_at": { "type": ["string", "null"] }
+      }
+    },
+    "project": {
+      "type": "object",
+      "required": ["map_name", "world", "layers_dir", "depends_on"],
+      "properties": {
+        "map_name": { "type": "string", "minLength": 1 },
+        "addon_gproj": { "type": "string" },
+        "world": { "type": "string" },
+        "layers_dir": { "type": "string" },
+        "setup_guide": { "type": "string" },
+        "depends_on": {
+          "description": "Resource GUIDs the generated project depends on. The base game only — never a DLC.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[0-9A-F]{16}$" },
+          "minItems": 1
+        }
+      }
+    },
+    "terrain": {
+      "description": "The New Terrain dialog, per axis. Enfusion supports non-square terrain and every axis is derived independently (issue #197).",
+      "type": "object",
+      "required": [
+        "grid_size_faces",
+        "cell_size_m",
+        "blocks_per_tile",
+        "height_scale",
+        "surface_layer_weight_bits",
+        "size_m",
+        "heightmap_vertices"
+      ],
+      "properties": {
+        "grid_size_faces": { "$ref": "#/$defs/axisPairInt" },
+        "is_square": { "type": "boolean" },
+        "cell_size_m": { "type": "number", "exclusiveMinimum": 0 },
+        "blocks_per_tile": { "type": "integer", "minimum": 1 },
+        "tile_size_faces": { "type": "integer", "minimum": 1 },
+        "height_scale": { "type": "number", "exclusiveMinimum": 0 },
+        "height_scale_is_engine_default": { "type": "boolean" },
+        "zero_height_to_entity_percent": { "type": "number" },
+        "surface_layer_weight_bits": { "type": "integer" },
+        "max_surfaces_per_block": { "type": "integer", "minimum": 1 },
+        "size_m": { "$ref": "#/$defs/axisPairInt" },
+        "tiles": { "$ref": "#/$defs/axisPairInt" },
+        "heightmap_vertices": { "$ref": "#/$defs/axisPairInt" }
+      }
+    },
+    "heightmap": {
+      "type": "object",
+      "required": ["asc", "invert_x_axis", "invert_z_axis", "resample_heights"],
+      "properties": {
+        "asc": { "$ref": "#/$defs/packagePath" },
+        "png": { "oneOf": [{ "$ref": "#/$defs/packagePath" }, { "type": "null" }] },
+        "format": { "type": ["string", "null"] },
+        "min_elevation_m": { "type": ["number", "null"] },
+        "max_elevation_m": { "type": ["number", "null"] },
+        "land_datum_m": { "type": ["number", "null"] },
+        "absolute_min_elevation_m": { "type": ["number", "null"] },
+        "absolute_max_elevation_m": { "type": ["number", "null"] },
+        "is_coastal_map": { "type": ["boolean", "null"] },
+        "source": { "type": ["string", "null"] },
+        "invert_x_axis": { "type": "boolean" },
+        "invert_z_axis": { "type": "boolean" },
+        "resample_heights": {
+          "description": "Always false. The .asc holds absolute metres; resampling with the dialog defaults flattens the map to a 0-1 m strip and has crashed Workbench on reopen (issue #120).",
+          "const": false
+        }
+      }
+    },
+    "surfaces": {
+      "type": "object",
+      "required": ["default_layer", "masks"],
+      "properties": {
+        "default_layer": {
+          "description": "Covers 100% of the terrain, applied with 'Fill surface layer'. Never one of `masks`: painting it from a mask would duplicate the base layer.",
+          "type": "object",
+          "required": ["surface"],
+          "properties": {
+            "surface": { "type": "string" },
+            "material_path": { "type": ["string", "null"] },
+            "mask": { "oneOf": [{ "$ref": "#/$defs/packagePath" }, { "type": "null" }] },
+            "coverage_percent": { "type": ["number", "null"] }
+          }
+        },
+        "mask_format": { "type": ["string", "null"] },
+        "skipped_surfaces": { "type": "array", "items": { "type": "string" } },
+        "masks": {
+          "description": "Masks to import, most specific first. Every entry corresponds to a mask PNG that was really written and has measurable coverage. Excludes the filled default layer.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["order", "surface", "mask"],
+            "additionalProperties": false,
+            "properties": {
+              "order": { "type": "integer", "minimum": 1 },
+              "surface": { "type": "string", "minLength": 1 },
+              "material_path": {
+                "description": "An .emat resource PATH. Deliberately not a {GUID}path reference: config carries no GUIDs for surface materials.",
+                "type": ["string", "null"]
+              },
+              "mask": { "$ref": "#/$defs/packagePath" },
+              "coverage_percent": { "type": ["number", "null"] }
+            }
+          }
+        }
+      }
+    },
+    "satellite": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["file"],
+          "properties": {
+            "file": { "oneOf": [{ "$ref": "#/$defs/packagePath" }, { "type": "null" }] },
+            "dimensions": { "$ref": "#/$defs/axisPairInt" },
+            "source": { "type": ["string", "null"] },
+            "format": { "type": ["string", "null"] }
+          }
+        },
+        {
+          "description": "null when no satellite imagery was produced for this map.",
+          "type": "null"
+        }
+      ]
+    },
+    "roads": {
+      "type": "object",
+      "required": ["generator_entity_class", "spline_count", "splines"],
+      "properties": {
+        "generator_entity_class": { "const": "RoadGeneratorEntity" },
+        "layer": { "type": "string" },
+        "spline_count": { "type": "integer", "minimum": 0 },
+        "segment_count": { "type": ["integer", "null"] },
+        "by_surface": { "type": "object" },
+        "reference_csv": { "type": "string" },
+        "splines": {
+          "description": "One entry per SplineShapeEntity actually written to roads.layer, named exactly as it appears there.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["entity", "prefab"],
+            "properties": {
+              "entity": { "type": "string", "minLength": 1 },
+              "layer": { "type": "string" },
+              "prefab": { "type": ["string", "null"] },
+              "prefab_fq": {
+                "description": "Fully-qualified {GUID}path.et, paste-ready into a RoadGeneratorEntity's Prefab field. null when the prefab is not in the GUID catalogue - a bare path silently resolves to nothing in Workbench, so a consumer must fall back to a Resource Browser search rather than guess.",
+                "type": ["string", "null"],
+                "pattern": "^\\{[0-9A-F]{16}\\}.+\\.et$"
+              },
+              "osm_id": { "type": ["integer", "string", "null"] },
+              "road_name": { "type": ["string", "null"] },
+              "highway_type": { "type": ["string", "null"] },
+              "surface": { "type": ["string", "null"] },
+              "width_m": { "type": ["number", "null"] },
+              "expected_paint_surface": { "type": ["string", "null"] },
+              "point_count": { "type": ["integer", "null"] },
+              "part": { "type": ["integer", "null"] },
+              "part_count": { "type": ["integer", "null"] }
+            }
+          }
+        }
+      }
+    },
+    "verification": {
+      "description": "Plain facts to re-read after importing and compare. Not named after any Workbench API's fields.",
+      "type": "object",
+      "required": ["terrain_grid_faces", "expected_mask_count", "expected_road_spline_count"],
+      "properties": {
+        "terrain_grid_faces": { "$ref": "#/$defs/axisPairInt" },
+        "terrain_size_m": { "$ref": "#/$defs/axisPairInt" },
+        "cell_size_m": { "type": "number" },
+        "heightmap_vertices": { "$ref": "#/$defs/axisPairInt" },
+        "expected_mask_count": { "type": "integer", "minimum": 0 },
+        "expected_road_spline_count": { "type": "integer", "minimum": 0 },
+        "min_elevation_m": { "type": ["number", "null"] },
+        "max_elevation_m": { "type": ["number", "null"] }
+      }
+    }
+  },
+  "$defs": {
+    "axisPairInt": {
+      "description": "A per-axis value. Never collapse these to one number.",
+      "type": "object",
+      "required": ["x", "z"],
+      "properties": {
+        "x": { "type": "integer", "minimum": 0 },
+        "z": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "packagePath": {
+      "description": "Path relative to the package root, i.e. inside <MapName>/ in the ZIP. Forward slashes, never absolute, never a bare filename for a file that lives in a subdirectory.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_./-]+$"
+    }
+  }
+}

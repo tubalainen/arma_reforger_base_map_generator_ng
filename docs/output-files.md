@@ -18,6 +18,7 @@ The generated ZIP package is organized into an Enfusion-ready project structure:
 | `*.conf` | Enfusion config | Mission configuration |
 | `*.meta` | Enfusion metadata | Resource metadata for each asset |
 | `SETUP_GUIDE.md` | Markdown | Personalized step-by-step Workbench import guide |
+| `import_manifest.json` | JSON | The same values as the guide, machine-readable — see below |
 
 ## Sourcefiles (for Import)
 
@@ -54,6 +55,36 @@ The generated ZIP package is organized into an Enfusion-ready project structure:
 | `osm_land_use.geojson` | GeoJSON | Raw OSM land use polygons |
 | `features.json` | JSON | Processed feature data (water, forests, buildings with metadata) |
 | `metadata.json` | JSON | Complete generation metadata + Enfusion import settings |
+
+---
+
+## `import_manifest.json` — the import contract
+
+`SETUP_GUIDE.md` tells a person how to import the map. `import_manifest.json`, at the root of the
+package, states the same facts for a program: terrain grid per axis, cell size, height scale and
+the rest of the New Terrain dialog; the heightmap path and its import switches; the surface masks
+in import order with their `.emat` material and coverage; the satellite image; and one entry per
+road spline naming the `RoadGeneratorEntity` prefab to attach.
+
+It exists so a tool never has to parse the guide's prose or re-derive a number the generator
+already knows. Notes for anyone writing such a tool:
+
+- **Check `schema_version` and refuse a major version you do not know.** It is bumped only on a
+  breaking change (a key removed or renamed, a meaning or unit changed); new optional keys do not
+  bump it. The schema itself ships at
+  [`webapp/schemas/import_manifest.schema.json`](../webapp/schemas/import_manifest.schema.json).
+- **Paths are relative to the package root** (`Sourcefiles/heightmap.asc`), with forward slashes.
+- **Every axis is separate.** Terrain is one rectangle; `{"x": …, "z": …}` pairs are never
+  equal by assumption.
+- **`heightmap.resample_heights` is always `false`.** The `.asc` holds absolute metres; resampling
+  with the dialog defaults flattens the map to a 0–1 m strip.
+- **`surfaces.default_layer` is not one of `surfaces.masks`.** It is the base surface, applied with
+  *Fill surface layer*; the masks paint on top of it.
+- **`prefab_fq` is `null` when the prefab's GUID is not catalogued.** A bare resource path silently
+  resolves to nothing in Workbench, so fall back to a Resource Browser search rather than pasting a
+  path that will fail quietly.
+- `verification` holds plain post-import facts (face counts, tile counts, expected mask and spline
+  counts) to compare against the imported world.
 
 ---
 

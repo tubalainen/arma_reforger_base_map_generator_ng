@@ -1,0 +1,313 @@
+"""
+import_manifest.json — the machine-readable import contract.
+
+``SETUP_GUIDE.md`` tells a human how to import a generated map. This module
+states the same facts for a program: every value a tool needs to drive the
+Workbench import, in one versioned file at the project root.
+
+Design rules, all of them load-bearing:
+
+* **Derived, never hand-maintained.** Every number comes from ``metadata`` (the
+  same dict ``SETUP_GUIDE.md`` is rendered from) or from ``webapp/config/``.
+  Nothing downstream may re-derive a value this file can state — the rule that
+  makes ``/api/detect-countries`` return the authoritative grid instead of
+  letting the browser estimate it.
+* **Guide and manifest share their sources.** Mask order comes from
+  ``ordered_present_surfaces()`` and axis parsing from ``parse_grid_string()``,
+  both used by the guide generator too. Two files drifting apart is the
+  failure mode here, and this project has been bitten by it before, so
+  ``tests/test_import_manifest.py`` asserts the manifest agrees with the
+  guide text for the same job.
+* **Per-axis everywhere.** Terrain is one rectangle; anything that reduces it
+  to a single number is a regression (issue #197).
+* **Paths are root-relative to the packaged ZIP** (``Sourcefiles/heightmap.asc``),
+  not the flat pre-``organize_export_structure`` names that
+  ``metadata["enfusion_import"]`` carries.
+* **No invented resource references.** A prefab is quoted as ``{GUID}path``
+  only where config already has the GUID; otherwise ``null``, because a bare
+  path silently resolves to nothing in Workbench. Surface materials are
+  ``.emat`` *paths* — config holds no GUIDs for them — so they live under a
+  key that says so.
+
+A consumer must check ``schema_version`` and refuse a major version it does
+not know.
+"""
+
+import logging
+from pathlib import Path
+from typing import Any, Optional
+
+from config.enfusion import (
+    APP_VERSION,
+    ARMA_REFORGER_GUID,
+    IMPORT_MANIFEST_FILENAME,
+    IMPORT_MANIFEST_SCHEMA_VERSION,
+    MAX_SURFACES_PER_BLOCK,
+    SURFACE_BASE,
+    SURFACE_LAYER_WEIGHT_BITS,
+    SURFACE_MATERIAL_MAP,
+    ZERO_HEIGHT_TO_ENTITY_FRACTION,
+    mask_import_order,
+    parse_grid_string,
+)
+from config.terrain import (
+    BLOCKS_PER_TILE,
+    DEFAULT_GRID_CELL_SIZE,
+    DEFAULT_HEIGHT_SCALE,
+    TERRAIN_TILE_FACES,
+)
+
+logger = logging.getLogger(__name__)
+
+# Where the packaged ZIP keeps each kind of file; mirrors
+# services.export_service.organize_export_structure.
+SOURCEFILES_DIR = "Sourcefiles"
+REFERENCE_DIR = "Reference"
+
+
+def _in_sourcefiles(filename: Optional[str]) -> Optional[str]:
+    """``"satellite_map.png"`` -> ``"Sourcefiles/satellite_map.png"``.
+
+    Any directory part already present is dropped: metadata records the flat
+    pre-move name, and some fields have carried a full path historically.
+    """
+    if not filename:
+        return None
+    return f"{SOURCEFILES_DIR}/{Path(str(filename)).name}"
+
+
+def _coverage_percent(coverage_per_surface: dict, surface: str) -> Optional[float]:
+    """Mask coverage as a float percentage, or None when not recorded."""
+    entry = coverage_per_surface.get(surface) or {}
+    try:
+        return round(float(entry.get("percentage")), 4)
+    except (TypeError, ValueError):
+        return None
+
+
+def build_import_manifest(
+    map_name: str,
+    metadata: dict,
+    road_splines: Optional[list] = None,
+) -> dict:
+    """
+    Build the import manifest for one generated map.
+
+    Pure: no file IO, no clock, no config mutation — the same inputs always
+    give the same dict, which is what makes it cheap to test. ``generated_at``
+    is reused from ``metadata`` rather than read from the clock so the
+    manifest and ``metadata.json`` always carry the same timestamp.
+
+    Args:
+        map_name: Sanitized project name (the ``<MapName>`` of the ZIP).
+        metadata: The full metadata dict, as written to ``metadata.json`` and
+            handed to ``SetupGuideGenerator``.
+        road_splines: ``EnfusionProjectGenerator.road_splines`` — one entry per
+            ``SplineShapeEntity`` actually written to ``roads.layer``. Omitted
+            or empty means no road splines were emitted, which is a legitimate
+            outcome for an area with no mapped roads.
+
+    Returns:
+        The manifest as a JSON-serialisable dict.
+    """
+    hm = metadata.get("heightmap", {}) or {}
+    elev = metadata.get("elevation", {}) or {}
+    surf = metadata.get("surface_masks", {}) or {}
+    roads_meta = metadata.get("roads", {}) or {}
+    satellite = metadata.get("satellite", {}) or {}
+    enfusion = metadata.get("enfusion_import", {}) or {}
+    settings = enfusion.get("recommended_settings", {}) or {}
+    coverage = surf.get("coverage", {}) or {}
+    coverage_per_surface = coverage.get("per_surface", {}) or {}
+
+    # --- terrain geometry, per axis -------------------------------------
+    # Heightmap rasters are (N+1)^2 vertices; the terrain grid is N faces.
+    # Prefer the explicit grid string and fall back to vertices-minus-one.
+    vertex_x, vertex_z = parse_grid_string(hm.get("dimensions"))
+    faces_x, faces_z = parse_grid_string(
+        hm.get("terrain_grid_size") or settings.get("terrain_grid_size")
+    )
+    if not faces_x and vertex_x:
+        faces_x, faces_z = max(vertex_x - 1, 0), max(vertex_z - 1, 0)
+
+    size_x, size_z = parse_grid_string(
+        hm.get("terrain_size_m") or settings.get("terrain_size")
+    )
+    cell_size = hm.get("grid_cell_size_m", settings.get("grid_cell_size", DEFAULT_GRID_CELL_SIZE))
+    height_scale = elev.get("dialog_height_scale", settings.get("height_scale", DEFAULT_HEIGHT_SCALE))
+
+    terrain = {
+        # What the user types into the New Terrain dialog, per axis.
+        "grid_size_faces": {"x": faces_x, "z": faces_z},
+        "is_square": faces_x == faces_z,
+        "cell_size_m": cell_size,
+        "blocks_per_tile": BLOCKS_PER_TILE,
+        "tile_size_faces": TERRAIN_TILE_FACES,
+        "height_scale": height_scale,
+        "height_scale_is_engine_default": height_scale == DEFAULT_HEIGHT_SCALE,
+        "zero_height_to_entity_percent": round(ZERO_HEIGHT_TO_ENTITY_FRACTION * 100),
+        "surface_layer_weight_bits": SURFACE_LAYER_WEIGHT_BITS,
+        "max_surfaces_per_block": MAX_SURFACES_PER_BLOCK,
+        # Derived, stated so nothing downstream multiplies it out again.
+        "size_m": {"x": size_x, "z": size_z},
+        "tiles": {
+            "x": faces_x // TERRAIN_TILE_FACES if faces_x else 0,
+            "z": faces_z // TERRAIN_TILE_FACES if faces_z else 0,
+        },
+        "heightmap_vertices": {"x": vertex_x, "z": vertex_z},
+    }
+
+    # --- heightmap -------------------------------------------------------
+    heightmap = {
+        "asc": _in_sourcefiles(enfusion.get("heightmap_file") or "heightmap.asc"),
+        "png": _in_sourcefiles(enfusion.get("heightmap_png") or "heightmap.png"),
+        "format": hm.get("format"),
+        # Editor-space metres: the terrain is re-datumed so the lowest LAND
+        # point is world Y=0 (#165). Water beds go negative.
+        "min_elevation_m": elev.get("min_elevation_m"),
+        "max_elevation_m": elev.get("max_elevation_m"),
+        "land_datum_m": elev.get("land_datum_m"),
+        "absolute_min_elevation_m": elev.get("absolute_min_elevation_m"),
+        "absolute_max_elevation_m": elev.get("absolute_max_elevation_m"),
+        "is_coastal_map": elev.get("is_coastal_map"),
+        "source": elev.get("source"),
+        # Import dialog switches. `resample_heights` MUST stay false: the .asc
+        # already holds absolute metres, and resampling with the field
+        # defaults flattens the map into a 0-1 m strip (issue #120).
+        "invert_x_axis": settings.get("invert_x_axis", False),
+        "invert_z_axis": settings.get("invert_z_axis", True),
+        "resample_heights": False,
+    }
+
+    # --- surfaces --------------------------------------------------------
+    surfaces_present = surf.get("surfaces_present") or surf.get("surfaces") or []
+    # Same call the guide's Step 3.4 table makes: most specific first, only
+    # surfaces with a mask on disk and measurable coverage, and never the
+    # filled base layer.
+    mask_order = mask_import_order(surfaces_present, coverage_per_surface)
+    default_surface = coverage.get("recommended_default", SURFACE_BASE)
+
+    masks = []
+    for order, surface in enumerate(mask_order, start=1):
+        masks.append({
+            "order": order,
+            "surface": surface,
+            # .emat resource PATH. config carries no GUIDs for surface
+            # materials, so this is deliberately not a {GUID}path reference.
+            "material_path": SURFACE_MATERIAL_MAP.get(surface),
+            "mask": _in_sourcefiles(f"surface_{surface}.png"),
+            "coverage_percent": _coverage_percent(coverage_per_surface, surface),
+        })
+
+    surfaces = {
+        # Covers 100% of the terrain, applied with "Fill surface layer"
+        # (SETUP_GUIDE Step 3.2). It is NOT one of `masks`: painting it from a
+        # mask would duplicate the base layer, and the Atlas 2 rule is that
+        # the dirt-type surfaces composite on top of it.
+        "default_layer": {
+            "surface": default_surface,
+            "material_path": SURFACE_MATERIAL_MAP.get(
+                default_surface, coverage.get("recommended_default_material")
+            ),
+            "mask": _in_sourcefiles(f"surface_{default_surface}.png"),
+            "coverage_percent": _coverage_percent(coverage_per_surface, default_surface),
+        },
+        "mask_format": surf.get("format"),
+        "masks": masks,
+        # Present in the surface list but no mask was written (empty or
+        # below threshold), so nothing to import.
+        "skipped_surfaces": surf.get("skipped_surfaces") or [],
+    }
+
+    # --- satellite -------------------------------------------------------
+    sat_dims = parse_grid_string(satellite.get("dimensions"))
+    satellite_block = None
+    if satellite:
+        satellite_block = {
+            "file": _in_sourcefiles(satellite.get("file") or enfusion.get("satellite_map")),
+            "dimensions": {"x": sat_dims[0], "z": sat_dims[1]},
+            "source": satellite.get("source"),
+            "format": satellite.get("format"),
+        }
+
+    # --- roads -----------------------------------------------------------
+    splines = list(road_splines or [])
+    roads = {
+        # The child entity the user (or an importer) attaches to each spline.
+        # Not pre-attached in the .layer: the nested-prefab form stalls world
+        # load at 4% (v1.1.0, reverted in v1.2.3), so this is the one step the
+        # generated files cannot do for themselves.
+        "generator_entity_class": "RoadGeneratorEntity",
+        "layer": f"Worlds/{map_name}_Layers/roads.layer",
+        "spline_count": len(splines),
+        "segment_count": roads_meta.get("total_segments"),
+        "by_surface": roads_meta.get("by_surface") or {},
+        "reference_csv": f"{REFERENCE_DIR}/roads_reference.csv",
+        "splines": splines,
+    }
+
+    # --- verification ----------------------------------------------------
+    # Plain facts a tool can re-read after importing and compare. Deliberately
+    # not named after any Workbench API's field names.
+    verification = {
+        "terrain_grid_faces": {"x": faces_x, "z": faces_z},
+        "terrain_size_m": {"x": size_x, "z": size_z},
+        "cell_size_m": cell_size,
+        "heightmap_vertices": {"x": vertex_x, "z": vertex_z},
+        "expected_mask_count": len(masks),
+        "expected_road_spline_count": len(splines),
+        "min_elevation_m": elev.get("min_elevation_m"),
+        "max_elevation_m": elev.get("max_elevation_m"),
+    }
+
+    return {
+        "schema_version": IMPORT_MANIFEST_SCHEMA_VERSION,
+        "generator": {
+            "name": metadata.get("generator", "Arma Reforger Base Map Generator"),
+            "app_version": APP_VERSION,
+            "generated_at": metadata.get("generated_at"),
+        },
+        "project": {
+            "map_name": map_name,
+            "addon_gproj": "addon.gproj",
+            "world": f"Worlds/{map_name}.ent",
+            "layers_dir": f"Worlds/{map_name}_Layers",
+            "setup_guide": "SETUP_GUIDE.md",
+            # The generated project depends on the base game and nothing else.
+            "depends_on": [ARMA_REFORGER_GUID],
+        },
+        "terrain": terrain,
+        "heightmap": heightmap,
+        "surfaces": surfaces,
+        "satellite": satellite_block,
+        "roads": roads,
+        "verification": verification,
+    }
+
+
+def write_import_manifest(
+    output_dir: Path,
+    map_name: str,
+    metadata: dict,
+    road_splines: Optional[list] = None,
+) -> Optional[Path]:
+    """
+    Write ``import_manifest.json`` to the project root.
+
+    Non-fatal by contract (CLAUDE.md: every service failure is non-fatal) —
+    a manifest we failed to build must not cost the user a map that generated
+    fine, so this logs a warning and returns None.
+
+    Returns the written path, or None on failure.
+    """
+    import json
+
+    try:
+        manifest = build_import_manifest(map_name, metadata, road_splines)
+        path = Path(output_dir) / IMPORT_MANIFEST_FILENAME
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(manifest, fh, indent=2, ensure_ascii=False)
+        return path
+    except Exception as exc:  # noqa: BLE001 - never abort a finished generation
+        logger.warning(f"import_manifest.json not written: {exc}", exc_info=True)
+        return None

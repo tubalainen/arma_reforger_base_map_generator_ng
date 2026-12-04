@@ -27,7 +27,7 @@ from config.terrain import (
 # enfusion_project_generator.py to stamp into every generated file header.
 # Bump here on every release; the README Docker tag pin should match.
 
-APP_VERSION = "1.19.2"
+APP_VERSION = "1.20.0"
 
 # ---------------------------------------------------------------------------
 # Base game dependency
@@ -181,11 +181,78 @@ SURFACE_MATERIAL_ALTERNATIVES = {
     ],
 }
 
+def parse_grid_string(value, default: tuple[int, int] = (0, 0)) -> tuple[int, int]:
+    """
+    Parse the ``"<x>x<z>"`` strings the pipeline uses for per-axis terrain
+    values (``heightmap.dimensions``, ``terrain_grid_size``, ``terrain_size_m``)
+    into an ``(x, z)`` pair.
+
+    A single number means a square terrain, so z mirrors x. Anything
+    unparseable yields ``default`` rather than raising: a malformed metadata
+    value must not abort a generation that otherwise succeeded.
+
+    Shared by SETUP_GUIDE.md and import_manifest.json so the two cannot
+    disagree about which axis is which (issue #197 was exactly that).
+    """
+    parts = str(value or "").lower().split("x")
+    try:
+        x = int(float(parts[0]))
+    except (ValueError, IndexError, TypeError):
+        return default
+    try:
+        z = int(float(parts[1]))
+    except (ValueError, IndexError, TypeError):
+        z = x
+    return (x, z)
+
+
 # Recommended import order (most specific -> least specific)
 SURFACE_IMPORT_ORDER = [
     "rock", "pine_floor", "forest_floor", "asphalt",
     "gravel", "crop", "dirt", "sand", "water_edge",
 ]
+
+# The base surface. Deliberately NOT in SURFACE_IMPORT_ORDER: it covers 100%
+# of the terrain as the default layer, applied with "Fill surface layer"
+# (SETUP_GUIDE Step 3.2), and is never painted from a mask. Listing it as a
+# mask import would both duplicate the base layer and contradict the Atlas 2
+# rule that the dirt-type surfaces composite on top of it.
+SURFACE_BASE = "grass"
+
+
+def mask_import_order(surfaces_present, coverage_per_surface=None) -> list[str]:
+    """
+    The surface masks to import, in order, for one generated map.
+
+    Most specific first (``SURFACE_IMPORT_ORDER``), restricted to surfaces that
+    actually have a mask on disk, and excluding ``SURFACE_BASE`` which is the
+    filled default layer rather than a painted mask.
+
+    When ``coverage_per_surface`` is given (the ``surface_masks.coverage
+    .per_surface`` block of the metadata), surfaces with no measurable
+    coverage are dropped as well: walking a user through a "rock" import for a
+    flat coastal map at 0.0% rock wastes their time and breeds distrust of the
+    guide.
+
+    Single source of truth for ``SETUP_GUIDE.md`` Steps 3.3/3.4 and
+    ``import_manifest.json``. Those two disagreeing is exactly the drift this
+    project has been bitten by before, so neither builds its own list.
+    """
+    present = set(surfaces_present or ())
+
+    def _has_coverage(surface: str) -> bool:
+        if coverage_per_surface is None:
+            return True
+        entry = (coverage_per_surface or {}).get(surface) or {}
+        try:
+            return float(entry.get("percentage", 0.0)) > 0.0
+        except (TypeError, ValueError):
+            return False
+
+    return [
+        s for s in SURFACE_IMPORT_ORDER
+        if s in present and s != SURFACE_BASE and _has_coverage(s)
+    ]
 
 # ---------------------------------------------------------------------------
 # Required world prefabs — paths/GUIDs/classes verified against a clean
@@ -407,6 +474,24 @@ BLOCK_VERTEX_SIZE = BLOCK_FACE_SIZE + 1  # 33
 
 # Maximum surfaces per block
 MAX_SURFACES_PER_BLOCK = 5
+
+# "Surface layer weight bits" in the New Terrain dialog. 8 bits is the engine
+# default and is what gives MAX_SURFACES_PER_BLOCK surfaces per block.
+SURFACE_LAYER_WEIGHT_BITS = 8
+
+# ---------------------------------------------------------------------------
+# import_manifest.json — the machine-readable import contract
+# ---------------------------------------------------------------------------
+
+# Bumped only on a BREAKING change to the manifest layout: a removed or
+# renamed key, or a changed meaning/unit. Adding an optional key does not
+# bump it, so a reader that checks `schema_version == N` keeps working.
+# Any consumer must refuse a manifest whose major version it does not know.
+IMPORT_MANIFEST_SCHEMA_VERSION = 1
+
+# Written to the project root, beside SETUP_GUIDE.md, so an importer can find
+# it without knowing the Reference/ layout.
+IMPORT_MANIFEST_FILENAME = "import_manifest.json"
 
 # Maximum ShapePoints per SplineShapeEntity.
 # The Enfusion World Editor renderer freezes on very complex polygon splines

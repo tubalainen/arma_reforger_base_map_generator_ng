@@ -1584,6 +1584,36 @@ async def run_generation(job: MapGenerationJob):
             "success",
         )
 
+        # Emit import_manifest.json — the machine-readable form of everything
+        # SETUP_GUIDE.md tells a human. Written after generate_all so the road
+        # spline list reflects what actually reached roads.layer (splines get
+        # skipped, clipped and chunked), and from the same `metadata` the
+        # guide is rendered from so the two cannot disagree.
+        from config.enfusion import IMPORT_MANIFEST_SCHEMA_VERSION
+        from services.import_manifest import write_import_manifest
+
+        manifest_path = await asyncio.to_thread(
+            write_import_manifest,
+            output_dir,
+            sanitized_name,
+            metadata,
+            enfusion_gen.road_splines,
+        )
+        if manifest_path:
+            job.add_log(
+                f"Wrote import_manifest.json "
+                f"({len(enfusion_gen.road_splines)} road spline(s), schema v"
+                f"{IMPORT_MANIFEST_SCHEMA_VERSION})",
+                "success",
+            )
+        else:
+            # Non-fatal: the map is complete and usable without it.
+            job.add_log(
+                "import_manifest.json could not be written — the map is "
+                "unaffected, follow SETUP_GUIDE.md as usual",
+                "warning",
+            )
+
         job.progress = 92
         job.add_log(
             f"Generated {len(enfusion_files)} Enfusion project files (addon.gproj, world, layers, mission)",
