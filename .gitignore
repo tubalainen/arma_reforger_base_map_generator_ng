@@ -42,9 +42,13 @@ docs/*
 # …except the guides and the architecture diagram linked from README.md
 !docs/*.md
 docs/ENFUSION_CONTRACT.md
+docs/WINDOWS_GUI_PLAN.md
 !docs/architecture.html
 !docs/architecture.archify.json
 !docs/architecture-preview.png
+
+# Workbench automation spike (local-only scratch: NET API client, probe plugin)
+workbench/
 
 # Claude Code project memory
 .claude/
