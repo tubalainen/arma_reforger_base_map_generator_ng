@@ -250,6 +250,12 @@ async def index():
         'src="/static/js/app.js"',
         f'src="/static/js/app.js?v={APP_VERSION}"'
     )
+    # Browsers cache icons hard; version them like the CSS and JS.
+    for icon in ("/static/favicon.ico", "/static/favicon.svg",
+                 "/static/images/apple-touch-icon.png"):
+        html_content = html_content.replace(
+            f'href="{icon}"', f'href="{icon}?v={APP_VERSION}"'
+        )
 
     from fastapi.responses import HTMLResponse
     return HTMLResponse(content=html_content, headers={
