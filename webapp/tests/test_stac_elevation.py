@@ -24,8 +24,10 @@ import base64
 import io
 import itertools
 import json
+import logging
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -521,6 +523,50 @@ class TestPartialTileSet:
         assert time.monotonic() - t0 < 6.0
 
 
+    def test_late_write_of_abandoned_attempt_is_never_read(self, fake_lm, monkeypatch):
+        """A timed-out attempt's thread runs on and writes its file after the
+        retry has succeeded. That late write must not reach the merge.
+
+        The first attempt waits until the retry's read has finished, then
+        writes junk (a truncated file) to the path it was given. The merge
+        waits for that junk write before it starts, so if both attempts shared
+        a file name the merge would read the junk."""
+        fake_lm()
+        monkeypatch.setattr(stac_elevation, "TILE_READ_TIMEOUT_S", 0.5)
+        retry_done = threading.Event()
+        late_written = threading.Event()
+        calls = {"n": 0}
+        real_read = stac_elevation._read_tile_window
+        real_merge = stac_elevation._merge_tiles_to_geotiff
+
+        def read(href, bbox, crs, res, out_path):
+            if _path_of(href) != DTM_EAST:
+                return real_read(href, bbox, crs, res, out_path)
+            calls["n"] += 1
+            if calls["n"] == 1:
+                retry_done.wait(timeout=10)
+                Path(out_path).write_bytes(b"II*\x00 truncated")
+                late_written.set()
+                return out_path
+            try:
+                return real_read(href, bbox, crs, res, out_path)
+            finally:
+                retry_done.set()
+
+        def merge(*args, **kwargs):
+            assert late_written.wait(timeout=10), "late write never happened"
+            return real_merge(*args, **kwargs)
+
+        monkeypatch.setattr(stac_elevation, "_read_tile_window", read)
+        monkeypatch.setattr(stac_elevation, "_merge_tiles_to_geotiff", merge)
+        data = _fetch()
+        assert calls["n"] == 2
+        assert data is not None
+        arr, nodata, _, _ = _read(data)
+        assert not np.any(arr == nodata)
+        assert np.allclose(arr[:, 88:], EAST_H, atol=0.1)
+
+
 class TestAuthFailures:
     def test_403_on_terrain_aborts_without_retry(self, fake_lm, attempts):
         fake_lm(tile_status=403)
@@ -535,6 +581,28 @@ class TestAuthFailures:
         fake_lm(forbidden=[DTM_EAST])
         assert _fetch() is None
         assert attempts == {DTM_WEST: 1, DTM_EAST: 1}
+
+    def test_403_in_retry_sweep_logs_the_entitlement_message(
+        self, fake_lm, monkeypatch, caplog
+    ):
+        """First attempt drops, the retry gets 403: the user still needs to be
+        told which Geotorget permission is missing."""
+        fake_lm(forbidden=[DTM_EAST])
+        calls = {"n": 0}
+        real = stac_elevation._read_tile_window
+
+        def drops_then_real(href, *a, **kw):
+            if _path_of(href) == DTM_EAST:
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    raise OSError("connection reset")
+            return real(href, *a, **kw)
+
+        monkeypatch.setattr(stac_elevation, "_read_tile_window", drops_then_real)
+        with caplog.at_level(logging.ERROR, logger=stac_elevation.logger.name):
+            assert _fetch() is None
+        assert calls["n"] == 2
+        assert "Markhöjdmodell Nedladdning" in caplog.text
 
     def test_403_stops_starting_new_reads(self, fake_lm, attempts, monkeypatch):
         monkeypatch.setattr(stac_elevation, "PARALLEL_TILE_READS", 1)

@@ -592,12 +592,22 @@ async def fetch_stac_elevation(
             # must never count as a missing tile.
             _SKIP = object()
 
+            _attempt_seq = 0
+
             async def _read_tile(tile_idx: int, feat: dict):
                 """One attempt at one tile: a Path, _SKIP, or an exception."""
-                nonlocal _tiles_completed
+                nonlocal _tiles_completed, _attempt_seq
                 href = feat["assets"]["data"]["href"]
                 tile_id = feat.get("id", f"tile_{tile_idx}")
-                out_path = Path(tmp_dir) / f"{tile_idx:03d}_{tile_id}.tif"
+                # Every attempt writes its own file. A timed-out attempt's
+                # thread cannot be stopped and finishes later; with a shared
+                # name it would truncate the retry's good copy, possibly while
+                # the merge is reading it. Its own name means it can only ever
+                # write a file nobody reads.
+                _attempt_seq += 1
+                out_path = (
+                    Path(tmp_dir) / f"{tile_idx:03d}_{tile_id}_a{_attempt_seq}.tif"
+                )
                 logger.info(f"Reading STAC tile window: {tile_id} from {href}")
                 path = await asyncio.wait_for(
                     asyncio.to_thread(
@@ -682,6 +692,9 @@ async def fetch_stac_elevation(
                     await asyncio.sleep(random.uniform(*RETRY_BACKOFF_S))
                     try:
                         r = await _read_tile(idx, features[idx])
+                    except _TileAuthError as e:
+                        _log_auth(e)
+                        return None
                     except Exception as e:
                         logger.warning(
                             f"Tile retry failed: {type(e).__name__}: "
