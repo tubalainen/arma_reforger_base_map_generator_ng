@@ -345,6 +345,25 @@ class TestWmsRejectsBlankImages:
         result = await orthophoto_service.fetch_historical_orthophoto(BBOX, 64, 64)
         assert result is None
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "hole_px, accepted",
+        [(40, True), (300, False)],  # 0.4% vs 3% of a 100x100 image
+        ids=["0.4%-hole-kept", "3%-hole-rejected"],
+    )
+    async def test_the_limit_is_the_raster_contracts(
+        self, monkeypatch, lm_credentials, hole_px, accepted
+    ):
+        """A partial hole is a hole: the limit is 0.5%, not "mostly empty"."""
+        arr = np.full((100, 100, 4), 128, dtype=np.uint8)
+        arr.reshape(-1, 4)[:hole_px, 3] = 0
+        buf = io.BytesIO()
+        Image.fromarray(arr, "RGBA").save(buf, format="PNG")
+        png = buf.getvalue()
+        monkeypatch.setattr(orthophoto_service.httpx, "AsyncClient", _fake_wms_client(png))
+        result = await orthophoto_service.fetch_historical_orthophoto(BBOX, 64, 64)
+        assert (result == png) if accepted else (result is None)
+
 
 class TestDispatcherFallsThrough:
     """A blank WMS image must hand over to Sentinel-2, not ship."""
