@@ -483,11 +483,20 @@ async def fetch_elevation_wcs_1_0_chunked(
         out_h, out_w = merged_array.shape[1], merged_array.shape[2]
         if width and height and (out_w != width or out_h != height):
             from rasterio.enums import Resampling
+            # `import rasterio` does not load the warp submodule, and this
+            # resample branch is the only place in this file that needs it.
+            # Without this import the call below raises AttributeError on
+            # the first chunked fetch in a fresh process — the national DEM
+            # is lost and the job silently falls back to COP30 30 m (#278).
+            # It only ever worked because some other module (the heightmap
+            # warp, satellite, STAC Höjd) had already imported it, which is
+            # what made the failure look intermittent.
+            from rasterio.warp import reproject
             target_transform = from_bounds(
                 x_min, y_min, x_max, y_max, width, height
             )
             resampled = np.empty((merged_array.shape[0], height, width), dtype=merged_array.dtype)
-            rasterio.warp.reproject(
+            reproject(
                 merged_array, resampled,
                 src_transform=merged_transform,
                 src_crs=crs,
@@ -661,12 +670,21 @@ async def fetch_elevation_wcs_2_0_chunked(
         out_h, out_w = merged_array.shape[1], merged_array.shape[2]
         if width and height and (out_w != width or out_h != height):
             from rasterio.enums import Resampling
+            # `import rasterio` does not load the warp submodule, and this
+            # resample branch is the only place in this file that needs it.
+            # Without this import the call below raises AttributeError on
+            # the first chunked fetch in a fresh process — the national DEM
+            # is lost and the job silently falls back to COP30 30 m (#278).
+            # It only ever worked because some other module (the heightmap
+            # warp, satellite, STAC Höjd) had already imported it, which is
+            # what made the failure look intermittent.
+            from rasterio.warp import reproject
             # Compute resampled transform
             target_transform = from_bounds(
                 x_min, y_min, x_max, y_max, width, height
             )
             resampled = np.empty((merged_array.shape[0], height, width), dtype=merged_array.dtype)
-            rasterio.warp.reproject(
+            reproject(
                 merged_array, resampled,
                 src_transform=merged_transform,
                 src_crs=crs,
