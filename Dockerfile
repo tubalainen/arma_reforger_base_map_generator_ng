@@ -71,10 +71,30 @@ FROM python:3.13-slim-bookworm
 # what lets it use every core. The Overpass image has bzip2 but no parallel
 # implementation, so converting there burns an hour on a single thread while
 # the rest of the machine idles.
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    osmium-tool \
-    pbzip2 \
+#
+# apt-get upgrade first, because the base image lags the Debian security
+# archive. python:3.13-slim-bookworm is rebuilt on Docker's schedule, not
+# Debian's, so a published advisory can sit unapplied in it for days: v1.20.5
+# shipped zlib1g, libzstd1 and four libpam packages with fixable HIGHs
+# (CVE-2026-85091, CVE-2026-124851, CVE-2025-6020) that bookworm-security had
+# already fixed (DLA-4951-1, DLA-4946-1, DLA-4941-1). None of them is a package
+# this layer installs, so installing curl & co. never touched them.
+#
+# APT_REFRESH is the cache key that makes the upgrade mean anything. The build
+# uses the GitHub Actions layer cache, and without a changing key this layer
+# would be cached on its first build and never run again until the base image
+# digest moved - which is exactly the case it exists for. docker-publish.yml
+# passes the UTC date, so the layer re-runs at most once a day, and the build
+# and push steps share the value, so the pushed layer is still the tested one.
+# A local build without the argument behaves like a plain cached build.
+ARG APT_REFRESH=unset
+RUN echo "apt refresh key: ${APT_REFRESH}" \
+    && apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends \
+        curl \
+        osmium-tool \
+        pbzip2 \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get clean
 
