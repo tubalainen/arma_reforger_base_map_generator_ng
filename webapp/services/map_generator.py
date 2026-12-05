@@ -565,12 +565,12 @@ def step_process_roads(
     road_csv = export_roads_spline_csv(
         road_result, transformer=transformer, elevation_array=elevation_array,
     )
-    with open(output_dir / "roads_splines.csv", "w") as f:
+    with open(output_dir / "roads_splines.csv", "w", encoding="utf-8") as f:
         f.write(road_csv)
 
     # Export roads reference CSV for manual prefab setup in Workbench
     reference_csv = export_roads_reference_csv(road_result)
-    with open(output_dir / "roads_reference.csv", "w") as f:
+    with open(output_dir / "roads_reference.csv", "w", encoding="utf-8") as f:
         f.write(reference_csv)
 
     return road_result

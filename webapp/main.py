@@ -238,7 +238,7 @@ class GenerateRequest(BaseModel):
 async def index():
     """Serve the main web application page with cache-busting version."""
     # Read the HTML file and inject the version for cache busting
-    with open("static/index.html", "r") as f:
+    with open("static/index.html", "r", encoding="utf-8") as f:
         html_content = f.read()
 
     # Replace static file URLs with versioned URLs
