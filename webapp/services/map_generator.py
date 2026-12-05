@@ -1732,11 +1732,6 @@ async def run_generation(job: MapGenerationJob):
         )
         job.add_log("Map generation completed successfully!", "success")
 
-        # Schedule cleanup now that generation is complete
-        # This gives users the full retention time from completion, not from job creation
-        from main import schedule_cleanup, FILE_RETENTION_MINUTES
-        asyncio.create_task(schedule_cleanup(job.job_id, FILE_RETENTION_MINUTES))
-
     except Exception as e:
         logger.exception(f"[{job.job_id}] Generation failed: {e}")
         job.status = "failed"
@@ -1744,4 +1739,19 @@ async def run_generation(job: MapGenerationJob):
         job.close_timing()
         job.errors.append(str(e))
     finally:
+        # A cancelled job (CancelledError is not an Exception) would otherwise
+        # stay "running" for ever, and the output sweep never touches a
+        # running job's files (#282).
+        if job.status not in ("completed", "failed"):
+            job.status = "failed"
+            job.current_step = "Error: generation was cancelled"
+            job.errors.append("Generation was cancelled")
+        # Every terminal state gets its output deleted after the retention
+        # period, counted from the end of the job (#282). Failed jobs used to
+        # keep their partial output for ever.
+        try:
+            from services.output_cleanup import spawn_cleanup, FILE_RETENTION_MINUTES
+            spawn_cleanup(job.job_id, FILE_RETENTION_MINUTES)
+        except Exception as e:
+            logger.error(f"[{job.job_id}] Could not schedule output cleanup: {e}")
         current_job_var.reset(job_token)
