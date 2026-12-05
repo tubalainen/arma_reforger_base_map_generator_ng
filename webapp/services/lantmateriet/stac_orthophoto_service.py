@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import io
 import logging
 import math
@@ -53,6 +54,7 @@ import random
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import TimeoutError as FuturesTimeout
 from typing import Optional
 
 import httpx
@@ -367,6 +369,102 @@ def _quiet_rasterio_logging():
             logging.getLogger(name).setLevel(level)
 
 
+# Wall-clock cap for the whole COG merge: header opens, the parallel read and
+# the serial retries together. Past it the merge gives up and returns no data,
+# so the caller falls back to WMS or Sentinel-2 (#284).
+STAC_MERGE_TIMEOUT_S = 600.0
+
+
+def _drain(futures, deadline: float, on_result) -> bool:
+    """Hand each finished future to ``on_result`` until all are done or the
+    deadline passes. Returns True if the deadline passed first.
+
+    ``as_completed`` with a timeout is what makes the cap real: without one it
+    waits for ever when every in-flight call is stuck inside GDAL, and the
+    loop body — where the old cap was checked — never runs (#284).
+    """
+    try:
+        for fut in as_completed(futures, timeout=max(0.0, deadline - time.monotonic())):
+            on_result(fut)
+    except FuturesTimeout:
+        return True
+    return False
+
+
+@functools.lru_cache(maxsize=1)
+def _cpl_cleanup_tls():
+    """``CPLCleanupTLS`` from the GDAL library rasterio itself loaded, or None.
+
+    Loading the same file again returns the already-loaded module, so this is
+    rasterio's GDAL, not a second copy.
+    """
+    import ctypes
+    import ctypes.util
+    import glob
+
+    import rasterio
+
+    site = os.path.dirname(os.path.dirname(rasterio.__file__))
+    candidates = [
+        p for p in glob.glob(os.path.join(site, "rasterio.libs", "*"))
+        if "gdal" in os.path.basename(p).lower()
+    ]
+    system_gdal = ctypes.util.find_library("gdal")
+    if system_gdal:
+        candidates.append(system_gdal)
+    for candidate in candidates:
+        try:
+            return ctypes.CDLL(candidate).CPLCleanupTLS
+        except (OSError, AttributeError):
+            continue
+    logger.warning(
+        "STAC Bild: CPLCleanupTLS not found — GDAL thread-local state is left "
+        "to thread exit (see #284)"
+    )
+    return None
+
+
+def _gdal_cleanup_thread_local() -> None:
+    fn = _cpl_cleanup_tls()
+    if fn is not None:
+        fn()
+
+
+def _gdal_task(fn):
+    """Wrap a pool task that touches GDAL /vsicurl/ so it frees GDAL's
+    thread-local state before it returns.
+
+    The root cause of #284: a thread that has used /vsicurl/ hangs when it
+    EXITS. GDAL frees its thread-local state (curl handles among it) from the
+    thread-exit hook, and on Windows that hook runs under the loader lock,
+    where the cleanup deadlocks. The thread never finishes exiting and keeps
+    the loader lock, so every thread that starts or exits in the process
+    after it blocks too — which is why other jobs' warps stalled. Freeing
+    the state here, while the thread is still alive, leaves the exit hook
+    nothing to do. Reproduced on this project's Windows host against
+    dl1.lantmateriet.se: four header opens finished in 0.2 s and their
+    threads never exited; with this cleanup they exit at once.
+
+    It runs after every task, so a pool thread that exits at shutdown has
+    always cleaned up after its last task. GDAL re-creates the state on
+    demand for the next task on the same thread.
+    """
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            _gdal_cleanup_thread_local()
+    return run
+
+
+def _abandon_pool(pool: ThreadPoolExecutor, timed_out: bool) -> None:
+    """Shut a pool down. After a timeout, do not wait for the stuck threads:
+    that wait is the hang. They stay blocked in GDAL until it returns, if it
+    ever does; queued work is cancelled."""
+    pool.shutdown(wait=not timed_out, cancel_futures=True)
+
+
 class _MergeWatchdog:
     """Daemon thread that monitors merge progress and flags stalled tiles.
 
@@ -376,10 +474,11 @@ class _MergeWatchdog:
     the upstream server is silently rate-limiting and a connection
     just hangs.
 
-    Watchdog is purely observational: Python threads cannot be killed,
-    so a "stalled" tile keeps running until GDAL_HTTP_TIMEOUT (60s)
-    eventually trips. The watchdog surfaces the condition so the user
-    knows what's happening, not so we can preempt the read.
+    Watchdog is observational: Python threads cannot be killed, so a
+    "stalled" tile keeps running until GDAL returns. It surfaces the
+    condition so the user knows what's happening. The cap itself is enforced
+    by the merge's own deadline (``_drain``), not by this thread, which only
+    wakes every ``interval`` seconds.
     """
 
     def __init__(
@@ -525,6 +624,12 @@ def _gdal_vsicurl_env() -> dict:
             f"{lm_config.LANTMATERIET_CONFIG.username}:{lm_config.LANTMATERIET_CONFIG.password}"
         ),
         "GDAL_HTTP_TIMEOUT": "60",
+        # Abort a connection that never opens, or one that trickles: under
+        # LOW_SPEED_LIMIT bytes/s for LOW_SPEED_TIME seconds, curl gives up
+        # instead of holding the read (and its thread) open (#284).
+        "GDAL_HTTP_CONNECTTIMEOUT": "20",
+        "GDAL_HTTP_LOW_SPEED_TIME": "30",
+        "GDAL_HTTP_LOW_SPEED_LIMIT": "1024",
         # Disable directory listing — we know exactly which files we want
         "GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR",
         # Allow COG range reads on .tif/.tiff files
@@ -548,9 +653,17 @@ def _cog_merge_rgb(
     job=None,
     catalogue_gap: Optional[str] = None,
     allow_fillable_holes: bool = False,
+    merge_timeout_s: float = STAC_MERGE_TIMEOUT_S,
 ) -> tuple[Optional[np.ndarray], object]:
     """
     Open COG tiles via VSICURL and merge the RGB bands over the target bbox.
+
+    ``merge_timeout_s`` caps the whole merge — header opens, parallel read and
+    serial retries. Past it the merge returns ``(None, None)`` so the caller
+    falls back, and the stuck threads are left behind, not waited for (#284).
+    They and the dataset handles they hold are leaked until GDAL returns; a
+    handle another thread may still be reading is never closed, since closing
+    it under GDAL can crash the process.
 
     ``catalogue_gap`` is the caller's explanation of a coverage shortfall it
     already knows about from the search, quoted if the nodata gate rejects
@@ -599,6 +712,20 @@ def _cog_merge_rgb(
     workers = _default_workers()
     read_workers = _default_read_workers()
     max_serial_retries = _serial_retry_attempts()
+    deadline = time.monotonic() + merge_timeout_s
+
+    def _gave_up(stage: str) -> None:
+        logger.error(
+            f"STAC Bild: gave up {stage} after the {merge_timeout_s:.0f}s cap — "
+            f"stuck GDAL calls are left behind; falling back"
+        )
+        if job:
+            job.add_log(
+                f"Lantmäteriet orthophoto did not respond within "
+                f"{merge_timeout_s:.0f}s ({stage}) — falling back to another "
+                f"imagery source",
+                "warning",
+            )
 
     # --------------------------------------------------------------
     # 1. Parallel COG header opens
@@ -662,11 +789,38 @@ def _cog_merge_rgb(
             )
 
     open_start = time.monotonic()
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [pool.submit(_open_one, (i, h)) for i, h in enumerate(vsicurl_hrefs)]
-        for fut in as_completed(futures):
-            entry = fut.result()
-            open_results[entry[0]] = entry
+
+    def _take_open(fut) -> None:
+        entry = fut.result()
+        open_results[entry[0]] = entry
+
+    # No `with`: leaving a with-block waits for every thread, which is the
+    # hang this cap exists to escape (#284). The header opens are where the
+    # observed stall sat, and they used to have no cap at all.
+    open_pool = ThreadPoolExecutor(max_workers=workers)
+    open_timed_out = False
+    try:
+        futures = [open_pool.submit(_gdal_task(_open_one), (i, h)) for i, h in enumerate(vsicurl_hrefs)]
+        open_timed_out = _drain(futures, deadline, _take_open)
+    finally:
+        _abandon_pool(open_pool, open_timed_out)
+
+    if open_timed_out:
+        # Close only what finished opening: those handles are ours. A hung
+        # open owns nothing reachable from here.
+        for entry in open_results:
+            if entry is None:
+                continue
+            _, ds_for_merge, src_handle, _ = entry
+            for h in (ds_for_merge, src_handle):
+                if h is None:
+                    continue
+                try:
+                    h.close()
+                except Exception:
+                    pass
+        _gave_up("opening COG headers")
+        return None, None
 
     # Assemble in newest-first input order — "first wins" depends on it.
     datasets: list = []
@@ -761,8 +915,14 @@ def _cog_merge_rgb(
     # legitimately have no pixels in range stay None — same as before.
     results: list[Optional[tuple]] = [None] * len(datasets)
 
-    watchdog = _MergeWatchdog(len(datasets), job=job)
+    watchdog = _MergeWatchdog(
+        len(datasets), job=job,
+        total_timeout_seconds=max(0.0, deadline - time.monotonic()),
+    )
     watchdog.start()
+    # Set when the deadline passes with reads still running: those threads
+    # may be inside a dataset, so the handles must not be closed under them.
+    aborted = False
 
     # _read_tile_once returns one of three outcome tuples:
     #   ("ok",   idx, rs, re, cs, ce, buf, elapsed)
@@ -847,38 +1007,39 @@ def _cog_merge_rgb(
 
             failed_in_phase1: list[tuple[int, object]] = []
             phase1_ok = 0
-            with ThreadPoolExecutor(max_workers=read_workers) as pool:
+
+            def _take_read(fut) -> None:
+                nonlocal phase1_ok
+                outcome = fut.result()
+                kind = outcome[0]
+                idx = outcome[1]
+                if kind == "ok":
+                    results[idx] = outcome[1:]   # (idx, rs, re, cs, ce, buf, elapsed)
+                    watchdog.end_ok(idx)
+                    phase1_ok += 1
+                elif kind == "skip":
+                    # Doesn't overlap output — count as done, no fail.
+                    watchdog.end_ok(idx)
+                else:  # "fail"
+                    watchdog.end_attempt_fail(idx)
+                    failed_in_phase1.append(fut_to_idx_ds[fut])
+                    # One concise log line per failure replaces the
+                    # 5-15 lines of GDAL chatter we used to emit.
+                    logger.info(
+                        f"STAC Bild: tile {idx + 1} → phase 2 "
+                        f"({outcome[2]})"
+                    )
+
+            # No `with` — see the open phase (#284).
+            read_pool = ThreadPoolExecutor(max_workers=read_workers)
+            try:
                 fut_to_idx_ds = {
-                    pool.submit(_read_tile_once, (i, ds)): (i, ds)
+                    read_pool.submit(_gdal_task(_read_tile_once), (i, ds)): (i, ds)
                     for i, ds in enumerate(datasets)
                 }
-                for fut in as_completed(fut_to_idx_ds):
-                    if watchdog.timed_out:
-                        # Cancel still-pending futures; running ones will
-                        # finish on their own. Either way we stop draining.
-                        for pending in fut_to_idx_ds:
-                            if not pending.done():
-                                pending.cancel()
-                        break
-                    outcome = fut.result()
-                    kind = outcome[0]
-                    idx = outcome[1]
-                    if kind == "ok":
-                        results[idx] = outcome[1:]   # (idx, rs, re, cs, ce, buf, elapsed)
-                        watchdog.end_ok(idx)
-                        phase1_ok += 1
-                    elif kind == "skip":
-                        # Doesn't overlap output — count as done, no fail.
-                        watchdog.end_ok(idx)
-                    else:  # "fail"
-                        watchdog.end_attempt_fail(idx)
-                        failed_in_phase1.append(fut_to_idx_ds[fut])
-                        # One concise log line per failure replaces the
-                        # 5-15 lines of GDAL chatter we used to emit.
-                        logger.info(
-                            f"STAC Bild: tile {idx + 1} → phase 2 "
-                            f"({outcome[2]})"
-                        )
+                aborted = _drain(fut_to_idx_ds, deadline, _take_read)
+            finally:
+                _abandon_pool(read_pool, aborted)
 
             phase1_elapsed = time.monotonic() - phase1_start
             logger.info(
@@ -893,7 +1054,7 @@ def _cog_merge_rgb(
 
             # ----- Phase 2 — serial retry sweep with jittered backoff.
             permanent_failures = 0
-            if failed_in_phase1 and not watchdog.timed_out:
+            if failed_in_phase1 and not aborted:
                 phase2_start = time.monotonic()
                 logger.info(
                     f"STAC Bild: phase 2/2 — serial retry sweep "
@@ -907,42 +1068,58 @@ def _cog_merge_rgb(
                     )
 
                 recovered = 0
-                for idx, ds in failed_in_phase1:
-                    if watchdog.timed_out:
-                        break
-                    success = False
-                    for attempt in range(max_serial_retries):
-                        # Jittered linear backoff: 1.0–2.5s, 1.0–4.0s, 1.0–5.5s.
-                        # First attempt waits too — server needs to cool off
-                        # from Phase 1's load before we hit it again.
-                        sleep_for = 1.0 + random.uniform(0, 1.5 * (attempt + 1))
-                        time.sleep(sleep_for)
-                        outcome = _read_tile_once((idx, ds))
-                        if outcome[0] == "ok":
-                            results[idx] = outcome[1:]
-                            watchdog.end_ok(idx)
-                            recovered += 1
-                            success = True
-                            logger.info(
-                                f"STAC Bild: tile {idx + 1} recovered "
-                                f"(serial attempt {attempt + 1})"
+                # Each serial attempt runs on this one-thread pool so it can be
+                # waited on with a timeout: called inline, a stuck read would
+                # hold the merge past the cap (#284).
+                serial_pool = ThreadPoolExecutor(max_workers=1)
+                try:
+                    for idx, ds in failed_in_phase1:
+                        if time.monotonic() >= deadline:
+                            aborted = True
+                            break
+                        success = False
+                        for attempt in range(max_serial_retries):
+                            # Jittered linear backoff: 1.0–2.5s, 1.0–4.0s, 1.0–5.5s.
+                            # First attempt waits too — server needs to cool off
+                            # from Phase 1's load before we hit it again.
+                            sleep_for = 1.0 + random.uniform(0, 1.5 * (attempt + 1))
+                            time.sleep(min(sleep_for, max(0.0, deadline - time.monotonic())))
+                            try:
+                                outcome = serial_pool.submit(_gdal_task(_read_tile_once), (idx, ds)).result(
+                                    timeout=max(0.0, deadline - time.monotonic())
+                                )
+                            except FuturesTimeout:
+                                aborted = True
+                                break
+                            if outcome[0] == "ok":
+                                results[idx] = outcome[1:]
+                                watchdog.end_ok(idx)
+                                recovered += 1
+                                success = True
+                                logger.info(
+                                    f"STAC Bild: tile {idx + 1} recovered "
+                                    f"(serial attempt {attempt + 1})"
+                                )
+                                break
+                            elif outcome[0] == "skip":
+                                # Shouldn't normally happen on retry (overlap
+                                # is deterministic) but handle it cleanly.
+                                watchdog.end_ok(idx)
+                                success = True
+                                break
+                            else:
+                                watchdog.end_attempt_fail(idx)
+                        if aborted:
+                            break
+                        if not success:
+                            watchdog.end_perm_fail(idx)
+                            permanent_failures += 1
+                            logger.warning(
+                                f"STAC Bild: tile {idx + 1} permanently failed "
+                                f"after {max_serial_retries} serial retries"
                             )
-                            break
-                        elif outcome[0] == "skip":
-                            # Shouldn't normally happen on retry (overlap
-                            # is deterministic) but handle it cleanly.
-                            watchdog.end_ok(idx)
-                            success = True
-                            break
-                        else:
-                            watchdog.end_attempt_fail(idx)
-                    if not success:
-                        watchdog.end_perm_fail(idx)
-                        permanent_failures += 1
-                        logger.warning(
-                            f"STAC Bild: tile {idx + 1} permanently failed "
-                            f"after {max_serial_retries} serial retries"
-                        )
+                finally:
+                    _abandon_pool(serial_pool, aborted)
 
                 phase2_elapsed = time.monotonic() - phase2_start
                 logger.info(
@@ -959,10 +1136,8 @@ def _cog_merge_rgb(
                 # `permanent_failures` already initialised to 0 above.
                 pass
 
-            if watchdog.timed_out:
-                logger.error(
-                    "STAC Bild: aborting merge — watchdog wall-clock cap reached"
-                )
+            if aborted:
+                _gave_up("reading tile windows")
                 return None, None
 
             # ----- First-wins composite in newest-first input order.
@@ -982,6 +1157,11 @@ def _cog_merge_rgb(
         return None, None
     finally:
         watchdog.stop()
+        if aborted:
+            # A read may still be inside any of these datasets; closing one
+            # under GDAL can take the whole process down. Leak them instead.
+            datasets = []
+            source_handles = []
         # Close VRT wrappers before the DatasetReaders they wrap.
         for ds in datasets:
             if ds in source_handles:
