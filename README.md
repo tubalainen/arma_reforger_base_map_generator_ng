@@ -75,7 +75,7 @@ works worldwide through the global fallbacks.
 | Poland | GUGiK Geoportal WCS | 1 m | None |
 | Sweden | Lantmäteriet STAC Höjd | 1 m | Free account |
 | Finland | NLS WCS (korkeusmalli_2m) | 2 m | Free API key |
-| Denmark | Dataforsyningen WCS (DHM) | 0.4 m | Free token |
+| Denmark | Datafordeleren WCS (DHM) | 0.4 m | Free API key |
 | **Everywhere else** | AWS COP30 (Copernicus Open Data) | 30 m | **None** |
 
 Every country falls back to AWS COP30, then OpenTopography, SRTM and ALOS. Registration links,

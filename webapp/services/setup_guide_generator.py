@@ -1417,10 +1417,10 @@ about any file it does not recognise. You can safely ignore these warnings.
                 "[NLS open data licence]"
                 "(https://www.maanmittauslaitos.fi/en/opendata-licence-version1)."
             )
-        if _matches("Dataforsyningen"):
+        if _matches("Datafordeler"):
             attribution_lines.append(
-                "- **Dataforsyningen** (Denmark): open data via "
-                "[Dataforsyningen](https://dataforsyningen.dk/)."
+                "- **Klimadatastyrelsen DHM** (Denmark): open data via "
+                "[Datafordeleren](https://datafordeler.dk/)."
             )
         if _matches("GUGiK"):
             attribution_lines.append(

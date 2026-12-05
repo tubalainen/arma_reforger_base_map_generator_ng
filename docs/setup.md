@@ -94,7 +94,7 @@ OPENTOPOGRAPHY_API_KEY=your_key_here
 # Optional: country-specific high-res elevation (see API Keys section)
 LANTMATERIET_USERNAME=
 LANTMATERIET_PASSWORD=
-DATAFORSYNINGEN_TOKEN=
+DATAFORDELER_API_KEY=
 NLS_FINLAND_API_KEY=
 
 # Optional: container timezone so server logs match the browser UI
