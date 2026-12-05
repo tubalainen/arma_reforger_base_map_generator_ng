@@ -1,23 +1,32 @@
 # Python 3.13 on Debian 12 (bookworm).
 #
-# The interpreter version is bounded on both sides, by wheel availability
-# rather than by anything in the code. Every requirement has to resolve to a
-# manylinux wheel (see the builder stage below), and the only window where
-# they all do is 3.12-3.13.
+# The floor is set by wheel availability rather than by anything in the code:
+# every requirement has to resolve to a manylinux wheel (see the builder stage
+# below), and the oldest interpreter where they all do is 3.12. The ceiling is
+# a choice, not a constraint - see below.
 #
 # Below it: scipy and pyproj have stopped publishing cp311 wheels - scipy
 # 1.18.x and pyproj 3.8.x both declare Requires-Python >=3.12, which is what
 # left Dependabot #228 and #237 unmergeable on 3.11.
 #
-# Above it: numpy 2.2.1, rasterio 1.4.3 and scipy top out at cp313 and
-# publish nothing for cp314 or cp315, so a newer interpreter would force them
-# to compile in a stage that deliberately carries no compilers. Newer Python
-# is worse here, not better - that is why Dependabot #242 (3.15) was closed.
-# Check both ends before moving these lines.
+# Above it: nothing, as of the v1.20.6 bumps. numpy 2.2.1 and rasterio 1.4.3
+# did top out at cp313 and published nothing for cp314 or cp315, which is why
+# Dependabot #242 (3.15) was closed - a newer interpreter would have forced
+# them to compile in a stage that deliberately carries no compilers. numpy
+# 2.5.5 and rasterio 1.5.2 publish cp314 and cp315 manylinux wheels, and so do
+# scipy 1.18.1, pyproj 3.8.0 and Pillow 13.0.0, so the wheels no longer hold
+# the interpreter down.
+#
+# 3.13 stays anyway: one variable at a time. Moving it is now an ordinary
+# change to test on its own rather than something the wheels forbid, so give
+# it its own pull request, and check the wheel tags of every pin rather than
+# the version numbers.
 #
 # bookworm rather than trixie deliberately: one variable at a time. glibc
-# 2.36 satisfies Pillow 13's manylinux_2_28 wheels, Trivy reports the Debian
-# side of this image at 0, and the daily audit watches it.
+# 2.36 satisfies Pillow 13's manylinux_2_28 wheels. The Debian layer is not
+# assumed clean - the base image lags security.debian.org by days, so the
+# daily audit's Trivy scan of the published image is the only statement about
+# it worth trusting. Read that, not this comment.
 
 FROM python:3.13-slim-bookworm AS builder
 
@@ -62,10 +71,30 @@ FROM python:3.13-slim-bookworm
 # what lets it use every core. The Overpass image has bzip2 but no parallel
 # implementation, so converting there burns an hour on a single thread while
 # the rest of the machine idles.
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    osmium-tool \
-    pbzip2 \
+#
+# apt-get upgrade first, because the base image lags the Debian security
+# archive. python:3.13-slim-bookworm is rebuilt on Docker's schedule, not
+# Debian's, so a published advisory can sit unapplied in it for days: v1.20.5
+# shipped zlib1g, libzstd1 and four libpam packages with fixable HIGHs
+# (CVE-2026-85091, CVE-2026-124851, CVE-2025-6020) that bookworm-security had
+# already fixed (DLA-4951-1, DLA-4946-1, DLA-4941-1). None of them is a package
+# this layer installs, so installing curl & co. never touched them.
+#
+# APT_REFRESH is the cache key that makes the upgrade mean anything. The build
+# uses the GitHub Actions layer cache, and without a changing key this layer
+# would be cached on its first build and never run again until the base image
+# digest moved - which is exactly the case it exists for. docker-publish.yml
+# passes the UTC date, so the layer re-runs at most once a day, and the build
+# and push steps share the value, so the pushed layer is still the tested one.
+# A local build without the argument behaves like a plain cached build.
+ARG APT_REFRESH=unset
+RUN echo "apt refresh key: ${APT_REFRESH}" \
+    && apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends \
+        curl \
+        osmium-tool \
+        pbzip2 \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get clean
 

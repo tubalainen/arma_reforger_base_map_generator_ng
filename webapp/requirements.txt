@@ -7,13 +7,13 @@ python-multipart==0.0.32
 httpx==0.28.1
 
 # Scientific / numeric
-numpy==2.2.1
+numpy==2.5.5
 scipy==1.18.1
 Pillow==13.0.0
 edt==3.1.2  # Multi-threaded Euclidean distance transform
 
 # GIS libraries
-rasterio==1.4.3
+rasterio==1.5.2
 shapely==2.2.0
 pyproj==3.8.0
 # geojson was pinned here and never imported - the pipeline builds and
@@ -22,8 +22,8 @@ pyproj==3.8.0
 # PR #236. Nothing in the tree requires it transitively either.
 
 # Testing
-pytest==9.1.1
-pytest-asyncio==1.4.1
+pytest==9.2.0
+pytest-asyncio==1.5.0
 
 # Transitive dependencies, pinned on purpose
 # ---------------------------------------------------------------------------
@@ -32,7 +32,7 @@ pytest-asyncio==1.4.1
 # allows, and those floors still carry advisories even though pip installs
 # something newer. Pinning them makes the scan describe what actually ships
 # and makes the build reproducible.
-anyio==4.15.1          # via starlette, httpx
+anyio==4.16.0          # via starlette, httpx
 certifi==2026.10.23    # via httpx
 idna==3.20             # via httpx, anyio
 pygments==2.21.0       # via pytest
