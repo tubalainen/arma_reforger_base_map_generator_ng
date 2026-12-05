@@ -174,7 +174,10 @@ def fully_qualified_road_prefab(prefab_name: str) -> str | None:
 
 # Single source of truth for OSM highway → Enfusion road mapping.
 # Each row picks the closest Atlas 2 prefab for the OSM tag's typical
-# width and surface.
+# width and surface. The `surface` column is that *typical* surface, not the
+# road's: a road's surface is inferred per feature (explicit tag, country rule,
+# urban context), and this row's prefab is used only when it paints that
+# surface. Otherwise ROAD_PREFAB_BY_CLASS picks one that does (#266).
 OSM_ROAD_TAGS: dict[str, dict] = {
     # --- Motorway / trunk: widest asphalt ---
     "motorway":      {"width": 14,  "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_03"},
@@ -212,6 +215,26 @@ ROAD_ENFUSION_PREFAB: dict[str, str] = {
     k: v["enfusion_prefab"] for k, v in OSM_ROAD_TAGS.items()
 }
 
+# Road classification (#265)
+#
+# Every road is classified exactly once, by
+# services.road_processor.classify_road_features(), which stamps these two
+# properties on each feature. The surface-mask path and the spline path both
+# read the stamp, so the surface a road is painted with and the surface its
+# spline declares cannot disagree. Before #265 each path called
+# infer_road_surface() itself and fed it a different `is_in_urban`: the splines
+# a tag heuristic (always urban for residential/service/living_street), the
+# masks a polygon test — so untagged rural `service` roads shipped asphalt
+# splines over gravel paint.
+ROAD_SURFACE_PROP = "inferred_surface"
+ROAD_WIDTH_PROP = "inferred_width_m"
+
+# Land-use polygon types that make a road "urban" for surface inference: a road
+# is urban when the middle vertex of its line lies inside one of them.
+URBAN_LAND_USE_TYPES: tuple[str, ...] = (
+    "residential", "industrial", "commercial", "retail",
+)
+
 # Tolerance for the terrain-bounds test applied to road spline vertices.
 #
 # `roads.layer` has always dropped vertices outside the terrain with a 1 m
@@ -221,14 +244,27 @@ ROAD_ENFUSION_PREFAB: dict[str, str] = {
 # files cannot disagree about which vertices exist.
 ROAD_CLIP_MARGIN_M: float = 1.0
 
-# (surface, width_class) → Atlas 2 prefab. Used by road_processor when
-# OSM_ROAD_TAGS doesn't directly cover the highway type.
+# (surface, width_class) → Atlas 2 prefab. Used by road_processor whenever the
+# OSM_ROAD_TAGS prefab for a highway type paints a different surface than the
+# road was classified as (#266) — e.g. a gravel `residential` street — and for
+# highway types OSM_ROAD_TAGS does not cover. Every entry paints its key's
+# surface (PREFAB_SURFACE); a test holds that.
+#
+# Medium gravel (4–7 m) is RG_Road_Forest_01, decided on #266. Generator
+# widths, read from the vanilla prefabs (data007.pak,
+# Prefabs/WEGenerators/Roads/Dirt/*.et, `RoadWidth`, game 1.9):
+#   RG_Road_Forest_01   4.5 m  Type "Road Trail"   (also the "wide" choice —
+#                              the vanilla library has no wider gravel road)
+#   RG_TrailGravel_01   1.75 m Type Path
+#   RG_Road_Dirt_01     4 m,   RG_Road_Dirt_02 4.5 m,   RG_TrailDirt_01 1.75 m
+# so a 5 m named gravel street is a 4.5 m forest road, not a 1.75 m trail.
+# Narrow gravel (< 4 m) stays on the trail.
 ROAD_PREFAB_BY_CLASS: dict[tuple[str, str], str] = {
     ("asphalt", "wide"):    "RG_Road_Asphalt_E_03",
     ("asphalt", "medium"):  "RG_Road_Asphalt_E_01",
     ("asphalt", "narrow"):  "RG_Road_Asphalt_E_01_Narrow",
     ("gravel", "wide"):     "RG_Road_Forest_01",
-    ("gravel", "medium"):   "RG_TrailGravel_01",
+    ("gravel", "medium"):   "RG_Road_Forest_01",
     ("gravel", "narrow"):   "RG_TrailGravel_01",
     ("dirt", "wide"):       "RG_Road_Dirt_02",
     ("dirt", "medium"):     "RG_Road_Dirt_01",
@@ -327,8 +363,19 @@ def validate_road_prefab(name: str) -> str:
 # Roads are merged through a shared endpoint only when both fragments agree on
 # every property in this tuple, so a merged spline still maps to one prefab and
 # one width.
+#
+# The inferred surface is in the key too (#265). It carries the urban context
+# of each OSM way, which the raw tags do not: two untagged `service` fragments
+# either side of a residential boundary share every tag above but are
+# classified differently, and the masks paint them differently. Welding them
+# would give one spline a surface the masks only paint on half of it.
+# The inferred width is deliberately not in the key: fragments that differ
+# only in a width or lanes tag were stitched before #265 and still are (the
+# spline keeps the first fragment's width), so #161's continuous roads are
+# unchanged.
 ROAD_MERGE_KEY_PROPS: tuple[str, ...] = (
     "highway", "surface", "bridge", "tunnel", "ref", "name",
+    ROAD_SURFACE_PROP,
 )
 
 # Importance ranking — lower wins. A "huvudled" (main road) keeps its geometry

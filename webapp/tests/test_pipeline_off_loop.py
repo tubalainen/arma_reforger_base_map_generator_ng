@@ -37,6 +37,7 @@ MAP_GENERATOR = WEBAPP_DIR / "services" / "map_generator.py"
 # through asyncio.to_thread, never called directly from the coroutine.
 OFF_LOOP_CALLEES = {
     "step_generate_heightmap",
+    "step_classify_roads",
     "step_generate_surface_masks",
     "step_extract_features",
     "reproject_satellite_to_terrain_crs",

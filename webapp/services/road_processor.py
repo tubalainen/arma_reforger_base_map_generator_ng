@@ -19,7 +19,14 @@ from config import (
     ROAD_ENFUSION_PREFAB,
     validate_road_prefab,
 )
-from config.roads import ROAD_CLIP_MARGIN_M, ROAD_PREFAB_BY_CLASS
+from config.roads import (
+    PREFAB_SURFACE,
+    ROAD_CLIP_MARGIN_M,
+    ROAD_PREFAB_BY_CLASS,
+    ROAD_SURFACE_PROP,
+    ROAD_WIDTH_PROP,
+    URBAN_LAND_USE_TYPES,
+)
 from services.road_topology import build_road_network
 
 logger = logging.getLogger(__name__)
@@ -31,12 +38,6 @@ DEFAULT_ROAD_RULES = {
     "residential_rural_surface": "asphalt",
     "forest_road_surface": "gravel",
 }
-
-# Enfusion road prefab mapping by (surface, width_class).
-# v1.4.0 — Atlas 2 canonical names sourced from config.roads.ROAD_PREFAB_BY_CLASS.
-# Kept as a module-level alias so existing imports keep working.
-ENFUSION_ROAD_PREFABS = ROAD_PREFAB_BY_CLASS
-
 
 def infer_road_surface(
     highway_type: str,
@@ -153,12 +154,124 @@ def get_width_class(width: float) -> str:
         return "narrow"
 
 
+def _urban_polygon_index(land_use: Optional[dict]):
+    """STRtree over the urban land-use polygons, or None when there are none."""
+    from shapely.geometry import shape
+    from shapely.strtree import STRtree
+
+    polygons = []
+    for feature in (land_use or {}).get("features") or []:
+        if (feature.get("properties") or {}).get("type") not in URBAN_LAND_USE_TYPES:
+            continue
+        geom = feature.get("geometry") or {}
+        if geom.get("type") not in ("Polygon", "MultiPolygon") or not geom.get("coordinates"):
+            continue
+        try:
+            poly = shape(geom)
+            if not poly.is_valid:
+                poly = poly.buffer(0)
+        except Exception as exc:  # noqa: BLE001 - one bad polygon must not drop the rest
+            logger.debug(f"Skipping unreadable land-use polygon: {exc}")
+            continue
+        if not poly.is_empty:
+            polygons.append(poly)
+    return STRtree(polygons) if polygons else None
+
+
+def classify_road_features(
+    road_features: Optional[dict],
+    land_use: Optional[dict],
+    country_code: str,
+) -> dict:
+    """
+    Classify every road once and stamp the result on the feature (#265).
+
+    This is the single road classifier. Both consumers — the surface masks
+    (:func:`services.surface_mask_generator.generate_surface_masks`) and the
+    splines (:func:`process_roads`) — call it and then read only the stamped
+    ``inferred_surface`` / ``inferred_width_m`` properties, so a road's paint
+    and its spline cannot disagree.
+
+    Rules, which are the same for both consumers by construction:
+
+    * **Urban context** is a polygon test: a road is urban when the middle
+      vertex of its line lies inside a land-use polygon whose ``type`` is in
+      ``URBAN_LAND_USE_TYPES``. That is what the masks always did; the splines
+      used to treat every residential/service/living_street road as urban,
+      which made untagged rural farm roads asphalt splines over gravel paint.
+    * **Missing ``highway``** reads as ``unclassified``. A feature in the road
+      collection is a road; the splines already did this, the masks dropped it.
+    * **MultiLineString** is split into one LineString feature per part. The
+      splines used to skip it entirely, the masks painted only its first part.
+    * Anything that is not a line is dropped — neither consumer could use it.
+
+    Idempotent: a collection whose features are all stamped is returned as is,
+    so the pipeline can classify once up front (in WGS84, before the masks
+    project the features) and the consumers' own calls become no-ops.
+
+    Returns a new FeatureCollection; the input is not modified.
+    """
+    features = (road_features or {}).get("features") or []
+    if features and all(
+        ROAD_SURFACE_PROP in (f.get("properties") or {}) for f in features
+    ):
+        return road_features
+
+    from shapely.geometry import Point
+
+    index = _urban_polygon_index(land_use)
+
+    def _is_urban(coords: list) -> bool:
+        if index is None:
+            return False
+        mid = coords[len(coords) // 2]
+        return len(index.query(Point(mid[0], mid[1]), predicate="intersects")) > 0
+
+    classified = []
+    for feature in features:
+        geom = feature.get("geometry") or {}
+        gtype = geom.get("type")
+        coords = geom.get("coordinates") or []
+        if gtype == "LineString":
+            parts = [coords]
+        elif gtype == "MultiLineString":
+            parts = list(coords)
+        else:
+            continue
+
+        props = dict(feature.get("properties") or {})
+        highway = props.get("highway") or "unclassified"
+        props["highway"] = highway
+        for part in parts:
+            if not part or len(part) < 2:
+                continue
+            surface = infer_road_surface(
+                highway, props.get("surface") or "", country_code,
+                is_in_forest=False,
+                is_in_urban=_is_urban(part),
+            )
+            width = infer_road_width(
+                highway, props.get("width") or "", props.get("lanes") or "", surface,
+            )
+            part_props = dict(props)
+            part_props[ROAD_SURFACE_PROP] = surface
+            part_props[ROAD_WIDTH_PROP] = width
+            classified.append({
+                "type": "Feature",
+                "geometry": {"type": "LineString", "coordinates": part},
+                "properties": part_props,
+            })
+
+    return {**(road_features or {"type": "FeatureCollection"}), "features": classified}
+
+
 def process_roads(
     road_features: dict,
     country_code: str,
     terrain_origin: tuple = (0, 0),
     terrain_bounds: Optional[dict] = None,
     job = None,
+    land_use: Optional[dict] = None,
 ) -> dict:
     """
     Process OSM road features into Enfusion-ready spline data.
@@ -169,10 +282,14 @@ def process_roads(
         terrain_origin: (x, y) origin offset for terrain coordinates
         terrain_bounds: Bounding box for coordinate transformation
         job: Optional MapGenerationJob for logging
+        land_use: Land-use polygons, for the urban test in
+            :func:`classify_road_features`. Unused when the roads arrive
+            already classified, which is how the pipeline calls this.
 
     Returns:
         Dict with processed road data including spline points and prefab mapping
     """
+    road_features = classify_road_features(road_features, land_use, country_code)
     if not road_features or not road_features.get("features"):
         return {"roads": [], "stats": {"total": 0, "by_surface": {}, "by_type": {}}}
 
@@ -205,27 +322,25 @@ def process_roads(
         if len(coords) < 2:
             continue
 
-        highway_type = props.get("highway", "unclassified")
-        osm_surface = props.get("surface", "")
-        osm_width = props.get("width", "")
-        osm_lanes = props.get("lanes", "")
+        highway_type = props["highway"]
         is_bridge = props.get("bridge", "no") == "yes"
         is_tunnel = props.get("tunnel", "no") == "yes"
 
-        # Infer surface and width
-        surface = infer_road_surface(
-            highway_type, osm_surface, country_code,
-            is_in_forest=False,
-            is_in_urban=highway_type in ("residential", "service", "living_street"),
-        )
-        width = infer_road_width(highway_type, osm_width, osm_lanes, surface)
+        # Surface and width come from the one classifier the masks also read
+        # (#265) — never inferred again here.
+        surface = props[ROAD_SURFACE_PROP]
+        width = props[ROAD_WIDTH_PROP]
         width_class = get_width_class(width)
 
-        # Get Enfusion prefab (try config first, then (surface, width-class)
-        # lookup against the Atlas 2 catalogue in config.roads).
+        # The prefab follows the surface (#266). OSM_ROAD_TAGS picks the class
+        # of road within a surface (motorway vs tertiary asphalt), but it holds
+        # one static surface per highway type, so on its own it gave gravel
+        # roads an asphalt mesh with dashed centre lines. Keep its choice only
+        # when that prefab paints the surface this road was classified as;
+        # otherwise pick by (surface, width class).
         prefab = ROAD_ENFUSION_PREFAB.get(highway_type)
-        if not prefab:
-            prefab = ENFUSION_ROAD_PREFABS.get((surface, width_class))
+        if PREFAB_SURFACE.get(prefab) != surface:
+            prefab = ROAD_PREFAB_BY_CLASS.get((surface, width_class))
         # Snap to a known-good Atlas 2 prefab so we never write a fabricated
         # name that fails to resolve in Workbench.
         prefab = validate_road_prefab(prefab or "")

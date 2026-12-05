@@ -38,7 +38,8 @@ from config.enfusion import (
     SURFACE_IMPORT_ORDER,
 )
 from services.heightmap_generator import rasterize_features_to_mask
-from services.road_processor import infer_road_surface, infer_road_width
+from config.roads import ROAD_SURFACE_PROP, ROAD_WIDTH_PROP
+from services.road_processor import classify_road_features
 from services.utils.parallel import parallel_gaussian_filter, parallel_edt
 from services.utils.rasterize import rasterize_lines_per_feature_width
 
@@ -129,6 +130,71 @@ def slope_ramp_mask(
         return (slope_deg >= start_deg).astype(np.float32)
 
     return np.clip((slope_deg - start_deg) / (full_deg - start_deg), 0.0, 1.0)
+
+
+# ---------------------------------------------------------------------------
+# Float weights -> uint8 masks
+# ---------------------------------------------------------------------------
+
+def quantize_masks_to_uint8(
+    weights: list[np.ndarray],
+    chunk_pixels: int = 1 << 20,
+) -> list[np.ndarray]:
+    """
+    Round stacked surface weights to uint8 so each pixel keeps its total (#270).
+
+    Largest-remainder rounding across the stack: every value is the floor or
+    the ceiling of ``255 * weight``, and the ceilings go to the largest
+    fractional parts (ties to the earlier mask in ``weights``, so the result is
+    deterministic) until the pixel's values add up to ``round(255 * sum)``.
+    Where the weights sum to 1.0 — every land pixel — the masks therefore sum
+    to exactly 255; where they are all 0 — water — they stay 0.
+
+    Truncating each mask on its own, as this replaced, lost up to one count per
+    surface sharing the pixel: on SE_59N_16E 47% of land pixels summed to
+    247–254, and Enfusion fills the shortfall with the project's default
+    surface.
+
+    A channel whose weight is exactly 0 never receives a count: rounding never
+    paints a surface where it has no weight. (The guard below is defensive:
+    the number of positive fractional parts is always at least the shortfall.)
+    Rounding up can still lift a value just under the block-count threshold
+    (``BLOCK_SURFACE_THRESHOLD``) over it; on the reference maps the number of
+    over-full blocks did not change.
+    Works on about ``chunk_pixels`` pixels at a time, and only the pixels that
+    are short are ranked, to keep a 16384² map's working set small.
+    """
+    if not weights:
+        return []
+    h, w = weights[0].shape
+    n = len(weights)
+    out = [np.empty((h, w), dtype=np.uint8) for _ in range(n)]
+    chunk_rows = max(1, chunk_pixels // max(1, w))
+    channel = np.arange(n)
+    for r0 in range(0, h, chunk_rows):
+        r1 = min(h, r0 + chunk_rows)
+        scaled = np.stack(
+            [np.clip(np.asarray(wt[r0:r1], dtype=np.float64), 0.0, 1.0) for wt in weights],
+            axis=-1,
+        ).reshape(-1, n)
+        scaled *= 255.0
+        counts = np.floor(scaled)
+        short = np.rint(scaled.sum(axis=1)) - counts.sum(axis=1)
+        need = np.flatnonzero(short > 0)
+        if need.size:
+            remainder = scaled[need] - counts[need]
+            # Rank each channel's remainder within its pixel, largest first;
+            # a stable sort sends ties to the earlier mask.
+            order = np.argsort(-remainder, axis=1, kind="stable")
+            rank = np.empty_like(order)
+            np.put_along_axis(rank, order, channel[np.newaxis, :], axis=1)
+            bump = (rank < short[need][:, np.newaxis]) & (remainder > 0.0)
+            counts[need] += bump
+        np.clip(counts, 0.0, 255.0, out=counts)
+        counts = counts.reshape(r1 - r0, w, n)
+        for i in range(n):
+            out[i][r0:r1] = counts[..., i]
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -411,10 +477,14 @@ def generate_surface_masks(
     8. Sand (beaches, shorelines, underwater seabed)
     9. Water edge (near-water transition zone)
 
-    The masks are mutually normalized: at every pixel, all mask values
-    sum to exactly 255, ensuring clean Enfusion import regardless of order.
-    Block saturation (max 5 surfaces per 33x33 block) is enforced via
-    auto-merge of the weakest surface in each violating block.
+    The masks are mutually normalized: at every land pixel, all mask values
+    sum to exactly 255 (water pixels are 0 in every mask), ensuring clean
+    Enfusion import regardless of order. That holds for the masks as rounded;
+    two later steps can take a surface away from a pixel, and Enfusion then
+    fills that share with the project's default surface: block saturation
+    (max 5 surfaces per 33x33 block) is enforced by zeroing the weakest
+    surface in each violating block, and a mask with too little coverage is
+    not written.
 
     Args:
         elevation: DEM numpy array.
@@ -548,12 +618,6 @@ def generate_surface_masks(
     # Deciduous = all forest minus coniferous
     deciduous_binary = forest_binary & ~coniferous_binary
 
-    # All road surface bitmaps (asphalt / gravel / dirt-roads) are built
-    # later, after `urban_binary` is rasterized, so the per-feature surface
-    # classifier can consult the urban polygons to decide whether context-
-    # dependent highway types (residential / service / cycleway /
-    # unclassified) end up as asphalt vs gravel. See below.
-
     # Water bodies (for sand/shoreline transition)
     if job:
         job.progress = 66
@@ -568,82 +632,34 @@ def generate_surface_masks(
         filter_tags={"type": ["farmland", "farmyard", "allotments", "orchard"]},
     )
 
-    # Urban polygons — used solely as context input to the road-surface
-    # classifier so the asphalt mask agrees with road_processor's spline
-    # classification (residential/service/cycleway → asphalt inside urban
-    # polygons, gravel outside). Pre-v1.2.5 the urban polygons themselves
-    # (plus all building footprints) were painted as ~50% asphalt, which
-    # produced large rectangular asphalt patches in residential areas with
-    # no actual roads (issue #55). They are no longer painted directly.
-    urban_binary = _rasterize_polygons(
-        osm_data.get("land_use"), bounds, w, h,
-        filter_tags={"type": ["residential", "industrial", "commercial", "retail"]},
-    )
-
-    # Road surfaces — rasterize each feature at its own width (matching the
-    # per-feature width used by road_processor when emitting splines) and
-    # classify surface using the same infer_road_surface() helper so each
-    # road surface mask follows exactly the same road set as the splines.
+    # Road surfaces — rasterize each feature at its own width, with the surface
+    # the one road classifier stamped on it (#265). road_processor reads the
+    # same stamp for the splines, so each OSM road ends up in exactly the mask
+    # that matches its exported spline surface. The pipeline classifies once,
+    # up front, before the features are projected; this call is then a no-op
+    # and only does the work for callers that pass raw roads.
     #
-    # Pre-v1.5.11 only the asphalt mask used this per-feature pipeline;
-    # gravel was built from a fixed `highway in {track,path,footway,bridleway}`
-    # filter which dropped the dominant Swedish-rural case (`highway=service`
-    # with `surface=gravel|unpaved|compacted` — 58 of 78 features in the
-    # tyqklRtexhHYt0o8 export) and dirt-roads weren't rendered at all (only
-    # farmland polygons were). Now all three road surfaces (asphalt, gravel,
-    # dirt) classify each feature through `infer_road_surface()` and share
-    # the same width function, so each OSM road ends up in exactly the mask
-    # that matches its exported spline surface.
+    # Urban polygons are no longer rasterized here. Pre-v1.2.5 they (plus all
+    # building footprints) were painted as ~50% asphalt, which produced large
+    # rectangular asphalt patches in residential areas with no actual roads
+    # (issue #55); since then they only fed the road classifier, which now
+    # tests them as vectors.
     logger.info("Rasterizing road network (per-feature widths)...")
     if job:
         job.progress = 64
 
-    def _line_midpoint_in_urban(coords: list) -> bool:
-        if not coords or len(coords) < 2:
-            return False
-        mid_lng, mid_lat = coords[len(coords) // 2]
-        west, south, east, north = bounds
-        if not (west <= mid_lng <= east and south <= mid_lat <= north):
-            return False
-        px = int((mid_lng - west) / (east - west) * w)
-        py = int((north - mid_lat) / (north - south) * h)
-        px = max(0, min(w - 1, px))
-        py = max(0, min(h - 1, py))
-        return bool(urban_binary[py, px])
+    roads_collection = classify_road_features(
+        osm_data.get("roads") or {"features": []},
+        osm_data.get("land_use"),
+        country_code,
+    )
 
-    def _classify_road_feature(feature: dict) -> str | None:
-        """Return inferred surface ('asphalt' | 'gravel' | 'dirt') or None for non-roads."""
-        geom = feature.get("geometry", {})
-        if geom.get("type") not in ("LineString", "MultiLineString"):
-            return None
-        props = feature.get("properties", {})
-        highway = props.get("highway", "")
-        if not highway:
-            return None
-        coords = geom.get("coordinates", [])
-        if geom.get("type") == "MultiLineString":
-            coords = coords[0] if coords else []
-        is_urban = _line_midpoint_in_urban(coords)
-        return infer_road_surface(
-            highway_type=highway,
-            osm_surface=props.get("surface", ""),
-            country_code=country_code,
-            is_in_forest=False,
-            is_in_urban=is_urban,
-        )
+    def _road_surface(feature: dict) -> str | None:
+        return (feature.get("properties") or {}).get(ROAD_SURFACE_PROP)
 
     def _feature_buffer_px(feature: dict) -> int:
-        props = feature.get("properties", {})
-        surface = _classify_road_feature(feature) or "gravel"
-        width_m = infer_road_width(
-            highway_type=props.get("highway", ""),
-            osm_width=props.get("width", ""),
-            osm_lanes=props.get("lanes", ""),
-            surface=surface,
-        )
+        width_m = float((feature.get("properties") or {})[ROAD_WIDTH_PROP])
         return max(1, int(round((width_m / 2.0) / cell_size_m)))
-
-    roads_collection = osm_data.get("roads") or {"features": []}
 
     asphalt_binary = rasterize_lines_per_feature_width(
         roads_collection,
@@ -651,7 +667,7 @@ def generate_surface_masks(
         height=h,
         bbox_wgs84=bounds,
         buffer_px_fn=_feature_buffer_px,
-        filter_fn=lambda f: _classify_road_feature(f) == "asphalt",
+        filter_fn=lambda f: _road_surface(f) == "asphalt",
     ).astype(bool)
 
     gravel_binary = rasterize_lines_per_feature_width(
@@ -660,7 +676,7 @@ def generate_surface_masks(
         height=h,
         bbox_wgs84=bounds,
         buffer_px_fn=_feature_buffer_px,
-        filter_fn=lambda f: _classify_road_feature(f) == "gravel",
+        filter_fn=lambda f: _road_surface(f) == "gravel",
     ).astype(bool)
 
     dirt_roads_binary = rasterize_lines_per_feature_width(
@@ -669,7 +685,7 @@ def generate_surface_masks(
         height=h,
         bbox_wgs84=bounds,
         buffer_px_fn=_feature_buffer_px,
-        filter_fn=lambda f: _classify_road_feature(f) == "dirt",
+        filter_fn=lambda f: _road_surface(f) == "dirt",
     ).astype(bool)
 
     # =========================================================================
@@ -709,8 +725,14 @@ def generate_surface_masks(
         return soft_edge_mask(asphalt_binary, transition_px=2)
 
     def _compute_gravel():
-        """Gravel/unpaved roads."""
-        return soft_edge_mask(gravel_binary, transition_px=2) * 0.8
+        """Gravel/unpaved roads.
+
+        Full weight on the road, like asphalt and dirt (decided on #271). It
+        used to be scaled by 0.8, so even on open ground a gravel road was an
+        80/20 blend with grass on its own centreline. The soft edge is
+        soft_edge_mask's job.
+        """
+        return soft_edge_mask(gravel_binary, transition_px=2)
 
     def _compute_crop():
         """Agricultural land: farmland polygons (farmland, farmyard, allotments, orchard)."""
@@ -794,6 +816,19 @@ def generate_surface_masks(
     sand_float[water_mask_bool] = 0
     water_edge_float[water_mask_bool] = 0
 
+    # Roads win their own footprint (#271). Land cover is cleared under a road
+    # in proportion to the road's weight there, before the normalisation
+    # below. Without this a gravel road through a forest kept pine floor at
+    # 1.0 on its centreline and normalisation split the pixel 0.44 gravel /
+    # 0.56 pine floor — the road was a minority surface on its own line. Every
+    # land-cover mask competes, not just forest: crop, rock, sand and the water
+    # edge all did the same. Roads still share a pixel with each other at
+    # junctions, proportionally, as before.
+    road_cover = np.maximum(np.maximum(asphalt_float, gravel_float), dirt_float)
+    under_road = 1.0 - road_cover
+    for cover in (rock_float, forest_float, pine_float, crop_float, sand_float, water_edge_float):
+        cover *= under_road
+
     # Stack all non-grass masks
     mask_stack = np.stack([
         rock_float, forest_float, pine_float, asphalt_float,
@@ -837,21 +872,34 @@ def generate_surface_masks(
         job.add_log("Saving surface mask files...")
         job.progress = 72
 
-    def to_uint8(f: np.ndarray) -> np.ndarray:
-        return np.clip(f * 255, 0, 255).astype(np.uint8)
-
-    mask_arrays = {
-        "grass": to_uint8(grass_float),
-        "forest_floor": to_uint8(forest_float),
-        "pine_floor": to_uint8(pine_float),
-        "asphalt": to_uint8(asphalt_float),
-        "gravel": to_uint8(gravel_float),
-        "crop": to_uint8(crop_float),
-        "dirt": to_uint8(dirt_float),
-        "rock": to_uint8(rock_float),
-        "sand": to_uint8(sand_float),
-        "water_edge": to_uint8(water_edge_float),
+    # Rounded together, not one mask at a time, so the masks sum to exactly
+    # 255 on every land pixel (#270). The block merge and the save threshold
+    # below can still take a surface away from a pixel; Enfusion fills that
+    # share with the project's default surface.
+    mask_floats = {
+        "grass": grass_float,
+        "forest_floor": forest_float,
+        "pine_floor": pine_float,
+        "asphalt": asphalt_float,
+        "gravel": gravel_float,
+        "crop": crop_float,
+        "dirt": dirt_float,
+        "rock": rock_float,
+        "sand": sand_float,
+        "water_edge": water_edge_float,
     }
+    # Ties between equal fractional parts go to the earlier mask, so the order
+    # is a priority: roads first — a road edge pixel is an exact 0.5/0.5 split
+    # with the cover beside it, and the road keeps its footprint (#271) — and
+    # grass, the complement, last.
+    tie_order = [
+        "asphalt", "gravel", "dirt", "rock", "forest_floor", "pine_floor",
+        "crop", "sand", "water_edge", "grass",
+    ]
+    rounded = dict(zip(
+        tie_order, quantize_masks_to_uint8([mask_floats[n] for n in tie_order]),
+    ))
+    mask_arrays = {name: rounded[name] for name in mask_floats}
 
     # =========================================================================
     # Step 6: Block saturation check and auto-merge
