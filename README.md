@@ -1,3 +1,5 @@
+<img src="webapp/static/images/logo-512.png" width="112" alt="Arma Reforger Base Map Generator logo">
+
 # Arma Reforger Base Map Generator
 
 **Draw an area on a map, get an Enfusion-ready terrain package.** This tool builds realistic
