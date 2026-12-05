@@ -191,11 +191,19 @@ docker compose down -v && docker compose build --no-cache && docker compose up -
 docker compose down -v && docker compose build --no-cache && docker compose up -d && docker compose logs -f
 ```
 
-### Issue: Denmark (Dataforsyningen) elevation returns "Unsupported FORMAT value"
+### Issue: Denmark elevation falls back to 30 m (403 Forbidden from Dataforsyningen)
+
+**Symptoms**: Logs show `HTTP error fetching elevation from Denmark: 403` for `api.dataforsyningen.dk/dhm_wcs_DAF`, then a fallback to Copernicus 30 m.
+
+**Cause**: Dataforsyningen closed `dhm_wcs_DAF` in its 2026-11-30 platform move. The DHM terrain model now comes from Datafordeleren, which takes an API key instead of the old token.
+
+**Solution**: Create a free API key at [portal.datafordeler.dk](https://portal.datafordeler.dk/) (create a user, add an IT-system, then IT-system → API-Keys → Opret) and set `DATAFORDELER_API_KEY` in `.env`. `DATAFORSYNINGEN_TOKEN` is no longer read. A new key can return `401 Unrecognized Authentication key` for about 15 minutes after it is created.
+
+### Issue: Denmark elevation returns "Unsupported FORMAT value"
 
 **Symptoms**: Logs show `WCS 1.0.0 returned XML error: Unsupported FORMAT value`.
 
-**Cause**: The Dataforsyningen DHM WCS only supports `FORMAT=GTiff` — not `image/tiff`. Earlier versions of the application used the wrong format string.
+**Cause**: The DHM WCS only supports `FORMAT=GTiff` — not `image/tiff`. Earlier versions of the application used the wrong format string.
 
 **Solution**: This is now fixed. Rebuild to pick up the corrected format:
 ```bash

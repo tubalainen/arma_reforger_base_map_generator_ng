@@ -602,7 +602,7 @@ async function updateDataSourcesDisplay(countries, primaryCountry) {
     const countryNames = {
         'SE': 'Sweden (Lantmateriet)',
         'NO': 'Norway (Kartverket)',
-        'DK': 'Denmark (Dataforsyningen)',
+        'DK': 'Denmark (Datafordeleren)',
         'FI': 'Finland (NLS/MML)',
         'EE': 'Estonia (Maa-amet)',
         'LV': 'Latvia (LGIA)',

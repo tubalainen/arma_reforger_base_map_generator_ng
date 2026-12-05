@@ -138,7 +138,7 @@ async def _wcs_request_with_retry(
             raise
         except Exception as e:
             last_exception = e
-            logger.error(f"WCS request failed with exception: {e}")
+            logger.error(f"WCS request failed with exception: {_sanitize_url(str(e))}")
             raise
 
     # If we get here, all retries were exhausted
@@ -205,7 +205,7 @@ async def fetch_elevation_wcs_1_0(
     auth_params: dict | None = None,
     format: str = "image/tiff",
 ) -> bytes:
-    """Fetch elevation via WCS 1.0.0 (e.g. Norway Kartverket, Denmark Dataforsyningen)."""
+    """Fetch elevation via WCS 1.0.0 (e.g. Norway Kartverket, Denmark Datafordeleren)."""
     params = {
         "SERVICE": "WCS",
         "VERSION": "1.0.0",
@@ -257,7 +257,7 @@ async def fetch_elevation_wcs_1_1(
     height: int,
     auth_params: dict | None = None,
 ) -> bytes:
-    """Fetch elevation via WCS 1.1.1 (e.g. Denmark Dataforsyningen)."""
+    """Fetch elevation via WCS 1.1.1."""
     params = {
         "service": "WCS",
         "version": "1.1.1",
@@ -879,14 +879,14 @@ async def fetch_elevation_for_country(
     if config.auth_type == "token":
         token = os.environ.get(config.auth_env_var, "")
         if token:
-            auth_params["token"] = token
+            auth_params[config.auth_param or "token"] = token
         else:
             logger.warning(f"No token configured for {config.name} ({config.auth_env_var})")
             return None
     elif config.auth_type == "api_key":
         api_key = os.environ.get(config.auth_env_var, "")
         if api_key:
-            auth_params["api-key"] = api_key
+            auth_params[config.auth_param or "api-key"] = api_key
         else:
             logger.warning(f"No API key configured for {config.name} ({config.auth_env_var})")
             return None
@@ -1014,7 +1014,7 @@ async def fetch_elevation_for_country(
             logger.error(f"Response body: {e.response.text[:500]}")
         return None
     except Exception as e:
-        logger.error(f"Error fetching elevation from {config.name}: {e}")
+        logger.error(f"Error fetching elevation from {config.name}: {_sanitize_url(str(e))}")
         return None
 
 

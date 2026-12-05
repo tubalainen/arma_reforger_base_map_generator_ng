@@ -27,7 +27,7 @@ from config.countries import (
 from config.elevation import (
     CountryElevationConfig, ELEVATION_CONFIGS, EU_DEM_CONFIG, ELEVATION_FETCH_PAD_M,
     OPENTOPOGRAPHY_API_KEY,
-    DATAFORSYNINGEN_TOKEN, NLS_FINLAND_API_KEY,
+    DATAFORDELER_API_KEY, NLS_FINLAND_API_KEY,
 )
 
 # Lantmäteriet (Sweden)

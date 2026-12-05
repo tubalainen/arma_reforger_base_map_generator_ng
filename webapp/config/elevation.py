@@ -16,6 +16,9 @@ class CountryElevationConfig:
     resolution_m: float = 1.0
     auth_type: str = "none"  # "none", "token", "api_key", "basic"
     auth_env_var: str = ""
+    # Query-parameter name the credential is sent as. Empty means the auth_type
+    # default ("token" for token, "api-key" for api_key).
+    auth_param: str = ""
     supports_scalesize: bool = True  # Whether WCS 2.0.1 server supports SCALESIZE parameter
     max_request_size: int = 8192  # Maximum raster width/height the API can handle
     max_area_m: int = 0  # Maximum SUBSET area per axis in metres (0 = no limit). Requests exceeding this are chunked.
@@ -66,20 +69,24 @@ ELEVATION_CONFIGS: dict[str, CountryElevationConfig] = {
     "DK": CountryElevationConfig(
         name="Denmark",
         api_type="wcs",
-        endpoint="https://api.dataforsyningen.dk/dhm_wcs_DAF",
+        # Datafordeleren's DHM WCS. Dataforsyningen's dhm_wcs_DAF closed in the
+        # 2026-11-30 platform move (#279) and the old token no longer works.
+        # Verified 2026-12-05 by DescribeCoverage: dhm_terraen, 0.4 m grid,
+        # EPSG:25832 native and response CRS, GTiff the only format.
+        endpoint="https://wcs.datafordeler.dk/DHMNedboer/dhm_wcs/1.0.0/WCS",
         version="1.0.0",
         coverage_id="dhm_terraen",
         native_crs="EPSG:25832",
         resolution_m=0.4,
-        auth_type="token",
-        auth_env_var="DATAFORSYNINGEN_TOKEN",
-        format="GTiff",  # Verified from DescribeCoverage: only supported format is "GTiff" (not "image/tiff")
+        auth_type="api_key",
+        auth_env_var="DATAFORDELER_API_KEY",
+        auth_param="apikey",  # Datafordeler API key, sent as ?apikey=
+        format="GTiff",  # Only format DescribeCoverage lists (not "image/tiff")
         max_request_size=8192,  # Conservative limit for 0.4m data; 8192px = ~3.2km per axis
-        # The Dataforsyningen WCS upstream has a ~10s proxy timeout. A single
-        # 5km+ request over 0.4m native data (>200M source pixels) reliably
-        # returns 504 Gateway Timeout — see GitHub issue #42. Chunk to 2 km
-        # per axis (matches Norway's NHM-DTM at 1m) so each tile's server
-        # work stays within the timeout window.
+        # The response is uncompressed float32: a 3.2 km native tile is 256 MB
+        # and took 73 s on 2026-12-05. The old Dataforsyningen proxy also cut
+        # requests at ~10 s (#42). Chunk to 2 km per axis (~100 MB, ~30 s) so
+        # each tile stays well inside the 120 s client timeout.
         max_area_m=2000,
     ),
     "SE": CountryElevationConfig(
@@ -133,6 +140,6 @@ ELEVATION_FETCH_PAD_M = 100.0
 
 # API keys (from environment)
 OPENTOPOGRAPHY_API_KEY = os.getenv("OPENTOPOGRAPHY_API_KEY", "")
-DATAFORSYNINGEN_TOKEN = os.getenv("DATAFORSYNINGEN_TOKEN", "")
+DATAFORDELER_API_KEY = os.getenv("DATAFORDELER_API_KEY", "")
 NLS_FINLAND_API_KEY = os.getenv("NLS_FINLAND_API_KEY", "")
 # Note: Lantmäteriet uses basic auth (username/password) — see config/lantmateriet.py

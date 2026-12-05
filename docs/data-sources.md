@@ -14,7 +14,7 @@ The application uses a **smart fallback system**: it tries the country-specific 
 | Norway | Kartverket WCS (NHM-DTM) | 1 m | No | AWS COP30 (30m) |
 | Estonia | Maa-amet WCS | 1 m | No | AWS COP30 (30m) |
 | Finland | NLS WCS (korkeusmalli_2m) | 2 m | Free API key | AWS COP30 (30m) |
-| Denmark | Dataforsyningen WCS (DHM) | 0.4 m | Free token | AWS COP30 (30m) |
+| Denmark | Datafordeleren WCS (DHM) | 0.4 m | Free API key | AWS COP30 (30m) |
 | Sweden | Lantmäteriet STAC Höjd | 1 m | Free (basic auth) | AWS COP30 (30m) |
 | Poland | GUGiK Geoportal WCS | 1 m | No | AWS COP30 (30m) |
 | Latvia | (no national WCS yet) | — | — | AWS COP30 (30m) |
@@ -56,7 +56,7 @@ elevation data:
 | Country | Registration URL | Env Variable |
 |---------|-----------------|-------------|
 | Finland | [maanmittauslaitos.fi](https://www.maanmittauslaitos.fi/en/rajapinnat/api-avaimen-ohje) | `NLS_FINLAND_API_KEY` |
-| Denmark | [dataforsyningen.dk](https://dataforsyningen.dk/) | `DATAFORSYNINGEN_TOKEN` |
+| Denmark | [portal.datafordeler.dk](https://portal.datafordeler.dk/): user → IT-system → API-Keys → Opret | `DATAFORDELER_API_KEY` |
 | Sweden | [apimanager.lantmateriet.se](https://apimanager.lantmateriet.se/) | `LANTMATERIET_USERNAME` + `LANTMATERIET_PASSWORD` |
 
 > **Sweden bonus**: Lantmäteriet credentials also unlock orthophotos
