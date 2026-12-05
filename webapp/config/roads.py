@@ -174,7 +174,10 @@ def fully_qualified_road_prefab(prefab_name: str) -> str | None:
 
 # Single source of truth for OSM highway → Enfusion road mapping.
 # Each row picks the closest Atlas 2 prefab for the OSM tag's typical
-# width and surface.
+# width and surface. The `surface` column is that *typical* surface, not the
+# road's: a road's surface is inferred per feature (explicit tag, country rule,
+# urban context), and this row's prefab is used only when it paints that
+# surface. Otherwise ROAD_PREFAB_BY_CLASS picks one that does (#266).
 OSM_ROAD_TAGS: dict[str, dict] = {
     # --- Motorway / trunk: widest asphalt ---
     "motorway":      {"width": 14,  "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_03"},
@@ -241,14 +244,27 @@ URBAN_LAND_USE_TYPES: tuple[str, ...] = (
 # files cannot disagree about which vertices exist.
 ROAD_CLIP_MARGIN_M: float = 1.0
 
-# (surface, width_class) → Atlas 2 prefab. Used by road_processor when
-# OSM_ROAD_TAGS doesn't directly cover the highway type.
+# (surface, width_class) → Atlas 2 prefab. Used by road_processor whenever the
+# OSM_ROAD_TAGS prefab for a highway type paints a different surface than the
+# road was classified as (#266) — e.g. a gravel `residential` street — and for
+# highway types OSM_ROAD_TAGS does not cover. Every entry paints its key's
+# surface (PREFAB_SURFACE); a test holds that.
+#
+# Medium gravel (4–7 m) is RG_Road_Forest_01, decided on #266. Generator
+# widths, read from the vanilla prefabs (data007.pak,
+# Prefabs/WEGenerators/Roads/Dirt/*.et, `RoadWidth`, game 1.9):
+#   RG_Road_Forest_01   4.5 m  Type "Road Trail"   (also the "wide" choice —
+#                              the vanilla library has no wider gravel road)
+#   RG_TrailGravel_01   1.75 m Type Path
+#   RG_Road_Dirt_01     4 m,   RG_Road_Dirt_02 4.5 m,   RG_TrailDirt_01 1.75 m
+# so a 5 m named gravel street is a 4.5 m forest road, not a 1.75 m trail.
+# Narrow gravel (< 4 m) stays on the trail.
 ROAD_PREFAB_BY_CLASS: dict[tuple[str, str], str] = {
     ("asphalt", "wide"):    "RG_Road_Asphalt_E_03",
     ("asphalt", "medium"):  "RG_Road_Asphalt_E_01",
     ("asphalt", "narrow"):  "RG_Road_Asphalt_E_01_Narrow",
     ("gravel", "wide"):     "RG_Road_Forest_01",
-    ("gravel", "medium"):   "RG_TrailGravel_01",
+    ("gravel", "medium"):   "RG_Road_Forest_01",
     ("gravel", "narrow"):   "RG_TrailGravel_01",
     ("dirt", "wide"):       "RG_Road_Dirt_02",
     ("dirt", "medium"):     "RG_Road_Dirt_01",

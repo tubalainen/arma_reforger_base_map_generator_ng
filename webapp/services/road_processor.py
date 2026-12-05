@@ -20,6 +20,7 @@ from config import (
     validate_road_prefab,
 )
 from config.roads import (
+    PREFAB_SURFACE,
     ROAD_CLIP_MARGIN_M,
     ROAD_PREFAB_BY_CLASS,
     ROAD_SURFACE_PROP,
@@ -37,12 +38,6 @@ DEFAULT_ROAD_RULES = {
     "residential_rural_surface": "asphalt",
     "forest_road_surface": "gravel",
 }
-
-# Enfusion road prefab mapping by (surface, width_class).
-# v1.4.0 — Atlas 2 canonical names sourced from config.roads.ROAD_PREFAB_BY_CLASS.
-# Kept as a module-level alias so existing imports keep working.
-ENFUSION_ROAD_PREFABS = ROAD_PREFAB_BY_CLASS
-
 
 def infer_road_surface(
     highway_type: str,
@@ -337,11 +332,15 @@ def process_roads(
         width = props[ROAD_WIDTH_PROP]
         width_class = get_width_class(width)
 
-        # Get Enfusion prefab (try config first, then (surface, width-class)
-        # lookup against the Atlas 2 catalogue in config.roads).
+        # The prefab follows the surface (#266). OSM_ROAD_TAGS picks the class
+        # of road within a surface (motorway vs tertiary asphalt), but it holds
+        # one static surface per highway type, so on its own it gave gravel
+        # roads an asphalt mesh with dashed centre lines. Keep its choice only
+        # when that prefab paints the surface this road was classified as;
+        # otherwise pick by (surface, width class).
         prefab = ROAD_ENFUSION_PREFAB.get(highway_type)
-        if not prefab:
-            prefab = ENFUSION_ROAD_PREFABS.get((surface, width_class))
+        if PREFAB_SURFACE.get(prefab) != surface:
+            prefab = ROAD_PREFAB_BY_CLASS.get((surface, width_class))
         # Snap to a known-good Atlas 2 prefab so we never write a fabricated
         # name that fails to resolve in Workbench.
         prefab = validate_road_prefab(prefab or "")
