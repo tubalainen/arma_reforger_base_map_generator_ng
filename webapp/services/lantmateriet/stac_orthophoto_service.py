@@ -135,6 +135,9 @@ FILL_BASE_MAX_DIM = 2048
 # a second full-size copy.
 FILL_STRIP_ROWS = 2048
 
+# How far past the box edge a mosaic hole still counts (see bbox_footprint).
+FOOTPRINT_PAD_PX = 4
+
 
 # Page size for the STAC search, and the hard ceiling on how many pages we
 # will walk. The catalogue holds every epoch ever flown, so an unbounded walk
@@ -257,13 +260,55 @@ def select_covering_items(features: list, bbox, grid: int = COVERAGE_GRID):
     return kept, float(covered.mean())
 
 
-def nodata_fraction(merged) -> float:
-    """Fraction of an ``(bands, H, W)`` uint8 mosaic that is pure nodata."""
+def nodata_fraction(merged, within=None) -> float:
+    """Fraction of an ``(bands, H, W)`` uint8 mosaic that is pure nodata.
+
+    ``within``: optional ``(H, W)`` bool mask; count only those pixels.
+    """
     import numpy as np
 
     if merged is None or merged.size == 0:
         return 1.0
-    return float(np.all(merged == 0, axis=0).mean())
+    holes = np.all(merged == 0, axis=0)
+    if within is not None and within.any():
+        return float(holes[within].mean())
+    return float(holes.mean())
+
+
+def bbox_footprint(shape_hw, transform, bbox_wgs84) -> "np.ndarray":
+    """``(H, W)`` bool mask of the mosaic pixels the warp to the WGS84 box
+    reads: those inside the box, grown by ``FOOTPRINT_PAD_PX`` because the
+    Lanczos kernel reaches 3 source pixels past the box edge (a hole just
+    outside it came out as a pure-black edge pixel without the pad).
+
+    The mosaic covers the EPSG:3006 *envelope* of the box, and the box is a
+    trapezoid inside it, so the envelope's corners are never shown. Measured
+    on Karlstad (2026-12-05): 0.24% of the mosaic was nodata, all of it in
+    those corners — the output had no pure-black pixel — yet counting it cost
+    a 5 s base fetch that changed nothing.
+    """
+    from rasterio.features import rasterize
+    from rasterio.warp import transform_geom
+    from shapely.geometry import mapping, shape
+
+    w, s, e, n = bbox_wgs84
+    k = 32  # points per edge, so the projected edges bend as they should
+    ring = (
+        [(w + (e - w) * i / k, s) for i in range(k)]
+        + [(e, s + (n - s) * i / k) for i in range(k)]
+        + [(e - (e - w) * i / k, n) for i in range(k)]
+        + [(w, n - (n - s) * i / k) for i in range(k)]
+        + [(w, s)]
+    )
+    geom = transform_geom(
+        "EPSG:4326", "EPSG:3006", {"type": "Polygon", "coordinates": [ring]}
+    )
+    pad = FOOTPRINT_PAD_PX * max(abs(transform.a), abs(transform.e))
+    geom = mapping(shape(geom).buffer(pad))
+    return rasterize(
+        [(geom, 1)], out_shape=tuple(shape_hw), transform=transform,
+        fill=0, dtype="uint8",
+    ).astype(bool)
 
 
 def _serial_retry_attempts() -> int:
@@ -1344,11 +1389,15 @@ async def fetch_stac_orthophoto(
         f"RGB array (EPSG:3006)"
     )
 
-    # Fill any nodata — a catalogue gap the merge let through, or the few
+    # Fill nodata inside the box — a catalogue gap the merge let through, or
     # stray pixels under the limit that used to ship pure black — from the
-    # base, then re-gate on what is left.
+    # base, then re-gate on what is left. Only the box counts: holes in the
+    # envelope's corners are never shown (see bbox_footprint).
     # Off the event loop: a 16384 px mosaic is ~800 MB to scan.
-    void = await asyncio.to_thread(nodata_fraction, merged_rgb)
+    footprint = await asyncio.to_thread(
+        bbox_footprint, merged_rgb.shape[1:], src_transform, (w, s, e, n)
+    )
+    void = await asyncio.to_thread(nodata_fraction, merged_rgb, footprint)
     if void and fill_source is not None:
         if job:
             job.add_log(
@@ -1356,9 +1405,11 @@ async def fetch_stac_orthophoto(
                 f"imagery..."
             )
         if await _fill_holes_from_base(merged_rgb, src_transform, fill_source):
-            filled_void = await asyncio.to_thread(nodata_fraction, merged_rgb)
+            filled_void = await asyncio.to_thread(
+                nodata_fraction, merged_rgb, footprint
+            )
             logger.info(
-                f"STAC Bild: filled from base — nodata {void:.2%} → "
+                f"STAC Bild: filled from base — nodata in the box {void:.2%} → "
                 f"{filled_void:.3%}"
             )
             void = filled_void

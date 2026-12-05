@@ -108,7 +108,7 @@ def _fake_search_client(wms_reply=None):
     (GET). One class: both services use the same ``httpx`` module."""
     feature = {
         "id": "tile",
-        "bbox": [14.0, 57.7, 14.3, 57.9],
+        "bbox": [10.0, 55.0, 20.0, 70.0],
         "properties": {"datetime": "2023-06-01T00:00:00Z", "spektraltyp": "rgbi"},
         "assets": {"data": {"href": "https://dl.invalid/tile.tif"}},
     }
@@ -393,3 +393,111 @@ class TestDispatcher:
         assert source.endswith("gaps filled from Lantmäteriet Historical Orthophotos (2005)")
         assert sentinel_calls == []
         assert _black(_decode(data)) == 0
+
+
+# --------------------------------------------------------------------------
+# Only holes inside the box count
+# --------------------------------------------------------------------------
+
+# Tall and far west of SWEREF 99 TM's 15°E meridian, so the box is a visibly
+# slanted trapezoid in EPSG:3006 and its envelope has corners ~300 m wide.
+TALL_BOX = (11.30, 58.90, 11.32, 58.95)
+TALL_OUT = 256  # ~22 m mosaic pixels, so the 4 px pad (~88 m) < the 150 m margin
+
+
+def _write_tile_outside_box_empty(path, box, margin_m=150.0, inner_hole=False):
+    """Imagery over the box's whole envelope, except pixels more than
+    ``margin_m`` outside the box, which are nodata — the envelope corners a
+    real catalogue may not reach. ``inner_hole`` also blanks a block inside
+    the box."""
+    import rasterio
+    from rasterio.transform import from_origin
+    from rasterio.warp import transform
+
+    x_min, y_min, x_max, y_max = stac._wgs84_bbox_to_epsg3006_envelope(box)
+    res, pad = 5.0, 50.0
+    w = int(round((x_max - x_min + 2 * pad) / res))
+    h = int(round((y_max - y_min + 2 * pad) / res))
+    tf = from_origin(x_min - pad, y_max + pad, res, res)
+
+    cols, rows = np.meshgrid(np.arange(w) + 0.5, np.arange(h) + 0.5)
+    xs = tf.c + cols * res
+    ys = tf.f - rows * res
+    lon, lat = transform("EPSG:3006", "EPSG:4326", xs.ravel(), ys.ravel())
+    lon = np.asarray(lon).reshape(h, w)
+    lat = np.asarray(lat).reshape(h, w)
+    dlon = margin_m / (111_320 * np.cos(np.radians(lat)))
+    dlat = margin_m / 110_540
+    west, south, east, north = box
+    outside = (
+        (lon < west - dlon) | (lon > east + dlon)
+        | (lat < south - dlat) | (lat > north + dlat)
+    )
+
+    data = np.zeros((4, h, w), dtype=np.uint8)
+    for band, value in enumerate(WATER):
+        data[band] = value
+    data[3] = 99
+    data[:, outside] = 0
+    if inner_hole:
+        data[:, h // 2 - 20:h // 2 + 20, w // 2 - 20:w // 2 + 20] = 0
+    with rasterio.open(
+        path, "w", driver="GTiff", height=h, width=w, count=4,
+        dtype="uint8", crs="EPSG:3006", transform=tf,
+    ) as ds:
+        ds.write(data)
+    return str(path), int(outside.sum())
+
+
+class TestOnlyTheBoxCounts:
+    def test_the_envelope_corners_really_are_empty(self, tmp_path):
+        """Presence first: the mosaic has nodata, all of it outside the box."""
+        tile, blanked = _write_tile_outside_box_empty(tmp_path / "t.tif", TALL_BOX)
+        assert blanked > 0
+        merged, tf = REAL_MERGE(
+            [tile], epsg3006_bounds=stac._wgs84_bbox_to_epsg3006_envelope(TALL_BOX),
+            target_width=TALL_OUT, target_height=TALL_OUT,
+            allow_fillable_holes=True,
+        )
+        assert merged is not None
+        assert stac.nodata_fraction(merged) > 0
+        inside = stac.bbox_footprint(merged.shape[1:], tf, TALL_BOX)
+        assert 0.5 < inside.mean() < 1.0
+        # Without the box, this map would count as holed: over the old 0.5%
+        # limit on its corners alone.
+        assert stac.nodata_fraction(merged) > stac.MAX_NODATA_FRACTION
+        assert stac.nodata_fraction(merged, inside) == 0.0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("inner_hole", [False, True], ids=["corners-only", "control-hole-in-box"])
+    async def test_holes_outside_the_box_do_not_fetch_a_base(
+        self, stac_tiles, tmp_path, inner_hole
+    ):
+        tile, _ = _write_tile_outside_box_empty(
+            tmp_path / "t.tif", TALL_BOX, inner_hole=inner_hole
+        )
+        stac_tiles.append(tile)
+        base = _Base()
+        png = await stac.fetch_stac_orthophoto(
+            TALL_BOX, TALL_OUT, TALL_OUT, fill_source=base
+        )
+        assert png is not None
+        assert len(base.calls) == (1 if inner_hole else 0)
+        img = _decode(png)
+        assert _black(img) == 0
+        assert _close(_px(img, 0.2, 0.2), WATER)
+
+    @pytest.mark.asyncio
+    async def test_holes_just_outside_the_box_still_count(self, stac_tiles, tmp_path):
+        """Within the Lanczos reach of the edge (30 m, ~1.4 px here) a hole
+        darkens the map's edge pixels, so it is filled."""
+        tile, _ = _write_tile_outside_box_empty(
+            tmp_path / "t.tif", TALL_BOX, margin_m=30.0
+        )
+        stac_tiles.append(tile)
+        base = _Base()
+        png = await stac.fetch_stac_orthophoto(
+            TALL_BOX, TALL_OUT, TALL_OUT, fill_source=base
+        )
+        assert len(base.calls) == 1
+        assert _black(_decode(png)) == 0
