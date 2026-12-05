@@ -20,6 +20,7 @@ import asyncio
 import json
 import logging
 import math
+import os
 import secrets
 import shutil
 import threading
@@ -33,6 +34,24 @@ logger = logging.getLogger(__name__)
 
 # Job ID length in bytes (16 bytes = 128 bits of entropy, URL-safe base64 encoded)
 JOB_ID_BYTES = 16
+
+
+def _env_minutes(name: str, default: float) -> float:
+    """A positive number of minutes from the environment, else the default."""
+    raw = os.getenv(name, "").strip()
+    try:
+        value = float(raw) if raw else default
+    except ValueError:
+        value = default
+    return value if value > 0 else default
+
+
+# Wall-clock limit for one generation (#282). A job hung on an upstream (the
+# STAC Bild orthophoto stall, a WCS that never answers) used to stay "running"
+# for ever, so its partial output was never deleted. Generous on purpose: a
+# normal map takes a few minutes, and killing a slow but healthy job is worse
+# than keeping a hung one a while. Override with JOB_TIMEOUT_MINUTES in .env.
+JOB_TIMEOUT_MINUTES = _env_minutes("JOB_TIMEOUT_MINUTES", 60)
 
 
 # ---------------------------------------------------------------------------
@@ -913,6 +932,53 @@ def derive_terrain_grid(
 
 async def run_generation(job: MapGenerationJob):
     """
+    Run the pipeline under JOB_TIMEOUT_MINUTES, then end the job.
+
+    Whatever way the pipeline ends (completed, failed, timed out, cancelled),
+    the job leaves here in a terminal state with its output cleanup scheduled.
+
+    The timeout cancels the pipeline at its current ``await``. A step running
+    in ``asyncio.to_thread`` cannot be interrupted: the job is failed at once,
+    and the worker thread finishes (or stays hung) in the background. If it
+    writes to the job folder after the cleanup, the periodic sweep removes
+    that later, because the job is no longer live.
+    """
+    timeout_s = JOB_TIMEOUT_MINUTES * 60
+    try:
+        async with asyncio.timeout(timeout_s):
+            await _run_pipeline(job)
+    except TimeoutError:
+        if job.status not in ("completed", "failed"):
+            msg = (
+                f"Generation timed out after {JOB_TIMEOUT_MINUTES:g} minutes "
+                f"(stuck at: {job.current_step})"
+            )
+            logger.error(f"[{job.job_id}] {msg}")
+            job.status = "failed"
+            job.current_step = f"Error: {msg}"
+            job.close_timing()
+            job.errors.append(msg)
+            job.add_log(msg, "error")
+    finally:
+        # A cancelled job (CancelledError is not an Exception) would otherwise
+        # stay "running" for ever, and the output sweep never touches a
+        # running job's files (#282).
+        if job.status not in ("completed", "failed"):
+            job.status = "failed"
+            job.current_step = "Error: generation was cancelled"
+            job.errors.append("Generation was cancelled")
+        # Every terminal state gets its output deleted after the retention
+        # period, counted from the end of the job (#282). Failed jobs used to
+        # keep their partial output for ever.
+        try:
+            from services.output_cleanup import spawn_cleanup, FILE_RETENTION_MINUTES
+            spawn_cleanup(job.job_id, FILE_RETENTION_MINUTES)
+        except Exception as e:
+            logger.error(f"[{job.job_id}] Could not schedule output cleanup: {e}")
+
+
+async def _run_pipeline(job: MapGenerationJob):
+    """
     Execute the full map generation pipeline.
 
     This runs as a background task and updates the job status as it progresses.
@@ -1739,19 +1805,4 @@ async def run_generation(job: MapGenerationJob):
         job.close_timing()
         job.errors.append(str(e))
     finally:
-        # A cancelled job (CancelledError is not an Exception) would otherwise
-        # stay "running" for ever, and the output sweep never touches a
-        # running job's files (#282).
-        if job.status not in ("completed", "failed"):
-            job.status = "failed"
-            job.current_step = "Error: generation was cancelled"
-            job.errors.append("Generation was cancelled")
-        # Every terminal state gets its output deleted after the retention
-        # period, counted from the end of the job (#282). Failed jobs used to
-        # keep their partial output for ever.
-        try:
-            from services.output_cleanup import spawn_cleanup, FILE_RETENTION_MINUTES
-            spawn_cleanup(job.job_id, FILE_RETENTION_MINUTES)
-        except Exception as e:
-            logger.error(f"[{job.job_id}] Could not schedule output cleanup: {e}")
         current_job_var.reset(job_token)

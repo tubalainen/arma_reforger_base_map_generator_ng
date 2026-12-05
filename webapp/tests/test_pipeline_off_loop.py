@@ -50,9 +50,10 @@ OFF_LOOP_CALLEES = {
 def run_generation_node() -> ast.AsyncFunctionDef:
     tree = ast.parse(MAP_GENERATOR.read_text(encoding="utf-8"))
     for node in ast.walk(tree):
-        if isinstance(node, ast.AsyncFunctionDef) and node.name == "run_generation":
+        # The pipeline body; run_generation only wraps it in the job timeout.
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "_run_pipeline":
             return node
-    pytest.fail("run_generation not found in map_generator.py")
+    pytest.fail("_run_pipeline not found in map_generator.py")
 
 
 def _to_thread_targets(node: ast.AST) -> set[str]:
