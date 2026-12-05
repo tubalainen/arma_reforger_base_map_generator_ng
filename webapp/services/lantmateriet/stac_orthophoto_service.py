@@ -110,6 +110,53 @@ STAC_SEARCH_MAX_PAGES = 8
 # judged redundant because the grid was too coarse to see its contribution.
 COVERAGE_GRID = 700
 
+# STAC Bild's ``properties.spektraltyp`` says what an item's bands hold, and
+# only true colour is usable: "rgbi" (R, G, B, NIR — the merge drops NIR) and
+# "rgb". The same search also returns:
+#   "pan" — single-band panchromatic (the historical se1g / se0_5g sets). The
+#           merge has to skip these, so counting them as coverage leaves a
+#           hole where they were the only tile picked.
+#   "cir" — colour-infrared. Three bands whose headers are tagged red/green/
+#           blue, but they hold NIR/R/G, so vegetation comes out red. Nothing
+#           in the file tells it from true colour; only this property does.
+# Measured on the Jönköping map (2026-12-05): 201 items, all four types, and
+# the coverage pass picked 4 pan + 2 cir tiles among its 16.
+TRUE_COLOUR_SPECTRAL_TYPES = frozenset({"rgb", "rgbi"})
+
+_SPECTRAL_TYPE_NAMES = {"pan": "panchromatic (1-band)", "cir": "colour-infrared"}
+
+
+def filter_true_colour_items(features: list) -> tuple[list, dict]:
+    """Drop items whose ``spektraltyp`` is known and is not true colour.
+
+    Runs *before* coverage selection, so coverage is measured over tiles the
+    merge can actually use and older true-colour tiles get the chance to fill
+    the ground a newer unusable one would have claimed.
+
+    An item with no ``spektraltyp`` is kept: the band-count check when the COG
+    is opened still catches a 1-band one.
+
+    Returns ``(kept, {spektraltyp: excluded_count})``.
+    """
+    kept = []
+    excluded: dict[str, int] = {}
+    for feat in features:
+        kind = (feat.get("properties") or {}).get("spektraltyp")
+        if kind is None or str(kind).lower() in TRUE_COLOUR_SPECTRAL_TYPES:
+            kept.append(feat)
+        else:
+            key = str(kind).lower()
+            excluded[key] = excluded.get(key, 0) + 1
+    return kept, excluded
+
+
+def describe_excluded(excluded: dict) -> str:
+    """``{"pan": 4, "cir": 2}`` → ``"2 colour-infrared, 4 panchromatic (1-band)"``."""
+    return ", ".join(
+        f"{n} {_SPECTRAL_TYPE_NAMES.get(kind, kind)}"
+        for kind, n in sorted(excluded.items())
+    )
+
 
 def _search_page(client, url, body):
     """One STAC search POST. Returns (features, next_body_or_None)."""
@@ -417,9 +464,14 @@ def _cog_merge_rgb(
     target_width: int,
     target_height: int,
     job=None,
+    catalogue_gap: Optional[str] = None,
 ) -> tuple[Optional[np.ndarray], object]:
     """
     Open COG tiles via VSICURL and merge the RGB bands over the target bbox.
+
+    ``catalogue_gap`` is the caller's explanation of a coverage shortfall it
+    already knows about from the search, quoted if the nodata gate rejects
+    the mosaic.
 
     Uses rasterio.merge() with a bounds constraint so GDAL issues HTTP range
     requests only for the pixels we need. The merged array preserves the
@@ -490,6 +542,8 @@ def _cog_merge_rgb(
             # panchromatic) sometimes surface in the same search result.
             # A windowed multi-band read on a 1-band tile would raise
             # "band index out of range" and abort the merge. Skip those.
+            # filter_true_colour_items() already drops them by spektraltyp
+            # before selection; this is the backstop for items without one.
             if ds.count < 3:
                 return (
                     idx,
@@ -893,12 +947,21 @@ def _cog_merge_rgb(
     if void > MAX_NODATA_FRACTION:
         # Name the actual cause. Quoting the failure count alone sent the
         # first investigation after download errors when the real problem
-        # was that the catalogue had no imagery for part of the area.
-        cause = (
-            f"{permanent_failures} tile(s) failed to download"
-            if permanent_failures
-            else "no tile failed to download — the catalogue has no imagery "
-                 "covering part of this area"
+        # was that the catalogue had no imagery for part of the area — and
+        # blaming the catalogue alone hid that the tiles covering the hole
+        # were 1-band ones the merge had skipped.
+        causes = []
+        if permanent_failures:
+            causes.append(f"{permanent_failures} tile(s) failed to download")
+        if skipped_single_band:
+            causes.append(
+                f"{skipped_single_band} tile(s) skipped as <3-band"
+            )
+        if catalogue_gap:
+            causes.append(catalogue_gap)
+        cause = "; ".join(causes) or (
+            "no tile failed to download — the catalogue has no imagery "
+            "covering part of this area"
         )
         logger.error(
             f"STAC Bild: merged orthophoto is {void:.1%} nodata "
@@ -998,19 +1061,39 @@ async def fetch_stac_orthophoto(
 
     found = len(features)
 
+    # Only true-colour tiles count towards coverage — see
+    # TRUE_COLOUR_SPECTRAL_TYPES. Filter first, then select.
+    features, excluded = filter_true_colour_items(features)
+    excluded_note = (
+        f"{sum(excluded.values())} excluded as not true colour: "
+        f"{describe_excluded(excluded)}"
+        if excluded else "none excluded"
+    )
+    if not features:
+        logger.info(
+            f"STAC Bild: none of the {found} item(s) for bbox "
+            f"[{w:.3f},{s:.3f},{e:.3f},{n:.3f}] is true colour ({excluded_note})"
+        )
+        return None
+
     # Keep only the items that contribute ground nobody newer already covers.
     features, covered = select_covering_items(features, (w, s, e, n))
     logger.info(
         f"STAC Bild: search returned {found} item(s) across "
-        f"{(found + STAC_SEARCH_PAGE_SIZE - 1) // STAC_SEARCH_PAGE_SIZE} page(s); "
-        f"{len(features)} needed to cover the area ({covered:.1%} covered)"
+        f"{(found + STAC_SEARCH_PAGE_SIZE - 1) // STAC_SEARCH_PAGE_SIZE} page(s) "
+        f"({excluded_note}); {len(features)} needed to cover the area "
+        f"({covered:.1%} covered)"
     )
+    catalogue_gap = None
     if covered < 0.999:
         # Not fatal on its own — the nodata gate after the merge decides.
         # Say it here too, because this is where the *reason* is known.
+        catalogue_gap = (
+            f"the catalogue has true-colour imagery for only {covered:.1%} of "
+            f"this area ({found} item(s) found, {excluded_note})"
+        )
         logger.warning(
-            f"STAC Bild: the catalogue only covers {covered:.1%} of this area "
-            f"({found} item(s) available) — the orthophoto will have gaps"
+            f"STAC Bild: {catalogue_gap} — the orthophoto will have gaps"
         )
 
     # Items are already sorted newest-first. Find the most recent year
@@ -1075,6 +1158,7 @@ async def fetch_stac_orthophoto(
         target_width=width,
         target_height=height,
         job=job,
+        catalogue_gap=catalogue_gap,
     )
 
     if merged_rgb is None:

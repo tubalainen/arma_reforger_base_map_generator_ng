@@ -97,10 +97,20 @@ class TestAReloadedConfigIsVisible:
 
         captured = {}
 
+        # A real, non-blank image: the service rejects an empty one (and
+        # bytes that are not an image at all) as "no coverage".
+        import io
+
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.new("RGB", (7, 7), (90, 120, 60)).save(buf, format="PNG")
+        png = buf.getvalue()
+
         class FakeResponse:
             status_code = 200
             headers = {"content-type": "image/png"}
-            content = b"PNG"
+            content = png
 
         class FakeClient:
             def __init__(self, *args, **kwargs):
@@ -124,7 +134,7 @@ class TestAReloadedConfigIsVisible:
             (13.0, 58.0, 13.1, 58.1), width=4096, height=4096
         )
 
-        assert result == b"PNG"
+        assert result == png
         # auth.py read the reloaded credentials...
         assert captured["headers"]["Authorization"].startswith("Basic ")
         # ...and orthophoto_service read the reloaded endpoint and tile cap.

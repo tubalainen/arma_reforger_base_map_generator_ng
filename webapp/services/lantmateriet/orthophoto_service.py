@@ -36,8 +36,40 @@ import httpx
 # reloaded - would never be seen here. See config/lantmateriet.py.
 from config import lantmateriet as lm_config
 from services.lantmateriet.auth import get_authenticated_headers
+# The same limit the end-of-run raster contract enforces on satellite_map.png,
+# so an image this service accepts can never fail the contract for holes.
+from services.raster_contract import SATELLITE_MAX_NODATA_FRACTION
 
 logger = logging.getLogger(__name__)
+
+
+def blank_fraction(image_bytes: bytes) -> float:
+    """Fraction of an image's pixels that carry no imagery.
+
+    A pixel is blank if it is fully transparent or pure black. Where the 2005
+    colour layer has no coverage the WMS still answers 200 with an image/png —
+    an RGBA image that is alpha 0 everywhere (the Jönköping map, 2026-12-05:
+    65 KB for 4096x4096). Converted to RGB downstream that is solid black, so
+    transparency has to count, not just black. Pure black is a nodata signal
+    on its own: real orthophotos never reach (0, 0, 0) (see
+    stac_orthophoto_service.MAX_NODATA_FRACTION).
+
+    Bytes that do not decode as an image count as entirely blank.
+    """
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as img:
+            rgba = np.asarray(img.convert("RGBA"))
+    except Exception:  # noqa: BLE001 - anything undecodable is unusable
+        return 1.0
+    if rgba.size == 0:
+        return 1.0
+    blank = (rgba[..., 3] == 0) | np.all(rgba[..., :3] == 0, axis=2)
+    return float(blank.mean())
 
 # Retry configuration (matches satellite_service.py)
 MAX_RETRIES = 3
@@ -111,6 +143,22 @@ async def fetch_historical_orthophoto(
                             f"Received {len(resp.content)} bytes of Lantmäteriet "
                             f"orthophoto ({width}x{height} px)"
                         )
+                        # A 200 with an image is not imagery: outside the
+                        # layer's coverage the image is empty. Measure it, and
+                        # return None so the caller falls through to
+                        # Sentinel-2 instead of shipping a black texture.
+                        # Decoding 4096² px is CPU-bound: keep it off the loop.
+                        blank = await asyncio.to_thread(
+                            blank_fraction, resp.content
+                        )
+                        if blank > SATELLITE_MAX_NODATA_FRACTION:
+                            logger.warning(
+                                f"Lantmäteriet orthophoto WMS ({layer}) image is "
+                                f"{blank:.1%} blank (transparent or black; limit "
+                                f"{SATELLITE_MAX_NODATA_FRACTION:.1%}) — the "
+                                f"layer does not cover this area; not using it"
+                            )
+                            return None
                         return resp.content
                     else:
                         logger.error(
