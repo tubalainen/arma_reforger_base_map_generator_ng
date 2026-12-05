@@ -481,18 +481,25 @@ async def _pool_with_local(country: Optional[str]) -> list[dict]:
 
 
 async def probe_overpass_mirrors(job=None, country: Optional[str] = None) -> list[dict]:
-    """Probe every candidate mirror in parallel; return the healthy ones, fastest first.
+    """Probe every candidate mirror in parallel; return them healthy-first, fastest first.
 
     The fastest healthy Overpass mirror changes hour to hour, so rather than
     relying on a fixed priority list this measures it: one trivial query to
     every mirror at once, ranked by latency.
 
-    Mirrors that fail the probe are **dropped**, not merely demoted. Issue #168
-    showed the cost of keeping them: the probe correctly flagged three dead
-    mirrors, then the query loop spent 2m35s walking them anyway before
-    succeeding on the one the probe had already picked. Only when *every*
-    mirror fails does the full pool come back, on the theory that a probe-wide
-    failure says more about our network than about the mirrors.
+    Mirrors that fail the probe are kept out of the query loop, not merely
+    demoted. Issue #168 showed the cost of walking them: the probe correctly
+    flagged three dead mirrors, then the query loop spent 2m35s on them before
+    succeeding on the one the probe had already picked. They come back at the
+    end of the list flagged `probe_failed`, and `_run_overpass_query` only
+    tries them in one final serial sweep once every healthy mirror has failed
+    the real query. The probe is a snapshot: issue #281 saw the single healthy
+    mirror 504 on the real query while mirrors that failed the probe served
+    other maps moments later.
+
+    Only when *every* mirror fails the probe does the full pool come back
+    unflagged, on the theory that a probe-wide failure says more about our
+    network than about the mirrors.
     """
     pool = await _pool_with_local(country)
     if not pool:
@@ -518,17 +525,22 @@ async def probe_overpass_mirrors(job=None, country: Optional[str] = None) -> lis
             )
         return _rank_mirrors(list(results))
 
-    ordered = [ep for ep in _rank_mirrors(list(results)) if ep in healthy]
+    ranked = _rank_mirrors(list(results))
+    ordered = [ep for ep in ranked if ep in healthy]
+    reserve = [ep for ep in ranked if ep not in healthy]
+    for ep in reserve:
+        ep["probe_failed"] = True
     logger.info(
         f"Overpass probe: {len(healthy)}/{len(pool)} mirrors healthy — "
         f"query order: {[_endpoint_label(ep) for ep in ordered]}"
+        + (f", last resort: {[_endpoint_label(ep) for ep in reserve]}" if reserve else "")
     )
     if job:
         job.add_log(
             f"Overpass: {len(healthy)} of {len(pool)} mirror(s) healthy — "
             f"using [{_endpoint_label(ordered[0])}] first"
         )
-    return ordered
+    return ordered + reserve
 
 
 # Per-endpoint concurrency gates, keyed by interpreter URL. Overpass instances
@@ -661,6 +673,10 @@ async def _run_overpass_query(
     in a way a retry can't fix are struck off for the rest of this call, so a
     dead host costs one timeout rather than one per pass.
 
+    Mirrors flagged `probe_failed` are left out of those passes (issue #168)
+    and get one serial attempt each only after every other mirror has failed
+    (issue #281) — the last step before giving up on the query.
+
     Args:
         query: Overpass QL query string
         max_retries: Number of full passes through the endpoint pool
@@ -675,7 +691,9 @@ async def _run_overpass_query(
             job.add_log("Reusing cached OpenStreetMap data for this area")
         return cached
 
-    pool = [_as_endpoint(ep) for ep in (endpoints or OVERPASS_ENDPOINTS)]
+    everything = [_as_endpoint(ep) for ep in (endpoints or OVERPASS_ENDPOINTS)]
+    pool = [ep for ep in everything if not ep.get("probe_failed")]
+    reserve = [ep for ep in everything if ep.get("probe_failed")]
     dead: set[str] = set()
 
     async with httpx.AsyncClient() as client:
@@ -718,6 +736,30 @@ async def _run_overpass_query(
                     f"retrying {len(remaining)} in {wait}s (attempt {attempt + 1}/{max_retries})"
                 )
                 await asyncio.sleep(wait)
+
+        if reserve:
+            # The probe is a snapshot: a mirror that failed it may well answer
+            # now, and giving up here is what left issue #281's map roadless.
+            # One serial attempt each, at the full budget — it is their first
+            # real chance at this query.
+            labels = [_endpoint_label(ep) for ep in reserve]
+            logger.warning(
+                f"Overpass: probe-healthy mirrors failed for {query_type} — "
+                f"trying the {len(reserve)} that failed the probe: {labels}"
+            )
+            if job:
+                job.add_log(
+                    f"Healthy Overpass mirrors failed for {query_type} — trying "
+                    f"{len(reserve)} mirror(s) that failed the health check...",
+                    "warning",
+                )
+            for endpoint in reserve:
+                result, _ = await _try_endpoint(
+                    client, endpoint, query, query_type, http_timeout, job
+                )
+                if result is not None:
+                    overpass_cache.store(query, result)
+                    return result
 
     logger.error("All Overpass endpoints failed after all retries - continuing with partial data")
     return None

@@ -301,13 +301,17 @@ class TestProbeDropsUnhealthyMirrors:
 
     def test_unhealthy_mirrors_are_dropped_not_demoted(self, monkeypatch):
         # The reported failure: the probe found 1 of 4 healthy, then the query
-        # loop walked the dead ones anyway and burned 2m35s.
+        # loop walked the dead ones anyway and burned 2m35s. They stay out of
+        # the query passes; #281 keeps them only as a flagged last resort.
         ordered = self._probe(monkeypatch, {
             "overpass-api.de": (True, 0.8),
             "Private.coffee": (False, 12.6),
             "VK Maps": (False, 12.6),
         })
-        assert [ep["label"] for ep in ordered] == ["overpass-api.de"]
+        primary = [ep["label"] for ep in ordered if not ep.get("probe_failed")]
+        reserve = [ep["label"] for ep in ordered if ep.get("probe_failed")]
+        assert primary == ["overpass-api.de"]
+        assert reserve == ["Private.coffee", "VK Maps"]
 
     def test_healthy_mirrors_are_ordered_fastest_first(self, monkeypatch):
         ordered = self._probe(monkeypatch, {
@@ -326,3 +330,93 @@ class TestProbeDropsUnhealthyMirrors:
             "VK Maps": (False, 12.0),
         })
         assert len(ordered) == 3
+        assert not any(ep.get("probe_failed") for ep in ordered)
+
+
+_ROAD_PAYLOAD = {
+    "osm3s": {"timestamp_osm_base": "2026-12-05T10:00:00Z"},
+    "elements": [{
+        "type": "way",
+        "id": 1,
+        "tags": {"highway": "residential"},
+        "geometry": [{"lat": 62.40, "lon": 17.28}, {"lat": 62.41, "lon": 17.29}],
+    }],
+}
+
+
+class TestProbeFailedMirrorsAreALastResort:
+    """Issue #281: the one probe-healthy mirror 504'd on the real query, the
+    mirrors the probe had dropped were never tried, and the map completed
+    with 0 roads."""
+
+    # VK Maps passes the probe; the other two fail it — the reported log.
+    VERDICTS = {
+        "VK Maps": (True, 8.5),
+        "overpass-api.de": (False, 0.1),
+        "Private.coffee": (False, 0.1),
+    }
+
+    def _fetch_roads(self, monkeypatch, answers):
+        """Probe with VERDICTS, then fetch roads through the real query loop.
+
+        `answers` maps a mirror label to its payload; any other mirror 504s.
+        Returns (probe result, roads FeatureCollection, mirror call order).
+        """
+        from services import osm_service
+
+        async def fake_probe(client, endpoint):
+            healthy, latency = self.VERDICTS[endpoint["label"]]
+            return endpoint, healthy, latency
+
+        calls: list[str] = []
+
+        async def fake_try(client, endpoint, query, query_type, http_timeout, job=None):
+            calls.append(endpoint["label"])
+            payload = answers.get(endpoint["label"])
+            if payload is None:
+                return None, True  # 504 — the retryable failure from the report
+            return payload, False
+
+        async def no_sleep(seconds):
+            return None
+
+        monkeypatch.setattr(osm_service, "_probe_one_mirror", fake_probe)
+        monkeypatch.setattr(osm_service, "_try_endpoint", fake_try)
+        # The on-disk cache would answer a repeat run without touching a mirror.
+        monkeypatch.setattr(osm_service.overpass_cache, "load", lambda query: None)
+        monkeypatch.setattr(osm_service.overpass_cache, "store", lambda query, payload: None)
+        monkeypatch.setattr(osm_service.asyncio, "sleep", no_sleep)
+
+        bbox = {"west": 17.25, "south": 62.38, "east": 17.32, "north": 62.415}
+
+        async def run():
+            endpoints = await osm_service.probe_overpass_mirrors(country="SE")
+            result = await osm_service.fetch_categories(bbox, ["roads"], None, endpoints)
+            return endpoints, result
+
+        endpoints, result = asyncio.run(run())
+        return endpoints, result["roads"], calls
+
+    def test_dropped_mirror_answers_after_the_healthy_one_fails(self, monkeypatch):
+        endpoints, roads, calls = self._fetch_roads(
+            monkeypatch, {"overpass-api.de": _ROAD_PAYLOAD}
+        )
+
+        # Presence first: the probe really did drop the two mirrors, so the
+        # only way to reach overpass-api.de is the last-resort sweep.
+        assert [ep["label"] for ep in endpoints if not ep.get("probe_failed")] == ["VK Maps"]
+        assert [ep["label"] for ep in endpoints if ep.get("probe_failed")] == [
+            "overpass-api.de", "Private.coffee",
+        ]
+
+        # Every pass over the healthy mirror runs before the sweep starts.
+        assert calls == ["VK Maps", "VK Maps", "overpass-api.de"]
+        assert len(roads["features"]) == 1
+
+    def test_dropped_mirrors_are_not_touched_while_a_healthy_one_answers(self, monkeypatch):
+        # #168's guarantee now lives in the query loop: no time spent on
+        # probe-failed mirrors unless the healthy ones have all failed.
+        _, roads, calls = self._fetch_roads(monkeypatch, {"VK Maps": _ROAD_PAYLOAD})
+
+        assert calls == ["VK Maps"]
+        assert len(roads["features"]) == 1
