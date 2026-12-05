@@ -92,6 +92,10 @@ class MapGenerationJob:
         # set by osm_service on the first successful query. Distinguishes the
         # local sidecar from a public mirror in the Activity Log and metadata.
         self.overpass_source: Optional[str] = None
+        # A configured source that failed and fell back, or a feature
+        # category that could not be downloaded at all (services.degraded_run).
+        # The job still completes, but must not look like a clean success.
+        self.degradations: list[dict] = []
 
     @property
     def current_step(self) -> str:
@@ -154,6 +158,7 @@ class MapGenerationJob:
             "logs": self.logs,
             "errors": self.errors,
             "result": self.result,
+            "degraded": list(self.degradations),
             "created_at": self.created_at,
             "completed_at": self.completed_at,
         }
@@ -258,6 +263,26 @@ async def step_fetch_elevation(
     if not result["data"]:
         raise RuntimeError("Failed to fetch elevation data from any source")
     return result
+
+
+def note_elevation_fallback(job, elevation_result: dict) -> None:
+    """Flag the job when the country's national elevation model did not serve it.
+
+    A country with no national model in ELEVATION_CONFIGS is on 30 m data by
+    design and stays a clean run; only a configured source that failed is a
+    degradation.
+    """
+    from services.degraded_run import mark
+
+    fallback = (elevation_result or {}).get("fallback_from")
+    if not fallback:
+        return
+    source = fallback.get("source") or "The national elevation model"
+    env_var = fallback.get("missing_credential")
+    if env_var:
+        mark(job, "elevation_no_credential", source=source, env_var=env_var)
+    else:
+        mark(job, "elevation_fallback", source=source)
 
 
 async def step_fetch_osm(
@@ -398,6 +423,9 @@ async def _fetch_features_sweden(
 
     if isinstance(osm_features, Exception):
         logger.error(f"OSM roads/buildings fetch failed: {osm_features}")
+        from services.degraded_run import mark_category_unavailable
+        for _category in ("roads", "buildings"):
+            mark_category_unavailable(job, _category)
         osm_features = {}
     osm_roads = osm_features.get("roads")
     osm_buildings = osm_features.get("buildings")
@@ -726,6 +754,31 @@ def step_extract_features(osm_data: dict, primary_country: str, output_dir: Path
     return features
 
 
+def build_surface_assignments(enfusion_gen, metadata: dict) -> dict:
+    """The ``surface_assignments.json`` payload (Atlas 2 / v1.4.0).
+
+    Maps every emitted spline name to the surface mask it rides on, plus the
+    mask import order. That order is the one ``build_metadata`` derived from
+    the PNGs actually written, the same list ``metadata.json`` and
+    ``import_manifest.json`` carry, not the full catalogue of surfaces: the
+    guide calls this file "the exact import order" (#267).
+    """
+    return {
+        "splines_to_surfaces": enfusion_gen.surface_assignments,
+        "surface_import_order": list(
+            metadata["surface_masks"]["coverage"]["import_order"]
+        ),
+        "atlas2_rule": (
+            "Import dirt-type surfaces (forest_floor, pine_floor, "
+            "asphalt, gravel, dirt, water_edge, sand) before grass "
+            "so the parallax map composites correctly."
+        ),
+        "ambient_prefab": enfusion_gen.ambient_prefab,
+        "country_codes": enfusion_gen.country_codes,
+        "bootstrap_entity_count": 12,
+    }
+
+
 def build_metadata(
     polygon_coords: list,
     options: dict,
@@ -739,9 +792,22 @@ def build_metadata(
     coordinate_transform: dict = None,
     map_name: str = None,
     feature_sources: dict = None,
+    degradations: list = None,
 ) -> dict:
     """Assemble the output metadata.json content."""
-    from config.enfusion import pick_clean_height_scale
+    from config.enfusion import SURFACE_BASE, mask_import_order, pick_clean_height_scale
+
+    # The PNGs the mask writer actually wrote, and the import order derived
+    # from them by the one function the guide and the manifest use too. The
+    # writer's coverage stats see every surface array, written or not, so the
+    # order is set here rather than there (#267: it listed rock and asphalt
+    # on a map that shipped neither).
+    surfaces_present = surface_result.get("surfaces_present", surface_result["surfaces"])
+    coverage = dict(surface_result.get("coverage") or {})
+    coverage["import_order"] = mask_import_order(
+        surfaces_present,
+        default_surface=coverage.get("recommended_default", SURFACE_BASE),
+    )
 
     metadata = {
         "generator": "Arma Reforger Base Map Generator",
@@ -795,10 +861,10 @@ def build_metadata(
         "surface_masks": {
             "count": surface_result["mask_count"],
             "surfaces": surface_result["surfaces"],
-            "surfaces_present": surface_result.get("surfaces_present", surface_result["surfaces"]),
+            "surfaces_present": surfaces_present,
             "skipped_surfaces": surface_result.get("skipped_surfaces", []),
             "format": "8-bit grayscale PNG",
-            "coverage": surface_result.get("coverage", {}),
+            "coverage": coverage,
             "block_saturation": surface_result.get("block_saturation", {}),
         },
         "roads": {
@@ -810,7 +876,7 @@ def build_metadata(
         "enfusion_import": {
             "heightmap_file": "heightmap.asc",
             "heightmap_png": "heightmap.png",
-            "surface_masks": [f"surface_{s}.png" for s in surface_result.get("surfaces_present", surface_result["surfaces"])],
+            "surface_masks": [f"surface_{s}.png" for s in surfaces_present],
             "road_data": "roads_enfusion.geojson",
             "road_splines": "roads_splines.csv",
             "recommended_settings": {
@@ -849,6 +915,11 @@ def build_metadata(
     # block records who provided the OSM/Lantmäteriet vectors for THIS run.
     if feature_sources:
         metadata["feature_sources"] = dict(feature_sources)
+
+    # Configured sources that failed and fell back (services.degraded_run).
+    # Always present, so "[]" positively states a clean run; SETUP_GUIDE.md
+    # and the results panel both read it from here.
+    metadata["degraded_run"] = list(degradations or [])
 
     return metadata
 
@@ -1147,6 +1218,7 @@ async def _run_pipeline(job: MapGenerationJob):
             f"Downloaded elevation data from {elevation_result['source']} ({elevation_result['resolution_m']}m resolution)",
             "success"
         )
+        note_elevation_fallback(job, elevation_result)
 
         # Step 3: Fetch geographic features (25% -> 40%)
         # For Sweden: Lantmäteriet APIs (primary) + OSM (roads/buildings)
@@ -1225,6 +1297,11 @@ async def _run_pipeline(job: MapGenerationJob):
             # The national WCS source returned truncated data.
             # Fall back to OpenTopography Copernicus DEM 30m.
             original_source = elevation_result.get("source", "unknown")
+            if elevation_result.get("national"):
+                # Only a national model that was replaced is a degradation; a
+                # country with no national model was on 30 m data anyway.
+                from services.degraded_run import mark as _mark_degraded
+                _mark_degraded(job, "elevation_truncated", source=original_source)
             logger.warning(
                 f"[{job.job_id}] Elevation data from {original_source} was truncated, "
                 f"falling back to OpenTopography 30m: {e}"
@@ -1340,17 +1417,21 @@ async def _run_pipeline(job: MapGenerationJob):
         )
 
         job.progress = 75
+        # Name the masks that were written, not every surface the generator
+        # computed: "Created 1 surface masks: grass, forest_floor, ..." was
+        # one more list disagreeing with the files (#267).
+        written_surfaces = surface_result.get("surfaces_present", surface_result["surfaces"])
         job.steps_completed.append({
             "step": "surface_masks",
             "mask_count": surface_result["mask_count"],
-            "surfaces": surface_result["surfaces"],
+            "surfaces": written_surfaces,
         })
         logger.info(
             f"[{job.job_id}] Surface masks: {surface_result['mask_count']} masks "
-            f"({', '.join(surface_result['surfaces'])})"
+            f"({', '.join(written_surfaces)})"
         )
         job.add_log(
-            f"Created {surface_result['mask_count']} surface masks: {', '.join(surface_result['surfaces'])}",
+            f"Created {surface_result['mask_count']} surface masks: {', '.join(written_surfaces)}",
             "success"
         )
 
@@ -1616,6 +1697,7 @@ async def _run_pipeline(job: MapGenerationJob):
             coordinate_transform=coord_verification,
             map_name=map_name,
             feature_sources=job.feature_sources,
+            degradations=job.degradations,
         )
 
         # Step 10b: Validate the raster dimension/encoding contract and harden
@@ -1687,22 +1769,10 @@ async def _run_pipeline(job: MapGenerationJob):
         # future surface-painting tool can read it to attach masks to the
         # right entities without re-deriving the mapping.
         import json as _json
-        from config.enfusion import SURFACE_IMPORT_ORDER as _SURFACE_ORDER
         surface_assignments_path = output_dir / "surface_assignments.json"
         with open(surface_assignments_path, "w", encoding="utf-8") as _sa:
             _json.dump(
-                {
-                    "splines_to_surfaces": enfusion_gen.surface_assignments,
-                    "surface_import_order": list(_SURFACE_ORDER),
-                    "atlas2_rule": (
-                        "Import dirt-type surfaces (forest_floor, pine_floor, "
-                        "asphalt, gravel, dirt, water_edge, sand) before grass "
-                        "so the parallax map composites correctly."
-                    ),
-                    "ambient_prefab": enfusion_gen.ambient_prefab,
-                    "country_codes": enfusion_gen.country_codes,
-                    "bootstrap_entity_count": 12,
-                },
+                build_surface_assignments(enfusion_gen, metadata),
                 _sa,
                 indent=2,
                 ensure_ascii=False,
@@ -1832,7 +1902,14 @@ async def _run_pipeline(job: MapGenerationJob):
             f"{job.timing_summary()}",
             "info",
         )
-        job.add_log("Map generation completed successfully!", "success")
+        if job.degradations:
+            job.add_log(
+                f"Map generation finished with {len(job.degradations)} "
+                f"problem(s): " + "; ".join(d["title"] for d in job.degradations),
+                "warning",
+            )
+        else:
+            job.add_log("Map generation completed successfully!", "success")
 
     except Exception as e:
         logger.exception(f"[{job.job_id}] Generation failed: {e}")

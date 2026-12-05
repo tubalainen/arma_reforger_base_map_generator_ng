@@ -59,13 +59,20 @@ def _metadata(surfaces_present, coverage_per_surface, road_count=0) -> dict:
 
 
 class TestSurfaceCoverageFiltering:
-    """G1 — 0%-coverage surfaces should not appear in the surface-painting phase."""
+    """Which surfaces the surface-painting phase walks the user through.
 
-    def test_zero_coverage_surface_is_skipped(self, tmp_path):
+    G1 used to skip any surface at 0.0% dominant coverage. #267 reversed
+    that: `surfaces_present` is the writer's record of the PNGs it wrote, and
+    a written mask at 0.0% is a thin linear surface (a shoreline, a short
+    road) that ships in the ZIP. Skipping it left a file nobody imported. A
+    surface the writer dropped is simply not in `surfaces_present`.
+    """
+
+    def test_unwritten_surface_is_skipped(self, tmp_path):
         from services.setup_guide_generator import SetupGuideGenerator
 
         meta = _metadata(
-            surfaces_present=["grass", "asphalt", "rock"],
+            surfaces_present=["grass", "asphalt"],
             coverage_per_surface={
                 "grass": {"percentage": 75.0},
                 "asphalt": {"percentage": 25.0},
@@ -75,11 +82,11 @@ class TestSurfaceCoverageFiltering:
         gen = SetupGuideGenerator("TestMap", meta)
         guide = gen._phase_surface_painting()
 
-        # The 25% asphalt surface should still be walked through.
-        assert "asphalt" in guide.lower()
-        # The 0% rock surface must not have its own import step.
+        # The written asphalt surface is walked through.
+        assert "Import Asphalt" in guide
+        # Rock has a coverage entry but no PNG: no import step.
         assert "Import Rock" not in guide
-        assert "rock_floor" not in guide  # double-check no stray refs
+        assert "surface_rock.png" not in guide
 
     def test_all_surfaces_present_when_all_have_coverage(self, tmp_path):
         from services.setup_guide_generator import SetupGuideGenerator
@@ -98,8 +105,26 @@ class TestSurfaceCoverageFiltering:
         assert "Import Asphalt" in guide
         assert "Import Rock" in guide
 
-    def test_missing_coverage_data_treated_as_zero(self, tmp_path):
-        """A surface in surfaces_present but missing from coverage map -> skipped."""
+    def test_written_surface_at_zero_percent_is_imported(self, tmp_path):
+        """#267: a written linear mask must get its import step."""
+        from services.setup_guide_generator import SetupGuideGenerator
+
+        meta = _metadata(
+            surfaces_present=["grass", "asphalt", "water_edge"],
+            coverage_per_surface={
+                "grass": {"percentage": 80.0},
+                "asphalt": {"percentage": 20.0},
+                "water_edge": {"percentage": 0.0, "any_coverage_pct": 1.4},
+            },
+        )
+        gen = SetupGuideGenerator("TestMap", meta)
+        guide = gen._phase_surface_painting()
+
+        assert "Import Water Edge (thin linear mask, painted on 1.4% of the terrain)" in guide
+        assert "surface_water_edge.png" in guide
+
+    def test_written_surface_without_coverage_data_is_still_imported(self, tmp_path):
+        """Coverage bookkeeping missing is not a reason to skip a shipped file."""
         from services.setup_guide_generator import SetupGuideGenerator
 
         meta = _metadata(
@@ -113,7 +138,7 @@ class TestSurfaceCoverageFiltering:
         gen = SetupGuideGenerator("TestMap", meta)
         guide = gen._phase_surface_painting()
 
-        assert "Import Sand" not in guide
+        assert "Import Sand" in guide
 
 
 class TestHeightmapImportStep:

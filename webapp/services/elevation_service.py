@@ -824,6 +824,24 @@ def transform_bbox_to_country_crs(
 # Country-specific elevation dispatcher
 # ---------------------------------------------------------------------------
 
+def missing_credential_env(config) -> Optional[str]:
+    """The env var(s) a national source needs and does not have, or None.
+
+    Mirrors the checks in fetch_elevation_for_country, which returns None in
+    that case exactly as it does for a failed request. The two need different
+    advice — "regenerate" cannot fix a missing key — so the caller asks.
+    """
+    if config.auth_type in ("token", "api_key"):
+        if not os.environ.get(config.auth_env_var, ""):
+            return config.auth_env_var
+    elif config.auth_type == "basic":
+        password_env = config.extra_params.get("password_env_var", "")
+        password = os.environ.get(password_env, "") if password_env else ""
+        if not os.environ.get(config.auth_env_var, "") or not password:
+            return " / ".join(v for v in (config.auth_env_var, password_env) if v)
+    return None
+
+
 async def fetch_elevation_for_country(
     country_code: str,
     bbox_wgs84: tuple[float, float, float, float],
@@ -1031,6 +1049,13 @@ async def fetch_elevation(
         "source": None,
         "resolution_m": None,
         "crs": None,
+        # True when the country's national model served the data. Lets the
+        # orchestrator tell a national model that later fell back (degraded)
+        # from a country that never had one (clean on 30 m).
+        "national": False,
+        # Set when a national model exists but did not serve this job:
+        # {"source": <config name>, "missing_credential": <env var> | None}.
+        "fallback_from": None,
     }
 
     # Convert bbox dict to tuple for country-specific fetcher
@@ -1070,11 +1095,16 @@ async def fetch_elevation(
             result["source"] = f"{config.name} ({native_res} m)"
             result["resolution_m"] = native_res
             result["crs"] = config.native_crs
+            result["national"] = True
             if job:
                 job.add_log(f"Successfully fetched elevation data from {config.name} ({len(data)} bytes)", "success")
                 job.progress = 23
             return result
         else:
+            result["fallback_from"] = {
+                "source": config.name,
+                "missing_credential": missing_credential_env(config),
+            }
             if job:
                 job.add_log(f"Failed to fetch from {config.name}, will try fallback source...", "warning")
 

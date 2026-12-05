@@ -719,6 +719,45 @@ body {
     color: var(--warning);
 }
 
+/* A degraded run: the map finished, but a configured source failed.
+ * Not .alert-warning on purpose: showResults() rewrites the first
+ * .alert-warning in the document with the retention notice. */
+.degraded-run {
+    background-color: rgba(240, 136, 62, 0.12);
+    border: 1px solid var(--warning);
+    color: var(--text-primary);
+    border-radius: 8px;
+    padding: 10px 12px;
+}
+
+.degraded-run .degraded-heading {
+    color: var(--warning);
+    font-weight: 700;
+    margin-bottom: 4px;
+}
+
+.degraded-run ul {
+    margin: 0;
+    padding-left: 18px;
+}
+
+.degraded-run li + li {
+    margin-top: 6px;
+}
+
+.degraded-run .degraded-title {
+    color: var(--warning);
+    font-weight: 600;
+}
+
+.degraded-run .degraded-detail {
+    color: var(--text-secondary);
+}
+
+.results-card h5.results-degraded {
+    color: var(--warning);
+}
+
 /* ===========================================================================
  * Special UI Elements
  * =========================================================================== */

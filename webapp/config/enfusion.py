@@ -220,39 +220,37 @@ SURFACE_IMPORT_ORDER = [
 SURFACE_BASE = "grass"
 
 
-def mask_import_order(surfaces_present, coverage_per_surface=None) -> list[str]:
+def mask_import_order(surfaces_present, *, default_surface=SURFACE_BASE) -> list[str]:
     """
     The surface masks to import, in order, for one generated map.
 
-    Most specific first (``SURFACE_IMPORT_ORDER``), restricted to surfaces that
-    actually have a mask on disk, and excluding ``SURFACE_BASE`` which is the
-    filled default layer rather than a painted mask.
+    Most specific first (``SURFACE_IMPORT_ORDER``), then the base surface,
+    restricted to surfaces that actually have a mask on disk and excluding
+    ``default_surface``, which is the filled default layer rather than a
+    painted mask.
 
-    When ``coverage_per_surface`` is given (the ``surface_masks.coverage
-    .per_surface`` block of the metadata), surfaces with no measurable
-    coverage are dropped as well: walking a user through a "rock" import for a
-    flat coastal map at 0.0% rock wastes their time and breeds distrust of the
-    guide.
+    ``surfaces_present`` is the writer's own record of the PNGs it wrote
+    (``surface_mask_generator`` keeps a surface on area *or* on strong linear
+    paint, #217/#218), and it is the only test applied here. The manifest used
+    to drop anything at ``percentage == 0.0`` on top of that, an area test that
+    discarded a written shoreline ``surface_water_edge.png`` with 30 dominant
+    pixels: it shipped in the ZIP and was imported by nothing (#267).
 
-    Single source of truth for ``SETUP_GUIDE.md`` Steps 3.3/3.4 and
-    ``import_manifest.json``. Those two disagreeing is exactly the drift this
-    project has been bitten by before, so neither builds its own list.
+    The default surface is the most-covered one and is usually ``grass``, but
+    it can be any surface (``rock`` on a mountain map, ``pine_floor`` in a
+    forest). Whatever it is, it is filled, not imported, and ``grass`` then
+    needs a mask import of its own. Grass goes last: the Atlas 2 rule is that
+    dirt-type surfaces are imported before grass-type ones.
+
+    Single source of truth for ``SETUP_GUIDE.md`` Steps 3.3/3.4,
+    ``import_manifest.json``, ``metadata.json``'s ``coverage.import_order``
+    and ``surface_assignments.json``'s ``surface_import_order``. Those lists
+    disagreeing with each other and with the files is exactly the drift this
+    project has been bitten by, so none of them builds its own.
     """
     present = set(surfaces_present or ())
-
-    def _has_coverage(surface: str) -> bool:
-        if coverage_per_surface is None:
-            return True
-        entry = (coverage_per_surface or {}).get(surface) or {}
-        try:
-            return float(entry.get("percentage", 0.0)) > 0.0
-        except (TypeError, ValueError):
-            return False
-
-    return [
-        s for s in SURFACE_IMPORT_ORDER
-        if s in present and s != SURFACE_BASE and _has_coverage(s)
-    ]
+    order = list(SURFACE_IMPORT_ORDER) + [SURFACE_BASE]
+    return [s for s in order if s in present and s != default_surface]
 
 # ---------------------------------------------------------------------------
 # Required world prefabs — paths/GUIDs/classes verified against a clean

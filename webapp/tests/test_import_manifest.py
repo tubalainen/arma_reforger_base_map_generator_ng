@@ -699,28 +699,51 @@ class TestMaskImportOrder:
 
         assert mask_import_order(SURFACE_IMPORT_ORDER) == list(SURFACE_IMPORT_ORDER)
 
-    def test_zero_coverage_surfaces_are_dropped(self):
-        """A 'rock' import on a map with 0.0% rock wastes the user's time."""
+    def test_a_written_mask_at_zero_percent_is_still_imported(self):
+        """
+        #267: `water_edge` on SE_59N_16E had 30 dominant px, which rounds to
+        `percentage: 0.0`, but its PNG was written (the #218 linear rule) and
+        shipped. The manifest's own coverage filter dropped it, so nothing
+        imported a file the ZIP carried. Presence on disk is the only test.
+        """
         from config.enfusion import mask_import_order
 
-        coverage = {"rock": {"percentage": 0.0}, "asphalt": {"percentage": 4.5}}
-        assert mask_import_order(["rock", "asphalt"], coverage) == ["asphalt"]
+        present = ["grass", "pine_floor", "gravel", "water_edge"]
+        assert "water_edge" in present  # the case under test is in the fixture
+        assert mask_import_order(present) == ["pine_floor", "gravel", "water_edge"]
 
-    def test_missing_coverage_entry_is_dropped(self):
+    def test_coverage_is_not_an_argument_any_more(self):
+        """Passing per-surface coverage positionally must not silently filter."""
         from config.enfusion import mask_import_order
 
-        assert mask_import_order(["rock"], {}) == []
+        with pytest.raises(TypeError):
+            mask_import_order(["rock"], {"rock": {"percentage": 0.0}})
 
-    def test_unparseable_coverage_is_dropped_not_raised(self):
-        from config.enfusion import mask_import_order
-
-        coverage = {"rock": {"percentage": "N/A"}}
-        assert mask_import_order(["rock"], coverage) == []
-
-    def test_no_coverage_argument_keeps_everything_present(self):
+    def test_no_default_argument_keeps_everything_present_but_grass(self):
         from config.enfusion import mask_import_order
 
         assert mask_import_order(["rock", "sand"]) == ["rock", "sand"]
+
+    def test_a_non_grass_default_is_filled_not_imported(self):
+        """
+        The default layer is the most-covered surface, which is not always
+        grass. Whatever it is, it is filled (Step 3.2) and must not also be a
+        mask import — and grass, now an ordinary mask, must be imported.
+        """
+        from config.enfusion import mask_import_order
+
+        present = ["grass", "pine_floor", "rock", "gravel"]
+        out = mask_import_order(present, default_surface="pine_floor")
+        assert "pine_floor" not in out
+        assert "grass" in out, "grass has a PNG and is no longer the default"
+        assert sorted(out + ["pine_floor"]) == sorted(present)
+
+    def test_grass_goes_last_when_it_is_imported(self):
+        """Atlas 2: dirt-type surfaces are imported before grass-type ones."""
+        from config.enfusion import mask_import_order
+
+        out = mask_import_order(["grass", "rock", "sand", "crop"], default_surface="rock")
+        assert out[-1] == "grass"
 
     def test_empty_input(self):
         from config.enfusion import mask_import_order
