@@ -277,6 +277,58 @@ class CoordinateTransformer:
             float(np.max(lats)),
         )
 
+    def wgs84_envelope_of_terrain(
+        self, pad_m: float = 0.0, samples_per_edge: int = 16
+    ) -> tuple[float, float, float, float]:
+        """
+        Return the WGS84 bbox that fully encloses the **terrain rectangle**,
+        snap-up margin included, grown by ``pad_m`` metres on every side.
+
+        ``wgs84_envelope_of_projected_extent`` covers only the projected
+        extent of what the user drew. The terrain is larger than that: the grid
+        rounds up to a whole tile, and the surplus is a centred margin of up to
+        ~127 m per side. A source fetched over the drawn extent has no data
+        there, and the heightmap used to nearest-fill it from the DEM's last
+        row and column, leaving smeared strips along every border (#274).
+
+        Fetch over this envelope instead, so every terrain pixel has real
+        source data. ``pad_m`` gives the resampler neighbours beyond the
+        border (cubic needs two source pixels).
+
+        Returns:
+            (west, south, east, north) in WGS84 degrees. Always contains the
+            user's bbox.
+        """
+        min_x, min_y, max_x, max_y = self.terrain_bounds_projected
+        min_x -= pad_m
+        min_y -= pad_m
+        max_x += pad_m
+        max_y += pad_m
+
+        xs = np.linspace(min_x, max_x, samples_per_edge)
+        ys = np.linspace(min_y, max_y, samples_per_edge)
+        edge_px = np.concatenate([
+            xs, xs,
+            np.full(samples_per_edge, min_x), np.full(samples_per_edge, max_x),
+        ])
+        edge_py = np.concatenate([
+            np.full(samples_per_edge, min_y), np.full(samples_per_edge, max_y),
+            ys, ys,
+        ])
+
+        if self._use_pyproj:
+            lons, lats = self._transformer_to_wgs84.transform(edge_px, edge_py)
+        else:
+            lons = self.west + edge_px / self._m_per_deg_lon
+            lats = self.south + edge_py / self._m_per_deg_lat
+
+        return (
+            min(float(np.min(lons)), self.west),
+            min(float(np.min(lats)), self.south),
+            max(float(np.max(lons)), self.east),
+            max(float(np.max(lats)), self.north),
+        )
+
     @property
     def projected_width(self) -> float:
         """Width of the projected terrain in metres."""

@@ -125,6 +125,12 @@ EU_DEM_CONFIG = CountryElevationConfig(
     auth_type="none",
 )
 
+# The DEM is fetched over the whole terrain rectangle (snap-up margin included),
+# grown by this much on every side so the cubic warp has real neighbours at the
+# border: two source pixels of the coarsest source (COP30, 30 m) plus slack.
+# Without it the margin was nearest-filled from the DEM edge (#274).
+ELEVATION_FETCH_PAD_M = 100.0
+
 # API keys (from environment)
 OPENTOPOGRAPHY_API_KEY = os.getenv("OPENTOPOGRAPHY_API_KEY", "")
 DATAFORSYNINGEN_TOKEN = os.getenv("DATAFORSYNINGEN_TOKEN", "")

@@ -25,7 +25,7 @@ from config.countries import (
 
 # Elevation APIs
 from config.elevation import (
-    CountryElevationConfig, ELEVATION_CONFIGS, EU_DEM_CONFIG,
+    CountryElevationConfig, ELEVATION_CONFIGS, EU_DEM_CONFIG, ELEVATION_FETCH_PAD_M,
     OPENTOPOGRAPHY_API_KEY,
     DATAFORSYNINGEN_TOKEN, NLS_FINLAND_API_KEY,
 )
