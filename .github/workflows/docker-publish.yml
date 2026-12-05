@@ -40,25 +40,30 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          # The last entry is a predictable local tag for the pull-request smoke
-          # test. It is never pushed, because push is false on pull requests.
           tags: |
             type=ref,event=branch
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=sha
             type=raw,value=latest,enable={{is_default_branch}}
-            type=raw,value=pr-smoke,enable=${{ github.event_name == 'pull_request' }}
 
-      - name: Build and push Docker image
+      # Build, test, and only then push - on every event, not just pull
+      # requests. requirements.txt pins our direct dependencies but not all of
+      # their transitives, so a main or tag build resolves them afresh and can
+      # pick up a release the pull-request build never saw. That is how v1.20.0
+      # reached `latest` returning 500 on every request: opentelemetry-api 1.46.0
+      # was published between the PR build and the main build. So the image that
+      # gets pushed has to be the image that was tested.
+      #
+      # The local tag is written here rather than produced by metadata-action,
+      # so it can never end up in the pushed tag list.
+      - name: Build Docker image
         uses: docker/build-push-action@v7
         with:
           context: .
-          push: ${{ github.event_name != 'pull_request' }}
-          # On a pull request nothing is pushed, so load the image into the
-          # runner's daemon instead and actually run it in the next step.
-          load: ${{ github.event_name == 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
+          push: false
+          load: true
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:smoke
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -68,5 +73,22 @@ jobs:
         # The image installs no system GDAL, PROJ or GEOS - the wheels vendor
         # their own. A successful build does not prove those are complete, so
         # run real work in the container: see .github/scripts/smoke-test-image.sh.
-        if: github.event_name == 'pull_request'
-        run: bash .github/scripts/smoke-test-image.sh "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:pr-smoke"
+        # A failure here fails the job, and the push step below never runs.
+        run: bash .github/scripts/smoke-test-image.sh "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:smoke"
+
+      - name: Push Docker image
+        # Runs only after the smoke test has passed (the implicit success()).
+        # This is the same build on the same builder, so every layer comes out
+        # of the cache the step above just filled: nothing is resolved again,
+        # and the pushed layers are the ones that were tested. Pushing through
+        # build-push-action rather than `docker push` keeps the published
+        # manifest and its provenance attestation exactly as before.
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          platforms: linux/amd64
