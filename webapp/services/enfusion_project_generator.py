@@ -48,6 +48,7 @@ from config.enfusion import (
     compute_height_scale,
 )
 from config.roads import (
+    ROAD_CLIP_MARGIN_M,
     ROAD_HORIZONTAL_TOLERANCE_M,
     ROAD_VERTICAL_TOLERANCE_M,
     fully_qualified_road_prefab,
@@ -767,8 +768,12 @@ class EnfusionProjectGenerator:
                 elevation_array=self.elevation_array,
             )
 
-            # Clip: keep only points within terrain bounds (with small margin)
-            margin = 1.0  # 1m margin to avoid edge issues
+            # Clip: keep only points within terrain bounds (with small margin).
+            # Same constant road_processor.clip_roads_to_terrain() uses, so the
+            # Reference/ exports and this layer agree on which vertices exist
+            # (#268). Roads arriving here are normally already clipped, which
+            # leaves this filter as an idempotent guard.
+            margin = ROAD_CLIP_MARGIN_M
             in_bounds = [
                 pt for pt in local_points
                 if -margin <= pt["x"] <= self.terrain_width + margin
