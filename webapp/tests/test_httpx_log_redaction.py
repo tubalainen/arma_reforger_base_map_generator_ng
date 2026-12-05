@@ -100,6 +100,46 @@ def test_main_installs_the_filter():
     assert any(isinstance(f, RedactUrlSecretsFilter) for f in filters)
 
 
+def test_opentopography_error_log_masks_key(caplog, monkeypatch):
+    """A rejected key raises HTTPStatusError, whose str() embeds the full URL.
+
+    That record is on a services.* logger, so it reaches both docker logs and
+    the job Activity Log.
+    """
+    import asyncio
+
+    from services import elevation_service
+
+    async def _unauthorized(request):
+        return httpx.Response(401, content=b"Invalid API key")
+
+    real_client = httpx.AsyncClient
+
+    def _client(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(_unauthorized)
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", _client)
+    caplog.set_level(logging.ERROR, logger="services.elevation_service")
+
+    bbox = {"west": 10.0, "south": 55.0, "east": 10.1, "north": 55.1}
+    result = asyncio.run(
+        elevation_service.fetch_elevation_opentopography(bbox, api_key=SECRET)
+    )
+    assert result is None
+
+    failures = [
+        r.getMessage()
+        for r in caplog.records
+        if r.getMessage().startswith("OpenTopography request failed:")
+    ]
+    # Presence first, and the message must actually contain the URL.
+    assert len(failures) == 1, f"failure not logged: {caplog.records}"
+    assert "401" in failures[0]
+    assert "API_Key=***" in failures[0]
+    assert SECRET not in failures[0]
+
+
 def test_sanitize_url_keeps_text_after_the_url():
     msg = f'HTTP Request: GET https://h/p?a=1&api-key={SECRET} "HTTP/1.1 200 OK"'
     assert sanitize_url(msg) == 'HTTP Request: GET https://h/p?a=1&api-key=*** "HTTP/1.1 200 OK"'

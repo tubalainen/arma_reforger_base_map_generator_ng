@@ -731,7 +731,8 @@ async def fetch_elevation_opentopography(
                 logger.error(f"OpenTopography returned non-TIFF response: {resp.text[:500]}")
                 return None
         except Exception as e:
-            logger.error(f"OpenTopography request failed: {e}")
+            # str() of an HTTPStatusError carries the request URL, API_Key included.
+            logger.error(f"OpenTopography request failed: {_sanitize_url(str(e))}")
             return None
 
 
