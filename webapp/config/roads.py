@@ -212,6 +212,26 @@ ROAD_ENFUSION_PREFAB: dict[str, str] = {
     k: v["enfusion_prefab"] for k, v in OSM_ROAD_TAGS.items()
 }
 
+# Road classification (#265)
+#
+# Every road is classified exactly once, by
+# services.road_processor.classify_road_features(), which stamps these two
+# properties on each feature. The surface-mask path and the spline path both
+# read the stamp, so the surface a road is painted with and the surface its
+# spline declares cannot disagree. Before #265 each path called
+# infer_road_surface() itself and fed it a different `is_in_urban`: the splines
+# a tag heuristic (always urban for residential/service/living_street), the
+# masks a polygon test — so untagged rural `service` roads shipped asphalt
+# splines over gravel paint.
+ROAD_SURFACE_PROP = "inferred_surface"
+ROAD_WIDTH_PROP = "inferred_width_m"
+
+# Land-use polygon types that make a road "urban" for surface inference: a road
+# is urban when the middle vertex of its line lies inside one of them.
+URBAN_LAND_USE_TYPES: tuple[str, ...] = (
+    "residential", "industrial", "commercial", "retail",
+)
+
 # Tolerance for the terrain-bounds test applied to road spline vertices.
 #
 # `roads.layer` has always dropped vertices outside the terrain with a 1 m
@@ -327,8 +347,19 @@ def validate_road_prefab(name: str) -> str:
 # Roads are merged through a shared endpoint only when both fragments agree on
 # every property in this tuple, so a merged spline still maps to one prefab and
 # one width.
+#
+# The inferred surface is in the key too (#265). It carries the urban context
+# of each OSM way, which the raw tags do not: two untagged `service` fragments
+# either side of a residential boundary share every tag above but are
+# classified differently, and the masks paint them differently. Welding them
+# would give one spline a surface the masks only paint on half of it.
+# The inferred width is deliberately not in the key: fragments that differ
+# only in a width or lanes tag were stitched before #265 and still are (the
+# spline keeps the first fragment's width), so #161's continuous roads are
+# unchanged.
 ROAD_MERGE_KEY_PROPS: tuple[str, ...] = (
     "highway", "surface", "bridge", "tunnel", "ref", "name",
+    ROAD_SURFACE_PROP,
 )
 
 # Importance ranking — lower wins. A "huvudled" (main road) keeps its geometry

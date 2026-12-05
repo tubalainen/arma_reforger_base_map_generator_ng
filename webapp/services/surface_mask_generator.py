@@ -38,7 +38,8 @@ from config.enfusion import (
     SURFACE_IMPORT_ORDER,
 )
 from services.heightmap_generator import rasterize_features_to_mask
-from services.road_processor import infer_road_surface, infer_road_width
+from config.roads import ROAD_SURFACE_PROP, ROAD_WIDTH_PROP
+from services.road_processor import classify_road_features
 from services.utils.parallel import parallel_gaussian_filter, parallel_edt
 from services.utils.rasterize import rasterize_lines_per_feature_width
 
@@ -548,12 +549,6 @@ def generate_surface_masks(
     # Deciduous = all forest minus coniferous
     deciduous_binary = forest_binary & ~coniferous_binary
 
-    # All road surface bitmaps (asphalt / gravel / dirt-roads) are built
-    # later, after `urban_binary` is rasterized, so the per-feature surface
-    # classifier can consult the urban polygons to decide whether context-
-    # dependent highway types (residential / service / cycleway /
-    # unclassified) end up as asphalt vs gravel. See below.
-
     # Water bodies (for sand/shoreline transition)
     if job:
         job.progress = 66
@@ -568,82 +563,34 @@ def generate_surface_masks(
         filter_tags={"type": ["farmland", "farmyard", "allotments", "orchard"]},
     )
 
-    # Urban polygons — used solely as context input to the road-surface
-    # classifier so the asphalt mask agrees with road_processor's spline
-    # classification (residential/service/cycleway → asphalt inside urban
-    # polygons, gravel outside). Pre-v1.2.5 the urban polygons themselves
-    # (plus all building footprints) were painted as ~50% asphalt, which
-    # produced large rectangular asphalt patches in residential areas with
-    # no actual roads (issue #55). They are no longer painted directly.
-    urban_binary = _rasterize_polygons(
-        osm_data.get("land_use"), bounds, w, h,
-        filter_tags={"type": ["residential", "industrial", "commercial", "retail"]},
-    )
-
-    # Road surfaces — rasterize each feature at its own width (matching the
-    # per-feature width used by road_processor when emitting splines) and
-    # classify surface using the same infer_road_surface() helper so each
-    # road surface mask follows exactly the same road set as the splines.
+    # Road surfaces — rasterize each feature at its own width, with the surface
+    # the one road classifier stamped on it (#265). road_processor reads the
+    # same stamp for the splines, so each OSM road ends up in exactly the mask
+    # that matches its exported spline surface. The pipeline classifies once,
+    # up front, before the features are projected; this call is then a no-op
+    # and only does the work for callers that pass raw roads.
     #
-    # Pre-v1.5.11 only the asphalt mask used this per-feature pipeline;
-    # gravel was built from a fixed `highway in {track,path,footway,bridleway}`
-    # filter which dropped the dominant Swedish-rural case (`highway=service`
-    # with `surface=gravel|unpaved|compacted` — 58 of 78 features in the
-    # tyqklRtexhHYt0o8 export) and dirt-roads weren't rendered at all (only
-    # farmland polygons were). Now all three road surfaces (asphalt, gravel,
-    # dirt) classify each feature through `infer_road_surface()` and share
-    # the same width function, so each OSM road ends up in exactly the mask
-    # that matches its exported spline surface.
+    # Urban polygons are no longer rasterized here. Pre-v1.2.5 they (plus all
+    # building footprints) were painted as ~50% asphalt, which produced large
+    # rectangular asphalt patches in residential areas with no actual roads
+    # (issue #55); since then they only fed the road classifier, which now
+    # tests them as vectors.
     logger.info("Rasterizing road network (per-feature widths)...")
     if job:
         job.progress = 64
 
-    def _line_midpoint_in_urban(coords: list) -> bool:
-        if not coords or len(coords) < 2:
-            return False
-        mid_lng, mid_lat = coords[len(coords) // 2]
-        west, south, east, north = bounds
-        if not (west <= mid_lng <= east and south <= mid_lat <= north):
-            return False
-        px = int((mid_lng - west) / (east - west) * w)
-        py = int((north - mid_lat) / (north - south) * h)
-        px = max(0, min(w - 1, px))
-        py = max(0, min(h - 1, py))
-        return bool(urban_binary[py, px])
+    roads_collection = classify_road_features(
+        osm_data.get("roads") or {"features": []},
+        osm_data.get("land_use"),
+        country_code,
+    )
 
-    def _classify_road_feature(feature: dict) -> str | None:
-        """Return inferred surface ('asphalt' | 'gravel' | 'dirt') or None for non-roads."""
-        geom = feature.get("geometry", {})
-        if geom.get("type") not in ("LineString", "MultiLineString"):
-            return None
-        props = feature.get("properties", {})
-        highway = props.get("highway", "")
-        if not highway:
-            return None
-        coords = geom.get("coordinates", [])
-        if geom.get("type") == "MultiLineString":
-            coords = coords[0] if coords else []
-        is_urban = _line_midpoint_in_urban(coords)
-        return infer_road_surface(
-            highway_type=highway,
-            osm_surface=props.get("surface", ""),
-            country_code=country_code,
-            is_in_forest=False,
-            is_in_urban=is_urban,
-        )
+    def _road_surface(feature: dict) -> str | None:
+        return (feature.get("properties") or {}).get(ROAD_SURFACE_PROP)
 
     def _feature_buffer_px(feature: dict) -> int:
-        props = feature.get("properties", {})
-        surface = _classify_road_feature(feature) or "gravel"
-        width_m = infer_road_width(
-            highway_type=props.get("highway", ""),
-            osm_width=props.get("width", ""),
-            osm_lanes=props.get("lanes", ""),
-            surface=surface,
-        )
+        width_m = float((feature.get("properties") or {})[ROAD_WIDTH_PROP])
         return max(1, int(round((width_m / 2.0) / cell_size_m)))
-
-    roads_collection = osm_data.get("roads") or {"features": []}
 
     asphalt_binary = rasterize_lines_per_feature_width(
         roads_collection,
@@ -651,7 +598,7 @@ def generate_surface_masks(
         height=h,
         bbox_wgs84=bounds,
         buffer_px_fn=_feature_buffer_px,
-        filter_fn=lambda f: _classify_road_feature(f) == "asphalt",
+        filter_fn=lambda f: _road_surface(f) == "asphalt",
     ).astype(bool)
 
     gravel_binary = rasterize_lines_per_feature_width(
@@ -660,7 +607,7 @@ def generate_surface_masks(
         height=h,
         bbox_wgs84=bounds,
         buffer_px_fn=_feature_buffer_px,
-        filter_fn=lambda f: _classify_road_feature(f) == "gravel",
+        filter_fn=lambda f: _road_surface(f) == "gravel",
     ).astype(bool)
 
     dirt_roads_binary = rasterize_lines_per_feature_width(
@@ -669,7 +616,7 @@ def generate_surface_masks(
         height=h,
         bbox_wgs84=bounds,
         buffer_px_fn=_feature_buffer_px,
-        filter_fn=lambda f: _classify_road_feature(f) == "dirt",
+        filter_fn=lambda f: _road_surface(f) == "dirt",
     ).astype(bool)
 
     # =========================================================================
