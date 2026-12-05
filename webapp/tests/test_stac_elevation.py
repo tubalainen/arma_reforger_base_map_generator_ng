@@ -5,7 +5,7 @@ tiles first, then dsm-skoglig-copc point clouds, and the dtm-cog terrain tiles
 last. An account with only "Markhöjdmodell Nedladdning" gets 403 on every
 dsm-cog download and 206/200 on dtm-cog.
 
-Before v1.20.4 the search carried no collection filter, so the first dsm-cog
+Before v1.20.5 the search carried no collection filter, so the first dsm-cog
 tile 403'd and aborted the whole fetch: Sweden silently fell back to 30 m.
 """
 
