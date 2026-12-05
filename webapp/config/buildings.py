@@ -387,6 +387,51 @@ def select_building_prefab(
     )
 
 
+# ---------------------------------------------------------------------------
+# Yaw (issue #294)
+# ---------------------------------------------------------------------------
+# The layer writes ``angles 0 <yaw> 0``. What that yaw does was measured, not
+# assumed: a Workbench plugin (Tools and game 1.9.0.42) created each prefab
+# with angles "0 30 0", read the stored ``angles`` property back as
+# "0 30 0" (the property the layer writes), and read the world transform:
+#
+#   local +Z -> (0.500, 0, 0.866)    i.e. 30 degrees east of north
+#   local +X -> (0.866, 0, -0.500)   i.e. turned from east towards south
+#
+# with terrain x = east and z = north. So the yaw is a compass bearing
+# (clockwise from north) of the prefab's local +Z, and its local +X points
+# at bearing yaw + 90. A prefab is laid along a footprint whose long side
+# has bearing B with yaw = B when it is long along Z, and yaw = B - 90 when
+# it is long along X. Until #294 the extractor wrote the maths angle of the
+# longest edge (anticlockwise from east, taken in raw degrees), which put
+# every Z-long house across its footprint except at 45 degrees and
+# mirrored every X-long one.
+#
+# Which axis is long comes from BUILDING_PREFAB_FOOTPRINT_M, the same
+# measurement (width = X, depth = Z), so it cannot disagree with the size.
+
+
+def prefab_long_axis(path: str | None) -> str:
+    """``"X"`` or ``"Z"``: the prefab's local axis along its longer side.
+
+    An unmeasured path, or a square one, is taken as ``"Z"`` (yaw = bearing).
+    """
+    size = BUILDING_PREFAB_FOOTPRINT_M.get(path or "")
+    if size and size[0] > size[1]:
+        return "X"
+    return "Z"
+
+
+def building_yaw_deg(path: str | None, bearing_deg: float) -> float:
+    """Yaw in [0, 180) that lays ``path``'s long axis along ``bearing_deg``.
+
+    A building has no measured front, so the yaw is folded into half a turn:
+    the long side is parallel either way.
+    """
+    offset = 90.0 if prefab_long_axis(path) == "X" else 0.0
+    return round((float(bearing_deg) - offset) % 180.0, 2) % 180.0
+
+
 def building_prefab_reference(path: str | None) -> tuple[str, str] | None:
     """Return ``(entity_class, guid)`` for a catalogued building prefab path.
 

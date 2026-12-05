@@ -378,26 +378,27 @@ def extract_building_features(
             poly = shape(geom)
             centroid = poly.centroid
             center = [centroid.x, centroid.y]
-            rotation = _estimate_building_rotation(geom)
             # Convert degree^2 to m^2 using centroid latitude
             m_per_deg_lon = 111320.0 * math.cos(math.radians(centroid.y))
             m_per_deg_lat = 110540.0
             footprint_area = poly.area * m_per_deg_lon * m_per_deg_lat
-            # Oriented bounding rectangle in metres (#214). The prefab sizes
-            # in config.buildings are bounding boxes, so a building is
-            # matched box against box, not polygon area against box. Scale
-            # to metres first: a rectangle fitted in raw degrees is skewed
-            # by cos(latitude) and would come out at the wrong angle.
-            # Own try: a failure here must not reset centre and rotation.
+            # Oriented bounding rectangle in metres (#214, #294). The prefab
+            # sizes in config.buildings are bounding boxes, so a building is
+            # matched box against box, not polygon area against box, and the
+            # prefab is turned to lie along the box's long side. Scale to
+            # metres first: a rectangle or an angle taken in raw degrees is
+            # skewed by cos(latitude) -- at 59 N a degree of longitude is
+            # half a degree of latitude.
+            # Own try: a failure here must not reset the centre.
             try:
-                from shapely import affinity, oriented_envelope
+                from shapely import affinity
                 poly_m = affinity.scale(
                     poly, xfact=m_per_deg_lon, yfact=m_per_deg_lat,
                     origin=(centroid.x, centroid.y),
                 )
-                footprint_bbox = float(oriented_envelope(poly_m).area)
+                footprint_bbox, box_long, box_short, bearing = _footprint_box(poly_m)
             except Exception:
-                footprint_bbox = 0
+                footprint_bbox, box_long, box_short, bearing = 0.0, 0.0, 0.0, 0.0
         except Exception:
             coords = geom.get("coordinates", [[]])[0]
             if coords:
@@ -407,9 +408,8 @@ def extract_building_features(
                 ]
             else:
                 continue
-            rotation = 0
             footprint_area = 0
-            footprint_bbox = 0
+            footprint_bbox, box_long, box_short, bearing = 0.0, 0.0, 0.0, 0.0
 
         prefab_category = prefab_categories.get(building_type, "Building_Generic")
 
@@ -420,8 +420,12 @@ def extract_building_features(
         # None when the catalog has no entry for this category — the
         # buildings-layer emitter then skips the building rather than
         # fabricating a path that fails to resolve in Workbench.
-        from config.buildings import select_building_prefab
+        from config.buildings import building_yaw_deg, select_building_prefab
         validated_prefab = select_building_prefab(prefab_category, footprint_bbox)
+        # The yaw that lays this prefab's own long axis along the
+        # footprint's long side (#294): prefabs differ, some are long along
+        # their local X and some along Z.
+        rotation = building_yaw_deg(validated_prefab, bearing) if box_long else 0.0
 
         buildings.append({
             "osm_id": props.get("osm_id"),
@@ -432,6 +436,8 @@ def extract_building_features(
             "rotation_deg": rotation,
             "footprint_area_m2": footprint_area,
             "footprint_bbox_m2": footprint_bbox,
+            "footprint_box_m": [box_long, box_short],
+            "footprint_bearing_deg": bearing,
             "prefab_category": prefab_category,
             "enfusion_prefab": validated_prefab,
             "geometry": geom,
@@ -466,24 +472,35 @@ def extract_building_features(
     }
 
 
-def _estimate_building_rotation(geom: dict) -> float:
-    """Estimate building rotation from longest wall edge."""
-    coords = geom.get("coordinates", [[]])[0]
-    if len(coords) < 4:
-        return 0
+def _footprint_box(poly_m) -> tuple[float, float, float, float]:
+    """Oriented bounding rectangle of a footprint already in metres.
 
-    max_len = 0
-    best_angle = 0
+    Returns ``(area, long side, short side, bearing)``. ``bearing`` is the
+    compass bearing of the long side in degrees, clockwise from north, in
+    [0, 180): x is east and y north, as in the local metric frame the
+    caller builds (and as terrain x/z are). One side of a minimum rotated
+    rectangle lies along a wall of the footprint, so this is a wall
+    direction, chosen from the box rather than from the single longest
+    edge, which on an L or a notched outline can be a short one.
 
-    for i in range(len(coords) - 1):
-        dx = coords[i + 1][0] - coords[i][0]
-        dy = coords[i + 1][1] - coords[i][1]
-        length = np.sqrt(dx**2 + dy**2)
-        if length > max_len:
-            max_len = length
-            best_angle = np.degrees(np.arctan2(dy, dx))
+    A square box has no long side; then the side whose bearing is in
+    [0, 90) is taken, so the result is still deterministic.
+    """
+    from shapely import oriented_envelope
 
-    return best_angle % 360
+    envelope = oriented_envelope(poly_m)
+    if envelope.geom_type != "Polygon" or envelope.area <= 0:
+        return 0.0, 0.0, 0.0, 0.0
+    (x0, y0), (x1, y1), (x2, y2) = list(envelope.exterior.coords)[:3]
+    a = float(np.hypot(x1 - x0, y1 - y0))
+    b = float(np.hypot(x2 - x1, y2 - y1))
+    bearing_a = float(np.degrees(np.arctan2(x1 - x0, y1 - y0))) % 180.0
+    bearing_b = float(np.degrees(np.arctan2(x2 - x1, y2 - y1))) % 180.0
+    if abs(a - b) <= 1e-6 * max(a, b):
+        bearing = bearing_a if bearing_a < 90.0 else bearing_b
+    else:
+        bearing = bearing_a if a > b else bearing_b
+    return float(envelope.area), max(a, b), min(a, b), bearing % 180.0
 
 
 def extract_all_features(osm_data: dict, country_code: str, job = None) -> dict:
