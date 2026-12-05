@@ -656,8 +656,14 @@ def generate_surface_masks(
         return soft_edge_mask(asphalt_binary, transition_px=2)
 
     def _compute_gravel():
-        """Gravel/unpaved roads."""
-        return soft_edge_mask(gravel_binary, transition_px=2) * 0.8
+        """Gravel/unpaved roads.
+
+        Full weight on the road, like asphalt and dirt (decided on #271). It
+        used to be scaled by 0.8, so even on open ground a gravel road was an
+        80/20 blend with grass on its own centreline. The soft edge is
+        soft_edge_mask's job.
+        """
+        return soft_edge_mask(gravel_binary, transition_px=2)
 
     def _compute_crop():
         """Agricultural land: farmland polygons (farmland, farmyard, allotments, orchard)."""
@@ -740,6 +746,19 @@ def generate_surface_masks(
     dirt_float[water_mask_bool] = 0
     sand_float[water_mask_bool] = 0
     water_edge_float[water_mask_bool] = 0
+
+    # Roads win their own footprint (#271). Land cover is cleared under a road
+    # in proportion to the road's weight there, before the normalisation
+    # below. Without this a gravel road through a forest kept pine floor at
+    # 1.0 on its centreline and normalisation split the pixel 0.44 gravel /
+    # 0.56 pine floor — the road was a minority surface on its own line. Every
+    # land-cover mask competes, not just forest: crop, rock, sand and the water
+    # edge all did the same. Roads still share a pixel with each other at
+    # junctions, proportionally, as before.
+    road_cover = np.maximum(np.maximum(asphalt_float, gravel_float), dirt_float)
+    under_road = 1.0 - road_cover
+    for cover in (rock_float, forest_float, pine_float, crop_float, sand_float, water_edge_float):
+        cover *= under_road
 
     # Stack all non-grass masks
     mask_stack = np.stack([
