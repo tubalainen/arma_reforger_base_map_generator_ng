@@ -9,10 +9,9 @@ fetch elevation, road, water, forest, and building data for any selected area.
 import asyncio
 import logging
 import os
-import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Optional
 
 from fastapi import FastAPI, BackgroundTasks, HTTPException, Request
@@ -69,7 +68,8 @@ async def lifespan(_app: FastAPI):
     """
     Application startup tasks.
 
-    Clears any hanging sessions from previous runs to ensure a clean state.
+    Clears any hanging sessions from previous runs to ensure a clean state,
+    deletes job output past retention, and starts the periodic orphan sweep.
     """
     from services.session_service import clear_all_sessions
 
@@ -78,7 +78,16 @@ async def lifespan(_app: FastAPI):
     logger.info(f"==================================================")
     cleared_count = clear_all_sessions()
     logger.info(f"Startup cleanup: cleared {cleared_count} hanging sessions")
-    yield
+
+    # Job output whose cleanup timer died with the previous process (#282).
+    from services.output_cleanup import startup_sweep, periodic_sweep
+
+    await startup_sweep(OUTPUT_DIR)
+    sweeper = asyncio.create_task(periodic_sweep(OUTPUT_DIR))
+    try:
+        yield
+    finally:
+        sweeper.cancel()
 
 
 app = FastAPI(
@@ -120,58 +129,14 @@ app.add_middleware(SessionMiddleware)
 # Cleanup scheduler
 # ===========================================================================
 
-# Constants for file retention
-FILE_RETENTION_MINUTES = 10
-
-# Track scheduled cleanups: {job_id: cleanup_time} - thread-safe access required
-scheduled_cleanups: dict[str, datetime] = {}
-_cleanups_lock = threading.RLock()
-
-
-async def schedule_cleanup(job_id: str, delay_minutes: int = FILE_RETENTION_MINUTES):
-    """
-    Schedule automatic cleanup of job files after a delay.
-
-    Args:
-        job_id: Job identifier
-        delay_minutes: Delay in minutes before cleanup (default: 10)
-    """
-    cleanup_time = datetime.now() + timedelta(minutes=delay_minutes)
-
-    with _cleanups_lock:
-        scheduled_cleanups[job_id] = cleanup_time
-
-    logger.info(f"Scheduled cleanup for job {job_id[:8]}... at {cleanup_time}")
-
-    # Wait for the specified delay
-    await asyncio.sleep(delay_minutes * 60)
-
-    # Perform cleanup
-    try:
-        from services.export_service import cleanup_job
-        from services.map_generator import is_download_active
-
-        # Check if download is currently active
-        if is_download_active(job_id):
-            logger.info(f"Skipping cleanup for job {job_id[:8]}... (download in progress)")
-            # Reschedule for 5 minutes later
-            await asyncio.sleep(300)  # 5 minutes
-
-        # Verify the job directory and files still exist before cleanup
-        job_dir = OUTPUT_DIR / job_id
-        zip_path = OUTPUT_DIR / f"map_{job_id}.zip"
-
-        if job_dir.exists() or zip_path.exists():
-            cleanup_job(job_id, OUTPUT_DIR)
-            logger.info(f"Auto-cleanup completed for job {job_id[:8]}...")
-        else:
-            logger.debug(f"Job {job_id[:8]}... already cleaned up")
-
-        # Remove from scheduled cleanups
-        with _cleanups_lock:
-            scheduled_cleanups.pop(job_id, None)
-    except Exception as e:
-        logger.error(f"Auto-cleanup failed for job {job_id[:8]}...: {e}")
+# Retention timers and OUTPUT_DIR sweeps live in services.output_cleanup (#282).
+# The names are re-exported here for the endpoints below.
+from services.output_cleanup import (  # noqa: E402
+    FILE_RETENTION_MINUTES,
+    scheduled_cleanups,
+    _cleanups_lock,
+    schedule_cleanup,
+)
 
 
 # ===========================================================================
