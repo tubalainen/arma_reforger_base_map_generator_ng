@@ -40,6 +40,7 @@ from config.overpass_local import (
     local_region,
 )
 from services import overpass_cache
+from services.degraded_run import mark_category_unavailable
 from services.overpass_local import local_endpoint_if_ready
 from services.utils.geo import bbox_to_overpass_str
 from services.utils.geojson import (
@@ -1067,6 +1068,11 @@ async def _fetch_category(
         return _build_feature_collection(category, result["elements"], job)
 
     logger.warning(f"No {category.replace('_', ' ')} data returned from Overpass API")
+    # Every mirror failed (or answered with no usable payload) for the last
+    # query this category gets. The callers turn None into an empty
+    # collection, which is indistinguishable from "no roads here" — so record
+    # it now, while it is still known (#281).
+    mark_category_unavailable(job, category)
     return None
 
 
@@ -1165,6 +1171,7 @@ async def fetch_categories(
             logger.error(f"Failed to fetch {category}: {type(e).__name__}: {e}")
             if job:
                 job.add_log(f"Warning: Failed to fetch {category}: {e}", "warning")
+            mark_category_unavailable(job, category)
             results[category] = _empty_fc()
     return results
 

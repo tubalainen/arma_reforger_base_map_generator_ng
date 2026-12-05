@@ -15,7 +15,10 @@ Replaces the previous bare-bones IMPORT_GUIDE.md.
 from __future__ import annotations
 
 import logging
+import math
 from pathlib import Path
+
+from config.buildings import BUILDING_SIZE_CLASSES, select_building_prefab
 
 from config.enfusion import (
     APP_VERSION,
@@ -34,6 +37,60 @@ from config.enfusion import (
 )
 
 logger = logging.getLogger(__name__)
+
+# The OSM tags that land in each size-classed building category, for the
+# Step 6.3 table. The mapping itself is services.feature_extractor's; the
+# prefabs and the size cuts come from config.buildings (#214).
+BUILDING_SIZE_CLASS_TAGS = {
+    "Building_House": "`house` / `detached`",
+    "Building_Residential": "`residential`",
+    "Building_Generic": "`yes` (no detail)",
+}
+
+
+def _prefab_name(path: str) -> str:
+    return path.rsplit("/", 1)[-1].removesuffix(".et")
+
+
+def building_size_cuts(category: str) -> list[tuple[str, str, float]]:
+    """``(smaller, larger, cut_m2)`` for each neighbouring pair in a size class.
+
+    Found by bisecting ``select_building_prefab`` itself between the two
+    footprints, so the guide quotes whatever the selector actually does rather
+    than a re-derivation of it that could drift.
+    """
+    from config.buildings import prefab_footprint_m2
+
+    ladder = BUILDING_SIZE_CLASSES.get(category, ())
+    cuts = []
+    for small, large in zip(ladder, ladder[1:]):
+        lo, hi = math.log(prefab_footprint_m2(small)), math.log(prefab_footprint_m2(large))
+        for _ in range(60):
+            mid = (lo + hi) / 2
+            if select_building_prefab(category, math.exp(mid)) == small:
+                lo = mid
+            else:
+                hi = mid
+        cuts.append((small, large, math.exp((lo + hi) / 2)))
+    return cuts
+
+
+def building_size_class_cell(category: str) -> str:
+    """``Shed_01` under ~35 m², `House_Village_E_1I01` ~35–161 m², …``."""
+    cuts = building_size_cuts(category)
+    if not cuts:
+        return ""
+    parts = []
+    lower = None
+    for small, _large, cut in cuts:
+        name = f"`{_prefab_name(small)}`"
+        parts.append(
+            f"{name} under ~{cut:.0f} m²" if lower is None
+            else f"{name} ~{lower:.0f}–{cut:.0f} m²"
+        )
+        lower = cut
+    parts.append(f"`{_prefab_name(cuts[-1][1])}` from ~{lower:.0f} m²")
+    return ", ".join(parts)
 
 
 class SetupGuideGenerator:
@@ -68,6 +125,9 @@ class SetupGuideGenerator:
         self.coord_info = metadata.get("coordinate_transform", {})
         self.feature_sources = metadata.get("feature_sources", {})
         self.raster_validation = metadata.get("raster_validation", {})
+        # Configured sources that failed and fell back (services.degraded_run).
+        self.degraded_run = metadata.get("degraded_run") or []
+        self.degraded_keys = {d.get("key") for d in self.degraded_run}
 
         # Coverage data
         self.coverage = self.surf.get("coverage", {})
@@ -154,6 +214,76 @@ class SetupGuideGenerator:
             "before entering the second value"
         )
 
+    # -----------------------------------------------------------------------
+    # What world height 0 means (#269)
+    # -----------------------------------------------------------------------
+    # The exported heights are re-datumed before export (heightmap_generator
+    # step 5b). On a coastal map the datum is 0, so the .asc holds absolute
+    # metres and sea level is world 0, on the engine's ocean plane (#193). On
+    # an inland map the lowest land point becomes world 0 (#165), so the .asc
+    # holds metres relative to it and a real altitude is datum + world height.
+    # The guide used to state the coastal rule everywhere. Branch on the
+    # numeric datum, not the coastal flag: the datum is what the numbers in
+    # the .asc are actually relative to.
+
+    @property
+    def land_datum_m(self) -> float:
+        try:
+            return float(self.elev.get("land_datum_m") or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    @property
+    def heights_are_absolute(self) -> bool:
+        return abs(self.land_datum_m) < 0.05
+
+    @property
+    def datum_altitude(self) -> str:
+        """``"22.4 m above sea level"`` / ``"3.0 m below sea level"``."""
+        d = self.land_datum_m
+        side = "above" if d >= 0 else "below"
+        return f"{abs(d):.1f} m {side} sea level"
+
+    @property
+    def height_units(self) -> str:
+        """What the numbers in the .asc are, for tables and notes."""
+        if self.heights_are_absolute:
+            return "**absolute metres above sea level** (sea level = world 0)"
+        return (
+            "**metres relative to the land datum** (world 0 = the lowest land "
+            f"point, {self.datum_altitude})"
+        )
+
+    @property
+    def height_range_note(self) -> str:
+        if self.heights_are_absolute:
+            return "absolute, sea level = 0"
+        return f"relative to the land datum; world 0 = {self.datum_altitude}"
+
+    @property
+    def world_zero_note(self) -> str:
+        """The Height scale note's sentence on what world 0 is (a "> " quote)."""
+        if self.heights_are_absolute:
+            below = (
+                "the carved seabed goes below it"
+                if self.elev.get("is_coastal_map")
+                else "anything below sea level goes below it"
+            )
+            return (
+                "the heightmap is imported as **absolute\n"
+                "> metres above sea level** — sea level is world **0**, land "
+                f"rises above it and\n> {below}."
+            )
+        return (
+            "the heightmap is imported as **metres\n"
+            "> relative to the land datum** — this is an inland map, so its "
+            "lowest land\n"
+            f"> point ({self.datum_altitude}) is world **0**, land rises above "
+            "it and\n> carved lake and river beds go below it. Add "
+            f"**{self.land_datum_m:.1f} m** to an\n> editor height to get "
+            "the real altitude above sea level."
+        )
+
     def generate(self, output_dir: Path) -> Path:
         """
         Generate the full SETUP_GUIDE.md.
@@ -166,6 +296,7 @@ class SetupGuideGenerator:
         """
         sections = [
             self._header(),
+            self._degraded_run_banner(),
             self._for_experts(),
             self._quick_reference(),
             self._quick_path(),
@@ -186,7 +317,7 @@ class SetupGuideGenerator:
             self._appendix_next_steps(),
         ]
 
-        content = "\n\n".join(sections)
+        content = "\n\n".join(s for s in sections if s)
 
         guide_path = output_dir / "SETUP_GUIDE.md"
         with open(guide_path, "w", encoding="utf-8") as f:
@@ -201,6 +332,27 @@ class SetupGuideGenerator:
 
     def _header(self) -> str:
         return f"# {self.map_name} — Enfusion Workbench Setup Guide"
+
+    def _degraded_run_banner(self) -> str:
+        """Say up front that this map is missing data it was meant to have.
+
+        Without it a failed download reads exactly like a clean run: the
+        roads phase used to say "No roads were found in the selected area"
+        after every Overpass mirror had failed (#281), and a 30 m fallback
+        heightmap was only visible in Appendix D's source line (#279).
+        """
+        if not self.degraded_run:
+            return ""
+        items = "\n".join(
+            f"> - **{d.get('title', '')}.** {d.get('detail', '')}"
+            for d in self.degraded_run
+        )
+        return f"""> **⚠ This map was generated with missing or substitute data.** A
+> configured data source failed during generation and the map was finished
+> without it. Everything below still works, but the map is not what this area
+> should produce:
+>
+{items}"""
 
     def _for_experts(self) -> str:
         """Expert section (issue #156).
@@ -283,7 +435,7 @@ phases below. All numeric values are pre-computed for **this** generation.
 | Grid cell size | **{cell_size} m** |
 | Terrain size | {terrain_size} |
 | Heightmap dimensions | {dims} px (faces+1, 16-bit) |
-| Heightmap units | **absolute metres above sea level** (sea = 0) |
+| Heightmap units | {self.height_units} |
 | Min / max elevation | **{min_elev:.1f} m** / **{max_elev:.1f} m** |
 | Default surface | **{self.recommended_default}** → `{self.default_material.split('/')[-1]}` |
 | Surface masks present | {len(present_ordered)} (`{', '.join(present_ordered)}`) |
@@ -303,7 +455,7 @@ phases below. All numeric values are pre-computed for **this** generation.
 **Import Height Map** (Terrain Tool → Manage → *Import Height Map…*)
 - File: `Sourcefiles/heightmap.asc`
 - **Invert in Z axis: CHECK** (rows run N→S in source; importer reads S→N)
-- **Resample heights: UNCHECK** (the .asc carries absolute metres — do not rescale)
+- **Resample heights: UNCHECK** (the .asc already carries heights in metres — do not rescale)
 - *Lowest / Highest source height* fields are greyed out while Resample is off; ignore them
 - Then: **Generate normal map** (accept defaults)
 
@@ -393,7 +545,7 @@ If anything in this section is unclear, the step-by-step phases below have the l
 | **Terrain Size** | {terrain_size} |
 | **Heightmap** | {dims} pixels |
 | **Grid Cell Size** | {cell_size}m |
-| **Height Range** | {min_elev:.1f}m to {max_elev:.1f}m (absolute, sea level = 0) |
+| **Height Range** | {min_elev:.1f}m to {max_elev:.1f}m ({self.height_range_note}) |
 | **Height Scale** | {height_scale:.6g} (New Terrain dialog — default) |
 | **Surface Masks** | {mask_count} included |
 | **Recommended Default** | {self.recommended_default} ({self.default_material}) |
@@ -506,9 +658,7 @@ You should see this structure inside:
 5. Click **Create**
 6. Wait for the terrain to generate (may take a few seconds)
 
-> **About Height scale (issue #142):** the heightmap is imported as **absolute
-> metres above sea level** — sea level is world **0**, land rises above it and
-> any seabed goes below it. With *Resample heights* left **off** (Step 2.2),
+> **About Height scale (issue #142):** {self.world_zero_note} With *Resample heights* left **off** (Step 2.2),
 > Workbench reads those metres directly, so **Height scale only sets the vertical
 > precision/range, not the data**. The engine default **0.03125** represents
 > roughly **-205 m to +1843 m**, which covers this map (range
@@ -533,7 +683,7 @@ You should see this structure inside:
    | **Lowest source height is** | *(disabled, ignored)* — would be **{min_elev:.3f}** if you ever resample |
    | **Highest source height is** | *(disabled, ignored)* — would be **{max_elev:.3f}** if you ever resample |
 
-   > **Why this matters:** the `.asc` file already contains absolute height values in metres, so leaving **Resample heights** unchecked tells Workbench to use those metres directly. Enabling **Resample heights** *and* accepting the field defaults (`Lowest = 0`, `Highest = 1`) rescales the whole map into a 0–1 m strip, producing a paper-flat terrain and an inconsistent project state that has crashed Workbench on the subsequent reload (issue #120). The `Lowest`/`Highest` values shown above come from this map's real elevation range in `Reference/metadata.json` — only relevant if you deliberately re-enable Resample.
+   > **Why this matters:** the `.asc` file already contains height values in metres ({self.height_range_note}), so leaving **Resample heights** unchecked tells Workbench to use those metres directly. Enabling **Resample heights** *and* accepting the field defaults (`Lowest = 0`, `Highest = 1`) rescales the whole map into a 0–1 m strip, producing a paper-flat terrain and an inconsistent project state that has crashed Workbench on the subsequent reload (issue #120). The `Lowest`/`Highest` values shown above come from this map's editor height range in `Reference/metadata.json` — only relevant if you deliberately re-enable Resample.
 
 6. Click **Import**
 
@@ -655,15 +805,13 @@ The default surface covers 100% of your terrain as the base layer.
 > **Why {self.recommended_default}?** Your terrain is {self.coverage_per_surface.get(self.recommended_default, {}).get('percentage', 'N/A')}% {self.recommended_default},
 > making it the optimal default surface."""]
 
-        # Step 3.3: Add surface materials. The user should only see entries
-        # for surfaces that were actually generated AND have non-trivial
-        # coverage on the terrain — walking the user through a "rock" import
-        # for a flat coastal map (0.0% rock) wastes time and breeds distrust
-        # of the guide. That filtering now lives in mask_import_order(), which
-        # import_manifest.json reads too, so the guide's Step 3.4 table and
-        # the manifest's mask list cannot drift apart.
+        # Step 3.3: Add surface materials — one entry per mask PNG that was
+        # written, minus the filled default layer. mask_import_order() is the
+        # one list import_manifest.json, metadata.json and
+        # surface_assignments.json read too, so none of them can name a file
+        # the ZIP lacks or skip one it ships (#267).
         present_ordered = mask_import_order(
-            self.surfaces_present, self.coverage_per_surface
+            self.surfaces_present, default_surface=self.recommended_default
         )
 
         lines.append(f"""### Step 3.3: Add Surface Materials
@@ -721,11 +869,10 @@ Import masks in this specific order (most specific surfaces first).
         for i, surface_name in enumerate(present_ordered, 1):
             material = SURFACE_MATERIAL_MAP.get(surface_name, "Unknown.emat")
             material_short = material.split("/")[-1].replace(".emat", "")
-            pct = self.coverage_per_surface.get(surface_name, {}).get("percentage", "?")
             verification = verification_text.get(surface_name, "Surface should be visible in the expected areas")
 
             lines.append(f"""
-#### Step 3.4.{i}: Import {surface_name.replace('_', ' ').title()} ({pct}% coverage)
+#### Step 3.4.{i}: Import {surface_name.replace('_', ' ').title()} ({self._coverage_label(surface_name)})
 
 1. In the Paint tab, right-click **{material_short}** in the surface list
 2. Select **Priority Surface Mask Import...**
@@ -754,6 +901,21 @@ To check manually:
 4. Use **Merge** to combine surfaces in saturated blocks""")
 
         return "\n".join(lines)
+
+    def _coverage_label(self, surface: str) -> str:
+        """``"6.9% coverage"``, or the painted share for a thin linear mask.
+
+        A shoreline or track can have a mask worth importing whose dominant
+        coverage rounds to 0.0% (#217/#218). "0.0% coverage" on an import step
+        reads as "skip this", so say what is actually painted instead.
+        """
+        entry = self.coverage_per_surface.get(surface, {}) or {}
+        pct = entry.get("percentage", "?")
+        if pct == 0 or pct == 0.0:
+            any_pct = entry.get("any_coverage_pct")
+            if any_pct:
+                return f"thin linear mask, painted on {any_pct}% of the terrain"
+        return f"{pct}% coverage"
 
     def _phase_satellite_map(self) -> str:
         if not self.satellite.get("file"):
@@ -800,6 +962,12 @@ The satellite image should align with your terrain features:
         road_count = self.roads.get("total_segments", 0)
 
         if road_count == 0:
+            if "roads_unavailable" in self.degraded_keys:
+                return """## Phase 6: Roads (Skipped — download failed)
+
+**Roads could not be downloaded for this map.** Every OpenStreetMap mirror
+failed for the road query, so there are no road splines — this does not mean
+the area has no roads. Regenerate the map to try again."""
             return """## Phase 6: Roads (Skipped)
 
 No roads were found in the selected area."""
@@ -978,8 +1146,8 @@ OSM `building=<type>` tags are mapped to verified stock Reforger prefabs:
 
 | OSM building type        | Reforger prefab |
 |--------------------------|-----------------|
-| `house` / `detached`     | `House_Village_E_1I01` (single-storey village house) |
-| `residential`            | `House_Town_E_2I01` (two-storey town house) |
+| {BUILDING_SIZE_CLASS_TAGS["Building_House"]} | by size: {building_size_class_cell("Building_House")} |
+| {BUILDING_SIZE_CLASS_TAGS["Building_Residential"]} | by size: {building_size_class_cell("Building_Residential")} |
 | `apartments`             | `Villa_E_2I01` |
 | `church` / `chapel`      | `ChurchSmall_E_01` |
 | `commercial` / `retail` / `school` / `hospital` / `office` | `ShopModern_E_01` |
@@ -987,7 +1155,11 @@ OSM `building=<type>` tags are mapped to verified stock Reforger prefabs:
 | `garage` / `garages`     | `HouseAddon_Garage_E_01` |
 | `barn` / `farm`          | `Barn_E_03_closed` |
 | `farm_auxiliary` / `shed` | `Shed_01` |
-| `yes` (no detail)        | `House_Village_E_1I01` (fallback) |
+| {BUILDING_SIZE_CLASS_TAGS["Building_Generic"]} | by size: {building_size_class_cell("Building_Generic")} |
+
+Sizes are the building's oriented bounding box, matched against each prefab's
+measured footprint (issue #214). Only an untagged `building=yes` can become a
+shed: a small `house` or `residential` is far more often a cottage.
 
 Every path **and its resource GUID** was read off a Workbench-saved
 `.layer` file in public Reforger mod source on GitHub — see the docstring at
@@ -1164,7 +1336,7 @@ Height Scale:           {self.elev.get('dialog_height_scale', 0.03125):.6g}  (Ne
 Min Elevation:          {self.elev.get('min_elevation_m', 0):.1f}m  (editor Y; negative = water bed)
 Max Elevation:          {self.elev.get('max_elevation_m', 0):.1f}m
 Elevation Range:        {self.elev.get('max_elevation_m', 0) - self.elev.get('min_elevation_m', 0):.1f}m
-World Y=0 equals:       {self.elev.get('land_datum_m', 0):.1f}m above real sea level (lowest land)
+World Y=0 equals:       {'sea level (heights are absolute)' if self.heights_are_absolute else self.datum_altitude + ' (lowest land)'}
 Real-world Range:       {self.elev.get('absolute_min_elevation_m', 0):.1f}m - {self.elev.get('absolute_max_elevation_m', 0):.1f}m
 
 Heightmap Dimensions:   {dims} pixels

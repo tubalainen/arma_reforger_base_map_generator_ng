@@ -403,7 +403,6 @@ def compute_coverage_stats(masks: dict[str, np.ndarray]) -> dict:
         "recommended_default_material": SURFACE_MATERIAL_MAP.get(
             recommended_default, "Grass_01.emat"
         ),
-        "import_order": SURFACE_IMPORT_ORDER,
     }
 
 

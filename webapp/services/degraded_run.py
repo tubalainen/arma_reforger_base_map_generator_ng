@@ -1,0 +1,144 @@
+"""
+Degraded runs: a job that finished, but not with the data it was configured for.
+
+A generation is non-fatal by design: when Overpass fails the map still ships,
+with no roads; when the national elevation model fails it falls back to 30 m
+Copernicus. Before this module both outcomes looked exactly like a clean
+success: "Generation Complete", a green log line, and a SETUP_GUIDE that said
+"No roads were found in the selected area" (issues #279, #281). The user had no
+way to tell a roadless forest from a failed download.
+
+Each entry is raised **where the failure is known** (the Overpass query that
+returned nothing, the national fetch that returned no data), never inferred from
+counts afterwards: an area with genuinely no roads is a clean run.
+
+Messages are fixed strings from ``_CATALOGUE``. Exception text is deliberately
+never interpolated: it can carry request URLs with API keys in them.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Optional
+
+logger = logging.getLogger(__name__)
+
+# key -> (title, detail). `title` is the one line shown first in the results
+# panel and the SETUP_GUIDE banner; `detail` says what it means for this map.
+# Detail strings may use {source} / {env_var}, filled only from config values.
+_CATALOGUE: dict[str, tuple[str, str]] = {
+    "roads_unavailable": (
+        "Roads could not be downloaded — regenerate",
+        "Every OpenStreetMap (Overpass) mirror failed for the road query, so "
+        "this map has no road splines and no roads in the surface masks. "
+        "The area itself may well have roads. Regenerate to try again.",
+    ),
+    "buildings_unavailable": (
+        "Buildings could not be downloaded — regenerate",
+        "Every OpenStreetMap (Overpass) mirror failed for the building query, "
+        "so no buildings were placed. Regenerate to try again.",
+    ),
+    "water_unavailable": (
+        "Water could not be downloaded — regenerate",
+        "The water query failed, so lakes and rivers are neither carved into "
+        "the heightmap nor placed as splines. Regenerate to try again.",
+    ),
+    "forests_unavailable": (
+        "Forests could not be downloaded — regenerate",
+        "The forest query failed, so there are no forest splines and no "
+        "forest floor masks. Regenerate to try again.",
+    ),
+    "land_use_unavailable": (
+        "Land use could not be downloaded — regenerate",
+        "The land use query failed, so farmland and other land use surfaces "
+        "are missing from the surface masks. Regenerate to try again.",
+    ),
+    "elevation_fallback": (
+        "Heightmap is 30 m data, not the national model",
+        "{source} did not return data, so the heightmap was built from 30 m "
+        "Copernicus data instead. Terrain detail smaller than 30 m is missing. "
+        "Regenerate to try the national model again.",
+    ),
+    "elevation_truncated": (
+        "Heightmap is 30 m data, not the national model",
+        "{source} returned incomplete data, so the heightmap was built from "
+        "30 m Copernicus data instead. Terrain detail smaller than 30 m is "
+        "missing. Regenerate to try the national model again.",
+    ),
+    "elevation_no_credential": (
+        "Heightmap is 30 m data, not the national model",
+        "{source} needs a credential and {env_var} is not set, so the "
+        "heightmap was built from 30 m Copernicus data instead. Add "
+        "{env_var} to your .env, restart the container and regenerate.",
+    ),
+}
+
+# Feature categories osm_service fetches; each has a `<category>_unavailable`.
+FEATURE_CATEGORIES = ("roads", "buildings", "water", "forests", "land_use")
+
+
+def entry(key: str, **fields: str) -> dict:
+    """Build one degradation record. Unknown keys raise: they are code bugs."""
+    title, detail = _CATALOGUE[key]
+    return {"key": key, "title": title, "detail": detail.format(**fields)}
+
+
+def mark(job, key: str, **fields: str) -> Optional[dict]:
+    """
+    Record a degradation on ``job`` (once per key) and log it as a warning.
+
+    Duck-typed on purpose: osm_service and elevation_service are handed many
+    kinds of job object in tests, and a job without a ``degradations`` list is
+    simply not tracked. Never raises — a degraded run must not become a
+    failed one because the bookkeeping broke.
+    """
+    if job is None:
+        return None
+    entries = getattr(job, "degradations", None)
+    if not isinstance(entries, list):
+        return None
+    try:
+        record = entry(key, **fields)
+    except Exception:  # noqa: BLE001 - bookkeeping must never abort a run
+        logger.exception(f"Degraded-run entry {key!r} could not be built")
+        return None
+    if any(e.get("key") == key for e in entries):
+        return None
+    entries.append(record)
+    logger.warning(f"Degraded run: {record['title']}")
+    add_log = getattr(job, "add_log", None)
+    if callable(add_log):
+        add_log(f"⚠ {record['title']}", "warning")
+    return record
+
+
+# Which "Features to Generate" toggle (job.options["features"]) asks for each
+# category. Land use only feeds the surface masks (farmland, meadow, sand).
+CATEGORY_TOGGLE = {
+    "roads": "roads",
+    "water": "water",
+    "forests": "forests",
+    "buildings": "buildings",
+    "land_use": "surface_masks",
+}
+
+
+def category_requested(job, category: str) -> bool:
+    """Did the user ask for ``category``? Missing toggles count as yes.
+
+    The pipeline fetches every category whatever the toggles say, so a failed
+    query for one the user switched off must not turn a clean run into
+    "Generated with missing data" over data they never asked for.
+    """
+    options = getattr(job, "options", None)
+    features = options.get("features") if isinstance(options, dict) else None
+    if not isinstance(features, dict):
+        return True
+    toggle = CATEGORY_TOGGLE.get(category, category)
+    return features.get(toggle, True) is not False
+
+
+def mark_category_unavailable(job, category: str) -> None:
+    """The OSM fetch for ``category`` failed outright (not: returned zero)."""
+    if category in FEATURE_CATEGORIES and category_requested(job, category):
+        mark(job, f"{category}_unavailable")

@@ -13,7 +13,7 @@ Design rules, all of them load-bearing:
   makes ``/api/detect-countries`` return the authoritative grid instead of
   letting the browser estimate it.
 * **Guide and manifest share their sources.** Mask order comes from
-  ``ordered_present_surfaces()`` and axis parsing from ``parse_grid_string()``,
+  ``mask_import_order()`` and axis parsing from ``parse_grid_string()``,
   both used by the guide generator too. Two files drifting apart is the
   failure mode here, and this project has been bitten by it before, so
   ``tests/test_import_manifest.py`` asserts the manifest agrees with the
@@ -162,8 +162,10 @@ def build_import_manifest(
         "asc": _in_sourcefiles(enfusion.get("heightmap_file") or "heightmap.asc"),
         "png": _in_sourcefiles(enfusion.get("heightmap_png") or "heightmap.png"),
         "format": hm.get("format"),
-        # Editor-space metres: the terrain is re-datumed so the lowest LAND
-        # point is world Y=0 (#165). Water beds go negative.
+        # Editor-space metres. A coastal map keeps sea level at world Y=0
+        # (land_datum_m == 0, absolute heights, #193); an inland map is
+        # re-datumed so its lowest LAND point is world Y=0 and the values are
+        # relative to land_datum_m (#165, #269). Water beds go negative.
         "min_elevation_m": elev.get("min_elevation_m"),
         "max_elevation_m": elev.get("max_elevation_m"),
         "land_datum_m": elev.get("land_datum_m"),
@@ -172,7 +174,7 @@ def build_import_manifest(
         "is_coastal_map": elev.get("is_coastal_map"),
         "source": elev.get("source"),
         # Import dialog switches. `resample_heights` MUST stay false: the .asc
-        # already holds absolute metres, and resampling with the field
+        # already holds metres, and resampling with the field
         # defaults flattens the map into a 0-1 m strip (issue #120).
         "invert_x_axis": settings.get("invert_x_axis", False),
         "invert_z_axis": settings.get("invert_z_axis", True),
@@ -181,11 +183,11 @@ def build_import_manifest(
 
     # --- surfaces --------------------------------------------------------
     surfaces_present = surf.get("surfaces_present") or surf.get("surfaces") or []
-    # Same call the guide's Step 3.4 table makes: most specific first, only
-    # surfaces with a mask on disk and measurable coverage, and never the
-    # filled base layer.
-    mask_order = mask_import_order(surfaces_present, coverage_per_surface)
     default_surface = coverage.get("recommended_default", SURFACE_BASE)
+    # Same call the guide's Step 3.4 table makes: most specific first, every
+    # surface whose PNG was written, and never the filled default layer — so
+    # `default_layer` + `masks` is exactly the set of mask files shipped (#267).
+    mask_order = mask_import_order(surfaces_present, default_surface=default_surface)
 
     masks = []
     for order, surface in enumerate(mask_order, start=1):
@@ -254,6 +256,8 @@ def build_import_manifest(
         "terrain_size_m": {"x": size_x, "z": size_z},
         "cell_size_m": cell_size,
         "heightmap_vertices": {"x": vertex_x, "z": vertex_z},
+        # Masks to import, NOT mask files: the default layer's PNG ships too
+        # but is filled, so the PNG count on disk is this plus one.
         "expected_mask_count": len(masks),
         "expected_road_spline_count": len(splines),
         "min_elevation_m": elev.get("min_elevation_m"),

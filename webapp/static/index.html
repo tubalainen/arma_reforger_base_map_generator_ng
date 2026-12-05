@@ -215,8 +215,12 @@
                             <button class="btn btn-sm btn-outline-light me-2" id="btn-close-results">
                                 <i class="bi bi-x"></i>
                             </button>
-                            <h5 class="mb-0"><i class="bi bi-check-circle"></i> Generation Complete</h5>
+                            <h5 class="mb-0" id="results-title"><i class="bi bi-check-circle"></i> Generation Complete</h5>
                         </div>
+
+                        <!-- Filled when a configured data source failed and the
+                             map was finished without it (degraded run). -->
+                        <div id="result-degraded" class="degraded-run small mb-3 d-none" role="alert"></div>
 
                         <div class="row g-2 mb-3">
                             <div class="col-6">

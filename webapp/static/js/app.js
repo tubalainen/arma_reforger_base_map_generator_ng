@@ -710,7 +710,15 @@ function startPolling(jobId) {
             updateProgress(job);
 
             if (job.status === 'completed') {
-                addConsoleLog('✓ Map generation completed successfully!', 'success');
+                const problems = degradationsOf(job);
+                if (problems.length) {
+                    addConsoleLog(
+                        `⚠ Map generation finished with ${problems.length} problem(s) — see the results panel`,
+                        'warning',
+                    );
+                } else {
+                    addConsoleLog('✓ Map generation completed successfully!', 'success');
+                }
                 clearInterval(pollInterval);
                 pollInterval = null;
                 // Carry the log across to the results panel BEFORE hiding the
@@ -970,9 +978,66 @@ function updateProgress(job) {
 // Results display
 // ===========================================================================
 
+// Configured data sources that failed and fell back during this job
+// (services/degraded_run.py). The job carries them; metadata.json repeats them.
+function degradationsOf(job) {
+    if (Array.isArray(job.degraded)) return job.degraded;
+    const meta = job.result && job.result.metadata;
+    return (meta && Array.isArray(meta.degraded_run)) ? meta.degraded_run : [];
+}
+
+// A degraded run must not look like a clean success: swap the green
+// "Generation Complete" header and list what is missing. Built with
+// textContent only, like the console log.
+function renderDegradedRun(job) {
+    const problems = degradationsOf(job);
+    const box = document.getElementById('result-degraded');
+    const title = document.getElementById('results-title');
+    box.replaceChildren();
+
+    title.replaceChildren();
+    const icon = document.createElement('i');
+    icon.className = problems.length ? 'bi bi-exclamation-triangle' : 'bi bi-check-circle';
+    title.appendChild(icon);
+    title.appendChild(document.createTextNode(
+        problems.length ? ' Generated with missing data' : ' Generation Complete'
+    ));
+    title.classList.toggle('results-degraded', problems.length > 0);
+
+    if (!problems.length) {
+        box.classList.add('d-none');
+        return;
+    }
+
+    const heading = document.createElement('div');
+    heading.className = 'degraded-heading';
+    heading.textContent = 'A data source failed — this map is incomplete:';
+    box.appendChild(heading);
+
+    const list = document.createElement('ul');
+    for (const p of problems) {
+        const li = document.createElement('li');
+        const t = document.createElement('div');
+        t.className = 'degraded-title';
+        t.textContent = p.title || p.key || 'Unknown problem';
+        li.appendChild(t);
+        if (p.detail) {
+            const d = document.createElement('div');
+            d.className = 'degraded-detail';
+            d.textContent = p.detail;
+            li.appendChild(d);
+        }
+        list.appendChild(li);
+    }
+    box.appendChild(list);
+    box.classList.remove('d-none');
+}
+
 function showResults(job) {
     const panel = document.getElementById('results-panel');
     panel.classList.remove('d-none');
+
+    renderDegradedRun(job);
 
     if (!job.result) return;
 
@@ -1049,7 +1114,7 @@ function showResults(job) {
             <tr><td>Elevation</td><td>${meta.elevation.min_elevation_m.toFixed(1)}m - ${meta.elevation.max_elevation_m.toFixed(1)}m</td></tr>
             <tr><td>Elevation Source</td><td>${meta.elevation.source}</td></tr>
             <tr><td>Roads</td><td>${meta.roads.total_segments} segments</td></tr>
-            <tr><td>Surface Masks</td><td>${meta.surface_masks.count} (${meta.surface_masks.surfaces.join(', ')})</td></tr>
+            <tr><td>Surface Masks</td><td>${meta.surface_masks.count} (${(meta.surface_masks.surfaces_present || meta.surface_masks.surfaces).join(', ')})</td></tr>
             <tr><td>Countries</td><td>${meta.input.countries.join(', ')}</td></tr>
             <tr><td>CRS</td><td>${meta.input.crs}</td></tr>
             ${coordRow}
