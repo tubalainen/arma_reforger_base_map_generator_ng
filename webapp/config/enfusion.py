@@ -27,7 +27,7 @@ from config.terrain import (
 # enfusion_project_generator.py to stamp into every generated file header.
 # Bump here on every release; the README Docker tag pin should match.
 
-APP_VERSION = "1.21.5"
+APP_VERSION = "1.21.6"
 
 # ---------------------------------------------------------------------------
 # Base game dependency
