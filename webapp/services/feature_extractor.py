@@ -383,6 +383,21 @@ def extract_building_features(
             m_per_deg_lon = 111320.0 * math.cos(math.radians(centroid.y))
             m_per_deg_lat = 110540.0
             footprint_area = poly.area * m_per_deg_lon * m_per_deg_lat
+            # Oriented bounding rectangle in metres (#214). The prefab sizes
+            # in config.buildings are bounding boxes, so a building is
+            # matched box against box, not polygon area against box. Scale
+            # to metres first: a rectangle fitted in raw degrees is skewed
+            # by cos(latitude) and would come out at the wrong angle.
+            # Own try: a failure here must not reset centre and rotation.
+            try:
+                from shapely import affinity, oriented_envelope
+                poly_m = affinity.scale(
+                    poly, xfact=m_per_deg_lon, yfact=m_per_deg_lat,
+                    origin=(centroid.x, centroid.y),
+                )
+                footprint_bbox = float(oriented_envelope(poly_m).area)
+            except Exception:
+                footprint_bbox = 0
         except Exception:
             coords = geom.get("coordinates", [[]])[0]
             if coords:
@@ -394,15 +409,19 @@ def extract_building_features(
                 continue
             rotation = 0
             footprint_area = 0
+            footprint_bbox = 0
 
         prefab_category = prefab_categories.get(building_type, "Building_Generic")
 
-        # Look up the verified Enfusion prefab path. None when the catalog
-        # doesn't have an entry for this category — the buildings-layer
-        # emitter falls back to a footprint-outline marker in that case
-        # rather than fabricating a path that fails to resolve in Workbench.
-        from config.buildings import validate_building_prefab
-        validated_prefab = validate_building_prefab(prefab_category)
+        # Look up the verified Enfusion prefab path, by category and size
+        # (#214): within a category that has a size class, the prefab whose
+        # measured footprint is closest; otherwise the category's one
+        # prefab. An unknown size (0 above) keeps the category default.
+        # None when the catalog has no entry for this category — the
+        # buildings-layer emitter then skips the building rather than
+        # fabricating a path that fails to resolve in Workbench.
+        from config.buildings import select_building_prefab
+        validated_prefab = select_building_prefab(prefab_category, footprint_bbox)
 
         buildings.append({
             "osm_id": props.get("osm_id"),
@@ -412,6 +431,7 @@ def extract_building_features(
             "center": center,
             "rotation_deg": rotation,
             "footprint_area_m2": footprint_area,
+            "footprint_bbox_m2": footprint_bbox,
             "prefab_category": prefab_category,
             "enfusion_prefab": validated_prefab,
             "geometry": geom,
