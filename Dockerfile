@@ -1,4 +1,4 @@
-# Python 3.13 on Debian 12 (bookworm).
+# Python 3.14 on Debian 12 (bookworm).
 #
 # The floor is set by wheel availability rather than by anything in the code:
 # every requirement has to resolve to a manylinux wheel (see the builder stage
@@ -9,18 +9,23 @@
 # 1.18.x and pyproj 3.8.x both declare Requires-Python >=3.12, which is what
 # left Dependabot #228 and #237 unmergeable on 3.11.
 #
-# Above it: nothing, as of the v1.20.6 bumps. numpy 2.2.1 and rasterio 1.4.3
-# did top out at cp313 and published nothing for cp314 or cp315, which is why
+# Above it: nothing the wheels impose. numpy 2.2.1 and rasterio 1.4.3 topped
+# out at cp313 and published nothing for cp314 or cp315, which is why
 # Dependabot #242 (3.15) was closed - a newer interpreter would have forced
-# them to compile in a stage that deliberately carries no compilers. numpy
-# 2.5.5 and rasterio 1.5.2 publish cp314 and cp315 manylinux wheels, and so do
-# scipy 1.18.1, pyproj 3.8.0 and Pillow 13.0.0, so the wheels no longer hold
-# the interpreter down.
+# them to compile in a stage that deliberately carries no compilers. v1.20.6
+# moved them to 2.5.5 and 1.5.2, and v1.21.0 took the step to 3.14 on its own.
 #
-# 3.13 stays anyway: one variable at a time. Moving it is now an ordinary
-# change to test on its own rather than something the wheels forbid, so give
-# it its own pull request, and check the wheel tags of every pin rather than
-# the version numbers.
+# Checked against the whole resolved tree, not the direct pins: a pip dry-run
+# resolution for cp314 manylinux x86_64 puts every package on a cp314, abi3 or
+# pure-Python wheel - no sdist. Check uvloop by hand when you repeat this. It
+# reaches the tree through uvicorn[standard] behind a `sys_platform != "win32"`
+# marker, so a dry run on a Windows host silently leaves it out.
+#
+# Why 3.14 and not 3.15: it is the interpreter the dev host runs, so the host
+# suite and the in-image suite now share an interpreter, and the image is no
+# longer the only place a 3.14 behaviour change could hide. (They still differ
+# in library versions - the host runs whatever is installed, the image runs
+# the pins.) 3.15 is a separate change with its own wheel check.
 #
 # bookworm rather than trixie deliberately: one variable at a time. glibc
 # 2.36 satisfies Pillow 13's manylinux_2_28 wheels. The Debian layer is not
@@ -28,7 +33,7 @@
 # daily audit's Trivy scan of the published image is the only statement about
 # it worth trusting. Read that, not this comment.
 
-FROM python:3.13-slim-bookworm AS builder
+FROM python:3.14-slim-bookworm AS builder
 
 # No build dependencies, and no apt layer at all.
 #
@@ -52,7 +57,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 # ============================================
 # Production image
 # ============================================
-FROM python:3.13-slim-bookworm
+FROM python:3.14-slim-bookworm
 
 # Install runtime dependencies only.
 #
@@ -73,7 +78,7 @@ FROM python:3.13-slim-bookworm
 # the rest of the machine idles.
 #
 # apt-get upgrade first, because the base image lags the Debian security
-# archive. python:3.13-slim-bookworm is rebuilt on Docker's schedule, not
+# archive. python:3.14-slim-bookworm is rebuilt on Docker's schedule, not
 # Debian's, so a published advisory can sit unapplied in it for days: v1.20.5
 # shipped zlib1g, libzstd1 and four libpam packages with fixable HIGHs
 # (CVE-2026-85091, CVE-2026-124851, CVE-2025-6020) that bookworm-security had
@@ -104,7 +109,7 @@ RUN groupadd -r appgroup && useradd -r -g appgroup -d /app -s /sbin/nologin appu
 WORKDIR /app
 
 # Copy Python packages from builder
-COPY --from=builder /usr/local/lib/python3.13/site-packages /usr/local/lib/python3.13/site-packages
+COPY --from=builder /usr/local/lib/python3.14/site-packages /usr/local/lib/python3.14/site-packages
 COPY --from=builder /usr/local/bin /usr/local/bin
 
 # Strip the Python packaging tooling out of the runtime image.
