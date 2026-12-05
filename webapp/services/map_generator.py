@@ -543,6 +543,7 @@ def step_process_roads(
     from services.road_processor import (
         process_roads, export_roads_geojson, export_roads_spline_csv,
         export_roads_geojson_local, export_roads_reference_csv,
+        clip_roads_to_terrain,
     )
 
     road_result = process_roads(
@@ -550,6 +551,12 @@ def step_process_roads(
         country_code=primary_country,
         job=job,
     )
+
+    # Clip before exporting. roads.layer clips when it emits splines, so
+    # writing the Reference/ files from the unclipped result put vertices
+    # off the map (#268) — 6.7% of them on SE_59N_16E. One clip here keeps
+    # all four exports, roads.layer and metadata.json on the same geometry.
+    road_result = clip_roads_to_terrain(road_result, transformer, job=job)
 
     # Export original WGS84 GeoJSON
     road_geojson = export_roads_geojson(road_result)

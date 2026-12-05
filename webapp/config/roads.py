@@ -212,6 +212,15 @@ ROAD_ENFUSION_PREFAB: dict[str, str] = {
     k: v["enfusion_prefab"] for k, v in OSM_ROAD_TAGS.items()
 }
 
+# Tolerance for the terrain-bounds test applied to road spline vertices.
+#
+# `roads.layer` has always dropped vertices outside the terrain with a 1 m
+# slack to avoid edge rounding artefacts. The four `Reference/` road exports
+# were written from the pre-clip geometry and so carried vertices off the map
+# (#268). Both paths now read this constant, so the layer and the reference
+# files cannot disagree about which vertices exist.
+ROAD_CLIP_MARGIN_M: float = 1.0
+
 # (surface, width_class) → Atlas 2 prefab. Used by road_processor when
 # OSM_ROAD_TAGS doesn't directly cover the highway type.
 ROAD_PREFAB_BY_CLASS: dict[tuple[str, str], str] = {

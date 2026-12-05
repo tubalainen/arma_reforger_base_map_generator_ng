@@ -19,7 +19,7 @@ from config import (
     ROAD_ENFUSION_PREFAB,
     validate_road_prefab,
 )
-from config.roads import ROAD_PREFAB_BY_CLASS
+from config.roads import ROAD_CLIP_MARGIN_M, ROAD_PREFAB_BY_CLASS
 from services.road_topology import build_road_network
 
 logger = logging.getLogger(__name__)
@@ -193,11 +193,6 @@ def process_roads(
         )
 
     processed = []
-    stats = {
-        "total": 0,
-        "by_surface": {},
-        "by_type": {},
-    }
 
     for feature in source_features:
         props = feature.get("properties", {})
@@ -258,9 +253,9 @@ def process_roads(
         }
         processed.append(road_data)
 
-        stats["total"] += 1
-        stats["by_surface"][surface] = stats["by_surface"].get(surface, 0) + 1
-        stats["by_type"][highway_type] = stats["by_type"].get(highway_type, 0) + 1
+    # Built from the processed list, not accumulated in the loop, so that
+    # clip_roads_to_terrain() can rebuild it from the clipped list (#268).
+    stats = build_road_stats(processed)
 
     # Get top 5 road types
     top_types = dict(sorted(stats["by_type"].items(), key=lambda x: x[1], reverse=True)[:5])
@@ -285,6 +280,101 @@ def process_roads(
         "roads": processed,
         "stats": stats,
     }
+
+
+def build_road_stats(roads: list[dict]) -> dict:
+    """
+    Build the ``stats`` block from a list of processed roads.
+
+    Derived from the road list rather than accumulated while classifying, so
+    that it can be rebuilt after :func:`clip_roads_to_terrain` drops roads.
+    ``metadata.json``'s ``roads.total_segments``/``by_surface``/``by_type``
+    read this, and they are supposed to describe what actually shipped.
+    """
+    stats: dict = {"total": 0, "by_surface": {}, "by_type": {}}
+    for road in roads:
+        surface = road.get("surface", "")
+        highway_type = road.get("highway_type", "")
+        stats["total"] += 1
+        stats["by_surface"][surface] = stats["by_surface"].get(surface, 0) + 1
+        stats["by_type"][highway_type] = stats["by_type"].get(highway_type, 0) + 1
+    return stats
+
+
+def clip_roads_to_terrain(
+    processed_roads: dict,
+    transformer,
+    margin: float = ROAD_CLIP_MARGIN_M,
+    job=None,
+) -> dict:
+    """
+    Drop road spline vertices outside the terrain, and roads left with < 2.
+
+    ``roads.layer`` has always applied this filter when it emits splines
+    (``EnfusionProjectGenerator._generate_roads_layer``), but the four
+    ``Reference/`` exports were written straight from :func:`process_roads`,
+    i.e. *before* the clip. On ``SE_59N_16E`` that put 99 of 1475 vertices
+    (6.7%) outside the 1792 m terrain, reaching 390 m past the north edge,
+    so anything drawing the reference files — a GUI, a preview, QGIS — drew
+    roads off the map (#268).
+
+    Clipping once, here, puts every export and the layer on the same
+    geometry. The predicate matches the layer's exactly: the same margin from
+    :data:`config.roads.ROAD_CLIP_MARGIN_M`, and the same 3-decimal rounding
+    that ``CoordinateTransformer.transform_points`` applies before the
+    layer's own test — so a vertex cannot be kept by one path and dropped by
+    the other.
+
+    Returns a new dict; ``processed_roads`` is not mutated. Returns it
+    unchanged when the transformer carries no terrain size, since then there
+    are no bounds to clip to.
+    """
+    terrain_size = getattr(transformer, "terrain_size_m", None) if transformer else None
+    if not terrain_size:
+        return processed_roads
+
+    width_m, depth_m = terrain_size
+    clipped_roads: list[dict] = []
+    dropped_vertices = 0
+    dropped_roads = 0
+
+    for road in processed_roads.get("roads", []):
+        points = road.get("spline_points", [])
+        kept = []
+        for p in points:
+            local_x, local_z = transformer.wgs84_to_local(p["x"], p["y"])
+            local_x = round(local_x, 3)
+            local_z = round(local_z, 3)
+            if (-margin <= local_x <= width_m + margin
+                    and -margin <= local_z <= depth_m + margin):
+                kept.append(p)
+
+        dropped_vertices += len(points) - len(kept)
+        if len(kept) < 2:
+            dropped_roads += 1
+            continue
+
+        clipped = dict(road)
+        clipped["spline_points"] = kept
+        clipped["point_count"] = len(kept)
+        clipped_roads.append(clipped)
+
+    result = dict(processed_roads)
+    result["roads"] = clipped_roads
+    result["stats"] = build_road_stats(clipped_roads)
+
+    if dropped_vertices or dropped_roads:
+        logger.info(
+            f"Clipped roads to terrain: dropped {dropped_vertices} vertex/vertices "
+            f"and {dropped_roads} road(s) outside {width_m:.0f}x{depth_m:.0f} m"
+        )
+        if job:
+            job.add_log(
+                f"Clipped {dropped_vertices} road vertex/vertices outside the "
+                f"terrain ({dropped_roads} road(s) dropped entirely)"
+            )
+
+    return result
 
 
 def export_roads_geojson(processed_roads: dict) -> dict:
