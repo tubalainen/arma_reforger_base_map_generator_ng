@@ -231,26 +231,31 @@ docker compose down -v && docker compose build --no-cache && docker compose up -
 
 ### Issue: Lantmäteriet STAC elevation returns 403 on asset downloads
 
-**Symptoms**: Logs show `STAC Höjd: searching for elevation items` (search succeeds with items found) but then `HTTP 403 Forbidden` or `account is NOT authorized for Höjddata downloads`.
+**Symptoms**: Logs show `STAC Höjd: searching for elevation items` (search succeeds with items found) but then `HTTP 403 Forbidden` and `not entitled to this product`. Before v1.20.4 the message read `account is NOT authorized for Höjddata downloads`.
 
-**Cause**: The STAC catalog search at `api.lantmateriet.se` is open (no auth needed), but the actual data downloads at `dl1.lantmateriet.se` require both:
-1. **Valid Basic Auth credentials** (without them you get 401)
-2. **An active subscription** to the "Höjddata" product (with valid but unauthorized credentials you get 403)
+**Cause**: The STAC catalog search at `api.lantmateriet.se/stac-hojd/v1` is open, but the downloads at `dl1.lantmateriet.se` need Basic Auth **and** a permission for that specific product. No credentials gives 401. Valid credentials without the product give 403.
 
-Getting 403 means your credentials are recognized, but your account hasn't been granted access to elevation data downloads. This is a separate subscription from the general Lantmäteriet API access.
+The catalog holds three collections, and each is its own permission:
 
-**Solution**:
-1. Log in at [apimanager.lantmateriet.se](https://apimanager.lantmateriet.se/)
-2. Check your subscriptions — ensure "Höjddata" (elevation data) is included
-3. If not subscribed, subscribe to the Höjddata API product (it's free)
-4. Test manually:
+| Collection | Catalog title (Geotorget permission) | Used by this app |
+|---|---|---|
+| `dtm-cog` | Markhöjdmodell (Markhöjdmodell Nedladdning) | **Yes**, bare-earth terrain |
+| `dsm-cog` | Ythöjdmodell | No, it includes tree canopy and rooftops |
+| `dsm-skoglig-copc` | Laserdata Skog | No, it is point clouds |
+
+Versions before v1.20.4 searched without a collection filter. Lantmäteriet's catalog returns `dsm-cog` first, so an account with only Markhöjdmodell got a 403 on the first surface-model tile, and the whole fetch aborted. **Update to v1.20.4 or later** before changing anything on your account.
+
+**Solution** (v1.20.4+, still 403):
+1. Log in at [geotorget.lantmateriet.se](https://geotorget.lantmateriet.se/) and open your API user's **Behörigheter** (permissions).
+2. Check that **Markhöjdmodell Nedladdning** (`https://api.lantmateriet.se/stac-hojd/v1`) is listed. If it isn't, apply for it. It's free, but it is granted separately.
+3. Test manually. This fetches only the first 1 KB of a 260 MB tile:
    ```bash
-   # Should return 200 if authorized, 403 if not:
-   curl -o /dev/null -w "%{http_code}" -u "your_username:your_password" \
-     "https://dl1.lantmateriet.se/hojd/data/grid1m/65_6/55/65825_6750_25.tif"
+   # 206 = authorized, 403 = credentials OK but no Markhöjdmodell permission, 401 = bad credentials
+   curl -o /dev/null -w "%{http_code}
+" -r 0-1023 -u "your_username:your_password"      "https://dl1.lantmateriet.se/hojd/data/grid/mhm/67_5/m672_53.tif"
    ```
 
-**Note**: Even without Höjddata access, the application gracefully falls back to OpenTopography (30m). The orthophoto WMS (historical aerial imagery) uses separate authorization and may work even when Höjddata doesn't.
+**Note**: Without Markhöjdmodell access, elevation falls back to Copernicus COP30 (30 m). The orthophoto services use separate permissions and may work when elevation doesn't.
 
 ### Issue: Lantmäteriet orthophoto/STAC returns empty data
 
