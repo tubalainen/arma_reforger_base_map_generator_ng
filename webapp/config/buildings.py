@@ -249,7 +249,7 @@ del _missing_guids
 # a 642 m² building tagged ``building=yes`` both became House_Village_E_1I01.
 #
 # Width x depth in metres of each catalogued prefab, as Workbench itself
-# reports it: a throw-away plugin (Tools 1.9.0.42, game 1.9.0.37) opened a
+# reports it: a throw-away plugin (Tools and game 1.9.0.42) opened a
 # generated world, created one instance of each prefab with
 # ``WorldEditorAPI.CreateEntity`` at yaw 0, and read ``IEntity.GetBounds``
 # (the root entity's local AABB, X = width, Z = depth). Nothing was saved.

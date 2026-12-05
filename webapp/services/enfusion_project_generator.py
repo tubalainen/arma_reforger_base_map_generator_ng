@@ -1169,6 +1169,7 @@ class EnfusionProjectGenerator:
             "// Each entity is a `<Class> : \"{GUID}<path>.et\"` prefab\n"
             "// instance built from config/buildings.py:\n"
             "//   KNOWN_BUILDING_PREFABS (category -> path)\n"
+            "//   BUILDING_SIZE_CLASSES  (category -> prefabs by footprint size)\n"
             "//   BUILDING_PREFAB_GUIDS  (path -> per-file resource GUID)\n"
             "//   BUILDING_PREFAB_CLASS  (path -> entity class)\n"
             "// and is rotated by `angles 0 <yaw> 0` to align the building's\n"
