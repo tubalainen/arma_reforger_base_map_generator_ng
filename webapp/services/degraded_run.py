@@ -53,6 +53,36 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "The land use query failed, so farmland and other land use surfaces "
         "are missing from the surface masks. Regenerate to try again.",
     ),
+    "water_lm_unavailable": (
+        "Water is from OpenStreetMap, not Lantmäteriet — regenerate",
+        "Every Lantmäteriet Hydrografi request failed, so lakes, rivers and "
+        "wetlands came from OpenStreetMap instead, which is less complete in "
+        "Sweden. Regenerate to try Lantmäteriet again.",
+    ),
+    "water_lm_partial": (
+        "Some Lantmäteriet water data is missing — regenerate",
+        "Part of the Lantmäteriet Hydrografi download failed, so some lakes, "
+        "rivers or wetlands may be missing from this map. Regenerate to try "
+        "again.",
+    ),
+    "land_cover_lm_unavailable": (
+        "Forests and land use are from OpenStreetMap, not Lantmäteriet — regenerate",
+        "Every Lantmäteriet Marktäcke request failed, so forests and land use "
+        "came from OpenStreetMap instead, which is less complete in Sweden. "
+        "Regenerate to try Lantmäteriet again.",
+    ),
+    "land_cover_lm_partial": (
+        "Some Lantmäteriet land cover is missing — regenerate",
+        "Part of the Lantmäteriet Marktäcke download failed, so some forests, "
+        "land use or wetlands may be missing from this map. Regenerate to try "
+        "again.",
+    ),
+    "satellite_fallback": (
+        "Satellite image is not the Lantmäteriet orthophoto — regenerate",
+        "The Lantmäteriet STAC Bild orthophoto (0.16 m) failed, so the "
+        "satellite image came from {source} instead, which is much coarser. "
+        "Regenerate to try the orthophoto again.",
+    ),
     "elevation_fallback": (
         "Heightmap is 30 m data, not the national model",
         "{source} did not return data, so the heightmap was built from 30 m "
@@ -136,6 +166,17 @@ def category_requested(job, category: str) -> bool:
         return True
     toggle = CATEGORY_TOGGLE.get(category, category)
     return features.get(toggle, True) is not False
+
+
+def mark_if_requested(job, key: str, *categories: str) -> Optional[dict]:
+    """Mark ``key`` if the job asked for at least one of ``categories``.
+
+    For a source that feeds several features: Lantmäteriet Marktäcke feeds
+    both forests and land use, so its failure matters if either is on.
+    """
+    if any(category_requested(job, c) for c in categories):
+        return mark(job, key)
+    return None
 
 
 def mark_category_unavailable(job, category: str) -> None:

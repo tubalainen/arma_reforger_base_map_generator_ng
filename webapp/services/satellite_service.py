@@ -492,7 +492,23 @@ async def fetch_satellite_imagery(
 
     Returns:
         Tuple of (image_bytes_or_None, source_name_string)
+
+    When STAC Bild was tried and *failed* (not: has no imagery for the area)
+    and a lower-resolution source was used instead, the job is flagged as a
+    degraded run (#298). A country without STAC Bild uses Sentinel-2 as its
+    normal source and is never flagged.
     """
+    # Set when the configured orthophoto failed; the image that ships after
+    # it is then a fallback, and the job says so.
+    stac_failed = False
+
+    def _served(data, source):
+        if data and stac_failed:
+            from services.degraded_run import mark
+
+            mark(job, "satellite_fallback", source=source)
+        return data, source
+
     if country_codes and "SE" in country_codes:
         # ------------------------------------------------------------------ #
         # 1. Try STAC Bild first — most recent orthophotos (2007–2025, 0.16 m)
@@ -506,6 +522,7 @@ async def fetch_satellite_imagery(
             if LANTMATERIET_CONFIG.has_credentials():
                 logger.info("Attempting Lantmäteriet STAC Bild (2007–2025 orthophotos)...")
                 filled_from: list[str] = []
+                stac_outcome: dict = {}
 
                 async def fill_source(box, w, h):
                     data, name = await _fetch_fill_base(box, w, h)
@@ -514,7 +531,8 @@ async def fetch_satellite_imagery(
                     return data
 
                 stac_img = await fetch_stac_orthophoto(
-                    bbox_wgs84, width, height, job, fill_source=fill_source
+                    bbox_wgs84, width, height, job, fill_source=fill_source,
+                    outcome=stac_outcome,
                 )
                 if stac_img:
                     logger.info(
@@ -524,6 +542,7 @@ async def fetch_satellite_imagery(
                     if filled_from:
                         source += f", gaps filled from {filled_from[-1]}"
                     return stac_img, source
+                stac_failed = "not_covered" not in stac_outcome
                 logger.warning(
                     "STAC Bild orthophoto unavailable, falling back to WMS 2005"
                 )
@@ -532,6 +551,7 @@ async def fetch_satellite_imagery(
             else:
                 logger.info("No Lantmäteriet credentials — skipping STAC Bild")
         except Exception as e:
+            stac_failed = True
             logger.error(f"Error fetching Lantmäteriet STAC Bild orthophoto: {e}")
             logger.warning("Falling back to WMS 2005 orthophoto")
 
@@ -551,7 +571,7 @@ async def fetch_satellite_imagery(
                 logger.info(
                     f"Using Lantmäteriet WMS orthophoto: {len(lm_img)} bytes"
                 )
-                return lm_img, "Lantmäteriet Historical Orthophotos (2005)"
+                return _served(lm_img, "Lantmäteriet Historical Orthophotos (2005)")
             logger.warning(
                 "Lantmäteriet WMS orthophoto unavailable, falling back to Sentinel-2"
             )
@@ -566,7 +586,7 @@ async def fetch_satellite_imagery(
     if job:
         job.add_log(f"Downloading Sentinel-2 Cloudless imagery ({width}×{height})...")
     data = await fetch_sentinel2_cloudless(bbox_wgs84, width, height)
-    return data, "Sentinel-2 Cloudless (EOX)"
+    return _served(data, "Sentinel-2 Cloudless (EOX)")
 
 
 # ---------------------------------------------------------------------------
