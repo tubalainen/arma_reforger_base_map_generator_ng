@@ -231,7 +231,7 @@ docker compose down -v && docker compose build --no-cache && docker compose up -
 
 ### Issue: Lantmäteriet STAC elevation returns 403 on asset downloads
 
-**Symptoms**: Logs show `STAC Höjd: searching for elevation items` (search succeeds with items found) but then `HTTP 403 Forbidden` and `not entitled to this product`. Before v1.20.4 the message read `account is NOT authorized for Höjddata downloads`.
+**Symptoms**: Logs show `STAC Höjd: searching for elevation items` (search succeeds with items found) but then `HTTP 403 Forbidden` and `not entitled to this product`. Before v1.20.5 the message read `account is NOT authorized for Höjddata downloads`.
 
 **Cause**: The STAC catalog search at `api.lantmateriet.se/stac-hojd/v1` is open, but the downloads at `dl1.lantmateriet.se` need Basic Auth **and** a permission for that specific product. No credentials gives 401. Valid credentials without the product give 403.
 
@@ -243,9 +243,9 @@ The catalog holds three collections, and each is its own permission:
 | `dsm-cog` | Ythöjdmodell | No, it includes tree canopy and rooftops |
 | `dsm-skoglig-copc` | Laserdata Skog | No, it is point clouds |
 
-Versions before v1.20.4 searched without a collection filter. Lantmäteriet's catalog returns `dsm-cog` first, so an account with only Markhöjdmodell got a 403 on the first surface-model tile, and the whole fetch aborted. **Update to v1.20.4 or later** before changing anything on your account.
+Versions before v1.20.5 searched without a collection filter. Lantmäteriet's catalog returns `dsm-cog` first, so an account with only Markhöjdmodell got a 403 on the first surface-model tile, and the whole fetch aborted. **Update to v1.20.5 or later** before changing anything on your account.
 
-**Solution** (v1.20.4+, still 403):
+**Solution** (v1.20.5+, still 403):
 1. Log in at [geotorget.lantmateriet.se](https://geotorget.lantmateriet.se/) and open your API user's **Behörigheter** (permissions).
 2. Check that **Markhöjdmodell Nedladdning** (`https://api.lantmateriet.se/stac-hojd/v1`) is listed. If it isn't, apply for it. It's free, but it is granted separately.
 3. Test manually. This fetches only the first 1 KB of a 260 MB tile:
