@@ -1,7 +1,7 @@
 """
 The project icon must reach the browser tab.
 
-Before v1.20.1 there was no icon: `/favicon.ico` fell through to a 204 and the
+Before v1.20.2 there was no icon: `/favicon.ico` fell through to a 204 and the
 page linked none. These tests assert presence — every icon the page links is
 on disk, served as an image, and versioned like the CSS and JS — so deleting
 a file, dropping a <link>, or losing the cache-buster each fails here.
