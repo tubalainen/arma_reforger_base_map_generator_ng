@@ -49,6 +49,13 @@ from services.job_log_handler import install_job_log_handler
 
 install_job_log_handler(level=_LOG_LEVEL)
 
+# httpx logs every request URL at INFO; mask keys sent as query parameters
+# (Datafordeleren apikey, NLS api-key, OpenTopography API_Key) so they never
+# reach `docker compose logs`.
+from services.utils.redact import install_url_redaction
+
+install_url_redaction()
+
 # Enable multi-threaded GDAL for rasterio.warp.reproject operations
 configure_gdal_threading()
 
