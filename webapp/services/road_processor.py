@@ -154,14 +154,17 @@ def get_width_class(width: float) -> str:
         return "narrow"
 
 
-def _urban_polygon_index(land_use: Optional[dict]):
-    """STRtree over the urban land-use polygons, or None when there are none."""
+def _polygon_index(collection: Optional[dict], types: Optional[frozenset] = None):
+    """STRtree over a collection's polygons, or None when there are none.
+
+    With ``types``, only features whose ``type`` property is in it count.
+    """
     from shapely.geometry import shape
     from shapely.strtree import STRtree
 
     polygons = []
-    for feature in (land_use or {}).get("features") or []:
-        if (feature.get("properties") or {}).get("type") not in URBAN_LAND_USE_TYPES:
+    for feature in (collection or {}).get("features") or []:
+        if types is not None and (feature.get("properties") or {}).get("type") not in types:
             continue
         geom = feature.get("geometry") or {}
         if geom.get("type") not in ("Polygon", "MultiPolygon") or not geom.get("coordinates"):
@@ -171,7 +174,7 @@ def _urban_polygon_index(land_use: Optional[dict]):
             if not poly.is_valid:
                 poly = poly.buffer(0)
         except Exception as exc:  # noqa: BLE001 - one bad polygon must not drop the rest
-            logger.debug(f"Skipping unreadable land-use polygon: {exc}")
+            logger.debug(f"Skipping unreadable polygon: {exc}")
             continue
         if not poly.is_empty:
             polygons.append(poly)
@@ -182,6 +185,7 @@ def classify_road_features(
     road_features: Optional[dict],
     land_use: Optional[dict],
     country_code: str,
+    forests: Optional[dict] = None,
 ) -> dict:
     """
     Classify every road once and stamp the result on the feature (#265).
@@ -199,6 +203,11 @@ def classify_road_features(
       ``URBAN_LAND_USE_TYPES``. That is what the masks always did; the splines
       used to treat every residential/service/living_street road as urban,
       which made untagged rural farm roads asphalt splines over gravel paint.
+    * **Forest context** is the same test against ``forests``, the polygons the
+      masks paint as forest and pine floor: a road is in forest when its middle
+      vertex lies inside one. It only matters for an untagged ``track``, which
+      takes the country's ``forest_road_surface`` there (dirt in EE and LV,
+      #297). Before #297 the classifier passed ``is_in_forest=False`` always.
     * **Missing ``highway``** reads as ``unclassified``. A feature in the road
       collection is a road; the splines already did this, the masks dropped it.
     * **MultiLineString** is split into one LineString feature per part. The
@@ -219,9 +228,10 @@ def classify_road_features(
 
     from shapely.geometry import Point
 
-    index = _urban_polygon_index(land_use)
+    urban_index = _polygon_index(land_use, URBAN_LAND_USE_TYPES)
+    forest_index = _polygon_index(forests)
 
-    def _is_urban(coords: list) -> bool:
+    def _mid_inside(index, coords: list) -> bool:
         if index is None:
             return False
         mid = coords[len(coords) // 2]
@@ -247,8 +257,8 @@ def classify_road_features(
                 continue
             surface = infer_road_surface(
                 highway, props.get("surface") or "", country_code,
-                is_in_forest=False,
-                is_in_urban=_is_urban(part),
+                is_in_forest=_mid_inside(forest_index, part),
+                is_in_urban=_mid_inside(urban_index, part),
             )
             width = infer_road_width(
                 highway, props.get("width") or "", props.get("lanes") or "", surface,
@@ -272,6 +282,7 @@ def process_roads(
     terrain_bounds: Optional[dict] = None,
     job = None,
     land_use: Optional[dict] = None,
+    forests: Optional[dict] = None,
 ) -> dict:
     """
     Process OSM road features into Enfusion-ready spline data.
@@ -285,11 +296,12 @@ def process_roads(
         land_use: Land-use polygons, for the urban test in
             :func:`classify_road_features`. Unused when the roads arrive
             already classified, which is how the pipeline calls this.
+        forests: Forest polygons, for the forest test there; same caveat.
 
     Returns:
         Dict with processed road data including spline points and prefab mapping
     """
-    road_features = classify_road_features(road_features, land_use, country_code)
+    road_features = classify_road_features(road_features, land_use, country_code, forests)
     if not road_features or not road_features.get("features"):
         return {"roads": [], "stats": {"total": 0, "by_surface": {}, "by_type": {}}}
 

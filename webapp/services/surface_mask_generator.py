@@ -651,6 +651,7 @@ def generate_surface_masks(
         osm_data.get("roads") or {"features": []},
         osm_data.get("land_use"),
         country_code,
+        osm_data.get("forests"),
     )
 
     def _road_surface(feature: dict) -> str | None:
