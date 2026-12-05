@@ -434,6 +434,36 @@ async def fetch_tree_cover_density(
 # ---------------------------------------------------------------------------
 
 
+async def _fetch_fill_base(
+    bbox_wgs84: tuple[float, float, float, float],
+    width: int,
+    height: int,
+) -> tuple[bytes | None, str]:
+    """Imagery to fill a partial STAC Bild mosaic's gaps with.
+
+    The same order as the whole-map fallback: the WMS 2005 colour layer
+    where it covers the area (it returns None when it doesn't — a blank
+    reply is rejected there), else Sentinel-2 Cloudless.
+    """
+    try:
+        from services.lantmateriet.orthophoto_service import (
+            fetch_historical_orthophoto,
+        )
+
+        data = await fetch_historical_orthophoto(bbox_wgs84, width, height)
+        if data:
+            return data, "Lantmäteriet Historical Orthophotos (2005)"
+    except Exception as e:
+        logger.warning(f"WMS 2005 fill base failed: {e}")
+    try:
+        return await fetch_sentinel2_cloudless(bbox_wgs84, width, height), (
+            "Sentinel-2 Cloudless (EOX)"
+        )
+    except Exception as e:
+        logger.warning(f"Sentinel-2 fill base failed: {e}")
+        return None, ""
+
+
 async def fetch_satellite_imagery(
     bbox_wgs84: tuple[float, float, float, float],
     width: int,
@@ -448,6 +478,10 @@ async def fetch_satellite_imagery(
     orthophotos at 0.16 m/px via HTTP range requests), then falls back to the
     legacy WMS 2005 colour layer, and finally to Sentinel-2 Cloudless (10 m).
     All other countries use Sentinel-2 directly.
+
+    A STAC Bild mosaic with catalogue gaps (open water, outside Sweden) is
+    kept and its gaps filled from the WMS 2005 layer or Sentinel-2; the
+    source name then says so.
 
     Args:
         bbox_wgs84: (west, south, east, north) in WGS84
@@ -471,12 +505,25 @@ async def fetch_satellite_imagery(
 
             if LANTMATERIET_CONFIG.has_credentials():
                 logger.info("Attempting Lantmäteriet STAC Bild (2007–2025 orthophotos)...")
-                stac_img = await fetch_stac_orthophoto(bbox_wgs84, width, height, job)
+                filled_from: list[str] = []
+
+                async def fill_source(box, w, h):
+                    data, name = await _fetch_fill_base(box, w, h)
+                    if data:
+                        filled_from.append(name)
+                    return data
+
+                stac_img = await fetch_stac_orthophoto(
+                    bbox_wgs84, width, height, job, fill_source=fill_source
+                )
                 if stac_img:
                     logger.info(
                         f"Using Lantmäteriet STAC Bild orthophoto: {len(stac_img)} bytes"
                     )
-                    return stac_img, "Lantmäteriet STAC Bild (most recent orthophoto)"
+                    source = "Lantmäteriet STAC Bild (most recent orthophoto)"
+                    if filled_from:
+                        source += f", gaps filled from {filled_from[-1]}"
+                    return stac_img, source
                 logger.warning(
                     "STAC Bild orthophoto unavailable, falling back to WMS 2005"
                 )

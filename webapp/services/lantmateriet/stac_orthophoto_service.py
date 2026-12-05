@@ -32,6 +32,9 @@ Workflow:
    priority. v1.5.6 + refs #118 — replaces the v1.5.5 in-worker retry
    loop that caused thrashing under dl1.lantmateriet.se's connection
    drops.
+   If true-colour imagery covers only part of the area (a lake, the sea,
+   the border) and no tile failed, the gaps are filled from a lower-
+   resolution base warped onto the same grid — see MIN_FILL_COVERAGE.
 5. Warp merged EPSG:3006 result to WGS84 at the requested pixel dimensions
    (single multi-band reproject with GDAL num_threads, all 3 bands at once)
 6. Return PNG bytes — same format as the WMS service, so the existing
@@ -97,6 +100,39 @@ def _default_read_workers() -> int:
 # 430 m square of solid black in game: visible, and worth losing orthophoto
 # resolution to avoid.
 MAX_NODATA_FRACTION = 0.005
+
+# Filling a catalogue gap from a lower-resolution base instead of dropping
+# the whole mosaic. On the Jönköping map true-colour STAC covers 75.1% of the
+# box and the rest is Vättern; rejecting it shipped the entire map at 10 m
+# because of a lake.
+#
+# The fill is used only when the hole is a *catalogue* gap — no tile failed to
+# download. A failed download leaves a hole on land wherever that tile was, and
+# filling it would bake a transient error into the map as a 10 m patch; the
+# whole-map fallback, as before, makes that visible and worth a re-run.
+#
+# And only when STAC covers at least half the mosaic. Below that the map is
+# mostly base imagery anyway, so one uniform source is the less surprising
+# result than a high-resolution island with a seam round it.
+#
+# The seam itself runs along STAC tile edges, where 0.16 m imagery meets 10 m
+# Sentinel-2. It is not feathered: catalogue gaps are open water (lakes, the
+# sea) or outside Sweden, and water in Enfusion is drawn by the lake / ocean
+# surface over the terrain texture, so a straight colour step under it is the
+# cheap side of the trade against losing 0.16 m imagery on every hectare of
+# land.
+MIN_FILL_COVERAGE = 0.5
+
+# The base is 10 m data (Sentinel-2) or the 2005 colour layer, filling water.
+# Fetching it at the mosaic's full size (up to 16384 px) would cost a dozen
+# EOX tiles for nothing; 2048 px over a 10 km map is ~5 m/px, already finer
+# than Sentinel-2 itself. The warp onto the mosaic grid upsamples it.
+FILL_BASE_MAX_DIM = 2048
+
+# The base is warped onto the mosaic grid in horizontal strips of this many
+# rows, so the working set stays ~100 MB even for a 16384 px mosaic instead of
+# a second full-size copy.
+FILL_STRIP_ROWS = 2048
 
 
 # Page size for the STAC search, and the hard ceiling on how many pages we
@@ -465,6 +501,7 @@ def _cog_merge_rgb(
     target_height: int,
     job=None,
     catalogue_gap: Optional[str] = None,
+    allow_fillable_holes: bool = False,
 ) -> tuple[Optional[np.ndarray], object]:
     """
     Open COG tiles via VSICURL and merge the RGB bands over the target bbox.
@@ -472,6 +509,11 @@ def _cog_merge_rgb(
     ``catalogue_gap`` is the caller's explanation of a coverage shortfall it
     already knows about from the search, quoted if the nodata gate rejects
     the mosaic.
+
+    ``allow_fillable_holes``: the caller can fill nodata from a base image,
+    so a mosaic over the nodata limit is returned (with its holes) instead of
+    rejected — but only when no tile failed to download and the mosaic is at
+    least ``MIN_FILL_COVERAGE`` covered. Anything else is rejected as before.
 
     Uses rasterio.merge() with a bounds constraint so GDAL issues HTTP range
     requests only for the pixels we need. The merged array preserves the
@@ -584,6 +626,7 @@ def _cog_merge_rgb(
     datasets: list = []
     source_handles: list = []
     skipped_single_band = 0
+    failed_opens = 0
     for entry in open_results:
         if entry is None:
             continue
@@ -597,6 +640,7 @@ def _cog_merge_rgb(
             continue
         if ds_for_merge is None:
             # open failed
+            failed_opens += 1
             continue
         datasets.append(ds_for_merge)
         source_handles.append(src_handle)
@@ -951,6 +995,8 @@ def _cog_merge_rgb(
         # blaming the catalogue alone hid that the tiles covering the hole
         # were 1-band ones the merge had skipped.
         causes = []
+        if failed_opens:
+            causes.append(f"{failed_opens} tile(s) failed to open")
         if permanent_failures:
             causes.append(f"{permanent_failures} tile(s) failed to download")
         if skipped_single_band:
@@ -963,6 +1009,24 @@ def _cog_merge_rgb(
             "no tile failed to download — the catalogue has no imagery "
             "covering part of this area"
         )
+        if (
+            allow_fillable_holes
+            and not permanent_failures
+            and not failed_opens
+            and 1 - void >= MIN_FILL_COVERAGE
+        ):
+            logger.warning(
+                f"STAC Bild: merged orthophoto is {void:.1%} nodata ({cause}) "
+                f"— keeping it and filling the gaps from a lower-resolution "
+                f"base"
+            )
+            if job:
+                job.add_log(
+                    f"Lantmäteriet orthophoto covers {1 - void:.1%} of this "
+                    f"area — filling the rest from a lower-resolution source",
+                    "warning",
+                )
+            return merged, out_transform
         logger.error(
             f"STAC Bild: merged orthophoto is {void:.1%} nodata "
             f"(limit {MAX_NODATA_FRACTION:.1%}; {cause}) — falling back to a "
@@ -983,11 +1047,115 @@ def _cog_merge_rgb(
     return merged, out_transform
 
 
+def _base_fetch_dims(width: int, height: int) -> tuple[int, int]:
+    """Scale ``width x height`` so the longer side is at most FILL_BASE_MAX_DIM."""
+    scale = min(1.0, FILL_BASE_MAX_DIM / max(width, height, 1))
+    return max(1, int(round(width * scale))), max(1, int(round(height * scale)))
+
+
+def _decode_rgb(data: bytes) -> Optional[np.ndarray]:
+    """PNG/JPEG bytes → ``(3, H, W)`` uint8, or None if undecodable."""
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            return np.asarray(img.convert("RGB")).transpose(2, 0, 1).copy()
+    except Exception as exc:
+        logger.warning(f"STAC Bild: fill base image could not be decoded: {exc}")
+        return None
+
+
+def _paste_base_into_holes(
+    merged: np.ndarray,
+    merged_transform,
+    base: np.ndarray,
+    base_bbox_wgs84: tuple[float, float, float, float],
+) -> None:
+    """Warp ``base`` (EPSG:4326) onto the mosaic grid and copy it into the
+    pixels where all three bands are 0. In place, strip by strip.
+
+    All three bands, not any: real lake water bottoms out at (0, 16, 12), so
+    a zero red band is imagery, not a hole.
+
+    Done in EPSG:3006 *before* the Lanczos warp to WGS84, so that warp runs
+    over a hole-free mosaic. Filling after it would miss the dark, non-zero
+    ringing Lanczos leaves along every hole edge.
+    """
+    from affine import Affine
+    from rasterio.crs import CRS
+    from rasterio.enums import Resampling
+    from rasterio.transform import from_bounds
+    from rasterio.warp import reproject
+
+    _, height, width = merged.shape
+    base_transform = from_bounds(*base_bbox_wgs84, base.shape[2], base.shape[1])
+    src_crs = CRS.from_epsg(4326)
+    dst_crs = CRS.from_epsg(3006)
+
+    for r0 in range(0, height, FILL_STRIP_ROWS):
+        r1 = min(height, r0 + FILL_STRIP_ROWS)
+        strip = merged[:, r0:r1, :]
+        holes = (strip == 0).all(axis=0)
+        if not holes.any():
+            continue
+        warped = np.zeros_like(strip)
+        reproject(
+            source=base,
+            destination=warped,
+            src_transform=base_transform,
+            src_crs=src_crs,
+            dst_transform=merged_transform * Affine.translation(0, r0),
+            dst_crs=dst_crs,
+            resampling=Resampling.bilinear,
+        )
+        np.copyto(strip, warped, where=holes[np.newaxis, :, :])
+
+
+async def _fill_holes_from_base(
+    merged: np.ndarray,
+    merged_transform,
+    fill_source,
+) -> bool:
+    """Fill the mosaic's nodata from ``fill_source`` in place.
+
+    ``fill_source(bbox_wgs84, width, height)`` is an async callable returning
+    image bytes (or None) covering that WGS84 box. The box asked for is the
+    WGS84 envelope of the whole mosaic, so the base reaches every corner of
+    the EPSG:3006 grid. Returns True if a base was pasted in.
+    """
+    from rasterio.warp import transform_bounds
+
+    _, h, w = merged.shape
+    x_min, y_max = merged_transform * (0, 0)
+    x_max, y_min = merged_transform * (w, h)
+    base_bbox = transform_bounds(
+        "EPSG:3006", "EPSG:4326", x_min, y_min, x_max, y_max, densify_pts=21
+    )
+    bw, bh = _base_fetch_dims(w, h)
+    try:
+        data = await fill_source(base_bbox, bw, bh)
+    except Exception as exc:
+        logger.warning(f"STAC Bild: fill base fetch failed: {exc}")
+        return False
+    if not data:
+        logger.warning("STAC Bild: no base imagery to fill the gaps with")
+        return False
+
+    base = await asyncio.to_thread(_decode_rgb, data)
+    if base is None:
+        return False
+    await asyncio.to_thread(
+        _paste_base_into_holes, merged, merged_transform, base, base_bbox
+    )
+    return True
+
+
 async def fetch_stac_orthophoto(
     bbox_wgs84: tuple[float, float, float, float],
     width: int,
     height: int,
     job=None,
+    fill_source=None,
 ) -> Optional[bytes]:
     """
     Fetch the most recent orthophoto for a bbox from Lantmäteriet STAC Bild.
@@ -1001,6 +1169,10 @@ async def fetch_stac_orthophoto(
         width: Output image width in pixels.
         height: Output image height in pixels.
         job: Optional MapGenerationJob for progress logging.
+        fill_source: Optional async ``(bbox_wgs84, width, height) -> bytes``
+            giving lower-resolution imagery to fill nodata with (see
+            MIN_FILL_COVERAGE). Without it a mosaic over the nodata limit is
+            rejected, as before.
 
     Returns:
         PNG image bytes, or None on failure.
@@ -1159,6 +1331,7 @@ async def fetch_stac_orthophoto(
         target_height=height,
         job=job,
         catalogue_gap=catalogue_gap,
+        allow_fillable_holes=fill_source is not None,
     )
 
     if merged_rgb is None:
@@ -1169,6 +1342,36 @@ async def fetch_stac_orthophoto(
         f"STAC Bild: COG merge produced {merged_rgb.shape[2]}×{merged_rgb.shape[1]} px "
         f"RGB array (EPSG:3006)"
     )
+
+    # Fill any nodata — a catalogue gap the merge let through, or the few
+    # stray pixels under the limit that used to ship pure black — from the
+    # base, then re-gate on what is left.
+    void = nodata_fraction(merged_rgb)
+    if void and fill_source is not None:
+        if job:
+            job.add_log(
+                f"Filling {void:.1%} of the orthophoto with lower-resolution "
+                f"imagery..."
+            )
+        if await _fill_holes_from_base(merged_rgb, src_transform, fill_source):
+            filled_void = nodata_fraction(merged_rgb)
+            logger.info(
+                f"STAC Bild: filled from base — nodata {void:.2%} → "
+                f"{filled_void:.3%}"
+            )
+            void = filled_void
+    if void > MAX_NODATA_FRACTION:
+        logger.error(
+            f"STAC Bild: orthophoto is still {void:.1%} nodata and no base "
+            f"filled it — falling back to a lower-resolution source"
+        )
+        if job:
+            job.add_log(
+                "Could not fill the orthophoto gaps — falling back to another "
+                "imagery source",
+                "warning",
+            )
+        return None
 
     # ------------------------------------------------------------------ #
     # 5. Warp from EPSG:3006 → WGS84 at the requested pixel dimensions
