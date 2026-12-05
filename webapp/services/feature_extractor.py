@@ -421,7 +421,9 @@ def extract_building_features(
         # buildings-layer emitter then skips the building rather than
         # fabricating a path that fails to resolve in Workbench.
         from config.buildings import building_yaw_deg, select_building_prefab
-        validated_prefab = select_building_prefab(prefab_category, footprint_bbox)
+        validated_prefab = select_building_prefab(
+            prefab_category, footprint_bbox, (box_long, box_short)
+        )
         # The yaw that lays this prefab's own long axis along the
         # footprint's long side (#294): prefabs differ, some are long along
         # their local X and some along Z.

@@ -209,6 +209,17 @@ BUILDING_PREFAB_GUIDS: dict[str, str] = {
     "Barn_E_03/Barn_E_03_closed.et": "C363B659675041BA",
     "Prefabs/Structures/Houses/Shed/"
     "Shed_01/Shed_01.et": "F08D8E78433D713A",
+    # Large generic stock (#293). Path and GUID read from the game's own
+    # resourceDatabase.rdb (1.9.0.42), not harvested. A Workbench probe
+    # then created each one, and it came back with the class below and
+    # this GUID as its ancestor. These are offered only through
+    # BUILDING_LARGE_STOCK, never as a category's default.
+    "Prefabs/Structures/Agriculture/CowShed/"
+    "CowShed_E_01/CowShed_E_01_short.et": "4E0845B85F4535D8",
+    "Prefabs/Structures/Agriculture/CowShed/"
+    "CowShed_E_01/CowShed_E_01_long.et": "8ED47AC94995D71A",
+    "Prefabs/Structures/Industrial/Houses/"
+    "FactoryHall_E_01/FactoryHall_E_01.et": "B1F1B1BEB21102A7",
 }
 
 # Entity class to emit left of the inheritance `:`. Unlike the world prefabs
@@ -280,6 +291,13 @@ BUILDING_PREFAB_FOOTPRINT_M: dict[str, tuple[float, float]] = {
     "ChurchSmall_E_01/ChurchSmall_E_01.et": (15.5, 22.3),       # 344.0 m²
     "Prefabs/Structures/Commercial/Shops/"
     "ShopModern_E_01/ShopModern_E_01.et": (24.4, 19.8),         # 483.4 m²
+    # #293, same probe:
+    "Prefabs/Structures/Agriculture/CowShed/"
+    "CowShed_E_01/CowShed_E_01_short.et": (19.6, 46.7),         # 912.6 m²
+    "Prefabs/Structures/Industrial/Houses/"
+    "FactoryHall_E_01/FactoryHall_E_01.et": (39.3, 26.2),       # 1028.5 m²
+    "Prefabs/Structures/Agriculture/CowShed/"
+    "CowShed_E_01/CowShed_E_01_long.et": (19.7, 70.6),          # 1390.7 m²
 }
 
 # Categories that have more than one plausible prefab, smallest first. A
@@ -301,11 +319,9 @@ BUILDING_PREFAB_FOOTPRINT_M: dict[str, tuple[float, float]] = {
 #   - HouseAddon_Garage_E_01 (57 m²) is not in the generic ladder: a 40-80 m²
 #     ``building=yes`` is as often a cottage as a garage, and the village
 #     house is the established default there.
-#   - Nothing larger than House_Town_E_2I01 (207 m²) is offered to a generic
-#     building: the other large catalogued prefabs are a church, a shop and
-#     an office, each wrong for an unknown use. Larger generic stock (barns,
-#     halls) needs new catalogue entries; the probe that measured these also
-#     measured candidates for that.
+#   - The church, shop and office are not offered to a generic building
+#     whatever its size: each is wrong for an unknown use. Large generic
+#     buildings get BUILDING_LARGE_STOCK instead (#293, below).
 _SHED = "Prefabs/Structures/Houses/Shed/Shed_01/Shed_01.et"
 _VILLAGE_HOUSE = (
     "Prefabs/Structures/Houses/Village/"
@@ -319,13 +335,59 @@ BUILDING_SIZE_CLASSES: dict[str, tuple[str, ...]] = {
     "Building_House": (_VILLAGE_HOUSE, _TOWN_HOUSE),
     "Building_Residential": (_VILLAGE_HOUSE, _TOWN_HOUSE),
 }
+
+# Large stock (#293): the top rung of a ladder. Big ``building=yes`` come in
+# two shapes, and area alone cannot tell them apart: on the two reference
+# maps the boxes over 414 m² are either long and narrow (15-20 m wide, 2-7x
+# as long: barns, cowsheds, sheds) or compact (ratio 1.0-1.7: halls,
+# warehouses), and the short cowshed (913 m²) and the factory hall
+# (1029 m²) are almost the same area. So the rung is a group:
+#   1. Area decides the rung as before. The group counts as its smallest
+#      member, so the cut above the town house is
+#      sqrt(207.2 * 912.6) = 435 m², and every band below it is unchanged.
+#   2. Within the group, the member whose two box sides are closest wins:
+#      |log(long / long')| + |log(short / short')|.
+# Chosen from the 34 candidates the #214 probe measured, keeping only
+# enclosed buildings with interiors (cowsheds: 76 and 104 child entities;
+# the hall: 73). Left out: ShedMetal_E_04 and Hayloft_E_01_wood. The rdb
+# has _cover/_covered variants of the metal shed, which suggests the base
+# is an open frame, and a hayloft is a roof on posts. A footprint drawn as
+# a closed building should not become an open one.
+_COWSHED_SHORT = (
+    "Prefabs/Structures/Agriculture/CowShed/CowShed_E_01/CowShed_E_01_short.et"
+)
+_COWSHED_LONG = (
+    "Prefabs/Structures/Agriculture/CowShed/CowShed_E_01/CowShed_E_01_long.et"
+)
+_FACTORY_HALL = (
+    "Prefabs/Structures/Industrial/Houses/FactoryHall_E_01/FactoryHall_E_01.et"
+)
+BUILDING_LARGE_STOCK: dict[str, tuple[str, ...]] = {
+    "Building_Generic": (_COWSHED_SHORT, _FACTORY_HALL, _COWSHED_LONG),
+}
 del _SHED, _VILLAGE_HOUSE, _TOWN_HOUSE
+del _COWSHED_SHORT, _COWSHED_LONG, _FACTORY_HALL
 
 
 def _check_size_classes() -> None:
     """Import-time invariant: a size class may only offer a prefab that is
     measured, has a verified GUID, and includes its category's own default
     (so the tag's prefab is always still reachable)."""
+    for category, group in BUILDING_LARGE_STOCK.items():
+        if category not in BUILDING_SIZE_CLASSES:  # pragma: no cover
+            raise RuntimeError(
+                f"config.buildings: large stock for {category}, which has "
+                "no size class to top"
+            )
+        for path in group:
+            if path not in BUILDING_PREFAB_GUIDS:  # pragma: no cover
+                raise RuntimeError(
+                    f"config.buildings: large stock {path} has no verified GUID"
+                )
+            if path not in BUILDING_PREFAB_FOOTPRINT_M:  # pragma: no cover
+                raise RuntimeError(
+                    f"config.buildings: large stock {path} was never measured"
+                )
     for category, ladder in BUILDING_SIZE_CLASSES.items():
         default = KNOWN_BUILDING_PREFABS.get(category)
         if default not in ladder:  # pragma: no cover - import-time invariant
@@ -357,17 +419,48 @@ def prefab_footprint_m2(path: str) -> float | None:
     return size[0] * size[1]
 
 
+def _box_sides(path: str) -> tuple[float, float]:
+    """(long side, short side) of a measured prefab."""
+    w, d = BUILDING_PREFAB_FOOTPRINT_M[path]
+    return max(w, d), min(w, d)
+
+
+def _pick_large(group: tuple[str, ...], size: float,
+                sides: tuple[float, float] | None) -> str:
+    """The member of a large-stock group closest in shape (#293); by area
+    when the footprint's sides are unknown."""
+    try:
+        long_side, short_side = (float(v) for v in sides)  # type: ignore[union-attr]
+        usable = (math.isfinite(long_side) and math.isfinite(short_side)
+                  and short_side > 0 and long_side >= short_side)
+    except (TypeError, ValueError):
+        usable = False
+    if not usable:
+        return min(group, key=lambda p: abs(math.log(size / prefab_footprint_m2(p))))
+
+    def distance(path: str) -> float:
+        p_long, p_short = _box_sides(path)
+        return (abs(math.log(long_side / p_long))
+                + abs(math.log(short_side / p_short)))
+
+    return min(group, key=distance)
+
+
 def select_building_prefab(
-    category: str | None, footprint_m2: float | None
+    category: str | None,
+    footprint_m2: float | None,
+    footprint_sides: tuple[float, float] | None = None,
 ) -> str | None:
     """Prefab path for a building, by its category **and** its size.
 
     ``footprint_m2`` is the area of the OSM polygon's oriented bounding
-    rectangle, the same kind of measure as ``BUILDING_PREFAB_FOOTPRINT_M``.
+    rectangle, the same kind of measure as ``BUILDING_PREFAB_FOOTPRINT_M``;
+    ``footprint_sides`` is that rectangle's (long, short) sides in metres.
     Categories with a size class get the member closest to it (log ratio);
-    all others, and any building whose size is unknown (0, negative, NaN),
-    get the category's catalogued prefab exactly as
-    ``validate_building_prefab`` returns it.
+    above the class, a category with ``BUILDING_LARGE_STOCK`` gets the large
+    prefab closest in shape. All other categories, and any building whose
+    size is unknown (0, negative, NaN), get the category's catalogued prefab
+    exactly as ``validate_building_prefab`` returns it.
     """
     default = validate_building_prefab(category)
     if default is None:
@@ -381,10 +474,16 @@ def select_building_prefab(
         return default
     if not math.isfinite(size) or size <= 0:
         return default
-    return min(
-        ladder,
-        key=lambda path: abs(math.log(size / prefab_footprint_m2(path))),
-    )
+    group = BUILDING_LARGE_STOCK.get(category or "", ())
+    rungs: list[tuple[float, str | None]] = [
+        (prefab_footprint_m2(path), path) for path in ladder
+    ]
+    if group:
+        rungs.append((min(prefab_footprint_m2(p) for p in group), None))
+    area, path = min(rungs, key=lambda rung: abs(math.log(size / rung[0])))
+    if path is None:
+        return _pick_large(group, size, footprint_sides)
+    return path
 
 
 # ---------------------------------------------------------------------------
