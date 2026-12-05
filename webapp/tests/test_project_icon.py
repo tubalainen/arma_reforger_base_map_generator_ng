@@ -84,7 +84,11 @@ def test_every_linked_icon_is_served_as_an_image(client, href):
 
 
 def test_readme_header_image_exists():
-    readme = (WEBAPP_DIR.parent / "README.md").read_text(encoding="utf-8")
+    readme_path = WEBAPP_DIR.parent / "README.md"
+    if not readme_path.is_file():
+        # The image copies webapp/ only; the host run is the one that checks this.
+        pytest.skip("README.md is not shipped in the image")
+    readme = readme_path.read_text(encoding="utf-8")
     match = re.search(r'<img src="(webapp/static/images/[^"]+)"', readme)
     assert match, "README has no header logo"
     assert (WEBAPP_DIR.parent / match.group(1)).is_file()
