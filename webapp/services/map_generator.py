@@ -19,6 +19,7 @@ The orchestrator (run_generation) coordinates them and tracks progress.
 import asyncio
 import json
 import logging
+import math
 import secrets
 import shutil
 import threading
@@ -1010,9 +1011,26 @@ async def run_generation(job: MapGenerationJob):
         # the actual heightmap size (e.g. 2049) wastes ~1 GB of RAM during
         # the merge step.  We cap elevation to 2× the heightmap vertices so
         # there is still quality headroom for the later bicubic resample.
+        #
+        # Fetch over the whole terrain rectangle, not the drawn bbox. The grid
+        # rounds up, so the terrain has a margin around the drawn area; a DEM
+        # fetched over the bbox had nothing there, and the warp nearest-filled
+        # it from the DEM's edge row and column (#274). The pixel cap grows by
+        # the same span ratio so the source density is unchanged.
+        from config.elevation import ELEVATION_FETCH_PAD_M
+
+        ew, es, ee, en = transformer.wgs84_envelope_of_terrain(
+            pad_m=ELEVATION_FETCH_PAD_M,
+        )
+        elevation_bbox = {"west": ew, "south": es, "east": ee, "north": en}
+        span_ratio = max(
+            (ee - ew) / max(bbox["east"] - bbox["west"], 1e-12),
+            (en - es) / max(bbox["north"] - bbox["south"], 1e-12),
+        )
         max_vertex = max(target_size_x, target_size_z)
         elevation_result = await step_fetch_elevation(
-            bbox, primary_country, job, max_pixels=max_vertex * 2,
+            elevation_bbox, primary_country, job,
+            max_pixels=math.ceil(max_vertex * 2 * span_ratio),
         )
 
         job.progress = 25
@@ -1120,10 +1138,10 @@ async def run_generation(job: MapGenerationJob):
             from services.global_dem.cop30_aws import fetch_elevation_cop30_aws
             from services.elevation_service import fetch_elevation_opentopography
 
-            fallback_data = await fetch_elevation_cop30_aws(bbox, job=job)
+            fallback_data = await fetch_elevation_cop30_aws(elevation_bbox, job=job)
             fallback_source_label = "AWS Open Data"
             if not fallback_data:
-                fallback_data = await fetch_elevation_opentopography(bbox, "COP30")
+                fallback_data = await fetch_elevation_opentopography(elevation_bbox, "COP30")
                 fallback_source_label = "OpenTopography"
             if not fallback_data:
                 raise RuntimeError(
@@ -1258,7 +1276,9 @@ async def run_generation(job: MapGenerationJob):
         sat_fetch_w = sat_target_x
         sat_fetch_h = sat_target_z
         if transformer._use_pyproj:
-            env_w, env_s, env_e, env_n = transformer.wgs84_envelope_of_projected_extent()
+            # The terrain rectangle, margin included (#274), not just the
+            # projected extent of the drawn box.
+            env_w, env_s, env_e, env_n = transformer.wgs84_envelope_of_terrain()
             sat_fetch_bbox = {
                 "west": env_w,
                 "south": env_s,
