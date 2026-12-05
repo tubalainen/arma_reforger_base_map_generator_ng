@@ -133,6 +133,71 @@ def slope_ramp_mask(
 
 
 # ---------------------------------------------------------------------------
+# Float weights -> uint8 masks
+# ---------------------------------------------------------------------------
+
+def quantize_masks_to_uint8(
+    weights: list[np.ndarray],
+    chunk_pixels: int = 1 << 20,
+) -> list[np.ndarray]:
+    """
+    Round stacked surface weights to uint8 so each pixel keeps its total (#270).
+
+    Largest-remainder rounding across the stack: every value is the floor or
+    the ceiling of ``255 * weight``, and the ceilings go to the largest
+    fractional parts (ties to the earlier mask in ``weights``, so the result is
+    deterministic) until the pixel's values add up to ``round(255 * sum)``.
+    Where the weights sum to 1.0 — every land pixel — the masks therefore sum
+    to exactly 255; where they are all 0 — water — they stay 0.
+
+    Truncating each mask on its own, as this replaced, lost up to one count per
+    surface sharing the pixel: on SE_59N_16E 47% of land pixels summed to
+    247–254, and Enfusion fills the shortfall with the project's default
+    surface.
+
+    A channel whose weight is exactly 0 never receives a count: rounding never
+    paints a surface where it has no weight. (The guard below is defensive:
+    the number of positive fractional parts is always at least the shortfall.)
+    Rounding up can still lift a value just under the block-count threshold
+    (``BLOCK_SURFACE_THRESHOLD``) over it; on the reference maps the number of
+    over-full blocks did not change.
+    Works on about ``chunk_pixels`` pixels at a time, and only the pixels that
+    are short are ranked, to keep a 16384² map's working set small.
+    """
+    if not weights:
+        return []
+    h, w = weights[0].shape
+    n = len(weights)
+    out = [np.empty((h, w), dtype=np.uint8) for _ in range(n)]
+    chunk_rows = max(1, chunk_pixels // max(1, w))
+    channel = np.arange(n)
+    for r0 in range(0, h, chunk_rows):
+        r1 = min(h, r0 + chunk_rows)
+        scaled = np.stack(
+            [np.clip(np.asarray(wt[r0:r1], dtype=np.float64), 0.0, 1.0) for wt in weights],
+            axis=-1,
+        ).reshape(-1, n)
+        scaled *= 255.0
+        counts = np.floor(scaled)
+        short = np.rint(scaled.sum(axis=1)) - counts.sum(axis=1)
+        need = np.flatnonzero(short > 0)
+        if need.size:
+            remainder = scaled[need] - counts[need]
+            # Rank each channel's remainder within its pixel, largest first;
+            # a stable sort sends ties to the earlier mask.
+            order = np.argsort(-remainder, axis=1, kind="stable")
+            rank = np.empty_like(order)
+            np.put_along_axis(rank, order, channel[np.newaxis, :], axis=1)
+            bump = (rank < short[need][:, np.newaxis]) & (remainder > 0.0)
+            counts[need] += bump
+        np.clip(counts, 0.0, 255.0, out=counts)
+        counts = counts.reshape(r1 - r0, w, n)
+        for i in range(n):
+            out[i][r0:r1] = counts[..., i]
+    return out
+
+
+# ---------------------------------------------------------------------------
 # Block saturation analysis
 # ---------------------------------------------------------------------------
 
@@ -412,10 +477,14 @@ def generate_surface_masks(
     8. Sand (beaches, shorelines, underwater seabed)
     9. Water edge (near-water transition zone)
 
-    The masks are mutually normalized: at every pixel, all mask values
-    sum to exactly 255, ensuring clean Enfusion import regardless of order.
-    Block saturation (max 5 surfaces per 33x33 block) is enforced via
-    auto-merge of the weakest surface in each violating block.
+    The masks are mutually normalized: at every land pixel, all mask values
+    sum to exactly 255 (water pixels are 0 in every mask), ensuring clean
+    Enfusion import regardless of order. That holds for the masks as rounded;
+    two later steps can take a surface away from a pixel, and Enfusion then
+    fills that share with the project's default surface: block saturation
+    (max 5 surfaces per 33x33 block) is enforced by zeroing the weakest
+    surface in each violating block, and a mask with too little coverage is
+    not written.
 
     Args:
         elevation: DEM numpy array.
@@ -803,21 +872,34 @@ def generate_surface_masks(
         job.add_log("Saving surface mask files...")
         job.progress = 72
 
-    def to_uint8(f: np.ndarray) -> np.ndarray:
-        return np.clip(f * 255, 0, 255).astype(np.uint8)
-
-    mask_arrays = {
-        "grass": to_uint8(grass_float),
-        "forest_floor": to_uint8(forest_float),
-        "pine_floor": to_uint8(pine_float),
-        "asphalt": to_uint8(asphalt_float),
-        "gravel": to_uint8(gravel_float),
-        "crop": to_uint8(crop_float),
-        "dirt": to_uint8(dirt_float),
-        "rock": to_uint8(rock_float),
-        "sand": to_uint8(sand_float),
-        "water_edge": to_uint8(water_edge_float),
+    # Rounded together, not one mask at a time, so the masks sum to exactly
+    # 255 on every land pixel (#270). The block merge and the save threshold
+    # below can still take a surface away from a pixel; Enfusion fills that
+    # share with the project's default surface.
+    mask_floats = {
+        "grass": grass_float,
+        "forest_floor": forest_float,
+        "pine_floor": pine_float,
+        "asphalt": asphalt_float,
+        "gravel": gravel_float,
+        "crop": crop_float,
+        "dirt": dirt_float,
+        "rock": rock_float,
+        "sand": sand_float,
+        "water_edge": water_edge_float,
     }
+    # Ties between equal fractional parts go to the earlier mask, so the order
+    # is a priority: roads first — a road edge pixel is an exact 0.5/0.5 split
+    # with the cover beside it, and the road keeps its footprint (#271) — and
+    # grass, the complement, last.
+    tie_order = [
+        "asphalt", "gravel", "dirt", "rock", "forest_floor", "pine_floor",
+        "crop", "sand", "water_edge", "grass",
+    ]
+    rounded = dict(zip(
+        tie_order, quantize_masks_to_uint8([mask_floats[n] for n in tie_order]),
+    ))
+    mask_arrays = {name: rounded[name] for name in mask_floats}
 
     # =========================================================================
     # Step 6: Block saturation check and auto-merge

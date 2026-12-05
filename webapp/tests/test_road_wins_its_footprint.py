@@ -143,3 +143,22 @@ def test_road_owns_its_centreline_outright(masks, span):
     for col in range(span[0] + 15, span[1] - 15):
         row = _centre_row(masks, col)
         assert masks["gravel"][row, col] == 255, (col, int(masks["gravel"][row, col]))
+
+
+def test_road_keeps_its_soft_edge_pixels_too(masks):
+    """
+    A road edge pixel is an exact 0.5/0.5 split with whatever the road clears
+    there. Rounded to uint8 one of the two gets 128 and the other 127 (#270);
+    it has to be the road, or the road loses every edge pixel of its footprint
+    to grass by one count.
+    """
+    c0, c1 = OPEN[0] + 2, OPEN[1] - 2
+    gravel = masks["gravel"][:, c0:c1]
+    grass = masks["grass"][:, c0:c1]
+    edge = (gravel > 0) & (gravel < 255)
+    # Presence: the open-ground stretch has soft-edge pixels shared with grass.
+    assert edge.sum() >= 2 * (c1 - c0)
+    assert (grass[edge] > 0).all()
+    assert (gravel[edge] >= grass[edge]).all(), (
+        f"grass outweighs the road on {int((gravel[edge] < grass[edge]).sum())} edge pixels"
+    )
