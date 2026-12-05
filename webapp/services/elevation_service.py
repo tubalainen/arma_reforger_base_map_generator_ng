@@ -364,6 +364,110 @@ def _compute_chunks_1d(low: float, high: float, max_span: float) -> list[tuple[f
 # WCS 1.0.0 chunked fetch (for APIs with area/pixel limits)
 # ---------------------------------------------------------------------------
 
+
+def _merge_chunk_tiles(
+    tile_bytes: list[bytes],
+    bbox: tuple[float, float, float, float],
+    crs: str,
+    width: int | None,
+    height: int | None,
+    label: str,
+) -> bytes:
+    """
+    Merge downloaded chunk tiles into one GeoTIFF, resampled to the caller's
+    width x height when the mosaic comes out a different size.
+
+    Synchronous and GDAL-bound: the chunked fetchers call it with
+    ``await asyncio.to_thread(...)``. It used to run inline on the event loop,
+    which froze the whole server for the length of the merge: ``/status``,
+    ``/api/health`` and every other job. When GDAL itself blocked, the freeze
+    had no end (#283). In a worker thread a slow merge only delays the job
+    that waits for it.
+
+    This does NOT make a stuck GDAL call return. The job awaiting it still
+    waits, and a thread cannot be cancelled; only the rest of the server is
+    spared.
+
+    Every rasterio object is opened and closed here, inside the worker
+    thread, so no dataset handle crosses threads.
+    """
+    import rasterio
+    from rasterio.transform import from_bounds
+    from rasterio.merge import merge as rasterio_merge
+
+    x_min, y_min, x_max, y_max = bbox
+    tiles = []
+    try:
+        for data in tile_bytes:
+            memfile = rasterio.MemoryFile(data)
+            try:
+                ds = memfile.open()
+            except Exception:
+                memfile.close()
+                raise
+            tiles.append((memfile, ds))
+
+        datasets = [ds for _, ds in tiles]
+        merged_array, merged_transform = rasterio_merge(datasets)
+
+        # If the caller requested a specific output size, resample
+        out_h, out_w = merged_array.shape[1], merged_array.shape[2]
+        if width and height and (out_w != width or out_h != height):
+            from rasterio.enums import Resampling
+            # `import rasterio` does not load the warp submodule, and this
+            # resample branch is the only place in this file that needs it.
+            # Without this import the call below raises AttributeError on
+            # the first chunked fetch in a fresh process — the national DEM
+            # is lost and the job silently falls back to COP30 30 m (#278).
+            # It only ever worked because some other module (the heightmap
+            # warp, satellite, STAC Höjd) had already imported it, which is
+            # what made the failure look intermittent.
+            from rasterio.warp import reproject
+            target_transform = from_bounds(
+                x_min, y_min, x_max, y_max, width, height
+            )
+            resampled = np.empty((merged_array.shape[0], height, width), dtype=merged_array.dtype)
+            reproject(
+                merged_array, resampled,
+                src_transform=merged_transform,
+                src_crs=crs,
+                dst_transform=target_transform,
+                dst_crs=crs,
+                resampling=Resampling.bilinear,
+                num_threads=os.cpu_count() or 2,
+            )
+            merged_array = resampled
+            merged_transform = target_transform
+            out_h, out_w = height, width
+
+        # Write merged GeoTIFF to bytes
+        profile = datasets[0].profile.copy()
+        profile.update(
+            width=out_w,
+            height=out_h,
+            transform=merged_transform,
+            count=merged_array.shape[0],
+        )
+        output = io.BytesIO()
+        with rasterio.open(output, "w", **profile) as dst:
+            dst.write(merged_array)
+        merged_bytes = output.getvalue()
+
+        logger.info(
+            f"Merged {len(tile_bytes)} {label} tile(s) into {out_w}x{out_h} px GeoTIFF "
+            f"({len(merged_bytes)} bytes)"
+        )
+        return merged_bytes
+
+    finally:
+        for memfile, ds in tiles:
+            try:
+                ds.close()
+                memfile.close()
+            except Exception:
+                pass
+
+
 async def fetch_elevation_wcs_1_0_chunked(
     endpoint: str,
     coverage_id: str,
@@ -425,107 +529,52 @@ async def fetch_elevation_wcs_1_0_chunked(
     if job:
         job.add_log(f"Splitting elevation area into {len(x_chunks)}x{len(y_chunks)} = {n_tiles} tiles for download...")
 
-    # Fetch each tile
-    import rasterio
-    from rasterio.transform import from_bounds
-    from rasterio.merge import merge as rasterio_merge
-
-    tile_datasets = []
+    # Fetch each tile. Only the downloads run here; parsing and merging the
+    # tiles is GDAL work and happens in a worker thread (#283).
+    tile_bytes: list[bytes] = []
     tile_counter = 0
-    try:
-        for yi, (cy_lo, cy_hi) in enumerate(y_chunks):
-            for xi, (cx_lo, cx_hi) in enumerate(x_chunks):
-                # Throttle: small delay between chunk requests
-                if tile_counter > 0:
-                    await asyncio.sleep(0.3)
-                tile_counter += 1
+    for yi, (cy_lo, cy_hi) in enumerate(y_chunks):
+        for xi, (cx_lo, cx_hi) in enumerate(x_chunks):
+            # Throttle: small delay between chunk requests
+            if tile_counter > 0:
+                await asyncio.sleep(0.3)
+            tile_counter += 1
 
-                chunk_bbox = (cx_lo, cy_lo, cx_hi, cy_hi)
+            chunk_bbox = (cx_lo, cy_lo, cx_hi, cy_hi)
 
-                # Per-chunk pixel dimensions — proportional to the caller's
-                # desired output (see WCS 2.0.1 chunked fetcher for rationale).
-                if width and height:
-                    chunk_w = max(64, int(width * (cx_hi - cx_lo) / x_span))
-                    chunk_h = max(64, int(height * (cy_hi - cy_lo) / y_span))
-                else:
-                    chunk_w = min(max_request_px, max(64, int((cx_hi - cx_lo) / resolution_m)))
-                    chunk_h = min(max_request_px, max(64, int((cy_hi - cy_lo) / resolution_m)))
-                # Still cap to server maximum
-                chunk_w = min(chunk_w, max_request_px)
-                chunk_h = min(chunk_h, max_request_px)
+            # Per-chunk pixel dimensions — proportional to the caller's
+            # desired output (see WCS 2.0.1 chunked fetcher for rationale).
+            if width and height:
+                chunk_w = max(64, int(width * (cx_hi - cx_lo) / x_span))
+                chunk_h = max(64, int(height * (cy_hi - cy_lo) / y_span))
+            else:
+                chunk_w = min(max_request_px, max(64, int((cx_hi - cx_lo) / resolution_m)))
+                chunk_h = min(max_request_px, max(64, int((cy_hi - cy_lo) / resolution_m)))
+            # Still cap to server maximum
+            chunk_w = min(chunk_w, max_request_px)
+            chunk_h = min(chunk_h, max_request_px)
 
-                logger.info(
-                    f"  Fetching tile [{yi},{xi}] "
-                    f"({cx_lo:.0f},{cy_lo:.0f})-({cx_hi:.0f},{cy_hi:.0f}) "
-                    f"-> {chunk_w}x{chunk_h} px"
-                )
-                if job:
-                    job.add_log(f"Downloading elevation tile {tile_counter}/{n_tiles}...")
-
-                tiff_bytes = await fetch_elevation_wcs_1_0(
-                    endpoint, coverage_id, chunk_bbox, crs,
-                    chunk_w, chunk_h,
-                    auth_params, format=format,
-                )
-
-                # Open as an in-memory rasterio dataset for merging
-                memfile = rasterio.MemoryFile(tiff_bytes)
-                ds = memfile.open()
-                tile_datasets.append((memfile, ds))
-
-        # Merge all tiles into a single raster
-        if job:
-            job.add_log(f"Merging {n_tiles} elevation tiles...")
-        datasets = [ds for _, ds in tile_datasets]
-        merged_array, merged_transform = rasterio_merge(datasets)
-
-        # If the caller requested a specific output size, resample
-        out_h, out_w = merged_array.shape[1], merged_array.shape[2]
-        if width and height and (out_w != width or out_h != height):
-            from rasterio.enums import Resampling
-            target_transform = from_bounds(
-                x_min, y_min, x_max, y_max, width, height
+            logger.info(
+                f"  Fetching tile [{yi},{xi}] "
+                f"({cx_lo:.0f},{cy_lo:.0f})-({cx_hi:.0f},{cy_hi:.0f}) "
+                f"-> {chunk_w}x{chunk_h} px"
             )
-            resampled = np.empty((merged_array.shape[0], height, width), dtype=merged_array.dtype)
-            rasterio.warp.reproject(
-                merged_array, resampled,
-                src_transform=merged_transform,
-                src_crs=crs,
-                dst_transform=target_transform,
-                dst_crs=crs,
-                resampling=Resampling.bilinear,
-                num_threads=os.cpu_count() or 2,
-            )
-            merged_array = resampled
-            merged_transform = target_transform
-            out_h, out_w = height, width
+            if job:
+                job.add_log(f"Downloading elevation tile {tile_counter}/{n_tiles}...")
 
-        # Write merged GeoTIFF to bytes
-        profile = datasets[0].profile.copy()
-        profile.update(
-            width=out_w,
-            height=out_h,
-            transform=merged_transform,
-            count=merged_array.shape[0],
-        )
-        output = io.BytesIO()
-        with rasterio.open(output, "w", **profile) as dst:
-            dst.write(merged_array)
-        merged_bytes = output.getvalue()
+            tile_bytes.append(await fetch_elevation_wcs_1_0(
+                endpoint, coverage_id, chunk_bbox, crs,
+                chunk_w, chunk_h,
+                auth_params, format=format,
+            ))
 
-        logger.info(
-            f"Merged {n_tiles} WCS 1.0.0 tile(s) into {out_w}x{out_h} px GeoTIFF "
-            f"({len(merged_bytes)} bytes)"
-        )
-        return merged_bytes
-
-    finally:
-        for memfile, ds in tile_datasets:
-            try:
-                ds.close()
-                memfile.close()
-            except Exception:
-                pass
+    if job:
+        job.add_log(f"Merging {n_tiles} elevation tiles...")
+    # Off the event loop: the merge and resample are GDAL calls that froze
+    # the whole server while they ran, for good if GDAL blocked (#283).
+    return await asyncio.to_thread(
+        _merge_chunk_tiles, tile_bytes, bbox, crs, width, height, "WCS 1.0.0",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -595,117 +644,60 @@ async def fetch_elevation_wcs_2_0_chunked(
     if job:
         job.add_log(f"Splitting elevation area into {len(x_chunks)}×{len(y_chunks)} = {n_tiles} tiles for download...")
 
-    # Fetch each tile ---------------------------------------------------------
-    import rasterio
-    from rasterio.transform import from_bounds
-    from rasterio.merge import merge as rasterio_merge
-
-    tile_datasets = []
+    # Fetch each tile. Only the downloads run here; parsing and merging the
+    # tiles is GDAL work and happens in a worker thread (#283).
+    tile_bytes: list[bytes] = []
     tile_counter = 0
-    try:
-        for yi, (cy_lo, cy_hi) in enumerate(y_chunks):
-            for xi, (cx_lo, cx_hi) in enumerate(x_chunks):
-                # Throttle: small delay between chunk requests to avoid
-                # overwhelming country elevation APIs.
-                if tile_counter > 0:
-                    await asyncio.sleep(0.3)
-                tile_counter += 1
+    for yi, (cy_lo, cy_hi) in enumerate(y_chunks):
+        for xi, (cx_lo, cx_hi) in enumerate(x_chunks):
+            # Throttle: small delay between chunk requests to avoid
+            # overwhelming country elevation APIs.
+            if tile_counter > 0:
+                await asyncio.sleep(0.3)
+            tile_counter += 1
 
-                chunk_bbox = (cx_lo, cy_lo, cx_hi, cy_hi)
+            chunk_bbox = (cx_lo, cy_lo, cx_hi, cy_hi)
 
-                # Per-chunk pixel dimensions — proportional to the caller's
-                # desired output, NOT the native resolution.  Using native
-                # resolution would request e.g. 4096×4096 px per tile for a
-                # 5 km chunk at 1 m, producing ~67 MB GeoTIFFs × 9 tiles =
-                # 600 MB of data to merge, when the final output is only
-                # 2049×2049.  Instead, scale pixels proportionally to the
-                # chunk's fraction of the total extent.
-                if width and height:
-                    chunk_w = max(64, int(width * (cx_hi - cx_lo) / x_span))
-                    chunk_h = max(64, int(height * (cy_hi - cy_lo) / y_span))
-                else:
-                    chunk_w = min(max_request_px, max(64, int((cx_hi - cx_lo) / resolution_m)))
-                    chunk_h = min(max_request_px, max(64, int((cy_hi - cy_lo) / resolution_m)))
-                # Still cap to server maximum
-                chunk_w = min(chunk_w, max_request_px)
-                chunk_h = min(chunk_h, max_request_px)
+            # Per-chunk pixel dimensions — proportional to the caller's
+            # desired output, NOT the native resolution.  Using native
+            # resolution would request e.g. 4096×4096 px per tile for a
+            # 5 km chunk at 1 m, producing ~67 MB GeoTIFFs × 9 tiles =
+            # 600 MB of data to merge, when the final output is only
+            # 2049×2049.  Instead, scale pixels proportionally to the
+            # chunk's fraction of the total extent.
+            if width and height:
+                chunk_w = max(64, int(width * (cx_hi - cx_lo) / x_span))
+                chunk_h = max(64, int(height * (cy_hi - cy_lo) / y_span))
+            else:
+                chunk_w = min(max_request_px, max(64, int((cx_hi - cx_lo) / resolution_m)))
+                chunk_h = min(max_request_px, max(64, int((cy_hi - cy_lo) / resolution_m)))
+            # Still cap to server maximum
+            chunk_w = min(chunk_w, max_request_px)
+            chunk_h = min(chunk_h, max_request_px)
 
-                logger.info(
-                    f"  Fetching tile [{yi},{xi}] "
-                    f"E({cx_lo:.0f},{cx_hi:.0f}) N({cy_lo:.0f},{cy_hi:.0f}) "
-                    f"→ {chunk_w}×{chunk_h} px"
-                )
-                if job:
-                    job.add_log(f"Downloading elevation tile {tile_counter}/{n_tiles}...")
-
-                tiff_bytes = await fetch_elevation_wcs_2_0(
-                    endpoint, coverage_id, chunk_bbox, crs,
-                    axis_labels=axis_labels,
-                    width=chunk_w, height=chunk_h,
-                    auth_params=auth_params,
-                    supports_scalesize=supports_scalesize,
-                )
-
-                # Open as an in-memory rasterio dataset for merging
-                memfile = rasterio.MemoryFile(tiff_bytes)
-                ds = memfile.open()
-                tile_datasets.append((memfile, ds))
-
-        # Merge all tiles into a single raster --------------------------------
-        if job:
-            job.add_log(f"Merging {n_tiles} elevation tiles...")
-        datasets = [ds for _, ds in tile_datasets]
-        merged_array, merged_transform = rasterio_merge(datasets)
-
-        # If the caller requested a specific output size, resample
-        out_h, out_w = merged_array.shape[1], merged_array.shape[2]
-        if width and height and (out_w != width or out_h != height):
-            from rasterio.enums import Resampling
-            # Compute resampled transform
-            target_transform = from_bounds(
-                x_min, y_min, x_max, y_max, width, height
+            logger.info(
+                f"  Fetching tile [{yi},{xi}] "
+                f"E({cx_lo:.0f},{cx_hi:.0f}) N({cy_lo:.0f},{cy_hi:.0f}) "
+                f"→ {chunk_w}×{chunk_h} px"
             )
-            resampled = np.empty((merged_array.shape[0], height, width), dtype=merged_array.dtype)
-            rasterio.warp.reproject(
-                merged_array, resampled,
-                src_transform=merged_transform,
-                src_crs=crs,
-                dst_transform=target_transform,
-                dst_crs=crs,
-                resampling=Resampling.bilinear,
-                num_threads=os.cpu_count() or 2,
-            )
-            merged_array = resampled
-            merged_transform = target_transform
-            out_h, out_w = height, width
+            if job:
+                job.add_log(f"Downloading elevation tile {tile_counter}/{n_tiles}...")
 
-        # Write merged GeoTIFF to bytes
-        profile = datasets[0].profile.copy()
-        profile.update(
-            width=out_w,
-            height=out_h,
-            transform=merged_transform,
-            count=merged_array.shape[0],
-        )
-        output = io.BytesIO()
-        with rasterio.open(output, "w", **profile) as dst:
-            dst.write(merged_array)
-        merged_bytes = output.getvalue()
+            tile_bytes.append(await fetch_elevation_wcs_2_0(
+                endpoint, coverage_id, chunk_bbox, crs,
+                axis_labels=axis_labels,
+                width=chunk_w, height=chunk_h,
+                auth_params=auth_params,
+                supports_scalesize=supports_scalesize,
+            ))
 
-        logger.info(
-            f"Merged {n_tiles} tile(s) into {out_w}×{out_h} px GeoTIFF "
-            f"({len(merged_bytes)} bytes)"
-        )
-        return merged_bytes
-
-    finally:
-        # Clean up all in-memory datasets
-        for memfile, ds in tile_datasets:
-            try:
-                ds.close()
-                memfile.close()
-            except Exception:
-                pass
+    if job:
+        job.add_log(f"Merging {n_tiles} elevation tiles...")
+    # Off the event loop: the merge and resample are GDAL calls that froze
+    # the whole server while they ran, for good if GDAL blocked (#283).
+    return await asyncio.to_thread(
+        _merge_chunk_tiles, tile_bytes, bbox, crs, width, height, "WCS 2.0.1",
+    )
 
 
 # ---------------------------------------------------------------------------
