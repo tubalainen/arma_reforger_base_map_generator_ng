@@ -41,6 +41,36 @@ PAGE_DELAY = 0.2  # Polite delay between page requests (seconds)
 MAX_RETRIES = 3  # Retries per failed page request
 
 
+class PartialFetch(list):
+    """The features of a collection whose later page request failed (#298).
+
+    Still a list, so every caller keeps the features it got; the type is how
+    an aggregate tells "some of the collection is missing" from a collection
+    that was fetched whole.
+    """
+
+
+class LantmaterietUnavailable(Exception):
+    """Every request behind a Lantmäteriet dataset failed (#298).
+
+    Distinct from ``None``, which the aggregates return for an area that
+    genuinely has no features. The message is fixed text only: request
+    errors can carry URLs and credentials, and the caller logs ``str(exc)``.
+    """
+
+
+def collection_failures(results) -> tuple[int, int]:
+    """``(failed, partial)`` counts for ``fetch_ogc_collection`` results.
+
+    ``None`` or an exception is a failed collection; a :class:`PartialFetch`
+    is a partly failed one. ``[]`` is a collection with no features here,
+    which is not a failure.
+    """
+    failed = sum(1 for r in results if r is None or isinstance(r, BaseException))
+    partial = sum(1 for r in results if isinstance(r, PartialFetch))
+    return failed, partial
+
+
 async def fetch_ogc_collection(
     base_url: str,
     collection: str,
@@ -65,7 +95,9 @@ async def fetch_ogc_collection(
         job: Optional MapGenerationJob for progress logging
 
     Returns:
-        List of GeoJSON feature dicts, or None on auth/total failure.
+        List of GeoJSON feature dicts (``[]`` when the area has none), a
+        :class:`PartialFetch` when a later page failed, or None on
+        auth/total failure.
     """
     headers = get_authenticated_headers()
     if "Authorization" not in headers:
@@ -101,7 +133,7 @@ async def fetch_ogc_collection(
                         f"Partial fetch for {collection}: "
                         f"got {len(all_features)} features before failure"
                     )
-                    return all_features
+                    return PartialFetch(all_features)
                 return None
 
             data = response.json()

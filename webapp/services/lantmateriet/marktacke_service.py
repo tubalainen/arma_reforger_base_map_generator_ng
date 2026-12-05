@@ -28,7 +28,12 @@ from typing import Optional
 # `config.lantmateriet.LANTMATERIET_CONFIG` - the only way the config is ever
 # reloaded - would never be seen here. See config/lantmateriet.py.
 from config import lantmateriet as lm_config
-from services.lantmateriet.ogc_features_client import fetch_ogc_collection
+from services.degraded_run import mark_if_requested
+from services.lantmateriet.ogc_features_client import (
+    LantmaterietUnavailable,
+    collection_failures,
+    fetch_ogc_collection,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -361,7 +366,15 @@ async def fetch_lantmateriet_land_cover(
             "land_use": {...},   # matches osm_data["land_use"] schema
             "water": {...},      # supplementary water from Marktäcke
         }
-        Or None if both collections fail (triggers OSM fallback).
+        Or None when both collections answered and the area has no land
+        cover (the caller then tries OSM; not a failure).
+
+    Raises:
+        LantmaterietUnavailable: nothing arrived and at least one collection
+            failed (#298). Flagged on the job.
+
+    A collection that failed while the other returned features keeps those
+    features and flags the job as partial.
     """
     base_url = lm_config.LANTMATERIET_CONFIG.marktacke_endpoint
 
@@ -401,8 +414,10 @@ async def fetch_lantmateriet_land_cover(
         )
     elif isinstance(markytor_raw, Exception):
         logger.error(f"Markytor fetch failed: {markytor_raw}")
+    elif markytor_raw is None:
+        logger.warning("Marktäcke Markytor fetch failed")
     else:
-        logger.warning("No features from Marktäcke Markytor")
+        logger.info("No features from Marktäcke Markytor")
 
     # Translate Sankmarksytor (wetlands → water)
     if isinstance(sankmark_raw, list) and sankmark_raw:
@@ -412,10 +427,26 @@ async def fetch_lantmateriet_land_cover(
     elif isinstance(sankmark_raw, Exception):
         logger.error(f"Sankmarksytor fetch failed: {sankmark_raw}")
 
+    failed, partial = collection_failures(results)
+
     # Check if we got anything at all
     if not forests and not land_use and not water:
-        logger.warning("No land cover data from Lantmäteriet Marktäcke")
+        if failed:
+            logger.warning(
+                f"Lantmäteriet Marktäcke: {failed} of {len(results)} "
+                f"collections failed and none returned features"
+            )
+            mark_if_requested(job, "land_cover_lm_unavailable", "forests", "land_use")
+            raise LantmaterietUnavailable("every Marktäcke request failed")
+        logger.info("Lantmäteriet Marktäcke: no land cover in this area")
         return None
+
+    if failed or partial:
+        logger.warning(
+            f"Lantmäteriet Marktäcke: {failed} collection(s) failed, "
+            f"{partial} partly failed — keeping what arrived"
+        )
+        mark_if_requested(job, "land_cover_lm_partial", "forests", "land_use")
 
     if job:
         job.add_log(
