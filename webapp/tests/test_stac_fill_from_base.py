@@ -49,22 +49,28 @@ def _envelope():
     return stac._wgs84_bbox_to_epsg3006_envelope(BBOX)
 
 
-def _write_stac_tile(path, west_fraction):
+def _write_stac_tile(path, west_fraction, east_from=None):
     """True-colour imagery over the west ``west_fraction`` of the mosaic
-    envelope; nothing east of it (the catalogue gap)."""
+    envelope; nothing east of it (the catalogue gap). With ``east_from``,
+    the tile instead spans from that fraction to the east edge."""
     import rasterio
     from rasterio.transform import from_origin
 
     x_min, y_min, x_max, y_max = _envelope()
     pad = 50.0
-    x_edge = x_min + west_fraction * (x_max - x_min)
+    if east_from is None:
+        x0 = x_min - pad
+        x1 = x_min + west_fraction * (x_max - x_min)
+    else:
+        x0 = x_min + east_from * (x_max - x_min)
+        x1 = x_max + pad
     res = 5.0
-    w = int(round((x_edge - (x_min - pad)) / res))
+    w = int(round((x1 - x0) / res))
     h = int(round((y_max - y_min + 2 * pad) / res))
     with rasterio.open(
         path, "w", driver="GTiff", height=h, width=w, count=4,
-        dtype="uint8", crs="EPSG:3006",
-        transform=from_origin(x_min - pad, y_max + pad, res, res),
+        dtype="uint8", crs="EPSG:3006", tiled=True, blockxsize=64,
+        blockysize=64, transform=from_origin(x0, y_max + pad, res, res),
     ) as ds:
         data = np.zeros((4, h, w), dtype=np.uint8)
         for band, value in enumerate(WATER):
@@ -291,6 +297,29 @@ class TestWhenNotToFill:
         stac_tiles.append(str(tmp_path / "missing.tif"))
         base = _Base()
         assert await stac.fetch_stac_orthophoto(BBOX, OUT, OUT, fill_source=base) is None
+        assert base.calls == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("truncated", [False, True], ids=["control", "read-fails"])
+    async def test_a_tile_that_fails_to_read_is_not_papered_over(
+        self, stac_tiles, tmp_path, monkeypatch, truncated
+    ):
+        """Same, for a tile that opens but whose pixels fail to download
+        (a GeoTIFF cut off after its header). The control is the same tile
+        intact: it covers the east, so the map ships without a fill."""
+        import os
+
+        monkeypatch.setattr(stac, "_serial_retry_attempts", lambda: 1)
+        stac_tiles.append(_write_stac_tile(tmp_path / "w.tif", 0.75))
+        east = _write_stac_tile(tmp_path / "e.tif", None, east_from=0.7)
+        if truncated:
+            size = os.path.getsize(east)
+            with open(east, "r+b") as f:
+                f.truncate(size // 4)
+        stac_tiles.append(east)
+        base = _Base()
+        png = await stac.fetch_stac_orthophoto(BBOX, OUT, OUT, fill_source=base)
+        assert (png is None) is truncated
         assert base.calls == []
 
     @pytest.mark.asyncio

@@ -115,12 +115,13 @@ MAX_NODATA_FRACTION = 0.005
 # mostly base imagery anyway, so one uniform source is the less surprising
 # result than a high-resolution island with a seam round it.
 #
-# The seam itself runs along STAC tile edges, where 0.16 m imagery meets 10 m
-# Sentinel-2. It is not feathered: catalogue gaps are open water (lakes, the
-# sea) or outside Sweden, and water in Enfusion is drawn by the lake / ocean
-# surface over the terrain texture, so a straight colour step under it is the
-# cheap side of the trade against losing 0.16 m imagery on every hectare of
-# land.
+# The seam runs along STAC tile edges, where 0.16 m imagery meets 10 m
+# Sentinel-2, and is not feathered. On Jönköping it lies on open water, and
+# STAC's own tiles of different epochs already meet in hard colour blocks on
+# the same lake (checked on the live output, 2026-12-05), so the fill adds one
+# more such edge — the cheap side of the trade against losing 0.16 m imagery
+# on all the land. A map crossing the national border (>= half in Sweden)
+# does get a hard 0.16 m / 10 m seam on land along it.
 MIN_FILL_COVERAGE = 0.5
 
 # The base is 10 m data (Sentinel-2) or the 2005 colour layer, filling water.
@@ -1346,7 +1347,8 @@ async def fetch_stac_orthophoto(
     # Fill any nodata — a catalogue gap the merge let through, or the few
     # stray pixels under the limit that used to ship pure black — from the
     # base, then re-gate on what is left.
-    void = nodata_fraction(merged_rgb)
+    # Off the event loop: a 16384 px mosaic is ~800 MB to scan.
+    void = await asyncio.to_thread(nodata_fraction, merged_rgb)
     if void and fill_source is not None:
         if job:
             job.add_log(
@@ -1354,7 +1356,7 @@ async def fetch_stac_orthophoto(
                 f"imagery..."
             )
         if await _fill_holes_from_base(merged_rgb, src_transform, fill_source):
-            filled_void = nodata_fraction(merged_rgb)
+            filled_void = await asyncio.to_thread(nodata_fraction, merged_rgb)
             logger.info(
                 f"STAC Bild: filled from base — nodata {void:.2%} → "
                 f"{filled_void:.3%}"
