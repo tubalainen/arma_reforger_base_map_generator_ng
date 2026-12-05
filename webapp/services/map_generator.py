@@ -556,6 +556,7 @@ def step_classify_roads(
         osm_data.get("roads") or {"type": "FeatureCollection", "features": []},
         osm_data.get("land_use"),
         primary_country,
+        osm_data.get("forests"),
     )
     by_surface: dict[str, int] = {}
     for feature in roads.get("features", []):
@@ -627,6 +628,7 @@ def step_process_roads(
         country_code=primary_country,
         job=job,
         land_use=osm_data.get("land_use"),
+        forests=osm_data.get("forests"),
     )
 
     # Clip before exporting. roads.layer clips when it emits splines, so
