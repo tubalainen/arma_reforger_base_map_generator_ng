@@ -42,6 +42,8 @@ the changes and inform the next maintenance pass on this catalog.
 
 from __future__ import annotations
 
+import math
+
 # Path under the ArmaReforger data root where structure prefabs live.
 # All paths in KNOWN_BUILDING_PREFABS are relative to the addon root and
 # resolve under this base.
@@ -238,6 +240,151 @@ if _missing_guids:  # pragma: no cover - import-time invariant
         "the path -- see docs/ENFUSION_CONTRACT.md section 2."
     )
 del _missing_guids
+
+
+# ---------------------------------------------------------------------------
+# Measured footprints + size classes (issue #214)
+# ---------------------------------------------------------------------------
+# Until #214 the prefab was chosen from the OSM tag alone, so a 12 m² shed and
+# a 642 m² building tagged ``building=yes`` both became House_Village_E_1I01.
+#
+# Width x depth in metres of each catalogued prefab, as Workbench itself
+# reports it: a throw-away plugin (Tools 1.9.0.42, game 1.9.0.37) opened a
+# generated world, created one instance of each prefab with
+# ``WorldEditorAPI.CreateEntity`` at yaw 0, and read ``IEntity.GetBounds``
+# (the root entity's local AABB, X = width, Z = depth). Nothing was saved.
+# The same run read back ``SCR_DestructibleBuildingEntity`` as the class and
+# the catalogued GUID as the ancestor for all nine, which re-confirms the
+# tables above from the live editor.
+#
+# These are bounding boxes, not wall outlines: they include eaves, porches
+# and steps, so House_Village_E_1I01 measures 9.9 x 12.5 m = 124 m², not the
+# ~63 m² of its rooms. The extractor therefore compares them with the OSM
+# polygon's *oriented bounding rectangle*, not its area — box against box.
+BUILDING_PREFAB_FOOTPRINT_M: dict[str, tuple[float, float]] = {
+    "Prefabs/Structures/Houses/Shed/"
+    "Shed_01/Shed_01.et": (3.6, 2.7),                           # 9.6 m²
+    "Prefabs/Structures/Houses/Village/"
+    "HouseAddon_Garage_E_01/HouseAddon_Garage_E_01.et": (7.0, 8.2),  # 56.8 m²
+    "Prefabs/Structures/Houses/Village/"
+    "House_Village_E_1I01/House_Village_E_1I01.et": (9.9, 12.5),     # 123.6 m²
+    "Prefabs/Structures/Agriculture/Barn/"
+    "Barn_E_03/Barn_E_03_closed.et": (17.8, 7.3),               # 129.8 m²
+    "Prefabs/Structures/Houses/Villa/"
+    "Villa_E_2I01/Villa_E_2I01.et": (15.3, 12.7),               # 194.2 m²
+    "Prefabs/Structures/Houses/Town/"
+    "House_Town_E_2I01/House_Town_E_2I01.et": (12.4, 16.8),     # 207.2 m²
+    "Prefabs/Structures/Industrial/Houses/"
+    "Office_E_01/Office_E_01.et": (17.0, 15.0),                 # 255.8 m²
+    "Prefabs/Structures/Cultural/Churches/"
+    "ChurchSmall_E_01/ChurchSmall_E_01.et": (15.5, 22.3),       # 344.0 m²
+    "Prefabs/Structures/Commercial/Shops/"
+    "ShopModern_E_01/ShopModern_E_01.et": (24.4, 19.8),         # 483.4 m²
+}
+
+# Categories that have more than one plausible prefab, smallest first. A
+# building in one of these gets the member whose measured footprint is
+# closest to its own; every other category keeps its single catalogued
+# prefab whatever the size, so an explicit tag is never overridden:
+# ``building=shed`` stays a shed and ``building=church`` a church.
+#
+# Closeness is a log ratio, because sizes are multiplicative: with plain
+# differences a 60 m² cottage would be nearer the 9.6 m² shed (50 away) than
+# the 124 m² house (64 away). The cut between two neighbours is the geometric
+# mean of their areas, so for Building_Generic the bands fall at ~34 m²
+# (shed | village house) and ~160 m² (village house | town house).
+#
+# Deliberate omissions:
+#   - Only ``building=yes`` can become a shed. A building tagged ``house`` or
+#     ``residential`` under 34 m² is far more often a small cottage (a
+#     Swedish ``stuga`` is 25-30 m²) than a shed.
+#   - HouseAddon_Garage_E_01 (57 m²) is not in the generic ladder: a 40-80 m²
+#     ``building=yes`` is as often a cottage as a garage, and the village
+#     house is the established default there.
+#   - Nothing larger than House_Town_E_2I01 (207 m²) is offered to a generic
+#     building: the other large catalogued prefabs are a church, a shop and
+#     an office, each wrong for an unknown use. Larger generic stock (barns,
+#     halls) needs new catalogue entries; the probe that measured these also
+#     measured candidates for that.
+_SHED = "Prefabs/Structures/Houses/Shed/Shed_01/Shed_01.et"
+_VILLAGE_HOUSE = (
+    "Prefabs/Structures/Houses/Village/"
+    "House_Village_E_1I01/House_Village_E_1I01.et"
+)
+_TOWN_HOUSE = (
+    "Prefabs/Structures/Houses/Town/House_Town_E_2I01/House_Town_E_2I01.et"
+)
+BUILDING_SIZE_CLASSES: dict[str, tuple[str, ...]] = {
+    "Building_Generic": (_SHED, _VILLAGE_HOUSE, _TOWN_HOUSE),
+    "Building_House": (_VILLAGE_HOUSE, _TOWN_HOUSE),
+    "Building_Residential": (_VILLAGE_HOUSE, _TOWN_HOUSE),
+}
+del _SHED, _VILLAGE_HOUSE, _TOWN_HOUSE
+
+
+def _check_size_classes() -> None:
+    """Import-time invariant: a size class may only offer a prefab that is
+    measured, has a verified GUID, and includes its category's own default
+    (so the tag's prefab is always still reachable)."""
+    for category, ladder in BUILDING_SIZE_CLASSES.items():
+        default = KNOWN_BUILDING_PREFABS.get(category)
+        if default not in ladder:  # pragma: no cover - import-time invariant
+            raise RuntimeError(
+                f"config.buildings: size class {category} does not contain "
+                f"its catalogued default {default!r}"
+            )
+        for path in ladder:
+            if path not in BUILDING_PREFAB_GUIDS:  # pragma: no cover
+                raise RuntimeError(
+                    f"config.buildings: size class {category} offers {path}, "
+                    "which has no verified GUID (issue #198)"
+                )
+            if path not in BUILDING_PREFAB_FOOTPRINT_M:  # pragma: no cover
+                raise RuntimeError(
+                    f"config.buildings: size class {category} offers {path}, "
+                    "whose footprint was never measured (issue #214)"
+                )
+
+
+_check_size_classes()
+
+
+def prefab_footprint_m2(path: str) -> float | None:
+    """Measured bounding-box area of a catalogued prefab, or ``None``."""
+    size = BUILDING_PREFAB_FOOTPRINT_M.get(path)
+    if not size:
+        return None
+    return size[0] * size[1]
+
+
+def select_building_prefab(
+    category: str | None, footprint_m2: float | None
+) -> str | None:
+    """Prefab path for a building, by its category **and** its size.
+
+    ``footprint_m2`` is the area of the OSM polygon's oriented bounding
+    rectangle, the same kind of measure as ``BUILDING_PREFAB_FOOTPRINT_M``.
+    Categories with a size class get the member closest to it (log ratio);
+    all others, and any building whose size is unknown (0, negative, NaN),
+    get the category's catalogued prefab exactly as
+    ``validate_building_prefab`` returns it.
+    """
+    default = validate_building_prefab(category)
+    if default is None:
+        return None
+    ladder = BUILDING_SIZE_CLASSES.get(category or "")
+    if not ladder:
+        return default
+    try:
+        size = float(footprint_m2)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(size) or size <= 0:
+        return default
+    return min(
+        ladder,
+        key=lambda path: abs(math.log(size / prefab_footprint_m2(path))),
+    )
 
 
 def building_prefab_reference(path: str | None) -> tuple[str, str] | None:
