@@ -140,6 +140,44 @@ def test_opentopography_error_log_masks_key(caplog, monkeypatch):
     assert SECRET not in failures[0]
 
 
+def test_opentopography_non_tiff_body_masks_key(caplog, monkeypatch):
+    """A 200 with an error body that echoes the request URL is logged masked."""
+    import asyncio
+
+    from services import elevation_service
+
+    async def _echo(request):
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/plain"},
+            content=f"Error: bad request for {request.url}".encode(),
+        )
+
+    real_client = httpx.AsyncClient
+
+    def _client(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(_echo)
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", _client)
+    caplog.set_level(logging.ERROR, logger="services.elevation_service")
+
+    bbox = {"west": 10.0, "south": 55.0, "east": 10.1, "north": 55.1}
+    result = asyncio.run(
+        elevation_service.fetch_elevation_opentopography(bbox, api_key=SECRET)
+    )
+    assert result is None
+
+    lines = [
+        r.getMessage()
+        for r in caplog.records
+        if r.getMessage().startswith("OpenTopography returned non-TIFF response:")
+    ]
+    assert len(lines) == 1, f"non-TIFF body not logged: {caplog.records}"
+    assert "API_Key=***" in lines[0]
+    assert SECRET not in lines[0]
+
+
 def test_sanitize_url_keeps_text_after_the_url():
     msg = f'HTTP Request: GET https://h/p?a=1&api-key={SECRET} "HTTP/1.1 200 OK"'
     assert sanitize_url(msg) == 'HTTP Request: GET https://h/p?a=1&api-key=*** "HTTP/1.1 200 OK"'

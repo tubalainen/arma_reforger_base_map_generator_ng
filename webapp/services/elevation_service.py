@@ -728,7 +728,10 @@ async def fetch_elevation_opentopography(
                 logger.info(f"Received {len(resp.content)} bytes of elevation data")
                 return resp.content
             else:
-                logger.error(f"OpenTopography returned non-TIFF response: {resp.text[:500]}")
+                # An error body may echo the request URL; mask before truncating
+                # so a cut can't split a key away from its parameter name.
+                body = _sanitize_url(resp.text)[:500]
+                logger.error(f"OpenTopography returned non-TIFF response: {body}")
                 return None
         except Exception as e:
             # str() of an HTTPStatusError carries the request URL, API_Key included.
