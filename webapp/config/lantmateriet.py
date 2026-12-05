@@ -23,6 +23,11 @@ class LantmaterietConfig:
 
     # STAC APIs
     stac_hojd_endpoint: str = "https://api.lantmateriet.se/stac-hojd/v1/"
+    # The one STAC Höjd collection we read: Markhöjdmodell, the bare-earth DTM.
+    # The catalog also serves dsm-cog (Ythöjdmodell: canopy and rooftops, a
+    # separate entitlement) and dsm-skoglig-copc (point clouds). An unfiltered
+    # search returns all three, DSM first, so the filter is not optional.
+    stac_hojd_collection: str = "dtm-cog"
     stac_bild_endpoint: str = "https://api.lantmateriet.se/stac-bild/v1/"
     stac_vektor_endpoint: str = "https://api.lantmateriet.se/stac-vektor/v1"
 
