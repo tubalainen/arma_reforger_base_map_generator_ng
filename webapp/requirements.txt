@@ -36,3 +36,18 @@ anyio==4.15.1          # via starlette, httpx
 certifi==2026.10.23    # via httpx
 idna==3.20             # via httpx, anyio
 pygments==2.21.0       # via pytest
+
+# opentelemetry-api is required by fastapi 0.162 itself (not an extra), and
+# its native telemetry runs on every request. Pinned to 1.45.3, the last
+# release that fastapi 0.162.0 works with. Do not take a 1.46.x bump on a
+# green health check alone:
+#  - 1.46.0 made get_logger()'s arguments after `name` keyword-only. fastapi
+#    calls it positionally, so every request returned 500 with a TypeError.
+#    The v1.20.0 image was built inside that release's four-hour window.
+#  - 1.46.1 restored the positional arguments, but 1.46.x also moved
+#    opentelemetry._logs to opentelemetry.logs. fastapi decides that telemetry
+#    is unconfigured by matching the old module path, so on 1.46.x it runs the
+#    whole telemetry path on every request even with no provider set up.
+# Move this pin only together with a fastapi release that knows the new
+# module layout.
+opentelemetry-api==1.45.3  # via fastapi
