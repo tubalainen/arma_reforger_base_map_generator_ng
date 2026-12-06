@@ -1873,6 +1873,7 @@ async def _run_pipeline(job: MapGenerationJob):
             water_features=osm_data.get("water"),
             building_data=features.get("buildings"),
             country_codes=country_info.get("countries", []),
+            water_bed_mask=heightmap_result.get("_water_bed_mask"),
         )
         # generate_all is pure CPU + file IO (shapely unions, RDP, layer
         # writing) and used to run inline on the event loop. On a large map

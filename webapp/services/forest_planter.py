@@ -16,7 +16,9 @@ Three measured facts shape this module (contract §11.26 and §11.27):
   to 12 mm (95th percentile) over 14 000 of them; bilinear was 89 mm off.
 * The engine's build plants trees on roads and outside the terrain. The
   clear ground is therefore cut out of the polygon before anything is
-  planted, not filtered afterwards.
+  planted, not filtered afterwards. The one exception is ground known
+  only as a raster (the sea bed the heightmap carved): a tree whose
+  terrain cell touches it is dropped, like a tree with no ground.
 """
 
 from __future__ import annotations
@@ -74,6 +76,42 @@ class TerrainHeights:
         return np.where(outside, np.nan, y)
 
 
+class GroundMask:
+    """Ground the trees keep off, known as one flag per terrain vertex.
+
+    The layout is ``TerrainHeights``': row 0 at the north edge, ``cell_m``
+    between vertices.
+    """
+
+    def __init__(self, grid: np.ndarray, cell_m: float):
+        grid = np.asarray(grid)
+        if grid.ndim != 2 or min(grid.shape) < 2:
+            raise ValueError(f"not a vertex grid: shape {grid.shape}")
+        if not cell_m > 0:
+            raise ValueError(f"cell size must be positive, got {cell_m}")
+        self._grid = grid.astype(bool)
+        self._cell = float(cell_m)
+        self.rows, self.cols = self._grid.shape
+        self.width_m = (self.cols - 1) * self._cell
+        self.depth_m = (self.rows - 1) * self._cell
+
+    def touches(self, x, z) -> np.ndarray:
+        """True where any corner of the terrain cell under ``(x, z)`` is
+        flagged: the flagged ground and up to one cell around it. False
+        outside the terrain."""
+        x = np.asarray(x, dtype=np.float64)
+        z = np.asarray(z, dtype=np.float64)
+        c0 = np.clip(np.floor(x / self._cell).astype(np.int64), 0, self.cols - 2)
+        r0 = np.clip(np.floor(z / self._cell).astype(np.int64), 0, self.rows - 2)
+        north = (self.rows - 1) - r0                # z grows north, rows grow south
+        hit = (
+            self._grid[north, c0] | self._grid[north, c0 + 1]
+            | self._grid[north - 1, c0] | self._grid[north - 1, c0 + 1]
+        )
+        outside = (x < 0) | (z < 0) | (x > self.width_m) | (z > self.depth_m)
+        return hit & ~outside
+
+
 @dataclass(frozen=True)
 class PlantedForest:
     """Where each object of one forest stands, as parallel arrays.
@@ -128,12 +166,15 @@ def plant_forest(
     heights: Optional[TerrainHeights],
     seed: int,
     density_factor: float = 1.0,
+    keep_off: Optional[GroundMask] = None,
 ) -> PlantedForest:
     """Plant ``area`` (a shapely polygonal geometry, already without the
     clear ground) according to ``recipe``.
 
     ``density_factor`` thins every forest of a map by the same share when the
-    map would otherwise exceed its object budget.
+    map would otherwise exceed its object budget. No tree is planted in a
+    terrain cell that touches ``keep_off``; the rest of the forest keeps
+    its density.
     """
     import shapely
 
@@ -184,6 +225,10 @@ def plant_forest(
             keep[np.max(pairs, axis=1)] = False
             x, z = x[keep], z[keep]
     x, z = x[:wanted], z[:wanted]
+
+    if keep_off is not None:
+        dry = ~keep_off.touches(x, z)
+        x, z = x[dry], z[dry]
 
     if heights is not None:
         y = heights.at(x, z)

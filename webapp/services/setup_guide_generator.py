@@ -1199,9 +1199,13 @@ How they were placed:
   built in Workbench 1.9 on a test map (the table above). Per hectare of
   ground that can be planted: {self._recipe_densities()}. The stones and
   fallen trunks the engine adds are left out.
-- **Clear ground.** No tree stands on a road, in a building, in a lake or
-  a river, in a clearing mapped inside the forest, or outside the terrain.
-  That ground is cut out before anything is planted, with
+- **Clear ground.** No tree stands on a road, in a building, in water, in
+  a clearing mapped inside the forest, or outside the terrain. Water is
+  every lake, pond and river area in the map data (also those this
+  project has no spline for), a river or stream line at its nominal
+  width, and the sea and lake beds carved into the heightmap. Mapped
+  wetland is ground and is planted. That ground is cut out before
+  anything is planted, with
   {TREE_ROAD_CLEARANCE_M:g} m to spare beside a road, {TREE_BUILDING_CLEARANCE_M:g} m around a building and
   {TREE_WATER_CLEARANCE_M:g} m at the water. (The engine's own build put about 4 % of its
   trees and bushes on roads on the same map.)
@@ -1220,8 +1224,10 @@ If they float or are buried, you have hit the unmeasured case: the ZIP
 still holds `vegetation.layer` as it was generated, and a report on the
 project's GitHub page with what you saw is welcome.
 
-Do not rebuild a forest generator unless you want the engine's planting
-instead: this layer already holds what a build would add."""
+A forest generator does not need to be rebuilt. What a rebuild in the
+editor does to trees that are already in the layer has not been measured:
+a scripted rebuild of three planted forests left their tree counts
+unchanged, and whether they were the same trees was not checked."""
 
     def _forest_no_trees_section(self) -> str:
         why = ""

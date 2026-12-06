@@ -35,6 +35,7 @@ from config.forest_trees import (  # noqa: E402
 )
 from config.forests import KNOWN_FOREST_PREFABS  # noqa: E402
 from services.forest_planter import (  # noqa: E402
+    GroundMask,
     TerrainHeights,
     forest_seed,
     plant_forest,
@@ -115,6 +116,54 @@ class TestTerrainHeights:
             TerrainHeights(np.zeros(5), CELL)
         with pytest.raises(ValueError):
             TerrainHeights(np.zeros((3, 3)), 0.0)
+
+
+class TestGroundMask:
+    def test_a_flagged_vertex_takes_the_four_cells_around_it_and_no_more(self):
+        grid = np.zeros((9, 9), dtype=bool)
+        grid[4, 4] = True                       # the vertex at x = 8, z = 8
+        mask = GroundMask(grid, CELL)
+        for x, z in ((7.0, 7.0), (9.0, 7.0), (7.0, 9.0), (9.0, 9.0)):
+            assert mask.touches(x, z), (x, z)
+        for x, z in ((5.0, 7.0), (11.0, 7.0), (7.0, 5.0), (7.0, 11.0), (11.0, 11.0)):
+            assert not mask.touches(x, z), (x, z)
+
+    def test_row_zero_is_north_and_columns_run_east(self):
+        grid = np.zeros((5, 9), dtype=bool)
+        grid[0, 0] = True                       # the north-west vertex
+        mask = GroundMask(grid, CELL)
+        assert (mask.width_m, mask.depth_m) == (16.0, 8.0)
+        assert mask.touches(1.0, 7.0)           # north-west cell
+        assert not mask.touches(1.0, 1.0)       # south-west
+        assert not mask.touches(15.0, 7.0)      # north-east
+        grid = np.zeros((5, 9), dtype=bool)
+        grid[4, 8] = True                       # the south-east vertex
+        assert GroundMask(grid, CELL).touches(15.0, 1.0)
+
+    def test_it_reads_like_the_heights_do(self):
+        # The same grid as heights and as flags: wherever the ground is
+        # raised, the mask says so. One layout, not two.
+        rng = np.random.default_rng(5)
+        flags = rng.random((30, 50)) < 0.05
+        heights = TerrainHeights(flags.astype(float), CELL)
+        mask = GroundMask(flags, CELL)
+        x = rng.uniform(0, heights.width_m, 4000)
+        z = rng.uniform(0, heights.depth_m, 4000)
+        raised = heights.at(x, z) > 0
+        assert raised.sum() > 100
+        assert mask.touches(x, z)[raised].all()
+
+    def test_outside_the_terrain_nothing_is_touched(self):
+        mask = GroundMask(np.ones((5, 5), dtype=bool), CELL)
+        assert mask.touches(4.0, 4.0)
+        out = mask.touches(np.array([-0.1, 4.0, 8.1, 4.0]), np.array([4.0, -0.1, 4.0, 8.1]))
+        assert not out.any()
+
+    def test_a_grid_that_is_not_a_grid_is_refused(self):
+        with pytest.raises(ValueError):
+            GroundMask(np.zeros(5, dtype=bool), CELL)
+        with pytest.raises(ValueError):
+            GroundMask(np.zeros((3, 3), dtype=bool), 0.0)
 
 
 class TestPlantForest:
@@ -200,6 +249,23 @@ class TestPlantForest:
         # Control: the whole square does put trees there.
         free = self._forest(area=whole)
         assert shapely.contains_xy(blocker, free.x, free.z).sum() > 50
+
+    def test_no_tree_where_the_mask_says_and_the_rest_is_the_same_forest(self):
+        grid = np.zeros((200, 200), dtype=bool)
+        grid[:, 60:90] = True                   # a band, x = 120 .. 178
+        mask = GroundMask(grid, CELL)
+        free = self._forest()
+        dry = plant_forest(_square(50, 50, 200), _RECIPE, self.HEIGHTS, 7, 1.0, keep_off=mask)
+
+        def in_band(f):
+            return (f.x >= 120.0) & (f.x <= 178.0)
+
+        assert in_band(free).sum() > 200, "control: trees would stand there"
+        assert in_band(dry).sum() == 0
+        # Nothing moved in to fill the gap, nothing else was lost.
+        kept = ~mask.touches(free.x, free.z)
+        assert np.array_equal(dry.x, free.x[kept]) and np.array_equal(dry.z, free.z[kept])
+        assert len(dry) < len(free)
 
     def test_plantable_area_with_nothing_to_avoid_is_the_polygon(self):
         whole = _square(0, 0, 10)
@@ -374,7 +440,8 @@ def _buildings():
 
 
 def _generate(tmp_path, *, forest=None, obstacles=True, elevation="plane",
-              dims="2049x2049", map_name="TestMap", plant=None, name="p"):
+              dims="2049x2049", map_name="TestMap", plant=None, name="p",
+              water=None, water_bed_mask=None):
     """Run the whole project generation and return (generator, layers)."""
     from services.enfusion_project_generator import EnfusionProjectGenerator
 
@@ -390,8 +457,12 @@ def _generate(tmp_path, *, forest=None, obstacles=True, elevation="plane",
         forest_features=_collection(
             *(forest if forest is not None else [_poly(FOREST, leaf_type="needleleaved")])
         ),
-        water_features=_water() if obstacles else _collection(),
+        water_features=(
+            water if water is not None
+            else _water() if obstacles else _collection()
+        ),
         building_data={"buildings": _buildings() if obstacles else []},
+        water_bed_mask=water_bed_mask,
     )
     if plant is not None:
         gen.plant_trees = plant
@@ -569,6 +640,255 @@ class TestTreesKeepClear:
         assert trees[:, 0].min() >= TREE_TERRAIN_INSET_M - 0.001
         assert trees[:, 2].min() >= TREE_TERRAIN_INSET_M - 0.001
         assert trees[:, 0].min() < 5.0 and trees[:, 2].min() < 5.0   # right up to it
+
+
+# Water the water layer writes no spline for. 240 x 40 m, inside the forest.
+WATER_AREA = _ring(0.86, 1.02, 1.10, 1.06)
+# A sea bed known only as a raster: x 900..960, z 1040..1160. Not square, so
+# a mask read with its axes swapped clears other ground.
+SEA = (900.0, 1040.0, 960.0, 1160.0)
+
+
+def _bed(x0, z0, x1, z1, dims="2049x2049"):
+    """A water-bed mask as the heightmap step returns it: one flag per
+    vertex, row 0 at the north edge."""
+    vertex_x, vertex_z = (int(v) for v in dims.split("x"))
+    mask = np.zeros((vertex_z, vertex_x), dtype=bool)
+    north = (vertex_z - 1) - int(z1 / CELL)
+    south = (vertex_z - 1) - int(z0 / CELL)
+    mask[north:south + 1, int(x0 / CELL):int(x1 / CELL) + 1] = True
+    return mask
+
+
+def _metres_from_ring(trees, ring):
+    """Distance from each tree to the rectangle ``ring`` (0 inside it)."""
+    x0, z0, x1, z1 = ring[0][0] * 1000, ring[0][1] * 1000, ring[2][0] * 1000, ring[2][1] * 1000
+    dx = np.maximum(np.maximum(x0 - trees[:, 0], trees[:, 0] - x1), 0.0)
+    dz = np.maximum(np.maximum(z0 - trees[:, 2], trees[:, 2] - z1), 0.0)
+    return np.hypot(dx, dz)
+
+
+def _within(trees, x0, z0, x1, z1):
+    return (trees[:, 0] >= x0) & (trees[:, 0] <= x1) & (trees[:, 2] >= z0) & (trees[:, 2] <= z1)
+
+
+class TestTreesKeepOffAllTheWaterOfTheMap:
+    """The first version read the clear ground from what water.layer wrote.
+    The layer writes no spline for a river drawn as an area, and 36 387 of
+    475 217 trees stood in such areas on an 8 km map while the check
+    against the layer's own splines read zero. Each case below first shows
+    that the layer holds nothing for the water in question."""
+
+    @pytest.mark.parametrize("props", [
+        {"water_type": "river", "natural": "water"},     # a river drawn as an area
+        {"water_type": "basin", "natural": "water"},
+        {"water_type": "", "natural": "water"},          # known by its tag alone
+        {"water_type": "basin"},
+    ])
+    def test_of_a_water_area_the_layer_has_no_spline_for(self, tmp_path, unobstructed, props):
+        _gen, layers = _generate(
+            tmp_path, obstacles=False, water=_collection(_poly(WATER_AREA, **props)),
+        )
+        assert "SplineShapeEntity" not in layers["water"], "premise: not in the layer"
+        trees = _all_trees(layers["vegetation"])
+        assert _in_ring(unobstructed["trees"], WATER_AREA).sum() > 200, "control"
+        assert _metres_from_ring(trees, WATER_AREA).min() >= TREE_WATER_CLEARANCE_M - 0.01
+        # Right up to it, though: the strip is the clearance and no wider.
+        assert _metres_from_ring(trees, WATER_AREA).min() < TREE_WATER_CLEARANCE_M + 1.0
+        assert len(trees) > 5000                         # the forest is still there
+
+    def test_an_island_in_such_an_area_keeps_its_trees(self, tmp_path):
+        island = _ring(0.94, 1.03, 1.02, 1.05)
+        _gen, layers = _generate(
+            tmp_path, obstacles=False,
+            water=_collection(_poly(WATER_AREA, [island], water_type="river", natural="water")),
+        )
+        trees = _all_trees(layers["vegetation"])
+        assert _in_ring(trees, island, TREE_WATER_CLEARANCE_M).sum() > 20
+        in_water = _in_ring(trees, WATER_AREA) & ~_in_ring(
+            trees, island, TREE_WATER_CLEARANCE_M - 0.01)
+        assert in_water.sum() == 0
+
+    def test_of_a_stream_the_layer_has_no_spline_for(self, tmp_path, unobstructed):
+        from services.enfusion_project_generator import _RIVER_WIDTH_M
+        stream = {
+            "type": "Feature",
+            "geometry": {"type": "MultiLineString", "coordinates": [
+                [[0.70 + i * 0.05, RIVER_Z / 1000.0] for i in range(13)],
+            ]},
+            "properties": {"water_type": "stream"},
+        }
+        _gen, layers = _generate(tmp_path, obstacles=False, water=_collection(stream))
+        assert "SplineShapeEntity" not in layers["water"], "premise: not in the layer"
+        reach = _RIVER_WIDTH_M["stream"] / 2.0 + TREE_WATER_CLEARANCE_M
+
+        def in_stream(trees):
+            return np.abs(trees[:, 2] - RIVER_Z) < reach - 0.01
+
+        assert in_stream(unobstructed["trees"]).sum() > 30, "control"
+        assert in_stream(_all_trees(layers["vegetation"])).sum() == 0
+
+    def test_wetland_is_ground_and_keeps_its_trees(self, tmp_path, unobstructed):
+        _gen, layers = _generate(
+            tmp_path, obstacles=False,
+            water=_collection(_poly(WATER_AREA, water_type="wetland", natural="wetland")),
+        )
+        trees = _all_trees(layers["vegetation"])
+        there = _in_ring(trees, WATER_AREA).sum()
+        assert there > 200
+        assert there == _in_ring(unobstructed["trees"], WATER_AREA).sum()
+
+    def test_of_the_sea_bed_the_heightmap_carved(self, tmp_path, unobstructed):
+        gen, layers = _generate(tmp_path, obstacles=False, water_bed_mask=_bed(*SEA))
+        trees, free = _all_trees(layers["vegetation"]), unobstructed["trees"]
+        assert _within(free, *SEA).sum() > 200, "control: trees would stand there"
+        assert _within(trees, *SEA).sum() == 0
+        # The same rectangle with x and z exchanged is dry land. A mask read
+        # sideways would have cleared that instead.
+        sideways = (SEA[1], SEA[0], SEA[3], SEA[2])
+        assert _within(trees, *sideways).sum() == _within(free, *sideways).sum() > 200
+        # Away from the bed, and the one cell around it, it is the same forest.
+        x0, z0, x1, z1 = SEA
+        rim = (x0 - CELL, z0 - CELL, x1 + CELL, z1 + CELL)
+        # (The layer groups trees by species, so compare them as sets.)
+        def standing(t):
+            xz = t[~_within(t, *rim)][:, [0, 2]]
+            return xz[np.lexsort((xz[:, 1], xz[:, 0]))]
+
+        assert np.array_equal(standing(trees), standing(free))
+        assert gen.tree_summary()["water_beds_kept_clear"] is True
+        assert unobstructed["gen"].tree_summary()["water_beds_kept_clear"] is False
+
+    def test_a_water_bed_mask_of_another_shape_is_not_used(self, tmp_path, unobstructed):
+        gen, layers = _generate(
+            tmp_path, obstacles=False, water_bed_mask=np.ones((100, 100), dtype=bool),
+        )
+        assert len(_all_trees(layers["vegetation"])) == len(unobstructed["trees"]) > 5000
+        assert gen.tree_summary()["water_beds_kept_clear"] is False
+
+    def test_a_feature_that_cannot_be_read_costs_nothing_else(self, tmp_path, unobstructed):
+        broken = {"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [[["a", "b"]]]},
+                  "properties": {"natural": "water"}}
+        _gen, layers = _generate(
+            tmp_path, obstacles=False,
+            water=_collection(broken, _poly(WATER_AREA, water_type="river", natural="water")),
+        )
+        trees = _all_trees(layers["vegetation"])
+        assert len(trees) > 5000
+        assert _metres_from_ring(trees, WATER_AREA).min() >= TREE_WATER_CLEARANCE_M - 0.01
+
+
+def _geotiff(arr: np.ndarray, west: float, north: float, step: float) -> bytes:
+    pytest.importorskip("rasterio")
+    from rasterio.io import MemoryFile
+    from rasterio.transform import from_origin
+
+    with MemoryFile() as mem:
+        with mem.open(
+            driver="GTiff", height=arr.shape[0], width=arr.shape[1], count=1,
+            dtype="float32", transform=from_origin(west, north, step, step), crs="EPSG:4326",
+        ) as ds:
+            ds.write(arr.astype(np.float32), 1)
+        return mem.read()
+
+
+class TestTheHeightmapSaysWhereItsWaterBedsAre:
+    """The other half: the heightmap step hands over the beds it carved, and
+    the pipeline passes them on."""
+
+    N = 257
+    WEST, NORTH, STEP = 10.0, 60.0257, 0.0001
+
+    def _box(self, c0, r0, c1, r1):
+        """A ring around pixel columns c0..c1 and rows r0..r1."""
+        w, n = self.WEST + c0 * self.STEP, self.NORTH - r0 * self.STEP
+        e, s_ = self.WEST + c1 * self.STEP, self.NORTH - r1 * self.STEP
+        return [[w, s_], [e, s_], [e, n], [w, n], [w, s_]]
+
+    def _run(self, tmp_path, water, ground=None):
+        from services.heightmap_generator import generate_heightmap
+
+        arr = np.full((self.N, self.N), 100.0, dtype=np.float32) if ground is None else ground
+        return generate_heightmap(
+            _geotiff(arr, self.WEST, self.NORTH, self.STEP),
+            water_features=water, target_size=self.N, output_dir=tmp_path,
+        )
+
+    def test_standing_water_is_a_bed_wetland_and_streams_are_not(self, tmp_path):
+        stream_row = 200
+        water = _collection(
+            _poly(self._box(20, 20, 60, 60), water_type="lake", natural="water"),
+            _poly(self._box(100, 20, 140, 60), water_type="river", natural="water"),
+            _poly(self._box(180, 20, 220, 60), water_type="wetland", natural="wetland"),
+            {
+                "type": "Feature",
+                "geometry": {"type": "LineString", "coordinates": [
+                    [self.WEST + c * self.STEP, self.NORTH - stream_row * self.STEP]
+                    for c in (20, 120, 230)
+                ]},
+                "properties": {"water_type": "river"},
+            },
+        )
+        result = self._run(tmp_path, water)
+        bed, ground = result["_water_bed_mask"], result["_elevation_array"]
+        assert bed.shape == ground.shape and bed.dtype == np.bool_
+        assert bed[40, 40], "the lake"
+        assert bed[40, 120], "the river drawn as an area"
+        assert not bed[40, 200], "wetland is ground"
+        assert not bed[stream_row, 120], "a river line is kept clear at its own width"
+        assert not bed[120, 120], "dry land"
+        # Premise: the wetland and the river line were carved, so their
+        # absence from the mask is a choice and not an empty input.
+        dry = float(ground[120, 120])
+        assert float(ground[40, 200]) < dry - 0.2
+        assert float(ground[stream_row, 120]) < dry - 0.2
+
+    def test_the_sea_is_a_bed_though_no_lake_matches_it(self, tmp_path):
+        ground = np.full((self.N, self.N), 30.0, dtype=np.float32)
+        ground[:, :110] = 0.0
+        sea = _poly(self._box(0, 0, 110, self.N), water_type="coastline")
+        bed = self._run(tmp_path, _collection(sea), ground)["_water_bed_mask"]
+        assert bed is not None and bed[128, 50], "open sea"
+        assert not bed[128, 200], "land"
+
+    def test_a_map_without_water_has_no_beds(self, tmp_path):
+        assert self._run(tmp_path, _collection())["_water_bed_mask"] is None
+        assert self._run(tmp_path, None)["_water_bed_mask"] is None
+
+    def test_the_pipeline_hands_the_beds_to_the_project_generator(self):
+        import ast
+
+        source = (WEBAPP_DIR / "services" / "map_generator.py").read_text(encoding="utf-8")
+        calls = [
+            node for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.Call)
+            and getattr(node.func, "id", "") == "EnfusionProjectGenerator"
+        ]
+        assert len(calls) == 1
+        passed = {k.arg: ast.unparse(k.value) for k in calls[0].keywords}
+        assert passed["water_bed_mask"] == "heightmap_result.get('_water_bed_mask')"
+        assert passed["elevation_array"] == "heightmap_result.get('_elevation_array')"
+
+    def test_the_planter_and_the_lake_pass_share_one_filter(self):
+        from services.heightmap_generator import STANDING_WATER_TAGS
+        from services.utils.rasterize import feature_matches_tags, rasterize_features_to_mask
+
+        square = [[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8], [0.2, 0.2]]
+        for props, expected in (
+            ({"water_type": "river", "natural": "water"}, True),
+            ({"water_type": "pond"}, True),
+            ({"water_type": "wetland", "natural": "wetland"}, False),
+            ({"water_type": "river", "natural": ""}, False),
+            ({}, False),
+        ):
+            feature = _poly(square, **props)
+            assert feature_matches_tags(feature, STANDING_WATER_TAGS) is expected, props
+            mask = rasterize_features_to_mask(
+                _collection(feature), 20, 20, (0.0, 0.0, 1.0, 1.0),
+                filter_tags=STANDING_WATER_TAGS,
+            )
+            assert bool(mask.any()) is expected, props
+        assert feature_matches_tags({"properties": None}, None)
 
 
 class TestSameInputSameForest:
@@ -844,6 +1164,13 @@ class TestGuideSaysWhatWasWritten:
         assert "has **not** been measured" in guide
         assert "Look at one forest from the ground" in guide
         assert "Thinned to" not in guide
+        # Which water, said as it is: also what has no spline, and not wetland.
+        assert "every lake, pond and river area in the map data" in guide
+        assert "Mapped\n  wetland is ground and is planted" in guide
+        # A rebuild is not needed; what it does in the editor is not known.
+        assert "A forest generator does not need to be rebuilt." in guide
+        assert "whether they were the same trees was not checked" in guide
+        assert "unless you want the engine's planting" not in guide
 
     def test_not_planted_keeps_the_old_truth(self, tmp_path):
         for metadata in (_guide_metadata(None), _guide_metadata({"tree_count": 0})):

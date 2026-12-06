@@ -178,6 +178,7 @@ class EnfusionProjectGenerator:
         water_features: Optional[dict] = None,
         building_data: Optional[dict] = None,
         country_codes: Optional[list[str]] = None,
+        water_bed_mask=None,
     ):
         """
         Initialize the project generator.
@@ -212,6 +213,9 @@ class EnfusionProjectGenerator:
         self.forest_features = forest_features
         self.water_features = water_features
         self.building_data = building_data
+        # #308: the heightmap step's sea and standing-water beds, one flag
+        # per terrain vertex (the shape of elevation_array), or None.
+        self.water_bed_mask = water_bed_mask
         # Pick the AmbientSounds_*.et variant from the detected country list,
         # falling back to the metadata's input.countries if not passed directly.
         if country_codes is None:
@@ -276,9 +280,11 @@ class EnfusionProjectGenerator:
 
     def _reset_tree_state(self) -> None:
         # Ground the trees keep off: shapely geometries in terrain-local
-        # metres, each already grown by its clearance. Filled by the
-        # roads, water and buildings layers as they are written, so it is
-        # what the layers hold, not a second derivation of it.
+        # metres, each already grown by its clearance. Roads, lakes and
+        # buildings add theirs as their layers are written, so it is what
+        # the layers hold; the water of the source data is added before
+        # planting (_keep_clear_mapped_water), because the water layer
+        # does not hold all of it.
         self._clear_ground: list = []
         # Forests rendered with a generator, waiting to be planted.
         self._pending_forests: list[dict] = []
@@ -289,6 +295,8 @@ class EnfusionProjectGenerator:
         # Why no tree was planted although forests have generators, or
         # None. Read by the pipeline to flag the run.
         self.trees_not_planted_reason: Optional[str] = None
+        # True once the planter was given the heightmap's water beds.
+        self.water_bed_used: bool = False
 
     def _keep_clear(self, geometry) -> None:
         if geometry is not None and not geometry.is_empty:
@@ -326,6 +334,76 @@ class EnfusionProjectGenerator:
             self._keep_clear(polygon.buffer(margin_m))
         except Exception:  # noqa: BLE001
             logger.warning("Could not record clear ground for a ring", exc_info=True)
+
+    def _keep_clear_mapped_water(self) -> None:
+        """Trees keep off every water body in the map's data, whether or
+        not water.layer holds a spline for it.
+
+        The layer writes lakes, ponds and reservoirs and the river centre
+        lines. It writes nothing for a river drawn as an area, and it
+        drops slivers; the heightmap carves a bed under all of them. On
+        an 8 km map 36 387 of 475 217 trees stood in river areas while
+        the count against the layer's own splines read zero. So the
+        polygons are taken from the source, with the filter the lake
+        pass carves by. Wetland does not match it: a bog is ground.
+        """
+        if not self.transformer or not self.water_features:
+            return
+        from services.heightmap_generator import STANDING_WATER_TAGS
+        from services.utils.rasterize import feature_matches_tags
+
+        def local(ring) -> list[dict]:
+            points = [
+                {"x": float(p[0]), "y": float(p[1])}
+                for p in ring or [] if len(p) >= 2
+            ]
+            return self.transformer.transform_points(points) if points else []
+
+        for feature in self.water_features.get("features", []) or []:
+            geometry = feature.get("geometry", {}) or {}
+            kind = geometry.get("type")
+            coords = geometry.get("coordinates") or []
+            try:
+                if kind in ("LineString", "MultiLineString"):
+                    water_type = (feature.get("properties", {}) or {}).get("water_type", "")
+                    if water_type not in _RIVER_WIDTH_M:
+                        continue
+                    reach = _RIVER_WIDTH_M[water_type] / 2.0 + TREE_WATER_CLEARANCE_M
+                    for line in ([coords] if kind == "LineString" else coords):
+                        self._keep_clear_line(local(line), reach)
+                elif kind in ("Polygon", "MultiPolygon"):
+                    if not feature_matches_tags(feature, STANDING_WATER_TAGS):
+                        continue
+                    for rings in ([coords] if kind == "Polygon" else coords):
+                        if not rings:
+                            continue
+                        self._keep_clear_ring(
+                            [(p["x"], p["z"]) for p in local(rings[0])],
+                            TREE_WATER_CLEARANCE_M,
+                            holes=[
+                                [(p["x"], p["z"]) for p in local(hole)]
+                                for hole in rings[1:]
+                            ],
+                        )
+            except Exception:  # noqa: BLE001 - one bad feature must not cost the forests
+                logger.warning("Could not record clear ground for a water feature", exc_info=True)
+
+    def _water_beds(self):
+        """The heightmap's sea and standing-water beds as the planter reads
+        them, or None when there are none (or they are not this terrain's)."""
+        mask = self.water_bed_mask
+        if mask is None:
+            return None
+        mask = np.asarray(mask)
+        expected = (self.vertex_count_z, self.vertex_count_x)
+        if tuple(mask.shape) != expected:
+            logger.warning(
+                f"Water-bed mask is {mask.shape}, the terrain is {expected} "
+                "vertices: not used for the forests"
+            )
+            return None
+        from services.forest_planter import GroundMask
+        return GroundMask(mask, self.cell_size)
 
     def _record_surface(self, entity_name: str, surface: Optional[str]) -> None:
         if surface:
@@ -601,6 +679,9 @@ class EnfusionProjectGenerator:
             "density_factor": round(float(self.tree_density_factor), 4),
             "max_objects": TREE_MAX_OBJECTS,
             "not_planted_reason": self.trees_not_planted_reason if failed else None,
+            # Whether the heightmap's sea and lake beds were kept clear
+            # too (a map with no carved water has none to keep clear).
+            "water_beds_kept_clear": bool(self.water_bed_used),
         }
 
     def object_pack_dependencies(self) -> list[dict]:
@@ -1236,6 +1317,9 @@ class EnfusionProjectGenerator:
                 f"Forests were not planted: {self.trees_not_planted_reason}"
             )
             return {}
+        self._keep_clear_mapped_water()
+        water_beds = self._water_beds()
+        self.water_bed_used = water_beds is not None
 
         inset = TREE_TERRAIN_INSET_M
         terrain = box(
@@ -1270,6 +1354,7 @@ class EnfusionProjectGenerator:
                 forest["area"], forest["recipe"], heights,
                 forest_seed(forest.get("name") or forest["token"], self.map_name),
                 self.tree_density_factor,
+                keep_off=water_beds,
             )
             if not len(trees):
                 continue
@@ -1420,8 +1505,6 @@ class EnfusionProjectGenerator:
 
             water_type = props.get("water_type", "river")
             width_m = _RIVER_WIDTH_M.get(water_type, 5.0)
-            # #308: no tree in the stream.
-            self._keep_clear_line(in_bounds, width_m / 2.0 + TREE_WATER_CLEARANCE_M)
             name = props.get("name", "") or ""
 
             namer_props = {"name": name, "water_type": water_type}
