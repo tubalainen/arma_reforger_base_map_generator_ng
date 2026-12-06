@@ -20,6 +20,13 @@ from pathlib import Path
 
 from config.buildings import building_catalogue, select_building_prefab
 from config.forests import FOREST_GENERATOR_MEASURED, KNOWN_FOREST_PREFABS
+from config.forest_trees import (
+    FOREST_RECIPES,
+    TREE_BUILDING_CLEARANCE_M,
+    TREE_NOT_PLANTED_REASONS,
+    TREE_ROAD_CLEARANCE_M,
+    TREE_WATER_CLEARANCE_M,
+)
 
 from config.enfusion import (
     APP_VERSION,
@@ -132,6 +139,10 @@ class SetupGuideGenerator:
         # Configured sources that failed and fell back (services.degraded_run).
         self.degraded_run = metadata.get("degraded_run") or []
         self.degraded_keys = {d.get("key") for d in self.degraded_run}
+        # #308: what the project generator planted, from the count it
+        # wrote. Absent (older metadata, tests) means no trees.
+        self.forest_trees = metadata.get("forest_trees") or {}
+        self.tree_count = int(self.forest_trees.get("tree_count") or 0)
         # #309: the object pack the buildings were chosen from, and the
         # Workshop addons the written project actually depends on.
         object_pack = metadata.get("object_pack") or {}
@@ -529,7 +540,7 @@ Import order is in `surface_assignments.json` (`surface_import_order`). Per Atla
 
 ### Vegetation, water, buildings
 
-- `vegetation.layer` — one closed spline per forest area (`Forest_<species>_<quadrant>_<NNN>`), each with the forest generator for its type. **The trees are not in the project**: a generator loads empty until Workbench rebuilds it (Phase 7).
+{self._vegetation_quick_line()}
 - `water.layer` — closed splines for lakes (`Lake_<name|quadrant>_NNN`), open splines for rivers. Drag a `LG_*.et` (lakes) / `R_RiverMedium_01.et` (rivers) per spline, or populate `webapp/config/lakes.py::KNOWN_LAKE_PREFABS`.
 - `buildings.layer` — every OSM building footprint is **already placed** as a stock Reforger prefab (`House_Village_E_1I01`, `ChurchSmall_E_01`, etc.). Buildings whose centroid landed on an asphalt road have been dropped (L12 de-conflict). Override per-category in `webapp/config/buildings.py::KNOWN_BUILDING_PREFABS`.
 
@@ -1094,6 +1105,150 @@ that behaviour. Attach the generator manually as described below.
 > (asphalt, gravel, dirt at the widths shipped with stock Reforger), so it
 > should load without errors."""
 
+
+    # ------------------------------------------------------------------
+    # #308: forests. Every sentence below is chosen by the number of trees
+    # the project generator wrote, never by what it was asked to do.
+    # ------------------------------------------------------------------
+
+    def _tree_count_text(self) -> str:
+        return f"{self.tree_count:,}".replace(",", " ")
+
+    def _vegetation_quick_line(self) -> str:
+        head = (
+            "- `vegetation.layer` — one closed spline per forest area "
+            "(`Forest_<species>_<quadrant>_<NNN>`), each with the forest "
+            "generator for its type"
+        )
+        if self.tree_count:
+            return (
+                f"{head} and **its trees already planted** "
+                f"({self._tree_count_text()} trees and bushes). Nothing to "
+                "build; look at one forest from the ground after the "
+                "heightmap is in (Phase 7)."
+            )
+        return (
+            f"{head}. **The trees are not in the project**: a generator "
+            "loads empty until Workbench rebuilds it (Phase 7)."
+        )
+
+    def _vegetation_file_note(self) -> str:
+        if self.tree_count:
+            return (
+                "Forest outlines, their generators and "
+                f"{self._tree_count_text()} planted trees and bushes"
+            )
+        return "Forest outlines with their generators (no trees until built)"
+
+    def _vegetation_next_step(self) -> str:
+        if self.tree_count:
+            return (
+                "**Vegetation detail**: forests are planted; scrub, heath "
+                "and tree rows are not. Add bushes and single trees where "
+                "the map needs them"
+            )
+        return (
+            "**Vegetation density**: Use Forest Generator to add tree cover "
+            "matching your surface masks"
+        )
+
+    def _forest_preamble(self) -> str:
+        if self.tree_count:
+            return (
+                "each forest's generator and its trees are already in the\n"
+                ">   layer (Step 6.1)."
+            )
+        return (
+            "the generator for each forest's type is already in the\n"
+            ">   layer (Step 6.1)."
+        )
+
+    @staticmethod
+    def _recipe_densities() -> str:
+        """'coniferous 495, deciduous 437, mixed 404' from config."""
+        parts = []
+        for forest_type, path in KNOWN_FOREST_PREFABS.items():
+            recipe = FOREST_RECIPES.get(path)
+            if recipe:
+                parts.append(f"{forest_type} {recipe.objects_per_ha:g}")
+        return ", ".join(parts)
+
+    def _forest_trees_section(self) -> str:
+        if not self.tree_count:
+            return self._forest_no_trees_section()
+
+        planted = int(self.forest_trees.get("forests_planted") or 0)
+        factor = float(self.forest_trees.get("density_factor") or 1.0)
+        thinned = ""
+        if factor < 1.0:
+            limit = f"{int(self.forest_trees.get('max_objects') or 0):,}".replace(",", " ")
+            thinned = (
+                f"\n\n**Thinned to {factor:.0%}.** At full density this map's "
+                f"forests would hold more than {limit} trees and bushes, the "
+                "most a generated project is given, so every forest was "
+                "planted at that share of its usual density. A smaller area "
+                "is planted in full."
+            )
+        return f"""**The trees are in the project: {self._tree_count_text()} trees and bushes in {planted} forest(s).**
+They are written under each generator in the form Workbench saves a built
+forest. There is nothing to build.{thinned}
+
+How they were placed:
+
+- **Species and density** follow what each generator planted when it was
+  built in Workbench 1.9 on a test map (the table above). Per hectare of
+  ground that can be planted: {self._recipe_densities()}. The stones and
+  fallen trunks the engine adds are left out.
+- **Clear ground.** No tree stands on a road, in a building, in a lake or
+  a river, in a clearing mapped inside the forest, or outside the terrain.
+  That ground is cut out before anything is planted, with
+  {TREE_ROAD_CLEARANCE_M:g} m to spare beside a road, {TREE_BUILDING_CLEARANCE_M:g} m around a building and
+  {TREE_WATER_CLEARANCE_M:g} m at the water. (The engine's own build put about 4 % of its
+  trees and bushes on roads on the same map.)
+- **Height.** Each tree is written at the ground height of this map's
+  heightmap at its position. On a test map whose terrain was built from
+  the same heightmap before the world was first opened, every one of
+  11 314 trees stood within 4 cm of the ground.
+
+**Look at one forest from the ground once the heightmap is in (Phase 2).**
+A tree in a layer stands at the height written in the file: it is not
+moved onto the terrain when the world loads. What the editor does to trees
+that are already loaded while a heightmap is imported, or while the ground
+is changed afterwards (sculpting, a road generator that adjusts the height
+map), has **not** been measured. If the trees stand on the ground, go on.
+If they float or are buried, you have hit the unmeasured case: the ZIP
+still holds `vegetation.layer` as it was generated, and a report on the
+project's GitHub page with what you saw is welcome.
+
+Do not rebuild a forest generator unless you want the engine's planting
+instead: this layer already holds what a build would add."""
+
+    def _forest_no_trees_section(self) -> str:
+        why = ""
+        reason = TREE_NOT_PLANTED_REASONS.get(
+            self.forest_trees.get("not_planted_reason") or ""
+        )
+        if reason:
+            why = (
+                f"\n\n> **This map should have had its trees planted and has not:**\n"
+                f"> {reason}. Regenerate to try again."
+            )
+        return f"""**The trees are not in the project yet.** A generator written into a layer
+loads empty. It plants its forest when Workbench rebuilds it, and the
+built trees are then saved into `vegetation.layer` (about 130 bytes each).
+This was measured with a Workbench script that asks each generator to
+rebuild (the engine's `OnShapeChanged`), on Workbench 1.9; the click path
+that does the same in the editor has not been walked through, so none is
+written here.{why}
+
+Measured on a test map, worth knowing before you build:
+
+- Save the world once in Workbench first. In a world that has never been
+  saved the same build took about 17 ms per tree; after one save, 0.24 ms.
+- About 4 % of the planted trees and bushes stood on a road, with or
+  without the generator's `m_bAvoidRoads` set. Look along the roads that
+  cross a forest."""
+
     @staticmethod
     def _forest_generator_table() -> str:
         """Forest type -> generator, with what that generator was measured
@@ -1134,8 +1289,7 @@ that behaviour. Attach the generator manually as described below.
 > - Rivers: drag `R_RiverMedium_01.et` onto the river spline (Resource
 >   Browser → search "RiverMedium" or navigate
 >   `ArmaReforger > Prefabs > WEGenerators > Water > River`).
-> - Forests: the generator for each forest's type is already in the
->   layer (Step 6.1).
+> - Forests: {self._forest_preamble()}
 
 The vegetation and water layers contain pre-drawn splines projected to
 Enfusion local coordinates and clipped to the terrain. Every coniferous,
@@ -1143,7 +1297,7 @@ deciduous or mixed forest spline carries the forest generator for its
 type. Lake splines carry none yet: the lake catalogue ships empty, so lakes
 are wired by hand (Step 6.2).
 
-### Step 6.1: Forest Generator
+### Step 6.1: Forests
 
 Your terrain has **{forests}** forest areas identified from OpenStreetMap.
 They are closed `SplineShapeEntity` outlines in the vegetation layer
@@ -1154,21 +1308,7 @@ child chosen by its type:
 
 {self._forest_generator_table()}
 
-**The trees are not in the project yet.** A generator written into a layer
-loads empty. It plants its forest when Workbench rebuilds it, and the
-built trees are then saved into `vegetation.layer` (about 130 bytes each).
-This was measured with a Workbench script that asks each generator to
-rebuild (the engine's `OnShapeChanged`), on Workbench 1.9; the click path
-that does the same in the editor has not been walked through, so none is
-written here.
-
-Measured on a test map, worth knowing before you build:
-
-- Save the world once in Workbench first. In a world that has never been
-  saved the same build took about 17 ms per tree; after one save, 0.24 ms.
-- About 4 % of the planted trees and bushes stood on a road, with or
-  without the generator's `m_bAvoidRoads` set. Look along the roads that
-  cross a forest.
+{self._forest_trees_section()}
 
 Scrub and heath polygons have no generator and are outlines only.
 
@@ -1435,7 +1575,7 @@ the plot it leads to."""
 | `Worlds/{self.map_name}_Layers/managers.layer` | Camera, weather, audio, destruction managers |
 | `Worlds/{self.map_name}_Layers/gamemode.layer` | Game Master mode (empty stub in v1.5.0) |
 | `Worlds/{self.map_name}_Layers/roads.layer` | Pre-generated road entities |
-| `Worlds/{self.map_name}_Layers/vegetation.layer` | Forest outlines with their generators (no trees until built) |
+| `Worlds/{self.map_name}_Layers/vegetation.layer` | {self._vegetation_file_note()} |
 | `Worlds/{self.map_name}_Layers/water.layer` | Placeholder for water entities |
 | `Worlds/{self.map_name}_Layers/buildings.layer` | OSM-detected building entities |
 | `Missions/{self.map_name}.conf` | Mission header (makes world playable) |
@@ -1783,7 +1923,7 @@ is properly credited."""
 
 Once your basic terrain is set up, consider:
 
-1. **Vegetation density**: Use Forest Generator to add tree cover matching your surface masks
+1. {self._vegetation_next_step()}
 2. **Building placement**: Reference `features.json` for building locations and types
 3. **NavMesh generation**: Required for AI pathfinding — generate via World Editor tools
 4. **Additional detail**: Add power lines, fences, rocks, and other environmental objects

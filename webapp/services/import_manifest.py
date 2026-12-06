@@ -253,17 +253,23 @@ def build_import_manifest(
     }
 
     # --- forests (#308) ----------------------------------------------------
-    # A forest spline carries its generator, but a generator is not a
-    # forest: it loads empty and plants its trees only when Workbench
-    # rebuilds it. `trees_in_layer` says so in a form a tool can read; an
-    # importer that builds the generators is what makes it true.
+    # A forest spline carries its generator, and since #308 the trees too,
+    # written under the generator the way Workbench saves a built forest.
+    # `trees_in_layer` and `tree_count` come from the count that reached
+    # the layer, never from the intention: a run whose planting step did
+    # not run says false and 0, and its generators are empty.
     forest_list = list(forest_splines or [])
+    tree_count = sum(int(f.get("tree_count") or 0) for f in forest_list)
+    forest_trees = metadata.get("forest_trees") or {}
     forests = {
         "generator_entity_class": "ForestGeneratorEntity",
         "layer": f"Worlds/{map_name}_Layers/vegetation.layer",
         "spline_count": len(forest_list),
         "generator_count": sum(1 for f in forest_list if f.get("generator_fq")),
-        "trees_in_layer": False,
+        "trees_in_layer": tree_count > 0,
+        "tree_entity_class": forest_trees.get("entity_class") or "Tree",
+        "tree_count": tree_count,
+        "tree_density_factor": forest_trees.get("density_factor", 1.0),
         "splines": forest_list,
     }
 
@@ -297,6 +303,7 @@ def build_import_manifest(
         "expected_road_spline_count": len(splines),
         "expected_forest_spline_count": forests["spline_count"],
         "expected_forest_generator_count": forests["generator_count"],
+        "expected_tree_count": tree_count,
         "min_elevation_m": elev.get("min_elevation_m"),
         "max_elevation_m": elev.get("max_elevation_m"),
     }

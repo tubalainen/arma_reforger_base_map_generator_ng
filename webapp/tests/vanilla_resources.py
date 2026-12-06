@@ -176,7 +176,7 @@ def collect_config_references() -> dict[str, str | None]:
     reference that is built wrongly is caught as well as one that is typed
     wrongly.
     """
-    from config import buildings, enfusion, forests, roads
+    from config import buildings, enfusion, forest_trees, forests, roads
 
     refs: dict[str, str | None] = {}
 
@@ -227,6 +227,11 @@ def collect_config_references() -> dict[str, str | None]:
         add(path, guid)
     for path in forests.KNOWN_FOREST_PREFABS.values():
         add(path, forests.FOREST_PREFAB_GUIDS.get(path))
+
+    # #308: every tree and bush the planter writes under a forest generator.
+    for recipe in forest_trees.FOREST_RECIPES.values():
+        for kind in recipe.species:
+            add(kind.path, kind.guid)
 
     for material in surface_material_paths():
         add(material, None)

@@ -57,9 +57,10 @@ Full walkthrough, upgrades and image tags: **[docs/setup.md](docs/setup.md)**.
 - **Roads** — full OSM classification mapped to `RG_Road_*` generators, emitted as spline
   entities with country-specific surface inference where OSM is silent.
 - **Water and forests** — closed splines, one per lake and one per forest polygon. Each
-  coniferous, deciduous or mixed forest carries the Forest Generator for its type; the trees
-  are not in the ZIP, they are planted when Workbench rebuilds the generator. Lakes are ready
-  for a Lake Generator prefab.
+  coniferous, deciduous or mixed forest carries the Forest Generator for its type **and its
+  trees**: they are planted by the generator, clear of the map's roads, buildings and water,
+  and written into the ZIP, so no forest generator has to be built in Workbench. Lakes are ready for a
+  Lake Generator prefab.
 - **Buildings** — one positioned prefab per OSM footprint, chosen by footprint size and
   rotation-aligned to the longest wall. Where a building's foundation is shallower than the
   slope under it, the heightmap is levelled under it so no wall hangs in the air.
@@ -99,9 +100,9 @@ The ZIP is a pre-configured Enfusion project. The high-level workflow:
 3. Import `heightmap.asc` via Terrain Tools → Import Heightmap
 4. Batch-import the `surface_*.png` masks via Terrain Tools → Import Surface Mask
 5. Import `satellite_map.png` as the satellite texture overlay
-6. Drag a Lake Generator (`LG_*`) onto each lake spline — roads are already wired. The forest
-   splines already carry their Forest Generator, but no trees until Workbench rebuilds it
-   (see the guide, Phase 7)
+6. Drag a Lake Generator (`LG_*`) onto each lake spline — roads are already wired. The forests
+   are already planted; look at one from the ground once the heightmap is in (see the guide,
+   Phase 7)
 
 The **`SETUP_GUIDE.md` inside the ZIP** has exact steps with pre-computed values for your
 terrain. For everything the ZIP contains, see **[docs/output-files.md](docs/output-files.md)**.

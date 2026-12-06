@@ -265,6 +265,32 @@ async def step_fetch_elevation(
     return result
 
 
+def note_forest_trees(job, metadata: dict, summary: dict) -> None:
+    """Record what the project generator planted (#308) and flag the job
+    when it is not what a clean run gives.
+
+    ``summary`` is ``EnfusionProjectGenerator.tree_summary()``. Two
+    outcomes are degradations: the planting step did not run, and the map
+    was over its tree budget so every forest was thinned. Both are raised
+    after the metadata took its copy of the job's degradations, so that
+    copy is refreshed here: SETUP_GUIDE.md is written from the metadata.
+    """
+    from services.degraded_run import mark
+
+    metadata["forest_trees"] = dict(summary)
+    if summary.get("not_planted_reason"):
+        mark(job, "trees_not_planted")
+    elif float(summary.get("density_factor") or 1.0) < 1.0:
+        mark(
+            job, "trees_thinned",
+            share=f"{summary['density_factor']:.0%}",
+            limit=f"{int(summary.get('max_objects') or 0):,}".replace(",", " "),
+        )
+    entries = getattr(job, "degradations", None)
+    if isinstance(entries, list):
+        metadata["degraded_run"] = list(entries)
+
+
 def note_elevation_fallback(job, elevation_result: dict) -> None:
     """Flag the job when the country's national elevation model did not serve it.
 
@@ -1857,6 +1883,11 @@ async def _run_pipeline(job: MapGenerationJob):
         enfusion_files = await asyncio.to_thread(
             enfusion_gen.generate_all, output_dir, job=job
         )
+
+        # #308: what was planted, from the count written to the layer.
+        note_forest_trees(job, metadata, enfusion_gen.tree_summary())
+        with open(output_dir / "metadata.json", "w") as f:
+            json.dump(metadata, f, indent=2)
 
         # #309: the addons the written project depends on besides the base
         # game. Known only now: a dependency is added when, and only when, a
