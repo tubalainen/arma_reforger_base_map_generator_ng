@@ -179,21 +179,26 @@ def fully_qualified_road_prefab(prefab_name: str) -> str | None:
 # urban context), and this row's prefab is used only when it paints that
 # surface. Otherwise ROAD_PREFAB_BY_CLASS picks one that does (#266).
 OSM_ROAD_TAGS: dict[str, dict] = {
-    # --- Motorway / trunk: widest asphalt ---
-    "motorway":      {"width": 14,  "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_03"},
+    # The asphalt prefab follows the width the generator builds (#317,
+    # ROAD_PREFAB_GEOMETRY): the two 12 m prefabs only for roads at least
+    # ROAD_ASPHALT_MAIN_MIN_WIDTH_M wide, an 8 m one for everything narrower.
+    # Before #317 a 5 m residential street got the 12 m road and a 14 m
+    # motorway the 8 m one.
+    # --- Motorway / trunk: the 12 m road with a centre line ---
+    "motorway":      {"width": 14,  "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_DashedLine"},
     "motorway_link": {"width": 8,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_02"},
-    "trunk":         {"width": 10,  "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_02"},
+    "trunk":         {"width": 10,  "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_DashedLine"},
     "trunk_link":    {"width": 7,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_02"},
-    # --- Primary / secondary: standard 2-lane asphalt ---
+    # --- Primary / secondary / tertiary: 8 m asphalt ---
     "primary":       {"width": 8,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_02"},
-    "primary_link":  {"width": 6,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01"},
-    "secondary":     {"width": 7,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01"},
+    "primary_link":  {"width": 6,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_02"},
+    "secondary":     {"width": 7,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_02"},
     "secondary_link": {"width": 5,  "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
-    "tertiary":      {"width": 6,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01"},
+    "tertiary":      {"width": 6,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
     "tertiary_link": {"width": 5,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
-    # --- Residential / small urban: dashed-line variant ---
-    "residential":   {"width": 5,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_DashedLine"},
-    "unclassified":  {"width": 4,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_DashedLine"},
+    # --- Residential / small urban: 8 m asphalt, no centre line ---
+    "residential":   {"width": 5,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
+    "unclassified":  {"width": 4,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
     # --- Service / narrow: narrow asphalt ---
     "service":       {"width": 3.5, "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
     "living_street": {"width": 4,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
@@ -261,7 +266,7 @@ ROAD_CLIP_MARGIN_M: float = 1.0
 # Narrow gravel (< 4 m) stays on the trail.
 ROAD_PREFAB_BY_CLASS: dict[tuple[str, str], str] = {
     ("asphalt", "wide"):    "RG_Road_Asphalt_E_03",
-    ("asphalt", "medium"):  "RG_Road_Asphalt_E_01",
+    ("asphalt", "medium"):  "RG_Road_Asphalt_E_01_Narrow",
     ("asphalt", "narrow"):  "RG_Road_Asphalt_E_01_Narrow",
     ("gravel", "wide"):     "RG_Road_Forest_01",
     ("gravel", "medium"):   "RG_Road_Forest_01",
@@ -422,4 +427,93 @@ ROAD_MAX_DENSIFIED_POINTS = 5000
 # from the chord stay inside these bounds — the vertical term is what keeps the
 # spline on the ground.
 ROAD_HORIZONTAL_TOLERANCE_M = 1.0
-ROAD_VERTICAL_TOLERANCE_M = 0.25
+# 5 cm, not the 25 cm it was until #317: the heightmap now carries a road bed
+# at the spline's height, and a spline allowed to leave it by 25 cm lies under
+# the ground it was levelled into. The terrain's own height step is 1/32 m.
+ROAD_VERTICAL_TOLERANCE_M = 0.05
+
+
+# ---------------------------------------------------------------------------
+# What the road generator builds (#317)
+# ---------------------------------------------------------------------------
+# Read from the base game's generator prefabs, not from OSM and not from memory:
+# data007.pak, Prefabs/WEGenerators/Roads/**/RG_*.et, game 1.9.0.37.
+#
+#   width     `RoadWidth`. The generator hands it to the RoadEntity it builds:
+#             the street Workbench built from RG_Road_Asphalt_E_01_DashedLine
+#             was saved with `Width 12` although the prefab's own nested
+#             RoadEntity says 8 (ENFUSION_CONTRACT 11.21). This is the width
+#             of the road that exists in the world, whatever OSM says.
+#   falloff   `RoadFalloffWidth`, the distance over which the engine blends its
+#             own terrain adjustment back to the natural ground.
+#   priority  `AdjustHeightMapPriority`. Recorded, not used yet.
+#
+# The engine levels the terrain to the road only when the road is regenerated
+# in the editor. A scripted build changes no terrain tile (11.22), so the
+# heightmap has to arrive with the bed already in it (services/road_bed.py),
+# and the surface masks with the road painted at this width.
+ROAD_PREFAB_GEOMETRY: dict[str, dict[str, float]] = {
+    "RG_Road_Asphalt_E_01":            {"width": 12.0, "falloff": 2.0, "priority": 50},
+    "RG_Road_Asphalt_E_01_DashedLine": {"width": 12.0, "falloff": 2.0, "priority": 50},
+    "RG_Road_Asphalt_E_01_Narrow":     {"width": 8.0,  "falloff": 2.0, "priority": 50},
+    "RG_Road_Asphalt_E_02":            {"width": 8.0,  "falloff": 4.0, "priority": 47},
+    "RG_Road_Asphalt_E_03":            {"width": 8.0,  "falloff": 2.0, "priority": 46},
+    "RG_Road_Cobblestone_01":          {"width": 8.0,  "falloff": 4.0, "priority": 51},
+    "RG_Road_Dirt_01":                 {"width": 4.0,  "falloff": 4.0, "priority": 45},
+    "RG_Road_Dirt_02":                 {"width": 4.5,  "falloff": 4.0, "priority": 46},
+    "RG_Road_Forest_01":               {"width": 4.5,  "falloff": 4.0, "priority": 46},
+    "RG_TrailDirt_01":                 {"width": 1.75, "falloff": 2.2, "priority": 30},
+    "RG_TrailGravel_01":               {"width": 1.75, "falloff": 2.2, "priority": 29},
+}
+
+_unmeasured = KNOWN_ROAD_PREFABS - ROAD_PREFAB_GEOMETRY.keys()
+if _unmeasured:  # pragma: no cover - a config error, caught at import
+    raise RuntimeError(
+        f"Road prefabs without a measured width: {sorted(_unmeasured)}. "
+        f"Read RoadWidth from the prefab and add it to ROAD_PREFAB_GEOMETRY."
+    )
+
+# An asphalt road gets one of the two 12 m prefabs only when it is at least
+# this wide; anything narrower gets an 8 m one. The base game has no asphalt
+# generator narrower than 8 m.
+ROAD_ASPHALT_MAIN_MIN_WIDTH_M = 10.0
+ROAD_ASPHALT_MAIN_PREFAB = "RG_Road_Asphalt_E_01_DashedLine"
+ROAD_ASPHALT_MINOR_PREFAB = "RG_Road_Asphalt_E_01_Narrow"
+
+
+def road_built_width_m(prefab_name: str) -> float:
+    """Width in metres of the road the generator ``prefab_name`` builds."""
+    return ROAD_PREFAB_GEOMETRY[validate_road_prefab(prefab_name)]["width"]
+
+
+# --- The road bed in the heightmap (services/road_bed.py, #317) -------------
+#
+# The control is the one street Workbench itself levelled on the reference
+# map: terrain equal to the road's height to within one height step, flat to
+# 6-7 m from the centre line of a 12 m road, natural again by about 11 m.
+#
+# Flat beyond the road's edge by this much. The terrain is a 2 m grid of
+# triangles, so the vertex one cell outside the road still shapes the ground
+# under its edge; and the spline may leave the surveyed centre line by
+# ROAD_HORIZONTAL_TOLERANCE_M.
+ROAD_BED_MARGIN_M = 2.0
+# Beyond that the bed blends back to the natural ground over this distance.
+ROAD_BED_SHOULDER_M = 4.0
+# The bed's height along the road is the natural ground on the centre line,
+# smoothed along the road network with a Gaussian of this sigma...
+ROAD_BED_PROFILE_SIGMA_M = 5.0
+# ...and carried sideways with this one. Small on purpose: a road 12 m away at
+# another height (a switchback, the other carriageway) must not tilt this one.
+ROAD_BED_SPREAD_SIGMA_M = 2.5
+# Where roads of different classes meet, each class step (ROAD_CLASS_RANK)
+# counts this many times more than the one below it when the bed's height is
+# averaged: a residential street outweighs a footpath beside it about 40 to 1.
+ROAD_BED_RANK_WEIGHT = 2.5
+# The bed keeps this far from water (and its banks) before it has full
+# strength, so a road meets a carved stream without a step. Bridges are not built yet.
+ROAD_BED_WATER_FEATHER_M = 6.0
+
+# Road paint (services/surface_mask_generator.py): full weight across the
+# built width, then one cell of fade *outside* it. The fade used to run two
+# cells inwards, which left a 5 m street without a single full-weight cell.
+ROAD_PAINT_FADE_PX = 1

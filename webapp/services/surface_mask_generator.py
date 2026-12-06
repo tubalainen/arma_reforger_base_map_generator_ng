@@ -38,8 +38,9 @@ from config.enfusion import (
     SURFACE_IMPORT_ORDER,
 )
 from services.heightmap_generator import rasterize_features_to_mask
-from config.roads import ROAD_SURFACE_PROP, ROAD_WIDTH_PROP
-from services.road_processor import classify_road_features
+from config.roads import ROAD_PAINT_FADE_PX, ROAD_SURFACE_PROP
+from services.road_bed import half_width_px
+from services.road_processor import classify_road_features, feature_built_width_m
 from services.utils.parallel import parallel_gaussian_filter, parallel_edt
 from services.utils.rasterize import rasterize_lines_per_feature_width
 
@@ -49,6 +50,33 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Soft edge utilities
 # ---------------------------------------------------------------------------
+
+def road_paint_mask(
+    binary_mask: np.ndarray, fade_px: int = ROAD_PAINT_FADE_PX,
+) -> np.ndarray:
+    """Road paint: full weight on every cell of ``binary_mask``, fading to
+    nothing over ``fade_px`` cells *outside* it (#317).
+
+    ``soft_edge_mask`` fades inwards, which is right for a forest edge and
+    wrong for a road: the fade used to take two cells off each side of a road
+    three cells wide, so a street reached 188 of 255 on its centre line and
+    121 at its edge, with grass making up the rest. The road is drawn at the
+    width it is built with, and the cells under it are road.
+
+    With the default one cell of fade, the cell beside the road is an even
+    split with whatever lies there.
+    """
+    inside = binary_mask.astype(bool)
+    if fade_px <= 0 or not inside.any():
+        return inside.astype(np.float32)
+    weight = inside.astype(np.float32)
+    grown = inside
+    for step in range(1, fade_px + 1):
+        wider = ndimage.binary_dilation(grown)
+        weight[wider & ~grown] = 1.0 - step / (fade_px + 1.0)
+        grown = wider
+    return weight
+
 
 def soft_edge_mask(binary_mask: np.ndarray, transition_px: int = 8) -> np.ndarray:
     """
@@ -658,8 +686,11 @@ def generate_surface_masks(
         return (feature.get("properties") or {}).get(ROAD_SURFACE_PROP)
 
     def _feature_buffer_px(feature: dict) -> int:
-        width_m = float((feature.get("properties") or {})[ROAD_WIDTH_PROP])
-        return max(1, int(round((width_m / 2.0) / cell_size_m)))
+        # The width of the road that is built along this line, which the
+        # generator prefab sets, not the OSM width (#317): a 5 m street is
+        # built 8 m wide, and the 1.5 m to each side that the paint did not
+        # reach grew grass through the road.
+        return half_width_px(feature_built_width_m(feature), cell_size_m)
 
     asphalt_binary = rasterize_lines_per_feature_width(
         roads_collection,
@@ -722,7 +753,7 @@ def generate_surface_masks(
         return pine
 
     def _compute_asphalt():
-        return soft_edge_mask(asphalt_binary, transition_px=2)
+        return road_paint_mask(asphalt_binary)
 
     def _compute_gravel():
         """Gravel/unpaved roads.
@@ -732,7 +763,7 @@ def generate_surface_masks(
         80/20 blend with grass on its own centreline. The soft edge is
         soft_edge_mask's job.
         """
-        return soft_edge_mask(gravel_binary, transition_px=2)
+        return road_paint_mask(gravel_binary)
 
     def _compute_crop():
         """Agricultural land: farmland polygons (farmland, farmyard, allotments, orchard)."""
@@ -741,7 +772,7 @@ def generate_surface_masks(
     def _compute_dirt():
         """Dirt roads and paths only (farmland is now classified as crop)."""
         if np.any(dirt_roads_binary):
-            return soft_edge_mask(dirt_roads_binary, transition_px=2)
+            return road_paint_mask(dirt_roads_binary)
         return np.zeros((h, w), dtype=np.float32)
 
     def _compute_sand():
