@@ -205,8 +205,8 @@
         "spline_count": { "type": "integer", "minimum": 0 },
         "generator_count": { "type": "integer", "minimum": 0 },
         "trees_in_layer": {
-          "description": "false: the generators are written empty. An importer that builds them makes it true in the project, not in this file.",
-          "const": false
+          "description": "Whether vegetation.layer already holds the trees. false: the generators are written empty and plant their forest only when Workbench rebuilds them.",
+          "type": "boolean"
         },
         "splines": {
           "description": "One entry per forest SplineShapeEntity written to vegetation.layer, named exactly as it appears there.",

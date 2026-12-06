@@ -1108,7 +1108,7 @@ that behaviour. Attach the generator manually as described below.
             per_ha, mix = FOREST_GENERATOR_MEASURED.get(path, (None, None))
             rows.append(
                 f"| {forest_type} | `{name}` | "
-                f"{per_ha if per_ha is not None else 'not measured'} | "
+                f"{per_ha or 'not measured'} | "
                 f"{mix or 'not measured'} |"
             )
         return "\n".join(rows)

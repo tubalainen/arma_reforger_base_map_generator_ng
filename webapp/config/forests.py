@@ -31,24 +31,27 @@ FOREST_PREFAB_GUIDS: dict[str, str] = {
     _FG + "FG_Forest_Pioneer_BirchSpruce1.et": "CCD82E9DD6A982A6",
 }
 
-# path -> (objects per hectare, what it placed). Each generator was built
-# headless on a real map (12 polygons each, Lillehammer, Workbench 1.9.0.42,
-# #308) and its species read from the trees it baked into the layer. The
-# setup guide prints the rows of the generators in use.
-FOREST_GENERATOR_MEASURED: dict[str, tuple[int, str]] = {
-    _FG + "FG_Forest_Pine1.et": (614, "pine 36 %, hazel bushes 37 %, birch 26 %"),
-    _FG + "FG_Forest_Spruce1.et": (482, "spruce 42 %, hazel bushes 31 %, birch 26 %"),
+# path -> (objects per hectare, what it placed), read from the trees each
+# generator baked into the layer when built headless on a real map
+# (Lillehammer, Workbench 1.9.0.42, #308). The three generators in use were
+# built twice, on different polygons: once 12 polygons each, once as this
+# table assigns them (5, 16 and 60 polygons). Both results are given, so the
+# spread is visible; the other five were built once. The setup guide prints
+# the rows of the generators in use.
+FOREST_GENERATOR_MEASURED: dict[str, tuple[str, str]] = {
+    _FG + "FG_Forest_Pine1.et": ("614", "pine 36 %, hazel bushes 37 %, birch 26 %"),
+    _FG + "FG_Forest_Spruce1.et": ("482", "spruce 42 %, hazel bushes 31 %, birch 26 %"),
     _FG + "FG_Forest_PineSpruce1.et": (
-        611, "hazel bushes 36 %, birch 27 %, spruce 23 %, pine 14 %"),
-    _FG + "FG_Forest_Birch.et": (416, "birch 72 %, hazel bushes 28 %"),
+        "611", "hazel bushes 36 %, birch 27 %, spruce 23 %, pine 14 %"),
+    _FG + "FG_Forest_Birch.et": ("416 to 515", "birch 58 to 72 %, hazel bushes 28 to 42 %"),
     _FG + "FG_Forest_MixedBirchPine.et": (
-        478, "hazel bushes 61 %, birch 27 %, pine 12 %"),
+        "478", "hazel bushes 61 %, birch 27 %, pine 12 %"),
     _FG + "FG_Forest_Spruce_1/FG_Forest_Spruce_Pine_Mix_50.et": (
-        555, "spruce 67 %, pine 22 %, birch 7 %"),
+        "452 to 555", "spruce 61 to 67 %, pine 22 to 28 %, birch 6 to 7 %"),
     _FG + "FG_Forest_Spruce_1/FG_Forest_Spruce_Betula_Mix_50.et": (
-        422, "spruce 89 %, birch 8 %"),
+        "422", "spruce 89 %, birch 8 %"),
     _FG + "FG_Forest_Pioneer_BirchSpruce1.et": (
-        373, "birch 66 %, spruce 27 %, hazel bushes 4 %"),
+        "373 to 415", "birch 66 to 71 %, spruce 25 to 27 %, hazel bushes 3 to 4 %"),
 }
 
 # forest_type -> generator. Keys come from forest_type_from_osm().
