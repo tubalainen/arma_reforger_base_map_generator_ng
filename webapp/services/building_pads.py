@@ -329,7 +329,8 @@ def level_building_pads(
     # under a building that natural ground alone cannot restore, is
     # withdrawn. Every round only withdraws, so it ends, and in the worst
     # case with the terrain as it was.
-    result = _apply(elevation, plans, kept, cell_size_m, height, width)
+    result = elevation.copy()
+    touched = _apply(result, elevation, plans, kept, cell_size_m, None)
     for _ in range(_MAX_REPAIR_ROUNDS):
         harmed = [
             plan for plan in plans
@@ -354,7 +355,7 @@ def level_building_pads(
                         changed = True
         if not changed:
             break
-        result = _apply(elevation, plans, kept, cell_size_m, height, width)
+        touched = _apply(result, elevation, plans, kept, cell_size_m, touched)
 
     largest_changes = []
     for plan in plans:
@@ -369,12 +370,22 @@ def level_building_pads(
             stats["levelled"] += 1
             largest_changes.append(plan.largest)
 
-    if largest_changes:
-        moved = result - elevation
-        stats["max_cut_m"] = float(max(0.0, -moved.min()))
-        stats["max_fill_m"] = float(max(0.0, moved.max()))
+    if largest_changes and touched is not None:
+        # Nothing outside ``touched`` moved, so the raster is read there only,
+        # a band of rows at a time.
+        rows, cols = touched
+        cut = fill = 0.0
+        changed = 0
+        for top in range(rows.start, rows.stop, _BAND_ROWS):
+            band = slice(top, min(top + _BAND_ROWS, rows.stop))
+            moved = result[band, cols] - elevation[band, cols]
+            cut = max(cut, float(-moved.min()))
+            fill = max(fill, float(moved.max()))
+            changed += int(np.count_nonzero(np.abs(moved) > 1e-4))
+        stats["max_cut_m"] = cut
+        stats["max_fill_m"] = fill
         stats["median_change_m"] = float(np.median(largest_changes))
-        stats["changed_vertices"] = int(np.count_nonzero(np.abs(moved) > 1e-4))
+        stats["changed_vertices"] = changed
     for key in ("max_cut_m", "max_fill_m", "median_change_m"):
         stats[key] = round(stats[key], 2)
 
@@ -475,6 +486,19 @@ def seat_buildings(
 _MAX_FALLBACK_ROUNDS = 3
 
 
+def revert_object_pack(buildings: Optional[list[dict]]) -> int:
+    """Give every object-pack building with less foundation than the base
+    game's prefab for its footprint that prefab; returns how many changed.
+
+    For a run in which the plots were not levelled at all. The pack's villa
+    reaches 0.15 m below its floor: without a pad it shows daylight on almost
+    any ground (97 % of them on the Norwegian reference town), where the
+    base game's houses bring metres of foundation. A pack building that
+    stands as deep as the base game's (the barn) stays.
+    """
+    return sum(1 for building in buildings or () if _fall_back_to_base(building))
+
+
 def _fall_back_to_base(building: dict) -> bool:
     """Replace an object-pack prefab by the base game's choice for the same
     footprint, when that has more foundation. ``True`` when it did."""
@@ -521,57 +545,104 @@ def _bilinear_patched(elevation: np.ndarray, plan: _Plan, patch: np.ndarray) -> 
     return top * (1 - fr) + bottom * fr
 
 
+# Rows of the raster worked on at a time when pads are cut. The scratch
+# arrays are this tall, not as tall as the terrain.
+_BAND_ROWS = 1024
+
+
 def _apply(
+    result: np.ndarray,
     elevation: np.ndarray,
     plans: list[_Plan],
     kept: Optional[np.ndarray],
     cell: float,
-    height: int,
-    width: int,
-) -> np.ndarray:
-    """The terrain with every planned pad cut into it."""
-    result = elevation.copy()
+    previous: Optional[tuple[slice, slice]],
+) -> Optional[tuple[slice, slice]]:
+    """Cut every planned pad into ``result`` (a copy of ``elevation`` that an
+    earlier call may already have cut into; ``previous`` is what that call
+    returned). Returns the rectangle of the raster it wrote in, or ``None``.
+
+    The work is confined to that rectangle, the one that holds all pads and
+    their rings, and done a band of rows at a time: a 16 384 vertex terrain
+    must not cost three more arrays of its own size.
+    """
+    if previous is not None:
+        result[previous] = elevation[previous]
+    height, width = elevation.shape
     levelled = [plan for plan in plans if plan.pad is not None]
     if not levelled:
-        return result
+        return None
 
-    # 1. Aprons and rings. Each pad asks every vertex around it for a change:
-    #    all of its own (never more than its largest cut or fill) on the
-    #    apron, tapering to nothing across the ring. Where several pads ask,
-    #    the answer is their average, weighted by how near each is, so the
-    #    order of the buildings does not matter and no vertex moves further
-    #    than the largest single request.
-    asked = np.zeros(elevation.shape)
-    weights = np.zeros(elevation.shape)
+    # The windows: each pad with its ring, and each shielded building.
+    rings = []
     for plan in levelled:
         ring_m = max(BUILDING_PAD_RING_M, BUILDING_PAD_RING_PER_M * plan.largest)
-        window = _window(plan.placed, plan.reach + ring_m, cell, width, height)
-        rows, cols, dist, _ = _box_fields(plan.placed, plan.half, window, cell, height)
-        weight = np.clip(1.0 - (dist - BUILDING_PAD_GROW_M) / ring_m, 0.0, 1.0)
-        change = np.clip(plan.pad - elevation[rows, cols], -plan.largest, plan.largest)
-        asked[rows, cols] += weight * weight * change
-        weights[rows, cols] += weight
-    moved = weights > 0
-    result[moved] += asked[moved] / weights[moved]
+        rings.append((plan, ring_m, _window(plan.placed, plan.reach + ring_m, cell, width, height)))
+    shielded = [plan for plan in plans if plan.pad is None and plan.shielded]
+    row0 = min([w[2] for _, _, w in rings] + [plan.rows.start for plan in shielded])
+    row1 = max([w[3] for _, _, w in rings] + [plan.rows.stop for plan in shielded])
+    col0 = min([w[0] for _, _, w in rings] + [plan.cols.start for plan in shielded])
+    col1 = max([w[1] for _, _, w in rings] + [plan.cols.stop for plan in shielded])
+    span = slice(col0, col1)
 
-    # 2. The ground each building stands on: its pad, or for a shielded
-    #    building its natural ground. The highest claim wins.
-    claim = np.full(elevation.shape, -np.inf)
-    for plan in plans:
-        if plan.pad is not None:
-            target = plan.under & plan.free
-            view = claim[plan.rows, plan.cols]
-            view[target] = np.maximum(view[target], plan.pad)
-        elif plan.shielded:
-            view = claim[plan.rows, plan.cols]
-            ground = elevation[plan.rows, plan.cols]
-            view[plan.under] = np.maximum(view[plan.under], ground[plan.under])
-    claimed = np.isfinite(claim)
-    result[claimed] = claim[claimed]
+    for top in range(row0, row1, _BAND_ROWS):
+        bottom = min(top + _BAND_ROWS, row1)
+        natural = elevation[top:bottom, span]
+        out = result[top:bottom, span]
 
-    if kept is not None:
-        np.copyto(result, elevation, where=kept)
-    return result
+        def local(rows: slice, cols: slice) -> tuple[slice, slice]:
+            return (
+                slice(rows.start - top, rows.stop - top),
+                slice(cols.start - col0, cols.stop - col0),
+            )
+
+        # 1. Aprons and rings. Each pad asks every vertex around it for a
+        #    change: all of its own (never more than its largest cut or
+        #    fill) on the apron, tapering to nothing across the ring. Where
+        #    several pads ask, the answer is their average, weighted by how
+        #    near each is, so the order of the buildings does not matter and
+        #    no vertex moves further than the largest single request.
+        asked = np.zeros(natural.shape, dtype=natural.dtype)
+        weights = np.zeros(natural.shape, dtype=natural.dtype)
+        for plan, ring_m, window in rings:
+            if window[3] <= top or window[2] >= bottom:
+                continue
+            clipped = (window[0], window[1], max(window[2], top), min(window[3], bottom))
+            rows, cols, dist, _ = _box_fields(plan.placed, plan.half, clipped, cell, height)
+            weight = np.clip(1.0 - (dist - BUILDING_PAD_GROW_M) / ring_m, 0.0, 1.0)
+            change = np.clip(plan.pad - elevation[rows, cols], -plan.largest, plan.largest)
+            where = local(rows, cols)
+            asked[where] += weight * weight * change
+            weights[where] += weight
+        moved = weights > 0
+        out[moved] += asked[moved] / weights[moved]
+        del asked, weights, moved
+
+        # 2. The ground each building stands on: its pad, or for a shielded
+        #    building its natural ground. The highest claim wins.
+        claim = np.full(natural.shape, -np.inf, dtype=natural.dtype)
+        for plan in plans:
+            if plan.pad is None and not plan.shielded:
+                continue
+            first, last = max(plan.rows.start, top), min(plan.rows.stop, bottom)
+            if first >= last:
+                continue
+            rows = slice(first, last)
+            own = slice(first - plan.rows.start, last - plan.rows.start)
+            view = claim[local(rows, plan.cols)]
+            if plan.pad is not None:
+                target = plan.under[own] & plan.free[own]
+                view[target] = np.maximum(view[target], plan.pad)
+            else:
+                target = plan.under[own]
+                view[target] = np.maximum(view[target], elevation[rows, plan.cols][target])
+        claimed = np.isfinite(claim)
+        out[claimed] = claim[claimed]
+        del claim, claimed
+
+        if kept is not None:
+            np.copyto(out, natural, where=kept[top:bottom, span])
+    return slice(row0, row1), span
 
 
 def _window(

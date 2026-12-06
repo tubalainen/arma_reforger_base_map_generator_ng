@@ -743,3 +743,172 @@ def test_extract_all_features_still_extracts_when_given_nothing():
         {"water": {}, "forests": {}, "buildings": {}}, "SE",
     )
     assert result["buildings"] == {"buildings": [], "stats": {"total": 0, "by_type": {}}}
+
+
+# --- size and shape of the raster ---------------------------------------------
+
+def test_cutting_in_bands_gives_the_same_terrain(monkeypatch):
+    """The pads are cut a band of rows at a time. A pad, a ring or a shielded
+    building that straddles a band edge must come out exactly as in one
+    piece."""
+    rng = np.random.default_rng(7)
+    ground = _slope(0.04, 0.02) + rng.normal(0.0, 0.4, (SIZE, SIZE))
+    street = np.zeros(ground.shape, dtype=bool)
+    street[188:191, :] = True
+    prefabs = [VILLA, HOUSE04, COTTAGE, VILLAGE_HOUSE, SHED]
+    buildings = [
+        _building(prefabs[i % len(prefabs)], *map(float, rng.uniform(150, 620, size=2)),
+                  rotation=float(rng.uniform(0, 360)), osm_id=i)
+        for i in range(80)
+    ]
+    whole, whole_stats = level_building_pads(
+        ground, buildings, _Transformer(), CELL, road_mask=street)
+    assert whole_stats["levelled"] > 20
+
+    monkeypatch.setattr(building_pads, "_BAND_ROWS", 7)   # narrower than any pad
+    banded, banded_stats = level_building_pads(
+        ground, buildings, _Transformer(), CELL, road_mask=street)
+    assert np.array_equal(banded, whole)
+    assert banded_stats == whole_stats
+
+
+def test_a_terrain_that_is_not_square(monkeypatch):
+    """Rows are north to south and columns west to east, with a different
+    count of each: a building near the east end of a wide terrain and one
+    near the north end of a tall one both get their pad under their own
+    box."""
+    for height, width, x, z in ((129, 513, 900.0, 120.0), (513, 129, 120.0, 900.0)):
+        cols = np.arange(width) * CELL
+        ground = np.repeat((50.0 + 0.05 * cols)[None, :], height, axis=0)
+
+        class _Rect(_Transformer):
+            def transform_points(self, points, elevation_array=None):
+                out = []
+                for p in points:
+                    px, pz = round(p["x"] * 1000, 3), round(p["y"] * 1000, 3)
+                    y = 0.0
+                    if elevation_array is not None:
+                        col = max(0, min(width - 1, int(px / CELL)))
+                        row = max(0, min(height - 1, (height - 1) - int(pz / CELL)))
+                        y = float(elevation_array[row, col])
+                    out.append({"x": px, "y": y, "z": pz})
+                return out
+
+        villa = _building(VILLA, x, z)
+        out, stats = level_building_pads(ground, [villa], _Rect(), CELL)
+        assert out.shape == (height, width)
+        assert stats["levelled"] == 1 and stats["still_open"] == 0 and stats["made_worse"] == 0
+
+        placed = place_building(villa, _Rect())
+        moved = np.argwhere(np.abs(out - ground) > 1e-6)
+        rows, cols_moved = moved[:, 0], moved[:, 1]
+        # What moved lies around the building, on both axes.
+        assert abs(cols_moved.mean() * CELL - placed.centre_x) < 4.0
+        assert abs(((height - 1) - rows.mean()) * CELL - placed.centre_z) < 4.0
+        row = (height - 1) - int(round(placed.centre_z / CELL))
+        col = int(round(placed.centre_x / CELL))
+        patch = out[row - 2:row + 3, col - 2:col + 3]
+        assert np.ptp(patch) < 1e-6                      # flat under the box
+
+
+# --- the heightmap step ---------------------------------------------------------
+
+def _way(highway: str, x: float) -> dict:
+    """A north-south way across the terrain at ``x`` metres."""
+    return {"type": "Feature", "properties": {"highway": highway},
+            "geometry": {"type": "LineString", "coordinates": [[x, 0.0], [x, 768.0]]}}
+
+
+class _Job:
+    def __init__(self):
+        self.degradations, self.logs = [], []
+
+    def add_log(self, text, level="info"):
+        self.logs.append((level, text))
+
+
+def _run_step(ground, buildings, ways, transformer=_Transformer(), warped=True, job=None):
+    from services.heightmap_generator import _seat_buildings_step
+
+    extent = (SIZE - 1) * CELL
+    metadata = {"bounds": (0.0, 0.0, extent, extent), "warped_to_terrain": warped}
+    corridor = np.ones(ground.shape, dtype=np.uint8)   # "some road was drawn"
+    return _seat_buildings_step(
+        ground, buildings, transformer, metadata, CELL,
+        {"type": "FeatureCollection", "features": ways}, corridor, None, job,
+    )
+
+
+def test_the_step_keeps_a_street_and_levels_a_driveway():
+    """Through the heightmap step, with real road features: a residential
+    street through the box stays as it lies, a service way through the same
+    box is levelled with the plot. Each is the other's control."""
+    ground = _slope(-0.05)
+    villa = _building(VILLA, 300.0, 300.0)
+    placed = place_building(villa, _Transformer())
+    row = (SIZE - 1) - int(round(placed.centre_z / CELL))
+    col = int(round(placed.centre_x / CELL))
+    x = col * CELL
+
+    out, stats = _run_step(ground, [dict(villa)], [_way("service", x)])
+    assert stats["levelled"] == 1
+    assert np.ptp(out[row, col - 2:col + 3]) < 1e-6      # the driveway is on the pad
+
+    out, stats = _run_step(ground, [dict(villa)], [_way("residential", x)])
+    assert np.array_equal(out[:, col], ground[:, col])   # the street did not move
+    assert np.ptp(out[row, col - 2:col + 3]) > 0.1
+
+
+def test_without_the_terrain_raster_pack_houses_go_back_to_the_base_game():
+    """The step needs the warped terrain raster. A run that has none must not
+    ship villas that need a level plot: they become base-game houses, the
+    ground is left alone, and the run says so."""
+    ground = _slope(-0.05)
+    from config.buildings import select_building_prefab
+
+    for transformer, warped in ((None, True), (_Transformer(), False)):
+        pack, base = _pack_building(300, 300), _building(VILLAGE_HOUSE, 400, 400)
+        # The pack's barn stands deeper than the base game's: it can stay.
+        barn = _building(select_building_prefab(
+            "Building_Barn", 450.0, (30.0, 15.0), pack="sfp_objects"), 500, 500)
+        barn.update(prefab_category="Building_Barn", footprint_bbox_m2=450.0,
+                    footprint_box_m=[30.0, 15.0], footprint_bearing_deg=0.0)
+        barn_was = barn["enfusion_prefab"]
+        assert barn_was in BUILDING_PREFAB_ADDON
+        was, job = pack["enfusion_prefab"], _Job()
+        out, stats = _run_step(ground, [pack, base, barn], [], transformer, warped, job)
+        assert out is ground and stats is None
+        assert pack["enfusion_prefab"] not in BUILDING_PREFAB_ADDON
+        assert pack["object_pack_fallback"] == was
+        assert base["enfusion_prefab"] == VILLAGE_HOUSE
+        assert barn["enfusion_prefab"] == barn_was and "object_pack_fallback" not in barn
+        assert [d["key"] for d in job.degradations] == ["building_pads_unavailable"]
+
+
+def test_a_run_without_pack_houses_is_not_flagged_when_the_step_cannot_run():
+    job = _Job()
+    base = _building(VILLAGE_HOUSE, 400, 400)
+    out, stats = _run_step(_slope(-0.05), [base], [], None, True, job)
+    assert stats is None and job.degradations == []
+
+
+def test_a_failing_step_does_not_fail_the_job_or_leave_half_a_swap(monkeypatch):
+    """`seat_buildings` swaps prefabs as it goes. If it dies after a swap,
+    nothing of that run may be left in the buildings: all pack houses go
+    back to the base game the same way, and the ground is untouched."""
+    ground = _slope(-0.05)
+    pack = _pack_building(300, 300)
+    was, job = pack["enfusion_prefab"], _Job()
+
+    def boom(elevation, buildings, *args, **kwargs):
+        buildings[0]["enfusion_prefab"] = "half/a/swap.et"
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(building_pads, "seat_buildings", boom)
+    out, stats = _run_step(ground, [pack], [], job=job)
+    assert out is ground and stats is None
+    assert pack["object_pack_fallback"] == was
+    assert pack["enfusion_prefab"] not in BUILDING_PREFAB_ADDON
+    assert pack["enfusion_prefab"] != "half/a/swap.et"
+    assert [d["key"] for d in job.degradations] == ["building_pads_unavailable"]
+
