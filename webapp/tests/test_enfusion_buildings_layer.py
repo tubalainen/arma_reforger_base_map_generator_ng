@@ -324,7 +324,7 @@ class TestBuildingsLayerEmission:
         ), "expected a warning naming the GUID table"
 
     def test_rotated_building_emits_angles_line(self, make_generator):
-        """Y-axis rotation from _estimate_building_rotation flows through to
+        """The yaw the extractor computed (rotation_deg) flows through to
         an `angles 0 <yaw> 0` line — verified against community .layer
         files (DarcMods town01.layer, Overthrow). #85."""
         b = _building(0, lon=1.0, lat=1.0, building_type="house",

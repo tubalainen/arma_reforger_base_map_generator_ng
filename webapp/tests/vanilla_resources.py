@@ -189,7 +189,12 @@ def collect_config_references() -> dict[str, str | None]:
     ):
         add(*_split(reference))
 
-    for path in set(buildings.KNOWN_BUILDING_PREFABS.values()):
+    # Every GUID'd building path, not only the category defaults: since
+    # #214/#293 the size ladders offer prefabs that are no category's
+    # default (Shed_01 for building=yes, the cowsheds, the factory hall).
+    for path in set(buildings.KNOWN_BUILDING_PREFABS.values()) | set(
+        buildings.BUILDING_PREFAB_GUIDS
+    ):
         resolved = buildings.building_prefab_reference(path)
         add(path, resolved[1] if resolved else None)
 

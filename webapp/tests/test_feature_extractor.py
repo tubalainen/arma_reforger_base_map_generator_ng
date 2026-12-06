@@ -123,23 +123,36 @@ class TestExtractBuildingFeatures:
         assert building["prefab_category"] == "Building_House"
 
 
-class TestEstimateBuildingRotation:
-    """Test building rotation estimation."""
+class TestFootprintBox:
+    """The oriented box of a footprint already in metres (#294).
+    Bearings are compass bearings: clockwise from north, folded to [0, 180)."""
 
-    def test_axis_aligned_building(self):
-        from services.feature_extractor import _estimate_building_rotation
-        geom = {
-            "coordinates": [
-                [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]
-            ],
-        }
-        rotation = _estimate_building_rotation(geom)
-        assert rotation == 0.0  # Longest edge along x-axis
+    def test_east_west_rectangle_has_bearing_90(self):
+        from shapely.geometry import Polygon
+        from services.feature_extractor import _footprint_box
+        area, long_side, short_side, bearing = _footprint_box(
+            Polygon([(0, 0), (20, 0), (20, 8), (0, 8)])
+        )
+        assert area == pytest.approx(160.0)
+        assert (long_side, short_side) == pytest.approx((20.0, 8.0))
+        assert bearing == pytest.approx(90.0)
 
-    def test_short_polygon(self):
-        from services.feature_extractor import _estimate_building_rotation
-        geom = {"coordinates": [[[0, 0], [1, 0]]]}
-        assert _estimate_building_rotation(geom) == 0
+    def test_north_south_rectangle_has_bearing_0(self):
+        from shapely.geometry import Polygon
+        from services.feature_extractor import _footprint_box
+        bearing = _footprint_box(Polygon([(0, 0), (8, 0), (8, 20), (0, 20)]))[3]
+        assert bearing == pytest.approx(0.0, abs=1e-6) or bearing == pytest.approx(180.0)
+
+    def test_square_is_deterministic(self):
+        from shapely.geometry import Polygon
+        from services.feature_extractor import _footprint_box
+        bearing = _footprint_box(Polygon([(0, 0), (10, 0), (10, 10), (0, 10)]))[3]
+        assert 0.0 <= bearing < 90.0
+
+    def test_degenerate_polygon_gives_zeros(self):
+        from shapely.geometry import LineString
+        from services.feature_extractor import _footprint_box
+        assert _footprint_box(LineString([(0, 0), (1, 0)]).buffer(0)) == (0.0, 0.0, 0.0, 0.0)
 
 
 class TestExtractAllFeatures:

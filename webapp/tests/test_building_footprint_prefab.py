@@ -39,6 +39,9 @@ VILLAGE = (
     "House_Village_E_1I01/House_Village_E_1I01.et"
 )
 TOWN = "Prefabs/Structures/Houses/Town/House_Town_E_2I01/House_Town_E_2I01.et"
+# #293: a 25 x 25 m (642 m²) building is above the 435 m² cut and compact,
+# so it now gets the factory hall rather than the town house.
+HALL = "Prefabs/Structures/Industrial/Houses/FactoryHall_E_01/FactoryHall_E_01.et"
 
 LAT = 59.32
 LON = 15.57
@@ -108,7 +111,12 @@ class TestSameTagDifferentSize:
         large = got[214002]["enfusion_prefab"]
         assert small != large
         assert small == SHED
-        assert large == TOWN
+        assert large == HALL
+
+    def test_a_300_square_metre_building_is_still_the_town_house(self):
+        """#293 moved only what is above its 435 m² cut."""
+        got = _extract(_square(4, 300.0))
+        assert got[214004]["enfusion_prefab"] == TOWN
 
     def test_a_house_sized_building_stays_the_village_house(self):
         got = _extract(_square(3, 100.0))
@@ -284,7 +292,7 @@ def test_layer_emits_the_size_matched_prefabs():
     gen._reset_naming_state()
     out = gen._generate_buildings_layer()
 
-    for path in (SHED, TOWN):
+    for path in (SHED, HALL):
         ref = f'SCR_DestructibleBuildingEntity : "{{{BUILDING_PREFAB_GUIDS[path]}}}{path}"'
         assert ref in out, f"{ref!r} missing from:\n{out}"
     assert f"{{{BUILDING_PREFAB_GUIDS[VILLAGE]}}}" not in out
