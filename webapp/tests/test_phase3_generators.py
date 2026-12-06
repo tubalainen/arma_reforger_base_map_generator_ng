@@ -82,104 +82,118 @@ _ARMA_GUID = "58D0FB3206B6F859"
 # ---------------------------------------------------------------------------
 
 class TestForestGeneratorChild:
-    def test_empty_catalog_emits_spline_only(self):
-        """Default behavior: catalog empty → plain spline, no child block."""
+    """A forest polygon carries the generator for its type, in the form
+    Workbench saves (#308). A generator is not a forest: nothing may say the
+    map has trees."""
+
+    @staticmethod
+    def _layer(*features):
         gen = _make_gen(forest_features={
-            "type": "FeatureCollection",
-            "features": [_poly_feature([_RING], leaf_type="needleleaved")],
+            "type": "FeatureCollection", "features": list(features),
         })
-        out = gen._generate_vegetation_layer()
-        # v1.4.0 — needleleaved → coniferous → "Pine" category token.
-        assert "SplineShapeEntity Forest_Pine_" in out
-        assert f"${{{_ARMA_GUID}}}" not in out
+        return gen, gen._generate_vegetation_layer()
 
-    def test_populated_catalog_omits_child_prefab_without_a_real_guid(
-        self, caplog
-    ):
-        """issue #198: a populated catalogue used to emit
-        ``${<addon GUID>}<path> { coords 0 0 0 }`` as a spline child. That
-        reference does not resolve — Workbench creates no entity and logs
-        nothing — which is how every generated building was lost.
+    def test_a_forest_gets_its_generator_in_the_saved_form(self):
+        from config.forests import FOREST_PREFAB_GUIDS, KNOWN_FOREST_PREFABS
 
-        KNOWN_FOREST_PREFABS ships empty, so no release ever reached this
-        branch. It now logs an error and omits the child block instead of
-        writing an unresolvable reference. Re-enabling it needs real per-file
-        resource GUIDs, the way config/buildings.py::BUILDING_PREFAB_GUIDS
-        has them.
-        """
+        gen, out = self._layer(_poly_feature([_RING], leaf_type="needleleaved"))
+        path = KNOWN_FOREST_PREFABS["coniferous"]
+        guid = FOREST_PREFAB_GUIDS[path]
+        # Presence first, and the whole block: an anonymous child block of the
+        # spline, typed inheritance with the FILE's GUID, coords only.
+        expected = (
+            " }\n"
+            " {\n"
+            f'  ForestGeneratorEntity : "{{{guid}}}{path}" {{\n'
+            "   coords 0.000 0.000 0.000\n"
+            "  }\n"
+            " }\n"
+            "}"
+        )
+        assert expected in out, out
+        assert out.count("ForestGeneratorEntity") == 1
+        assert out.count("SplineShapeEntity Forest_Pine_") == 1
+        assert gen.generator_children == {"ForestGeneratorEntity": 1}
+        # Never the addon GUID, never the `$` reference form (#198).
+        assert _ARMA_GUID not in out
+        assert "${" not in out
+
+    def test_each_forest_type_gets_its_own_generator(self):
+        from config.forests import KNOWN_FOREST_PREFABS
+
+        far = [[2.0, 2.0], [2.5, 2.0], [2.5, 2.5], [2.0, 2.5], [2.0, 2.0]]
+        other = [[3.0, 3.0], [3.5, 3.0], [3.5, 3.5], [3.0, 3.5], [3.0, 3.0]]
+        gen, out = self._layer(
+            _poly_feature([_RING], leaf_type="needleleaved"),
+            _poly_feature([far], leaf_type="broadleaved"),
+            _poly_feature([other]),                      # no leaf_type: mixed
+        )
+        assert len({KNOWN_FOREST_PREFABS[k] for k in ("coniferous", "deciduous", "mixed")}) == 3
+        for key in ("coniferous", "deciduous", "mixed"):
+            assert out.count(KNOWN_FOREST_PREFABS[key]) == 1, key
+        assert gen.generator_children == {"ForestGeneratorEntity": 3}
+
+    def test_scrub_and_heath_stay_outlines(self):
+        gen, out = self._layer(
+            _poly_feature([_RING], type="scrub"),
+            _poly_feature(
+                [[[2.0, 2.0], [2.5, 2.0], [2.5, 2.5], [2.0, 2.5], [2.0, 2.0]]],
+                type="heath",
+            ),
+        )
+        assert out.count("SplineShapeEntity ") == 2
+        assert "GeneratorEntity" not in out
+        assert gen.generator_children == {}
+
+    def test_every_catalogued_type_has_a_generator_with_a_guid(self):
+        from config.forests import (
+            FOREST_PREFAB_GUIDS, KNOWN_FOREST_PREFABS, generator_child_reference,
+        )
+
+        assert set(KNOWN_FOREST_PREFABS) == {"coniferous", "deciduous", "mixed"}
+        for path in KNOWN_FOREST_PREFABS.values():
+            assert generator_child_reference(path) == (
+                "ForestGeneratorEntity", FOREST_PREFAB_GUIDS[path],
+            )
+        for guid in FOREST_PREFAB_GUIDS.values():
+            assert len(guid) == 16 and guid == guid.upper()
+            assert guid != _ARMA_GUID
+        assert generator_child_reference("Prefabs/WEGenerators/Forest/FG_Nope.et") is None
+        assert generator_child_reference(None) is None
+
+    def test_a_catalogue_entry_without_a_guid_is_refused_loudly(self, caplog):
+        """issue #198: a reference with any other GUID than the file's own
+        does not resolve; Workbench creates no entity and logs nothing. A
+        catalogue entry nobody measured a GUID for must not be written."""
         import logging
 
         fake_prefab = "Prefabs/WEGenerators/Forest/FG_PineForest_01.et"
         with patch("config.forests.KNOWN_FOREST_PREFABS", {"coniferous": fake_prefab}):
-            gen = _make_gen(forest_features={
-                "type": "FeatureCollection",
-                "features": [_poly_feature([_RING], leaf_type="needleleaved")],
-            })
             with caplog.at_level(logging.ERROR):
-                out = gen._generate_vegetation_layer()
+                gen, out = self._layer(_poly_feature([_RING], leaf_type="needleleaved"))
 
-        # The footprint spline is still written — the user wires the
-        # generator onto it in World Editor.
-        assert "SplineShapeEntity Forest_Pine_" in out
-        # But no unresolvable child reference.
-        assert f"${{{_ARMA_GUID}}}" not in out
+        assert "SplineShapeEntity Forest_Pine_" in out      # the outline is kept
         assert fake_prefab not in out
+        assert "GeneratorEntity" not in out
+        assert gen.generator_children == {}
         assert any(
             "#198" in r.message or "resource GUID" in r.message
             for r in caplog.records
         ), f"expected an error explaining the omission, got {caplog.records!r}"
 
-    def test_unrecognised_leaf_type_falls_back_to_mixed_key(self):
-        """Unknown leaf_type → forest_type_from_osm returns 'mixed'."""
-        from config.forests import forest_type_from_osm
-        assert forest_type_from_osm({"leaf_type": "exotic"}) == "mixed"
+    def test_the_layer_header_does_not_promise_trees(self):
+        _, out = self._layer(_poly_feature([_RING], leaf_type="needleleaved"))
+        header = out[:out.index("SplineShapeEntity")]
+        assert "THE TREES ARE NOT IN THIS FILE" in header
+        assert "Tree :" not in out
+        assert "Catalog ships empty" not in header
 
-    def test_needleleaved_maps_to_coniferous(self):
-        from config.forests import forest_type_from_osm
-        assert forest_type_from_osm({"leaf_type": "needleleaved"}) == "coniferous"
+    def test_validate_forest_prefab(self):
+        from config.forests import KNOWN_FOREST_PREFABS, validate_forest_prefab
 
-    def test_broadleaved_maps_to_deciduous(self):
-        from config.forests import forest_type_from_osm
-        assert forest_type_from_osm({"leaf_type": "broadleaved"}) == "deciduous"
-
-    def test_scrub_type_maps_to_scrub(self):
-        from config.forests import forest_type_from_osm
-        assert forest_type_from_osm({"type": "scrub"}) == "scrub"
-
-    def test_validate_forest_prefab_none_for_empty_catalog(self):
-        from config.forests import validate_forest_prefab
-        assert validate_forest_prefab("coniferous") is None
-
-    def test_validate_forest_prefab_returns_path_when_configured(self):
-        fake = "Prefabs/WEGenerators/Forest/FG_PineForest_01.et"
-        with patch("config.forests.KNOWN_FOREST_PREFABS", {"coniferous": fake}):
-            from config.forests import validate_forest_prefab
-            assert validate_forest_prefab("coniferous") == fake
-
-    def test_mixed_forest_types_both_stay_spline_only(self):
-        """Pre-#198 this asserted the coniferous polygon got a child block and
-        the deciduous one did not. Neither gets one now: the catalogue lookup
-        still distinguishes them (see
-        test_validate_forest_prefab_returns_path_when_configured), but an
-        addon-GUID child reference is never emitted."""
-        pine_prefab = "Prefabs/WEGenerators/Forest/FG_PineForest_01.et"
-        with patch("config.forests.KNOWN_FOREST_PREFABS", {"coniferous": pine_prefab}):
-            gen = _make_gen(forest_features={
-                "type": "FeatureCollection",
-                "features": [
-                    _poly_feature([_RING], leaf_type="needleleaved"),
-                    _poly_feature(
-                        [[[2.0, 2.0], [2.5, 2.0], [2.5, 2.5], [2.0, 2.5], [2.0, 2.0]]],
-                        leaf_type="broadleaved",
-                    ),
-                ],
-            })
-            out = gen._generate_vegetation_layer()
-
-        assert f"${{{_ARMA_GUID}}}" not in out
-        assert pine_prefab not in out
-        # Both footprint splines are still emitted.
-        assert out.count("SplineShapeEntity Forest_") == 2
+        assert validate_forest_prefab("coniferous") == KNOWN_FOREST_PREFABS["coniferous"]
+        assert validate_forest_prefab("scrub") is None
+        assert validate_forest_prefab(None) is None
 
 
 # ---------------------------------------------------------------------------
@@ -368,6 +382,29 @@ class TestSetupGuidePhase3:
         out = guide._phase_vegetation_water()
         assert "KNOWN_FOREST_PREFABS" in out
         assert "config/forests.py" in out
+
+    def test_the_guide_names_the_generators_the_layer_uses(self):
+        from config.forests import FOREST_GENERATOR_MEASURED, KNOWN_FOREST_PREFABS
+
+        out = self._make_guide()._phase_vegetation_water()
+        assert len(KNOWN_FOREST_PREFABS) == 3
+        for forest_type, path in KNOWN_FOREST_PREFABS.items():
+            name = path.rsplit("/", 1)[-1].removesuffix(".et")
+            per_ha, mix = FOREST_GENERATOR_MEASURED[path]
+            assert f"| {forest_type} | `{name}` | {per_ha} | {mix} |" in out
+
+    def test_the_guide_does_not_say_the_map_has_trees(self):
+        """#308: a generator in a layer loads empty. The old text said
+        the area 'fills with trees ... on world load'; it does not."""
+        out = self._make_guide()._phase_vegetation_water()
+        assert "**The trees are not in the project yet.**" in out
+        assert "loads empty" in out
+        assert "on\nworld load" not in out and "on world load" not in out
+        assert "No further wiring needed" not in out
+        # No editor click path is given for building: none was walked through.
+        step = out[out.index("### Step 6.1"):out.index("### Step 6.2")]
+        assert "Enable **" not in step
+        assert "Drag " not in step
 
     def test_lake_auto_attach_instructions_present(self):
         guide = self._make_guide()

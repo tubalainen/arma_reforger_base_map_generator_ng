@@ -56,7 +56,11 @@ from config.roads import (
     fully_qualified_road_prefab,
     validate_road_prefab,
 )
-from config.forests import validate_forest_prefab, forest_type_from_osm
+from config.forests import (
+    forest_type_from_osm,
+    generator_child_reference,
+    validate_forest_prefab,
+)
 from config.lakes import LAKE_RING_BUFFER_M, validate_lake_prefab
 from services.entity_naming import EntityNamer, expected_surface
 from services.spline_cleanup import (
@@ -213,6 +217,11 @@ class EnfusionProjectGenerator:
         # to the terrain, and split into `_partN` chunks. Only the generator
         # knows the names that really ended up in the layer file.
         self.road_splines: list[dict] = []
+        # One entry per forest spline written to vegetation.layer, with the
+        # generator it carries (#308). Same reason as road_splines: only the
+        # generator knows what reached the layer after merging and clipping.
+        self.forest_splines: list[dict] = []
+        self.generator_children: dict[str, int] = {}
         # Object pack key -> number of its prefabs written to a layer (#309).
         # Filled by the buildings layer; the project's dependency list is
         # derived from it, so an addon is required exactly when it is used.
@@ -240,8 +249,13 @@ class EnfusionProjectGenerator:
     def _reset_naming_state(self) -> None:
         """Re-create the EntityNamer + clear per-run emission bookkeeping."""
         self._namer = EntityNamer(self.terrain_width, self.terrain_depth)
+        # Generator children written into shape entities, per entity class
+        # (#308). Read by the guide and the import manifest: a generator in a
+        # layer is not a built forest.
+        self.generator_children: dict[str, int] = {}
         self.surface_assignments = {}
         self.road_splines = []
+        self.forest_splines = []
 
     def _record_surface(self, entity_name: str, surface: Optional[str]) -> None:
         if surface:
@@ -946,27 +960,24 @@ class EnfusionProjectGenerator:
 
     def _generate_vegetation_layer(self) -> str:
         """
-        Emit one closed SplineShapeEntity per forest polygon.
+        Emit one closed SplineShapeEntity per forest polygon, with the
+        forest generator for its type as a child.
 
-        When config.forests.KNOWN_FOREST_PREFABS has a confirmed FG_*.et path
-        for the polygon's forest type (coniferous / deciduous / mixed / scrub /
-        heath), a ForestGeneratorEntity child is auto-attached using the same
-        ${guid}path.et { coords 0 0 0 } pattern established for roads (v1.1.0)
-        and buildings (v1.2.0).
+        The generator comes from ``config.forests.KNOWN_FOREST_PREFABS``
+        (coniferous / deciduous / mixed) and is written in the form Workbench
+        saves, with the file's own resource GUID. A type without a generator
+        (scrub, heath) stays an outline.
 
-        The catalog ships empty (never fabricate paths). Once a user or
-        contributor adds confirmed entries, the generator auto-upgrades those
-        forest types to auto-attached mode on the next generation — no code
-        change required.
+        A generator written here loads EMPTY (measured, #308): the trees
+        appear only when Workbench rebuilds it. The layer header and the
+        guide say so; nothing here may claim the map has trees.
         """
         header = (
-            "// Vegetation layer — one closed spline per forest polygon.\n"
-            "// Forest Generator prefab auto-attached when a confirmed FG_*.et path\n"
-            "// exists in config/forests.py::KNOWN_FOREST_PREFABS for the forest type.\n"
-            "// Catalog ships empty — add entries to upgrade from manual to auto mode.\n"
-            "// Until populated: drag a Forest Generator from\n"
-            "//   Prefabs/WEGenerators/Forest/ onto each spline manually.\n"
-            "// Enable 'Avoid Roads' and 'Avoid Lakes' on the generator.\n"
+            "// Vegetation layer: one closed spline per forest polygon, with the\n"
+            "// forest generator for its type as a child (config/forests.py).\n"
+            "// THE TREES ARE NOT IN THIS FILE. A generator loads empty and plants\n"
+            "// its forest when Workbench rebuilds it: see SETUP_GUIDE.md, Phase 7.\n"
+            "// Scrub and heath have no generator yet and are outlines only.\n"
             "// Source data: Reference/osm_forests.geojson and features.json.\n"
         )
 
@@ -2191,19 +2202,43 @@ class EnfusionProjectGenerator:
             )
 
         child_block = ""
-        if child_prefab:
+        reference = generator_child_reference(child_prefab) if child_prefab else None
+        if reference:
+            # The generator hangs under its shape in an anonymous child
+            # block, in the form Workbench itself saves (contract §11.22):
+            #
+            #   SplineShapeEntity Forest_x {
+            #    coords …
+            #    Points { … }
+            #    {
+            #     ForestGeneratorEntity : "{GUID}Prefabs/WEGenerators/…et" {
+            #      coords 0 0 0
+            #     }
+            #    }
+            #   }
+            #
+            # Measured on 94 forests written this way (#308): every one
+            # loads as a live generator under its spline. It loads EMPTY:
+            # a generator builds only when Workbench calls OnShapeChanged.
+            cls, guid = reference
+            instance = self._render_prefab_instance(
+                cls=cls, guid=guid, path=child_prefab,
+            )
+            child_block = (
+                " {\n"
+                + "".join(f"  {line}\n" for line in instance.splitlines())
+                + " }\n"
+            )
+            self.generator_children[cls] = self.generator_children.get(cls, 0) + 1
+        elif child_prefab:
             # issue #198: this used to emit
             # ``${<addon GUID>}<path> { coords 0 0 0 }``. That reference
             # does not resolve in a .layer — Workbench creates no entity
             # and logs nothing — which is exactly how every building in
-            # every generated map was lost. KNOWN_FOREST_PREFABS and
-            # KNOWN_LAKE_PREFABS are both empty today, so no release has
-            # ever reached this branch; it is kept as a loud failure so
-            # that populating either catalogue cannot silently re-ship
-            # the same defect. To enable it, give the catalogue real
-            # per-file resource GUIDs + entity classes the way
-            # config/buildings.py::BUILDING_PREFAB_GUIDS does, then
-            # render the child through _render_prefab_instance.
+            # every generated map was lost. A catalogue entry without a
+            # per-file resource GUID (config/forests.py has them; the lake
+            # catalogue has none yet) is refused loudly rather than
+            # written as an unresolvable reference.
             logger.error(
                 "Child prefab %r requested for a closed spline, but "
                 "generator child prefabs have no verified resource GUID "
@@ -2235,6 +2270,19 @@ class EnfusionProjectGenerator:
                 )
         else:
             entity_name = f"{entity_prefix}_{index}"
+
+        if naming_kind == "Forest":
+            # For import_manifest.json. `generator_fq` is null for a type
+            # without a generator (scrub, heath): the spline is an outline.
+            self.forest_splines.append({
+                "entity": entity_name,
+                "layer": "vegetation",
+                "forest_type": (feature_properties or {}).get("forest_type"),
+                "generator_fq": (
+                    f"{{{reference[1]}}}{child_prefab}" if reference else None
+                ),
+                "point_count": len(local_points),
+            })
 
         return (
             f'SplineShapeEntity {entity_name} {{{comment_extra}\n'

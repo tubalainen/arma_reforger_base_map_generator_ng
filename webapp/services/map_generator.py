@@ -1907,11 +1907,13 @@ async def _run_pipeline(job: MapGenerationJob):
             sanitized_name,
             metadata,
             enfusion_gen.road_splines,
+            enfusion_gen.forest_splines,
         )
         if manifest_path:
             job.add_log(
                 f"Wrote import_manifest.json "
-                f"({len(enfusion_gen.road_splines)} road spline(s), schema v"
+                f"({len(enfusion_gen.road_splines)} road spline(s), "
+                f"{len(enfusion_gen.forest_splines)} forest spline(s), schema v"
                 f"{IMPORT_MANIFEST_SCHEMA_VERSION})",
                 "success",
             )

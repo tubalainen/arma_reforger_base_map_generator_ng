@@ -195,6 +195,40 @@
         }
       }
     },
+    "forests": {
+      "description": "Forest splines in vegetation.layer and the generator each carries. A generator in a layer is not a forest: it loads empty and plants its trees when Workbench rebuilds it.",
+      "type": "object",
+      "required": ["generator_entity_class", "spline_count", "generator_count", "trees_in_layer", "splines"],
+      "properties": {
+        "generator_entity_class": { "const": "ForestGeneratorEntity" },
+        "layer": { "type": "string" },
+        "spline_count": { "type": "integer", "minimum": 0 },
+        "generator_count": { "type": "integer", "minimum": 0 },
+        "trees_in_layer": {
+          "description": "false: the generators are written empty. An importer that builds them makes it true in the project, not in this file.",
+          "const": false
+        },
+        "splines": {
+          "description": "One entry per forest SplineShapeEntity written to vegetation.layer, named exactly as it appears there.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["entity", "generator_fq"],
+            "properties": {
+              "entity": { "type": "string", "minLength": 1 },
+              "layer": { "type": "string" },
+              "forest_type": { "type": ["string", "null"] },
+              "generator_fq": {
+                "description": "Fully-qualified {GUID}path.et of the ForestGeneratorEntity child written under the spline. null when the type has no generator (scrub, heath): the spline is an outline.",
+                "type": ["string", "null"],
+                "pattern": "^\\{[0-9A-F]{16}\\}.+\\.et$"
+              },
+              "point_count": { "type": "integer", "minimum": 0 }
+            }
+          }
+        }
+      }
+    },
     "verification": {
       "description": "Plain facts to re-read after importing and compare. Not named after any Workbench API's fields.",
       "type": "object",
@@ -206,6 +240,8 @@
         "heightmap_vertices": { "$ref": "#/$defs/axisPairInt" },
         "expected_mask_count": { "type": "integer", "minimum": 0 },
         "expected_road_spline_count": { "type": "integer", "minimum": 0 },
+        "expected_forest_spline_count": { "type": "integer", "minimum": 0 },
+        "expected_forest_generator_count": { "type": "integer", "minimum": 0 },
         "min_elevation_m": { "type": ["number", "null"] },
         "max_elevation_m": { "type": ["number", "null"] }
       }
