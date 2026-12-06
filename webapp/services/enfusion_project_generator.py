@@ -23,7 +23,7 @@ from typing import Optional
 import math
 
 from config.buildings import (
-    building_layer_y, building_prefab_reference,
+    BUILDING_PREFAB_ADDON, building_layer_y, building_prefab_reference,
 )
 from config.enfusion import (
     APP_VERSION,
@@ -213,6 +213,10 @@ class EnfusionProjectGenerator:
         # to the terrain, and split into `_partN` chunks. Only the generator
         # knows the names that really ended up in the layer file.
         self.road_splines: list[dict] = []
+        # Object pack key -> number of its prefabs written to a layer (#309).
+        # Filled by the buildings layer; the project's dependency list is
+        # derived from it, so an addon is required exactly when it is used.
+        self.object_pack_usage: dict[str, int] = {}
         # Reset on each `generate_all` so a generator reused across requests
         # never carries naming state forward — see _reset_naming_state().
         self._namer: Optional[EntityNamer] = None
@@ -325,13 +329,10 @@ class EnfusionProjectGenerator:
         if job:
             job.add_log("Generating addon project file...")
 
-        files = {}
-
-        # Project definition
-        files["addon.gproj"] = self._write_file(
-            output_dir / "addon.gproj",
-            self._generate_gproj()
-        )
+        # addon.gproj is written last (below): its dependency list depends
+        # on which object-pack prefabs the layers turn out to contain. The
+        # key is reserved here so the returned dict keeps its order.
+        files = {"addon.gproj": ""}
 
         # World file (empty in v1.5.0 — editor populates BSP + bounds on save)
         files["world.ent"] = self._write_file(
@@ -382,6 +383,12 @@ class EnfusionProjectGenerator:
         files["buildings.layer"] = self._write_file(
             layers_dir / "buildings.layer",
             self._generate_buildings_layer()
+        )
+
+        # Project definition, after the layers (see above).
+        files["addon.gproj"] = self._write_file(
+            output_dir / "addon.gproj",
+            self._generate_gproj()
         )
 
         # Mission header
@@ -452,16 +459,48 @@ class EnfusionProjectGenerator:
         ``PLATFORM_CONFIGS`` based on a guess at the .gproj schema; that
         block isn't present in any saved-by-editor file we've inspected, so
         v1.5.0 drops it.
+
+        Dependencies are the base game, plus the addon of every object pack
+        whose prefabs were written to a layer (#309), one GUID per line. A
+        project with two dependencies in exactly this form was opened by
+        Workbench 1.9.0.42 and resolved the pack's prefabs. An addon is
+        never listed "just in case": Workbench refuses to open a project
+        whose dependency it cannot find.
         """
+        dependencies = [ARMA_REFORGER_GUID] + [
+            dep["addon_guid"] for dep in self.object_pack_dependencies()
+        ]
+        lines = "\n".join(f'  "{guid}"' for guid in dependencies)
         return f'''GameProject {{
  ID "{self.map_name}"
  GUID "{self.project_guid}"
  TITLE "{self.map_name} - Generated Terrain"
  Dependencies {{
-  "{ARMA_REFORGER_GUID}"
+{lines}
  }}
 }}
 '''
+
+    def object_pack_dependencies(self) -> list[dict]:
+        """The object packs the written layers use, in a stable order: one
+        dict per pack with its name, addon id and GUID, the addon version
+        its catalogue was measured on, and how many buildings use it."""
+        from config.object_packs import OBJECT_PACKS
+
+        out = []
+        for key in sorted(self.object_pack_usage):
+            pack, count = OBJECT_PACKS.get(key), self.object_pack_usage[key]
+            if pack is None or count <= 0:
+                continue
+            out.append({
+                "key": pack.key,
+                "name": pack.name,
+                "addon_id": pack.addon_id,
+                "addon_guid": pack.addon_guid,
+                "measured_version": pack.measured_version,
+                "buildings": count,
+            })
+        return out
 
     def _generate_world_ent(self) -> str:
         """Generate world .ent file.
@@ -1174,6 +1213,9 @@ class EnfusionProjectGenerator:
             "//   BUILDING_SIZE_CLASSES  (category -> prefabs by footprint size)\n"
             "//   BUILDING_PREFAB_GUIDS  (path -> per-file resource GUID)\n"
             "//   BUILDING_PREFAB_CLASS  (path -> entity class)\n"
+            "//   BUILDING_PREFAB_ADDON  (path -> Workshop addon, when the prefab\n"
+            "//     is not the base game's; that addon is then a dependency in\n"
+            "//     addon.gproj and must be installed before the project opens)\n"
             "// and is rotated by `angles 0 <yaw> 0` (a compass bearing) so the\n"
             "// prefab's own long axis lies along the long side of the OSM\n"
             "// footprint's oriented bounding box, with the prefab's box\n"
@@ -1189,6 +1231,7 @@ class EnfusionProjectGenerator:
             "// Source data: Reference/osm_buildings.geojson and features.json.\n"
         )
 
+        self.object_pack_usage = {}
         if not self.transformer:
             return header + "// (Coordinate transformer unavailable — buildings cannot be placed.)\n"
         if not self.building_data:
@@ -1278,6 +1321,11 @@ class EnfusionProjectGenerator:
                 # offset by the same yaw the entity gets (terrain x = east,
                 # z = north).
                 coord_x, coord_z = placed.origin
+                pack_key = BUILDING_PREFAB_ADDON.get(prefab_path)
+                if pack_key:
+                    self.object_pack_usage[pack_key] = (
+                        self.object_pack_usage.get(pack_key, 0) + 1
+                    )
                 # #306: `coords` Y is a height above the terrain for a
                 # RELATIVE_Y prefab (most of them) and an altitude for the
                 # rest. Writing the altitude for all of them put every
