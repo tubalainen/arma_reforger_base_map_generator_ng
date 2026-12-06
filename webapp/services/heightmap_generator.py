@@ -1061,6 +1061,102 @@ def save_metadata(metadata: dict, output_path: str) -> str:
 # Main heightmap pipeline (composite)
 # ---------------------------------------------------------------------------
 
+def _seat_buildings_step(
+    elevation, buildings, transformer, metadata, cell_size_m,
+    road_features, road_mask, water_mask_union, job,
+):
+    """Step 5a of ``generate_heightmap``: level the ground under buildings
+    that need it. Returns ``(elevation, stats)``; ``stats`` is ``None`` when
+    the step did not run.
+
+    The step can only run on the warped terrain raster (it needs every
+    building's place on it), and like every step it must not take the job
+    down with it. A run without it must not ship the object pack's houses
+    either: they are modelled for a level plot and show daylight on almost
+    any other ground. So when the step does not run, or fails, every pack
+    building with less foundation than the base game's choice gets that
+    prefab back, and the run is flagged.
+    """
+    from services.building_pads import revert_object_pack, seat_buildings
+
+    if transformer is not None and metadata.get("warped_to_terrain"):
+        from config.buildings import BUILDING_PAD_STREET_HALF_WIDTH_PX
+        from config.roads import ROAD_STREET_CLASSES
+
+        try:
+            # Water keeps its shape. The water step also blends the shore for
+            # a few cells outside its mask (`transition_px=3`), and that bank
+            # belongs to the water too: read as natural ground it looks like
+            # a slope under every waterside building.
+            banks = None
+            if water_mask_union is not None and water_mask_union.any():
+                banks = ndimage.binary_dilation(water_mask_union, iterations=4)
+            # Streets keep their profile. Not `road_mask`: that is the
+            # corridor the road step smoothed, 10 m wide for every way down
+            # to a footpath, 30 % of a town. A driveway or a path is levelled
+            # with its plot.
+            streets = None
+            if road_mask is not None and road_mask.any():
+                pad_bbox = terrain_raster_bounds(metadata, transformer)
+                if pad_bbox:
+                    streets = rasterize_features_to_mask(
+                        road_features,
+                        elevation.shape[1], elevation.shape[0],
+                        pad_bbox,
+                        filter_tags={"highway": list(ROAD_STREET_CLASSES)},
+                        buffer_px=BUILDING_PAD_STREET_HALF_WIDTH_PX,
+                    ).astype(bool)
+            # The swaps `seat_buildings` makes are kept only if it finishes:
+            # it works on copies until then.
+            trial = [dict(building) for building in buildings]
+            seated, pad_stats = seat_buildings(
+                elevation, trial, transformer, cell_size_m,
+                protect_mask=banks, road_mask=streets,
+            )
+        except Exception:  # noqa: BLE001 - a failed step must not fail the job
+            logger.warning("Levelling the ground under buildings failed", exc_info=True)
+            if job:
+                job.add_log(
+                    "The ground under buildings could not be levelled; "
+                    "the heightmap is left as it was",
+                    "warning",
+                )
+        else:
+            for building, result in zip(buildings, trial):
+                building.clear()
+                building.update(result)
+            if job and pad_stats["levelled"]:
+                job.add_log(
+                    f"Levelled the ground under {pad_stats['levelled']} of "
+                    f"{pad_stats['considered']} buildings (largest cut "
+                    f"{pad_stats['max_cut_m']:.1f} m, largest fill "
+                    f"{pad_stats['max_fill_m']:.1f} m)"
+                )
+            if job and pad_stats.get("fell_back"):
+                job.add_log(
+                    f"{pad_stats['fell_back']} plot(s) could not be levelled for "
+                    "the object pack's house and got the base game's building"
+                )
+            if job and pad_stats["still_open"]:
+                job.add_log(
+                    f"{pad_stats['still_open']} building(s) still stand over "
+                    "ground lower than their foundation reaches",
+                    "warning",
+                )
+            return seated, pad_stats
+
+    reverted = revert_object_pack(buildings)
+    if reverted:
+        from services.degraded_run import mark as _mark_degraded
+
+        logger.warning(
+            f"Plots were not levelled: {reverted} object-pack building(s) "
+            "replaced by base-game buildings"
+        )
+        _mark_degraded(job, "building_pads_unavailable")
+    return elevation, None
+
+
 def generate_heightmap(
     dem_bytes: bytes,
     road_features: Optional[dict] = None,
@@ -1070,6 +1166,7 @@ def generate_heightmap(
     output_dir: Optional[Path] = None,
     job = None,
     transformer=None,
+    building_features: Optional[dict] = None,
 ) -> dict:
     """
     Main heightmap generation pipeline.
@@ -1084,6 +1181,9 @@ def generate_heightmap(
         target_resolution_m: Target resolution in metres
         output_dir: Directory for output files
         job: Optional MapGenerationJob for logging
+        building_features: ``extract_building_features`` result. With a
+            transformer, the ground is levelled under each building whose
+            foundation is too shallow for its plot (issue #309).
 
     Returns:
         Dict with heightmap data and metadata
@@ -1157,6 +1257,9 @@ def generate_heightmap(
         elevation, metadata = resample_dem(
             elevation, metadata, target_resolution_m, target_size,
         )
+
+    # Kept for step 5a: whether any road was drawn at all.
+    road_mask: np.ndarray | None = None
 
     # 3. Flatten roads
     if road_features and road_features.get("features"):
@@ -1301,6 +1404,19 @@ def generate_heightmap(
         job.progress = 55
     elevation = parallel_gaussian_filter(elevation, sigma=0.5)
 
+    # 5a. Level the ground under buildings with a shallow foundation (#309).
+    # After the roads, the water and the final smoothing pass: each of those
+    # is a blur that would tilt a pad again, and a pad that is not exactly
+    # flat is a wall hanging in the air. Only the datum shift (a constant)
+    # and the 16-bit encoding come after this.
+    pad_stats: dict | None = None
+    buildings = (building_features or {}).get("buildings")
+    if buildings:
+        elevation, pad_stats = _seat_buildings_step(
+            elevation, buildings, transformer, metadata, target_resolution_m,
+            road_features, road_mask, water_mask_union, job,
+        )
+
     # 5b. Re-datum the terrain so the lowest LAND point becomes world Y = 0
     # (issue #165). For a coastal map the lowest land is already ~0 m, so this
     # is a no-op and sea level still lines up with the engine ocean plane. For
@@ -1351,6 +1467,9 @@ def generate_heightmap(
     height_info["is_coastal_map"] = bool(is_coastal_map)
     height_info["absolute_min_elevation"] = absolute_min
     height_info["absolute_max_elevation"] = absolute_max
+    # #309: how much ground was moved to seat buildings, for the metadata.
+    if pad_stats is not None:
+        height_info["building_pads"] = pad_stats
 
     # 7. Export
     if job:

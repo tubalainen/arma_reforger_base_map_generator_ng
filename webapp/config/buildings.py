@@ -43,6 +43,7 @@ the changes and inform the next maintenance pass on this catalog.
 from __future__ import annotations
 
 import math
+import zlib
 
 # Path under the ArmaReforger data root where structure prefabs live.
 # All paths in KNOWN_BUILDING_PREFABS are relative to the addon root and
@@ -313,6 +314,83 @@ if set(BUILDING_PREFAB_RELATIVE_Y) != set(BUILDING_PREFAB_GUIDS):  # pragma: no 
     )
 
 
+# ---------------------------------------------------------------------------
+# Foundation depth, per prefab (issue #309)
+# ---------------------------------------------------------------------------
+# How far the prefab's own geometry reaches BELOW its origin, in metres: the
+# negated Y of ``IEntity.GetBounds`` mins, from the same Workbench probe as
+# the footprints (Tools and game 1.9.0.42, nothing saved). The engine stands
+# a building's origin on the terrain, so this is all the slope a building can
+# take before daylight shows under its downhill wall: the long cowshed has
+# 6 m of it, the shed 1.4 m. `services.building_pads` levels the ground under
+# a building only when the terrain falls further than this inside its box.
+#
+# A new prefab needs its own measurement -- there is deliberately no default,
+# because "unknown" read as "deep" is a floating house nobody is told about.
+BUILDING_PREFAB_FOUNDATION_M: dict[str, float] = {
+    "Prefabs/Structures/Houses/Village/"
+    "House_Village_E_1I01/House_Village_E_1I01.et": 4.37,
+    "Prefabs/Structures/Houses/Town/"
+    "House_Town_E_2I01/House_Town_E_2I01.et": 5.45,
+    "Prefabs/Structures/Houses/Villa/"
+    "Villa_E_2I01/Villa_E_2I01.et": 4.90,
+    "Prefabs/Structures/Cultural/Churches/"
+    "ChurchSmall_E_01/ChurchSmall_E_01.et": 1.94,
+    "Prefabs/Structures/Commercial/Shops/"
+    "ShopModern_E_01/ShopModern_E_01.et": 6.00,
+    "Prefabs/Structures/Industrial/Houses/"
+    "Office_E_01/Office_E_01.et": 6.00,
+    "Prefabs/Structures/Houses/Village/"
+    "HouseAddon_Garage_E_01/HouseAddon_Garage_E_01.et": 2.62,
+    "Prefabs/Structures/Agriculture/Barn/"
+    "Barn_E_03/Barn_E_03_closed.et": 2.84,
+    "Prefabs/Structures/Houses/Shed/"
+    "Shed_01/Shed_01.et": 1.41,
+    "Prefabs/Structures/Agriculture/CowShed/"
+    "CowShed_E_01/CowShed_E_01_short.et": 6.00,
+    "Prefabs/Structures/Agriculture/CowShed/"
+    "CowShed_E_01/CowShed_E_01_long.et": 6.00,
+    "Prefabs/Structures/Industrial/Houses/"
+    "FactoryHall_E_01/FactoryHall_E_01.et": 3.90,
+}
+
+if set(BUILDING_PREFAB_FOUNDATION_M) != set(BUILDING_PREFAB_GUIDS):  # pragma: no cover
+    raise RuntimeError(
+        "config.buildings: every prefab with a GUID needs a measured "
+        "BUILDING_PREFAB_FOUNDATION_M entry (issue #309): "
+        f"{sorted(set(BUILDING_PREFAB_FOUNDATION_M) ^ set(BUILDING_PREFAB_GUIDS))}"
+    )
+
+# Levelling under buildings (services.building_pads).
+#   CLEARANCE: how much of the foundation must stay in the ground. The pad is
+#     cut when the terrain inside the box falls below
+#     ``origin - foundation + clearance``.
+#   GROW: the pad is this much wider than the box on every side. The
+#     terrain between four vertices is interpolated from all four, and the
+#     farthest of them is up to sqrt(2) cells (2.83 m on the 2 m grid) from a
+#     point on the box's edge, so anything less leaves a turned building's
+#     corners on sloping ground.
+#   RING: outside the pad the ground returns to the natural terrain over at
+#     least RING metres, and over RING_PER_M metres per metre of cut or fill
+#     when that is more, so a deep pad gets a bank of about 1 in 4 and
+#     not a wall.
+#   MAX_CHANGE: a pad that would need more cut or fill than this anywhere
+#     under the building is not cut. That much fall inside one footprint is
+#     a cliff, a quarry face or a carved channel (#304), not a garden, and a
+#     terrace there is a worse lie than a gap. Counted and logged.
+BUILDING_PAD_CLEARANCE_M = 0.05
+BUILDING_PAD_MAX_CHANGE_M = 3.0
+BUILDING_PAD_GROW_M = 3.0
+BUILDING_PAD_RING_M = 6.0
+BUILDING_PAD_RING_PER_M = 4.0
+# A pad never rewrites a street (config.roads.ROAD_STREET_CLASSES): its centre
+# line plus this many heightmap vertices to each side, 6 m of carriageway at
+# 2 m per vertex. Narrower than the corridor the road step smooths, on
+# purpose: that corridor is 10 m wide for every way down to a footpath and
+# covered 30 % of a town, so that most houses stood partly "on a road".
+BUILDING_PAD_STREET_HALF_WIDTH_PX = 1
+
+
 def building_layer_y(path: str, terrain_altitude_m: float) -> float:
     """The Y to write in a building's layer ``coords`` (issue #306).
 
@@ -479,14 +557,218 @@ _FACTORY_HALL = (
 BUILDING_LARGE_STOCK: dict[str, tuple[str, ...]] = {
     "Building_Generic": (_COWSHED_SHORT, _FACTORY_HALL, _COWSHED_LONG),
 }
-del _SHED, _VILLAGE_HOUSE, _TOWN_HOUSE
-del _COWSHED_SHORT, _COWSHED_LONG, _FACTORY_HALL
 
 
-def _check_size_classes() -> None:
+# ---------------------------------------------------------------------------
+# Object pack: SFP Objects (issue #309)
+# ---------------------------------------------------------------------------
+# Swedish houses and a barn from the Workshop addon SFP Objects
+# (config.object_packs.SFP_OBJECTS), the default on Scandinavian maps. These
+# rows live in the same per-path tables as the base game's, because a path
+# is a path to the emitter, the leveller and the yaw: only the *catalogue*
+# (which prefab a category and size gets) differs per pack, further down.
+#
+# Provenance, addon version 0.0.17 on Tools and game 1.9.0.42: GUIDs from
+# the addon's own resourceDatabase.rdb; class, RELATIVE_Y, box, box centre
+# and foundation from the same Workbench probe as the base rows, validated
+# first on the 43 base-game prefabs of #214 (identical boxes). The raw
+# measurements are tests/fixtures/object_pack_sfp_objects.json and
+# test_object_pack_sfp.py holds every number below to them. All 350
+# non-editor prefabs of the addon were measured; these ten are the ones a
+# building footprint can sensibly become. Looked at in Workbench before
+# being catalogued, which is why three measured candidates are NOT here:
+#   - Military/Polebarn/sfpro_storage_build_*: a roof on poles, no walls.
+#   - Commercial/.../ShopModern__Konditori_E_01: the base game's shop with
+#     a sign reading "Ekens Konditori & Cafe". One named cafe is charming;
+#     every shop, school and hospital of a map being that cafe is not.
+#   - Commercial/PostOffice/Postoffice_01: a base-game style house with a
+#     letter box. Nothing in OSM's building tag asks for it.
+#
+# The two House04 rows are the *_Front variants (porch and steps on the long
+# side). Their own box is the house alone; the porch is a child. They are
+# catalogued with the box of the house AND its children, so the pad and the
+# footprint match include the steps. For the other rows the children add
+# nothing (House01) or only loose props (the cottage, the barn), and the
+# entity's own box is used, as for every base-game row.
+_SFP_VILLA = "Prefabs/Structures/Houses/Wooden/House01/sfp_house_01_{}.et"
+_SFP_VILLA_RED = _SFP_VILLA.format("Red")
+_SFP_HOUSE04 = "Prefabs/Structures/Houses/Wooden/House04/House_House04_Front.et"
+_SFP_HOUSE04_YELLOW = (
+    "Prefabs/Structures/Houses/Wooden/House04/House_House04_Yellow_Front.et"
+)
+_SFP_COTTAGE = "Prefabs/Structures/Houses/BIS_Retex/SFP_Retex_House_Wooden_E_1I01.et"
+_SFP_BARN = (
+    "Prefabs/Structures/Agriculture/Hayloft/Hayloft_E_01/Hayloft_E_01_wood_red.et"
+)
+
+_SFP_GUIDS: dict[str, str] = {
+    _SFP_VILLA.format("Red"): "F741E521AEB0F5BC",
+    _SFP_VILLA.format("Yellow"): "1751F154D8BDE41A",
+    _SFP_VILLA.format("White"): "0BBDF62DB4A455E6",
+    _SFP_VILLA.format("Blue"): "23177170A77520D7",
+    _SFP_VILLA.format("Gray"): "67054134BD66DAFB",
+    _SFP_VILLA.format("Pink"): "C86A30107543444D",
+    _SFP_HOUSE04: "E2F24CD90A1B318E",
+    _SFP_HOUSE04_YELLOW: "654180351AA8FFD1",
+    _SFP_COTTAGE: "95D7BF3F047C9D4D",
+    _SFP_BARN: "33DBEC09C88FF5A7",
+}
+# path -> (width X, depth Z), (box centre x, z), foundation; all metres.
+_SFP_GEOMETRY: dict[str, tuple[tuple[float, float], tuple[float, float], float]] = {
+    **{
+        _SFP_VILLA.format(colour): ((10.8, 15.9), (2.77, -0.04), 0.15)
+        for colour in ("Red", "Yellow", "White", "Blue", "Gray", "Pink")
+    },
+    _SFP_HOUSE04: ((12.5, 11.5), (0.06, -1.93), 0.77),
+    _SFP_HOUSE04_YELLOW: ((12.5, 11.5), (0.06, -1.93), 0.77),
+    _SFP_COTTAGE: ((13.5, 7.1), (0.86, -0.03), 1.93),
+    _SFP_BARN: ((24.9, 18.7), (0.12, 0.04), 6.00),
+}
+
+# Which addon a prefab comes from: path -> config.object_packs key. A path
+# that is not here is the base game's. The project generator adds a pack's
+# addon to the dependency list when, and only when, it writes such a path.
+BUILDING_PREFAB_ADDON: dict[str, str] = {path: "sfp_objects" for path in _SFP_GUIDS}
+
+for _path, _guid in _SFP_GUIDS.items():
+    _size, _centre, _foundation = _SFP_GEOMETRY[_path]
+    BUILDING_PREFAB_GUIDS[_path] = _guid
+    # Measured, not defaulted: all ten came back as this class. (The pack
+    # also holds GenericEntity buildings with absolute Y; a row for one of
+    # those must say so here and in BUILDING_PREFAB_RELATIVE_Y.)
+    BUILDING_PREFAB_CLASS[_path] = "SCR_DestructibleBuildingEntity"
+    BUILDING_PREFAB_RELATIVE_Y[_path] = True
+    BUILDING_PREFAB_FOOTPRINT_M[_path] = _size
+    BUILDING_PREFAB_CENTRE_M[_path] = _centre
+    BUILDING_PREFAB_FOUNDATION_M[_path] = _foundation
+del _path, _guid, _size, _centre, _foundation
+
+# The pack's catalogue: what replaces the base tables above when a map is
+# generated with the pack. A category that is not named keeps the base
+# game's prefab, so the church, the shop, the office, the garage, the shed
+# and the apartment block of a Swedish map are still Everon's.
+#
+#   Building_Generic   shed | cottage 96 m² | House04 143 m² | villa 172 m²
+#                      then the large stock, now led by the red barn
+#   Building_House     cottage | House04 | villa      (default: House04)
+#   Building_Residential  the same ladder             (default: villa)
+#   Building_Barn      base barn 130 m² | red barn 467 m²
+#
+# Cuts are geometric means as before: 30 | 117 | 157 m² for a generic
+# building, and sqrt(172 * 467) = 283 m² up to the large stock.
+PACK_BUILDING_PREFABS: dict[str, dict[str, str]] = {
+    "sfp_objects": {
+        "Building_House": _SFP_HOUSE04,
+        "Building_Residential": _SFP_VILLA_RED,
+        "Building_Generic": _SFP_HOUSE04,
+    },
+}
+PACK_BUILDING_SIZE_CLASSES: dict[str, dict[str, tuple[str, ...]]] = {
+    "sfp_objects": {
+        "Building_Generic": (_SHED, _SFP_COTTAGE, _SFP_HOUSE04, _SFP_VILLA_RED),
+        "Building_House": (_SFP_COTTAGE, _SFP_HOUSE04, _SFP_VILLA_RED),
+        "Building_Residential": (_SFP_COTTAGE, _SFP_HOUSE04, _SFP_VILLA_RED),
+        "Building_Barn": (KNOWN_BUILDING_PREFABS["Building_Barn"], _SFP_BARN),
+    },
+}
+PACK_BUILDING_LARGE_STOCK: dict[str, dict[str, tuple[str, ...]]] = {
+    "sfp_objects": {
+        "Building_Generic": (
+            _SFP_BARN, _COWSHED_SHORT, _FACTORY_HALL, _COWSHED_LONG,
+        ),
+    },
+}
+
+# Colour and trim variants of one model: the catalogue names one member (the
+# key) and a building gets one of the tuple, chosen by a stable hash of its
+# OSM id, so a street is not one colour and a regenerated map is the same
+# map. Weights are by repetition. The mix is a judgement, not a measurement:
+# falu red leads, white and yellow follow, as on a Swedish street.
+BUILDING_PREFAB_VARIANTS: dict[str, tuple[str, ...]] = {
+    _SFP_VILLA_RED: (
+        *(_SFP_VILLA.format("Red"),) * 6,
+        *(_SFP_VILLA.format("White"),) * 3,
+        *(_SFP_VILLA.format("Yellow"),) * 3,
+        *(_SFP_VILLA.format("Gray"),) * 2,
+        _SFP_VILLA.format("Blue"),
+        _SFP_VILLA.format("Pink"),
+    ),
+    _SFP_HOUSE04: (_SFP_HOUSE04, _SFP_HOUSE04, _SFP_HOUSE04_YELLOW),
+}
+
+
+def building_catalogue(pack: str | None = None) -> tuple[
+    dict[str, str], dict[str, tuple[str, ...]], dict[str, tuple[str, ...]],
+]:
+    """``(category defaults, size classes, large stock)`` for a map generated
+    with ``pack`` (a ``config.object_packs`` key), or the base game's for
+    ``None`` and for a key no catalogue exists for."""
+    if not pack or pack not in PACK_BUILDING_PREFABS:
+        return KNOWN_BUILDING_PREFABS, BUILDING_SIZE_CLASSES, BUILDING_LARGE_STOCK
+    return (
+        {**KNOWN_BUILDING_PREFABS, **PACK_BUILDING_PREFABS[pack]},
+        {**BUILDING_SIZE_CLASSES, **PACK_BUILDING_SIZE_CLASSES.get(pack, {})},
+        {**BUILDING_LARGE_STOCK, **PACK_BUILDING_LARGE_STOCK.get(pack, {})},
+    )
+
+
+def building_variant(path: str | None, variant_key: object = None) -> str | None:
+    """One of ``path``'s colour/trim variants, picked by ``variant_key``
+    (the building's OSM id); ``path`` itself when it has none or no key."""
+    variants = BUILDING_PREFAB_VARIANTS.get(path or "")
+    if not variants or variant_key is None or variant_key == "":
+        return path
+    return variants[zlib.crc32(str(variant_key).encode("utf-8")) % len(variants)]
+
+
+def _check_measured_rows() -> None:
+    """Import-time invariant: every GUID'd path, base game or pack, carries
+    the whole measured row. A missing value is never a default."""
+    paths = set(BUILDING_PREFAB_GUIDS)
+    for name, table in (
+        ("BUILDING_PREFAB_CLASS", BUILDING_PREFAB_CLASS),
+        ("BUILDING_PREFAB_RELATIVE_Y", BUILDING_PREFAB_RELATIVE_Y),
+        ("BUILDING_PREFAB_FOOTPRINT_M", BUILDING_PREFAB_FOOTPRINT_M),
+        ("BUILDING_PREFAB_CENTRE_M", BUILDING_PREFAB_CENTRE_M),
+        ("BUILDING_PREFAB_FOUNDATION_M", BUILDING_PREFAB_FOUNDATION_M),
+    ):
+        if set(table) != paths:  # pragma: no cover - import-time invariant
+            raise RuntimeError(
+                f"config.buildings: {name} and BUILDING_PREFAB_GUIDS disagree "
+                f"on {sorted(set(table) ^ paths)}"
+            )
+    for rep, variants in BUILDING_PREFAB_VARIANTS.items():
+        if rep not in variants:  # pragma: no cover
+            raise RuntimeError(f"config.buildings: {rep} is not among its own variants")
+        for path in variants:
+            if path not in paths:  # pragma: no cover
+                raise RuntimeError(f"config.buildings: variant {path} has no measured row")
+            if (BUILDING_PREFAB_FOOTPRINT_M[path] != BUILDING_PREFAB_FOOTPRINT_M[rep]
+                    or BUILDING_PREFAB_ADDON.get(path) != BUILDING_PREFAB_ADDON.get(rep)):  # pragma: no cover
+                raise RuntimeError(
+                    f"config.buildings: variant {path} is not the same size "
+                    f"and addon as {rep}; it needs its own rung"
+                )
+
+
+_check_measured_rows()
+
+
+def _check_size_classes(pack: str | None = None) -> None:
     """Import-time invariant: a size class may only offer a prefab that is
     measured, has a verified GUID, and includes its category's own default
-    (so the tag's prefab is always still reachable)."""
+    (so the tag's prefab is always still reachable). Checked for the base
+    catalogue and for every pack's."""
+    KNOWN_BUILDING_PREFABS, BUILDING_SIZE_CLASSES, BUILDING_LARGE_STOCK = (
+        building_catalogue(pack)
+    )
+    for path in KNOWN_BUILDING_PREFABS.values():
+        owner = BUILDING_PREFAB_ADDON.get(path)
+        if path not in BUILDING_PREFAB_GUIDS or owner not in (None, pack):  # pragma: no cover
+            raise RuntimeError(
+                f"config.buildings: catalogue {pack!r} names {path}, which "
+                "has no measured row or belongs to another addon"
+            )
     for category, group in BUILDING_LARGE_STOCK.items():
         if category not in BUILDING_SIZE_CLASSES:  # pragma: no cover
             raise RuntimeError(
@@ -523,6 +805,9 @@ def _check_size_classes() -> None:
 
 
 _check_size_classes()
+for _pack in PACK_BUILDING_PREFABS:
+    _check_size_classes(_pack)
+del _pack
 
 
 def prefab_footprint_m2(path: str) -> float | None:
@@ -564,6 +849,8 @@ def select_building_prefab(
     category: str | None,
     footprint_m2: float | None,
     footprint_sides: tuple[float, float] | None = None,
+    pack: str | None = None,
+    variant_key: object = None,
 ) -> str | None:
     """Prefab path for a building, by its category **and** its size.
 
@@ -575,11 +862,29 @@ def select_building_prefab(
     prefab closest in shape. All other categories, and any building whose
     size is unknown (0, negative, NaN), get the category's catalogued prefab
     exactly as ``validate_building_prefab`` returns it.
+
+    ``pack`` (a ``config.object_packs`` key) selects that pack's catalogue
+    over the base game's (#309). ``variant_key`` (the building's OSM id)
+    then picks one of the chosen model's colour variants, the same one every
+    run; without it the catalogued member itself is returned.
     """
-    default = validate_building_prefab(category)
+    return building_variant(
+        _select_catalogued(category, footprint_m2, footprint_sides, pack),
+        variant_key,
+    )
+
+
+def _select_catalogued(
+    category: str | None,
+    footprint_m2: float | None,
+    footprint_sides: tuple[float, float] | None,
+    pack: str | None,
+) -> str | None:
+    known, ladders, large = building_catalogue(pack)
+    default = known.get(category) if category else None
     if default is None:
         return None
-    ladder = BUILDING_SIZE_CLASSES.get(category or "")
+    ladder = ladders.get(category or "")
     if not ladder:
         return default
     try:
@@ -588,7 +893,7 @@ def select_building_prefab(
         return default
     if not math.isfinite(size) or size <= 0:
         return default
-    group = BUILDING_LARGE_STOCK.get(category or "", ())
+    group = large.get(category or "", ())
     rungs: list[tuple[float, str | None]] = [
         (prefab_footprint_m2(path), path) for path in ladder
     ]
@@ -645,6 +950,21 @@ def building_yaw_deg(path: str | None, bearing_deg: float) -> float:
     return round((float(bearing_deg) - offset) % 180.0, 2) % 180.0
 
 
+def written_yaw_deg(rotation_deg: float | None) -> float:
+    """The yaw a building actually gets in the layer.
+
+    The emitter writes ``angles 0 <yaw> 0`` to two decimals and leaves the
+    line out for a building that is within 0.05 degrees of north-aligned
+    (the convention in shipped layers), which the engine reads as yaw 0.
+    Everything that has to agree with the placed building (the box-centre
+    shift of #302, the levelled pad of #309) uses this, not the raw value.
+    """
+    yaw = float(rotation_deg or 0.0)
+    if abs(yaw) <= 0.05:
+        return 0.0
+    return round(yaw, 2)
+
+
 def local_to_world(x: float, z: float, yaw_deg: float) -> tuple[float, float]:
     """A vector in a prefab's own (x, z) frame, as (east, north) metres once
     the prefab is placed with ``angles 0 <yaw_deg> 0``.
@@ -655,6 +975,14 @@ def local_to_world(x: float, z: float, yaw_deg: float) -> tuple[float, float]:
     t = math.radians(float(yaw_deg))
     c, s = math.cos(t), math.sin(t)
     return x * c + z * s, -x * s + z * c
+
+
+def world_to_local(east: float, north: float, yaw_deg: float) -> tuple[float, float]:
+    """Inverse of ``local_to_world``: an (east, north) vector in the placed
+    prefab's own (x, z) frame."""
+    t = math.radians(float(yaw_deg))
+    c, s = math.cos(t), math.sin(t)
+    return east * c - north * s, east * s + north * c
 
 
 def prefab_placement_offset(path: str | None, yaw_deg: float) -> tuple[float, float]:
@@ -679,10 +1007,12 @@ def building_prefab_reference(path: str | None) -> tuple[str, str] | None:
     guid = BUILDING_PREFAB_GUIDS.get(path)
     if not guid:
         return None
-    return BUILDING_PREFAB_CLASS.get(path, "SCR_DestructibleBuildingEntity"), guid
+    # The class is measured per path (`_check_measured_rows`); there is no
+    # default, because the SFP pack alone has two building classes.
+    return BUILDING_PREFAB_CLASS[path], guid
 
 
-def validate_building_prefab(category: str | None) -> str | None:
+def validate_building_prefab(category: str | None, pack: str | None = None) -> str | None:
     """
     Look up the verified Enfusion prefab path for a building category.
 
@@ -696,4 +1026,4 @@ def validate_building_prefab(category: str | None) -> str | None:
     """
     if not category:
         return None
-    return KNOWN_BUILDING_PREFABS.get(category)
+    return building_catalogue(pack)[0].get(category)

@@ -85,8 +85,14 @@ class ResourceDatabaseError(RuntimeError):
     """The file is not a resource database this parser understands."""
 
 
-def parse_rdb(rdb_path: Path | str) -> dict[str, str]:
-    """Return ``{path: GUID}`` for every file in a ``resourceDatabase.rdb``."""
+def parse_rdb_entries(rdb_path: Path | str) -> dict[str, str]:
+    """``{path: GUID}`` for every file in any ``resourceDatabase.rdb``.
+
+    The format reader on its own, for a database that is not the base
+    game's (a Workshop addon's has a few hundred entries and no terrain
+    prefab). It cannot tell a changed format from a small addon, so the
+    caller has to assert that what it looks for is present.
+    """
     blob = Path(rdb_path).read_bytes()
     if blob[:4] != b"FORM" or blob[8:12] != b"RDBC":
         raise ResourceDatabaseError(
@@ -107,6 +113,13 @@ def parse_rdb(rdb_path: Path | str) -> dict[str, str]:
             continue
         (guid,) = struct.unpack("<Q", match.group(3))
         files[path.decode("ascii")] = f"{guid:016X}"
+    return files
+
+
+def parse_rdb(rdb_path: Path | str) -> dict[str, str]:
+    """Return ``{path: GUID}`` for every file in the base game's
+    ``resourceDatabase.rdb``, refusing a result that does not look like it."""
+    files = parse_rdb_entries(rdb_path)
 
     if len(files) < _MIN_FILE_ENTRIES:
         raise ResourceDatabaseError(
@@ -192,9 +205,13 @@ def collect_config_references() -> dict[str, str | None]:
     # Every GUID'd building path, not only the category defaults: since
     # #214/#293 the size ladders offer prefabs that are no category's
     # default (Shed_01 for building=yes, the cowsheds, the factory hall).
-    for path in set(buildings.KNOWN_BUILDING_PREFABS.values()) | set(
+    #
+    # Object-pack rows (#309) are left out: they are a Workshop addon's
+    # resources, not the game's, and are pinned to their own database
+    # snapshot by test_object_pack_sfp.py.
+    for path in (set(buildings.KNOWN_BUILDING_PREFABS.values()) | set(
         buildings.BUILDING_PREFAB_GUIDS
-    ):
+    )) - set(buildings.BUILDING_PREFAB_ADDON):
         resolved = buildings.building_prefab_reference(path)
         add(path, resolved[1] if resolved else None)
 

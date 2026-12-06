@@ -304,6 +304,7 @@ def extract_building_features(
     building_data: dict,
     country_code: str = "UNKNOWN",
     job = None,
+    object_pack: str | None = None,
 ) -> dict:
     """
     Process building footprints for Enfusion object placement.
@@ -314,6 +315,9 @@ def extract_building_features(
     Args:
         building_data: GeoJSON FeatureCollection of buildings
         country_code: For country-specific building style rules
+        object_pack: a ``config.object_packs`` key. Buildings then come from
+            that pack's catalogue where it has one for the category (#309);
+            ``None`` is the base game only.
 
     Returns:
         Processed building data with prefab mapping
@@ -422,7 +426,8 @@ def extract_building_features(
         # fabricating a path that fails to resolve in Workbench.
         from config.buildings import building_yaw_deg, select_building_prefab
         validated_prefab = select_building_prefab(
-            prefab_category, footprint_bbox, (box_long, box_short)
+            prefab_category, footprint_bbox, (box_long, box_short),
+            pack=object_pack, variant_key=props.get("osm_id"),
         )
         # The yaw that lays this prefab's own long axis along the
         # footprint's long side (#294): prefabs differ, some are long along
@@ -505,7 +510,9 @@ def _footprint_box(poly_m) -> tuple[float, float, float, float]:
     return float(envelope.area), max(a, b), min(a, b), bearing % 180.0
 
 
-def extract_all_features(osm_data: dict, country_code: str, job = None) -> dict:
+def extract_all_features(
+    osm_data: dict, country_code: str, job = None, buildings: dict | None = None,
+) -> dict:
     """
     Extract all features from OSM data.
 
@@ -513,6 +520,10 @@ def extract_all_features(osm_data: dict, country_code: str, job = None) -> dict:
         osm_data: Dict with roads, water, forests, buildings, land_use
         country_code: ISO country code
         job: Optional MapGenerationJob for logging
+        buildings: an ``extract_building_features`` result to reuse. The
+            pipeline extracts buildings before the heightmap (issue #309)
+            and passes them back in here, so they are not extracted twice
+            and the layer places the buildings the ground was levelled for.
 
     Returns:
         Dict with all extracted features
@@ -525,9 +536,10 @@ def extract_all_features(osm_data: dict, country_code: str, job = None) -> dict:
         job.add_log("Extracting forest features...")
     forests = extract_forest_features(osm_data.get("forests", {}), country_code, job)
 
-    if job:
-        job.add_log("Extracting building features...")
-    buildings = extract_building_features(osm_data.get("buildings", {}), country_code, job)
+    if buildings is None:
+        if job:
+            job.add_log("Extracting building features...")
+        buildings = extract_building_features(osm_data.get("buildings", {}), country_code, job)
 
     summary = {
         "lakes": water["stats"].get("lakes", 0),

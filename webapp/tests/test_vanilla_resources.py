@@ -89,9 +89,17 @@ class TestSnapshotIsUsable:
 
         references = vr.collect_config_references()
         with_guid = {p for p, g in references.items() if g}
+        # Base-game building rows only: object-pack rows (#309) belong to a
+        # Workshop addon's database, checked in test_object_pack_sfp.py.
+        base_buildings = set(buildings.BUILDING_PREFAB_GUIDS) - set(
+            buildings.BUILDING_PREFAB_ADDON
+        )
+        assert len(base_buildings) == 12
+        assert base_buildings <= with_guid
+        assert not set(buildings.BUILDING_PREFAB_ADDON) & set(references)
         assert len(with_guid) >= (
             len(enfusion.WORLD_PREFAB_GUIDS)
-            + len(buildings.BUILDING_PREFAB_GUIDS)
+            + len(base_buildings)
             + len(roads.PREFAB_GUIDS)
         )
         assert enfusion.WORLD_PREFABS["terrain"] in with_guid

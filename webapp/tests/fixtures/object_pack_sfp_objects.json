@@ -1,0 +1,262 @@
+{
+ "addon": {
+  "name": "SFP Objects",
+  "id": "SFPObjects",
+  "guid": "5D54C511D0AF8D9B",
+  "version": "0.0.17",
+  "measured_with": "Arma Reforger Tools 1.9.0.42"
+ },
+ "note": "Measured by a Workbench plugin: CreateEntity(prefab) at yaw 0, IEntity.GetBounds (own box) and the union of the world bounds of the entity and its children (tree box), GetFlags for RELATIVE_Y, the entity source's class. GUIDs from the addon's resourceDatabase.rdb. Nothing was saved.",
+ "prefabs": {
+  "Prefabs/Structures/Agriculture/Hayloft/Hayloft_E_01/Hayloft_E_01_wood_red.et": {
+   "guid": "33DBEC09C88FF5A7",
+   "class": "SCR_DestructibleBuildingEntity",
+   "relative_y": true,
+   "mins": [
+    -12.345,
+    -6.0,
+    -9.313
+   ],
+   "maxs": [
+    12.59,
+    12.233,
+    9.393
+   ],
+   "tree_mins": [
+    -12.346,
+    -6.003,
+    -15.957
+   ],
+   "tree_maxs": [
+    12.591,
+    12.234,
+    15.894
+   ]
+  },
+  "Prefabs/Structures/Houses/BIS_Retex/SFP_Retex_House_Wooden_E_1I01.et": {
+   "guid": "95D7BF3F047C9D4D",
+   "class": "SCR_DestructibleBuildingEntity",
+   "relative_y": true,
+   "mins": [
+    -5.889,
+    -1.928,
+    -3.597
+   ],
+   "maxs": [
+    7.609,
+    8.388,
+    3.532
+   ],
+   "tree_mins": [
+    -5.89,
+    -2.857,
+    -3.598
+   ],
+   "tree_maxs": [
+    7.61,
+    8.389,
+    6.135
+   ]
+  },
+  "Prefabs/Structures/Houses/Wooden/House01/sfp_house_01_Blue.et": {
+   "guid": "23177170A77520D7",
+   "class": "SCR_DestructibleBuildingEntity",
+   "relative_y": true,
+   "mins": [
+    -2.617,
+    -0.147,
+    -8.006
+   ],
+   "maxs": [
+    8.159,
+    7.805,
+    7.926
+   ],
+   "tree_mins": [
+    -2.618,
+    -0.148,
+    -8.007
+   ],
+   "tree_maxs": [
+    8.16,
+    8.636,
+    7.927
+   ]
+  },
+  "Prefabs/Structures/Houses/Wooden/House01/sfp_house_01_Gray.et": {
+   "guid": "67054134BD66DAFB",
+   "class": "SCR_DestructibleBuildingEntity",
+   "relative_y": true,
+   "mins": [
+    -2.617,
+    -0.147,
+    -8.006
+   ],
+   "maxs": [
+    8.159,
+    7.805,
+    7.926
+   ],
+   "tree_mins": [
+    -2.618,
+    -0.148,
+    -8.007
+   ],
+   "tree_maxs": [
+    8.16,
+    8.636,
+    7.927
+   ]
+  },
+  "Prefabs/Structures/Houses/Wooden/House01/sfp_house_01_Pink.et": {
+   "guid": "C86A30107543444D",
+   "class": "SCR_DestructibleBuildingEntity",
+   "relative_y": true,
+   "mins": [
+    -2.617,
+    -0.147,
+    -8.006
+   ],
+   "maxs": [
+    8.159,
+    7.805,
+    7.926
+   ],
+   "tree_mins": [
+    -2.618,
+    -0.148,
+    -8.007
+   ],
+   "tree_maxs": [
+    8.16,
+    8.636,
+    7.927
+   ]
+  },
+  "Prefabs/Structures/Houses/Wooden/House01/sfp_house_01_Red.et": {
+   "guid": "F741E521AEB0F5BC",
+   "class": "SCR_DestructibleBuildingEntity",
+   "relative_y": true,
+   "mins": [
+    -2.617,
+    -0.147,
+    -8.006
+   ],
+   "maxs": [
+    8.159,
+    7.805,
+    7.926
+   ],
+   "tree_mins": [
+    -2.618,
+    -0.148,
+    -8.007
+   ],
+   "tree_maxs": [
+    8.16,
+    8.636,
+    7.927
+   ]
+  },
+  "Prefabs/Structures/Houses/Wooden/House01/sfp_house_01_White.et": {
+   "guid": "0BBDF62DB4A455E6",
+   "class": "SCR_DestructibleBuildingEntity",
+   "relative_y": true,
+   "mins": [
+    -2.617,
+    -0.147,
+    -8.006
+   ],
+   "maxs": [
+    8.159,
+    7.805,
+    7.926
+   ],
+   "tree_mins": [
+    -2.618,
+    -0.148,
+    -8.007
+   ],
+   "tree_maxs": [
+    8.16,
+    8.636,
+    7.927
+   ]
+  },
+  "Prefabs/Structures/Houses/Wooden/House01/sfp_house_01_Yellow.et": {
+   "guid": "1751F154D8BDE41A",
+   "class": "SCR_DestructibleBuildingEntity",
+   "relative_y": true,
+   "mins": [
+    -2.617,
+    -0.147,
+    -8.006
+   ],
+   "maxs": [
+    8.159,
+    7.805,
+    7.926
+   ],
+   "tree_mins": [
+    -2.618,
+    -0.148,
+    -8.007
+   ],
+   "tree_maxs": [
+    8.16,
+    8.636,
+    7.927
+   ]
+  },
+  "Prefabs/Structures/Houses/Wooden/House04/House_House04_Front.et": {
+   "guid": "E2F24CD90A1B318E",
+   "class": "SCR_DestructibleBuildingEntity",
+   "relative_y": true,
+   "mins": [
+    -6.176,
+    -0.768,
+    -4.7
+   ],
+   "maxs": [
+    6.293,
+    7.592,
+    3.815
+   ],
+   "tree_mins": [
+    -6.177,
+    -0.769,
+    -7.668
+   ],
+   "tree_maxs": [
+    6.294,
+    8.042,
+    3.816
+   ]
+  },
+  "Prefabs/Structures/Houses/Wooden/House04/House_House04_Yellow_Front.et": {
+   "guid": "654180351AA8FFD1",
+   "class": "SCR_DestructibleBuildingEntity",
+   "relative_y": true,
+   "mins": [
+    -6.176,
+    -0.768,
+    -4.7
+   ],
+   "maxs": [
+    6.293,
+    7.592,
+    3.815
+   ],
+   "tree_mins": [
+    -6.177,
+    -0.769,
+    -7.668
+   ],
+   "tree_maxs": [
+    6.294,
+    8.042,
+    3.816
+   ]
+  }
+ }
+}

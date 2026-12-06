@@ -83,6 +83,12 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "satellite image came from {source} instead, which is much coarser. "
         "Regenerate to try the orthophoto again.",
     ),
+    "building_pads_unavailable": (
+        "Plots were not levelled: base-game houses used — regenerate",
+        "The step that levels the ground under buildings did not run, so the "
+        "regional houses, which need a level plot, were replaced by the base "
+        "game's buildings. Regenerate to try again.",
+    ),
     "elevation_fallback": (
         "Heightmap is 30 m data, not the national model",
         "{source} did not return data, so the heightmap was built from 30 m "
