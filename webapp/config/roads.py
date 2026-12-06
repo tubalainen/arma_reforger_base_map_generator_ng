@@ -393,6 +393,15 @@ ROAD_CLASS_RANK: dict[str, int] = {
 }
 ROAD_RANK_DEFAULT = 8
 
+# Streets and roads proper: everything more important than a service way.
+# These keep the profile the heightmap gave them when the ground under a
+# building is levelled (#309). A service way, track or path is a driveway, a
+# yard or the walk to the door: it belongs to the plot and is levelled with it.
+ROAD_STREET_CLASSES: tuple[str, ...] = tuple(
+    road_class for road_class, rank in ROAD_CLASS_RANK.items()
+    if rank < ROAD_CLASS_RANK["service"]
+)
+
 # A road end this close to a more important road is treated as a junction and
 # snapped onto that road's exact vertex, so the two splines share a coordinate
 # and leave no seam. Wide enough to cover OSM geometry noise, narrow enough not

@@ -30,6 +30,8 @@ if str(WEBAPP_DIR) not in sys.path:
 from config.buildings import (  # noqa: E402
     BUILDING_PAD_CLEARANCE_M,
     BUILDING_PAD_GROW_M,
+    BUILDING_PAD_MAX_CHANGE_M,
+    BUILDING_PREFAB_ADDON,
     BUILDING_PREFAB_CENTRE_M,
     BUILDING_PREFAB_FOOTPRINT_M,
     BUILDING_PREFAB_FOUNDATION_M,
@@ -40,7 +42,9 @@ from config.buildings import (  # noqa: E402
     written_yaw_deg,
 )
 from services import building_pads  # noqa: E402
-from services.building_pads import level_building_pads, place_building  # noqa: E402
+from services.building_pads import (  # noqa: E402
+    level_building_pads, place_building, seat_buildings,
+)
 
 CELL = 2.0
 SIZE = 385                       # vertices per side: a 768 m terrain
@@ -192,12 +196,11 @@ def test_the_trigger_is_the_measured_foundation_minus_the_clearance(monkeypatch)
     ground = _slope(0.05)
     building = _building(VILLAGE_HOUSE, 200, 200)
     placed = place_building(building, _Transformer())
-    rows, cols, dist = building_pads._distance_to_box(
+    rows, cols, _, under = building_pads._box_fields(
         placed, placed.half_size,
         building_pads._window(placed, 20.0, CELL, SIZE, SIZE), CELL, SIZE,
     )
-    core_low = ground[rows, cols][dist <= BUILDING_PAD_GROW_M].min()
-    drop = _height_at(ground, *placed.origin) - core_low
+    drop = _height_at(ground, *placed.origin) - ground[rows, cols][under].min()
     assert drop > 0.2
 
     monkeypatch.setitem(BUILDING_PREFAB_FOUNDATION_M, VILLAGE_HOUSE,
@@ -384,6 +387,257 @@ def test_no_buildings_returns_the_same_array():
     for buildings in (None, []):
         out, stats = level_building_pads(ground, buildings, _Transformer(), CELL)
         assert out is ground and stats["levelled"] == 0
+
+
+# --- the promise: no building ends with more daylight than it had -----------
+
+VILLA = "Prefabs/Structures/Houses/Wooden/House01/sfp_house_01_Red.et"
+HOUSE04 = "Prefabs/Structures/Houses/Wooden/House04/House_House04_Front.et"
+COTTAGE = "Prefabs/Structures/Houses/BIS_Retex/SFP_Retex_House_Wooden_E_1I01.et"
+
+
+def _gaps(elevation, buildings):
+    """The independent measure, per building: daylight under the box the
+    layer would write, sampled every 0.5 m (water and streets included)."""
+    out = []
+    for building in buildings:
+        placed = place_building(building, _Transformer())
+        out.append(_gap_under(elevation, building["enfusion_prefab"],
+                              *placed.origin, placed.yaw_deg))
+    return np.array(out)
+
+
+def test_a_street_through_the_box_is_kept_and_the_house_is_not_raised_over_it():
+    """A villa on a slope with a street along its downhill side. The street
+    cannot move. A pad at the median would lift the house and open the gap
+    over the street further; the pad is held at the height the house had."""
+    ground = _slope(-0.06)                      # falls to the east
+    building = _building(VILLA, 300, 300)       # box reaches x = 305.4 + 2.8
+    street = np.zeros(ground.shape, dtype=bool)
+    street[:, 152:155] = True                   # x = 304..308
+    before = _gaps(ground, [building])[0]
+    assert before > 0.2
+    out, stats = level_building_pads(ground, [building], _Transformer(), CELL,
+                                     road_mask=street)
+    assert np.array_equal(out[street], ground[street])
+    assert stats["levelled"] == 1 and stats["made_worse"] == 0
+    after = _gaps(out, [building])[0]
+    assert after <= before + 1e-6
+    placed = place_building(building, _Transformer())
+    assert _height_at(out, *placed.origin) <= _height_at(ground, *placed.origin) + 1e-9
+
+    # Control: the same house with no street is simply seated.
+    out, stats = level_building_pads(ground, [building], _Transformer(), CELL)
+    assert stats["levelled"] == 1 and _gaps(out, [building])[0] <= 1e-6
+
+
+def test_a_house_is_not_lifted_above_a_street_on_its_low_side():
+    """The other way round: the ground rises away from the origin, and the
+    street runs under the low end. The median of the plot is higher than the
+    house stood; a pad there would hang it over the street. The pad is cut
+    at the height the house had, so the rest of the plot is still levelled."""
+    ground = _slope(0.08)                       # rises to the east
+    building = _building(VILLA, 300, 300)       # origin 2.8 m west of the box centre
+    placed = place_building(building, _Transformer())
+    street = np.zeros(ground.shape, dtype=bool)
+    street[:, 146:149] = True                   # x = 292..296, under the west end
+    stood = _height_at(ground, *placed.origin)
+    before = _gaps(ground, [building])[0]
+    assert before > 0.0
+    out, stats = level_building_pads(ground, [building], _Transformer(), CELL,
+                                     road_mask=street)
+    assert stats["levelled"] == 1 and stats["made_worse"] == 0
+    assert _height_at(out, *placed.origin) <= stood + 1e-9
+    assert _gaps(out, [building])[0] <= before + 1e-6
+    # The plot east of the street is flat at that height.
+    row = (SIZE - 1) - 150                      # z = 300
+    assert np.ptp(out[row, 151:154]) < 1e-9
+    assert out[row, 152] == pytest.approx(stood, abs=1e-6)
+
+
+def test_water_under_the_box_is_counted_as_open_even_though_it_is_not_read():
+    """The pad is decided on dry ground only, but the verdict is not: a
+    house with a carved channel under one end is still open."""
+    ground = _slope(0.0)
+    water = np.zeros(ground.shape, dtype=bool)
+    water[:, 152:] = True
+    ground[:, 152:] -= 6.0
+    building = _building(VILLA, 300, 300)
+    unseated = []
+    out, stats = level_building_pads(ground, [building], _Transformer(), CELL,
+                                     protect_mask=water, still_open=unseated)
+    assert np.array_equal(out, ground)
+    assert stats["still_open"] == 1 and stats["made_worse"] == 0
+    assert unseated == [building]
+
+
+def test_a_house_with_no_dry_ground_gets_no_pad_but_is_still_judged():
+    """A boathouse on a sloping shore, all of it inside the water's banks.
+    Nothing may be levelled there, and that is exactly why it has to be
+    reported: it is the building a deeper foundation is for."""
+    ground = _slope(-0.08)
+    water = np.ones(ground.shape, dtype=bool)
+    building = _building(VILLA, 300, 300)
+    unseated = []
+    out, stats = level_building_pads(ground, [building], _Transformer(), CELL,
+                                     protect_mask=water, still_open=unseated)
+    assert np.array_equal(out, ground)
+    assert stats["over_water"] == 1 and stats["levelled"] == 0
+    assert stats["still_open"] == 1 and unseated == [building]
+
+
+def test_touching_buildings_at_different_heights_share_the_higher_ground():
+    """Two villas whose boxes are a metre apart on a slope: the cells
+    between them belong to both. Lower ground there would leave the upper
+    house in the air; the higher claim wins, in either order."""
+    ground = _slope(-0.07)                          # falls to the east
+    a = _building(VILLA, 300, 300, osm_id=1)
+    b = _building(VILLA, 311.8, 300, osm_id=2)      # 10.8 m wide boxes
+    before = _gaps(ground, [a, b])
+    assert (before > 0.2).all()
+    outs = []
+    for order in ([a, b], [b, a]):
+        out, stats = level_building_pads(ground, order, _Transformer(), CELL)
+        assert stats["levelled"] == 2 and stats["made_worse"] == 0
+        assert (_gaps(out, [a, b]) <= 1e-6).all()
+        outs.append(out)
+    assert np.array_equal(outs[0], outs[1])
+
+
+def test_a_neighbour_that_needed_no_pad_is_not_undermined():
+    """A cottage seated on the natural slope, inside the ring of a villa's
+    pad. The ring would tilt the ground under it and open its downhill side;
+    it keeps its natural ground."""
+    ground = _slope(0.0, 0.09)
+    villa = _building(VILLA, 300, 300, osm_id=1)
+    cottage = _building(COTTAGE, 300, 316, rotation=90.0, osm_id=2)
+    before = _gaps(ground, [villa, cottage])
+    assert before[0] > 0.2 and before[1] <= 0.0
+    out, stats = level_building_pads(ground, [villa, cottage], _Transformer(), CELL)
+    assert stats["levelled"] >= 1 and stats["made_worse"] == 0
+    after = _gaps(out, [villa, cottage])
+    assert after[0] <= 1e-6 and after[1] <= 1e-6
+
+
+def test_no_vertex_moves_further_than_the_cap_and_the_stats_say_what_moved():
+    """Steep ground under and beyond the box: the ring tapers the pad's own
+    change and nothing more, and cut and fill are read off the raster."""
+    ground = _slope(0.20, 0.10)
+    ground[:, 158:] += 30.0                 # a cliff face 5 m past the apron, in the ring
+    building = _building(VILLA, 300, 300)
+    out, stats = level_building_pads(ground, [building], _Transformer(), CELL)
+    assert stats["levelled"] == 1
+    moved = out - ground
+    assert np.abs(moved).max() <= BUILDING_PAD_MAX_CHANGE_M + 1e-9
+    assert stats["max_fill_m"] == pytest.approx(moved.max(), abs=0.006)
+    assert stats["max_cut_m"] == pytest.approx(-moved.min(), abs=0.006)
+    assert stats["changed_vertices"] == int((np.abs(moved) > 1e-4).sum())
+    assert moved[:, 158:].any()             # the ring does reach the cliff
+
+
+def test_a_town_on_rough_ground_leaves_no_building_worse_off():
+    """Sixty buildings of every kind, some touching, on hills with a street
+    and a pond. Whatever the pads do, the independent measure never grows
+    for any building, kept ground does not move, and nothing moves more than
+    the cap."""
+    rng = np.random.default_rng(309)
+    cols = np.arange(SIZE) * CELL
+    north = ((SIZE - 1) - np.arange(SIZE)) * CELL
+    ground = (
+        60.0 + 9.0 * np.sin(cols[None, :] / 70.0) * np.cos(north[:, None] / 55.0)
+        + 4.0 * np.sin((cols[None, :] + north[:, None]) / 23.0)
+    )
+    street = np.zeros(ground.shape, dtype=bool)
+    street[188:191, :] = True
+    water = np.zeros(ground.shape, dtype=bool)
+    water[120:140, 230:260] = True
+    ground[125:135, 235:255] -= 4.0
+
+    prefabs = [VILLA, VILLA, HOUSE04, COTTAGE, VILLAGE_HOUSE, SHED, HALL]
+    buildings = []
+    for i in range(60):
+        x, z = rng.uniform(150, 620, size=2)
+        buildings.append(_building(
+            prefabs[i % len(prefabs)], float(x), float(z),
+            rotation=float(rng.uniform(0, 360)), osm_id=1000 + i))
+    for i in range(8):                       # rows of near-touching villas
+        buildings.append(_building(VILLA, 200 + 12.5 * i, 380, rotation=3.0 * i, osm_id=2000 + i))
+
+    before = _gaps(ground, buildings)
+    out, stats = level_building_pads(
+        ground, buildings, _Transformer(), CELL, protect_mask=water, road_mask=street,
+    )
+    after = _gaps(out, buildings)
+
+    assert stats["levelled"] > 20                      # the test has something to check
+    assert (before > 0).sum() > 30
+    assert stats["made_worse"] == 0
+    worse = after - np.maximum(before, 0.0)
+    assert worse.max() <= 1e-6, f"building {int(worse.argmax())} is {worse.max():.3f} m worse"
+    assert (after > 0).sum() <= (before > 0).sum() - 15
+    assert np.array_equal(out[street | water], ground[street | water])
+    assert np.abs(out - ground).max() <= BUILDING_PAD_MAX_CHANGE_M + 1e-9
+
+
+# --- what levelling cannot seat falls back to a building that can stand there --
+
+def _pack_building(x, z, m2=200.0, sides=(16.0, 12.5), bearing=20.0):
+    from config.buildings import building_yaw_deg, select_building_prefab
+
+    prefab = select_building_prefab("Building_Residential", m2, sides, pack="sfp_objects")
+    assert prefab in BUILDING_PREFAB_ADDON
+    building = _building(prefab, x, z, rotation=building_yaw_deg(prefab, bearing))
+    building.update(prefab_category="Building_Residential", footprint_bbox_m2=m2,
+                    footprint_box_m=list(sides), footprint_bearing_deg=bearing)
+    return building
+
+
+def test_a_pack_house_on_a_cliff_becomes_the_base_games_house():
+    from config.buildings import building_yaw_deg, select_building_prefab
+
+    ground = _slope(0.0)
+    ground[:, 152:] -= 4.0                   # 4 m step under the house
+    building = _pack_building(300, 300)
+    was = building["enfusion_prefab"]
+    out, stats = seat_buildings(ground, [building], _Transformer(), CELL)
+
+    base = select_building_prefab("Building_Residential", 200.0, (16.0, 12.5))
+    assert base not in BUILDING_PREFAB_ADDON
+    assert building["enfusion_prefab"] == base
+    assert building["object_pack_fallback"] == was
+    assert building["rotation_deg"] == building_yaw_deg(base, 20.0)
+    assert stats["fell_back"] == 1 and stats["considered"] == 1
+    # The stats are the second pass's: about the building that is written.
+    assert BUILDING_PREFAB_FOUNDATION_M[base] > 4.0 and stats["still_open"] == 0
+
+
+def test_a_pack_house_the_pad_seats_stays_and_a_base_house_is_never_swapped():
+    ground = _slope(0.05)
+    seated = _pack_building(300, 300)
+    was = seated["enfusion_prefab"]
+    out, stats = seat_buildings(ground, [seated], _Transformer(), CELL)
+    assert seated["enfusion_prefab"] == was and "object_pack_fallback" not in seated
+    assert stats["fell_back"] == 0 and stats["levelled"] == 1
+
+    cliff = _slope(0.0)
+    cliff[:, 152:] -= 9.0
+    base = _building(VILLAGE_HOUSE, 300, 300)
+    base.update(prefab_category="Building_House", footprint_bbox_m2=90.0,
+                footprint_box_m=[11.0, 8.0], footprint_bearing_deg=0.0)
+    _, stats = seat_buildings(cliff, [base], _Transformer(), CELL)
+    assert base["enfusion_prefab"] == VILLAGE_HOUSE and stats["fell_back"] == 0
+    assert stats["still_open"] == 1
+
+
+def test_streets_are_the_roads_a_pad_keeps():
+    from config.roads import OSM_ROAD_TAGS, ROAD_STREET_CLASSES
+
+    assert {"residential", "unclassified", "tertiary", "primary", "trunk",
+            "living_street"} <= set(ROAD_STREET_CLASSES)
+    # The plot's own ways are levelled with it.
+    assert not {"service", "track", "footway", "path", "cycleway",
+                "bridleway"} & set(ROAD_STREET_CLASSES)
+    assert set(ROAD_STREET_CLASSES) <= set(OSM_ROAD_TAGS)
 
 
 # --- registration: the pad is where the LAYER puts the building ---------------

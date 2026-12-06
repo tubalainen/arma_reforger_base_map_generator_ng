@@ -1292,22 +1292,32 @@ without an error, so check the entity count as described below.
         """How much ground was moved to seat buildings (#309)."""
         pads = self.elev.get("building_pads") or {}
         levelled = pads.get("levelled") or 0
-        if not levelled:
+        fell_back = pads.get("fell_back") or 0
+        still_open = pads.get("still_open") or 0
+        if not (levelled or fell_back):
             return ""
-        skipped = pads.get("too_steep") or 0
-        return f"""
+        text = f"""
 **The ground was levelled under {levelled} building(s).** A building stands
 with its origin on the terrain, and each prefab's foundation reaches a
 measured depth below that. Where the ground inside a building's footprint
 fell further than its foundation reaches, the heightmap was flattened under
 it (largest cut {pads.get('max_cut_m', 0):.1f} m, largest fill
 {pads.get('max_fill_m', 0):.1f} m) with a bank back to the natural ground.
-Roads and water were not touched.""" + (
-            f" {skipped} building(s) stand on ground too steep to level "
-            "(more than 3 m of cut or fill) and were left as they are: look "
-            "at those from street level."
-            if skipped else ""
-        ) + "\n"
+Streets and water were not touched; a driveway or a path is levelled with
+the plot it leads to."""
+        if fell_back:
+            text += (
+                f" {fell_back} plot(s) could not be levelled for the object "
+                "pack's house (too steep, or a street or water under it) and "
+                "got the base game's building for that footprint instead."
+            )
+        if still_open:
+            text += (
+                f" {still_open} building(s) still stand over ground lower "
+                "than their foundation reaches (a cliff, a carved stream, a "
+                "quay): look at those from street level."
+            )
+        return text + "\n"
 
     def _phase_testing(self) -> str:
         return f"""## Phase 8: Testing (5 minutes)
