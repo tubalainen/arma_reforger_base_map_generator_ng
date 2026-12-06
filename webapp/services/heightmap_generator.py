@@ -1063,6 +1063,7 @@ def save_metadata(metadata: dict, output_path: str) -> str:
 
 def _road_bed_step(
     elevation, road_features_wgs84, transformer, cell_size_m, water_mask_union, job,
+    buildings=None,
 ):
     """Step 5a of ``generate_heightmap``: the road bed (#317).
 
@@ -1090,6 +1091,31 @@ def _road_bed_step(
             elevation, roads, transformer, cell_size_m,
             protect_mask=water_mask_union,
         )
+        # A building keeps the ground it stands on (#309's promise). Most
+        # have foundation to spare and are left to the bed; the ones it
+        # would undermine, and the ones that need their plot levelled, get
+        # their ground back by laying the bed again around them.
+        kept_buildings = 0
+        if stats is not None and buildings:
+            from services.building_pads import (
+                building_ground_masks, buildings_needing_their_ground,
+            )
+
+            theirs = buildings_needing_their_ground(
+                elevation, bedded, buildings, transformer, cell_size_m,
+            )
+            masks = building_ground_masks(
+                theirs, transformer, elevation.shape, cell_size_m,
+            )
+            if masks is not None:
+                kept_buildings = len(theirs)
+                del bedded
+                bedded, stats = build_road_bed(
+                    elevation, roads, transformer, cell_size_m,
+                    protect_mask=water_mask_union, building_masks=masks,
+                )
+        if stats is not None:
+            stats["buildings_kept_their_ground"] = kept_buildings
     except Exception:  # noqa: BLE001 - a failed step must not fail the job
         logger.warning("Levelling the ground under roads failed", exc_info=True)
         from services.degraded_run import mark as _mark_degraded
@@ -1110,7 +1136,9 @@ def _road_bed_step(
         f"Road bed: {stats['roads']} roads, {stats['cells_changed']} vertices "
         f"moved ({stats['share_of_terrain'] * 100:.1f}% of the terrain), "
         f"largest cut {stats['max_cut_m']:.2f} m, largest fill "
-        f"{stats['max_fill_m']:.2f} m"
+        f"{stats['max_fill_m']:.2f} m; centre lines moved "
+        f"{stats['centreline_p99_change_m']:.2f} m at the 99th percentile, "
+        f"{stats['centreline_max_change_m']:.2f} m at most"
     )
     if job:
         job.add_log(
@@ -1125,7 +1153,7 @@ def _road_bed_step(
 def _seat_buildings_step(
     elevation, buildings, transformer, metadata, cell_size_m,
     road_features, road_mask, water_mask_union, job,
-    street_bed=None,
+    street_bed=None, before_bed=None,
 ):
     """Step 5b of ``generate_heightmap``: level the ground under buildings
     that need it. Returns ``(elevation, stats)``; ``stats`` is ``None`` when
@@ -1178,7 +1206,7 @@ def _seat_buildings_step(
             trial = [dict(building) for building in buildings]
             seated, pad_stats = seat_buildings(
                 elevation, trial, transformer, cell_size_m,
-                protect_mask=banks, road_mask=streets,
+                protect_mask=banks, road_mask=streets, baseline=before_bed,
             )
         except Exception:  # noqa: BLE001 - a failed step must not fail the job
             logger.warning("Levelling the ground under buildings failed", exc_info=True)
@@ -1492,10 +1520,13 @@ def generate_heightmap(
     # levelled, so that a building is seated on the ground the street leaves.
     bed_stats: dict | None = None
     street_bed: np.ndarray | None = None
+    before_bed: np.ndarray | None = None
+    buildings = (building_features or {}).get("buildings")
     if bed_roads:
+        before_bed = elevation
         elevation, bed_stats, road_mask, street_bed = _road_bed_step(
             elevation, road_features_wgs84, transformer, target_resolution_m,
-            water_mask_union, job,
+            water_mask_union, job, buildings=buildings,
         )
 
     # 5b. Level the ground under buildings with a shallow foundation (#309).
@@ -1504,13 +1535,14 @@ def generate_heightmap(
     # flat is a wall hanging in the air. Only the datum shift (a constant)
     # and the 16-bit encoding come after this.
     pad_stats: dict | None = None
-    buildings = (building_features or {}).get("buildings")
     if buildings:
         elevation, pad_stats = _seat_buildings_step(
             elevation, buildings, transformer, metadata, target_resolution_m,
             road_features, road_mask, water_mask_union, job,
             street_bed=street_bed,
+            before_bed=before_bed if bed_stats else None,
         )
+    del before_bed
 
     # 5c. Re-datum the terrain so the lowest LAND point becomes world Y = 0
     # (issue #165). For a coastal map the lowest land is already ~0 m, so this

@@ -251,6 +251,225 @@ class TestJunctions:
         assert np.abs(x[street_flat] - 500.0).max() <= 4.0 + ROAD_BED_MARGIN_M + CELL
 
 
+def _steep():
+    """30 % up to the east: 3.6 m between two lines 12 m apart."""
+    x, _ = _grid()
+    return 50.0 + 0.30 * x
+
+
+class TestSteepGround:
+    """Roads that are near each other on the map and far apart in height.
+
+    The first version took a road's height from every centre line within
+    20 m in plan, weighted by class. On a town on a hillside that moved
+    centre lines by up to 10 m: a driveway below a main road was lifted to
+    it, the two legs of a switchback were pulled together. A road's height
+    is its own; it shares one only where it shares a point of the network.
+    """
+
+    def _along(self, terrain, x, z_from=240, z_to=560):
+        zs = np.arange(z_from, z_to, 1.0)
+        return sample_surface_local(terrain, np.full_like(zs, x), zs, SIZE)
+
+    def test_the_two_legs_of_a_switchback_keep_their_own_heights(self, transformer):
+        up = [(500.0, float(z)) for z in range(200, 601, 8)]
+        turn = [(503.0, 605.0), (506.0, 607.0), (509.0, 605.0)]
+        down = [(512.0, float(z)) for z in range(600, 199, -8)]
+        road = _road(transformer, up + turn + down)
+        before = _steep()
+        assert abs((self._along(before, 512.0) - self._along(before, 500.0)).mean() - 3.6) < 0.01
+        after, stats = build_road_bed(before, _collection(road), transformer, CELL)
+        for x in (500.0, 512.0):
+            assert np.abs(self._along(after, x) - self._along(before, x)).max() < 0.05
+        # The turn itself climbs 3.6 m in 17 m of road and is rounded off.
+        assert stats["centreline_max_change_m"] < 0.5
+        # Each leg is level across what is built of it on its outer side. The
+        # inner sides are 4 m from one centre line and 8 m from the other:
+        # two 8 m roads 12 m apart share that ground.
+        assert np.abs(self._along(after, 496.0) - self._along(after, 500.0)).max() < 0.03
+        assert np.abs(self._along(after, 516.0) - self._along(after, 512.0)).max() < 0.03
+
+    def test_a_driveway_beside_a_main_road_is_not_lifted_to_it(self, transformer):
+        """Unconnected, 14 m apart, 4.2 m apart in height, five classes apart."""
+        main = _north_south(transformer, x=500.0, highway="primary")
+        drive = _north_south(transformer, x=514.0, highway="service", width=3.5)
+        assert feature_built_width_m(main) == 8.0 and feature_built_width_m(drive) == 8.0
+        before = _steep()
+        after, stats = build_road_bed(before, _collection(main, drive), transformer, CELL)
+        assert stats["roads"] == 2
+        for x in (500.0, 514.0):
+            assert np.abs(self._along(after, x) - self._along(before, x)).max() < 0.05
+        assert stats["centreline_max_change_m"] < 0.05
+        # Both are level across their built width.
+        for x in (500.0, 514.0):
+            for offset in (-4.0, 4.0):
+                assert np.abs(_cross_section(after, x, offset, 240, 560)).max() < 0.03
+
+    def test_a_bend_on_a_grade_is_level_across(self, transformer):
+        """A cell beside a bend takes the height of the nearest point of the
+        centre line, not an average of the road before and after the bend."""
+        angle = np.radians(np.arange(0, 91, 3))
+        arc = [(500.0 + 60.0 * np.cos(a), 400.0 + 60.0 * np.sin(a)) for a in angle]
+        approach = [(560.0, float(z)) for z in range(200, 400, 8)]
+        road = _road(transformer, approach + arc)
+        x, z = _grid()
+        before = 50.0 + 0.10 * x + 0.10 * z          # 10 to 14 % along the bend
+        after, _ = build_road_bed(before, _collection(road), transformer, CELL)
+        for a in np.radians(np.arange(6, 85, 2)):
+            centre = sample_surface_local(
+                after, 500.0 + 60.0 * np.cos(a), 400.0 + 60.0 * np.sin(a), SIZE)
+            for radius in (56.0, 64.0):
+                edge = sample_surface_local(
+                    after, 500.0 + radius * np.cos(a), 400.0 + radius * np.sin(a), SIZE)
+                # 6 mm here; the averaging first version left 5 cm.
+                assert abs(float(edge) - float(centre)) < 0.02
+
+    def test_roads_that_share_a_point_share_a_height_there(self, transformer):
+        """A side road ends on a vertex of the street, on a bump the street's
+        own smoothing rounds off. The side road starts from the street's
+        height, not from the top of the bump."""
+        from services.road_bed import _join_at_junctions, _pieces
+
+        street = _north_south(transformer)
+        side = _road(
+            transformer, [(500.0 - d, 380.0) for d in range(0, 200, 8)],
+            highway="service", width=3.5,
+        )
+        x, z = _grid()
+        before = 50.0 + 1.5 * np.exp(-((x - 500.0) ** 2 + (z - 380.0) ** 2) / (2 * 4.0 ** 2))
+        pieces = _pieces(_collection(street, side), transformer, before, None, CELL)
+        assert len(pieces) == 2
+        at = lambda piece, s: float(np.interp(s, piece.s, piece.profile))
+        assert at(pieces[1], 0.0) - at(pieces[0], 280.0) > 0.4      # apart before
+        street_before = at(pieces[0], 280.0)
+        _join_at_junctions(pieces)
+        assert abs(at(pieces[1], 0.0) - at(pieces[0], 280.0)) < 0.01
+        assert at(pieces[0], 280.0) == pytest.approx(street_before)   # the street's
+        # ...and 15 m on the side road is back on its own profile.
+        assert abs(at(pieces[1], 40.0) - 50.0) < 0.01
+
+    def test_two_streets_of_one_class_meet_in_the_middle(self, transformer):
+        from services.road_bed import _join_at_junctions, _pieces
+
+        street = _north_south(transformer)
+        other = _road(transformer, [(500.0 - d, 380.0) for d in range(0, 200, 8)])
+        x, z = _grid()
+        before = 50.0 + 1.5 * np.exp(-((x - 500.0) ** 2 + (z - 380.0) ** 2) / (2 * 4.0 ** 2))
+        pieces = _pieces(_collection(street, other), transformer, before, None, CELL)
+        at = lambda piece, s: float(np.interp(s, piece.s, piece.profile))
+        a, b = at(pieces[0], 280.0), at(pieces[1], 0.0)
+        _join_at_junctions(pieces)
+        assert abs(at(pieces[0], 280.0) - at(pieces[1], 0.0)) < 0.01
+        assert min(a, b) < at(pieces[0], 280.0) < max(a, b)
+
+
+PACK_HOUSE = "Prefabs/Structures/Houses/Wooden/House01/sfp_house_01_Red.et"     # 0.15 m of foundation
+DEEP_HOUSE = "Prefabs/Structures/Houses/Villa/Villa_E_2I01/Villa_E_2I01.et"     # 4.9 m
+
+
+def _house(transformer, x, z, prefab=PACK_HOUSE):
+    lon, lat = transformer.local_to_wgs84(x, z)
+    return {"center": [lon, lat], "enfusion_prefab": prefab, "rotation_deg": 0.0,
+            "building_type": "house", "name": "", "osm_id": 1}
+
+
+class TestBuildingsKeepTheirGround:
+    """The bed is cut before the plots are levelled (#309). A house the bed
+    would undermine, or whose plot has to be levelled, keeps its ground."""
+
+    def _masks(self, transformer, *houses):
+        from services.building_pads import building_ground_masks
+
+        masks = building_ground_masks(list(houses), transformer, (N, N), CELL)
+        assert masks is not None
+        under, apron = masks
+        assert under.any() and apron.sum() > under.sum() and not (under & ~apron).any()
+        return under, apron
+
+    def test_a_driveway_stays_off_the_plot(self, transformer):
+        """Its box is 5.4 m wide to each side, the apron 3 m more: the bed of
+        a driveway 12 m away reaches 10 m and would cut into both."""
+        drive = _north_south(transformer, x=500.0, highway="service", width=3.5)
+        house = _house(transformer, 512.0, 500.0)
+        under, apron = self._masks(transformer, house)
+        before = _hillside()
+        free, _ = build_road_bed(before, _collection(drive), transformer, CELL)
+        assert not np.array_equal(free[apron], before[apron])        # the control
+        after, stats = build_road_bed(
+            before, _collection(drive), transformer, CELL, building_masks=(under, apron),
+        )
+        assert np.array_equal(after[apron], before[apron])
+        assert not (stats["flat"] & apron).any()
+        # Away from the house the bed is what it was.
+        x, z = _grid()
+        elsewhere = np.abs(z - 500.0) > 40.0
+        assert np.array_equal(after[elsewhere], free[elsewhere])
+
+    def test_a_street_is_level_up_to_the_wall(self, transformer):
+        """A street keeps its whole bed, 6 m to each side, on the apron; it
+        stops at the building, and its shoulder stops at the apron."""
+        street = _north_south(transformer, x=500.0)
+        house = _house(transformer, 510.0, 500.0)        # box from x = 504.6
+        under, apron = self._masks(transformer, house)
+        before = _hillside()
+        after, stats = build_road_bed(
+            before, _collection(street), transformer, CELL, building_masks=(under, apron),
+        )
+        x, _ = _grid()
+        assert np.array_equal(after[under], before[under])
+        # (The vertex column at exactly 6 m is on the limit: left out.)
+        bed_on_apron = apron & ~under & (np.abs(x - 500.0) < 5.0)
+        assert bed_on_apron.any() and stats["street_flat"][bed_on_apron].all()
+        assert not np.array_equal(after[bed_on_apron], before[bed_on_apron])
+        shoulder_on_apron = apron & ~under & (np.abs(x - 500.0) > 7.0)
+        assert shoulder_on_apron.any()
+        assert np.array_equal(after[shoulder_on_apron], before[shoulder_on_apron])
+        assert not (stats["street_flat"] & under).any()
+
+    def test_which_buildings_need_their_ground(self, transformer):
+        from services.building_pads import buildings_needing_their_ground
+
+        x, z = _grid()
+        level = np.full((N, N), 50.0)
+        pack, deep = _house(transformer, 300.0, 300.0), _house(transformer, 600.0, 600.0, DEEP_HOUSE)
+        # Seated on level ground with a road nowhere near: neither.
+        assert buildings_needing_their_ground(level, level, [pack, deep], transformer, CELL) == []
+        # A cut of 1 m through both boxes: the pack house is undermined, the
+        # villa has 4.9 m of foundation and is not.
+        cut = level.copy()
+        cut[(np.abs(x - 303.0) < 2.5) | (np.abs(x - 603.0) < 2.5)] -= 1.0
+        assert buildings_needing_their_ground(level, cut, [pack, deep], transformer, CELL) == [pack]
+        # A plot that has to be levelled anyway keeps its ground too, whatever
+        # the bed does to it.
+        slope = 50.0 + 0.10 * x
+        assert buildings_needing_their_ground(slope, slope, [pack, deep], transformer, CELL) == [pack]
+        # Nothing to place, nothing to keep.
+        assert buildings_needing_their_ground(level, cut, [], transformer, CELL) == []
+
+    def test_the_step_lays_the_bed_around_the_houses_that_need_it(self, transformer):
+        from services import heightmap_generator as hg
+        from services.building_pads import building_ground_masks
+
+        class _Job:
+            degradations: list = []
+
+            def add_log(self, *args, **kwargs):
+                pass
+
+        drive = _north_south(transformer, x=500.0, highway="service", width=3.5)
+        pack, deep = _house(transformer, 512.0, 500.0), _house(transformer, 514.0, 700.0, DEEP_HOUSE)
+        terrain = _hillside()
+        out, stats, _, _ = hg._road_bed_step(
+            terrain, _collection(drive), transformer, CELL, None, _Job(),
+            buildings=[pack, deep],
+        )
+        assert stats["buildings_kept_their_ground"] == 1
+        _, pack_apron = building_ground_masks([pack], transformer, (N, N), CELL)
+        deep_under, _ = building_ground_masks([deep], transformer, (N, N), CELL)
+        assert np.array_equal(out[pack_apron], terrain[pack_apron])
+        assert not np.array_equal(out[deep_under], terrain[deep_under])
+
+
 class TestWhatIsLeftAlone:
     def test_water_keeps_its_height(self, transformer):
         """A carved stream across the road: the bed must not dam it."""

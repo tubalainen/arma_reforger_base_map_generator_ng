@@ -165,6 +165,104 @@ def _gap(terrain: np.ndarray, plan: _Plan, dry_only: bool = False) -> float:
     return stands_at - plan.foundation - lowest
 
 
+def building_ground_masks(
+    buildings: Optional[list[dict]],
+    transformer,
+    shape: tuple[int, int],
+    cell_size_m: float,
+) -> Optional[tuple[np.ndarray, np.ndarray]]:
+    """Where the buildings of a map stand, as two boolean rasters of
+    ``shape``: the vertices under a building's box (what ``_gap`` reads), and
+    those plus the apron of ``BUILDING_PAD_GROW_M`` a pad is laid on.
+
+    For whatever shapes the terrain before the plots are levelled and must
+    leave a building its ground: the road bed (#317). ``None`` when no
+    building has a measured box on the raster.
+    """
+    if not buildings or transformer is None or cell_size_m <= 0:
+        return None
+    height, width = shape
+    under_all = np.zeros(shape, dtype=bool)
+    apron_all = np.zeros(shape, dtype=bool)
+    found = False
+    for building in buildings:
+        placed = place_building(building, transformer)
+        if placed is None or not placed.prefab:
+            continue
+        half = placed.half_size
+        if half is None:
+            continue
+        reach = math.hypot(half[0], half[1]) + max(BUILDING_PAD_GROW_M, 2.0 * cell_size_m)
+        window = _window(placed, reach, cell_size_m, width, height)
+        if window is None:
+            continue
+        rows, cols, dist, under = _box_fields(placed, half, window, cell_size_m, height)
+        under_all[rows, cols] |= under
+        apron_all[rows, cols] |= under | (dist <= BUILDING_PAD_GROW_M)
+        found = True
+    return (under_all, apron_all) if found else None
+
+
+def buildings_needing_their_ground(
+    natural: np.ndarray,
+    shaped: np.ndarray,
+    buildings: Optional[list[dict]],
+    transformer,
+    cell_size_m: float,
+) -> list[dict]:
+    """The buildings that must keep the ground they stand on when something
+    reshapes the terrain before the plots are levelled (the road bed, #317).
+
+    ``natural`` is the terrain before, ``shaped`` what the reshaping would
+    make of it with no regard for buildings. A building is returned when
+
+    * ``shaped`` leaves more open ground under it than ``natural`` did, or
+    * it needs a pad, on either terrain: a pad is worked out from the plot's
+      own ground, and a plot half cut away by a driveway's bed is too steep
+      to level (``too_steep``), which costs an object-pack house its place.
+
+    A building with foundation to spare on both terrains is not returned:
+    the road beside it can be level right up to its wall.
+    """
+    if not buildings or transformer is None or cell_size_m <= 0:
+        return []
+    if natural.shape != shaped.shape:
+        return list(buildings)
+    height, width = natural.shape
+    out = []
+    for building in buildings:
+        placed = place_building(building, transformer)
+        if placed is None or not placed.prefab:
+            continue
+        half = placed.half_size
+        foundation = BUILDING_PREFAB_FOUNDATION_M.get(placed.prefab)
+        relative = BUILDING_PREFAB_RELATIVE_Y.get(placed.prefab)
+        if half is None or foundation is None or relative is None:
+            continue
+        reach = math.hypot(half[0], half[1]) + max(BUILDING_PAD_GROW_M, 2.0 * cell_size_m)
+        window = _window(placed, reach, cell_size_m, width, height)
+        if window is None:
+            continue
+        rows, cols, _, under = _box_fields(placed, half, window, cell_size_m, height)
+        if not under.any():
+            continue
+        ref_x, ref_z = placed.origin if relative else (placed.centre_x, placed.centre_z)
+        plan = _Plan(
+            building=building, placed=placed, half=half, reach=reach,
+            rows=rows, cols=cols, under=under, stand=under, free=under,
+            ref=(ref_x / cell_size_m, (height - 1) - ref_z / cell_size_m),
+            foundation=foundation, gap_before=0.0,
+        )
+        before, after = _gap(natural, plan), _gap(shaped, plan)
+        if (
+            after > max(before, 0.0) + 1e-6
+            or before > -BUILDING_PAD_CLEARANCE_M
+            or after > -BUILDING_PAD_CLEARANCE_M
+        ):
+            out.append(building)
+    return out
+
+
 def level_building_pads(
     elevation: np.ndarray,
     buildings: Optional[list[dict]],
@@ -173,6 +271,7 @@ def level_building_pads(
     protect_mask: Optional[np.ndarray] = None,
     road_mask: Optional[np.ndarray] = None,
     still_open: Optional[list] = None,
+    baseline: Optional[np.ndarray] = None,
 ) -> tuple[np.ndarray, dict]:
     """Flatten the ground under every building whose foundation is too
     shallow for the terrain inside its box.
@@ -226,6 +325,13 @@ def level_building_pads(
     undermine keeps its natural ground. What the pads could not fix
     is ``still_open``; those building dicts are appended to the
     ``still_open`` list when one is given.
+
+    ``baseline`` is the terrain "than it had" is measured on, when that is
+    not ``elevation``: the raster before the road bed was cut into it (#317).
+    A bed that reaches under a house can open ground there as a pad can, and
+    counting from the terrain after it would hide that. The pads themselves
+    are still decided, and withdrawn, against ``elevation``: that is the only
+    ground they can give back.
     """
     stats = {
         "considered": 0,
@@ -251,6 +357,8 @@ def level_building_pads(
             return None
         return mask.astype(bool)
 
+    if baseline is not None and baseline.shape != elevation.shape:
+        baseline = None
     wet, streets = _mask(protect_mask), _mask(road_mask)
     kept = wet if streets is None else (streets if wet is None else (wet | streets))
 
@@ -364,7 +472,8 @@ def level_building_pads(
             stats["still_open"] += 1
             if still_open is not None:
                 still_open.append(plan.building)
-        if after > max(plan.gap_before, 0.0) + 1e-6:
+        had = plan.gap_before if baseline is None else _gap(baseline, plan)
+        if after > max(had, 0.0) + 1e-6:
             stats["made_worse"] += 1
         if plan.pad is not None:
             stats["levelled"] += 1
@@ -438,6 +547,7 @@ def seat_buildings(
     cell_size_m: float,
     protect_mask: Optional[np.ndarray] = None,
     road_mask: Optional[np.ndarray] = None,
+    baseline: Optional[np.ndarray] = None,
 ) -> tuple[np.ndarray, dict]:
     """``level_building_pads``, and for what levelling cannot seat, a
     building that can stand there.
@@ -460,6 +570,7 @@ def seat_buildings(
         result, stats = level_building_pads(
             elevation, buildings, transformer, cell_size_m,
             protect_mask=protect_mask, road_mask=road_mask, still_open=unseated,
+            baseline=baseline,
         )
         swapped = sum(1 for building in unseated if _fall_back_to_base(building))
         if not swapped:
@@ -469,7 +580,7 @@ def seat_buildings(
         # The last round swapped something: the pads belong to the old set.
         result, stats = level_building_pads(
             elevation, buildings, transformer, cell_size_m,
-            protect_mask=protect_mask, road_mask=road_mask,
+            protect_mask=protect_mask, road_mask=road_mask, baseline=baseline,
         )
     if fell_back:
         logger.info(

@@ -499,16 +499,13 @@ def road_built_width_m(prefab_name: str) -> float:
 ROAD_BED_MARGIN_M = 2.0
 # Beyond that the bed blends back to the natural ground over this distance.
 ROAD_BED_SHOULDER_M = 4.0
-# The bed's height along the road is the natural ground on the centre line,
-# smoothed along the road network with a Gaussian of this sigma...
+# The bed's height along a road is the natural ground on its centre line,
+# smoothed along that road with a Gaussian of this sigma.
 ROAD_BED_PROFILE_SIGMA_M = 5.0
-# ...and carried sideways with this one. Small on purpose: a road 12 m away at
-# another height (a switchback, the other carriageway) must not tilt this one.
-ROAD_BED_SPREAD_SIGMA_M = 2.5
-# Where roads of different classes meet, each class step (ROAD_CLASS_RANK)
-# counts this many times more than the one below it when the bed's height is
-# averaged: a residential street outweighs a footpath beside it about 40 to 1.
-ROAD_BED_RANK_WEIGHT = 2.5
+# Roads that meet at a junction get one height there, the most important
+# road's. A lesser road is eased from that height back to its own over this
+# distance along itself.
+ROAD_BED_JUNCTION_BLEND_M = 15.0
 # The bed keeps this far from water (and its banks) before it has full
 # strength, so a road meets a carved stream without a step. Bridges are not built yet.
 ROAD_BED_WATER_FEATHER_M = 6.0
