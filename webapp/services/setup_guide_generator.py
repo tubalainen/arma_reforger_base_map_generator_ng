@@ -1124,8 +1124,8 @@ that behaviour. Attach the generator manually as described below.
             return (
                 f"{head} and **its trees already planted** "
                 f"({self._tree_count_text()} trees and bushes). Nothing to "
-                "build; look at one forest from the ground after the "
-                "heightmap is in (Phase 7)."
+                "build: they stand on the ground once Phase 2 is done, "
+                "its save and reopen included (Phase 7)."
             )
         return (
             f"{head}. **The trees are not in the project**: a generator "
@@ -1210,19 +1210,25 @@ How they were placed:
   {TREE_WATER_CLEARANCE_M:g} m at the water. (The engine's own build put about 4 % of its
   trees and bushes on roads on the same map.)
 - **Height.** Each tree is written at the ground height of this map's
-  heightmap at its position. On a test map whose terrain was built from
-  the same heightmap before the world was first opened, every one of
-  11 314 trees stood within 4 cm of the ground.
+  heightmap at its position.
 
-**Look at one forest from the ground once the heightmap is in (Phase 2).**
-A tree in a layer stands at the height written in the file: it is not
-moved onto the terrain when the world loads. What the editor does to trees
-that are already loaded while a heightmap is imported, or while the ground
-is changed afterwards (sculpting, a road generator that adjusts the height
-map), has **not** been measured. If the trees stand on the ground, go on.
-If they float or are buried, you have hit the unmeasured case: the ZIP
-still holds `vegetation.layer` as it was generated, and a report on the
-project's GitHub page with what you saw is welcome.
+**The trees are in the world before its terrain is, and Phase 2 does not
+disturb them.** A tree in a layer stands at the height written in the
+file: it is not moved onto the terrain when the world loads, and importing
+the heightmap does not move it. Measured in Workbench 1.9 on a 2 km test
+map by following Phase 2 as it is written here (new terrain, heightmap
+import, save, reopen): after the reopen every one of 10 805 trees stood
+within 3 cm of the imported terrain, and a `vegetation.layer` saved in the
+same session held every tree at the position it was generated with.
+
+Before the import the trees hang in the air where the ground will be; that
+is expected. What the viewport shows between the import and the reopen was
+not checked, so judge the trees after Step 2.4 (save and reopen), not
+before. And the trees do not follow the ground: change the terrain under
+a forest afterwards (sculpting, a road generator that adjusts the height
+map, a different heightmap imported over this one) and expect the trees
+there to keep the height they were written with. Those three cases have
+**not** been measured.
 
 A forest generator does not need to be rebuilt. What a rebuild in the
 editor does to trees that are already in the layer has not been measured:

@@ -1221,9 +1221,13 @@ class TestGuideSaysWhatWasWritten:
         assert "The trees are not in the project" not in guide
         assert "no trees until built" not in guide
         assert "Use Forest Generator to add tree cover" not in guide
-        # What was not measured is said, not papered over.
-        assert "has **not** been measured" in guide
-        assert "Look at one forest from the ground" in guide
+        # What Phase 2 does to the trees is measured (two runs in the editor,
+        # contract 11.27.2); what was not measured is said, not papered over.
+        assert "Phase 2 does not\ndisturb them" in guide
+        assert "every one of 10 805 trees stood\nwithin 3 cm of the imported terrain" in guide
+        assert "between the import and the reopen was\nnot checked" in guide
+        assert "Those three cases have\n**not** been measured" in guide
+        assert "Look at one forest from the ground" not in guide
         assert "Thinned to" not in guide
         # Which water, said as it is: also what has no spline, and not wetland.
         assert "every lake, pond and river area in the map data" in guide
