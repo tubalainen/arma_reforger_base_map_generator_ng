@@ -346,6 +346,10 @@ class EnfusionProjectGenerator:
         the count against the layer's own splines read zero. So the
         polygons are taken from the source, with the filter the lake
         pass carves by. Wetland does not match it: a bog is ground.
+
+        This adds to what the layers record as they are written, it does
+        not replace it: a river's spline is simplified and a lake's ring
+        is grown, so neither is the source's geometry.
         """
         if not self.transformer or not self.water_features:
             return
@@ -1505,6 +1509,11 @@ class EnfusionProjectGenerator:
 
             water_type = props.get("water_type", "river")
             width_m = _RIVER_WIDTH_M.get(water_type, 5.0)
+            # #308: no tree in the stream as it is written here. This line
+            # is not the source's: hairpins are dropped and it is
+            # simplified, by metres on a long river. The source line is
+            # kept clear as well (_keep_clear_mapped_water).
+            self._keep_clear_line(in_bounds, width_m / 2.0 + TREE_WATER_CLEARANCE_M)
             name = props.get("name", "") or ""
 
             namer_props = {"name": name, "water_type": water_type}

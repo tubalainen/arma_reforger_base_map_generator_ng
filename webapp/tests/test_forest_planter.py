@@ -728,6 +728,42 @@ class TestTreesKeepOffAllTheWaterOfTheMap:
         assert in_stream(unobstructed["trees"]).sum() > 30, "control"
         assert in_stream(_all_trees(layers["vegetation"])).sum() == 0
 
+    def test_of_a_stream_as_written_which_is_not_the_line_of_the_source(self, tmp_path, unobstructed):
+        # A stream that wanders 15 m to either side. The spline written to
+        # the layer is simplified, so it runs where the source does not;
+        # the trees keep off both.
+        from shapely.geometry import LineString
+        from services.enfusion_project_generator import _RIVER_WIDTH_M
+
+        source = [
+            [0.70 + i * 0.004, (RIVER_Z + 15.0 * math.sin(i * 0.6)) / 1000.0]
+            for i in range(151)
+        ]
+        stream = {"type": "Feature", "geometry": {"type": "LineString", "coordinates": source},
+                  "properties": {"water_type": "stream"}}
+        _gen, layers = _generate(tmp_path, obstacles=False, water=_collection(stream))
+
+        block = layers["water"].split("SplineShapeEntity", 1)[1]
+        ox, _oy, oz = (float(v) for v in re.search(
+            r"^ coords (-?[\d.]+) (-?[\d.]+) (-?[\d.]+)", block, re.MULTILINE).groups())
+        written = LineString([
+            (ox + float(x), oz + float(z))
+            for x, z in re.findall(r"Position (-?[\d.]+) -?[\d.]+ (-?[\d.]+)", block)
+        ])
+        mapped = LineString([(lon * 1000, lat * 1000) for lon, lat in source])
+        reach = _RIVER_WIDTH_M["stream"] / 2.0 + TREE_WATER_CLEARANCE_M
+
+        def metres(trees, line):
+            import shapely
+            return shapely.distance(line, shapely.points(trees[:, 0], trees[:, 2]))
+
+        free = unobstructed["trees"]
+        only_written = (metres(free, written) < reach - 0.01) & (metres(free, mapped) > reach)
+        assert only_written.sum() > 10, "premise: the written line leaves the source's"
+        trees = _all_trees(layers["vegetation"])
+        assert (metres(trees, written) < reach - 0.01).sum() == 0
+        assert (metres(trees, mapped) < reach - 0.01).sum() == 0
+
     def test_wetland_is_ground_and_keeps_its_trees(self, tmp_path, unobstructed):
         _gen, layers = _generate(
             tmp_path, obstacles=False,
