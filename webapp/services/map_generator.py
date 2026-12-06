@@ -511,6 +511,7 @@ def step_generate_heightmap(
     output_dir: Path,
     job: Optional[MapGenerationJob] = None,
     transformer=None,
+    building_features: Optional[dict] = None,
 ) -> dict:
     """Step 4: Generate heightmap with road flattening and water leveling.
 
@@ -533,6 +534,7 @@ def step_generate_heightmap(
         target_resolution_m=target_resolution,
         output_dir=output_dir,
         job=job,
+        building_features=building_features,
     )
 
 
@@ -744,11 +746,38 @@ async def step_fetch_satellite_imagery(
         }
 
 
-def step_extract_features(osm_data: dict, primary_country: str, output_dir: Path, job: Optional[MapGenerationJob] = None) -> dict:
-    """Step 8: Extract structured features (water, forests, buildings)."""
+def step_extract_buildings(
+    osm_data: dict,
+    primary_country: str,
+    job: Optional[MapGenerationJob] = None,
+) -> dict:
+    """Step 3b: the buildings, with their prefab, yaw and box.
+
+    Run before the heightmap (issue #309): the ground is levelled under a
+    building whose prefab has a shallow foundation, so the prefab has to be
+    chosen first. Step 9 reuses this result instead of extracting again.
+    """
+    from services.feature_extractor import extract_building_features
+
+    return extract_building_features(osm_data.get("buildings", {}), primary_country, job)
+
+
+def step_extract_features(
+    osm_data: dict,
+    primary_country: str,
+    output_dir: Path,
+    job: Optional[MapGenerationJob] = None,
+    buildings: Optional[dict] = None,
+) -> dict:
+    """Step 8: Extract structured features (water, forests, buildings).
+
+    ``buildings`` is the result of ``step_extract_buildings`` when it has
+    already run; the buildings the heightmap was levelled for are then the
+    ones the layer places.
+    """
     from services.feature_extractor import extract_all_features
 
-    features = extract_all_features(osm_data, primary_country, job)
+    features = extract_all_features(osm_data, primary_country, job, buildings=buildings)
 
     with open(output_dir / "features.json", "w") as f:
         json.dump(features, f, default=str)
@@ -841,6 +870,9 @@ def build_metadata(
             "absolute_max_elevation_m": heightmap_result.get(
                 "absolute_max_elevation", heightmap_result["max_elevation"]
             ),
+            # #309: how many buildings had the ground levelled under them,
+            # and by how much. None when the step did not run.
+            "building_pads": heightmap_result.get("building_pads"),
             # Encoding scale (round-trips the .asc); not user-facing.
             "height_scale": heightmap_result["height_scale"],
             # Value the user types into the New Terrain dialog (#142). Derived
@@ -1273,6 +1305,12 @@ async def _run_pipeline(job: MapGenerationJob):
             "success"
         )
 
+        # Step 3b: choose every building's prefab now, so the heightmap can
+        # level the ground under the ones with a shallow foundation (#309).
+        building_features = await asyncio.to_thread(
+            step_extract_buildings, osm_data, primary_country, job,
+        )
+
         # Step 4: Generate heightmap (40% -> 60%)
         job.current_step = "Generating heightmap..."
         job.progress = 40
@@ -1294,6 +1332,7 @@ async def _run_pipeline(job: MapGenerationJob):
                 output_dir=output_dir,
                 job=job,
                 transformer=transformer,
+                building_features=building_features,
             )
         except ElevationTruncatedError as e:
             # The national WCS source returned truncated data.
@@ -1347,6 +1386,7 @@ async def _run_pipeline(job: MapGenerationJob):
                     output_dir=output_dir,
                     job=job,
                     transformer=transformer,
+                    building_features=building_features,
                 )
             except ElevationTruncatedError as e2:
                 # Fallback also looks truncated — most likely a coastal/ocean
@@ -1662,7 +1702,8 @@ async def _run_pipeline(job: MapGenerationJob):
         job.add_log("Extracting water bodies, forests, and building details...")
 
         features = await asyncio.to_thread(
-            step_extract_features, osm_data, primary_country, output_dir, job
+            step_extract_features, osm_data, primary_country, output_dir, job,
+            building_features,
         )
 
         job.progress = 86

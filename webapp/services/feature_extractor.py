@@ -505,7 +505,9 @@ def _footprint_box(poly_m) -> tuple[float, float, float, float]:
     return float(envelope.area), max(a, b), min(a, b), bearing % 180.0
 
 
-def extract_all_features(osm_data: dict, country_code: str, job = None) -> dict:
+def extract_all_features(
+    osm_data: dict, country_code: str, job = None, buildings: dict | None = None,
+) -> dict:
     """
     Extract all features from OSM data.
 
@@ -513,6 +515,10 @@ def extract_all_features(osm_data: dict, country_code: str, job = None) -> dict:
         osm_data: Dict with roads, water, forests, buildings, land_use
         country_code: ISO country code
         job: Optional MapGenerationJob for logging
+        buildings: an ``extract_building_features`` result to reuse. The
+            pipeline extracts buildings before the heightmap (issue #309)
+            and passes them back in here, so they are not extracted twice
+            and the layer places the buildings the ground was levelled for.
 
     Returns:
         Dict with all extracted features
@@ -525,9 +531,10 @@ def extract_all_features(osm_data: dict, country_code: str, job = None) -> dict:
         job.add_log("Extracting forest features...")
     forests = extract_forest_features(osm_data.get("forests", {}), country_code, job)
 
-    if job:
-        job.add_log("Extracting building features...")
-    buildings = extract_building_features(osm_data.get("buildings", {}), country_code, job)
+    if buildings is None:
+        if job:
+            job.add_log("Extracting building features...")
+        buildings = extract_building_features(osm_data.get("buildings", {}), country_code, job)
 
     summary = {
         "lakes": water["stats"].get("lakes", 0),

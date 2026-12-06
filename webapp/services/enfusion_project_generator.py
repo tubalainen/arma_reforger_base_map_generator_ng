@@ -23,7 +23,7 @@ from typing import Optional
 import math
 
 from config.buildings import (
-    building_layer_y, building_prefab_reference, prefab_placement_offset,
+    building_layer_y, building_prefab_reference,
 )
 from config.enfusion import (
     APP_VERSION,
@@ -1206,6 +1206,8 @@ class EnfusionProjectGenerator:
         prefab_count = 0
         marker_count = 0
 
+        from services.building_pads import place_building
+
         for building in buildings:
             center_lonlat = building.get("center")
             if not center_lonlat or len(center_lonlat) < 2:
@@ -1221,14 +1223,15 @@ class EnfusionProjectGenerator:
 
             # Transform the centroid to terrain-local coords (with elevation
             # sampling) for positioning the entity.
-            local_pts = self.transformer.transform_points(
-                [{"x": lon, "y": lat, "z": 0}],
-                elevation_array=self.elevation_array,
+            # `place_building` is shared with the pad leveller (#309), so
+            # the ground is flattened exactly where the building is put.
+            placed = place_building(
+                building, self.transformer, elevation_array=self.elevation_array,
             )
-            if not local_pts:
+            if placed is None:
                 skipped_out_of_bounds += 1
                 continue
-            origin = local_pts[0]
+            origin = {"x": placed.centre_x, "y": placed.ground_y, "z": placed.centre_z}
             margin = 1.0
             if not (
                 -margin <= origin["x"] <= self.terrain_width + margin
@@ -1259,14 +1262,14 @@ class EnfusionProjectGenerator:
             prefab_ref = building_prefab_reference(prefab_path)
             if prefab_ref:
                 entity_class, prefab_guid = prefab_ref
-                rotation_deg = float(building.get("rotation_deg", 0.0) or 0.0)
                 # `angles 0 <yaw> 0` form verified against shipped community
                 # building layers (DarcMods town01.layer, Overthrow, Coalition).
                 # Skip the line for cardinal-aligned buildings to match the
                 # convention in those files — keeps the output diff-friendly.
+                # The yaw is `written_yaw_deg`: 0 within 0.05 degrees.
                 extra_lines = (
-                    [f' angles 0 {rotation_deg:.2f} 0']
-                    if abs(rotation_deg) > 0.05
+                    [f' angles 0 {placed.yaw_deg:.2f} 0']
+                    if placed.yaw_deg
                     else None
                 )
                 # #302: a prefab's origin is not the centre of its box (the
@@ -1274,8 +1277,7 @@ class EnfusionProjectGenerator:
                 # box centre lands on the footprint centroid, rotating the
                 # offset by the same yaw the entity gets (terrain x = east,
                 # z = north).
-                yaw_written = round(rotation_deg, 2) if extra_lines else 0.0
-                shift_x, shift_z = prefab_placement_offset(prefab_path, yaw_written)
+                coord_x, coord_z = placed.origin
                 # #306: `coords` Y is a height above the terrain for a
                 # RELATIVE_Y prefab (most of them) and an altitude for the
                 # rest. Writing the altitude for all of them put every
@@ -1288,8 +1290,7 @@ class EnfusionProjectGenerator:
                         cls=entity_class,
                         guid=prefab_guid,
                         path=prefab_path,
-                        coords=(origin["x"] - shift_x, layer_y,
-                                origin["z"] - shift_z),
+                        coords=(coord_x, layer_y, coord_z),
                         inline_comment=comment,
                         extra_lines=extra_lines,
                     ).rstrip("\n")
