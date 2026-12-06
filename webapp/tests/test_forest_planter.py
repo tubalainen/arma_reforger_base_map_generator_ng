@@ -299,7 +299,10 @@ class TestRenderTrees:
             (round(x - 10.0, 3), round(y - 20.0, 3), round(z - 30.0, 3))
             for x, y, z in zip(forest.x, forest.y, forest.z)
         )
-        assert sorted(coords) == pytest.approx(want, abs=1.1e-3)
+        # Compared as arrays: pytest.approx refuses nested sequences from
+        # pytest 9.2 on (the image's pin; 9.0 on the host took them), with a
+        # TypeError and not a failed comparison.
+        assert np.allclose(np.array(sorted(coords)), np.array(want), rtol=0.0, atol=1.1e-3)
 
     def test_a_single_tree_of_a_prefab_is_not_a_group(self):
         from services.forest_planter import PlantedForest
