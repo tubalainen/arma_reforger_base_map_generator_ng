@@ -363,6 +363,20 @@ class TestSteepGround:
         after, _ = build_road_bed(before, _collection(street, side), transformer, CELL)
         assert float(sample_surface_local(after, 490.0, 380.0, SIZE)) < 50.15
 
+    def test_the_bed_says_how_many_junctions_it_joined_and_what_it_left_out(self, transformer):
+        """Both were silent: a network that delivers no shared points, or no
+        bridge tags, would give a bed that looks the same in the log."""
+        street = _road(transformer, [(500.0, float(z)) for z in range(200, 601, 8)])
+        side = _road(transformer, [(500.0 + d, 400.0) for d in range(0, 201, 8)], highway="service")
+        apart = _road(transformer, [(300.0 + d, 700.0) for d in range(0, 101, 8)], highway="service")
+        bridge = _road(transformer, [(700.0, float(z)) for z in range(600, 701, 8)], bridge="yes")
+        _, stats = build_road_bed(_steep(), _collection(street, side, apart, bridge), transformer, CELL)
+        assert stats["roads"] == 3
+        assert stats["junctions_joined"] == 1
+        assert stats["structures_skipped"] == 1
+        _, stats = build_road_bed(_steep(), _collection(street, apart), transformer, CELL)
+        assert stats["junctions_joined"] == 0 and stats["structures_skipped"] == 0
+
     def test_two_streets_of_one_class_meet_in_the_middle(self, transformer):
         from services.road_bed import _join_at_junctions, _pieces
 
@@ -380,6 +394,7 @@ class TestSteepGround:
 
 PACK_HOUSE = "Prefabs/Structures/Houses/Wooden/House01/sfp_house_01_Red.et"     # 0.15 m of foundation
 DEEP_HOUSE = "Prefabs/Structures/Houses/Villa/Villa_E_2I01/Villa_E_2I01.et"     # 4.9 m
+GARAGE = "Prefabs/Structures/Houses/Village/HouseAddon_Garage_E_01/HouseAddon_Garage_E_01.et"   # 2.6 m
 
 
 def _house(transformer, x, z, prefab=PACK_HOUSE):
@@ -483,6 +498,76 @@ class TestBuildingsKeepTheirGround:
         deep_under, _ = building_ground_masks([deep], transformer, (N, N), CELL)
         assert np.array_equal(out[pack_apron], terrain[pack_apron])
         assert not np.array_equal(out[deep_under], terrain[deep_under])
+
+    def test_a_pack_house_keeps_the_ground_of_its_base_game_replacement(
+        self, transformer, monkeypatch,
+    ):
+        """A pack house whose plot cannot be levelled ships as the base game
+        building for the same footprint, and that box is another size
+        (Lillehammer: two such houses ended with more open ground)."""
+        from services import building_pads
+
+        pack = _house(transformer, 500.0, 500.0)
+        pack.update(prefab_category="Building_Residential", footprint_bbox_m2=200.0,
+                    footprint_box_m=[16.0, 12.5], footprint_bearing_deg=0.0)
+        swapped = dict(pack)
+        assert building_pads._fall_back_to_base(swapped)
+        assert swapped["enfusion_prefab"] != pack["enfusion_prefab"]
+        under = lambda house: building_pads.building_ground_masks(
+            [house], transformer, (N, N), CELL,
+        )[0]
+        both, its_own = under(pack), under(swapped)
+        monkeypatch.setattr(building_pads, "_fall_back_to_base", lambda building: False)
+        pack_only = under(pack)
+        assert (its_own & ~pack_only).any()            # the control: the boxes differ
+        assert np.array_equal(both, its_own | pack_only)
+        assert "object_pack_fallback" not in pack      # asking does not swap it
+
+    def test_the_bed_is_laid_again_until_it_harms_no_building(self, transformer, monkeypatch):
+        """Lillehammer, a garage with 2.6 m of foundation: on its own the bed
+        raised all of its ground together and did no harm. Once the house
+        beside it kept its ground, the bed stopped half way across the garage
+        and lifted it off the other half."""
+        from services import heightmap_generator as hg
+        from services.building_pads import building_ground_masks, buildings_needing_their_ground
+
+        class _Job:
+            degradations: list = []
+
+            def add_log(self, *args, **kwargs):
+                pass
+
+        x, _ = _grid()
+        terrain = 50.0 + 0.45 * x                      # the garage is on the fill side
+        drive = _north_south(transformer, x=500.0, highway="service", width=3.5)
+        house = _house(transformer, 486.0, 500.0)      # its apron reaches x = 494
+        garage = _house(transformer, 496.0, 500.0, GARAGE)
+        houses = [house, garage]
+        garage_under, _ = building_ground_masks([garage], transformer, (N, N), CELL)
+
+        def step():
+            out, stats, _, _ = hg._road_bed_step(
+                terrain, _collection(drive), transformer, CELL, None, _Job(), buildings=houses,
+            )
+            return out, stats
+
+        # The control: one round keeps the house's ground only, and the
+        # garage is worse off than on the natural terrain.
+        monkeypatch.setattr(hg, "_ROAD_BED_BUILDING_ROUNDS", 1)
+        out, stats = step()
+        assert stats["buildings_kept_their_ground"] == 1
+        assert garage in buildings_needing_their_ground(terrain, out, [garage], transformer, CELL)
+
+        monkeypatch.undo()
+        assert hg._ROAD_BED_BUILDING_ROUNDS > 1
+        out, stats = step()
+        assert stats["buildings_kept_their_ground"] == 2
+        assert np.array_equal(out[garage_under], terrain[garage_under])
+        assert buildings_needing_their_ground(terrain, out, [garage], transformer, CELL) == []
+        # The garage alone needs nothing kept: the bed moves its ground as one.
+        houses = [garage]
+        _, stats = step()
+        assert stats["buildings_kept_their_ground"] == 0
 
 
 class TestWhatIsLeftAlone:

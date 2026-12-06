@@ -1061,6 +1061,12 @@ def save_metadata(metadata: dict, output_path: str) -> str:
 # Main heightmap pipeline (composite)
 # ---------------------------------------------------------------------------
 
+# How many times the road bed is laid again around buildings it would
+# undermine. The first round finds nearly all of them; a later one only the
+# few whose neighbour's kept ground stopped the bed half way across theirs.
+_ROAD_BED_BUILDING_ROUNDS = 4
+
+
 def _road_bed_step(
     elevation, road_features_wgs84, transformer, cell_size_m, water_mask_union, job,
     buildings=None,
@@ -1094,26 +1100,42 @@ def _road_bed_step(
         # A building keeps the ground it stands on (#309's promise). Most
         # have foundation to spare and are left to the bed; the ones it
         # would undermine, and the ones that need their plot levelled, get
-        # their ground back by laying the bed again around them.
+        # their ground back by laying the bed again around them. Keeping one
+        # building's ground can leave the bed half way across its neighbour's
+        # (an annexe inside the house's apron), so the bed is checked again
+        # until it harms none; the kept set only grows.
         kept_buildings = 0
         if stats is not None and buildings:
             from services.building_pads import (
                 building_ground_masks, buildings_needing_their_ground,
             )
 
-            theirs = buildings_needing_their_ground(
-                elevation, bedded, buildings, transformer, cell_size_m,
-            )
-            masks = building_ground_masks(
-                theirs, transformer, elevation.shape, cell_size_m,
-            )
-            if masks is not None:
-                kept_buildings = len(theirs)
+            theirs: list = []
+            seen: set[int] = set()
+            for _ in range(_ROAD_BED_BUILDING_ROUNDS):
+                more = [
+                    building for building in buildings_needing_their_ground(
+                        elevation, bedded, buildings, transformer, cell_size_m,
+                    )
+                    if id(building) not in seen
+                ]
+                if not more:
+                    break
+                theirs.extend(more)
+                seen.update(id(building) for building in more)
+                masks = building_ground_masks(
+                    theirs, transformer, elevation.shape, cell_size_m,
+                )
+                if masks is None:
+                    break
                 del bedded
                 bedded, stats = build_road_bed(
                     elevation, roads, transformer, cell_size_m,
                     protect_mask=water_mask_union, building_masks=masks,
                 )
+                kept_buildings = len(theirs)
+                if stats is None:
+                    break
         if stats is not None:
             stats["buildings_kept_their_ground"] = kept_buildings
     except Exception:  # noqa: BLE001 - a failed step must not fail the job
@@ -1133,12 +1155,15 @@ def _road_bed_step(
     flat = stats.pop("flat")
     street_flat = stats.pop("street_flat")
     logger.info(
-        f"Road bed: {stats['roads']} roads, {stats['cells_changed']} vertices "
+        f"Road bed: {stats['roads']} roads joined at "
+        f"{stats['junctions_joined']} junctions, {stats['structures_skipped']} "
+        f"bridge/tunnel way(s) left out, {stats['cells_changed']} vertices "
         f"moved ({stats['share_of_terrain'] * 100:.1f}% of the terrain), "
         f"largest cut {stats['max_cut_m']:.2f} m, largest fill "
         f"{stats['max_fill_m']:.2f} m; centre lines moved "
         f"{stats['centreline_p99_change_m']:.2f} m at the 99th percentile, "
-        f"{stats['centreline_max_change_m']:.2f} m at most"
+        f"{stats['centreline_max_change_m']:.2f} m at most; "
+        f"{stats['buildings_kept_their_ground']} building(s) kept their ground"
     )
     if job:
         job.add_log(

@@ -45,7 +45,6 @@ def parallel_gaussian_filter(
     image: np.ndarray,
     sigma: float,
     workers: Optional[int] = None,
-    truncate: float = 4.0,
 ) -> np.ndarray:
     """
     Apply scipy.ndimage.gaussian_filter in parallel using chunked threading.
@@ -58,8 +57,6 @@ def parallel_gaussian_filter(
         image: 2D input array (float32 or float64).
         sigma: Gaussian sigma in pixels.
         workers: Number of threads (default: CPU count, capped at 8).
-        truncate: Kernel radius in sigmas (scipy's default 4). Raise it when
-            the tail of the kernel is what is being read.
 
     Returns:
         Filtered array, same shape and dtype as input.
@@ -73,10 +70,10 @@ def parallel_gaussian_filter(
 
     # For small arrays or single worker, just use scipy directly
     if workers <= 1 or rows < workers * 4:
-        return gaussian_filter(image, sigma=sigma, truncate=truncate)
+        return gaussian_filter(image, sigma=sigma)
 
     # Overlap must be large enough to avoid seam artifacts (4*sigma is standard)
-    overlap = max(1, int(np.ceil(truncate * sigma)))
+    overlap = max(1, int(np.ceil(4 * sigma)))
 
     # Split into roughly equal chunks
     chunk_starts = np.linspace(0, rows, workers + 1, dtype=int)
@@ -91,7 +88,7 @@ def parallel_gaussian_filter(
         padded_end = min(rows, end + overlap)
 
         chunk = image[padded_start:padded_end]
-        filtered = gaussian_filter(chunk, sigma=sigma, truncate=truncate)
+        filtered = gaussian_filter(chunk, sigma=sigma)
 
         # Trim overlap back to the original chunk region
         trim_start = start - padded_start

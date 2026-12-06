@@ -172,12 +172,17 @@ def building_ground_masks(
     cell_size_m: float,
 ) -> Optional[tuple[np.ndarray, np.ndarray]]:
     """Where the buildings of a map stand, as two boolean rasters of
-    ``shape``: the vertices under a building's box (what ``_gap`` reads), and
-    those plus the apron of ``BUILDING_PAD_GROW_M`` a pad is laid on.
+    ``shape``: the vertices a building's seat is read from (what ``_gap``
+    reads), and those plus the apron of ``BUILDING_PAD_GROW_M`` a pad is
+    laid on.
 
     For whatever shapes the terrain before the plots are levelled and must
     leave a building its ground: the road bed (#317). ``None`` when no
     building has a measured box on the raster.
+
+    An object-pack house also gets the box of the base game building that
+    replaces it when its plot cannot be levelled (``_fall_back_to_base``):
+    that one is a different size, and it is the one that ships.
     """
     if not buildings or transformer is None or cell_size_m <= 0:
         return None
@@ -185,7 +190,13 @@ def building_ground_masks(
     under_all = np.zeros(shape, dtype=bool)
     apron_all = np.zeros(shape, dtype=bool)
     found = False
+    candidates = []
     for building in buildings:
+        candidates.append(building)
+        swapped = dict(building)
+        if _fall_back_to_base(swapped):
+            candidates.append(swapped)
+    for building in candidates:
         placed = place_building(building, transformer)
         if placed is None or not placed.prefab:
             continue
@@ -466,6 +477,7 @@ def level_building_pads(
         touched = _apply(result, elevation, plans, kept, cell_size_m, touched)
 
     largest_changes = []
+    worse: list[str] = []
     for plan in plans:
         after = _gap(result, plan)
         if after > 1e-6:
@@ -475,6 +487,11 @@ def level_building_pads(
         had = plan.gap_before if baseline is None else _gap(baseline, plan)
         if after > max(had, 0.0) + 1e-6:
             stats["made_worse"] += 1
+            worse.append(
+                f"{plan.building.get('osm_id')} "
+                f"({(plan.placed.prefab or '').rsplit('/', 1)[-1]}, "
+                f"{had:+.2f} m to {after:+.2f} m)"
+            )
         if plan.pad is not None:
             stats["levelled"] += 1
             largest_changes.append(plan.largest)
@@ -513,7 +530,8 @@ def level_building_pads(
     if stats["made_worse"]:
         logger.warning(
             f"{stats['made_worse']} building(s) have more open ground under "
-            "them after levelling than before"
+            "them after levelling than before: OSM "
+            + ", ".join(worse[:10]) + (" ..." if len(worse) > 10 else "")
         )
     logger.info(
         f"Building pads: {stats['levelled']} of {stats['considered']} "

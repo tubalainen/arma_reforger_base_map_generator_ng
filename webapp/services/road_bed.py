@@ -38,9 +38,11 @@ is one source for both and they cannot drift apart through the plot levelling,
 the datum shift or the 16-bit encoding that follow.
 
 Left alone, on purpose: water and its banks (the water step has already
-carved them, and a bed across a stream would be a dam), and ways tagged as a
+carved them, and a bed across a stream would be a dam), ways tagged as a
 bridge or a tunnel (a bed there would be an embankment across the valley or a
-trench through the hill). A road therefore still dips into a carved stream it
+trench through the hill), and the ground of a building that the bed would
+undermine or whose plot has to be levelled (``build_road_bed``'s
+``building_masks``). A road therefore still dips into a carved stream it
 crosses. Bridges are their own piece of work.
 """
 
@@ -220,9 +222,10 @@ def _smooth_along(height: np.ndarray, weight: np.ndarray, sigma: float) -> tuple
     return smoothed, support
 
 
-def _pieces(road_features, transformer, elevation, keep, cell_size_m) -> list[_Piece]:
+def _pieces(road_features, transformer, elevation, keep, cell_size_m, counts=None) -> list[_Piece]:
     """The roads that get a bed, sampled every half cell along their centre
-    lines, each with the natural ground under it."""
+    lines, each with the natural ground under it. ``counts["structures"]``
+    is raised for every bridge or tunnel left out."""
     size = getattr(transformer, "terrain_size_m", None)
     if not size:
         return []
@@ -234,7 +237,11 @@ def _pieces(road_features, transformer, elevation, keep, cell_size_m) -> list[_P
     for feature in (road_features or {}).get("features") or []:
         geom = feature.get("geometry") or {}
         props = feature.get("properties") or {}
-        if geom.get("type") != "LineString" or _is_structure(props):
+        if geom.get("type") != "LineString":
+            continue
+        if _is_structure(props):
+            if counts is not None:
+                counts["structures"] = counts.get("structures", 0) + 1
             continue
         built = _built_width_m(feature)
         coords = geom.get("coordinates") or []
@@ -282,12 +289,13 @@ def _pieces(road_features, transformer, elevation, keep, cell_size_m) -> list[_P
     return pieces
 
 
-def _join_at_junctions(pieces: list[_Piece]) -> None:
+def _join_at_junctions(pieces: list[_Piece]) -> int:
     """Give the roads that meet at a point of the network one height there.
 
     The most important road through the junction keeps its own; roads of one
     class meet in the middle. Every other road is moved onto that height and
-    eased back to its own over ``ROAD_BED_JUNCTION_BLEND_M``.
+    eased back to its own over ``ROAD_BED_JUNCTION_BLEND_M``. Returns the
+    number of junctions: points of the network that two or more roads share.
     """
     nodes: dict[tuple[float, float], list[tuple[int, float]]] = {}
     for index, piece in enumerate(pieces):
@@ -300,7 +308,7 @@ def _join_at_junctions(pieces: list[_Piece]) -> None:
         if len({index for index, _ in members}) > 1
     ]
     if not shared:
-        return
+        return 0
     blend = ROAD_BED_JUNCTION_BLEND_M
     # Twice: the height a road gives a junction can itself have been moved by
     # the junction next to it.
@@ -341,6 +349,7 @@ def _join_at_junctions(pieces: list[_Piece]) -> None:
                     xs.extend((at + blend, following - blend))
                     ys.extend((0.0, 0.0))
             piece.profile = piece.profile + np.interp(piece.s, xs, ys)
+    return len(shared)
 
 
 def _project(points, station, sx, sz, heights, joined):
@@ -435,10 +444,11 @@ def build_road_bed(
             under = apron = None
 
     # --- 1. each road's height along itself ------------------------------
-    pieces = _pieces(road_features, transformer, elevation, keep, cell_size_m)
+    counts: dict[str, int] = {}
+    pieces = _pieces(road_features, transformer, elevation, keep, cell_size_m, counts)
     if not pieces:
         return elevation, None
-    _join_at_junctions(pieces)
+    junctions = _join_at_junctions(pieces)
 
     # --- 2 and 3. the ground beside it ------------------------------------
     # One class and built width at a time, the least important first, so the
@@ -539,6 +549,11 @@ def build_road_bed(
     centre = np.abs(np.concatenate([(p.profile - p.natural)[p.valid & (p.weight >= 1.0)] for p in pieces]))
     stats = {
         "roads": len(pieces),
+        # Both come from the network as it arrives. A town with no junction
+        # and no bridge means the roads no longer share their points, or lost
+        # their tags, on the way here.
+        "junctions_joined": junctions,
+        "structures_skipped": counts.get("structures", 0),
         "cells_levelled": int(flat.sum()),
         "cells_changed": int((moved > 0.005).sum()),
         "share_of_terrain": float(touched.mean()),
