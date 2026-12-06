@@ -22,7 +22,9 @@ from typing import Optional
 
 import math
 
-from config.buildings import building_prefab_reference, prefab_placement_offset
+from config.buildings import (
+    building_layer_y, building_prefab_reference, prefab_placement_offset,
+)
 from config.enfusion import (
     APP_VERSION,
     ARMA_REFORGER_GUID,
@@ -1175,7 +1177,10 @@ class EnfusionProjectGenerator:
             "// and is rotated by `angles 0 <yaw> 0` (a compass bearing) so the\n"
             "// prefab's own long axis lies along the long side of the OSM\n"
             "// footprint's oriented bounding box, with the prefab's box\n"
-            "// centre (not its origin) on the footprint centroid. Buildings\n"
+            "// centre (not its origin) on the footprint centroid. `coords` Y\n"
+            "// is 0 for a RELATIVE_Y prefab (the engine reads it as a height\n"
+            "// above the terrain) and the terrain altitude for an absolute\n"
+            "// one: BUILDING_PREFAB_RELATIVE_Y, issue #306. Buildings\n"
             "// with an uncatalogued category are logged and skipped (the\n"
             "// previous spline-footprint fallback was removed in v1.4.6\n"
             "// because nested-child syntax inside SplineShapeEntity has\n"
@@ -1268,16 +1273,22 @@ class EnfusionProjectGenerator:
                 # long cowshed's is 10 m from it). Shift the origin so the
                 # box centre lands on the footprint centroid, rotating the
                 # offset by the same yaw the entity gets (terrain x = east,
-                # z = north). The elevation stays the centroid's: that is
-                # the ground under the building's centre once it is there.
+                # z = north).
                 yaw_written = round(rotation_deg, 2) if extra_lines else 0.0
                 shift_x, shift_z = prefab_placement_offset(prefab_path, yaw_written)
+                # #306: `coords` Y is a height above the terrain for a
+                # RELATIVE_Y prefab (most of them) and an altitude for the
+                # rest. Writing the altitude for all of them put every
+                # RELATIVE_Y building one terrain height up in the air. An
+                # absolute prefab keeps the centroid's elevation: that is
+                # the ground under the building's centre once it is there.
+                layer_y = building_layer_y(prefab_path, origin["y"])
                 entities.append(
                     self._render_prefab_instance(
                         cls=entity_class,
                         guid=prefab_guid,
                         path=prefab_path,
-                        coords=(origin["x"] - shift_x, origin["y"],
+                        coords=(origin["x"] - shift_x, layer_y,
                                 origin["z"] - shift_z),
                         inline_comment=comment,
                         extra_lines=extra_lines,

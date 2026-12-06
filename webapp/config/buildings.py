@@ -254,6 +254,79 @@ del _missing_guids
 
 
 # ---------------------------------------------------------------------------
+# What a layer's `coords` Y means, per prefab (issue #306)
+# ---------------------------------------------------------------------------
+# Most stock building prefabs carry ``EntityFlags.RELATIVE_Y``. For those
+# the engine reads the layer's Y as a height ABOVE THE TERRAIN, not as an
+# altitude: the entity ends up at ``terrain + Y``. Until #306 the layer got
+# the terrain altitude for every building, so each one stood one terrain
+# height too high (42 m on average on the map it was found on) — invisible
+# from above, a village in the sky from the street.
+#
+# True  = RELATIVE_Y: write the height above ground (0).
+# False = absolute:   write the terrain altitude.
+#
+# Measured, not assumed, and it is NOT uniform: a Workbench plugin (Tools and
+# game 1.9.0.42) created one instance of each prefab with
+# ``WorldEditorAPI.CreateEntity`` at layer Y 0 and at layer Y 10 on a terrain
+# whose surface was at ~12 m there, and read ``IEntity.GetOrigin`` and
+# ``GetFlags``. Eleven came back at terrain + 0 and terrain + 10 with the
+# flag set; FactoryHall_E_01 came back at 0 and 10 with it clear. Nothing
+# was saved. A blanket "Y = 0" would therefore bury the factory hall at sea
+# level, and a blanket altitude is the bug.
+#
+# A new prefab needs its own measurement — there is deliberately no default.
+BUILDING_PREFAB_RELATIVE_Y: dict[str, bool] = {
+    "Prefabs/Structures/Houses/Village/"
+    "House_Village_E_1I01/House_Village_E_1I01.et": True,
+    "Prefabs/Structures/Houses/Town/"
+    "House_Town_E_2I01/House_Town_E_2I01.et": True,
+    "Prefabs/Structures/Houses/Villa/"
+    "Villa_E_2I01/Villa_E_2I01.et": True,
+    "Prefabs/Structures/Cultural/Churches/"
+    "ChurchSmall_E_01/ChurchSmall_E_01.et": True,
+    "Prefabs/Structures/Commercial/Shops/"
+    "ShopModern_E_01/ShopModern_E_01.et": True,
+    "Prefabs/Structures/Industrial/Houses/"
+    "Office_E_01/Office_E_01.et": True,
+    "Prefabs/Structures/Houses/Village/"
+    "HouseAddon_Garage_E_01/HouseAddon_Garage_E_01.et": True,
+    "Prefabs/Structures/Agriculture/Barn/"
+    "Barn_E_03/Barn_E_03_closed.et": True,
+    "Prefabs/Structures/Houses/Shed/"
+    "Shed_01/Shed_01.et": True,
+    "Prefabs/Structures/Agriculture/CowShed/"
+    "CowShed_E_01/CowShed_E_01_short.et": True,
+    "Prefabs/Structures/Agriculture/CowShed/"
+    "CowShed_E_01/CowShed_E_01_long.et": True,
+    "Prefabs/Structures/Industrial/Houses/"
+    "FactoryHall_E_01/FactoryHall_E_01.et": False,
+}
+
+if set(BUILDING_PREFAB_RELATIVE_Y) != set(BUILDING_PREFAB_GUIDS):  # pragma: no cover
+    raise RuntimeError(
+        "config.buildings: every prefab with a GUID needs a measured "
+        "BUILDING_PREFAB_RELATIVE_Y entry (issue #306) -- without it the "
+        "layer cannot know whether `coords` Y is an altitude or a height "
+        "above the terrain: "
+        f"{sorted(set(BUILDING_PREFAB_RELATIVE_Y) ^ set(BUILDING_PREFAB_GUIDS))}"
+    )
+
+
+def building_layer_y(path: str, terrain_altitude_m: float) -> float:
+    """The Y to write in a building's layer ``coords`` (issue #306).
+
+    0 for a ``RELATIVE_Y`` prefab, which the engine then stands on the
+    terrain under the entity's own origin; the terrain altitude for an
+    absolute one. Raises ``KeyError`` for an unmeasured path: guessing either
+    way puts a building in the sky or under the ground.
+    """
+    if BUILDING_PREFAB_RELATIVE_Y[path]:
+        return 0.0
+    return terrain_altitude_m
+
+
+# ---------------------------------------------------------------------------
 # Measured footprints + size classes (issue #214)
 # ---------------------------------------------------------------------------
 # Until #214 the prefab was chosen from the OSM tag alone, so a 12 m² shed and
