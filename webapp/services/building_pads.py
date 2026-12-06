@@ -676,9 +676,12 @@ def _box_fields(
       directions separates them.
     """
     col0, col1, row0, row1 = window
-    east = np.arange(col0, col1, dtype=np.float64) * cell - placed.centre_x
-    north = ((height - 1) - np.arange(row0, row1, dtype=np.float64)) * cell - placed.centre_z
-    east, north = np.meshgrid(east, north)
+    # A row of eastings and a column of northings: they broadcast to the
+    # window (np.meshgrid here was 40 % of this function's time).
+    east = (np.arange(col0, col1, dtype=np.float64) * cell - placed.centre_x)[None, :]
+    north = (
+        ((height - 1) - np.arange(row0, row1, dtype=np.float64)) * cell - placed.centre_z
+    )[:, None]
     # world -> the prefab's own frame: the inverse of local_to_world.
     t = math.radians(placed.yaw_deg)
     c, s = math.cos(t), math.sin(t)

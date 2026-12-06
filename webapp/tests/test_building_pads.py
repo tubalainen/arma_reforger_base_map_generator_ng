@@ -910,5 +910,7 @@ def test_a_failing_step_does_not_fail_the_job_or_leave_half_a_swap(monkeypatch):
     assert pack["object_pack_fallback"] == was
     assert pack["enfusion_prefab"] not in BUILDING_PREFAB_ADDON
     assert pack["enfusion_prefab"] != "half/a/swap.et"
+    assert any(level == "warning" and "could not be levelled" in text
+               for level, text in job.logs)
     assert [d["key"] for d in job.degradations] == ["building_pads_unavailable"]
 

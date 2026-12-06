@@ -1115,6 +1115,12 @@ def _seat_buildings_step(
             )
         except Exception:  # noqa: BLE001 - a failed step must not fail the job
             logger.warning("Levelling the ground under buildings failed", exc_info=True)
+            if job:
+                job.add_log(
+                    "The ground under buildings could not be levelled; "
+                    "the heightmap is left as it was",
+                    "warning",
+                )
         else:
             for building, result in zip(buildings, trial):
                 building.clear()
