@@ -29,7 +29,12 @@ from typing import Optional
 # `config.lantmateriet.LANTMATERIET_CONFIG` - the only way the config is ever
 # reloaded - would never be seen here. See config/lantmateriet.py.
 from config import lantmateriet as lm_config
-from services.lantmateriet.ogc_features_client import fetch_ogc_collection
+from services.degraded_run import mark_if_requested
+from services.lantmateriet.ogc_features_client import (
+    LantmaterietUnavailable,
+    collection_failures,
+    fetch_ogc_collection,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -267,8 +272,16 @@ async def fetch_lantmateriet_water(
         job: Optional MapGenerationJob for progress logging
 
     Returns:
-        GeoJSON FeatureCollection matching osm_service water schema,
-        or None if all collections fail (triggers OSM fallback).
+        GeoJSON FeatureCollection matching osm_service water schema, or
+        None when every collection answered and the area has no water
+        (the caller then tries OSM; not a failure).
+
+    Raises:
+        LantmaterietUnavailable: no features, and at least one collection
+            failed — the area may well have water (#298). Flagged on the job.
+
+    A collection that failed while others returned features keeps those
+    features and flags the job as partial.
     """
     base_url = lm_config.LANTMATERIET_CONFIG.hydrografi_endpoint
 
@@ -319,10 +332,28 @@ async def fetch_lantmateriet_water(
         all_features.extend(translated)
         logger.info(f"Hydrografi Wetland: {len(translated)} features")
 
+    failed, partial = collection_failures(results)
+
     if not all_features:
-        # All collections failed or returned empty
-        logger.warning("No water features from Lantmäteriet Hydrografi")
+        if failed:
+            # Not "no water here": we could not ask. Flag before the caller's
+            # OSM fallback, which would otherwise look like a clean source.
+            logger.warning(
+                f"Lantmäteriet Hydrografi: {failed} of {len(results)} "
+                f"collections failed and none returned features"
+            )
+            mark_if_requested(job, "water_lm_unavailable", "water")
+            raise LantmaterietUnavailable("every Hydrografi request failed")
+        logger.info("Lantmäteriet Hydrografi: no water features in this area")
         return None
+
+    if failed or partial:
+        logger.warning(
+            f"Lantmäteriet Hydrografi: {failed} collection(s) failed, "
+            f"{partial} partly failed — keeping the {len(all_features)} "
+            f"features that arrived"
+        )
+        mark_if_requested(job, "water_lm_partial", "water")
 
     if job:
         job.add_log(

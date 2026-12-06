@@ -645,6 +645,19 @@ def _gdal_vsicurl_env() -> dict:
     }
 
 
+def _note_not_covered(outcome: Optional[dict], reason: str) -> None:
+    """Record that STAC Bild returned None because it has no imagery here.
+
+    Every other ``None`` from :func:`fetch_stac_orthophoto` is a failure, and
+    the caller flags the job when it then falls back (#298). Only the
+    catalogue's own coverage counts as "not covered"; a site that is not
+    marked here defaults to a failure, so a new ``return None`` that nobody
+    classified shows up as a flag rather than going quiet.
+    """
+    if outcome is not None:
+        outcome["not_covered"] = reason
+
+
 def _cog_merge_rgb(
     vsicurl_hrefs: list[str],
     epsg3006_bounds: tuple[float, float, float, float],
@@ -654,6 +667,7 @@ def _cog_merge_rgb(
     catalogue_gap: Optional[str] = None,
     allow_fillable_holes: bool = False,
     merge_timeout_s: float = STAC_MERGE_TIMEOUT_S,
+    outcome: Optional[dict] = None,
 ) -> tuple[Optional[np.ndarray], object]:
     """
     Open COG tiles via VSICURL and merge the RGB bands over the target bbox.
@@ -1265,6 +1279,9 @@ def _cog_merge_rgb(
                 f"area — falling back to another imagery source",
                 "warning",
             )
+        if not permanent_failures and not failed_opens:
+            # Every tile arrived: the hole is the catalogue's, not a failure.
+            _note_not_covered(outcome, "partial catalogue coverage")
         return None, None
 
     if void:
@@ -1382,6 +1399,7 @@ async def fetch_stac_orthophoto(
     height: int,
     job=None,
     fill_source=None,
+    outcome: Optional[dict] = None,
 ) -> Optional[bytes]:
     """
     Fetch the most recent orthophoto for a bbox from Lantmäteriet STAC Bild.
@@ -1399,6 +1417,10 @@ async def fetch_stac_orthophoto(
             giving lower-resolution imagery to fill nodata with (see
             MIN_FILL_COVERAGE). Without it a mosaic over the nodata limit is
             rejected, as before.
+        outcome: Optional dict. When this returns None because the catalogue
+            has no (or too little) imagery for the area, or no credentials
+            are configured, ``outcome["not_covered"]`` says so. Any other
+            None is a failure (#298).
 
     Returns:
         PNG image bytes, or None on failure.
@@ -1407,6 +1429,7 @@ async def fetch_stac_orthophoto(
         logger.info(
             "No Lantmäteriet credentials configured — skipping STAC Bild orthophoto"
         )
+        _note_not_covered(outcome, "no credentials")
         return None
 
     w, s, e, n = bbox_wgs84
@@ -1455,6 +1478,7 @@ async def fetch_stac_orthophoto(
             f"STAC Bild: no orthophoto tiles found for bbox "
             f"[{w:.3f},{s:.3f},{e:.3f},{n:.3f}]"
         )
+        _note_not_covered(outcome, "no tiles")
         return None
 
     found = len(features)
@@ -1472,6 +1496,7 @@ async def fetch_stac_orthophoto(
             f"STAC Bild: none of the {found} item(s) for bbox "
             f"[{w:.3f},{s:.3f},{e:.3f},{n:.3f}] is true colour ({excluded_note})"
         )
+        _note_not_covered(outcome, "no true-colour tiles")
         return None
 
     # Keep only the items that contribute ground nobody newer already covers.
@@ -1558,6 +1583,7 @@ async def fetch_stac_orthophoto(
         job=job,
         catalogue_gap=catalogue_gap,
         allow_fillable_holes=fill_source is not None,
+        outcome=outcome,
     )
 
     if merged_rgb is None:

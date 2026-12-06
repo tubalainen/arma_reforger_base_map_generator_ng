@@ -501,3 +501,99 @@ class TestOnlyTheBoxCounts:
         )
         assert len(base.calls) == 1
         assert _black(_decode(png)) == 0
+
+
+# --------------------------------------------------------------------------
+# #298: a None says whether STAC Bild failed or has no imagery here
+# --------------------------------------------------------------------------
+
+
+def _empty_search_client():
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            return _FakeSearchResponse({"features": [], "links": []})
+
+    return FakeClient
+
+
+class TestOutcomeTellsFailureFromNoCoverage:
+    """The dispatcher flags a fallback only when ``not_covered`` is absent."""
+
+    @pytest.mark.asyncio
+    async def test_too_little_catalogue_coverage_is_not_covered(self, stac_tiles, tmp_path):
+        stac_tiles.append(_write_stac_tile(tmp_path / "t.tif", 0.3))
+        outcome: dict = {}
+        assert await stac.fetch_stac_orthophoto(
+            BBOX, OUT, OUT, fill_source=_Base(), outcome=outcome
+        ) is None
+        assert outcome == {"not_covered": "partial catalogue coverage"}
+
+    @pytest.mark.asyncio
+    async def test_a_tile_that_failed_is_a_failure(self, stac_tiles, tmp_path):
+        stac_tiles.append(_write_stac_tile(tmp_path / "t.tif", 0.3))
+        stac_tiles.append(str(tmp_path / "missing.tif"))
+        outcome: dict = {}
+        assert await stac.fetch_stac_orthophoto(
+            BBOX, OUT, OUT, fill_source=_Base(), outcome=outcome
+        ) is None
+        assert outcome == {}
+
+    @pytest.mark.asyncio
+    async def test_a_tile_that_fails_to_read_is_a_failure(
+        self, stac_tiles, tmp_path, monkeypatch
+    ):
+        import os
+
+        monkeypatch.setattr(stac, "_serial_retry_attempts", lambda: 1)
+        stac_tiles.append(_write_stac_tile(tmp_path / "w.tif", 0.75))
+        east = _write_stac_tile(tmp_path / "e.tif", None, east_from=0.7)
+        with open(east, "r+b") as f:
+            f.truncate(os.path.getsize(east) // 4)
+        stac_tiles.append(east)
+        outcome: dict = {}
+        assert await stac.fetch_stac_orthophoto(
+            BBOX, OUT, OUT, fill_source=_Base(), outcome=outcome
+        ) is None
+        assert outcome == {}
+
+    @pytest.mark.asyncio
+    async def test_no_tiles_in_the_catalogue_is_not_covered(
+        self, lm_credentials, monkeypatch
+    ):
+        monkeypatch.setattr(stac.httpx, "AsyncClient", _empty_search_client())
+        outcome: dict = {}
+        assert await stac.fetch_stac_orthophoto(BBOX, OUT, OUT, outcome=outcome) is None
+        assert outcome == {"not_covered": "no tiles"}
+
+    @pytest.mark.asyncio
+    async def test_a_failed_search_is_a_failure(self, lm_credentials, monkeypatch):
+        class Down:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                raise RuntimeError("connection refused")
+
+            async def __aexit__(self, *exc):
+                return False
+
+        monkeypatch.setattr(stac.httpx, "AsyncClient", Down)
+        outcome: dict = {}
+        assert await stac.fetch_stac_orthophoto(BBOX, OUT, OUT, outcome=outcome) is None
+        assert outcome == {}
+
+    @pytest.mark.asyncio
+    async def test_a_served_mosaic_records_nothing(self, stac_tiles, tmp_path):
+        stac_tiles.append(_write_stac_tile(tmp_path / "t.tif", 1.2))
+        outcome: dict = {}
+        assert await stac.fetch_stac_orthophoto(BBOX, OUT, OUT, outcome=outcome)
+        assert outcome == {}
