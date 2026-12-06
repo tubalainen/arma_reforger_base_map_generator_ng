@@ -51,7 +51,7 @@ Full walkthrough, upgrades and image tags: **[docs/setup.md](docs/setup.md)**.
 
 - **Elevation** — national LiDAR at 0.4–2 m for six countries, Copernicus DEM 30 m worldwide,
   with an automatic fallback chain and no API key required for the global path.
-- **Heightmap** — 16-bit `.asc` and PNG, with road flattening, water levelling and bathymetry.
+- **Heightmap** — 16-bit `.asc` and PNG, with level ground under every road, water levelling and bathymetry.
 - **Nine surface masks** — grass, deciduous and coniferous forest floor, rock, asphalt, gravel,
   dirt, sand and water edge. Masks with no meaningful coverage are omitted from the ZIP.
 - **Roads** — full OSM classification mapped to `RG_Road_*` generators, emitted as spline

@@ -922,6 +922,10 @@ class EnfusionProjectGenerator:
                     "highway_type": road.get("highway_type"),
                     "surface": road.get("surface"),
                     "width_m": road.get("width_m"),
+                    # What the generator prefab builds, which is what the
+                    # heightmap was levelled for and the mask painted to
+                    # (#317). `width_m` is the real road's, from OSM.
+                    "built_width_m": road.get("built_width_m"),
                     "expected_paint_surface": paints or None,
                     "point_count": len(local_points),
                     "part": part_idx + 1 if len(chunks) > 1 else None,
