@@ -348,6 +348,21 @@ class TestSteepGround:
         # ...and 15 m on the side road is back on its own profile.
         assert abs(at(pieces[1], 40.0) - 50.0) < 0.01
 
+    def test_the_ground_shows_the_shared_height(self, transformer):
+        """The same junction through ``build_road_bed``: 10 m up the side
+        road, past the street's own shoulder, the ground is on its way down
+        from the street's height (50.10), not from the top of the bump
+        (50.29 without the join)."""
+        street = _north_south(transformer)
+        side = _road(
+            transformer, [(500.0 - d, 380.0) for d in range(0, 200, 8)],
+            highway="service", width=3.5,
+        )
+        x, z = _grid()
+        before = 50.0 + 1.5 * np.exp(-((x - 500.0) ** 2 + (z - 380.0) ** 2) / (2 * 4.0 ** 2))
+        after, _ = build_road_bed(before, _collection(street, side), transformer, CELL)
+        assert float(sample_surface_local(after, 490.0, 380.0, SIZE)) < 50.15
+
     def test_two_streets_of_one_class_meet_in_the_middle(self, transformer):
         from services.road_bed import _join_at_junctions, _pieces
 
@@ -490,6 +505,16 @@ class TestWhatIsLeftAlone:
         assert not stats["flat"][banks].any()
         # Away from the stream the bed is there as usual.
         assert np.abs(_cross_section(after, 500.0, 4.0, 140, 440)).max() < 0.03
+        # Between the two it comes in over two cells: a third, then two
+        # thirds of the way from the natural cross fall to level.
+        fall = lambda terrain, at_z: float(
+            sample_surface_local(terrain, 504.0, at_z, SIZE)
+            - sample_surface_local(terrain, 496.0, at_z, SIZE)
+        )
+        assert fall(before, 512.0) > 1.0
+        assert fall(after, 512.0) == pytest.approx(fall(before, 512.0) * 2 / 3, abs=0.05)
+        assert fall(after, 514.0) == pytest.approx(fall(before, 514.0) * 1 / 3, abs=0.05)
+        assert abs(fall(after, 516.0)) < 0.03
 
     @pytest.mark.parametrize("tag", ["bridge", "tunnel"])
     def test_a_bridge_or_tunnel_gets_no_bed(self, transformer, tag):
