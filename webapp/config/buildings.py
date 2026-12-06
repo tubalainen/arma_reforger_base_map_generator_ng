@@ -313,6 +313,77 @@ if set(BUILDING_PREFAB_RELATIVE_Y) != set(BUILDING_PREFAB_GUIDS):  # pragma: no 
     )
 
 
+# ---------------------------------------------------------------------------
+# Foundation depth, per prefab (issue #309)
+# ---------------------------------------------------------------------------
+# How far the prefab's own geometry reaches BELOW its origin, in metres: the
+# negated Y of ``IEntity.GetBounds`` mins, from the same Workbench probe as
+# the footprints (Tools and game 1.9.0.42, nothing saved). The engine stands
+# a building's origin on the terrain, so this is all the slope a building can
+# take before daylight shows under its downhill wall: the long cowshed has
+# 6 m of it, the shed 1.4 m. `services.building_pads` levels the ground under
+# a building only when the terrain falls further than this inside its box.
+#
+# A new prefab needs its own measurement -- there is deliberately no default,
+# because "unknown" read as "deep" is a floating house nobody is told about.
+BUILDING_PREFAB_FOUNDATION_M: dict[str, float] = {
+    "Prefabs/Structures/Houses/Village/"
+    "House_Village_E_1I01/House_Village_E_1I01.et": 4.37,
+    "Prefabs/Structures/Houses/Town/"
+    "House_Town_E_2I01/House_Town_E_2I01.et": 5.45,
+    "Prefabs/Structures/Houses/Villa/"
+    "Villa_E_2I01/Villa_E_2I01.et": 4.90,
+    "Prefabs/Structures/Cultural/Churches/"
+    "ChurchSmall_E_01/ChurchSmall_E_01.et": 1.94,
+    "Prefabs/Structures/Commercial/Shops/"
+    "ShopModern_E_01/ShopModern_E_01.et": 6.00,
+    "Prefabs/Structures/Industrial/Houses/"
+    "Office_E_01/Office_E_01.et": 6.00,
+    "Prefabs/Structures/Houses/Village/"
+    "HouseAddon_Garage_E_01/HouseAddon_Garage_E_01.et": 2.62,
+    "Prefabs/Structures/Agriculture/Barn/"
+    "Barn_E_03/Barn_E_03_closed.et": 2.84,
+    "Prefabs/Structures/Houses/Shed/"
+    "Shed_01/Shed_01.et": 1.41,
+    "Prefabs/Structures/Agriculture/CowShed/"
+    "CowShed_E_01/CowShed_E_01_short.et": 6.00,
+    "Prefabs/Structures/Agriculture/CowShed/"
+    "CowShed_E_01/CowShed_E_01_long.et": 6.00,
+    "Prefabs/Structures/Industrial/Houses/"
+    "FactoryHall_E_01/FactoryHall_E_01.et": 3.90,
+}
+
+if set(BUILDING_PREFAB_FOUNDATION_M) != set(BUILDING_PREFAB_GUIDS):  # pragma: no cover
+    raise RuntimeError(
+        "config.buildings: every prefab with a GUID needs a measured "
+        "BUILDING_PREFAB_FOUNDATION_M entry (issue #309): "
+        f"{sorted(set(BUILDING_PREFAB_FOUNDATION_M) ^ set(BUILDING_PREFAB_GUIDS))}"
+    )
+
+# Levelling under buildings (services.building_pads).
+#   CLEARANCE: how much of the foundation must stay in the ground. The pad is
+#     cut when the terrain inside the box falls below
+#     ``origin - foundation + clearance``.
+#   GROW: the pad is this much wider than the box on every side. The
+#     terrain between four vertices is interpolated from all four, and the
+#     farthest of them is up to sqrt(2) cells (2.83 m on the 2 m grid) from a
+#     point on the box's edge, so anything less leaves a turned building's
+#     corners on sloping ground.
+#   RING: outside the pad the ground returns to the natural terrain over at
+#     least RING metres, and over RING_PER_M metres per metre of cut or fill
+#     when that is more, so a deep pad gets a bank of about 1 in 4 and
+#     not a wall.
+#   MAX_CHANGE: a pad that would need more cut or fill than this anywhere
+#     under the building is not cut. That much fall inside one footprint is
+#     a cliff, a quarry face or a carved channel (#304), not a garden, and a
+#     terrace there is a worse lie than a gap. Counted and logged.
+BUILDING_PAD_CLEARANCE_M = 0.05
+BUILDING_PAD_MAX_CHANGE_M = 3.0
+BUILDING_PAD_GROW_M = 3.0
+BUILDING_PAD_RING_M = 6.0
+BUILDING_PAD_RING_PER_M = 4.0
+
+
 def building_layer_y(path: str, terrain_altitude_m: float) -> float:
     """The Y to write in a building's layer ``coords`` (issue #306).
 
@@ -645,6 +716,21 @@ def building_yaw_deg(path: str | None, bearing_deg: float) -> float:
     return round((float(bearing_deg) - offset) % 180.0, 2) % 180.0
 
 
+def written_yaw_deg(rotation_deg: float | None) -> float:
+    """The yaw a building actually gets in the layer.
+
+    The emitter writes ``angles 0 <yaw> 0`` to two decimals and leaves the
+    line out for a building that is within 0.05 degrees of north-aligned
+    (the convention in shipped layers), which the engine reads as yaw 0.
+    Everything that has to agree with the placed building (the box-centre
+    shift of #302, the levelled pad of #309) uses this, not the raw value.
+    """
+    yaw = float(rotation_deg or 0.0)
+    if abs(yaw) <= 0.05:
+        return 0.0
+    return round(yaw, 2)
+
+
 def local_to_world(x: float, z: float, yaw_deg: float) -> tuple[float, float]:
     """A vector in a prefab's own (x, z) frame, as (east, north) metres once
     the prefab is placed with ``angles 0 <yaw_deg> 0``.
@@ -655,6 +741,14 @@ def local_to_world(x: float, z: float, yaw_deg: float) -> tuple[float, float]:
     t = math.radians(float(yaw_deg))
     c, s = math.cos(t), math.sin(t)
     return x * c + z * s, -x * s + z * c
+
+
+def world_to_local(east: float, north: float, yaw_deg: float) -> tuple[float, float]:
+    """Inverse of ``local_to_world``: an (east, north) vector in the placed
+    prefab's own (x, z) frame."""
+    t = math.radians(float(yaw_deg))
+    c, s = math.cos(t), math.sin(t)
+    return east * c - north * s, east * s + north * c
 
 
 def prefab_placement_offset(path: str | None, yaw_deg: float) -> tuple[float, float]:

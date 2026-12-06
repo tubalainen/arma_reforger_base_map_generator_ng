@@ -1070,6 +1070,7 @@ def generate_heightmap(
     output_dir: Optional[Path] = None,
     job = None,
     transformer=None,
+    building_features: Optional[dict] = None,
 ) -> dict:
     """
     Main heightmap generation pipeline.
@@ -1084,6 +1085,9 @@ def generate_heightmap(
         target_resolution_m: Target resolution in metres
         output_dir: Directory for output files
         job: Optional MapGenerationJob for logging
+        building_features: ``extract_building_features`` result. With a
+            transformer, the ground is levelled under each building whose
+            foundation is too shallow for its plot (issue #309).
 
     Returns:
         Dict with heightmap data and metadata
@@ -1157,6 +1161,9 @@ def generate_heightmap(
         elevation, metadata = resample_dem(
             elevation, metadata, target_resolution_m, target_size,
         )
+
+    # Kept for step 5a: a building pad never rewrites a road.
+    road_mask: np.ndarray | None = None
 
     # 3. Flatten roads
     if road_features and road_features.get("features"):
@@ -1301,6 +1308,38 @@ def generate_heightmap(
         job.progress = 55
     elevation = parallel_gaussian_filter(elevation, sigma=0.5)
 
+    # 5a. Level the ground under buildings with a shallow foundation (#309).
+    # After the roads, the water and the final smoothing pass: each of those
+    # is a blur that would tilt a pad again, and a pad that is not exactly
+    # flat is a wall hanging in the air. Only the datum shift (a constant)
+    # and the 16-bit encoding come after this.
+    pad_stats: dict | None = None
+    buildings = (building_features or {}).get("buildings")
+    if buildings and transformer is not None and metadata.get("warped_to_terrain"):
+        from services.building_pads import level_building_pads
+
+        # Roads and water keep their shape. The water step also blends the
+        # shore for a few cells outside its mask (`transition_px=3` above),
+        # and that bank belongs to the water too: read as natural ground it
+        # looks like a slope under every waterside building.
+        protect = None
+        if road_mask is not None and road_mask.any():
+            protect = road_mask.astype(bool)
+        if water_mask_union is not None and water_mask_union.any():
+            banks = ndimage.binary_dilation(water_mask_union, iterations=4)
+            protect = banks if protect is None else (protect | banks)
+        elevation, pad_stats = level_building_pads(
+            elevation, buildings, transformer, target_resolution_m,
+            protect_mask=protect,
+        )
+        if job and pad_stats["levelled"]:
+            job.add_log(
+                f"Levelled the ground under {pad_stats['levelled']} of "
+                f"{pad_stats['considered']} buildings (largest cut "
+                f"{pad_stats['max_cut_m']:.1f} m, largest fill "
+                f"{pad_stats['max_fill_m']:.1f} m)"
+            )
+
     # 5b. Re-datum the terrain so the lowest LAND point becomes world Y = 0
     # (issue #165). For a coastal map the lowest land is already ~0 m, so this
     # is a no-op and sea level still lines up with the engine ocean plane. For
@@ -1351,6 +1390,9 @@ def generate_heightmap(
     height_info["is_coastal_map"] = bool(is_coastal_map)
     height_info["absolute_min_elevation"] = absolute_min
     height_info["absolute_max_elevation"] = absolute_max
+    # #309: how much ground was moved to seat buildings, for the metadata.
+    if pad_stats is not None:
+        height_info["building_pads"] = pad_stats
 
     # 7. Export
     if job:
