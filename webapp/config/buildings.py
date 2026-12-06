@@ -300,6 +300,47 @@ BUILDING_PREFAB_FOOTPRINT_M: dict[str, tuple[float, float]] = {
     "CowShed_E_01/CowShed_E_01_long.et": (19.7, 70.6),          # 1390.7 m²
 }
 
+# Centre of each prefab's bounding box in its own frame, (x, z) metres from
+# the prefab's origin (#302). Origins are not at the box centre:
+# CowShed_E_01_long runs from z -45.3 to +25.2, so placing its origin on a
+# footprint's centroid left the building 10 m off along its length.
+# Same GetBounds data as BUILDING_PREFAB_FOOTPRINT_M: (min + max) / 2 per
+# axis. The #214 run (yaw 0) and the #294 run (yaw 30; GetBounds is local)
+# agree to 0.01 m on every entry.
+BUILDING_PREFAB_CENTRE_M: dict[str, tuple[float, float]] = {
+    "Prefabs/Structures/Houses/Shed/"
+    "Shed_01/Shed_01.et": (0.08, -0.06),
+    "Prefabs/Structures/Houses/Village/"
+    "HouseAddon_Garage_E_01/HouseAddon_Garage_E_01.et": (0.05, -0.60),
+    "Prefabs/Structures/Houses/Village/"
+    "House_Village_E_1I01/House_Village_E_1I01.et": (-0.14, 0.16),
+    "Prefabs/Structures/Agriculture/Barn/"
+    "Barn_E_03/Barn_E_03_closed.et": (-0.22, 0.00),
+    "Prefabs/Structures/Houses/Villa/"
+    "Villa_E_2I01/Villa_E_2I01.et": (-0.49, 1.40),
+    "Prefabs/Structures/Houses/Town/"
+    "House_Town_E_2I01/House_Town_E_2I01.et": (0.04, -0.32),
+    "Prefabs/Structures/Industrial/Houses/"
+    "Office_E_01/Office_E_01.et": (-0.30, -0.14),
+    "Prefabs/Structures/Cultural/Churches/"
+    "ChurchSmall_E_01/ChurchSmall_E_01.et": (0.00, -1.64),
+    "Prefabs/Structures/Commercial/Shops/"
+    "ShopModern_E_01/ShopModern_E_01.et": (0.73, -3.65),
+    "Prefabs/Structures/Agriculture/CowShed/"
+    "CowShed_E_01/CowShed_E_01_short.et": (0.57, 1.91),
+    "Prefabs/Structures/Industrial/Houses/"
+    "FactoryHall_E_01/FactoryHall_E_01.et": (-0.35, 5.25),
+    "Prefabs/Structures/Agriculture/CowShed/"
+    "CowShed_E_01/CowShed_E_01_long.et": (0.54, -10.04),
+}
+
+if set(BUILDING_PREFAB_CENTRE_M) != set(BUILDING_PREFAB_FOOTPRINT_M):  # pragma: no cover
+    raise RuntimeError(
+        "config.buildings: every measured prefab needs its box centre too "
+        "(issue #302): "
+        f"{sorted(set(BUILDING_PREFAB_CENTRE_M) ^ set(BUILDING_PREFAB_FOOTPRINT_M))}"
+    )
+
 # Categories that have more than one plausible prefab, smallest first. A
 # building in one of these gets the member whose measured footprint is
 # closest to its own; every other category keeps its single catalogued
@@ -529,6 +570,28 @@ def building_yaw_deg(path: str | None, bearing_deg: float) -> float:
     """
     offset = 90.0 if prefab_long_axis(path) == "X" else 0.0
     return round((float(bearing_deg) - offset) % 180.0, 2) % 180.0
+
+
+def local_to_world(x: float, z: float, yaw_deg: float) -> tuple[float, float]:
+    """A vector in a prefab's own (x, z) frame, as (east, north) metres once
+    the prefab is placed with ``angles 0 <yaw_deg> 0``.
+
+    The rotation is the one measured in Workbench (see the yaw block above):
+    local +X goes to (cos t, -sin t) and local +Z to (sin t, cos t).
+    """
+    t = math.radians(float(yaw_deg))
+    c, s = math.cos(t), math.sin(t)
+    return x * c + z * s, -x * s + z * c
+
+
+def prefab_placement_offset(path: str | None, yaw_deg: float) -> tuple[float, float]:
+    """(east, north) metres to *subtract* from a footprint centroid so that
+    ``path``'s bounding-box centre, not its origin, lands on it (#302).
+    (0, 0) for an unmeasured path."""
+    centre = BUILDING_PREFAB_CENTRE_M.get(path or "")
+    if not centre:
+        return 0.0, 0.0
+    return local_to_world(centre[0], centre[1], yaw_deg)
 
 
 def building_prefab_reference(path: str | None) -> tuple[str, str] | None:

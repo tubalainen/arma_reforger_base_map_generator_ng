@@ -22,7 +22,7 @@ from typing import Optional
 
 import math
 
-from config.buildings import building_prefab_reference
+from config.buildings import building_prefab_reference, prefab_placement_offset
 from config.enfusion import (
     APP_VERSION,
     ARMA_REFORGER_GUID,
@@ -1174,7 +1174,8 @@ class EnfusionProjectGenerator:
             "//   BUILDING_PREFAB_CLASS  (path -> entity class)\n"
             "// and is rotated by `angles 0 <yaw> 0` (a compass bearing) so the\n"
             "// prefab's own long axis lies along the long side of the OSM\n"
-            "// footprint's oriented bounding box. Buildings\n"
+            "// footprint's oriented bounding box, with the prefab's box\n"
+            "// centre (not its origin) on the footprint centroid. Buildings\n"
             "// with an uncatalogued category are logged and skipped (the\n"
             "// previous spline-footprint fallback was removed in v1.4.6\n"
             "// because nested-child syntax inside SplineShapeEntity has\n"
@@ -1263,12 +1264,21 @@ class EnfusionProjectGenerator:
                     if abs(rotation_deg) > 0.05
                     else None
                 )
+                # #302: a prefab's origin is not the centre of its box (the
+                # long cowshed's is 10 m from it). Shift the origin so the
+                # box centre lands on the footprint centroid, rotating the
+                # offset by the same yaw the entity gets (terrain x = east,
+                # z = north). The elevation stays the centroid's: that is
+                # the ground under the building's centre once it is there.
+                yaw_written = round(rotation_deg, 2) if extra_lines else 0.0
+                shift_x, shift_z = prefab_placement_offset(prefab_path, yaw_written)
                 entities.append(
                     self._render_prefab_instance(
                         cls=entity_class,
                         guid=prefab_guid,
                         path=prefab_path,
-                        coords=(origin["x"], origin["y"], origin["z"]),
+                        coords=(origin["x"] - shift_x, origin["y"],
+                                origin["z"] - shift_z),
                         inline_comment=comment,
                         extra_lines=extra_lines,
                     ).rstrip("\n")
