@@ -666,6 +666,9 @@ async function startGeneration() {
             road_flatten: document.getElementById('opt-road-flatten').checked,
             water_level: document.getElementById('opt-water-level').checked,
         },
+        // #309: "auto" = the country's default object pack (SFP Objects on
+        // Swedish, Norwegian and Danish maps), "none" = base game only.
+        object_pack: document.getElementById('opt-object-pack').checked ? 'auto' : 'none',
     };
 
     // Show progress overlay

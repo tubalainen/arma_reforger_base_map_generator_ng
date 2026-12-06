@@ -43,7 +43,7 @@ from services import building_pads  # noqa: E402
 from services.building_pads import level_building_pads, place_building  # noqa: E402
 
 CELL = 2.0
-SIZE = 257                       # vertices per side: a 512 m terrain
+SIZE = 385                       # vertices per side: a 768 m terrain
 SHED = "Prefabs/Structures/Houses/Shed/Shed_01/Shed_01.et"
 VILLAGE_HOUSE = (
     "Prefabs/Structures/Houses/Village/House_Village_E_1I01/House_Village_E_1I01.et"
@@ -397,7 +397,7 @@ _BLOCK_RE = re.compile(
 
 
 def test_the_pad_lies_under_the_box_the_layer_text_describes(monkeypatch):
-    """One building of each catalogued prefab, each at its own yaw, each
+    """One building of each measured prefab (base game and object pack), each at its own yaw, each
     given a foundation too shallow for the slope. The heightmap is levelled,
     the real emitter writes buildings.layer, and each box is rebuilt from the
     layer's own ``coords`` and ``angles``. The ground under every one of them
@@ -406,12 +406,13 @@ def test_the_pad_lies_under_the_box_the_layer_text_describes(monkeypatch):
 
     paths = sorted(BUILDING_PREFAB_GUIDS)
     for path in paths:
-        monkeypatch.setitem(BUILDING_PREFAB_FOUNDATION_M, path, 0.15)
-    ground = _slope(0.07, -0.04)
+        # Shallow enough that even the 3.6 m shed shows daylight here.
+        monkeypatch.setitem(BUILDING_PREFAB_FOUNDATION_M, path, 0.02)
+    ground = _slope(0.05, -0.03)
     buildings = []
     for i, path in enumerate(paths):
-        x = 60.0 + (i % 4) * 110.0 + 3.3 * i
-        z = 80.0 + (i // 4) * 150.0 + 1.7 * i
+        x = 70.0 + (i % 5) * 130.0 + 2.1 * i
+        z = 80.0 + (i // 5) * 140.0 + 1.3 * i
         buildings.append(_building(path, x, z, rotation=(17.0 * i + 5.0) % 180.0,
                                    osm_id=309000 + i))
 

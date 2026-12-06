@@ -29,10 +29,15 @@ if str(WEBAPP_DIR) not in sys.path:
     sys.path.insert(0, str(WEBAPP_DIR))
 
 from config.buildings import (  # noqa: E402
+    BUILDING_PREFAB_ADDON,
     BUILDING_PREFAB_GUIDS,
     BUILDING_PREFAB_RELATIVE_Y,
     building_layer_y,
 )
+
+# The base game's rows. Object-pack rows (#309) share the tables and are
+# pinned to their own measurement in test_object_pack_sfp.py.
+BASE_PATHS = sorted(p for p in BUILDING_PREFAB_GUIDS if p not in BUILDING_PREFAB_ADDON)
 
 HALL = "Prefabs/Structures/Industrial/Houses/FactoryHall_E_01/FactoryHall_E_01.et"
 VILLAGE_HOUSE = (
@@ -52,7 +57,8 @@ def test_the_measured_split_is_eleven_relative_and_the_factory_hall():
     run, not an edit: see the provenance note in config/buildings.py."""
     absolute = {p for p, rel in BUILDING_PREFAB_RELATIVE_Y.items() if not rel}
     assert absolute == {HALL}
-    assert sum(BUILDING_PREFAB_RELATIVE_Y.values()) == 11
+    assert len(BASE_PATHS) == 12
+    assert sum(BUILDING_PREFAB_RELATIVE_Y[p] for p in BASE_PATHS) == 11
 
 
 def test_layer_y_is_zero_above_ground_or_the_altitude():
@@ -93,7 +99,7 @@ _BLOCK_RE = re.compile(
 def _emit_one_of_each():
     from services.enfusion_project_generator import EnfusionProjectGenerator
 
-    paths = sorted(BUILDING_PREFAB_GUIDS)
+    paths = BASE_PATHS
     buildings = [
         {"center": [0.5 + 0.25 * i, 2.0], "enfusion_prefab": path,
          "rotation_deg": 0.0, "building_type": "yes", "name": "",

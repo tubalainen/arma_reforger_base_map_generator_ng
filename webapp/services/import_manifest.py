@@ -248,6 +248,22 @@ def build_import_manifest(
         "splines": splines,
     }
 
+    # --- Workshop addons the project needs (#309) --------------------------
+    # Filled by the pipeline from what the project generator wrote. An
+    # importer must have each of these installed before it opens the
+    # project: Workbench refuses a project whose dependency it cannot find.
+    required_addons = [
+        {
+            "name": dep.get("name"),
+            "addon_id": dep.get("addon_id"),
+            "addon_guid": dep.get("addon_guid"),
+            "measured_version": dep.get("measured_version"),
+            "buildings": dep.get("buildings"),
+        }
+        for dep in ((metadata.get("object_pack") or {}).get("dependencies") or [])
+        if dep.get("addon_guid")
+    ]
+
     # --- verification ----------------------------------------------------
     # Plain facts a tool can re-read after importing and compare. Deliberately
     # not named after any Workbench API's field names.
@@ -277,8 +293,13 @@ def build_import_manifest(
             "world": f"Worlds/{map_name}.ent",
             "layers_dir": f"Worlds/{map_name}_Layers",
             "setup_guide": "SETUP_GUIDE.md",
-            # The generated project depends on the base game and nothing else.
-            "depends_on": [ARMA_REFORGER_GUID],
+            # The base game, plus the addon of every object pack whose
+            # prefabs the layers contain (#309) -- the same list addon.gproj
+            # carries. `required_addons` says what each extra GUID is.
+            "depends_on": [ARMA_REFORGER_GUID] + [
+                dep["addon_guid"] for dep in required_addons
+            ],
+            "required_addons": required_addons,
         },
         "terrain": terrain,
         "heightmap": heightmap,

@@ -18,7 +18,7 @@ import logging
 import math
 from pathlib import Path
 
-from config.buildings import BUILDING_SIZE_CLASSES, select_building_prefab
+from config.buildings import building_catalogue, select_building_prefab
 
 from config.enfusion import (
     APP_VERSION,
@@ -52,22 +52,25 @@ def _prefab_name(path: str) -> str:
     return path.rsplit("/", 1)[-1].removesuffix(".et")
 
 
-def building_size_cuts(category: str) -> list[tuple[str, str, float]]:
+def building_size_cuts(
+    category: str, pack: str | None = None,
+) -> list[tuple[str, str, float]]:
     """``(smaller, larger, cut_m2)`` for each neighbouring pair in a size class.
 
     Found by bisecting ``select_building_prefab`` itself between the two
     footprints, so the guide quotes whatever the selector actually does rather
-    than a re-derivation of it that could drift.
+    than a re-derivation of it that could drift. ``pack`` is the object pack
+    the map was generated with (#309); its catalogue is then the one quoted.
     """
     from config.buildings import prefab_footprint_m2
 
-    ladder = BUILDING_SIZE_CLASSES.get(category, ())
+    ladder = building_catalogue(pack)[1].get(category, ())
     cuts = []
     for small, large in zip(ladder, ladder[1:]):
         lo, hi = math.log(prefab_footprint_m2(small)), math.log(prefab_footprint_m2(large))
         for _ in range(60):
             mid = (lo + hi) / 2
-            if select_building_prefab(category, math.exp(mid)) == small:
+            if select_building_prefab(category, math.exp(mid), pack=pack) == small:
                 lo = mid
             else:
                 hi = mid
@@ -75,9 +78,9 @@ def building_size_cuts(category: str) -> list[tuple[str, str, float]]:
     return cuts
 
 
-def building_size_class_cell(category: str) -> str:
+def building_size_class_cell(category: str, pack: str | None = None) -> str:
     """``Shed_01` under ~35 m², `House_Village_E_1I01` ~35–161 m², …``."""
-    cuts = building_size_cuts(category)
+    cuts = building_size_cuts(category, pack)
     if not cuts:
         return ""
     parts = []
@@ -128,6 +131,12 @@ class SetupGuideGenerator:
         # Configured sources that failed and fell back (services.degraded_run).
         self.degraded_run = metadata.get("degraded_run") or []
         self.degraded_keys = {d.get("key") for d in self.degraded_run}
+        # #309: the object pack the buildings were chosen from, and the
+        # Workshop addons the written project actually depends on.
+        object_pack = metadata.get("object_pack") or {}
+        self.object_pack_key = object_pack.get("selected")
+        self.object_pack_reason = object_pack.get("reason")
+        self.required_addons = list(object_pack.get("dependencies") or [])
 
         # Coverage data
         self.coverage = self.surf.get("coverage", {})
@@ -296,6 +305,7 @@ class SetupGuideGenerator:
         """
         sections = [
             self._header(),
+            self._required_addons_banner(),
             self._degraded_run_banner(),
             self._for_experts(),
             self._quick_reference(),
@@ -332,6 +342,36 @@ class SetupGuideGenerator:
 
     def _header(self) -> str:
         return f"# {self.map_name} — Enfusion Workbench Setup Guide"
+
+    def _required_addons_banner(self) -> str:
+        """Name the Workshop addons the project needs before anything else.
+
+        A project whose dependency Workbench cannot find does not open at
+        all, so this cannot wait until the buildings section (#309).
+        """
+        if not self.required_addons:
+            return ""
+        items = "\n".join(
+            f"> - **{dep.get('name')}** — Workshop ID `{dep.get('addon_guid')}` "
+            f"({dep.get('buildings')} building(s) in this map use it; its "
+            f"prefabs were measured on version {dep.get('measured_version')})"
+            for dep in self.required_addons
+        )
+        return f"""> **This project needs a Workshop addon. Get it before you open the project.**
+>
+{items}
+>
+> Download it from the Arma Reforger Workshop (search for the name in the
+> game's Workshop browser). Workbench must be able to find the downloaded
+> addon: without it the project **does not open**, and the log says
+> `Addon '{self.map_name}' dependency '<ID>' can't be added`. This was tested on
+> Tools 1.9.0.42 with the addon in the game's addon download folder and
+> Workbench started with `-addonsDir` naming that folder.
+>
+> Anyone who plays the finished map needs the addon too; publishing the map
+> to the Workshop lists it as a dependency. To generate the same map with the
+> base game's buildings only, untick **Regional buildings** on the generator
+> page (API: `"object_pack": "none"`)."""
 
     def _degraded_run_banner(self) -> str:
         """Say up front that this map is missing data it was meant to have.
@@ -584,7 +624,11 @@ If anything in this section is unclear, the step-by-step phases below have the l
   1.9.0.37**; the Workbench menu and dialog names quoted in this guide were
   last confirmed on Tools 1.8.0.13
 - At least **8 GB RAM** recommended for terrain operations
-- **Do NOT** place the project folder inside a OneDrive directory — it will fail to load"""
+- **Do NOT** place the project folder inside a OneDrive directory — it will fail to load""" + "".join(
+            f"\n- The Workshop addon **{dep.get('name')}** (`{dep.get('addon_guid')}`), "
+            "downloaded before the project is opened — see the note at the top of this guide"
+            for dep in self.required_addons
+        )
 
     def _phase_project_setup(self) -> str:
         return f"""## Phase 1: Project Setup (5 minutes)
@@ -1146,21 +1190,21 @@ OSM `building=<type>` tags are mapped to verified stock Reforger prefabs:
 
 | OSM building type        | Reforger prefab |
 |--------------------------|-----------------|
-| {BUILDING_SIZE_CLASS_TAGS["Building_House"]} | by size: {building_size_class_cell("Building_House")} |
-| {BUILDING_SIZE_CLASS_TAGS["Building_Residential"]} | by size: {building_size_class_cell("Building_Residential")} |
+| {BUILDING_SIZE_CLASS_TAGS["Building_House"]} | by size: {building_size_class_cell("Building_House", self.object_pack_key)} |
+| {BUILDING_SIZE_CLASS_TAGS["Building_Residential"]} | by size: {building_size_class_cell("Building_Residential", self.object_pack_key)} |
 | `apartments`             | `Villa_E_2I01` |
 | `church` / `chapel`      | `ChurchSmall_E_01` |
 | `commercial` / `retail` / `school` / `hospital` / `office` | `ShopModern_E_01` |
 | `industrial` / `warehouse` | `Office_E_01` |
 | `garage` / `garages`     | `HouseAddon_Garage_E_01` |
-| `barn` / `farm`          | `Barn_E_03_closed` |
+| `barn` / `farm`          | {self._barn_cell()} |
 | `farm_auxiliary` / `shed` | `Shed_01` |
-| {BUILDING_SIZE_CLASS_TAGS["Building_Generic"]} | by size: {building_size_class_cell("Building_Generic")} |
+| {BUILDING_SIZE_CLASS_TAGS["Building_Generic"]} | by size: {building_size_class_cell("Building_Generic", self.object_pack_key)} |
 
 Sizes are the building's oriented bounding box, matched against each prefab's
 measured footprint (issue #214). Only an untagged `building=yes` can become a
 shed: a small `house` or `residential` is far more often a cottage.
-
+{self._object_pack_note()}{self._building_pads_note()}
 Every path **and its resource GUID** was read off a Workbench-saved
 `.layer` file in public Reforger mod source on GitHub — see the docstring at
 [`webapp/config/buildings.py`](../webapp/config/buildings.py) for the sourcing
@@ -1200,6 +1244,70 @@ of one building — and are version-specific.
 
 > Source data: `Reference/osm_buildings.geojson` and `features.json`
 > (look for the `buildings` array)."""
+
+    def _barn_cell(self) -> str:
+        """The barn row: one prefab in the base catalogue, a size class in a
+        pack that has a second barn (#309)."""
+        cell = building_size_class_cell("Building_Barn", self.object_pack_key)
+        return f"by size: {cell}" if cell else "`Barn_E_03_closed`"
+
+    def _object_pack_note(self) -> str:
+        """What the object pack changed in the table above (#309)."""
+        if not self.object_pack_key:
+            return ""
+        from config.buildings import BUILDING_PREFAB_ADDON, BUILDING_PREFAB_VARIANTS
+        from config.object_packs import OBJECT_PACKS
+
+        pack = OBJECT_PACKS.get(self.object_pack_key)
+        if pack is None:
+            return ""
+        why = (
+            "the default for this map's country"
+            if self.object_pack_reason == "default" else "requested for this map"
+        )
+        models = sorted(
+            {_prefab_name(p) for p, key in BUILDING_PREFAB_ADDON.items() if key == pack.key}
+        )
+        coloured = sorted(
+            _prefab_name(rep) for rep, variants in BUILDING_PREFAB_VARIANTS.items()
+            if BUILDING_PREFAB_ADDON.get(rep) == pack.key and len(set(variants)) > 1
+        )
+        used = next(
+            (d.get("buildings") for d in self.required_addons if d.get("key") == pack.key), 0,
+        )
+        return f"""
+**Object pack: {pack.name}** ({why}). The houses and the large barn in the
+table come from the Workshop addon **{pack.name}** (`{pack.addon_guid}`), not
+from the base game; every other row is the base game's. {used} building(s) of
+this map use it. Where the table names {" or ".join(f"`{n}`" for n in coloured)},
+each building gets one of that model's colour variants, picked from its OSM id,
+so the same map always comes out the same. The pack's prefabs in use:
+{", ".join(f"`{n}`" for n in models)}. Each was measured in Workbench (GUID,
+class, box, foundation) on addon version {pack.measured_version}; a later
+version of the addon that renames one will leave those buildings missing
+without an error, so check the entity count as described below.
+"""
+
+    def _building_pads_note(self) -> str:
+        """How much ground was moved to seat buildings (#309)."""
+        pads = self.elev.get("building_pads") or {}
+        levelled = pads.get("levelled") or 0
+        if not levelled:
+            return ""
+        skipped = pads.get("too_steep") or 0
+        return f"""
+**The ground was levelled under {levelled} building(s).** A building stands
+with its origin on the terrain, and each prefab's foundation reaches a
+measured depth below that. Where the ground inside a building's footprint
+fell further than its foundation reaches, the heightmap was flattened under
+it (largest cut {pads.get('max_cut_m', 0):.1f} m, largest fill
+{pads.get('max_fill_m', 0):.1f} m) with a bank back to the natural ground.
+Roads and water were not touched.""" + (
+            f" {skipped} building(s) stand on ground too steep to level "
+            "(more than 3 m of cut or fill) and were left as they are: look "
+            "at those from street level."
+            if skipped else ""
+        ) + "\n"
 
     def _phase_testing(self) -> str:
         return f"""## Phase 8: Testing (5 minutes)

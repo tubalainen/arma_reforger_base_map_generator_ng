@@ -304,6 +304,7 @@ def extract_building_features(
     building_data: dict,
     country_code: str = "UNKNOWN",
     job = None,
+    object_pack: str | None = None,
 ) -> dict:
     """
     Process building footprints for Enfusion object placement.
@@ -314,6 +315,9 @@ def extract_building_features(
     Args:
         building_data: GeoJSON FeatureCollection of buildings
         country_code: For country-specific building style rules
+        object_pack: a ``config.object_packs`` key. Buildings then come from
+            that pack's catalogue where it has one for the category (#309);
+            ``None`` is the base game only.
 
     Returns:
         Processed building data with prefab mapping
@@ -422,7 +426,8 @@ def extract_building_features(
         # fabricating a path that fails to resolve in Workbench.
         from config.buildings import building_yaw_deg, select_building_prefab
         validated_prefab = select_building_prefab(
-            prefab_category, footprint_bbox, (box_long, box_short)
+            prefab_category, footprint_bbox, (box_long, box_short),
+            pack=object_pack, variant_key=props.get("osm_id"),
         )
         # The yaw that lays this prefab's own long axis along the
         # footprint's long side (#294): prefabs differ, some are long along

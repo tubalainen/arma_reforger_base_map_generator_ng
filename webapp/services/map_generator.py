@@ -750,6 +750,7 @@ def step_extract_buildings(
     osm_data: dict,
     primary_country: str,
     job: Optional[MapGenerationJob] = None,
+    object_pack: Optional[str] = None,
 ) -> dict:
     """Step 3b: the buildings, with their prefab, yaw and box.
 
@@ -759,7 +760,45 @@ def step_extract_buildings(
     """
     from services.feature_extractor import extract_building_features
 
-    return extract_building_features(osm_data.get("buildings", {}), primary_country, job)
+    return extract_building_features(
+        osm_data.get("buildings", {}), primary_country, job, object_pack=object_pack,
+    )
+
+
+def select_object_pack(options: dict, primary_country: str, job=None):
+    """The object pack this map is generated with, or ``None`` (#309).
+
+    The request's ``object_pack`` option decides: missing or ``"auto"`` is
+    the country's default (SFP Objects for SE, NO and DK), ``"none"`` is the
+    base game only, a pack key forces that pack. Returns
+    ``(pack or None, reason)`` where ``reason`` is ``"default"``,
+    ``"requested"`` or ``"off"``.
+    """
+    from config.object_packs import (
+        OBJECT_PACK_AUTO, OBJECT_PACKS, resolve_object_pack,
+    )
+
+    option = (options or {}).get("object_pack")
+    pack = resolve_object_pack(option, primary_country)
+    automatic = option in (None, "", OBJECT_PACK_AUTO)
+    if pack is None:
+        if not automatic and option != "none":
+            logger.warning(
+                f"Unknown object_pack option {option!r}; using the base game "
+                f"only. Known packs: {sorted(OBJECT_PACKS)}"
+            )
+        return None, "off"
+    reason = "default" if automatic else "requested"
+    message = (
+        f"Buildings: {pack.name} "
+        + (f"(default for {primary_country})" if automatic else "(requested)")
+        + f". If any are placed, the project will depend on the Workshop "
+        f"addon {pack.name} ({pack.addon_guid})"
+    )
+    logger.info(message)
+    if job:
+        job.add_log(message)
+    return pack, reason
 
 
 def step_extract_features(
@@ -1307,8 +1346,12 @@ async def _run_pipeline(job: MapGenerationJob):
 
         # Step 3b: choose every building's prefab now, so the heightmap can
         # level the ground under the ones with a shallow foundation (#309).
+        object_pack, object_pack_reason = select_object_pack(
+            job.options, primary_country, job,
+        )
         building_features = await asyncio.to_thread(
             step_extract_buildings, osm_data, primary_country, job,
+            object_pack.key if object_pack else None,
         )
 
         # Step 4: Generate heightmap (40% -> 60%)
@@ -1773,6 +1816,15 @@ async def _run_pipeline(job: MapGenerationJob):
         except Exception as exc:  # noqa: BLE001 - validation must never abort
             logger.warning(f"[{job.job_id}] Raster contract validation skipped: {exc}")
 
+        # #309: which object pack the buildings were chosen from. The
+        # `dependencies` list is filled in after the project is written,
+        # from what the layers actually contain.
+        metadata["object_pack"] = {
+            "selected": object_pack.key if object_pack else None,
+            "reason": object_pack_reason,
+            "dependencies": [],
+        }
+
         with open(output_dir / "metadata.json", "w") as f:
             json.dump(metadata, f, indent=2)
 
@@ -1805,6 +1857,21 @@ async def _run_pipeline(job: MapGenerationJob):
         enfusion_files = await asyncio.to_thread(
             enfusion_gen.generate_all, output_dir, job=job
         )
+
+        # #309: the addons the written project depends on besides the base
+        # game. Known only now: a dependency is added when, and only when, a
+        # pack prefab was written to a layer.
+        metadata["object_pack"]["dependencies"] = enfusion_gen.object_pack_dependencies()
+        if metadata["object_pack"]["dependencies"]:
+            with open(output_dir / "metadata.json", "w") as f:
+                json.dump(metadata, f, indent=2)
+            for dep in metadata["object_pack"]["dependencies"]:
+                job.add_log(
+                    f"The project depends on the Workshop addon {dep['name']} "
+                    f"({dep['addon_guid']}): {dep['buildings']} building(s) "
+                    f"use it. Workbench will not open the project without it.",
+                    "warning",
+                )
 
         # Emit surface_assignments.json sidecar (Atlas 2 / v1.4.0).
         # Maps every emitted spline name to the surface mask it is expected
