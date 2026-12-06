@@ -383,6 +383,12 @@ BUILDING_PAD_MAX_CHANGE_M = 3.0
 BUILDING_PAD_GROW_M = 3.0
 BUILDING_PAD_RING_M = 6.0
 BUILDING_PAD_RING_PER_M = 4.0
+# A pad never rewrites a street (config.roads.ROAD_STREET_CLASSES): its centre
+# line plus this many heightmap vertices to each side, 6 m of carriageway at
+# 2 m per vertex. Narrower than the corridor the road step smooths, on
+# purpose: that corridor is 10 m wide for every way down to a footpath and
+# covered 30 % of a town, so that most houses stood partly "on a road".
+BUILDING_PAD_STREET_HALF_WIDTH_PX = 1
 
 
 def building_layer_y(path: str, terrain_altitude_m: float) -> float:

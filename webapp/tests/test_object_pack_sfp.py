@@ -510,11 +510,16 @@ def test_a_selected_pack_that_placed_nothing_asks_for_no_addon():
 
 def test_the_guide_says_how_much_ground_was_moved():
     text = _guide({"elevation": {"building_pads": {
-        "considered": 400, "levelled": 61, "too_steep": 2,
-        "max_cut_m": 1.84, "max_fill_m": 2.31}}})
+        "considered": 400, "levelled": 61, "too_steep": 2, "fell_back": 7,
+        "still_open": 3, "max_cut_m": 1.84, "max_fill_m": 2.31}}})
     assert "levelled under 61 building(s)" in text
     assert "largest cut 1.8 m" in text and "2.3 m" in text
-    assert "2 building(s) stand on ground too steep" in text
+    assert "7 plot(s) could not be levelled" in text
+    assert "3 building(s) still stand over ground lower" in text
+    quiet = _guide({"elevation": {"building_pads": {
+        "considered": 400, "levelled": 61, "fell_back": 0, "still_open": 0,
+        "max_cut_m": 1.0, "max_fill_m": 1.0}}})
+    assert "could not be levelled" not in quiet and "still stand over" not in quiet
     assert "levelled under" not in _guide({"elevation": {"building_pads": {
         "considered": 400, "levelled": 0}}})
     assert "levelled under" not in _guide({})

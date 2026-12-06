@@ -1162,7 +1162,7 @@ def generate_heightmap(
             elevation, metadata, target_resolution_m, target_size,
         )
 
-    # Kept for step 5a: a building pad never rewrites a road.
+    # Kept for step 5a: whether any road was drawn at all.
     road_mask: np.ndarray | None = None
 
     # 3. Flatten roads
@@ -1316,21 +1316,34 @@ def generate_heightmap(
     pad_stats: dict | None = None
     buildings = (building_features or {}).get("buildings")
     if buildings and transformer is not None and metadata.get("warped_to_terrain"):
-        from services.building_pads import level_building_pads
+        from config.buildings import BUILDING_PAD_STREET_HALF_WIDTH_PX
+        from config.roads import ROAD_STREET_CLASSES
+        from services.building_pads import seat_buildings
 
-        # Roads and water keep their shape. The water step also blends the
-        # shore for a few cells outside its mask (`transition_px=3` above),
-        # and that bank belongs to the water too: read as natural ground it
-        # looks like a slope under every waterside building.
-        protect = None
-        if road_mask is not None and road_mask.any():
-            protect = road_mask.astype(bool)
+        # Water keeps its shape. The water step also blends the shore for a
+        # few cells outside its mask (`transition_px=3` above), and that bank
+        # belongs to the water too: read as natural ground it looks like a
+        # slope under every waterside building.
+        banks = None
         if water_mask_union is not None and water_mask_union.any():
             banks = ndimage.binary_dilation(water_mask_union, iterations=4)
-            protect = banks if protect is None else (protect | banks)
-        elevation, pad_stats = level_building_pads(
+        # Streets keep their profile. Not `road_mask`: that is the corridor
+        # the road step smoothed, 10 m wide for every way down to a footpath,
+        # 30 % of a town. A driveway or a path is levelled with its plot.
+        streets = None
+        if road_mask is not None and road_mask.any():
+            pad_bbox = terrain_raster_bounds(metadata, transformer)
+            if pad_bbox:
+                streets = rasterize_features_to_mask(
+                    road_features,
+                    elevation.shape[1], elevation.shape[0],
+                    pad_bbox,
+                    filter_tags={"highway": list(ROAD_STREET_CLASSES)},
+                    buffer_px=BUILDING_PAD_STREET_HALF_WIDTH_PX,
+                ).astype(bool)
+        elevation, pad_stats = seat_buildings(
             elevation, buildings, transformer, target_resolution_m,
-            protect_mask=protect,
+            protect_mask=banks, road_mask=streets,
         )
         if job and pad_stats["levelled"]:
             job.add_log(
@@ -1338,6 +1351,17 @@ def generate_heightmap(
                 f"{pad_stats['considered']} buildings (largest cut "
                 f"{pad_stats['max_cut_m']:.1f} m, largest fill "
                 f"{pad_stats['max_fill_m']:.1f} m)"
+            )
+        if job and pad_stats.get("fell_back"):
+            job.add_log(
+                f"{pad_stats['fell_back']} plot(s) could not be levelled for "
+                "the object pack's house and got the base game's building"
+            )
+        if job and pad_stats["still_open"]:
+            job.add_log(
+                f"{pad_stats['still_open']} building(s) still stand over "
+                "ground lower than their foundation reaches",
+                "warning",
             )
 
     # 5b. Re-datum the terrain so the lowest LAND point becomes world Y = 0

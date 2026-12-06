@@ -39,11 +39,14 @@ from config.buildings import (
     BUILDING_PAD_MAX_CHANGE_M,
     BUILDING_PAD_RING_M,
     BUILDING_PAD_RING_PER_M,
+    BUILDING_PREFAB_ADDON,
     BUILDING_PREFAB_FOOTPRINT_M,
     BUILDING_PREFAB_FOUNDATION_M,
     BUILDING_PREFAB_RELATIVE_Y,
+    building_yaw_deg,
     local_to_world,
     prefab_placement_offset,
+    select_building_prefab,
     written_yaw_deg,
 )
 
@@ -130,12 +133,46 @@ def _bilinear(elevation: np.ndarray, col: float, row: float) -> float:
     return float(top * (1 - fr) + bottom * fr)
 
 
+@dataclass
+class _Plan:
+    """One considered building: where it stands and what was decided."""
+
+    building: dict
+    placed: PlacedBuilding
+    half: tuple[float, float]
+    reach: float                # metres from the box centre the window covers
+    rows: slice
+    cols: slice
+    under: np.ndarray           # every vertex of every cell its box touches
+    stand: np.ndarray           # ``under`` without water: the ground it stands on
+    free: np.ndarray            # pad vertices (``stand`` and the apron) a pad may rewrite
+    ref: tuple[float, float]    # (col, row) the building's height is read at
+    foundation: float
+    gap_before: float           # see ``_gap``, on the natural terrain
+    pad: Optional[float] = None
+    largest: float = 0.0        # the pad's largest cut or fill on its core
+    shielded: bool = False      # keeps its natural ground (see below)
+
+
+def _gap(terrain: np.ndarray, plan: _Plan, dry_only: bool = False) -> float:
+    """How far the lowest ground under the building's box lies below the
+    bottom of its foundation: > 0 is daylight under a wall. Read at the
+    vertices, and the terrain between them is their interpolation, so this
+    is never less than the true gap. ``dry_only`` leaves water out."""
+    stands_at = _bilinear(terrain, *plan.ref)
+    where = plan.stand if dry_only else plan.under
+    lowest = float(terrain[plan.rows, plan.cols][where].min())
+    return stands_at - plan.foundation - lowest
+
+
 def level_building_pads(
     elevation: np.ndarray,
     buildings: Optional[list[dict]],
     transformer,
     cell_size_m: float,
     protect_mask: Optional[np.ndarray] = None,
+    road_mask: Optional[np.ndarray] = None,
+    still_open: Optional[list] = None,
 ) -> tuple[np.ndarray, dict]:
     """Flatten the ground under every building whose foundation is too
     shallow for the terrain inside its box.
@@ -147,30 +184,48 @@ def level_building_pads(
 
     Per building:
 
-    1. Take the placed box (``place_building``), grown by
-       ``BUILDING_PAD_GROW_M``: the *core*.
-    2. The building needs a pad when the terrain on the core falls more than
+    1. The ground it *stands on* is every vertex of every cell its placed
+       box touches (``place_building``): the terrain under the box is the
+       interpolation of exactly those.
+    2. It needs a pad when that ground falls more than
        ``foundation - BUILDING_PAD_CLEARANCE_M`` below the height its origin
        stands at (the centroid's, for a prefab with absolute Y).
-    3. The pad is flat at the median terrain height of the core, so cut and
-       fill balance and the building keeps its altitude as nearly as it can.
-       A pad that would move the ground more than
+    3. The pad is flat at the median natural height of the box grown by
+       ``BUILDING_PAD_GROW_M`` (the ground it stands on plus an apron), so
+       cut and fill balance and the building keeps its altitude as nearly as
+       it can. A pad that would move the ground more than
        ``BUILDING_PAD_MAX_CHANGE_M`` is not cut (``too_steep``).
-    4. Around the core the ground returns to the natural terrain over a
-       ring: ``BUILDING_PAD_RING_M`` wide, or ``BUILDING_PAD_RING_PER_M``
-       metres per metre of the pad's largest cut or fill when that is more.
+    4. Around the pad the ground returns to the natural terrain over a ring:
+       ``BUILDING_PAD_RING_M`` wide, or ``BUILDING_PAD_RING_PER_M`` metres
+       per metre of the pad's largest cut or fill when that is more. No
+       vertex anywhere moves more than ``BUILDING_PAD_MAX_CHANGE_M``.
 
     Every decision reads the *original* terrain, so the result does not
-    depend on the order of the buildings, except where two rings overlap
-    (blended in order) or two cores overlap (the later one wins). Cores are
-    written after all rings: a neighbour's ring never tilts a pad.
+    depend on the order of the buildings. Where the ground two buildings
+    stand on overlaps, the higher claim wins: higher ground under a wall
+    buries it a little, lower ground leaves it in the air.
 
-    ``protect_mask`` (truthy = keep) marks vertices that roads and water
-    have already shaped. A pad never rewrites those, and it does not read
-    them either: a boathouse half over a carved sea bed 20 m down is not a
-    house on a 20 m slope, and levelling "under" it would fill the harbour.
-    The decision and the pad height come from the building's dry ground
-    only; a building with none is left alone and counted as ``over_water``.
+    Two masks (truthy = keep) mark ground that is not the pad's to move:
+
+    * ``protect_mask``: water and its banks. Never rewritten, and not read
+      to decide on a pad or its height: a boathouse half over a carved sea
+      bed 20 m down is not a house on a 20 m slope. A building with no dry
+      ground gets no pad (``over_water``).
+    * ``road_mask``: streets. Never rewritten, but real ground: a building
+      stands on the part of a street inside its box like on anything else.
+
+    A building with kept ground inside its box is never raised: its pad is
+    at most as high as the building stood, so the part that cannot move does
+    not end up further below it.
+
+    The promise, checked on the finished raster for every building, water
+    included, and reported as ``made_worse``: no building ends with more
+    daylight under it than it had. A pad that would do that to its own
+    building is not cut, and one that turns out to do it to a neighbour is
+    withdrawn (both ``blocked``); a building that a neighbour's ring would
+    undermine keeps its natural ground. What the pads could not fix
+    is ``still_open``; those building dicts are appended to the
+    ``still_open`` list when one is given.
     """
     stats = {
         "considered": 0,
@@ -178,6 +233,9 @@ def level_building_pads(
         "unmeasured": 0,
         "over_water": 0,
         "too_steep": 0,
+        "blocked": 0,
+        "still_open": 0,
+        "made_worse": 0,
         "max_cut_m": 0.0,
         "max_fill_m": 0.0,
         "median_change_m": 0.0,
@@ -187,13 +245,16 @@ def level_building_pads(
         return elevation, stats
 
     height, width = elevation.shape
-    protect = None
-    if protect_mask is not None and protect_mask.any():
-        protect = protect_mask.astype(bool)
-    result = elevation.copy()
-    cores: list[tuple[slice, slice, np.ndarray, float]] = []
-    largest_changes: list[float] = []
 
+    def _mask(mask: Optional[np.ndarray]) -> Optional[np.ndarray]:
+        if mask is None or mask.shape != elevation.shape or not mask.any():
+            return None
+        return mask.astype(bool)
+
+    wet, streets = _mask(protect_mask), _mask(road_mask)
+    kept = wet if streets is None else (streets if wet is None else (wet | streets))
+
+    plans: list[_Plan] = []
     for building in buildings:
         placed = place_building(building, transformer)
         if placed is None or not placed.prefab:
@@ -211,69 +272,109 @@ def level_building_pads(
             continue
         stats["considered"] += 1
 
-        # Vertex window that can hold the core. The ring is sized later,
-        # once the cut is known.
-        reach = math.hypot(half[0], half[1]) + BUILDING_PAD_GROW_M
-        core_window = _window(placed, reach, cell_size_m, width, height)
-        if core_window is None:
+        reach = math.hypot(half[0], half[1]) + max(BUILDING_PAD_GROW_M, 2.0 * cell_size_m)
+        window = _window(placed, reach, cell_size_m, width, height)
+        if window is None:
             continue
-        rows, cols, dist = _distance_to_box(placed, half, core_window, cell_size_m, height)
-        core = dist <= BUILDING_PAD_GROW_M
-        if not core.any():
-            continue
-        ground = elevation[rows, cols]
-        if protect is not None:
-            dry = core & ~protect[rows, cols]
-            if not dry.any():
-                stats["over_water"] += 1
-                continue
-            core_heights = ground[dry]
-        else:
-            core_heights = ground[core]
+        rows, cols, dist, under = _box_fields(placed, half, window, cell_size_m, height)
+        stand = under if wet is None else (under & ~wet[rows, cols])
+        core = under | (dist <= BUILDING_PAD_GROW_M)
+        free = core if kept is None else (core & ~kept[rows, cols])
 
-        # The height the building's origin stands at, before any pad.
-        if relative:
-            ref_x, ref_z = placed.origin
-        else:
-            ref_x, ref_z = placed.centre_x, placed.centre_z
-        stands_at = _bilinear(
-            elevation, ref_x / cell_size_m, (height - 1) - ref_z / cell_size_m,
+        # The height the building stands at: its origin's, or the centroid's
+        # for a prefab the layer places at an absolute altitude.
+        ref_x, ref_z = placed.origin if relative else (placed.centre_x, placed.centre_z)
+        plan = _Plan(
+            building=building, placed=placed, half=half, reach=reach,
+            rows=rows, cols=cols, under=under, stand=stand, free=free,
+            ref=(ref_x / cell_size_m, (height - 1) - ref_z / cell_size_m),
+            foundation=foundation, gap_before=0.0,
         )
-        drop = stands_at - float(core_heights.min())
-        if drop <= foundation - BUILDING_PAD_CLEARANCE_M:
+        plan.gap_before = _gap(elevation, plan)
+        plans.append(plan)
+        if not stand.any():
+            stats["over_water"] += 1    # no pad, but it is still judged below
             continue
+        if _gap(elevation, plan, dry_only=True) <= -BUILDING_PAD_CLEARANCE_M:
+            continue                # seated, with the clearance to spare
 
-        pad_height = float(np.median(core_heights))
-        change = np.abs(core_heights - pad_height)
-        largest = float(change.max())
+        ground = elevation[rows, cols]
+        if not (free & under).any():
+            stats["blocked"] += 1   # it stands on kept ground only
+            continue
+        pad = float(np.median(ground[free]))
+        if (under & ~free).any():
+            # Kept ground inside the box does not move, so the building is
+            # not raised above where it stood.
+            pad = min(pad, _bilinear(elevation, *plan.ref))
+        largest = float(np.abs(ground[free] - pad).max())
         if largest > BUILDING_PAD_MAX_CHANGE_M:
             stats["too_steep"] += 1
             continue
-        ring_m = max(BUILDING_PAD_RING_M, BUILDING_PAD_RING_PER_M * largest)
+        if (under & ~free).any():
+            # Would the pad still help? Try it on this building alone.
+            patch = ground.copy()
+            patch[free] = pad
+            stands_at = _bilinear_patched(elevation, plan, patch)
+            if stands_at - foundation - float(patch[under].min()) > max(plan.gap_before, 0.0):
+                stats["blocked"] += 1
+                continue
+        plan.pad, plan.largest = pad, largest
 
-        window = _window(placed, reach + ring_m, cell_size_m, width, height)
-        rows, cols, dist = _distance_to_box(placed, half, window, cell_size_m, height)
-        weight = np.clip(1.0 - (dist - BUILDING_PAD_GROW_M) / ring_m, 0.0, 1.0)
-        view = result[rows, cols]
-        view[...] = view * (1.0 - weight) + pad_height * weight
-        cores.append((rows, cols, dist <= BUILDING_PAD_GROW_M, pad_height))
+    # Each pad was decided alone. Together they can still undermine a
+    # building: a ring tilts the ground under a neighbour with little
+    # foundation, or two boxes overlap and one pad lifts the other house.
+    # Whatever is left worse off than on the natural terrain is given its
+    # natural ground back; a pad that harms its own building, or reaches
+    # under a building that natural ground alone cannot restore, is
+    # withdrawn. Every round only withdraws, so it ends, and in the worst
+    # case with the terrain as it was.
+    result = _apply(elevation, plans, kept, cell_size_m, height, width)
+    for _ in range(_MAX_REPAIR_ROUNDS):
+        harmed = [
+            plan for plan in plans
+            if _gap(result, plan) > max(plan.gap_before, 0.0) + 1e-6
+        ]
+        if not harmed:
+            break
+        changed = False
+        for plan in harmed:
+            if plan.pad is not None:
+                plan.pad, plan.shielded = None, True
+                stats["blocked"] += 1
+                changed = True
+            elif not plan.shielded:
+                plan.shielded = True
+                changed = True
+            else:
+                for other in plans:
+                    if other.pad is not None and _share_ground(plan, other):
+                        other.pad, other.shielded = None, True
+                        stats["blocked"] += 1
+                        changed = True
+        if not changed:
+            break
+        result = _apply(elevation, plans, kept, cell_size_m, height, width)
 
-        stats["levelled"] += 1
-        stats["max_cut_m"] = max(stats["max_cut_m"], float(core_heights.max()) - pad_height)
-        stats["max_fill_m"] = max(stats["max_fill_m"], pad_height - float(core_heights.min()))
-        largest_changes.append(largest)
-
-    for rows, cols, core, pad_height in cores:
-        result[rows, cols][core] = pad_height
-
-    if protect is not None and stats["levelled"]:
-        np.copyto(result, elevation, where=protect)
+    largest_changes = []
+    for plan in plans:
+        after = _gap(result, plan)
+        if after > 1e-6:
+            stats["still_open"] += 1
+            if still_open is not None:
+                still_open.append(plan.building)
+        if after > max(plan.gap_before, 0.0) + 1e-6:
+            stats["made_worse"] += 1
+        if plan.pad is not None:
+            stats["levelled"] += 1
+            largest_changes.append(plan.largest)
 
     if largest_changes:
+        moved = result - elevation
+        stats["max_cut_m"] = float(max(0.0, -moved.min()))
+        stats["max_fill_m"] = float(max(0.0, moved.max()))
         stats["median_change_m"] = float(np.median(largest_changes))
-        stats["changed_vertices"] = int(
-            np.count_nonzero(np.abs(result - elevation) > 1e-4)
-        )
+        stats["changed_vertices"] = int(np.count_nonzero(np.abs(moved) > 1e-4))
     for key in ("max_cut_m", "max_fill_m", "median_change_m"):
         stats[key] = round(stats[key], 2)
 
@@ -289,14 +390,188 @@ def level_building_pads(
             "box, foundation or RELATIVE_Y flag and were not checked for "
             "levelling"
         )
+    if stats["made_worse"]:
+        logger.warning(
+            f"{stats['made_worse']} building(s) have more open ground under "
+            "them after levelling than before"
+        )
     logger.info(
         f"Building pads: {stats['levelled']} of {stats['considered']} "
         f"buildings levelled (largest cut {stats['max_cut_m']:.2f} m, largest "
         f"fill {stats['max_fill_m']:.2f} m, median largest change "
         f"{stats['median_change_m']:.2f} m, {stats['changed_vertices']} "
-        "vertices changed)"
+        f"vertices changed); {stats['still_open']} still stand over ground "
+        "lower than their foundation"
     )
     return result, stats
+
+
+_MAX_REPAIR_ROUNDS = 12
+
+
+def _share_ground(a: _Plan, b: _Plan) -> bool:
+    """Whether two buildings stand on at least one common vertex."""
+    r0, r1 = max(a.rows.start, b.rows.start), min(a.rows.stop, b.rows.stop)
+    c0, c1 = max(a.cols.start, b.cols.start), min(a.cols.stop, b.cols.stop)
+    if r0 >= r1 or c0 >= c1:
+        return False
+    in_a = a.under[r0 - a.rows.start:r1 - a.rows.start, c0 - a.cols.start:c1 - a.cols.start]
+    in_b = b.under[r0 - b.rows.start:r1 - b.rows.start, c0 - b.cols.start:c1 - b.cols.start]
+    return bool((in_a & in_b).any())
+
+
+def seat_buildings(
+    elevation: np.ndarray,
+    buildings: Optional[list[dict]],
+    transformer,
+    cell_size_m: float,
+    protect_mask: Optional[np.ndarray] = None,
+    road_mask: Optional[np.ndarray] = None,
+) -> tuple[np.ndarray, dict]:
+    """``level_building_pads``, and for what levelling cannot seat, a
+    building that can stand there.
+
+    An object pack's houses are modelled for flat plots. Where the ground
+    under one is too steep to level, or is a street's, the building is
+    replaced by the base game's choice for the same footprint
+    (``select_building_prefab`` without a pack), which has metres of
+    foundation, and the pads are worked out again for the new set.
+
+    The swap is made in the building dicts themselves (``enfusion_prefab``,
+    ``rotation_deg``, and ``object_pack_fallback`` naming what was there),
+    because they are what the buildings layer is written from: the layer,
+    the dependency count and the pads then cannot disagree. Reported as
+    ``fell_back`` in the stats.
+    """
+    fell_back = 0
+    for _ in range(_MAX_FALLBACK_ROUNDS):
+        unseated: list[dict] = []
+        result, stats = level_building_pads(
+            elevation, buildings, transformer, cell_size_m,
+            protect_mask=protect_mask, road_mask=road_mask, still_open=unseated,
+        )
+        swapped = sum(1 for building in unseated if _fall_back_to_base(building))
+        if not swapped:
+            break
+        fell_back += swapped
+    else:
+        # The last round swapped something: the pads belong to the old set.
+        result, stats = level_building_pads(
+            elevation, buildings, transformer, cell_size_m,
+            protect_mask=protect_mask, road_mask=road_mask,
+        )
+    if fell_back:
+        logger.info(
+            f"{fell_back} object-pack building(s) stood on ground that could "
+            "not be levelled for them and were replaced by the base game's "
+            "building for the same footprint"
+        )
+    stats["fell_back"] = fell_back
+    return result, stats
+
+
+# A swap changes a box, and the pads around it with that, which can leave a
+# neighbour open that was seated before. Three rounds settle a town.
+_MAX_FALLBACK_ROUNDS = 3
+
+
+def _fall_back_to_base(building: dict) -> bool:
+    """Replace an object-pack prefab by the base game's choice for the same
+    footprint, when that has more foundation. ``True`` when it did."""
+    prefab = building.get("enfusion_prefab")
+    if prefab not in BUILDING_PREFAB_ADDON:
+        return False
+    box = building.get("footprint_box_m") or (0.0, 0.0)
+    base = select_building_prefab(
+        building.get("prefab_category") or "Building_Generic",
+        building.get("footprint_bbox_m2") or 0.0,
+        (box[0], box[1]),
+    )
+    if base == prefab or (
+        BUILDING_PREFAB_FOUNDATION_M.get(base, 0.0) <= BUILDING_PREFAB_FOUNDATION_M[prefab]
+    ):
+        return False
+    building["object_pack_fallback"] = prefab
+    building["enfusion_prefab"] = base
+    building["rotation_deg"] = (
+        building_yaw_deg(base, building.get("footprint_bearing_deg") or 0.0)
+        if box[0] else 0.0
+    )
+    return True
+
+
+def _bilinear_patched(elevation: np.ndarray, plan: _Plan, patch: np.ndarray) -> float:
+    """``_bilinear`` at the plan's reference point, on the terrain with the
+    plan's window replaced by ``patch``."""
+    col, row = plan.ref
+    height, width = elevation.shape
+    col = min(max(col, 0.0), width - 1.0)
+    row = min(max(row, 0.0), height - 1.0)
+    c0, r0 = int(math.floor(col)), int(math.floor(row))
+    c1, r1 = min(c0 + 1, width - 1), min(r0 + 1, height - 1)
+
+    def at(r: int, c: int) -> float:
+        if plan.rows.start <= r < plan.rows.stop and plan.cols.start <= c < plan.cols.stop:
+            return float(patch[r - plan.rows.start, c - plan.cols.start])
+        return float(elevation[r, c])
+
+    fc, fr = col - c0, row - r0
+    top = at(r0, c0) * (1 - fc) + at(r0, c1) * fc
+    bottom = at(r1, c0) * (1 - fc) + at(r1, c1) * fc
+    return top * (1 - fr) + bottom * fr
+
+
+def _apply(
+    elevation: np.ndarray,
+    plans: list[_Plan],
+    kept: Optional[np.ndarray],
+    cell: float,
+    height: int,
+    width: int,
+) -> np.ndarray:
+    """The terrain with every planned pad cut into it."""
+    result = elevation.copy()
+    levelled = [plan for plan in plans if plan.pad is not None]
+    if not levelled:
+        return result
+
+    # 1. Aprons and rings. Each pad asks every vertex around it for a change:
+    #    all of its own (never more than its largest cut or fill) on the
+    #    apron, tapering to nothing across the ring. Where several pads ask,
+    #    the answer is their average, weighted by how near each is, so the
+    #    order of the buildings does not matter and no vertex moves further
+    #    than the largest single request.
+    asked = np.zeros(elevation.shape)
+    weights = np.zeros(elevation.shape)
+    for plan in levelled:
+        ring_m = max(BUILDING_PAD_RING_M, BUILDING_PAD_RING_PER_M * plan.largest)
+        window = _window(plan.placed, plan.reach + ring_m, cell, width, height)
+        rows, cols, dist, _ = _box_fields(plan.placed, plan.half, window, cell, height)
+        weight = np.clip(1.0 - (dist - BUILDING_PAD_GROW_M) / ring_m, 0.0, 1.0)
+        change = np.clip(plan.pad - elevation[rows, cols], -plan.largest, plan.largest)
+        asked[rows, cols] += weight * weight * change
+        weights[rows, cols] += weight
+    moved = weights > 0
+    result[moved] += asked[moved] / weights[moved]
+
+    # 2. The ground each building stands on: its pad, or for a shielded
+    #    building its natural ground. The highest claim wins.
+    claim = np.full(elevation.shape, -np.inf)
+    for plan in plans:
+        if plan.pad is not None:
+            target = plan.under & plan.free
+            view = claim[plan.rows, plan.cols]
+            view[target] = np.maximum(view[target], plan.pad)
+        elif plan.shielded:
+            view = claim[plan.rows, plan.cols]
+            ground = elevation[plan.rows, plan.cols]
+            view[plan.under] = np.maximum(view[plan.under], ground[plan.under])
+    claimed = np.isfinite(claim)
+    result[claimed] = claim[claimed]
+
+    if kept is not None:
+        np.copyto(result, elevation, where=kept)
+    return result
 
 
 def _window(
@@ -314,15 +589,21 @@ def _window(
     return col0, col1, height - z1, height - z0
 
 
-def _distance_to_box(
+def _box_fields(
     placed: PlacedBuilding,
     half: tuple[float, float],
     window: tuple[int, int, int, int],
     cell: float,
     height: int,
-) -> tuple[slice, slice, np.ndarray]:
-    """Row and column slices of ``window`` and, per vertex in it, the
-    distance in metres to the placed box (0 inside)."""
+) -> tuple[slice, slice, np.ndarray, np.ndarray]:
+    """Row and column slices of ``window`` and, per vertex in it:
+
+    * the distance in metres to the placed box (0 inside);
+    * whether the vertex is a corner of a cell the box touches. That is the
+      case exactly when the box meets the square of the four cells around
+      the vertex, and two rectangles meet when none of their four edge
+      directions separates them.
+    """
     col0, col1, row0, row1 = window
     east = np.arange(col0, col1, dtype=np.float64) * cell - placed.centre_x
     north = ((height - 1) - np.arange(row0, row1, dtype=np.float64)) * cell - placed.centre_z
@@ -334,4 +615,14 @@ def _distance_to_box(
     local_z = east * s + north * c
     out_x = np.maximum(np.abs(local_x) - half[0], 0.0)
     out_z = np.maximum(np.abs(local_z) - half[1], 0.0)
-    return slice(row0, row1), slice(col0, col1), np.hypot(out_x, out_z)
+
+    spread = cell * (abs(c) + abs(s))       # the square, seen along the box's axes
+    reach_east = half[0] * abs(c) + half[1] * abs(s)     # the box, along the grid's
+    reach_north = half[0] * abs(s) + half[1] * abs(c)
+    under = (
+        (np.abs(local_x) <= half[0] + spread)
+        & (np.abs(local_z) <= half[1] + spread)
+        & (np.abs(east) <= reach_east + cell)
+        & (np.abs(north) <= reach_north + cell)
+    )
+    return slice(row0, row1), slice(col0, col1), np.hypot(out_x, out_z), under
