@@ -697,6 +697,28 @@ class TestTreesKeepOffAllTheWaterOfTheMap:
         assert _metres_from_ring(trees, WATER_AREA).min() < TREE_WATER_CLEARANCE_M + 1.0
         assert len(trees) > 5000                         # the forest is still there
 
+    def test_of_a_water_area_whose_outline_crosses_itself(self, tmp_path, unobstructed):
+        # A figure of eight: two triangles meeting at (980, 1040). Repairing
+        # it the cheap way keeps one of them. Half the river areas of a
+        # real map were invalid like this.
+        from shapely.geometry import Polygon
+        eight = [[0.86, 1.02], [1.10, 1.06], [1.10, 1.02], [0.86, 1.06], [0.86, 1.02]]
+        _gen, layers = _generate(
+            tmp_path, obstacles=False,
+            water=_collection(_poly(eight, water_type="river", natural="water")),
+        )
+        west = Polygon([(860, 1020), (980, 1040), (860, 1060)])
+        east = Polygon([(1100, 1060), (1100, 1020), (980, 1040)])
+
+        def inside(trees, lobe):
+            import shapely
+            return shapely.contains_xy(lobe, trees[:, 0], trees[:, 2]).sum()
+
+        trees = _all_trees(layers["vegetation"])
+        for lobe in (west, east):
+            assert inside(unobstructed["trees"], lobe) > 50, "control"
+            assert inside(trees, lobe) == 0
+
     def test_an_island_in_such_an_area_keeps_its_trees(self, tmp_path):
         island = _ring(0.94, 1.03, 1.02, 1.05)
         _gen, layers = _generate(

@@ -327,10 +327,14 @@ class EnfusionProjectGenerator:
         if len(ring) < 3:
             return
         try:
+            import shapely
             from shapely.geometry import Polygon
             polygon = Polygon(ring, [h for h in (holes or []) if len(h) >= 4])
             if not polygon.is_valid:
-                polygon = polygon.buffer(0)
+                # Not buffer(0): of a ring that crosses itself it keeps one
+                # lobe and drops the rest. Half the river areas of a test
+                # map were invalid, and 5.6 ha of them went that way.
+                polygon = shapely.make_valid(polygon)
             self._keep_clear(polygon.buffer(margin_m))
         except Exception:  # noqa: BLE001
             logger.warning("Could not record clear ground for a ring", exc_info=True)
