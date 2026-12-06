@@ -58,8 +58,13 @@ Full walkthrough, upgrades and image tags: **[docs/setup.md](docs/setup.md)**.
   entities with country-specific surface inference where OSM is silent.
 - **Water and forests** — closed splines, one per lake and one per forest polygon, ready for a
   Lake or Forest Generator prefab.
-- **Buildings** — one positioned `Building_*.et` instance per OSM footprint, rotation-aligned to
-  the longest wall.
+- **Buildings** — one positioned prefab per OSM footprint, chosen by footprint size and
+  rotation-aligned to the longest wall. Where a building's foundation is shallower than the
+  slope under it, the heightmap is levelled under it so no wall hangs in the air.
+- **Scandinavian houses** — maps of Sweden, Norway and Denmark use the red cottages, villas and
+  barns of the Workshop addon **SFP Objects** (`5D54C511D0AF8D9B`) by default. The project then
+  depends on that addon and **does not open without it**; the setup guide says so first. Untick
+  *Regional buildings* (or send `"object_pack": "none"`) for base-game buildings only.
 - **Satellite imagery** — Sentinel-2 worldwide, Lantmäteriet orthophotos at 0.16 m/px in Sweden.
 - **Multi-user ready** — per-session job isolation, rate limiting, and a live activity log.
 
@@ -86,7 +91,8 @@ environment variables and the Sweden-specific extras are in
 
 The ZIP is a pre-configured Enfusion project. The high-level workflow:
 
-1. Copy the addon folder into your Workbench addons directory
+1. Copy the addon folder into your Workbench addons directory (for a Scandinavian map, get the
+   **SFP Objects** addon from the Workshop first, unless you turned regional buildings off)
 2. Open the `.gproj` — the terrain entity and world layers are already configured
 3. Import `heightmap.asc` via Terrain Tools → Import Heightmap
 4. Batch-import the `surface_*.png` masks via Terrain Tools → Import Surface Mask
