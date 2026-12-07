@@ -338,7 +338,7 @@ class TestTheStep:
     def test_the_step_returns_the_ditch(self, transformer):
         from services import heightmap_generator as hg
 
-        out, stats, flat, _, ditch = hg._road_bed_step(
+        out, stats, flat, _, ditch, _ = hg._road_bed_step(
             _terrain(), _collection(_main(transformer)), transformer, CELL, None, _Job(),
         )
         assert ditch is not None and ditch.any() and not (ditch & flat).any()
@@ -380,7 +380,7 @@ class TestTheStep:
         assert ROAD_DITCH_BUILDING_CLEAR_M - CELL <= reach <= ROAD_DITCH_BUILDING_CLEAR_M + CELL
 
         terrain = _terrain()
-        out, *_ , ditch = hg._road_bed_step(
+        out, *_, ditch, _ = hg._road_bed_step(
             terrain, _collection(_main(transformer)), transformer, CELL, None, _Job(),
             buildings=[house],
         )
@@ -428,7 +428,7 @@ class TestTheStep:
         monkeypatch.setattr(road_bed, "_cut_ditches", _boom)
         job = _Job()
         terrain = _terrain()
-        out, stats, flat, _, ditch = hg._road_bed_step(
+        out, stats, flat, _, ditch, _ = hg._road_bed_step(
             terrain, _collection(_main(transformer)), transformer, CELL, None, job,
         )
         plain, _ = _bed(terrain, transformer, _main(transformer, ditch=False))

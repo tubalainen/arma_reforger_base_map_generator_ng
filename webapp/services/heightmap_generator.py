@@ -1209,11 +1209,13 @@ def _road_bed_step(
     """Step 5a of ``generate_heightmap``: the road bed (#317), with ditches
     beside rural roads on Nordic maps (#332).
 
-    Returns ``(elevation, stats, flat, street_flat, ditch)``: the terrain,
-    the bed's numbers for the metadata (``None`` when no bed was made), and
-    boolean rasters of the cells that now carry a road's height (every road /
-    streets only) and of the cells a ditch was cut into; ``None`` without a
-    bed (``ditch``: without a ditch). Like every step it must not take the
+    Returns ``(elevation, stats, flat, street_flat, ditch, entrances)``: the
+    terrain, the bed's numbers for the metadata (``None`` when no bed was
+    made), boolean rasters of the cells that now carry a road's height (every
+    road / streets only) and of the cells a ditch was cut into, ``None``
+    without a bed (``ditch``: without a ditch), and the field and forest
+    entrances across the ditches, where culverts may go (#334; empty without
+    a ditch). Like every step it must not take the
     job down with it: on a failure the terrain is returned as it came and the
     run is flagged. A failure in the ditches alone costs only the ditches.
     """
@@ -1260,12 +1262,13 @@ def _road_bed_step(
                 "roads may lie below the ground beside them",
                 "warning",
             )
-        return elevation, None, None, None, None
+        return elevation, None, None, None, None, []
     if stats is None:
-        return elevation, None, None, None, None
+        return elevation, None, None, None, None, []
     flat = stats.pop("flat")
     street_flat = stats.pop("street_flat")
     ditch = stats.pop("ditch", None)
+    entrances = stats.pop("entrances", [])
     logger.info(
         f"Road bed: {stats['roads']} roads joined at "
         f"{stats['junctions_joined']} junctions, {stats['structures_skipped']} "
@@ -1291,7 +1294,7 @@ def _road_bed_step(
                 f"Cut ditches beside {stats['ditch_roads']} rural roads "
                 f"({stats['ditch_cells'] * cell_size_m * cell_size_m / 10000:.1f} ha)"
             )
-    return bedded, stats, flat, street_flat, ditch
+    return bedded, stats, flat, street_flat, ditch, entrances
 
 
 def _seat_buildings_step(
@@ -1677,11 +1680,12 @@ def generate_heightmap(
     bed_stats: dict | None = None
     street_bed: np.ndarray | None = None
     ditch_mask: np.ndarray | None = None
+    ditch_entrances: list = []
     before_bed: np.ndarray | None = None
     buildings = (building_features or {}).get("buildings")
     if bed_roads:
         before_bed = elevation
-        elevation, bed_stats, road_mask, street_bed, ditch_mask = _road_bed_step(
+        elevation, bed_stats, road_mask, street_bed, ditch_mask, ditch_entrances = _road_bed_step(
             elevation, road_features_wgs84, transformer, target_resolution_m,
             water_mask_union, job, buildings=buildings,
             no_ditch_land=_no_ditch_land_mask(
@@ -1795,5 +1799,6 @@ def generate_heightmap(
         # #332: bool, the shape of _elevation_array, the vertices cut as a
         # ditch beside a road; None without one. The forests keep off it.
         "_ditch_mask": ditch_mask,
+        "_ditch_entrances": ditch_entrances,
         **height_info,
     }

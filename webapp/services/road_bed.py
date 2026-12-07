@@ -421,9 +421,9 @@ def _ditch_allowance(
     return allowed
 
 
-def _crossings(piece) -> tuple[np.ndarray, np.ndarray]:
-    """How deep the ditch may be at each station of ``piece``, 0-1, on its
-    left and on its right: 0 where a field or forest entrance crosses it.
+def _entrance_centres(piece) -> tuple[list[float], list[float]]:
+    """Where field and forest entrances cross the ditch of ``piece``: metres
+    along it, on its left and on its right.
 
     Drawn at random, seeded by the road's own coordinates and side, so a map
     regenerated from the same data gets the same entrances.
@@ -431,7 +431,6 @@ def _crossings(piece) -> tuple[np.ndarray, np.ndarray]:
     coords = piece.feature["geometry"]["coordinates"]
     length = float(piece.s[-1])
     low, high = ROAD_DITCH_CROSSING_EVERY_M
-    half, ramp = ROAD_DITCH_CROSSING_WIDTH_M / 2.0, ROAD_DITCH_CROSSING_RAMP_M
     sides = []
     for side in ("left", "right"):
         key = f"{coords[0][0]:.7f},{coords[0][1]:.7f},{coords[-1][0]:.7f},{coords[-1][1]:.7f},{side}"
@@ -441,12 +440,55 @@ def _crossings(piece) -> tuple[np.ndarray, np.ndarray]:
         while at < length:
             centres.append(at)
             at += float(rng.uniform(low, high))
+        sides.append(centres)
+    return sides[0], sides[1]
+
+
+def _crossings(piece) -> tuple[np.ndarray, np.ndarray]:
+    """How deep the ditch may be at each station of ``piece``, 0-1, on its
+    left and on its right: 0 where a field or forest entrance crosses it."""
+    half, ramp = ROAD_DITCH_CROSSING_WIDTH_M / 2.0, ROAD_DITCH_CROSSING_RAMP_M
+    sides = []
+    for centres in _entrance_centres(piece):
         allowed = np.ones(len(piece.s))
         for centre in centres:
             away = np.abs(piece.s - centre)
             np.minimum(allowed, np.clip((away - half) / ramp, 0.0, 1.0), out=allowed)
         sides.append(allowed)
     return sides[0], sides[1]
+
+
+def _entrances(piece) -> list[dict]:
+    """Every field and forest entrance of ``piece`` (#334): the point of the
+    centre line it leaves from, the way along the road there (a unit vector,
+    east and north) and the side (+1 left, -1 right), with the distance from
+    the centre line to the middle of the ditch bottom.
+
+    Where a culvert can go is for the caller to decide, on the finished
+    ground: whether the ditch is really there beyond the entrance depends on
+    everything else the terrain went through.
+    """
+    out = []
+    s = piece.s
+    if len(s) < 2 or float(s[-1]) <= 0.0:
+        return out
+    bottom = piece.width / 2.0 + ROAD_BED_MARGIN_M + ROAD_DITCH_INNER_M + ROAD_DITCH_BOTTOM_M / 2.0
+    for sign, centres in zip((1, -1), _entrance_centres(piece)):
+        for centre in centres:
+            x = float(np.interp(centre, s, piece.x))
+            z = float(np.interp(centre, s, piece.z))
+            ahead = min(centre + 1.0, float(s[-1]))
+            behind = max(centre - 1.0, 0.0)
+            dx = float(np.interp(ahead, s, piece.x) - np.interp(behind, s, piece.x))
+            dz = float(np.interp(ahead, s, piece.z) - np.interp(behind, s, piece.z))
+            length = math.hypot(dx, dz)
+            if length == 0.0:
+                continue
+            out.append({
+                "x": x, "z": z, "along": (dx / length, dz / length), "side": sign,
+                "bottom_m": bottom, "at_m": float(centre),
+            })
+    return out
 
 
 def _cut_ditches(work, pieces, lines_of, keep, apron, allowed, size, cell_size_m, touched):
@@ -663,7 +705,8 @@ def build_road_bed(
     ``stats["flat"]`` and ``stats["street_flat"]`` are boolean rasters of the
     cells that now carry a road's height (all roads / streets only), and
     ``stats["ditch"]`` the cells a ditch was cut into and the entrances
-    across it, which the forests keep off (``None`` without a ditch);
+    across it, which the forests keep off (``None`` without a ditch), and
+    ``stats["entrances"]`` the entrances as ``_entrances`` describes them;
     the caller pops them before the stats go anywhere.
     """
     shape = elevation.shape
@@ -836,6 +879,7 @@ def build_road_bed(
         "flat": flat,
         "street_flat": street_flat,
         "ditch": None,
+        "entrances": [],
     }
     if cut is not None:
         # A ditch a crossing road's bed was laid over is no ditch any more.
@@ -843,4 +887,9 @@ def build_road_bed(
         stats["ditch_cells"] = int(ditch.sum())
         # What the forests keep off: the ditch and the entrances across it.
         stats["ditch"] = ditch | (crossing & ~flat)
+        # Where a culvert may go (#334); the caller decides on the finished
+        # ground.
+        stats["entrances"] = [
+            entrance for piece in pieces if piece.ditch for entrance in _entrances(piece)
+        ]
     return result, stats

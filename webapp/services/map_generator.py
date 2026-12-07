@@ -291,6 +291,25 @@ def note_forest_trees(job, metadata: dict, summary: dict) -> None:
         metadata["degraded_run"] = list(entries)
 
 
+def note_culverts(job, metadata: dict, summary: dict) -> None:
+    """Record the pipes laid under the ditch entrances (#334), and flag the
+    job when placing them failed.
+
+    Like ``note_forest_trees`` it refreshes the metadata's copy of the job's
+    degradations, which SETUP_GUIDE.md is written from.
+    """
+    from services.degraded_run import mark
+
+    if not summary.get("entrances") and not summary.get("failed"):
+        return
+    metadata["culverts"] = dict(summary)
+    if summary.get("failed"):
+        mark(job, "culverts_unavailable")
+    entries = getattr(job, "degradations", None)
+    if isinstance(entries, list):
+        metadata["degraded_run"] = list(entries)
+
+
 def note_elevation_fallback(job, elevation_result: dict) -> None:
     """Flag the job when the country's national elevation model did not serve it.
 
@@ -1884,6 +1903,7 @@ async def _run_pipeline(job: MapGenerationJob):
             country_codes=country_info.get("countries", []),
             water_bed_mask=heightmap_result.get("_water_bed_mask"),
             ditch_mask=heightmap_result.get("_ditch_mask"),
+            ditch_entrances=heightmap_result.get("_ditch_entrances"),
         )
         # generate_all is pure CPU + file IO (shapely unions, RDP, layer
         # writing) and used to run inline on the event loop. On a large map
@@ -1897,6 +1917,8 @@ async def _run_pipeline(job: MapGenerationJob):
 
         # #308: what was planted, from the count written to the layer.
         note_forest_trees(job, metadata, enfusion_gen.tree_summary())
+        # #334: the pipes under the ditch entrances.
+        note_culverts(job, metadata, enfusion_gen.culvert_summary())
         with open(output_dir / "metadata.json", "w") as f:
             json.dump(metadata, f, indent=2)
 

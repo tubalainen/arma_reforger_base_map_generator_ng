@@ -142,6 +142,8 @@ class SetupGuideGenerator:
         # #308: what the project generator planted, from the count it
         # wrote. Absent (older metadata, tests) means no trees.
         self.forest_trees = metadata.get("forest_trees") or {}
+        # #334: the pipes under the ditch entrances (map_generator.note_culverts).
+        self.culverts = metadata.get("culverts") or {}
         self.tree_count = int(self.forest_trees.get("tree_count") or 0)
         # #309: the object pack the buildings were chosen from, and the
         # Workshop addons the written project actually depends on.
@@ -1083,7 +1085,7 @@ that behaviour. Attach the generator manually as described below.
    Bridges, tunnels, roads at the water's edge and the ground under
    buildings are left as they are. A wider prefab than the suggested
    one reaches past the levelled strip.
-
+{self._ditch_note()}
 ### Step 5.2: Attach a `RoadGeneratorEntity` to Each Spline
 
 1. Select the **SplineShapeEntity** in the hierarchy
@@ -1178,6 +1180,28 @@ that behaviour. Attach the generator manually as described below.
             if recipe:
                 parts.append(f"{forest_type} {recipe.objects_per_ha:g}")
         return ", ".join(parts)
+
+    def _ditch_note(self) -> str:
+        """Step 5.1's note on the ditches and the pipes under their
+        entrances (#332, #334); empty when the map has none."""
+        if not self.culverts.get("entrances") and not self.culverts.get("failed"):
+            return ""
+        if self.culverts.get("failed"):
+            pipes = "Laying pipes under the entrances failed on this run, so they have none."
+        else:
+            pipes = (
+                f"{int(self.culverts.get('pipes') or 0)} concrete pipes "
+                f"(`ConcretePipe_01_Long`, in the roads layer) lie under "
+                f"{int(self.culverts.get('with_pipes') or 0)} of the "
+                f"{int(self.culverts.get('entrances') or 0)} entrances, one at each "
+                "end; an entrance with no ditch beyond it gets none."
+            )
+        return f"""5. Rural roads have a ditch on each side, cut into the heightmap, crossed
+   every 80-250 m by a filled entrance to the fields or the forest.
+   {pipes}
+   Whether a generator with **Adjust Height Map** fills a ditch back in
+   has not been measured: check one before enabling it on every road.
+"""
 
     def _forest_trees_section(self) -> str:
         if not self.tree_count:
