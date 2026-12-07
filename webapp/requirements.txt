@@ -33,7 +33,7 @@ pytest-asyncio==1.5.0
 # something newer. Pinning them makes the scan describe what actually ships
 # and makes the build reproducible.
 anyio==4.16.0          # via starlette, httpx
-certifi==2026.10.23    # via httpx
+certifi==2026.11.20    # via httpx
 idna==3.20             # via httpx, anyio
 pygments==2.21.0       # via pytest
 
