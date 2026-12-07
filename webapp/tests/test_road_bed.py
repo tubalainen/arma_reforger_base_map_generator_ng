@@ -489,7 +489,7 @@ class TestBuildingsKeepTheirGround:
         drive = _north_south(transformer, x=500.0, highway="service", width=3.5)
         pack, deep = _house(transformer, 512.0, 500.0), _house(transformer, 514.0, 700.0, DEEP_HOUSE)
         terrain = _hillside()
-        out, stats, _, _ = hg._road_bed_step(
+        out, stats, _, _, _ = hg._road_bed_step(
             terrain, _collection(drive), transformer, CELL, None, _Job(),
             buildings=[pack, deep],
         )
@@ -546,7 +546,7 @@ class TestBuildingsKeepTheirGround:
         garage_under, _ = building_ground_masks([garage], transformer, (N, N), CELL)
 
         def step():
-            out, stats, _, _ = hg._road_bed_step(
+            out, stats, _, _, _ = hg._road_bed_step(
                 terrain, _collection(drive), transformer, CELL, None, _Job(), buildings=houses,
             )
             return out, stats
@@ -638,7 +638,7 @@ class TestHeightmapStep:
         return terrain, hg._road_bed_step(terrain, roads, transformer, CELL, None, job), logs, job
 
     def test_step_returns_bed_masks_and_plain_stats(self, transformer):
-        terrain, (out, stats, flat, street_flat), logs, _ = self._step(
+        terrain, (out, stats, flat, street_flat, _), logs, _ = self._step(
             transformer, _collection(_north_south(transformer)),
         )
         assert out is not terrain
@@ -652,11 +652,11 @@ class TestHeightmapStep:
         raw = _north_south(transformer)
         del raw["properties"][ROAD_SURFACE_PROP]
         del raw["properties"][ROAD_WIDTH_PROP]
-        _, (_, stats, flat, _), _, _ = self._step(transformer, _collection(raw))
+        _, (_, stats, flat, _, _), _, _ = self._step(transformer, _collection(raw))
         assert stats is not None and flat.any()
 
     def test_a_failure_leaves_the_terrain_and_flags_the_run(self, transformer, monkeypatch):
-        terrain, (out, stats, flat, street_flat), logs, job = self._step(
+        terrain, (out, stats, flat, street_flat, _), logs, job = self._step(
             transformer, _collection(_north_south(transformer)), monkeypatch, fail=True,
         )
         assert out is terrain and stats is None and flat is None and street_flat is None

@@ -510,6 +510,53 @@ ROAD_BED_JUNCTION_BLEND_M = 15.0
 # strength, so a road meets a carved stream without a step. Bridges are not built yet.
 ROAD_BED_WATER_FEATHER_M = 6.0
 
+# --- Ditches beside rural roads (services/road_bed.py, #332) -----------------
+#
+# Rural roads in the Nordic countries run between ditches. The ditch is cut
+# into the heightmap before the beds are laid, so every road that crosses it
+# fills it again (a driveway or a junction), and its profile starts at the
+# edge of the road's level bed (ROAD_BED_MARGIN_M beyond the built width):
+#
+#   bed (level) | inner slope | bottom | outer slope | natural ground
+#
+# Set by the road classifier on every road that may have a ditch; the bed
+# reads only this, never the country or the class again.
+ROAD_DITCH_PROP = "ditch"
+# Primary countries whose maps get ditches.
+ROAD_DITCH_COUNTRIES: tuple[str, ...] = ("SE", "NO", "DK", "FI")
+# Road classes that get one. Not links (an interchange is not a ditch), not
+# service ways (a driveway or a yard), not paths, footways or cycleways.
+ROAD_DITCH_CLASSES: tuple[str, ...] = (
+    "motorway", "trunk", "primary", "secondary", "tertiary",
+    "unclassified", "residential", "track",
+)
+# The bottom lies this far below the lower of the road and the natural ground
+# beside it.
+ROAD_DITCH_DEPTH_M = 0.6
+# From the edge of the level bed down to the bottom. In place of the bed's
+# shoulder: the ditch is the road's way back to natural ground.
+ROAD_DITCH_INNER_M = 3.0
+# The bottom. Two metres, so that it holds at least one row of vertices
+# whatever the road's angle to the grid.
+ROAD_DITCH_BOTTOM_M = 2.0
+# From the bottom back up to natural ground.
+ROAD_DITCH_OUTER_M = 3.0
+# Across a slope steeper than this the ditch fades out, and is gone at the
+# second: the outer slope would become a cliff. The bed's shoulder stays.
+ROAD_DITCH_SLOPE_FULL = 0.15
+ROAD_DITCH_SLOPE_NONE = 0.25
+# No ditch this close to a building, nor in urban land use or on bare rock.
+ROAD_DITCH_BUILDING_CLEAR_M = 10.0
+ROAD_DITCH_NO_LAND_USE: tuple[str, ...] = (
+    "residential", "industrial", "commercial", "retail", "bare_rock", "scree",
+)
+# Where a ditch reaches one of those, or water, it gets shallower over this
+# distance instead of ending in a wall.
+ROAD_DITCH_FADE_M = 8.0
+# A cell counts as ditch (and keeps its trees off) where it lies this much
+# below the bed's own shoulder would have left it.
+ROAD_DITCH_MIN_CUT_M = 0.15
+
 # Road paint (services/surface_mask_generator.py): full weight across the
 # built width, then one cell of fade *outside* it. The fade used to run two
 # cells inwards, which left a 5 m street without a single full-weight cell.

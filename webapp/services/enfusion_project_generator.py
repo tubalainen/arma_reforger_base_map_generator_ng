@@ -179,6 +179,7 @@ class EnfusionProjectGenerator:
         building_data: Optional[dict] = None,
         country_codes: Optional[list[str]] = None,
         water_bed_mask=None,
+        ditch_mask=None,
     ):
         """
         Initialize the project generator.
@@ -216,6 +217,8 @@ class EnfusionProjectGenerator:
         # #308: the heightmap step's sea and standing-water beds, one flag
         # per terrain vertex (the shape of elevation_array), or None.
         self.water_bed_mask = water_bed_mask
+        # #332: the vertices the road bed cut as a ditch, same shape, or None.
+        self.ditch_mask = ditch_mask
         # Pick the AmbientSounds_*.et variant from the detected country list,
         # falling back to the metadata's input.countries if not passed directly.
         if country_codes is None:
@@ -396,20 +399,33 @@ class EnfusionProjectGenerator:
             except Exception:  # noqa: BLE001 - one bad feature must not cost the forests
                 logger.warning("Could not record clear ground for a water feature", exc_info=True)
 
-    def _water_beds(self):
-        """The heightmap's sea and standing-water beds as the planter reads
-        them, or None when there are none (or they are not this terrain's)."""
-        mask = self.water_bed_mask
+    def _terrain_mask(self, mask, what: str):
+        """``mask`` as a boolean array of the terrain's vertices, or None when
+        there is none or it is not this terrain's."""
         if mask is None:
             return None
         mask = np.asarray(mask)
         expected = (self.vertex_count_z, self.vertex_count_x)
         if tuple(mask.shape) != expected:
             logger.warning(
-                f"Water-bed mask is {mask.shape}, the terrain is {expected} "
+                f"{what} mask is {mask.shape}, the terrain is {expected} "
                 "vertices: not used for the forests"
             )
             return None
+        return mask.astype(bool)
+
+    def _water_beds(self):
+        """The ground the planter keeps off, as it reads it: the heightmap's
+        sea and standing-water beds (#308) and the ditches beside roads
+        (#332). None when there is none (or it is not this terrain's)."""
+        beds = self._terrain_mask(self.water_bed_mask, "Water-bed")
+        self.water_bed_used = beds is not None
+        ditches = self._terrain_mask(self.ditch_mask, "Ditch")
+        if ditches is not None and not ditches.any():
+            ditches = None
+        if beds is None and ditches is None:
+            return None
+        mask = beds if ditches is None else (ditches if beds is None else (beds | ditches))
         from services.forest_planter import GroundMask
         return GroundMask(mask, self.cell_size)
 
@@ -1337,7 +1353,6 @@ class EnfusionProjectGenerator:
             return {}
         self._keep_clear_mapped_water()
         water_beds = self._water_beds()
-        self.water_bed_used = water_beds is not None
 
         inset = TREE_TERRAIN_INSET_M
         terrain = box(

@@ -444,7 +444,7 @@ def _buildings():
 
 def _generate(tmp_path, *, forest=None, obstacles=True, elevation="plane",
               dims="2049x2049", map_name="TestMap", plant=None, name="p",
-              water=None, water_bed_mask=None, road=None):
+              water=None, water_bed_mask=None, road=None, ditch_mask=None):
     """Run the whole project generation and return (generator, layers)."""
     from services.enfusion_project_generator import EnfusionProjectGenerator
 
@@ -466,6 +466,7 @@ def _generate(tmp_path, *, forest=None, obstacles=True, elevation="plane",
         ),
         building_data={"buildings": _buildings() if obstacles else []},
         water_bed_mask=water_bed_mask,
+        ditch_mask=ditch_mask,
     )
     if plant is not None:
         gen.plant_trees = plant
@@ -834,6 +835,23 @@ class TestTreesKeepOffAllTheWaterOfTheMap:
         assert np.array_equal(standing(trees), standing(free))
         assert gen.tree_summary()["water_beds_kept_clear"] is True
         assert unobstructed["gen"].tree_summary()["water_beds_kept_clear"] is False
+
+    def test_of_the_ditches_beside_roads(self, tmp_path, unobstructed):
+        """#332: the road bed's ditch cells, passed as their own mask."""
+        gen, layers = _generate(tmp_path, obstacles=False, ditch_mask=_bed(*SEA))
+        trees, free = _all_trees(layers["vegetation"]), unobstructed["trees"]
+        assert _within(free, *SEA).sum() > 200, "control: trees would stand there"
+        assert _within(trees, *SEA).sum() == 0
+        assert gen.tree_summary()["water_beds_kept_clear"] is False
+        # Both at once: each keeps its own ground clear.
+        sideways = (SEA[1], SEA[0], SEA[3], SEA[2])
+        _gen, both = _generate(
+            tmp_path, obstacles=False, name="both",
+            water_bed_mask=_bed(*SEA), ditch_mask=_bed(*sideways),
+        )
+        trees = _all_trees(both["vegetation"])
+        assert _within(free, *sideways).sum() > 200
+        assert _within(trees, *SEA).sum() == 0 == _within(trees, *sideways).sum()
 
     def test_a_water_bed_mask_of_another_shape_is_not_used(self, tmp_path, unobstructed):
         gen, layers = _generate(

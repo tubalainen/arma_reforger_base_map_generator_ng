@@ -1,0 +1,391 @@
+"""
+Ditches beside rural roads on Nordic maps (issue #332).
+
+Every guard here first shows the ditch it guards against: a road that may
+have one is shown to get one on the same fixture, so an exclusion cannot pass
+because nothing was ever cut.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from config.roads import (
+    ROAD_BED_MARGIN_M,
+    ROAD_DITCH_BOTTOM_M,
+    ROAD_DITCH_DEPTH_M,
+    ROAD_DITCH_INNER_M,
+    ROAD_DITCH_OUTER_M,
+    ROAD_DITCH_PROP,
+    ROAD_SURFACE_PROP,
+    ROAD_WIDTH_PROP,
+)
+from services.coordinate_transformer import CoordinateTransformer
+from services.road_bed import build_road_bed
+from services.road_processor import (
+    classify_road_features,
+    feature_built_width_m,
+    road_may_have_ditch,
+)
+from services.utils.terrain_surface import sample_surface_local
+
+CELL = 2.0
+N = 513
+SIZE = (1024.0, 1024.0)
+BBOX = {"west": 16.00, "south": 59.00, "east": 16.02, "north": 59.01}
+X = 500.0                                   # the north-south road
+
+
+@pytest.fixture(scope="module")
+def transformer():
+    return CoordinateTransformer(bbox=BBOX, crs="EPSG:3006", terrain_size_m=SIZE)
+
+
+def _grid():
+    rows, cols = np.mgrid[0:N, 0:N].astype(np.float64)
+    return cols * CELL, (N - 1 - rows) * CELL
+
+
+def _terrain(cross=0.04, along=0.02):
+    """A plane falling ``cross`` to the east and rising ``along`` to the north."""
+    x, z = _grid()
+    return 60.0 - cross * x + along * z
+
+
+def _road(transformer, points, highway="unclassified", ditch=True, width=5.0, **extra):
+    coords = [list(transformer.local_to_wgs84(x, z)) for x, z in points]
+    props = {
+        "highway": highway, ROAD_SURFACE_PROP: "asphalt", ROAD_WIDTH_PROP: width,
+        ROAD_DITCH_PROP: ditch,
+    }
+    props.update(extra)
+    return {"type": "Feature", "geometry": {"type": "LineString", "coordinates": coords},
+            "properties": props}
+
+
+def _main(transformer, **kw):
+    return _road(transformer, [(X, z) for z in range(100, 925, 8)], **kw)
+
+
+def _collection(*features):
+    return {"type": "FeatureCollection", "features": list(features)}
+
+
+def _half(transformer):
+    return feature_built_width_m(_main(transformer)) / 2.0 + ROAD_BED_MARGIN_M
+
+
+def _bottom_offset(transformer):
+    """Metres from the centre line to the middle of the ditch bottom."""
+    return _half(transformer) + ROAD_DITCH_INNER_M + ROAD_DITCH_BOTTOM_M / 2.0
+
+
+def _below_road(terrain, offset, x=X, z_from=200, z_to=800):
+    """How far the ground at ``offset`` metres east of the road lies below the
+    road's centre line, at every metre along it."""
+    zs = np.arange(z_from, z_to, 1.0)
+    centre = sample_surface_local(terrain, np.full_like(zs, x), zs, SIZE)
+    side = sample_surface_local(terrain, np.full_like(zs, x + offset), zs, SIZE)
+    return centre - side
+
+
+def _bed(terrain, transformer, *roads, **kw):
+    out, stats = build_road_bed(terrain, _collection(*roads), transformer, CELL, **kw)
+    assert stats is not None
+    return out, stats
+
+
+# ---------------------------------------------------------------------------
+# Which roads may have one
+# ---------------------------------------------------------------------------
+
+class TestWhichRoads:
+    @pytest.mark.parametrize("country", ["SE", "NO", "DK", "FI", "se"])
+    def test_rural_roads_of_the_nordic_countries(self, country):
+        for highway in ("primary", "tertiary", "unclassified", "residential", "track"):
+            assert road_may_have_ditch({"highway": highway}, country)
+
+    @pytest.mark.parametrize("country", ["FR", "DE", "EE", "", None])
+    def test_no_other_country(self, country):
+        assert not road_may_have_ditch({"highway": "unclassified"}, country)
+
+    @pytest.mark.parametrize(
+        "highway", ["service", "footway", "path", "cycleway", "bridleway",
+                    "living_street", "primary_link", "motorway_link"],
+    )
+    def test_not_these_classes(self, highway):
+        assert road_may_have_ditch({"highway": "unclassified"}, "SE")
+        assert not road_may_have_ditch({"highway": highway}, "SE")
+
+    @pytest.mark.parametrize("key", ["bridge", "tunnel"])
+    def test_not_off_the_ground(self, key):
+        assert road_may_have_ditch({"highway": "tertiary", key: "no"}, "SE")
+        assert not road_may_have_ditch({"highway": "tertiary", key: "yes"}, "SE")
+
+    def test_the_classifier_stamps_it(self, transformer):
+        raw = _main(transformer)
+        for key in (ROAD_SURFACE_PROP, ROAD_WIDTH_PROP, ROAD_DITCH_PROP):
+            del raw["properties"][key]
+        swedish = classify_road_features(_collection(raw), None, "SE")
+        french = classify_road_features(_collection(raw), None, "FR")
+        assert swedish["features"][0]["properties"][ROAD_DITCH_PROP] is True
+        assert french["features"][0]["properties"][ROAD_DITCH_PROP] is False
+
+
+# ---------------------------------------------------------------------------
+# The ditch
+# ---------------------------------------------------------------------------
+
+class TestTheDitch:
+    def test_a_ditch_on_both_sides(self, transformer):
+        terrain = _terrain()
+        out, stats = _bed(terrain, transformer, _main(transformer))
+        bottom = _bottom_offset(transformer)
+        for side in (bottom, -bottom):
+            below = _below_road(out, side)
+            # Measured from the road, the downhill side also falls with the
+            # plane; the bottom is cut below the lower of the two.
+            natural = _below_road(terrain, side)
+            assert (below >= np.maximum(natural, 0.0) + 0.4).mean() > 0.95, side
+        assert stats["ditch_roads"] == 1 and stats["ditch_cells"] > 500
+        ditch = stats["ditch"]
+        assert ditch.dtype == bool and ditch.any() and not (ditch & stats["flat"]).any()
+
+    def test_the_road_keeps_its_level_bed(self, transformer):
+        terrain = _terrain()
+        with_ditch, _ = _bed(terrain, transformer, _main(transformer))
+        without, _ = _bed(terrain, transformer, _main(transformer, ditch=False))
+        _, flat_stats = _bed(terrain, transformer, _main(transformer, ditch=False))
+        flat = flat_stats["flat"]
+        assert flat.sum() > 1000
+        assert np.array_equal(with_ditch[flat], without[flat])
+        # And the edge of the built road stands on that bed.
+        edge = feature_built_width_m(_main(transformer)) / 2.0
+        for side in (edge, -edge):
+            assert np.abs(_below_road(with_ditch, side) - _below_road(without, side)).max() < 0.01
+
+    def test_it_comes_back_to_natural_ground(self, transformer):
+        terrain = _terrain()
+        out, _ = _bed(terrain, transformer, _main(transformer))
+        beyond = _half(transformer) + ROAD_DITCH_INNER_M + ROAD_DITCH_BOTTOM_M + ROAD_DITCH_OUTER_M + 2.0
+        assert np.abs(_below_road(out, beyond) - _below_road(terrain, beyond)).max() < 1e-4
+
+    def test_a_road_without_the_stamp_gets_none(self, transformer):
+        terrain = _terrain()
+        unstamped = _main(transformer)
+        del unstamped["properties"][ROAD_DITCH_PROP]
+        plain, stats = _bed(terrain, transformer, unstamped)
+        refused, _ = _bed(terrain, transformer, _main(transformer, ditch=False))
+        cut, _ = _bed(terrain, transformer, _main(transformer))
+        assert not np.array_equal(plain, cut)             # presence
+        assert np.array_equal(plain, refused)
+        assert stats["ditch_roads"] == 0 and stats["ditch"] is None
+
+    def test_it_stops_where_the_road_ends(self, transformer):
+        """Past a dead end the ditch does not wrap round the road."""
+        terrain = _terrain()
+        out, _ = _bed(terrain, transformer, _main(transformer))
+        plain, _ = _bed(terrain, transformer, _main(transformer, ditch=False))
+        x, z = _grid()
+        end = 924.0                       # the road's last vertex
+        assert (_below_road(out, _bottom_offset(transformer), z_from=800, z_to=900) > 0.4).all()
+        past = (z >= end + ROAD_DITCH_INNER_M) & (np.abs(x - X) < 20.0)
+        assert past.sum() > 50
+        assert np.array_equal(out[past], plain[past])
+
+    def test_too_steep_a_slope_keeps_the_shoulder(self, transformer):
+        bottom = _bottom_offset(transformer)
+        gentle, steep = _terrain(cross=0.04), _terrain(cross=0.35)
+        out, _ = _bed(gentle, transformer, _main(transformer))
+        assert (_below_road(out, -bottom) > 0.4).mean() > 0.95      # presence
+        out, stats = _bed(steep, transformer, _main(transformer))
+        plain, _ = _bed(steep, transformer, _main(transformer, ditch=False))
+        assert np.array_equal(out, plain)
+        assert stats["ditch_cells"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Where it is not cut
+# ---------------------------------------------------------------------------
+
+class TestWhereNot:
+    def test_a_crossing_road_fills_it(self, transformer):
+        """A driveway leaves the main road eastwards across its ditch: its
+        centre line must not dip into the ditch."""
+        terrain = _terrain()
+        junction = (X, 500.0)
+        main = _road(transformer, [(X, z) for z in range(100, 925, 8)])
+        main["geometry"]["coordinates"][50] = list(transformer.local_to_wgs84(*junction))
+        drive = _road(
+            transformer, [junction] + [(X + dx, 500.0) for dx in range(8, 80, 8)],
+            highway="service", ditch=False, width=3.0,
+        )
+        with_ditch, stats = _bed(terrain, transformer, main, drive)
+        without, _ = _bed(terrain, transformer, _road(transformer, [(X, z) for z in range(100, 925, 8)], ditch=False), drive)
+        assert stats["ditch_cells"] > 500                              # presence
+        # The driveway's bed is no ditch, though it was cut before it was laid.
+        assert not (stats["ditch"] & stats["flat"]).any()
+        # Along the driveway, across the main road's ditch zone, the ground
+        # is the driveway's own bed: it follows the natural ground it was
+        # given and never drops into the ditch.
+        xs = np.arange(X + 6.0, X + 30.0, 0.5)
+        zs = np.full_like(xs, 500.0)
+        along = sample_surface_local(with_ditch, xs, zs, SIZE)
+        natural = sample_surface_local(terrain, xs, zs, SIZE)
+        assert np.abs(along - natural).max() < 0.05
+        # Without the driveway the same line runs through the ditch.
+        alone, _ = _bed(terrain, transformer, main)
+        through = sample_surface_local(alone, xs, zs, SIZE)
+        assert (natural - through).max() > 0.5
+        # Beside the driveway, further along the main road, the ditch is there.
+        assert (_below_road(with_ditch, _bottom_offset(transformer), z_from=560, z_to=800) > 0.4).all()
+
+    def test_no_ditch_where_the_mask_says_so(self, transformer):
+        terrain = _terrain()
+        x, z = _grid()
+        town = (z > 600.0)
+        out, stats = _bed(terrain, transformer, _main(transformer), no_ditch_mask=town)
+        plain, _ = _bed(terrain, transformer, _main(transformer, ditch=False))
+        bottom = _bottom_offset(transformer)
+        assert (_below_road(out, bottom, z_from=200, z_to=560) > 0.4).all()   # presence
+        assert np.array_equal(out[town], plain[town])
+        # It gets shallower towards the town, not a wall.
+        depth = _below_road(out, bottom, z_from=560, z_to=601) - _below_road(plain, bottom, z_from=560, z_to=601)
+        assert np.all(np.diff(depth) <= 0.01) and depth[0] > 0.5 and depth[-1] <= 0.2
+        assert stats["ditch_cells"] > 0
+
+    def test_no_ditch_by_the_water(self, transformer):
+        terrain = _terrain()
+        x, z = _grid()
+        pond = (np.abs(x - 520.0) < 6.0) & (np.abs(z - 700.0) < 30.0)
+        out, _ = _bed(terrain, transformer, _main(transformer), protect_mask=pond)
+        plain, _ = _bed(terrain, transformer, _main(transformer, ditch=False), protect_mask=pond)
+        bottom = _bottom_offset(transformer)
+        assert (_below_road(out, bottom, z_from=200, z_to=500) > 0.4).all()   # presence
+        assert np.array_equal(out[pond], terrain[pond])
+        # The pond and its 6 m bank, grown as the bed grows it.
+        from scipy import ndimage
+        near = ndimage.binary_dilation(pond, iterations=3)
+        assert (near & ~pond).sum() > 50
+        # Beyond the bank the ditch comes back over two cells, not at once.
+        ring = ndimage.binary_dilation(near, iterations=2) & ~near
+        clear = (np.abs(z - 400.0) < 100.0) & (np.abs(x - 520.0) < 20.0)
+        full = float((plain - out)[clear].max())
+        assert full > 0.5                                                      # presence
+        assert ring.sum() > 50 and float((plain - out)[ring].max()) < 0.75 * full
+        assert np.array_equal(out[near], plain[near])
+
+    def test_no_ditch_on_a_buildings_apron(self, transformer):
+        terrain = _terrain()
+        x, z = _grid()
+        apron = (x > 505.0) & (x < 530.0) & (np.abs(z - 400.0) < 15.0)
+        under = apron & (x > 512.0) & (np.abs(z - 400.0) < 8.0)
+        out, _ = _bed(terrain, transformer, _main(transformer), building_masks=(under, apron))
+        plain, _ = _bed(terrain, transformer, _main(transformer, ditch=False), building_masks=(under, apron))
+        assert (_below_road(out, -_bottom_offset(transformer)) > 0.4).mean() > 0.95  # presence
+        assert apron.sum() > 50
+        assert np.array_equal(out[under], terrain[under])
+        # A street keeps its level bed on the apron, and nothing more.
+        assert np.array_equal(out[apron], plain[apron])
+
+
+# ---------------------------------------------------------------------------
+# The step
+# ---------------------------------------------------------------------------
+
+class _Job:
+    def __init__(self):
+        self.degradations: list = []
+        self.logs: list = []
+
+    def add_log(self, message, level="info"):
+        self.logs.append((level, message))
+
+
+class TestTheStep:
+    def test_the_step_returns_the_ditch(self, transformer):
+        from services import heightmap_generator as hg
+
+        out, stats, flat, _, ditch = hg._road_bed_step(
+            _terrain(), _collection(_main(transformer)), transformer, CELL, None, _Job(),
+        )
+        assert ditch is not None and ditch.any() and not (ditch & flat).any()
+        assert "ditch" not in stats and stats["ditch_cells"] == int(ditch.sum())
+        import json
+        json.dumps(stats)
+
+    def test_buildings_keep_ditches_away(self, transformer):
+        from services import heightmap_generator as hg
+
+        mask = hg._no_ditch_mask(None, None, transformer, (N, N), CELL)
+        assert mask is None
+        x, z = _grid()
+        land = (z > 600.0)
+        mask = hg._no_ditch_mask(land, None, transformer, (N, N), CELL)
+        assert np.array_equal(mask, land)
+
+    def test_no_ditch_beside_a_house(self, transformer):
+        """The step keeps ditches 10 m from every building, not only from the
+        ones the bed would harm."""
+        from config.roads import ROAD_DITCH_BUILDING_CLEAR_M
+        from services import heightmap_generator as hg
+        from services.building_pads import building_ground_masks
+
+        deep = "Prefabs/Structures/Houses/Villa/Villa_E_2I01/Villa_E_2I01.et"
+        lon, lat = transformer.local_to_wgs84(530.0, 400.0)
+        house = {"center": [lon, lat], "enfusion_prefab": deep, "rotation_deg": 0.0,
+                 "building_type": "house", "name": "", "osm_id": 1}
+        _, apron = building_ground_masks([house], transformer, (N, N), CELL)
+        mask = hg._no_ditch_mask(None, [house], transformer, (N, N), CELL)
+        assert mask is not None and apron.any() and not (apron & ~mask).any()
+        grown = mask & ~apron
+        assert grown.sum() > apron.sum()
+        x, z = _grid()
+        ys, xs = np.nonzero(apron)
+        reach = np.hypot(
+            x[mask][:, None] - x[ys, xs][None, :], z[mask][:, None] - z[ys, xs][None, :],
+        ).min(axis=1).max()
+        assert ROAD_DITCH_BUILDING_CLEAR_M - CELL <= reach <= ROAD_DITCH_BUILDING_CLEAR_M + CELL
+
+        terrain = _terrain()
+        out, *_ , ditch = hg._road_bed_step(
+            terrain, _collection(_main(transformer)), transformer, CELL, None, _Job(),
+            buildings=[house],
+        )
+        assert ditch is not None and ditch.any()                        # presence
+        assert not (ditch & mask).any()
+
+    def test_a_failed_ditch_costs_only_the_ditch(self, transformer, monkeypatch):
+        import services.road_bed as road_bed
+        from services import heightmap_generator as hg
+
+        def _boom(*args, **kwargs):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(road_bed, "_cut_ditches", _boom)
+        job = _Job()
+        terrain = _terrain()
+        out, stats, flat, _, ditch = hg._road_bed_step(
+            terrain, _collection(_main(transformer)), transformer, CELL, None, job,
+        )
+        plain, _ = _bed(terrain, transformer, _main(transformer, ditch=False))
+        assert stats is not None and ditch is None
+        assert np.array_equal(out, plain)
+        assert [d["key"] for d in job.degradations] == ["road_ditches_unavailable"]
+
+    def test_no_ditch_no_extra_work(self, transformer, monkeypatch):
+        """A map outside the Nordic countries never reaches the ditch code."""
+        import services.road_bed as road_bed
+        from services import heightmap_generator as hg
+
+        def _boom(*args, **kwargs):
+            raise AssertionError("no road may have a ditch")
+
+        monkeypatch.setattr(road_bed, "_cut_ditches", _boom)
+        monkeypatch.setattr(hg, "_no_ditch_mask", _boom)
+        job = _Job()
+        out, stats, *_ = hg._road_bed_step(
+            _terrain(), _collection(_main(transformer, ditch=False)), transformer, CELL, None, job,
+        )
+        assert stats is not None and not job.degradations
