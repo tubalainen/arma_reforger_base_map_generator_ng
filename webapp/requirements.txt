@@ -1,6 +1,6 @@
 # Web framework
 fastapi==0.162.0
-uvicorn[standard]==0.34.0
+uvicorn[standard]==0.55.0
 python-multipart==0.0.32
 
 # HTTP client
