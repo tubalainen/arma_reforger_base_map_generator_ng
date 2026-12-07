@@ -277,14 +277,6 @@ WORLD_PREFABS = {
     "destruction":      "Prefabs/Systems/Destruction/DestructionManager.et",
     "mp_destruction":   "Prefabs/MP/MPDestructionManager.et",
     "sound_world":      "Prefabs/Sounds/SoundWorld/SoundWorld_Base.et",
-    # GameMaster sub-scene prefab — not in `_default.layer`, only referenced
-    # when/if we generate a gamemode sub-scene, so it has no entry in
-    # WORLD_PREFAB_GUIDS / WORLD_PREFAB_CLASS. The path is checked against
-    # the resource database (v1.18.5): it lives under `Modes/Editor/`, not
-    # the `Modes/GameMaster/` this entry guessed until then. Its resource
-    # GUID is DA3986AF1B5032B7; the entity class is still unread, so capture
-    # that from a Workbench-saved layer before emitting it.
-    "gamemode_editor":  "Prefabs/MP/Modes/Editor/GameMode_Editor_Full.et",
 }
 
 # Per-prefab resource GUID. Workbench's resource DB requires the exact
@@ -387,6 +379,88 @@ MANDATORY_BOOTSTRAP_KEYS: tuple[str, ...] = (
     "radio_broadcast",
     "music_manager",
 )
+
+
+
+# ---------------------------------------------------------------------------
+# Scenario sub-scene (#319, contract §11.30)
+#
+# The game mode and the AI world do not go in the base world. Bohemia's own
+# "Game Mode Setup" World Editor plugin refuses a root world ("Please create a
+# subscene for it instead, while leaving the root world intact"), and every
+# vanilla Game Master world (GM_Eden, GM_Arland, GM_Cain) is a `SubScene`.
+# The generator therefore writes a second world, `Worlds/GM_<Map>.ent`, whose
+# only content is `SubScene { Parent "{base}Worlds/<Map>.ent" }`, with these
+# entities in its `default.layer`. Measured: two SCR_AIWorld (base + scenario)
+# load without a warning and the scenario's wins, so one in the base world
+# would be silently ignored by any scenario built on top.
+#
+# The list is the plugin's Game Master template,
+# `{6389BA4D41B187DC}Configs/Workbench/GameModeSetup/GameMaster.conf`; the
+# classes are the prefabs' root classes, read from the game data and matching
+# what the plugin writes into a saved layer.
+# ---------------------------------------------------------------------------
+
+SCENARIO_PREFABS: dict[str, str] = {
+    "game_mode":    "Prefabs/MP/Modes/Editor/GameMode_Editor_Full.et",
+    "perception":   "Prefabs/World/Game/PerceptionManager.et",
+    "ai_world":     "Prefabs/AI/SCR_AIWorld.et",
+    "map":          "Prefabs/World/Game/MapEntity.et",
+}
+
+SCENARIO_PREFAB_GUIDS: dict[str, str] = {
+    "game_mode":    "DA3986AF1B5032B7",
+    "perception":   "028DAEAD63E056BE",
+    "ai_world":     "E0A05C76552E7F58",
+    "map":          "731564B66F91B107",
+}
+
+SCENARIO_PREFAB_CLASS: dict[str, str] = {
+    "game_mode":    "SCR_GameModeEditor",
+    "perception":   "PerceptionManager",
+    "ai_world":     "SCR_AIWorld",
+    "map":          "SCR_MapEntity",
+}
+
+# The scenario world's file name: vanilla's GM_<world> convention.
+SCENARIO_WORLD_PREFIX = "GM_"
+
+# Mission header value for a Game Master scenario, as the plugin's template
+# and every vanilla GM header write it (a localisation key, not plain text).
+SCENARIO_GAME_MODE_NAME = "#AR-Scenario_GameMode_GameMaster"
+SCENARIO_PLAYER_COUNT = 64
+
+# Navmesh ceiling (#319, contract §11.28). Every NavmeshWorldComponent of
+# SCR_AIWorld.et carries `WorldSettings NavmeshWorldParams { MapMaxY 1000 }`,
+# and the navmesh is not built above it: on a map lifted to 886–1 119 m the
+# LowRes navmesh covered 1 of 20 probe points at or above 1 000 m, and 20 of
+# 20 with MapMaxY 2000. (Soldiers/BTRlike above 1 000 m: not settled.)
+# (navmesh project, component id, WorldSettings object id) as in the prefab.
+NAVMESH_PROJECTS: tuple[tuple[str, str, str], ...] = (
+    ("Soldiers", "5584F30E67F617AD", "50FC63B94224C505"),
+    ("BTRlike",  "5584F30EEFEE1223", "50FC63B94224C505"),
+    ("LowRes",   "5C8C9B750D124A63", "5C8C9B750CF2F846"),
+)
+NAVMESH_DEFAULT_MAP_MAX_Y = 1000
+# Room above the highest ground for what stands on it (trees, masts, roofs).
+NAVMESH_MAP_MAX_Y_HEADROOM_M = 100
+NAVMESH_MAP_MAX_Y_STEP_M = 500
+
+
+def navmesh_map_max_y(max_ground_y: float | None) -> int:
+    """The `MapMaxY` a terrain needs: the prefab's 1 000 m unless the highest
+    ground plus headroom reaches it, then the next multiple of 500 m above.
+
+    `max_ground_y` is the in-game height of the highest terrain vertex (the
+    elevation metadata's `max_elevation_m`). Derived, never a user input.
+    """
+    if max_ground_y is None:
+        return NAVMESH_DEFAULT_MAP_MAX_Y
+    needed = float(max_ground_y) + NAVMESH_MAP_MAX_Y_HEADROOM_M
+    if needed < NAVMESH_DEFAULT_MAP_MAX_Y:
+        return NAVMESH_DEFAULT_MAP_MAX_Y
+    step = NAVMESH_MAP_MAX_Y_STEP_M
+    return int((needed // step + 1) * step)
 
 
 def resolve_ambient_prefab(country_codes: list[str] | None) -> str:

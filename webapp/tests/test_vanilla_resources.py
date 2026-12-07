@@ -141,7 +141,11 @@ class TestGeneratedOutputUsesOnlyVanillaResources:
         resources = vr.load_snapshot()["resources"]
         gen = _generator()
         found = 0
-        for layer in (gen._generate_default_layer(), gen._generate_managers_layer()):
+        for layer in (
+            gen._generate_default_layer(),
+            gen._generate_managers_layer(),
+            gen._generate_scenario_layer(),
+        ):
             for guid, path in _LAYER_REFERENCE.findall(layer):
                 found += 1
                 assert resources.get(path) == guid, (
@@ -149,8 +153,9 @@ class TestGeneratedOutputUsesOnlyVanillaResources:
                     f"{resources.get(path)!r} at that path"
                 )
         # world + terrain + lighting + fog + PP + probe + 7 env + 9 managers
-        # + ambient. Fewer means the regex or the emitters changed shape.
-        assert found >= 20
+        # + ambient + 4 scenario. Fewer means the regex or the emitters
+        # changed shape.
+        assert found >= 24
 
     def test_project_depends_on_the_base_game_only(self):
         """1.9 added the Rally DLC as a second official addon. A generated

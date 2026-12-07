@@ -41,6 +41,15 @@ from config.enfusion import (
     WORLD_ENV_CLOUDS_PRESET,
     WORLD_ENV_LENS_FLARES_CONFIG,
     AMBIENT_SOUND_PREFAB_GUIDS,
+    SCENARIO_PREFABS,
+    SCENARIO_PREFAB_GUIDS,
+    SCENARIO_PREFAB_CLASS,
+    SCENARIO_WORLD_PREFIX,
+    SCENARIO_GAME_MODE_NAME,
+    SCENARIO_PLAYER_COUNT,
+    NAVMESH_PROJECTS,
+    NAVMESH_DEFAULT_MAP_MAX_Y,
+    navmesh_map_max_y,
     PROJECT_NAME_ALLOWED_CHARS,
     PROJECT_NAME_MAX_LENGTH,
     MAX_SPLINE_POINTS,
@@ -228,6 +237,11 @@ class EnfusionProjectGenerator:
         self.project_guid = generate_guid(self.map_name)
         self.world_ent_guid = generate_guid(self.map_name + ":world.ent")
         self.mission_conf_guid = generate_guid(self.map_name + ":mission.conf")
+        # The scenario sub-scene (#319): a second world on top of the base
+        # one, holding the game mode and the AI world. Its own GUID, like
+        # every resource.
+        self.scenario_name = f"{SCENARIO_WORLD_PREFIX}{self.map_name}"
+        self.scenario_ent_guid = generate_guid(self.map_name + ":scenario.ent")
 
         # Extract key values from metadata (terrain dims, elevation, location).
         self._extract_terrain_params()
@@ -300,8 +314,12 @@ class EnfusionProjectGenerator:
                 vegetation.layer
                 water.layer
                 buildings.layer
+              GM_<MapName>.ent        (scenario sub-scene of <MapName>.ent)
+              GM_<MapName>.ent.meta
+              GM_<MapName>_Layers/
+                default.layer         (game mode, AI world, perception, map)
             Missions/
-              <MapName>.conf
+              <MapName>.conf          (points at the scenario)
               <MapName>.conf.meta
 
         Args:
@@ -390,6 +408,30 @@ class EnfusionProjectGenerator:
             output_dir / "addon.gproj",
             self._generate_gproj()
         )
+
+        # Scenario sub-scene (#319, contract §11.30): the game mode and the
+        # AI world live here, never in the base world.
+        scenario_layers_dir = worlds_dir / f"{self.scenario_name}_Layers"
+        scenario_layers_dir.mkdir(parents=True, exist_ok=True)
+        files["scenario.ent"] = self._write_file(
+            worlds_dir / f"{self.scenario_name}.ent",
+            self._generate_scenario_ent()
+        )
+        files["scenario.ent.meta"] = self._write_file(
+            worlds_dir / f"{self.scenario_name}.ent.meta",
+            self._generate_meta(
+                "ent", f"Worlds/{self.scenario_name}.ent", self.scenario_ent_guid
+            )
+        )
+        files["scenario.default.layer"] = self._write_file(
+            scenario_layers_dir / "default.layer",
+            self._generate_scenario_layer()
+        )
+        if job:
+            job.add_log(
+                f"Wrote the Game Master scenario {self.scenario_name}.ent "
+                f"(game mode and AI world, navmesh ceiling {self.navmesh_map_max_y} m)"
+            )
 
         # Mission header
         files["mission.conf"] = self._write_file(
@@ -735,19 +777,87 @@ class EnfusionProjectGenerator:
         return header + "".join(parts)
 
     def _generate_gamemode_layer(self) -> str:
-        """Generate the game mode layer with Game Master mode for instant playability.
+        """The base world's ``gamemode`` layer: empty, on purpose.
 
-        The GameMaster editor prefab isn't in the v1.5.0 reference layer
-        (that reference is a base scene, not a GameMaster sub-scene); we
-        therefore can't verify its real GUID against a saved Workbench
-        file. The pre-1.5 emission used ``${ARMA_REFORGER_GUID}path`` which
-        is the same broken pattern that nuked the default layer. For
-        v1.5.0 we drop the body to an empty file — users wanting Game
-        Master should follow Atlas 2 §"Game Master" (p. 17) manually. A
-        future release can repopulate this once a reference sub-scene
-        layer is captured.
+        The game mode lives in the scenario sub-scene (#319,
+        ``_generate_scenario_layer``), never in the base world: Bohemia's
+        Game Mode Setup plugin refuses a root world, and a game mode or AI
+        world here would clash with any scenario built on top. The empty
+        layer is kept so the base world's layer list stays as it was.
         """
         return ""
+
+    @property
+    def navmesh_map_max_y(self) -> int:
+        """``MapMaxY`` the AI world needs for this terrain (#319, §11.28)."""
+        return navmesh_map_max_y(self.max_elevation)
+
+    def _generate_scenario_ent(self) -> str:
+        """The scenario world: a sub-scene of the base world, nothing else.
+
+        Byte for byte what Workbench writes for File > New World > Sub-scene
+        (contract §11.30), apart from the version banner and a final newline.
+        """
+        return (
+            "SubScene {\n"
+            f' Parent "{{{self.world_ent_guid}}}Worlds/{self.map_name}.ent"\n'
+            "}\n"
+        )
+
+    def _generate_scenario_layer(self) -> str:
+        """The scenario's ``default.layer``: game mode, perception, AI world, map.
+
+        The four prefabs of Bohemia's Game Master template, unnamed at the
+        origin, as measured to load and to pass the plugin's own validation
+        (contract §11.30). No navmesh file is named: Workbench builds those,
+        and the user picks the files in ``SCR_AIWorld`` afterwards. When the
+        terrain reaches the navmesh ceiling, ``MapMaxY`` is raised on every
+        navmesh project, in the form measured on a lifted map (§11.28).
+        """
+        header = (
+            "// Scenario layer — Game Master mode and the AI world (#319).\n"
+            f"// Sub-scene of Worlds/{self.map_name}.ent; open "
+            f"Worlds/{self.scenario_name}.ent to play or to build the navmesh.\n"
+        )
+        parts: list[str] = []
+        for key in SCENARIO_PREFABS:
+            if key == "ai_world":
+                parts.append(self._render_ai_world())
+                continue
+            parts.append(
+                self._render_prefab_instance(
+                    cls=SCENARIO_PREFAB_CLASS[key],
+                    guid=SCENARIO_PREFAB_GUIDS[key],
+                    path=SCENARIO_PREFABS[key],
+                )
+            )
+        return header + "".join(parts)
+
+    def _render_ai_world(self) -> str:
+        """``SCR_AIWorld``, with ``MapMaxY`` raised only when the terrain needs it."""
+        head = (
+            f'{SCENARIO_PREFAB_CLASS["ai_world"]} : '
+            f'"{{{SCENARIO_PREFAB_GUIDS["ai_world"]}}}{SCENARIO_PREFABS["ai_world"]}" {{\n'
+        )
+        map_max_y = self.navmesh_map_max_y
+        if map_max_y == NAVMESH_DEFAULT_MAP_MAX_Y:
+            return head + " coords 0.000 0.000 0.000\n}\n"
+        lines = [
+            f"// Highest ground {self.max_elevation:.0f} m: navmesh ceiling raised "
+            f"from {NAVMESH_DEFAULT_MAP_MAX_Y} to {map_max_y} m.\n",
+            head,
+            " components {\n",
+        ]
+        for _project, component_id, settings_id in NAVMESH_PROJECTS:
+            lines += [
+                f'  NavmeshWorldComponent "{{{component_id}}}" {{\n',
+                f'   WorldSettings NavmeshWorldParams "{{{settings_id}}}" {{\n',
+                f"    MapMaxY {map_max_y}\n",
+                "   }\n",
+                "  }\n",
+            ]
+        lines += [" }\n", " coords 0.000 0.000 0.000\n", "}\n"]
+        return "".join(lines)
 
     def _generate_roads_layer(self) -> str:
         """
@@ -2247,11 +2357,17 @@ class EnfusionProjectGenerator:
         )
 
     def _generate_mission_conf(self) -> str:
-        """Generate mission header .conf file."""
+        """Mission header: names the scenario world, as vanilla GM headers do.
+
+        It pointed at the base world until #319; Bohemia's plugin and every
+        vanilla Game Master header point at the scenario sub-scene. Fields
+        are the plugin template's; ``SystemsConfig`` (vanilla GM headers carry
+        one) is left out until its effect is measured.
+        """
         return f'''SCR_MissionHeader {{
- World "{{{self.world_ent_guid}}}Worlds/{self.map_name}.ent"
+ World "{{{self.scenario_ent_guid}}}Worlds/{self.scenario_name}.ent"
  m_sName "{self.map_name}"
- m_sGameMode "GameMaster"
- m_iPlayerCount 64
+ m_sGameMode "{SCENARIO_GAME_MODE_NAME}"
+ m_iPlayerCount {SCENARIO_PLAYER_COUNT}
 }}
 '''
