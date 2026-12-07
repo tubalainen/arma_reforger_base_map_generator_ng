@@ -222,7 +222,12 @@ class TestAsphaltMatchesRoadProcessorClassification:
 
 class TestAsphaltUsesPerFeatureWidth:
     def test_wider_road_paints_more_pixels(self, tmp_path: Path):
-        """A 14m road should paint strictly more asphalt pixels than a 4m road."""
+        """A 14 m road paints a wider stripe than a 4 m one.
+
+        Since #317 the stripe is as wide as the road that is built, and the
+        base game builds asphalt 8 m or 12 m wide: 5 cells against 7 at full
+        weight on this 2 m grid, each with one cell of fade outside.
+        """
         # Run twice with the same road geometry but different OSM widths.
         narrow_osm = {
             "roads": {
@@ -257,11 +262,17 @@ class TestAsphaltUsesPerFeatureWidth:
         wide_count = int((wide_mask > 0).sum())
 
         assert narrow_count > 0 and wide_count > 0
-        # 14m / 4m ≈ 3.5×. Allow a generous tolerance for soft-edge blending.
-        assert wide_count >= narrow_count * 1.8, (
+        # 9 cells against 7 across the stripe, fade included.
+        assert wide_count >= narrow_count * 1.2, (
             f"Wider road must produce a thicker asphalt stripe; "
             f"narrow(4m)={narrow_count}, wide(14m)={wide_count}. "
             f"Pre-v1.2.5 both used a fixed 6m buffer regardless of OSM width."
+        )
+        narrow_full = int((narrow_mask == narrow_mask.max()).sum())
+        wide_full = int((wide_mask == wide_mask.max()).sum())
+        assert 1.25 <= wide_full / narrow_full <= 1.55, (
+            f"full-weight cells: 4 m road {narrow_full}, 14 m road {wide_full}; "
+            f"expected about 7 to 5 (12 m against 8 m built)"
         )
 
 

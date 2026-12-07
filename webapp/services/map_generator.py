@@ -569,26 +569,29 @@ def step_classify_roads(
     primary_country: str,
     job: Optional[MapGenerationJob] = None,
 ) -> dict:
-    """Step 4b: classify every road once, for both the masks and the splines.
+    """Step 3b: classify every road once and build the road network, for the
+    heightmap, the masks and the splines.
 
-    Returns a copy of ``osm_data`` whose ``roads`` carry the stamped surface and
-    width (#265). Done here, once and in WGS84, rather than inside each consumer:
-    the masks see the roads projected to the terrain CRS and the splines see them
-    stitched into junction-to-junction roads, so two independent classifications
-    could still disagree on a road's midpoint. ``osm_data`` itself is left as
+    Returns a copy of ``osm_data`` whose ``roads`` are the network the splines
+    are made from: classified (the stamped surface and width, #265), stitched
+    into junction-to-junction roads, side-road ends snapped onto the road they
+    join, densified. Done here, once and in WGS84, rather than inside each
+    consumer: the heightmap levels the ground under these lines, the masks
+    paint them and the splines follow them, so the three cannot disagree about
+    where a road runs or how wide it is (#317). ``osm_data`` itself is left as
     fetched, so the stamp never reaches ``features.json``.
     """
-    from services.road_processor import classify_road_features
+    from services.road_processor import build_network
 
-    roads = classify_road_features(
+    roads = build_network(
         osm_data.get("roads") or {"type": "FeatureCollection", "features": []},
         osm_data.get("land_use"),
         primary_country,
         osm_data.get("forests"),
     )
     by_surface: dict[str, int] = {}
-    for feature in roads.get("features", []):
-        surface = feature["properties"]["inferred_surface"]
+    for feature in roads.get("features") or []:
+        surface = (feature.get("properties") or {}).get("inferred_surface")
         by_surface[surface] = by_surface.get(surface, 0) + 1
     logger.info(f"Road classification (one pass for masks and splines): {by_surface}")
     return {**osm_data, "roads": roads}
@@ -938,6 +941,8 @@ def build_metadata(
             # #309: how many buildings had the ground levelled under them,
             # and by how much. None when the step did not run.
             "building_pads": heightmap_result.get("building_pads"),
+            # #317: how much ground the road bed moved. None without a bed.
+            "road_bed": heightmap_result.get("road_bed"),
             # Encoding scale (round-trips the .asc); not user-facing.
             "height_scale": heightmap_result["height_scale"],
             # Value the user types into the New Terrain dialog (#142). Derived
@@ -1389,13 +1394,20 @@ async def _run_pipeline(job: MapGenerationJob):
         # target_size (heightmap pixels) was derived from the bbox in step 2.
         target_resolution = cell_size
 
+        # One road classification and one road network feed the heightmap's
+        # road bed (here), the masks (step 5) and the splines (step 8), so the
+        # ground is levelled and painted where the road is built (#265, #317).
+        road_osm_data = await asyncio.to_thread(
+            step_classify_roads, osm_data, primary_country, job,
+        )
+
         from services.heightmap_generator import ElevationTruncatedError
 
         try:
             heightmap_result = await asyncio.to_thread(
                 step_generate_heightmap,
                 dem_bytes=elevation_result["data"],
-                osm_data=osm_data,
+                osm_data=road_osm_data,
                 target_size=target_size,
                 target_resolution=target_resolution,
                 output_dir=output_dir,
@@ -1449,7 +1461,7 @@ async def _run_pipeline(job: MapGenerationJob):
                 heightmap_result = await asyncio.to_thread(
                     step_generate_heightmap,
                     dem_bytes=fallback_data,
-                    osm_data=osm_data,
+                    osm_data=road_osm_data,
                     target_size=target_size,
                     target_resolution=target_resolution,
                     output_dir=output_dir,
@@ -1508,12 +1520,8 @@ async def _run_pipeline(job: MapGenerationJob):
         hm_w, hm_h = (int(p) for p in hm_dims_str.split("x"))
         mask_dims = (hm_w - 1, hm_h - 1)
 
-        # One road classification feeds both the masks (here) and the splines
-        # (step 8), so a road's paint and its spline agree (#265).
-        road_osm_data = await asyncio.to_thread(
-            step_classify_roads, osm_data, primary_country, job,
-        )
-
+        # `road_osm_data` (classified before step 4) feeds the masks here and
+        # the splines in step 8, so a road's paint and its spline agree (#265).
         surface_result = await asyncio.to_thread(
             step_generate_surface_masks,
             elevation_array=heightmap_result["_elevation_array"],

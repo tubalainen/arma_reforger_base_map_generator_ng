@@ -19,6 +19,8 @@ from typing import Optional
 
 import numpy as np
 
+from services.utils.terrain_surface import sample_surface_local
+
 logger = logging.getLogger(__name__)
 
 
@@ -359,6 +361,19 @@ class CoordinateTransformer:
         # Pure translation. No per-axis scale — see _compute_terrain_origin().
         return px - self._origin[0], py - self._origin[1]
 
+    def wgs84_to_local_arrays(self, lons, lats):
+        """``wgs84_to_local`` for whole arrays: ``(local_x, local_z)`` as
+        numpy arrays. Same numbers, one projection call."""
+        lons = np.asarray(lons, dtype=np.float64)
+        lats = np.asarray(lats, dtype=np.float64)
+        if self._use_pyproj:
+            px, py = self._transformer_to_local.transform(lons, lats)
+            px, py = np.asarray(px, dtype=np.float64), np.asarray(py, dtype=np.float64)
+        else:
+            px = (lons - self.west) * self._m_per_deg_lon
+            py = (lats - self.south) * self._m_per_deg_lat
+        return px - self._origin[0], py - self._origin[1]
+
     def local_to_wgs84(self, local_x: float, local_z: float) -> tuple[float, float]:
         """
         Convert Enfusion local metres back to WGS84 coordinates.
@@ -472,35 +487,28 @@ class CoordinateTransformer:
         Returns:
             List of dicts with 'x' (local_x), 'y' (elevation), 'z' (local_z).
         """
-        # Pre-compute mapping constants for elevation sampling
-        if elevation_array is not None:
-            arr_h, arr_w = elevation_array.shape
+        local = [self.wgs84_to_local(p["x"], p["y"]) for p in points]
+
+        heights = None
+        if elevation_array is not None and local:
+            # The height of the terrain *at the point*, on the surface the
+            # engine draws (two triangles per cell). Until #317 this read the
+            # vertex to the south-west of the point, up to a cell away: on a
+            # slope the road spline sat that much above or below its ground.
             if self.terrain_size_m:
-                tw, td = self.terrain_size_m
+                size = self.terrain_size_m
             else:
-                tw = self._projected_width
-                td = self._projected_depth
+                size = (self._projected_width, self._projected_depth)
+            heights = sample_surface_local(
+                elevation_array,
+                [xz[0] for xz in local],
+                [xz[1] for xz in local],
+                size,
+            )
 
         result = []
-        for p in points:
-            local_x, local_z = self.wgs84_to_local(p["x"], p["y"])
-
-            y_val = 0.0
-            if elevation_array is not None:
-                # Map local coords (0..tw, 0..td) to array pixel indices
-                px = int(local_x / tw * (arr_w - 1))
-                pz = int(local_z / td * (arr_h - 1))
-
-                # Clamp to array bounds
-                px = max(0, min(arr_w - 1, px))
-                pz = max(0, min(arr_h - 1, pz))
-
-                # Array is north-up: row 0 = north, local_z grows northward
-                row = (arr_h - 1) - pz
-                row = max(0, min(arr_h - 1, row))
-
-                y_val = float(elevation_array[row, px])
-
+        for i, (local_x, local_z) in enumerate(local):
+            y_val = float(heights[i]) if heights is not None else 0.0
             result.append({
                 "x": round(local_x, 3),
                 "y": round(y_val, 3),
