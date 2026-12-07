@@ -1142,6 +1142,9 @@ def _no_ditch_land_mask(road_features_wgs84, land_use_features, transformer, met
     except Exception:  # noqa: BLE001 - the buildings still keep ditches out of town
         logger.warning("Urban land could not be rasterised for the ditches", exc_info=True)
         return None
+    logger.info(
+        f"Ditches: {int(mask.sum())} vertices of urban land or bare rock get none"
+    )
     return mask if mask.any() else None
 
 
