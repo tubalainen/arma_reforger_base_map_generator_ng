@@ -89,6 +89,19 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "regional houses, which need a level plot, were replaced by the base "
         "game's buildings. Regenerate to try again.",
     ),
+    "trees_not_planted": (
+        "Forests have no trees: planting did not run — regenerate",
+        "The step that plants the forests did not run, so the vegetation "
+        "layer holds the forest outlines and their empty generators and "
+        "no trees. Regenerate to try again.",
+    ),
+    "trees_thinned": (
+        "Forests are thinned: the map is over its tree budget",
+        "The forests of this map would hold more than {limit} trees and "
+        "bushes, the most a generated project is given, so every forest "
+        "was planted at {share} of its usual density. Regenerating gives "
+        "the same result; a smaller area is planted at full density.",
+    ),
     "road_bed_unavailable": (
         "The ground under roads was not levelled — regenerate",
         "The step that levels the ground under roads failed, so roads may lie "

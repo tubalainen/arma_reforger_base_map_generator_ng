@@ -412,6 +412,16 @@ def flatten_roads_in_heightmap(
 
 _RIVER_WATER_TYPES = ("river", "stream", "canal", "ditch", "drain")
 
+# The polygons the lake pass carves as standing water: every
+# ``natural=water`` area, whatever kind of water it is. A river drawn as
+# an area is one of them (``water_type: river`` with ``natural: water``).
+# The forest planter keeps its trees off the same polygons (#308), so
+# the filter lives here once.
+STANDING_WATER_TAGS = {
+    "natural": ["water"],
+    "water_type": ["lake", "pond", "reservoir", "water", "basin"],
+}
+
 
 def _rasterize_river_mask(
     water_features: dict,
@@ -1421,6 +1431,12 @@ def generate_heightmap(
     is_coastal_map = False
     # Kept as bool, not the rasterizers' uint8 — see compute_land_datum (#183).
     water_mask_union: np.ndarray | None = None
+    # #308: the vertices carved as a sea bed or a standing-water bed. Not
+    # the river bands (a ditch is 1.5 m wide and is drawn 4 m wide here)
+    # and not wetland, which is ground. The forest planter keeps its
+    # trees off this: the sea is often no polygon at all, only a
+    # coastline and a flood fill, so nothing else knows where it is.
+    water_bed_mask: np.ndarray | None = None
 
     # 4. Level water bodies — four passes, one per water type, so each
     # gets its own depth ceiling and rivers don't get merged into adjacent
@@ -1436,10 +1452,7 @@ def generate_heightmap(
 
             lake_mask = rasterize_features_to_mask(
                 water_features, arr_w, arr_h, bbox_tuple,
-                filter_tags={
-                    "natural": ["water"],
-                    "water_type": ["lake", "pond", "reservoir", "water", "basin"],
-                },
+                filter_tags=STANDING_WATER_TAGS,
             )
             river_mask = _rasterize_river_mask(
                 water_features, arr_w, arr_h, bbox_tuple, target_resolution_m,
@@ -1469,6 +1482,7 @@ def generate_heightmap(
                     sea_bool if water_mask_union is None
                     else (water_mask_union | sea_bool)
                 )
+                water_bed_mask = sea_bool.copy()
                 is_coastal_map = True
                 logger.info(
                     f"Carving sea bathymetry: {int(sea_mask.sum())} px "
@@ -1518,6 +1532,11 @@ def generate_heightmap(
                     mask_bool if water_mask_union is None
                     else (water_mask_union | mask_bool)
                 )
+                if mask is lake_mask:
+                    water_bed_mask = (
+                        mask_bool if water_bed_mask is None
+                        else (water_bed_mask | mask_bool)
+                    )
                 logger.info(
                     f"Carving bathymetry for {label} mask: "
                     f"{int(mask.sum())} px, max_depth={max_depth} m, "
@@ -1653,5 +1672,8 @@ def generate_heightmap(
         # so callers don't need to re-parse the DEM from raw bytes.
         "_elevation_array": elevation,
         "_dem_metadata": metadata,
+        # #308: bool, the shape of _elevation_array, or None when no sea
+        # or standing water was carved.
+        "_water_bed_mask": water_bed_mask,
         **height_info,
     }

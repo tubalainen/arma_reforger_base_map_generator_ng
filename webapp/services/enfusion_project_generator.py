@@ -22,8 +22,11 @@ from typing import Optional
 
 import math
 
+import numpy as np
+
 from config.buildings import (
-    BUILDING_PREFAB_ADDON, building_layer_y, building_prefab_reference,
+    BUILDING_PREFAB_ADDON, BUILDING_PREFAB_FOOTPRINT_M, building_layer_y,
+    building_prefab_reference, local_to_world,
 )
 from config.enfusion import (
     APP_VERSION,
@@ -56,7 +59,21 @@ from config.roads import (
     fully_qualified_road_prefab,
     validate_road_prefab,
 )
-from config.forests import validate_forest_prefab, forest_type_from_osm
+from config.forests import (
+    forest_type_from_osm,
+    generator_child_reference,
+    validate_forest_prefab,
+)
+from config.forest_trees import (
+    FOREST_PLANT_TREES,
+    FOREST_RECIPES,
+    TREE_BUILDING_CLEARANCE_M,
+    TREE_ENTITY_CLASS,
+    TREE_MAX_OBJECTS,
+    TREE_ROAD_CLEARANCE_M,
+    TREE_TERRAIN_INSET_M,
+    TREE_WATER_CLEARANCE_M,
+)
 from config.lakes import LAKE_RING_BUFFER_M, validate_lake_prefab
 from services.entity_naming import EntityNamer, expected_surface
 from services.spline_cleanup import (
@@ -161,6 +178,7 @@ class EnfusionProjectGenerator:
         water_features: Optional[dict] = None,
         building_data: Optional[dict] = None,
         country_codes: Optional[list[str]] = None,
+        water_bed_mask=None,
     ):
         """
         Initialize the project generator.
@@ -195,6 +213,9 @@ class EnfusionProjectGenerator:
         self.forest_features = forest_features
         self.water_features = water_features
         self.building_data = building_data
+        # #308: the heightmap step's sea and standing-water beds, one flag
+        # per terrain vertex (the shape of elevation_array), or None.
+        self.water_bed_mask = water_bed_mask
         # Pick the AmbientSounds_*.et variant from the detected country list,
         # falling back to the metadata's input.countries if not passed directly.
         if country_codes is None:
@@ -213,6 +234,14 @@ class EnfusionProjectGenerator:
         # to the terrain, and split into `_partN` chunks. Only the generator
         # knows the names that really ended up in the layer file.
         self.road_splines: list[dict] = []
+        # One entry per forest spline written to vegetation.layer, with the
+        # generator it carries (#308). Same reason as road_splines: only the
+        # generator knows what reached the layer after merging and clipping.
+        self.forest_splines: list[dict] = []
+        self.generator_children: dict[str, int] = {}
+        # #308: the forests are planted here. See _plant_forests.
+        self.plant_trees: bool = FOREST_PLANT_TREES
+        self._reset_tree_state()
         # Object pack key -> number of its prefabs written to a layer (#309).
         # Filled by the buildings layer; the project's dependency list is
         # derived from it, so an addon is required exactly when it is used.
@@ -240,8 +269,149 @@ class EnfusionProjectGenerator:
     def _reset_naming_state(self) -> None:
         """Re-create the EntityNamer + clear per-run emission bookkeeping."""
         self._namer = EntityNamer(self.terrain_width, self.terrain_depth)
+        # Generator children written into shape entities, per entity class
+        # (#308). Read by the guide and the import manifest: a generator in a
+        # layer is not a built forest.
+        self.generator_children: dict[str, int] = {}
         self.surface_assignments = {}
         self.road_splines = []
+        self.forest_splines = []
+        self._reset_tree_state()
+
+    def _reset_tree_state(self) -> None:
+        # Ground the trees keep off: shapely geometries in terrain-local
+        # metres, each already grown by its clearance. Roads, lakes and
+        # buildings add theirs as their layers are written, so it is what
+        # the layers hold; the water of the source data is added before
+        # planting (_keep_clear_mapped_water), because the water layer
+        # does not hold all of it.
+        self._clear_ground: list = []
+        # Forests rendered with a generator, waiting to be planted.
+        self._pending_forests: list[dict] = []
+        self.tree_count: int = 0
+        # Below 1.0 when the map's forests exceeded TREE_MAX_OBJECTS and
+        # were all thinned by this factor.
+        self.tree_density_factor: float = 1.0
+        # Why no tree was planted although forests have generators, or
+        # None. Read by the pipeline to flag the run.
+        self.trees_not_planted_reason: Optional[str] = None
+        # True once the planter was given the heightmap's water beds.
+        self.water_bed_used: bool = False
+
+    def _keep_clear(self, geometry) -> None:
+        if geometry is not None and not geometry.is_empty:
+            self._clear_ground.append(geometry)
+
+    def _keep_clear_line(self, local_points: list[dict], reach_m: float) -> None:
+        """Trees keep ``reach_m`` away from the centre line through
+        ``local_points`` (a road or a river as it was written)."""
+        if len(local_points) < 2:
+            return
+        try:
+            from shapely.geometry import LineString
+            self._keep_clear(
+                LineString([(p["x"], p["z"]) for p in local_points]).buffer(reach_m)
+            )
+        except Exception:  # noqa: BLE001 - a bad line must not cost the layer
+            logger.warning("Could not record clear ground for a line", exc_info=True)
+
+    def _keep_clear_ring(
+        self,
+        ring: list[tuple[float, float]],
+        margin_m: float,
+        holes: Optional[list] = None,
+    ) -> None:
+        """Trees keep ``margin_m`` away from the closed ``ring``. ``holes``
+        are rings inside it that are not part of it (an island in a
+        lake): they stay plantable, less the same margin."""
+        if len(ring) < 3:
+            return
+        try:
+            import shapely
+            from shapely.geometry import Polygon
+            polygon = Polygon(ring, [h for h in (holes or []) if len(h) >= 4])
+            if not polygon.is_valid:
+                # Not buffer(0): of a ring that crosses itself it keeps one
+                # lobe and drops the rest. Half the river areas of a test
+                # map were invalid, and 5.6 ha of them went that way.
+                polygon = shapely.make_valid(polygon)
+            self._keep_clear(polygon.buffer(margin_m))
+        except Exception:  # noqa: BLE001
+            logger.warning("Could not record clear ground for a ring", exc_info=True)
+
+    def _keep_clear_mapped_water(self) -> None:
+        """Trees keep off every water body in the map's data, whether or
+        not water.layer holds a spline for it.
+
+        The layer writes lakes, ponds and reservoirs and the river centre
+        lines. It writes nothing for a river drawn as an area, and it
+        drops slivers; the heightmap carves a bed under all of them. On
+        an 8 km map 36 387 of 475 217 trees stood in river areas while
+        the count against the layer's own splines read zero. So the
+        polygons are taken from the source, with the filter the lake
+        pass carves by. Wetland does not match it: a bog is ground.
+
+        This adds to what the layers record as they are written, it does
+        not replace it: a river's spline is simplified and a lake's ring
+        is grown, so neither is the source's geometry.
+        """
+        if not self.transformer or not self.water_features:
+            return
+        from services.heightmap_generator import STANDING_WATER_TAGS
+        from services.utils.rasterize import feature_matches_tags
+
+        def local(ring) -> list[dict]:
+            points = [
+                {"x": float(p[0]), "y": float(p[1])}
+                for p in ring or [] if len(p) >= 2
+            ]
+            return self.transformer.transform_points(points) if points else []
+
+        for feature in self.water_features.get("features", []) or []:
+            geometry = feature.get("geometry", {}) or {}
+            kind = geometry.get("type")
+            coords = geometry.get("coordinates") or []
+            try:
+                if kind in ("LineString", "MultiLineString"):
+                    water_type = (feature.get("properties", {}) or {}).get("water_type", "")
+                    if water_type not in _RIVER_WIDTH_M:
+                        continue
+                    reach = _RIVER_WIDTH_M[water_type] / 2.0 + TREE_WATER_CLEARANCE_M
+                    for line in ([coords] if kind == "LineString" else coords):
+                        self._keep_clear_line(local(line), reach)
+                elif kind in ("Polygon", "MultiPolygon"):
+                    if not feature_matches_tags(feature, STANDING_WATER_TAGS):
+                        continue
+                    for rings in ([coords] if kind == "Polygon" else coords):
+                        if not rings:
+                            continue
+                        self._keep_clear_ring(
+                            [(p["x"], p["z"]) for p in local(rings[0])],
+                            TREE_WATER_CLEARANCE_M,
+                            holes=[
+                                [(p["x"], p["z"]) for p in local(hole)]
+                                for hole in rings[1:]
+                            ],
+                        )
+            except Exception:  # noqa: BLE001 - one bad feature must not cost the forests
+                logger.warning("Could not record clear ground for a water feature", exc_info=True)
+
+    def _water_beds(self):
+        """The heightmap's sea and standing-water beds as the planter reads
+        them, or None when there are none (or they are not this terrain's)."""
+        mask = self.water_bed_mask
+        if mask is None:
+            return None
+        mask = np.asarray(mask)
+        expected = (self.vertex_count_z, self.vertex_count_x)
+        if tuple(mask.shape) != expected:
+            logger.warning(
+                f"Water-bed mask is {mask.shape}, the terrain is {expected} "
+                "vertices: not used for the forests"
+            )
+            return None
+        from services.forest_planter import GroundMask
+        return GroundMask(mask, self.cell_size)
 
     def _record_surface(self, entity_name: str, surface: Optional[str]) -> None:
         if surface:
@@ -370,10 +540,10 @@ class EnfusionProjectGenerator:
             self._generate_roads_layer()
         )
 
-        files["vegetation.layer"] = self._write_file(
-            layers_dir / "vegetation.layer",
-            self._generate_vegetation_layer()
-        )
+        # vegetation.layer is written after water and buildings (#308):
+        # the trees keep clear of what those layers hold. Its key is
+        # reserved here so the returned dict keeps its order.
+        files["vegetation.layer"] = ""
 
         files["water.layer"] = self._write_file(
             layers_dir / "water.layer",
@@ -384,6 +554,18 @@ class EnfusionProjectGenerator:
             layers_dir / "buildings.layer",
             self._generate_buildings_layer()
         )
+
+        files["vegetation.layer"] = self._write_file(
+            layers_dir / "vegetation.layer",
+            self._generate_vegetation_layer()
+        )
+        if job and self.tree_count:
+            job.add_log(
+                f"Planted {self.tree_count} trees and bushes in "
+                f"{sum(1 for f in self.forest_splines if f.get('tree_count'))} "
+                f"forest(s), clear of roads, buildings and water",
+                "success",
+            )
 
         # Project definition, after the layers (see above).
         files["addon.gproj"] = self._write_file(
@@ -480,6 +662,35 @@ class EnfusionProjectGenerator:
  }}
 }}
 '''
+
+    def tree_summary(self) -> dict:
+        """What was planted, from what was written to vegetation.layer.
+
+        Valid after ``generate_all``. ``not_planted_reason`` is a key of
+        ``TREE_NOT_PLANTED_REASONS`` when forests have generators but the
+        planting step could not run, else None; a map whose forests are
+        all too small to hold a tree is not a failure.
+        """
+        with_generator = sum(1 for f in self.forest_splines if f.get("generator_fq"))
+        failed = bool(
+            self.plant_trees and with_generator and not self.tree_count
+            and self.trees_not_planted_reason
+        )
+        return {
+            "enabled": bool(self.plant_trees),
+            "entity_class": TREE_ENTITY_CLASS,
+            "tree_count": int(self.tree_count),
+            "forests_with_generator": with_generator,
+            "forests_planted": sum(
+                1 for f in self.forest_splines if f.get("tree_count")
+            ),
+            "density_factor": round(float(self.tree_density_factor), 4),
+            "max_objects": TREE_MAX_OBJECTS,
+            "not_planted_reason": self.trees_not_planted_reason if failed else None,
+            # Whether the heightmap's sea and lake beds were kept clear
+            # too (a map with no carved water has none to keep clear).
+            "water_beds_kept_clear": bool(self.water_bed_used),
+        }
 
     def object_pack_dependencies(self) -> list[dict]:
         """The object packs the written layers use, in a stable order: one
@@ -854,6 +1065,17 @@ class EnfusionProjectGenerator:
             # `_partN` suffix keeps the relationship obvious in the hierarchy.
             for part_idx, local_points in enumerate(chunks):
                 origin = local_points[0]
+                # #308: no tree on the carriageway or its verge. The
+                # carriageway is as wide as the prefab builds it, which can be
+                # wider than the real road (#317: no asphalt road is narrower
+                # than 8 m), and the ground is levelled that wide.
+                carriageway_m = max(
+                    float(road.get("width_m") or 4.0),
+                    float(road.get("built_width_m") or 0.0),
+                )
+                self._keep_clear_line(
+                    local_points, carriageway_m / 2.0 + TREE_ROAD_CLEARANCE_M,
+                )
 
                 point_defs = []
                 for j, pt in enumerate(local_points):
@@ -950,30 +1172,18 @@ class EnfusionProjectGenerator:
 
     def _generate_vegetation_layer(self) -> str:
         """
-        Emit one closed SplineShapeEntity per forest polygon.
+        Emit one closed SplineShapeEntity per forest polygon, with the
+        forest generator for its type as a child.
 
-        When config.forests.KNOWN_FOREST_PREFABS has a confirmed FG_*.et path
-        for the polygon's forest type (coniferous / deciduous / mixed / scrub /
-        heath), a ForestGeneratorEntity child is auto-attached using the same
-        ${guid}path.et { coords 0 0 0 } pattern established for roads (v1.1.0)
-        and buildings (v1.2.0).
+        The generator comes from ``config.forests.KNOWN_FOREST_PREFABS``
+        (coniferous / deciduous / mixed) and is written in the form Workbench
+        saves, with the file's own resource GUID. A type without a generator
+        (scrub, heath) stays an outline.
 
-        The catalog ships empty (never fabricate paths). Once a user or
-        contributor adds confirmed entries, the generator auto-upgrades those
-        forest types to auto-attached mode on the next generation — no code
-        change required.
+        A generator written here loads EMPTY (measured, #308): the trees
+        appear only when Workbench rebuilds it. The layer header and the
+        guide say so; nothing here may claim the map has trees.
         """
-        header = (
-            "// Vegetation layer — one closed spline per forest polygon.\n"
-            "// Forest Generator prefab auto-attached when a confirmed FG_*.et path\n"
-            "// exists in config/forests.py::KNOWN_FOREST_PREFABS for the forest type.\n"
-            "// Catalog ships empty — add entries to upgrade from manual to auto mode.\n"
-            "// Until populated: drag a Forest Generator from\n"
-            "//   Prefabs/WEGenerators/Forest/ onto each spline manually.\n"
-            "// Enable 'Avoid Roads' and 'Avoid Lakes' on the generator.\n"
-            "// Source data: Reference/osm_forests.geojson and features.json.\n"
-        )
-
         def _forest_child(feature: dict) -> Optional[str]:
             props = feature.get("properties", {}) or {}
             ft = forest_type_from_osm(props)
@@ -1004,7 +1214,182 @@ class EnfusionProjectGenerator:
             child_prefab_fn=_forest_child,
             naming_kind="Forest",
         )
-        return header + body
+        body = self._plant_forests(body)
+        return self._vegetation_header() + body
+
+    _TREE_TOKEN = re.compile(r"^ *(@@TREES:\d+@@)\n", re.M)
+
+    def _vegetation_header(self) -> str:
+        """The layer's header comment. It says whether the trees are in
+        the file, from the count that was written: never a promise."""
+        head = (
+            "// Vegetation layer: one closed spline per forest polygon, with the\n"
+            "// forest generator for its type as a child (config/forests.py).\n"
+        )
+        if self.tree_count:
+            planted = sum(1 for f in self.forest_splines if f.get("tree_count"))
+            head += (
+                f"// {self.tree_count} trees and bushes are planted in {planted} forest(s),\n"
+                "// written under each generator the way Workbench saves a built\n"
+                "// forest, clear of the roads, buildings and water of this map.\n"
+            )
+            if self.tree_density_factor < 1.0:
+                head += (
+                    f"// Thinned to {self.tree_density_factor:.0%} of the usual density to stay\n"
+                    f"// under {TREE_MAX_OBJECTS} objects.\n"
+                )
+        else:
+            head += (
+                "// THE TREES ARE NOT IN THIS FILE. A generator loads empty and plants\n"
+                "// its forest when Workbench rebuilds it: see SETUP_GUIDE.md, Phase 7.\n"
+            )
+        return head + (
+            "// Scrub and heath have no generator yet and are outlines only.\n"
+            "// Source data: Reference/osm_forests.geojson and features.json.\n"
+        )
+
+    def _terrain_heights(self):
+        """The ground as Enfusion will build it from the heightmap, or None
+        (with the reason recorded) when it cannot be known."""
+        from services.forest_planter import TerrainHeights
+
+        grid = self.elevation_array
+        if grid is None:
+            self.trees_not_planted_reason = "no_elevation"
+            return None
+        expected = (self.vertex_count_z, self.vertex_count_x)
+        if tuple(grid.shape) != expected:
+            # Tree heights are only right on the grid the terrain is
+            # built from. A raster of another shape is a different ground.
+            logger.warning(
+                f"Elevation raster is {grid.shape[1]}x{grid.shape[0]}, the "
+                f"terrain is {expected[1]}x{expected[0]} vertices"
+            )
+            self.trees_not_planted_reason = "elevation_shape"
+            return None
+        finite = np.isfinite(np.asarray(grid, dtype=np.float64))
+        if not finite.any():
+            self.trees_not_planted_reason = "elevation_empty"
+            return None
+        # The heightmap file holds 16-bit steps between the lowest and the
+        # highest cell. Stand the trees on the heights the file holds: the
+        # function that encodes it, then the .asc writer's own arithmetic
+        # (heightmap_generator.save_heightmap_asc). Recomputing the steps
+        # here in float64 landed one step off on some cells.
+        from services.heightmap_generator import generate_heightmap_from_array
+
+        encoded, info = generate_heightmap_from_array(
+            grid, nodata=None if finite.all() else -9999.0,
+        )
+        ground = (
+            encoded.astype(np.float32) * info["height_scale"] + info["height_offset"]
+        ).astype(np.float64)
+        return TerrainHeights(np.where(finite, ground, np.nan), self.cell_size)
+
+    def _plant_forests(self, body: str) -> str:
+        """Replace each forest's token line with its trees.
+
+        Runs after roads, water and buildings are written, so the ground
+        the trees keep off is what those layers hold. Any failure leaves
+        the generators empty and says why: a map without trees is still a
+        map.
+        """
+        pending = self._pending_forests
+        if not pending:
+            return body
+        planted: dict[str, str] = {}
+        try:
+            planted = self._plant_pending(pending)
+        except Exception as exc:  # noqa: BLE001 - never lose the layer
+            logger.warning(f"Forests were not planted: {exc}", exc_info=True)
+            self.trees_not_planted_reason = "planting_failed"
+            self.tree_count = 0
+            self.tree_density_factor = 1.0
+            for forest in pending:
+                if forest.get("record") is not None:
+                    forest["record"]["tree_count"] = 0
+            planted = {}
+
+        parts = self._TREE_TOKEN.split(body)
+        out: list[str] = []
+        for i, part in enumerate(parts):
+            if i % 2 == 0:
+                out.append(part)
+                continue
+            text = planted.get(part)
+            if text:
+                out.append(text + "\n")
+        return "".join(out)
+
+    def _plant_pending(self, pending: list[dict]) -> dict[str, str]:
+        from shapely import STRtree
+        from shapely.geometry import Polygon, box
+
+        from services.forest_planter import (
+            forest_seed, plant_forest, plantable_area, render_trees,
+        )
+
+        heights = self._terrain_heights()
+        if heights is None:
+            logger.warning(
+                f"Forests were not planted: {self.trees_not_planted_reason}"
+            )
+            return {}
+        self._keep_clear_mapped_water()
+        water_beds = self._water_beds()
+        self.water_bed_used = water_beds is not None
+
+        inset = TREE_TERRAIN_INSET_M
+        terrain = box(
+            inset, inset, self.terrain_width - inset, self.terrain_depth - inset,
+        )
+        clear = self._clear_ground
+        index = STRtree(clear) if clear else None
+
+        wanted = 0.0
+        for forest in pending:
+            polygon = Polygon(forest["ring"], [h for h in forest["holes"] if len(h) >= 4])
+            if not polygon.is_valid:
+                polygon = polygon.buffer(0)
+            polygon = polygon.intersection(terrain)
+            near = (
+                [clear[i] for i in index.query(polygon)]
+                if index is not None and not polygon.is_empty else []
+            )
+            forest["area"] = plantable_area(polygon, near)
+            wanted += forest["recipe"].objects_per_ha * forest["area"].area / 1e4
+
+        self.tree_density_factor = (
+            min(1.0, TREE_MAX_OBJECTS / wanted) if wanted > 0 else 1.0
+        )
+
+        # token -> that forest's block as one string. A list of lines per
+        # tree costs several times the layer's size on a large map.
+        planted: dict[str, str] = {}
+        total = 0
+        for forest in pending:
+            trees = plant_forest(
+                forest["area"], forest["recipe"], heights,
+                forest_seed(forest.get("name") or forest["token"], self.map_name),
+                self.tree_density_factor,
+                keep_off=water_beds,
+            )
+            if not len(trees):
+                continue
+            planted[forest["token"]] = "\n".join(render_trees(
+                trees, forest["recipe"], forest["origin"], TREE_ENTITY_CLASS,
+                indent="   ",
+            ))
+            total += len(trees)
+            if forest.get("record") is not None:
+                forest["record"]["tree_count"] = len(trees)
+        self.tree_count = total
+        logger.info(
+            f"Planted {total} trees and bushes in {len(planted)} of "
+            f"{len(pending)} forest(s) (density x{self.tree_density_factor:.2f}, "
+            f"{len(clear)} clear-ground shape(s))"
+        )
+        return planted
 
     def _generate_water_layer(self) -> str:
         """
@@ -1138,6 +1523,11 @@ class EnfusionProjectGenerator:
 
             water_type = props.get("water_type", "river")
             width_m = _RIVER_WIDTH_M.get(water_type, 5.0)
+            # #308: no tree in the stream as it is written here. This line
+            # is not the source's: hairpins are dropped and it is
+            # simplified, by metres on a long river. The source line is
+            # kept clear as well (_keep_clear_mapped_water).
+            self._keep_clear_line(in_bounds, width_m / 2.0 + TREE_WATER_CLEARANCE_M)
             name = props.get("name", "") or ""
 
             namer_props = {"name": name, "water_type": water_type}
@@ -1325,6 +1715,22 @@ class EnfusionProjectGenerator:
                 # offset by the same yaw the entity gets (terrain x = east,
                 # z = north).
                 coord_x, coord_z = placed.origin
+                # #308: no tree inside the house. The measured box, turned
+                # as the building is, plus a strip of clear ground.
+                box_w, box_d = BUILDING_PREFAB_FOOTPRINT_M.get(prefab_path, (12.0, 12.0))
+                self._keep_clear_ring(
+                    [
+                        (
+                            placed.centre_x + east,
+                            placed.centre_z + north,
+                        )
+                        for east, north in (
+                            local_to_world(sx * box_w / 2.0, sz * box_d / 2.0, placed.yaw_deg)
+                            for sx, sz in ((-1, -1), (1, -1), (1, 1), (-1, 1))
+                        )
+                    ],
+                    TREE_BUILDING_CLEARANCE_M,
+                )
                 pack_key = BUILDING_PREFAB_ADDON.get(prefab_path)
                 if pack_key:
                     self.object_pack_usage[pack_key] = (
@@ -1609,25 +2015,31 @@ class EnfusionProjectGenerator:
             geom_type = geom.get("type", "")
             coords = geom.get("coordinates", []) or []
 
-            # Collect every exterior ring this feature contributes
+            # Collect every exterior ring this feature contributes, each
+            # with its interior rings. A spline cannot show a hole, but
+            # the trees planted inside it can leave the clearing open.
             exterior_rings: list[list[list[float]]] = []
+            ring_holes: list[list[list[list[float]]]] = []
             if geom_type == "Polygon" and coords:
                 exterior_rings.append(coords[0])
+                ring_holes.append(list(coords[1:]))
             elif geom_type == "MultiPolygon" and coords:
                 for polygon in coords:
                     if polygon:
                         exterior_rings.append(polygon[0])
+                        ring_holes.append(list(polygon[1:]))
             else:
                 continue  # Lines / points etc. — not handled here
 
             feature_props = feature.get("properties", {}) or {}
-            for ring in exterior_rings:
+            for ring, holes in zip(exterior_rings, ring_holes):
                 pieces = self._closed_spline_entities_from_ring(
                     ring, entity_prefix, len(entities),
                     child_prefab=child_prefab,
                     naming_kind=naming_kind,
                     feature_properties=feature_props,
                     ring_buffer_m=ring_buffer_m,
+                    holes=holes,
                 )
                 if not pieces:
                     skipped_clipped += 1
@@ -1930,6 +2342,7 @@ class EnfusionProjectGenerator:
         naming_kind: Optional[str] = None,
         feature_properties: Optional[dict] = None,
         ring_buffer_m: float = 0.0,
+        holes: Optional[list] = None,
     ) -> list[str]:
         """
         Project a single GeoJSON ring (list of [lon, lat] pairs) to one or more
@@ -1953,15 +2366,12 @@ class EnfusionProjectGenerator:
         dropped rather than emitted (prevents the Forest Generator from spraying
         trees outside the patch — issue #105).
 
-        ``child_prefab``: when not None, a generator child block is appended
-        inside the entity using the ``${guid}path.et { coords 0 0 0 }`` syntax.
+        ``child_prefab``: when not None and it has a measured resource
+        GUID, the generator is written as a child of the spline in the
+        form Workbench saves (see ``_render_closed_spline``).
 
-        TODO: this nested-child syntax inside a SplineShapeEntity body is
-        unverified — the same form on roads (v1.1.0) caused Workbench to hang
-        at 4% on world load and was reverted in v1.2.3. The Phase 3 forest /
-        lake catalogues (``KNOWN_FOREST_PREFABS`` / ``KNOWN_LAKE_PREFABS``)
-        ship empty so this path stays dormant; populating either catalogue
-        may re-arm the same hang. Verify in Workbench before merging entries.
+        ``holes``: the polygon's interior rings as [lon, lat] lists. Used
+        only to keep planted trees out of a clearing.
         """
         if len(ring) < 3:
             return []
@@ -1987,6 +2397,15 @@ class EnfusionProjectGenerator:
 
         pieces = self._clip_ring_to_terrain(local_points)
 
+        holes_local: list[list[tuple[float, float]]] = []
+        if holes and naming_kind in ("Forest", "Lake") and pieces:
+            for hole in holes:
+                pts = [{"x": float(p[0]), "y": float(p[1])} for p in hole if len(p) >= 2]
+                if len(pts) < 4:
+                    continue
+                projected = self.transformer.transform_points(pts)
+                holes_local.append([(p["x"], p["z"]) for p in projected])
+
         entities: list[str] = []
         for piece in pieces:
             simplified = self._simplify_local_ring(piece)
@@ -2002,6 +2421,7 @@ class EnfusionProjectGenerator:
                     child_prefab=child_prefab,
                     naming_kind=naming_kind,
                     feature_properties=feature_properties,
+                    holes_local=holes_local,
                 )
             )
         return entities
@@ -2177,6 +2597,7 @@ class EnfusionProjectGenerator:
         child_prefab: Optional[str] = None,
         naming_kind: Optional[str] = None,
         feature_properties: Optional[dict] = None,
+        holes_local: Optional[list] = None,
     ) -> str:
         """Render a closed SplineShapeEntity from a local-metre ring."""
         # Close the spline: append a final ShapePoint that repeats the origin
@@ -2195,19 +2616,62 @@ class EnfusionProjectGenerator:
             )
 
         child_block = ""
-        if child_prefab:
+        reference = generator_child_reference(child_prefab) if child_prefab else None
+        if reference:
+            # The generator hangs under its shape in an anonymous child
+            # block, in the form Workbench itself saves (contract §11.22):
+            #
+            #   SplineShapeEntity Forest_x {
+            #    coords …
+            #    Points { … }
+            #    {
+            #     ForestGeneratorEntity : "{GUID}Prefabs/WEGenerators/…et" {
+            #      coords 0 0 0
+            #     }
+            #    }
+            #   }
+            #
+            # Measured on 94 forests written this way (#308): every one
+            # loads as a live generator under its spline. It loads EMPTY:
+            # a generator builds only when Workbench calls OnShapeChanged.
+            cls, guid = reference
+            # #308: a forest with a recipe is planted once every layer is
+            # known (_plant_forests). Its place is held by a token line
+            # inside the generator's block.
+            pending = None
+            recipe = FOREST_RECIPES.get(child_prefab)
+            if self.plant_trees and naming_kind == "Forest" and recipe:
+                pending = {
+                    "token": f"@@TREES:{len(self._pending_forests)}@@",
+                    "ring": [(p["x"], p["z"]) for p in ring_pts],
+                    "holes": list(holes_local or []),
+                    # As printed below: tree coordinates are relative to
+                    # the generator, which sits on the spline's origin.
+                    "origin": tuple(
+                        float(f"{origin[axis]:.3f}") for axis in ("x", "y", "z")
+                    ),
+                    "recipe": recipe,
+                }
+                self._pending_forests.append(pending)
+            instance = self._render_prefab_instance(
+                cls=cls, guid=guid, path=child_prefab,
+                extra_lines=[pending["token"]] if pending else None,
+            )
+            child_block = (
+                " {\n"
+                + "".join(f"  {line}\n" for line in instance.splitlines())
+                + " }\n"
+            )
+            self.generator_children[cls] = self.generator_children.get(cls, 0) + 1
+        elif child_prefab:
             # issue #198: this used to emit
             # ``${<addon GUID>}<path> { coords 0 0 0 }``. That reference
             # does not resolve in a .layer — Workbench creates no entity
             # and logs nothing — which is exactly how every building in
-            # every generated map was lost. KNOWN_FOREST_PREFABS and
-            # KNOWN_LAKE_PREFABS are both empty today, so no release has
-            # ever reached this branch; it is kept as a loud failure so
-            # that populating either catalogue cannot silently re-ship
-            # the same defect. To enable it, give the catalogue real
-            # per-file resource GUIDs + entity classes the way
-            # config/buildings.py::BUILDING_PREFAB_GUIDS does, then
-            # render the child through _render_prefab_instance.
+            # every generated map was lost. A catalogue entry without a
+            # per-file resource GUID (config/forests.py has them; the lake
+            # catalogue has none yet) is refused loudly rather than
+            # written as an unresolvable reference.
             logger.error(
                 "Child prefab %r requested for a closed spline, but "
                 "generator child prefabs have no verified resource GUID "
@@ -2239,6 +2703,33 @@ class EnfusionProjectGenerator:
                 )
         else:
             entity_name = f"{entity_prefix}_{index}"
+
+        if naming_kind == "Lake":
+            # #308: no tree in the water.
+            self._keep_clear_ring(
+                [(p["x"], p["z"]) for p in ring_pts], TREE_WATER_CLEARANCE_M,
+                holes=holes_local,
+            )
+
+        if naming_kind == "Forest":
+            # For import_manifest.json. `generator_fq` is null for a type
+            # without a generator (scrub, heath): the spline is an outline.
+            self.forest_splines.append({
+                "entity": entity_name,
+                "layer": "vegetation",
+                "forest_type": (feature_properties or {}).get("forest_type"),
+                "generator_fq": (
+                    f"{{{reference[1]}}}{child_prefab}" if reference else None
+                ),
+                "point_count": len(local_points),
+                # Filled by _plant_forests.
+                "tree_count": 0,
+            })
+            if child_block and self._pending_forests and \
+                    self._pending_forests[-1].get("name") is None and \
+                    self._pending_forests[-1]["token"] in child_block:
+                self._pending_forests[-1]["name"] = entity_name
+                self._pending_forests[-1]["record"] = self.forest_splines[-1]
 
         return (
             f'SplineShapeEntity {entity_name} {{{comment_extra}\n'

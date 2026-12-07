@@ -1,0 +1,286 @@
+"""
+The trees a forest polygon is planted with (issue #308).
+
+A forest generator written into a layer loads empty: Workbench plants it only
+when it rebuilds the generator, and that build puts about 4 % of its trees on
+roads. So the map generator plants the forest itself and writes the trees
+under each generator, in the form Workbench saves a built forest in.
+
+What to plant is not invented here. Each recipe is what the engine's own
+generator placed when it was built headless on a real map (Lillehammer,
+Workbench 1.9.0.42, two builds pooled): the prefabs with their resource GUIDs
+as Workbench wrote them, each one's share, and the range its scale fell in
+(5th to 95th percentile). Every GUID is checked against the game's resource
+database by ``tests/test_vanilla_resources.py``.
+
+Left out on purpose: prefabs under 0.5 % of a generator's objects, and the
+granite stones and trunk debris the generators scatter (other entity classes,
+free rotation). Only ``Tree`` entities are written.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from config.forests import _FG
+
+TREE_ENTITY_CLASS = "Tree"
+
+
+@dataclass(frozen=True)
+class TreeKind:
+    guid: str           # the prefab file's own resource GUID
+    path: str
+    weight: float       # share of the generator's objects, percent
+    scale_min: float
+    scale_max: float
+
+    @property
+    def reference(self) -> str:
+        return f"{{{self.guid}}}{self.path}"
+
+
+@dataclass(frozen=True)
+class ForestRecipe:
+    objects_per_ha: int
+    species: tuple[TreeKind, ...]
+
+
+# generator prefab path -> what it plants.
+FOREST_RECIPES: dict[str, ForestRecipe] = {
+    # coniferous: read from 17 built polygons, 5.46 ha, 2702 objects.
+    _FG + "FG_Forest_Spruce_1/FG_Forest_Spruce_Pine_Mix_50.et": ForestRecipe(
+        objects_per_ha=495,
+        species=(
+            TreeKind("AA7A0604B96151CC",
+                     "PrefabLibrary/CainLibrary/Vegetation/Trees/t_picea_abies_0sw.et",
+                     19.4, 0.78, 1.17),
+            TreeKind("F4922F4706ECDFC3",
+                     "PrefabLibrary/CainLibrary/Vegetation/Trees/t_picea_abies_3sw.et",
+                     13.5, 0.81, 1.15),
+            TreeKind("727831E6D77F3360",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_pinus_sylvestris_3f.et",
+                     11.7, 0.81, 1.09),
+            TreeKind("59EDDDB5D3B5241F",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_piceaabies_3f.et",
+                     10.7, 0.81, 0.98),
+            TreeKind("5E72419CB4BC39B8",
+                     "PrefabLibrary/CainLibrary/Vegetation/Trees/t_picea_abies_1sw.et",
+                     7.5, 0.76, 1.19),
+            TreeKind("9C6CE0F73E3AED80",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_pinus_sylvestris_1f.et",
+                     4.9, 0.92, 1.26),
+            TreeKind("A731773B6C68C311",
+                     "PrefabLibrary/CainLibrary/Vegetation/Trees/t_picea_abies_1dw.et",
+                     4.6, 0.83, 1.18),
+            TreeKind("009A68DF0B31B7B7",
+                     "PrefabLibrary/CainLibrary/Vegetation/Trees/t_picea_abies_2sw.et",
+                     4.4, 0.84, 1.18),
+            TreeKind("B6FEA2C769DA6395",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_pinus_sylvestris_2s.et",
+                     3.7, 0.62, 1.17),
+            TreeKind("2FE01B5E743D5205",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_pinus_sylvestris_1s.et",
+                     3.5, 0.83, 1.17),
+            TreeKind("4925A62A852D1DF1",
+                     "PrefabLibrary/CainLibrary/Vegetation/Trees/t_picea_abies_1fw.et",
+                     1.9, 0.82, 1.17),
+            TreeKind("F9D95E78D3E54D1E",
+                     "PrefabLibrary/CainLibrary/Vegetation/Trees/t_picea_abies_2dw.et",
+                     1.7, 0.77, 1.19),
+            TreeKind("425761285F36BF16",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_1s.et",
+                     1.4, 0.56, 1.04),
+            TreeKind("A35E15EBC6033C07",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_1.et",
+                     1.3, 0.70, 1.15),
+            TreeKind("531BB93086610CA1",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_0.et",
+                     1.3, 0.83, 1.25),
+            TreeKind("960EA50FD57CD7D5",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_1sw.et",
+                     0.8, 0.73, 1.18),
+            TreeKind("DA7492F3E6B63251",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_1l.et",
+                     0.7, 0.82, 1.14),
+            TreeKind("F1DB9A8115310093",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_1f.et",
+                     0.6, 0.71, 1.17),
+            TreeKind("603BCB377D9AF8A8",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_picea_abies_stump_01_forest.et",
+                     0.6, 0.68, 1.15),
+            TreeKind("86FE6FFC07B02673",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_pinus_sylvestris_3x.et",
+                     0.6, 0.81, 0.97),
+            TreeKind("1FCF4B90FC74DE73",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_3f.et",
+                     0.5, 0.85, 1.18),
+        ),
+    ),
+    # deciduous: read from 28 built polygons, 6.76 ha, 2954 objects.
+    _FG + "FG_Forest_Birch.et": ForestRecipe(
+        objects_per_ha=437,
+        species=(
+            TreeKind("DB49D8B142D18E86",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_2s.et",
+                     16.4, 0.72, 1.07),
+            TreeKind("AC43B039B67361F6",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_3s.et",
+                     12.9, 0.82, 1.12),
+            TreeKind("1FCF4B90FC74DE73",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_3f.et",
+                     9.0, 0.76, 0.98),
+            TreeKind("A35E15EBC6033C07",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_1.et",
+                     7.6, 0.82, 1.17),
+            TreeKind("B48B7DD4E1C5FE40",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_0.et",
+                     7.5, 0.81, 1.16),
+            TreeKind("DA7492F3E6B63251",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_1l.et",
+                     7.0, 0.81, 1.18),
+            TreeKind("AD7EFA7B1214DD21",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_0l.et",
+                     6.9, 0.84, 1.17),
+            TreeKind("531BB93086610CA1",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_0.et",
+                     6.7, 0.77, 1.19),
+            TreeKind("F1DB9A8115310093",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_1f.et",
+                     6.4, 0.67, 1.18),
+            TreeKind("425761285F36BF16",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_1s.et",
+                     6.1, 0.64, 1.18),
+            TreeKind("70692C116A6B4177",
+                     "Prefabs/Vegetation/Tree/t_betula_pendula/t_betula_pendula_1sw.et",
+                     5.4, 0.76, 1.16),
+            TreeKind("68C5231808D63103",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_2f.et",
+                     3.4, 0.91, 1.17),
+            TreeKind("CF0A210B7AC7B329",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_2.et",
+                     2.2, 0.81, 1.17),
+            TreeKind("E67DFD8937BD07B1",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_2t.et",
+                     2.1, 0.91, 1.17),
+        ),
+    ),
+    # mixed: read from 71 built polygons, 38.87 ha, 15702 objects.
+    _FG + "FG_Forest_Pioneer_BirchSpruce1.et": ForestRecipe(
+        objects_per_ha=404,
+        species=(
+            TreeKind("531BB93086610CA1",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_0.et",
+                     15.9, 0.81, 1.18),
+            TreeKind("425761285F36BF16",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_1s.et",
+                     14.7, 0.72, 1.18),
+            TreeKind("960EA50FD57CD7D5",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_1sw.et",
+                     14.6, 0.81, 1.18),
+            TreeKind("CED0732AEAD82213",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_picea_abies_1s.et",
+                     9.2, 0.82, 1.17),
+            TreeKind("053196EF2505964A",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_picea_abies_0.et",
+                     9.2, 0.82, 1.18),
+            TreeKind("AC43B039B67361F6",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_3s.et",
+                     8.9, 0.82, 1.18),
+            TreeKind("C8E68C4C6AF159DA",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_2sw.et",
+                     7.1, 0.82, 1.18),
+            TreeKind("DB49D8B142D18E86",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_2s.et",
+                     4.5, 0.81, 1.17),
+            TreeKind("9D6B4E946D1074EA",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_piceaabies_2s.et",
+                     2.5, 0.75, 1.03),
+            TreeKind("59EDDDB5D3B5241F",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_piceaabies_3f.et",
+                     2.4, 0.81, 0.99),
+            TreeKind("1FCF4B90FC74DE73",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_3f.et",
+                     1.9, 0.91, 1.19),
+            TreeKind("779DF03FAB7A131E",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_picea_abies_stump_01.et",
+                     1.2, 0.81, 1.16),
+            TreeKind("DA7492F3E6B63251",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_1l.et",
+                     1.1, 0.74, 1.16),
+            TreeKind("A35E15EBC6033C07",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_1.et",
+                     1.1, 0.75, 1.17),
+            TreeKind("E67DFD8937BD07B1",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_2t.et",
+                     1.0, 0.81, 1.17),
+            TreeKind("7D5C8883A0DF9D96",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_picea_abies_1f.et",
+                     0.9, 0.83, 1.16),
+            TreeKind("68C5231808D63103",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_2f.et",
+                     0.8, 0.94, 1.22),
+            TreeKind("B2CF1BEA5DA54CAB",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_3sw.et",
+                     0.8, 0.84, 1.18),
+            TreeKind("20C4A23B039DFCF3",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_picea_abies_3s.et",
+                     0.6, 0.66, 0.87),
+            TreeKind("CF0A210B7AC7B329",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_2.et",
+                     0.6, 0.74, 1.16),
+        ),
+    ),
+}
+
+# --- Placement rules -------------------------------------------------------
+
+# Off: forests carry their generator and no trees.
+FOREST_PLANT_TREES = True
+
+# No two planted objects closer than this. The engine's own forests have 5 %
+# of their objects closer than 1.2 to 1.4 m to a neighbour.
+TREE_MIN_SPACING_M = 1.2
+
+# Clear ground kept around what else is on the map, measured from the edge
+# of the thing: the carriageway (half the road's width from its centre line),
+# the building's measured box, the water outline.
+TREE_ROAD_CLEARANCE_M = 1.5
+TREE_BUILDING_CLEARANCE_M = 2.0
+TREE_WATER_CLEARANCE_M = 1.0
+
+# Nothing is planted closer than this to the terrain's edge. The engine's
+# build put 46 objects at x = -1, y = -256: outside the terrain, where there
+# is no ground.
+TREE_TERRAIN_INSET_M = 1.0
+
+# The engine leans each tree a little, unrelated to the slope it stands on:
+# half of them under 1.3 degrees per axis, 99 % under 4.
+TREE_MAX_TILT_DEG = 2.7
+
+# Above this many planted objects in one map every forest is thinned by the
+# same factor, and the run says so (a degraded run, with the factor).
+#
+# Measured on an 8 km map of Lillehammer as generated, never saved, no
+# terrain yet (Workbench 1.9.0.42, #308). Opening the world took:
+#     no trees            47 s
+#       475 217 trees     65 s   (what this map really holds)
+#     1 900 868 trees    118 s   (the same layer four times over), 4.3 GiB
+# About 37 microseconds and 108 bytes of layer text per tree, linear, and
+# no 'Huge number of entities' warning at any size. The budget sits inside
+# that range; nothing above 1.9 million has been loaded.
+TREE_MAX_OBJECTS = 1_000_000
+
+
+# Why a map's forests were not planted, by the key the project generator
+# records. Fixed sentences: exception text never reaches a guide or a
+# manifest (it can carry paths).
+TREE_NOT_PLANTED_REASONS: dict[str, str] = {
+    "no_elevation": "the project generator was given no elevation data",
+    "elevation_shape": (
+        "the elevation raster is not the terrain's vertex grid, so the "
+        "ground height under a tree could not be known"
+    ),
+    "elevation_empty": "the elevation raster has no valid cell",
+    "planting_failed": "the planting step failed (the server log has the error)",
+}
