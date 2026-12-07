@@ -175,6 +175,21 @@ class TestTheDitch:
         for side in (edge, -edge):
             assert np.abs(_below_road(with_ditch, side) - _below_road(without, side)).max() < 0.01
 
+    def test_its_inner_side_is_the_designed_slope(self, transformer):
+        """From the edge of the level bed the ground falls in a straight line
+        to the bottom, 0.6 m below the lower of the road and the natural
+        ground. The road's own shoulder, laid after the ditch, must not pull
+        it back up (on both sides: one is uphill, one downhill)."""
+        terrain = _terrain()
+        out, _ = _bed(terrain, transformer, _main(transformer))
+        half = _half(transformer)
+        for sign in (1, -1):
+            for into in (1.0, 2.0):
+                side = sign * (half + into)
+                natural = _below_road(terrain, side)
+                design = (np.maximum(natural, 0.0) + ROAD_DITCH_DEPTH_M) * (into / ROAD_DITCH_INNER_M)
+                assert np.abs(_below_road(out, side) - design).max() < 0.03, side
+
     def test_it_comes_back_to_natural_ground(self, transformer):
         terrain = _terrain()
         out, _ = _bed(terrain, transformer, _main(transformer))
@@ -237,13 +252,19 @@ class TestWhereNot:
         # The driveway's bed is no ditch, though it was cut before it was laid.
         assert not (stats["ditch"] & stats["flat"]).any()
         # Along the driveway, across the main road's ditch zone, the ground
-        # is the driveway's own bed: it follows the natural ground it was
-        # given and never drops into the ditch.
+        # never drops into the ditch: it is the driveway's own bed, which
+        # follows the natural ground it was given. Next to the main road's
+        # level bed its shoulder may still hold the ground up (where that
+        # hand-over falls depends on float rounding: the image's wheels put
+        # it 2 m further out than the host's), so only past the shoulder must
+        # it be the natural ground exactly.
         xs = np.arange(X + 6.0, X + 30.0, 0.5)
         zs = np.full_like(xs, 500.0)
         along = sample_surface_local(with_ditch, xs, zs, SIZE)
         natural = sample_surface_local(terrain, xs, zs, SIZE)
-        assert np.abs(along - natural).max() < 0.05
+        assert (along - natural).min() > -0.05
+        past_shoulder = xs >= X + 6.0 + 4.0
+        assert np.abs(along - natural)[past_shoulder].max() < 0.05
         # Without the driveway the same line runs through the ditch.
         alone, _ = _bed(terrain, transformer, main)
         through = sample_surface_local(alone, xs, zs, SIZE)
