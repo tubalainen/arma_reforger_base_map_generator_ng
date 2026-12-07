@@ -37,6 +37,16 @@ BBOX = {"west": 16.00, "south": 59.00, "east": 16.02, "north": 59.01}
 X = 500.0                                   # the north-south road
 
 
+@pytest.fixture(autouse=True)
+def _unbroken_ditches(request, monkeypatch):
+    """The ditch's own shape is tested along an unbroken ditch. The field and
+    forest entrances are switched off here, except in the tests about them."""
+    if request.node.cls is not None and request.node.cls.__name__ == "TestEntrances":
+        return
+    import services.road_bed as road_bed
+    monkeypatch.setattr(road_bed, "ROAD_DITCH_CROSSING_EVERY_M", (1e9, 1e9))
+
+
 @pytest.fixture(scope="module")
 def transformer():
     return CoordinateTransformer(bbox=BBOX, crs="EPSG:3006", terrain_size_m=SIZE)
@@ -389,3 +399,73 @@ class TestTheStep:
             _terrain(), _collection(_main(transformer, ditch=False)), transformer, CELL, None, job,
         )
         assert stats is not None and not job.degradations
+
+
+# ---------------------------------------------------------------------------
+# Field and forest entrances
+# ---------------------------------------------------------------------------
+
+def _depth_along(out, plain, offset, z_from=110, z_to=915):
+    zs = np.arange(z_from, z_to, 1.0)
+    xs = np.full_like(zs, X + offset)
+    return zs, sample_surface_local(plain, xs, zs, SIZE) - sample_surface_local(out, xs, zs, SIZE)
+
+
+def _gaps(zs, depth):
+    """The stretches, in metres along the road, where the ditch is filled."""
+    open_ = depth < 0.05
+    runs, start = [], None
+    for z, o in zip(zs, open_):
+        if o and start is None:
+            start = z
+        if not o and start is not None:
+            runs.append((start, z)); start = None
+    if start is not None:
+        runs.append((start, zs[-1]))
+    return runs
+
+
+class TestEntrances:
+    def test_each_side_is_crossed_now_and_then(self, transformer):
+        from config.roads import ROAD_DITCH_CROSSING_EVERY_M, ROAD_DITCH_CROSSING_WIDTH_M
+
+        terrain = _terrain()
+        out, _ = _bed(terrain, transformer, _main(transformer))
+        plain, _ = _bed(terrain, transformer, _main(transformer, ditch=False))
+        bottom = _bottom_offset(transformer)
+        sides = []
+        for offset in (bottom, -bottom):
+            zs, depth = _depth_along(out, plain, offset)
+            assert (depth > 0.4).mean() > 0.7                         # presence
+            gaps = _gaps(zs, depth)
+            low, high = ROAD_DITCH_CROSSING_EVERY_M
+            length = zs[-1] - zs[0]
+            assert int(length // high) <= len(gaps) <= int(length // low) + 2
+            for a, b in gaps:
+                assert b - a >= ROAD_DITCH_CROSSING_WIDTH_M - CELL
+            sides.append([round((a + b) / 2) for a, b in gaps])
+        # The two sides are crossed at different places.
+        assert sides[0] != sides[1]
+
+    def test_an_entrance_is_level_with_the_road_shoulder(self, transformer):
+        terrain = _terrain()
+        out, _ = _bed(terrain, transformer, _main(transformer))
+        plain, _ = _bed(terrain, transformer, _main(transformer, ditch=False))
+        bottom = _bottom_offset(transformer)
+        zs, depth = _depth_along(out, plain, bottom)
+        a, b = _gaps(zs, depth)[0]
+        mid = (a + b) / 2.0
+        xs = np.arange(X + _half(transformer), X + bottom + 6.0, 0.5)
+        across = sample_surface_local(out, xs, np.full_like(xs, mid), SIZE)
+        assert np.abs(across - sample_surface_local(plain, xs, np.full_like(xs, mid), SIZE)).max() < 0.05
+
+    def test_the_same_road_gets_the_same_entrances(self, transformer):
+        terrain = _terrain()
+        first, _ = _bed(terrain, transformer, _main(transformer))
+        again, _ = _bed(terrain, transformer, _main(transformer))
+        assert np.array_equal(first, again)
+        moved = _road(transformer, [(X, z) for z in range(104, 925, 8)])
+        other, _ = _bed(terrain, transformer, moved)
+        plain, _ = _bed(terrain, transformer, _main(transformer, ditch=False))
+        bottom = _bottom_offset(transformer)
+        assert _gaps(*_depth_along(first, plain, bottom)) != _gaps(*_depth_along(other, plain, bottom))

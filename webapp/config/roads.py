@@ -553,6 +553,16 @@ ROAD_DITCH_NO_LAND_USE: tuple[str, ...] = (
 # Where a ditch reaches one of those, or water, it gets shallower over this
 # distance instead of ending in a wall.
 ROAD_DITCH_FADE_M = 8.0
+# Field and forest entrances: the ditch is crossed where a tractor or a
+# forest machine leaves the road, mostly where no way is mapped. On each side
+# of a road, one every ROAD_DITCH_CROSSING_EVERY_M (drawn at random between
+# the two, the same for the same road on every run). The ditch is filled
+# over ROAD_DITCH_CROSSING_WIDTH_M and comes back over ROAD_DITCH_CROSSING_RAMP_M
+# to each side. Crossings at mapped junctions come on top: there the
+# crossing road's bed fills the ditch.
+ROAD_DITCH_CROSSING_EVERY_M: tuple[float, float] = (80.0, 250.0)
+ROAD_DITCH_CROSSING_WIDTH_M = 6.0
+ROAD_DITCH_CROSSING_RAMP_M = 3.0
 # A cell counts as ditch (and keeps its trees off) where it lies this much
 # below the bed's own shoulder would have left it.
 ROAD_DITCH_MIN_CUT_M = 0.15

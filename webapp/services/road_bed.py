@@ -58,6 +58,7 @@ from __future__ import annotations
 
 import logging
 import math
+import zlib
 from typing import Optional
 
 import numpy as np
@@ -69,6 +70,9 @@ from scipy.spatial import cKDTree
 from config.roads import (
     ROAD_BED_JUNCTION_BLEND_M,
     ROAD_DITCH_BOTTOM_M,
+    ROAD_DITCH_CROSSING_EVERY_M,
+    ROAD_DITCH_CROSSING_RAMP_M,
+    ROAD_DITCH_CROSSING_WIDTH_M,
     ROAD_DITCH_DEPTH_M,
     ROAD_DITCH_FADE_M,
     ROAD_DITCH_INNER_M,
@@ -417,6 +421,34 @@ def _ditch_allowance(
     return allowed
 
 
+def _crossings(piece) -> tuple[np.ndarray, np.ndarray]:
+    """How deep the ditch may be at each station of ``piece``, 0-1, on its
+    left and on its right: 0 where a field or forest entrance crosses it.
+
+    Drawn at random, seeded by the road's own coordinates and side, so a map
+    regenerated from the same data gets the same entrances.
+    """
+    coords = piece.feature["geometry"]["coordinates"]
+    length = float(piece.s[-1])
+    low, high = ROAD_DITCH_CROSSING_EVERY_M
+    half, ramp = ROAD_DITCH_CROSSING_WIDTH_M / 2.0, ROAD_DITCH_CROSSING_RAMP_M
+    sides = []
+    for side in ("left", "right"):
+        key = f"{coords[0][0]:.7f},{coords[0][1]:.7f},{coords[-1][0]:.7f},{coords[-1][1]:.7f},{side}"
+        rng = np.random.default_rng(zlib.crc32(key.encode("ascii")))
+        centres = []
+        at = float(rng.uniform(0.0, high))
+        while at < length:
+            centres.append(at)
+            at += float(rng.uniform(low, high))
+        allowed = np.ones(len(piece.s))
+        for centre in centres:
+            away = np.abs(piece.s - centre)
+            np.minimum(allowed, np.clip((away - half) / ramp, 0.0, 1.0), out=allowed)
+        sides.append(allowed)
+    return sides[0], sides[1]
+
+
 def _cut_ditches(work, pieces, lines_of, keep, apron, allowed, size, cell_size_m, touched):
     """Cut a ditch beside every road of ``pieces`` that may have one (#332),
     into ``work``, before any bed is laid.
@@ -482,6 +514,9 @@ def _cut_ditches(work, pieces, lines_of, keep, apron, allowed, size, cell_size_m
     owner_of = np.concatenate([
         np.full(int(v.sum()), index, dtype=np.int32) for (index, _), v in zip(members, valid)
     ])
+    entrances = [_crossings(piece) for _, piece in members]
+    open_left = np.concatenate([left[v] for (left, _), v in zip(entrances, valid)])
+    open_right = np.concatenate([right[v] for (_, right), v in zip(entrances, valid)])
     joined = np.concatenate([np.append(np.diff(np.flatnonzero(v)) == 1, False) for v in valid])
     # The last station of each stretch of road, and the way out of it: past
     # the end of a road the ditch stops, instead of wrapping round it.
@@ -494,6 +529,13 @@ def _cut_ditches(work, pieces, lines_of, keep, apron, allowed, size, cell_size_m
         length = np.hypot(dx, dz)
         length[length == 0.0] = 1.0
         end_x[at], end_z[at] = dx / length, dz / length
+    # The way along the road at each station, for which side a cell lies on.
+    along_x = np.zeros(len(sx))
+    along_z = np.zeros(len(sx))
+    nxt = np.flatnonzero(joined)
+    along_x[nxt], along_z[nxt] = sx[nxt + 1] - sx[nxt], sz[nxt + 1] - sz[nxt]
+    last = np.flatnonzero(~joined & follows)
+    along_x[last], along_z[last] = sx[last] - sx[last - 1], sz[last] - sz[last - 1]
     tree = cKDTree(np.column_stack([sx, sz]))
     reach = float(flat_half.max()) + total
     slope_span = ROAD_DITCH_SLOPE_NONE - ROAD_DITCH_SLOPE_FULL
@@ -540,6 +582,14 @@ def _cut_ditches(work, pieces, lines_of, keep, apron, allowed, size, cell_size_m
             points[hit][zone][:, 1] - sz[station]
         ) * end_z[station]
         depth *= np.clip(1.0 - past / inner, 0.0, 1.0)
+        # Field and forest entrances: left of the road is where the way
+        # along it turns anticlockwise to the cell.
+        here = points[hit][zone]
+        left = (
+            along_x[station] * (here[:, 1] - sz[station])
+            - along_z[station] * (here[:, 0] - sx[station])
+        ) > 0.0
+        depth *= np.where(left, open_left[station], open_right[station])
         # The cross slope, as the natural ground beside the road against the
         # road: constant across a plane, so the ditch does not thin out
         # towards its outer edge.
