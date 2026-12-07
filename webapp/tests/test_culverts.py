@@ -166,7 +166,21 @@ class TestWhereNot:
         _, stats, heights, _, _ = _pipes(transformer)
         far = [dict(e, x=e["x"] + 5000.0) for e in stats["entrances"]]
         pipes, counts = place_culverts(far, heights)
-        assert pipes == [] and counts["off_terrain"] == len(far)
+        # Not on this map at all: neither a pipe nor an entrance to count.
+        assert pipes == [] and counts["entrances"] == 0 and counts["off_terrain"] == 0
+
+    def test_none_where_a_pipe_end_leaves_the_terrain(self, transformer):
+        _, stats, heights, _, _ = _pipes(transformer)
+        entrance = dict(stats["entrances"][0])
+        ax, az = entrance["along"]
+        # Walk along the road to the last point on the map, then put the
+        # entrance 2 m inside it: its centre is on the terrain, one pipe not.
+        x, z = entrance["x"], entrance["z"]
+        while np.isfinite(heights.at(np.array([x + ax]), np.array([z + az]))).all():
+            x, z = x + ax, z + az
+        entrance.update(x=x - ax * 2.0, z=z - az * 2.0)
+        pipes, counts = place_culverts([entrance], heights)
+        assert pipes == [] and counts == {"entrances": 1, "with_pipes": 0, "no_ditch": 0, "off_terrain": 1}
 
     def test_a_road_without_ditches_gets_none(self, transformer):
         out, stats = _bed(_terrain(), transformer, _main(transformer, ditch=False))

@@ -70,6 +70,9 @@ def place_culverts(entrances, heights) -> tuple[list[dict], dict]:
     pipes: list[dict] = []
     counts = {"entrances": 0, "with_pipes": 0, "no_ditch": 0, "off_terrain": 0}
     for entrance in entrances or []:
+        # Roads run on past the terrain: an entrance off the map is not one.
+        if not np.isfinite(heights.at(np.array([entrance["x"]]), np.array([entrance["z"]]))).all():
+            continue
         counts["entrances"] += 1
         ax, az = entrance["along"]
         side = entrance["side"]
