@@ -531,8 +531,32 @@ ROAD_DITCH_CLASSES: tuple[str, ...] = (
     "unclassified", "residential", "track",
 )
 # The bottom lies this far below the lower of the road and the natural ground
-# beside it.
-ROAD_DITCH_DEPTH_M = 0.6
+# beside it. 1.2 m from v1.26 on (#337): the owner found the 0.6 m of v1.24.0
+# too shallow, and picked 1.2 m from street-level pictures of the same map at
+# 0.6, 0.9 and 1.2 m. With the 3 m inner run that is an inner slope of 1:2.5.
+ROAD_DITCH_DEPTH_M = 1.2
+# The depth follows the land (#337, the owner's choice): it is the typical
+# depth, moved per station along the road and kept within
+# ROAD_DITCH_DEPTH_RANGE_M, then smoothed along the road over
+# ROAD_DITCH_DEPTH_SMOOTH_M so it never steps.
+ROAD_DITCH_DEPTH_RANGE_M: tuple[float, float] = (0.8, 1.6)
+ROAD_DITCH_DEPTH_SMOOTH_M = 10.0
+# Deeper in a hollow, where water gathers; shallower on a crest. The relief
+# is the road's natural ground against the mean of the land on rings this far
+# round it; each metre of it moves the depth by the gain, at most by the cap.
+ROAD_DITCH_RELIEF_RINGS_M: tuple[float, ...] = (25.0, 50.0)
+ROAD_DITCH_RELIEF_GAIN = 0.15
+ROAD_DITCH_RELIEF_CAP_M = 0.3
+# Shallower where the road climbs or falls steeply along its length (the water
+# runs off along it): nothing below the first grade, the full cut at the second.
+ROAD_DITCH_GRADE_FULL = 0.02
+ROAD_DITCH_GRADE_SHALLOW = 0.08
+ROAD_DITCH_GRADE_CUT_M = 0.3
+# And a little irregular, so no ditch looks drawn with a ruler: two slow waves
+# along the road, their lengths drawn from this range, together at most this
+# much either way. Seeded by the road, like the entrances.
+ROAD_DITCH_WOBBLE_M = 0.15
+ROAD_DITCH_WOBBLE_WAVE_M: tuple[float, float] = (40.0, 120.0)
 # From the edge of the level bed down to the bottom. In place of the bed's
 # shoulder: the ditch is the road's way back to natural ground.
 ROAD_DITCH_INNER_M = 3.0
@@ -562,8 +586,8 @@ ROAD_DITCH_FADE_M = 8.0
 # crossing road's bed fills the ditch.
 ROAD_DITCH_CROSSING_EVERY_M: tuple[float, float] = (80.0, 250.0)
 ROAD_DITCH_CROSSING_WIDTH_M = 6.0
-# The fill's ends slope down into the ditch over this distance (about 1:2.5
-# for a 0.6 m ditch, as a field entrance is built). Was 3.0 in v1.24.0; the
+# The fill's ends slope down into the ditch over this distance (about 1:1.25
+# for a 1.2 m ditch, as a field entrance is built). Was 3.0 in v1.24.0; the
 # pipe under it (#334) shows its mouth where the end is steep.
 ROAD_DITCH_CROSSING_RAMP_M = 1.5
 # A cell counts as ditch (and keeps its trees off) where it lies this much
@@ -573,7 +597,7 @@ ROAD_DITCH_MIN_CUT_M = 0.15
 # Culverts (#334): a concrete pipe under each end of a field or forest
 # entrance, lying along the ditch on its bottom, its mouth just past the toe
 # of the fill. The base game's only culvert (Culvert_01_small) is a 3.2 m
-# headwall that needs about 1.5 m of drop; a 0.6 m ditch takes this pipe.
+# headwall that needs about 1.5 m of drop; a 1.2 m ditch takes this pipe.
 # Measured in Workbench 1.9.0.42 (workbench/sfp/pipe_measured.jsonl):
 # GenericEntity, absolute Y (not RELATIVE_Y), local AABB X -1.975..2.025,
 # Y 0..0.685, Z -0.344..0.341: 4 m long along X, origin at its bottom. It is
@@ -587,8 +611,9 @@ ROAD_CULVERT_DIAMETER_M = 0.685
 ROAD_CULVERT_CENTRE_X_M = 0.025
 # The pipe's bottom lies at least this far below the ditch bottom at its
 # mouth (an invert is set into the bed, not on it), and deeper where the fill
-# would not cover its other end by ROAD_CULVERT_COVER_M: a 0.685 m pipe in a
-# 0.6 m ditch has little room. Never more than half the mouth is buried.
+# would not cover its other end by ROAD_CULVERT_COVER_M (where a ditch is
+# shallow, a 0.685 m pipe has little room). Never more than half the mouth is
+# buried.
 ROAD_CULVERT_SINK_M = 0.15
 ROAD_CULVERT_COVER_M = 0.05
 # The mouth stands this far out past the toe of the fill: where the ditch has

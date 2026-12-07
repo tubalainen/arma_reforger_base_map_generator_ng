@@ -74,13 +74,23 @@ from config.roads import (
     ROAD_DITCH_CROSSING_RAMP_M,
     ROAD_DITCH_CROSSING_WIDTH_M,
     ROAD_DITCH_DEPTH_M,
+    ROAD_DITCH_DEPTH_RANGE_M,
+    ROAD_DITCH_DEPTH_SMOOTH_M,
     ROAD_DITCH_FADE_M,
+    ROAD_DITCH_GRADE_CUT_M,
+    ROAD_DITCH_GRADE_FULL,
+    ROAD_DITCH_GRADE_SHALLOW,
     ROAD_DITCH_INNER_M,
     ROAD_DITCH_MIN_CUT_M,
     ROAD_DITCH_OUTER_M,
     ROAD_DITCH_PROP,
+    ROAD_DITCH_RELIEF_CAP_M,
+    ROAD_DITCH_RELIEF_GAIN,
+    ROAD_DITCH_RELIEF_RINGS_M,
     ROAD_DITCH_SLOPE_FULL,
     ROAD_DITCH_SLOPE_NONE,
+    ROAD_DITCH_WOBBLE_M,
+    ROAD_DITCH_WOBBLE_WAVE_M,
     ROAD_BED_MARGIN_M,
     ROAD_BED_PROFILE_SIGMA_M,
     ROAD_CLASS_RANK,
@@ -491,6 +501,69 @@ def _entrances(piece) -> list[dict]:
     return out
 
 
+# Directions round a station for the relief rings, and the stride along the
+# road at which the relief is sampled (it changes slowly; interpolated between).
+_RELIEF_DIRECTIONS = 12
+_RELIEF_STRIDE_M = 5.0
+
+
+def _ditch_depth(piece, ground: np.ndarray, size) -> np.ndarray:
+    """How deep the ditch beside ``piece`` is at each of its stations (#337):
+    ``ROAD_DITCH_DEPTH_M`` moved by the lie of the land and a little seeded
+    irregularity, kept within ``ROAD_DITCH_DEPTH_RANGE_M`` and smoothed along
+    the road.
+
+    * a hollow (the road's natural ground below the mean of the land on the
+      relief rings round it) makes it deeper, a crest shallower;
+    * a steep grade along the road makes it shallower;
+    * two slow waves, seeded by the road like its entrances, make it uneven.
+
+    ``ground`` is the terrain before any ditch is cut, in the layout
+    ``sample_surface_local`` reads.
+    """
+    width_m, depth_m = size
+    s = piece.s
+    n = len(s)
+    step = float(s[1] - s[0]) if n > 1 else 1.0
+
+    # The relief, every few metres along the road.
+    stride = max(1, int(round(_RELIEF_STRIDE_M / step)))
+    at = np.unique(np.append(np.arange(0, n, stride), n - 1))
+    angles = np.linspace(0.0, 2.0 * math.pi, _RELIEF_DIRECTIONS, endpoint=False)
+    rx = np.concatenate([np.cos(angles) * r for r in ROAD_DITCH_RELIEF_RINGS_M])
+    rz = np.concatenate([np.sin(angles) * r for r in ROAD_DITCH_RELIEF_RINGS_M])
+    px = piece.x[at][:, None] + rx[None, :]
+    pz = piece.z[at][:, None] + rz[None, :]
+    ring = sample_surface_local(ground, px.ravel(), pz.ravel(), size).reshape(px.shape)
+    inside = (px >= 0.0) & (px <= width_m) & (pz >= 0.0) & (pz <= depth_m) & np.isfinite(ring)
+    count = inside.sum(axis=1)
+    around = np.where(count > 0, np.where(inside, ring, 0.0).sum(axis=1) / np.maximum(count, 1), piece.natural[at])
+    relief = np.interp(s, s[at], piece.natural[at] - around)
+    deeper = np.clip(-relief * ROAD_DITCH_RELIEF_GAIN, -ROAD_DITCH_RELIEF_CAP_M, ROAD_DITCH_RELIEF_CAP_M)
+
+    # The grade along the road, from its smoothed height.
+    grade = np.abs(np.gradient(piece.profile, s)) if n > 1 else np.zeros(n)
+    span = ROAD_DITCH_GRADE_SHALLOW - ROAD_DITCH_GRADE_FULL
+    shallower = ROAD_DITCH_GRADE_CUT_M * np.clip((grade - ROAD_DITCH_GRADE_FULL) / span, 0.0, 1.0)
+
+    # Two slow waves, seeded by the road's own ends.
+    coords = piece.feature["geometry"]["coordinates"]
+    key = f"{coords[0][0]:.7f},{coords[0][1]:.7f},{coords[-1][0]:.7f},{coords[-1][1]:.7f},depth"
+    rng = np.random.default_rng(zlib.crc32(key.encode("ascii")))
+    low, high = ROAD_DITCH_WOBBLE_WAVE_M
+    wobble = np.zeros(n)
+    for share in (0.6, 0.4):
+        wave = float(rng.uniform(low, high))
+        phase = float(rng.uniform(0.0, 2.0 * math.pi))
+        wobble += share * ROAD_DITCH_WOBBLE_M * np.sin(2.0 * math.pi * s / wave + phase)
+
+    lo, hi = ROAD_DITCH_DEPTH_RANGE_M
+    depth = np.clip(ROAD_DITCH_DEPTH_M + deeper - shallower + wobble, lo, hi)
+    if n > 1:
+        depth = ndimage.gaussian_filter1d(depth, ROAD_DITCH_DEPTH_SMOOTH_M / step / 2.0, mode="nearest")
+    return depth
+
+
 def _cut_ditches(work, pieces, lines_of, keep, apron, allowed, size, cell_size_m, touched):
     """Cut a ditch beside every road of ``pieces`` that may have one (#332),
     into ``work``, before any bed is laid.
@@ -500,8 +573,9 @@ def _cut_ditches(work, pieces, lines_of, keep, apron, allowed, size, cell_size_m
 
         bed | inner slope | bottom | outer slope | natural
 
-    The bottom lies ``ROAD_DITCH_DEPTH_M`` below the lower of the road and the
-    natural ground there, so on the downhill side the road sits on a bank
+    The bottom lies ``_ditch_depth`` below the lower of the road and the
+    natural ground there (about ``ROAD_DITCH_DEPTH_M``, deeper in a hollow,
+    shallower on a crest or a steep grade), so on the downhill side the road sits on a bank
     with the ditch at its foot, and on the uphill side the ditch is cut into
     the slope. The inner slope starts at the road's height: it takes the place
     of the bed's shoulder, which is not laid again over the road's own ditch.
@@ -551,6 +625,9 @@ def _cut_ditches(work, pieces, lines_of, keep, apron, allowed, size, cell_size_m
     sx = np.concatenate([piece.x[v] for (_, piece), v in zip(members, valid)])
     sz = np.concatenate([piece.z[v] for (_, piece), v in zip(members, valid)])
     heights = np.concatenate([piece.profile[v] for (_, piece), v in zip(members, valid)])
+    ditch_depth = np.concatenate([
+        _ditch_depth(piece, work, size)[v] for (_, piece), v in zip(members, valid)
+    ])
     flat_half = np.concatenate([
         np.full(int(v.sum()), piece.width / 2.0 + margin) for (_, piece), v in zip(members, valid)
     ])
@@ -643,7 +720,7 @@ def _cut_ditches(work, pieces, lines_of, keep, apron, allowed, size, cell_size_m
         depth *= np.clip((ROAD_DITCH_SLOPE_NONE - slope) / slope_span, 0.0, 1.0)
 
         blend = ground + (bed - ground) * strength
-        low = np.minimum(bed, ground) - ROAD_DITCH_DEPTH_M
+        low = np.minimum(bed, ground) - ditch_depth[station]
         ditch = np.where(
             out < inner,
             bed + (low - bed) * (out / inner),
