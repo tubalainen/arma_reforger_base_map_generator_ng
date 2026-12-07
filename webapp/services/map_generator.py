@@ -561,6 +561,7 @@ def step_generate_heightmap(
         output_dir=output_dir,
         job=job,
         building_features=building_features,
+        land_use_features=osm_data.get("land_use"),
     )
 
 
@@ -1882,6 +1883,7 @@ async def _run_pipeline(job: MapGenerationJob):
             building_data=features.get("buildings"),
             country_codes=country_info.get("countries", []),
             water_bed_mask=heightmap_result.get("_water_bed_mask"),
+            ditch_mask=heightmap_result.get("_ditch_mask"),
         )
         # generate_all is pure CPU + file IO (shapely unions, RDP, layer
         # writing) and used to run inline on the event loop. On a large map

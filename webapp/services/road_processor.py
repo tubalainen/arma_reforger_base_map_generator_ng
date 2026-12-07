@@ -27,6 +27,9 @@ from config.roads import (
     ROAD_CLIP_MARGIN_M,
     ROAD_PREFAB_BY_CLASS,
     road_built_width_m,
+    ROAD_DITCH_CLASSES,
+    ROAD_DITCH_COUNTRIES,
+    ROAD_DITCH_PROP,
     ROAD_SURFACE_PROP,
     ROAD_WIDTH_PROP,
     URBAN_LAND_USE_TYPES,
@@ -188,6 +191,25 @@ def select_road_prefab(highway_type: str, surface: str, width: float) -> str:
     return prefab
 
 
+def road_may_have_ditch(props: dict, country_code: str) -> bool:
+    """Whether a road may run between ditches (#332): a rural road class, on
+    the ground, on a map of a Nordic country.
+
+    Only the road's own tags and the map's country decide, and both are keys
+    the network merges roads by, so every road of the network agrees with
+    the ways it was made from. Where the ditch is actually cut (not in town,
+    not near a building, not beside water) is the road bed's business.
+    """
+    if (country_code or "").upper() not in ROAD_DITCH_COUNTRIES:
+        return False
+    if (props.get("highway") or "unclassified") not in ROAD_DITCH_CLASSES:
+        return False
+    for key in ("bridge", "tunnel"):
+        if props.get(key) not in (None, "", "no", False):
+            return False
+    return True
+
+
 def feature_built_width_m(feature: dict) -> float:
     """Width of the road that will be built along a classified road feature.
 
@@ -315,6 +337,7 @@ def classify_road_features(
             part_props = dict(props)
             part_props[ROAD_SURFACE_PROP] = surface
             part_props[ROAD_WIDTH_PROP] = width
+            part_props[ROAD_DITCH_PROP] = road_may_have_ditch(props, country_code)
             classified.append({
                 "type": "Feature",
                 "geometry": {"type": "LineString", "coordinates": part},

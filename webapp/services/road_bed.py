@@ -44,12 +44,21 @@ trench through the hill), and the ground of a building that the bed would
 undermine or whose plot has to be levelled (``build_road_bed``'s
 ``building_masks``). A road therefore still dips into a carved stream it
 crosses. Bridges are their own piece of work.
+
+Ditches (#332). A road the classifier stamped ``ROAD_DITCH_PROP`` (a rural
+road on a Nordic map) gets a ditch on each side, cut into the terrain before
+any bed is laid (``_cut_ditches``). The ditch takes the place of that road's
+shoulder; every other road's bed is laid over it as usual, so a crossing road
+or a driveway fills it. No ditch in water and its banks, on a building's
+apron, on ``no_ditch_mask`` (urban land, near buildings), across a slope too
+steep for one, or past the end of a road; it fades out towards each.
 """
 
 from __future__ import annotations
 
 import logging
 import math
+import zlib
 from typing import Optional
 
 import numpy as np
@@ -60,6 +69,18 @@ from scipy.spatial import cKDTree
 
 from config.roads import (
     ROAD_BED_JUNCTION_BLEND_M,
+    ROAD_DITCH_BOTTOM_M,
+    ROAD_DITCH_CROSSING_EVERY_M,
+    ROAD_DITCH_CROSSING_RAMP_M,
+    ROAD_DITCH_CROSSING_WIDTH_M,
+    ROAD_DITCH_DEPTH_M,
+    ROAD_DITCH_FADE_M,
+    ROAD_DITCH_INNER_M,
+    ROAD_DITCH_MIN_CUT_M,
+    ROAD_DITCH_OUTER_M,
+    ROAD_DITCH_PROP,
+    ROAD_DITCH_SLOPE_FULL,
+    ROAD_DITCH_SLOPE_NONE,
     ROAD_BED_MARGIN_M,
     ROAD_BED_PROFILE_SIGMA_M,
     ROAD_CLASS_RANK,
@@ -187,7 +208,7 @@ class _Piece:
     """One road of the network, as stations along its centre line."""
 
     __slots__ = (
-        "feature", "level", "width", "street", "s", "x", "z", "natural",
+        "feature", "level", "width", "street", "ditch", "s", "x", "z", "natural",
         "weight", "profile", "valid", "vertex_s",
     )
 
@@ -263,6 +284,7 @@ def _pieces(road_features, transformer, elevation, keep, cell_size_m, counts=Non
         piece.level = _level(feature)
         piece.width = float(built)
         piece.street = props.get("highway") in ROAD_STREET_CLASSES
+        piece.ditch = bool(props.get(ROAD_DITCH_PROP))
         piece.vertex_s = vertex_s
         piece.s = np.linspace(0.0, length, max(2, int(math.ceil(length / step)) + 1))
         piece.x = np.interp(piece.s, vertex_s, vx)
@@ -381,6 +403,227 @@ def _project(points, station, sx, sz, heights, joined):
     return best_d, best_h
 
 
+def _ditch_allowance(
+    no_ditch_mask: Optional[np.ndarray], shape: tuple[int, int], cell_size_m: float,
+) -> Optional[np.ndarray]:
+    """How deep a ditch may be cut at each cell, 0-1: none on ``no_ditch_mask``,
+    full from ``ROAD_DITCH_FADE_M`` away from it, linear in between (in steps
+    of one cell). ``None`` where nothing is excluded."""
+    if no_ditch_mask is None or no_ditch_mask.shape != shape or not no_ditch_mask.any():
+        return None
+    grown = no_ditch_mask.astype(bool)
+    allowed = np.where(grown, np.float32(0.0), np.float32(1.0))
+    steps = max(1, math.ceil(ROAD_DITCH_FADE_M / cell_size_m))
+    for step in range(1, steps):
+        wider = ndimage.binary_dilation(grown)
+        allowed[wider & ~grown] = step / float(steps)
+        grown = wider
+    return allowed
+
+
+def _crossings(piece) -> tuple[np.ndarray, np.ndarray]:
+    """How deep the ditch may be at each station of ``piece``, 0-1, on its
+    left and on its right: 0 where a field or forest entrance crosses it.
+
+    Drawn at random, seeded by the road's own coordinates and side, so a map
+    regenerated from the same data gets the same entrances.
+    """
+    coords = piece.feature["geometry"]["coordinates"]
+    length = float(piece.s[-1])
+    low, high = ROAD_DITCH_CROSSING_EVERY_M
+    half, ramp = ROAD_DITCH_CROSSING_WIDTH_M / 2.0, ROAD_DITCH_CROSSING_RAMP_M
+    sides = []
+    for side in ("left", "right"):
+        key = f"{coords[0][0]:.7f},{coords[0][1]:.7f},{coords[-1][0]:.7f},{coords[-1][1]:.7f},{side}"
+        rng = np.random.default_rng(zlib.crc32(key.encode("ascii")))
+        centres = []
+        at = float(rng.uniform(0.0, high))
+        while at < length:
+            centres.append(at)
+            at += float(rng.uniform(low, high))
+        allowed = np.ones(len(piece.s))
+        for centre in centres:
+            away = np.abs(piece.s - centre)
+            np.minimum(allowed, np.clip((away - half) / ramp, 0.0, 1.0), out=allowed)
+        sides.append(allowed)
+    return sides[0], sides[1]
+
+
+def _cut_ditches(work, pieces, lines_of, keep, apron, allowed, size, cell_size_m, touched):
+    """Cut a ditch beside every road of ``pieces`` that may have one (#332),
+    into ``work``, before any bed is laid.
+
+    Beside the level bed the ground goes down to the bottom, along it, and up
+    again to the natural ground::
+
+        bed | inner slope | bottom | outer slope | natural
+
+    The bottom lies ``ROAD_DITCH_DEPTH_M`` below the lower of the road and the
+    natural ground there, so on the downhill side the road sits on a bank
+    with the ditch at its foot, and on the uphill side the ditch is cut into
+    the slope. The inner slope starts at the road's height: it takes the place
+    of the bed's shoulder, which is not laid again over the road's own ditch.
+
+    Where the ditch may not be as deep (water, a building's apron, urban land,
+    a slope too steep for one) the cell gets the bed's shoulder instead, in
+    proportion. Each cell belongs to the ditch road whose centre line is
+    nearest. Beds laid afterwards fill the ditch where another road crosses
+    it, which is what makes a driveway or a junction.
+
+    Returns ``(owner, cut, crossing, roads)``: for each cell the index into
+    ``pieces`` of the road whose ditch it belongs to (-1 for none), the cells
+    cut at least ``ROAD_DITCH_MIN_CUT_M`` below the shoulder, the cells of the
+    field and forest entrances across it, and the number of roads that may
+    have a ditch. The rasters are ``None`` when no road may.
+    """
+    shape = work.shape
+    rows, cols = shape
+    width_m, depth_m = size
+    members = [(index, piece) for index, piece in enumerate(pieces) if piece.ditch]
+    lines = [
+        (piece.feature, lines_of[id(piece.feature)])
+        for _, piece in members if id(piece.feature) in lines_of
+    ]
+    if not lines:
+        return None, None, None, len(members)
+    margin, shoulder = ROAD_BED_MARGIN_M, ROAD_BED_SHOULDER_M
+    inner, floor, outer = ROAD_DITCH_INNER_M, ROAD_DITCH_BOTTOM_M, ROAD_DITCH_OUTER_M
+    total = inner + floor + outer
+    draw_px = {
+        id(piece.feature): 2 * (half_width_px(piece.width, cell_size_m, margin + total) + 1) + 1
+        for _, piece in members
+    }
+    near = _draw(shape, lines, lambda f: draw_px[id(f)])
+    # Where the ditch may not be cut at all the cell is left to the beds.
+    if keep is not None:
+        near &= keep > 0
+    if allowed is not None:
+        near &= allowed > 0
+    owner = np.full(shape, -1, dtype=np.int32)
+    cut = np.zeros(shape, dtype=bool)
+    crossing = np.zeros(shape, dtype=bool)
+    if not near.any():
+        return owner, cut, crossing, len(members)
+
+    valid = [piece.valid for _, piece in members]
+    sx = np.concatenate([piece.x[v] for (_, piece), v in zip(members, valid)])
+    sz = np.concatenate([piece.z[v] for (_, piece), v in zip(members, valid)])
+    heights = np.concatenate([piece.profile[v] for (_, piece), v in zip(members, valid)])
+    flat_half = np.concatenate([
+        np.full(int(v.sum()), piece.width / 2.0 + margin) for (_, piece), v in zip(members, valid)
+    ])
+    owner_of = np.concatenate([
+        np.full(int(v.sum()), index, dtype=np.int32) for (index, _), v in zip(members, valid)
+    ])
+    entrances = [_crossings(piece) for _, piece in members]
+    open_left = np.concatenate([left[v] for (left, _), v in zip(entrances, valid)])
+    open_right = np.concatenate([right[v] for (_, right), v in zip(entrances, valid)])
+    joined = np.concatenate([np.append(np.diff(np.flatnonzero(v)) == 1, False) for v in valid])
+    # The last station of each stretch of road, and the way out of it: past
+    # the end of a road the ditch stops, instead of wrapping round it.
+    follows = np.concatenate([[False], joined[:-1]])
+    end_x = np.zeros(len(sx))
+    end_z = np.zeros(len(sx))
+    for ends, step in ((~joined & follows, -1), (joined & ~follows, 1)):
+        at = np.flatnonzero(ends)
+        dx, dz = sx[at] - sx[at + step], sz[at] - sz[at + step]
+        length = np.hypot(dx, dz)
+        length[length == 0.0] = 1.0
+        end_x[at], end_z[at] = dx / length, dz / length
+    # The way along the road at each station, for which side a cell lies on.
+    along_x = np.zeros(len(sx))
+    along_z = np.zeros(len(sx))
+    nxt = np.flatnonzero(joined)
+    along_x[nxt], along_z[nxt] = sx[nxt + 1] - sx[nxt], sz[nxt + 1] - sz[nxt]
+    last = np.flatnonzero(~joined & follows)
+    along_x[last], along_z[last] = sx[last] - sx[last - 1], sz[last] - sz[last - 1]
+    tree = cKDTree(np.column_stack([sx, sz]))
+    reach = float(flat_half.max()) + total
+    slope_span = ROAD_DITCH_SLOPE_NONE - ROAD_DITCH_SLOPE_FULL
+
+    for top in range(0, rows, _BAND_ROWS):
+        band = slice(top, min(top + _BAND_ROWS, rows))
+        rr, cc = np.nonzero(near[band])
+        if not rr.size:
+            continue
+        rr += top
+        points = np.column_stack([
+            cc * (width_m / (cols - 1)),
+            ((rows - 1) - rr) * (depth_m / (rows - 1)),
+        ])
+        dist, station = tree.query(points, distance_upper_bound=reach, workers=-1)
+        hit = np.isfinite(dist)
+        if not hit.any():
+            continue
+        rr, cc, station = rr[hit], cc[hit], station[hit]
+        dist, bed = _project(points[hit], station, sx, sz, heights, joined)
+        half = flat_half[station]
+        out = dist - half
+        zone = (out > 0.0) & (out < total)
+        if not zone.any():
+            continue
+        rr, cc, station = rr[zone], cc[zone], station[zone]
+        dist, bed, half, out = dist[zone], bed[zone], half[zone], out[zone]
+        ground = work[rr, cc].astype(np.float64)
+
+        # The bed's own shoulder, exactly as the tier loop would lay it.
+        strength = np.clip((half + shoulder - dist) / shoulder, 0.0, 1.0)
+        depth = np.ones(len(rr))
+        if keep is not None:
+            held = keep[rr, cc].astype(np.float64)
+            strength *= held
+            depth *= held
+        if apron is not None:
+            off = apron[rr, cc]
+            strength[off] = 0.0
+            depth[off] = 0.0
+        if allowed is not None:
+            depth *= allowed[rr, cc]
+        past = (points[hit][zone][:, 0] - sx[station]) * end_x[station] + (
+            points[hit][zone][:, 1] - sz[station]
+        ) * end_z[station]
+        depth *= np.clip(1.0 - past / inner, 0.0, 1.0)
+        # Field and forest entrances: left of the road is where the way
+        # along it turns anticlockwise to the cell.
+        here = points[hit][zone]
+        left = (
+            along_x[station] * (here[:, 1] - sz[station])
+            - along_z[station] * (here[:, 0] - sx[station])
+        ) > 0.0
+        opening = np.where(left, open_left[station], open_right[station])
+        # The crossing itself is kept clear too (no tree on the way in).
+        crossing[rr[opening < 1.0], cc[opening < 1.0]] = True
+        depth *= opening
+        # The cross slope, as the natural ground beside the road against the
+        # road: constant across a plane, so the ditch does not thin out
+        # towards its outer edge.
+        slope = np.abs(ground - bed) / dist
+        depth *= np.clip((ROAD_DITCH_SLOPE_NONE - slope) / slope_span, 0.0, 1.0)
+
+        blend = ground + (bed - ground) * strength
+        low = np.minimum(bed, ground) - ROAD_DITCH_DEPTH_M
+        ditch = np.where(
+            out < inner,
+            bed + (low - bed) * (out / inner),
+            np.where(
+                out < inner + floor,
+                low,
+                low + (ground - low) * ((out - inner - floor) / outer),
+            ),
+        )
+        # A cell with no ditch at all is left to the tier loop, which lays
+        # the shoulder bit for bit as it would without ditches.
+        dug = depth > 0.0
+        rr, cc, station = rr[dug], cc[dug], station[dug]
+        blend, ditch, depth = blend[dug], ditch[dug], depth[dug]
+        final = blend + (ditch - blend) * depth
+        work[rr, cc] = final.astype(np.float32)
+        owner[rr, cc] = owner_of[station]
+        touched[rr, cc] = True
+        cut[rr, cc] = (blend - final) >= ROAD_DITCH_MIN_CUT_M
+    return owner, cut, crossing, len(members)
+
+
 def build_road_bed(
     elevation: np.ndarray,
     road_features: Optional[dict],
@@ -388,6 +631,7 @@ def build_road_bed(
     cell_size_m: float,
     protect_mask: Optional[np.ndarray] = None,
     building_masks: Optional[tuple[np.ndarray, np.ndarray]] = None,
+    no_ditch_mask: Optional[np.ndarray] = None,
 ) -> tuple[np.ndarray, Optional[dict]]:
     """Level the ground under the roads of ``road_features``.
 
@@ -409,12 +653,18 @@ def build_road_bed(
             street is level across its whole bed up to the building itself,
             and only its shoulder stops at the apron: the plot is then
             levelled from natural ground, and meets the street in a bank.
+        no_ditch_mask: cells where no ditch is cut (#332): urban land, the
+            ground near buildings. A ditch fades out towards them over
+            ``ROAD_DITCH_FADE_M``. Only roads stamped ``ROAD_DITCH_PROP``
+            get a ditch at all.
 
     Returns ``(elevation, stats)``. ``stats`` is ``None`` when there was
     nothing to do, and then ``elevation`` is the array that was passed in.
     ``stats["flat"]`` and ``stats["street_flat"]`` are boolean rasters of the
-    cells that now carry a road's height (all roads / streets only); the
-    caller pops them before the stats go anywhere.
+    cells that now carry a road's height (all roads / streets only), and
+    ``stats["ditch"]`` the cells a ditch was cut into and the entrances
+    across it, which the forests keep off (``None`` without a ditch);
+    the caller pops them before the stats go anywhere.
     """
     shape = elevation.shape
     rows, cols = shape
@@ -464,6 +714,17 @@ def build_road_bed(
             {"features": [piece.feature for piece in pieces]}, transformer, shape,
         )
     }
+    index_of = {id(piece): index for index, piece in enumerate(pieces)}
+
+    # --- 2a. ditches, before any bed, so that every bed fills them ---------
+    owner = cut = crossing = None
+    ditch_roads = 0
+    if any(piece.ditch for piece in pieces):
+        owner, cut, crossing, ditch_roads = _cut_ditches(
+            work, pieces, lines_of, keep, apron,
+            _ditch_allowance(no_ditch_mask, shape, cell_size_m),
+            size, cell_size_m, touched,
+        )
     tiers: dict[tuple[int, bool, float], list[_Piece]] = {}
     for piece in pieces:
         tiers.setdefault((piece.level, piece.street, piece.width), []).append(piece)
@@ -487,6 +748,9 @@ def build_road_bed(
         heights = np.concatenate([m.profile[v] for m, v in zip(members, valid)])
         is_street = np.concatenate([
             np.full(int(v.sum()), m.street, dtype=bool) for m, v in zip(members, valid)
+        ])
+        piece_at = np.concatenate([
+            np.full(int(v.sum()), index_of[id(m)], dtype=np.int32) for m, v in zip(members, valid)
         ])
         # Whether the station after this one is the next one along the same
         # road: the stretch between them is then a piece of centre line.
@@ -525,6 +789,11 @@ def build_road_bed(
                     off &= under[rr, cc] | (dist > flat_half)
                 strength[off] = 0.0
                 level &= ~off
+            if owner is not None:
+                # The road's own ditch already holds its way back to the
+                # natural ground; another road's bed fills it.
+                own = (owner[rr, cc] == piece_at[station]) & (dist > flat_half)
+                strength[own] = 0.0
             ground = work[rr, cc]
             work[rr, cc] = ground + (bed.astype(np.float32) - ground) * strength
             touched[rr, cc] |= strength > 0
@@ -562,7 +831,16 @@ def build_road_bed(
         "p95_change_m": float(np.percentile(moved, 95)) if moved.size else 0.0,
         "centreline_max_change_m": float(centre.max()) if centre.size else 0.0,
         "centreline_p99_change_m": float(np.percentile(centre, 99)) if centre.size else 0.0,
+        "ditch_roads": ditch_roads,
+        "ditch_cells": 0,
         "flat": flat,
         "street_flat": street_flat,
+        "ditch": None,
     }
+    if cut is not None:
+        # A ditch a crossing road's bed was laid over is no ditch any more.
+        ditch = cut & ~flat
+        stats["ditch_cells"] = int(ditch.sum())
+        # What the forests keep off: the ditch and the entrances across it.
+        stats["ditch"] = ditch | (crossing & ~flat)
     return result, stats

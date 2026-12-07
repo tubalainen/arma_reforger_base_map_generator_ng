@@ -108,6 +108,11 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "below the ground beside them, with grass growing through. Regenerate "
         "to try again.",
     ),
+    "road_ditches_unavailable": (
+        "Roads have no ditches — regenerate",
+        "The step that cuts ditches beside rural roads failed, so the ground "
+        "under roads was levelled without them. Regenerate to try again.",
+    ),
     "elevation_fallback": (
         "Heightmap is 30 m data, not the national model",
         "{source} did not return data, so the heightmap was built from 30 m "
