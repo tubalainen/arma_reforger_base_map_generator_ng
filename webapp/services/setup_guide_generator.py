@@ -524,6 +524,7 @@ Import order is in `surface_assignments.json` (`surface_import_order`). Per Atla
 - One `SplineShapeEntity` per OSM segment in `Worlds/{self.map_name}_Layers/roads.layer`.
 - Each spline header carries `// prefab: <name> | fq: {{GUID}}path.et` — the `fq:` token is paste-ready into a child `RoadGeneratorEntity`'s **Prefab** field.
 - No `RoadGeneratorEntity` is pre-attached (v1.1.0 tried; the nested-prefab syntax hung world load at 4% → reverted in v1.2.3). Attach it manually per spline, or script in bulk from `Reference/roads_reference.csv`.
+- The heightmap is already level under the roads, across the width each suggested prefab builds (`built_width_m` per spline in `import_manifest.json`), and each spline takes its heights from that heightmap. Not levelled: bridges, tunnels, a road at the water's edge, and the ground a building stands on. A wider prefab than the suggested one reaches past the levelled strip.
 - Optional: enable **Adjust Height Map** on the generator to carve roads into the terrain.
 
 ### Vegetation, water, buildings
@@ -1064,7 +1065,12 @@ that behaviour. Attach the generator manually as described below.
 2. Make sure the layer's visibility checkbox is enabled (eye icon)
 3. You should see one **SplineShapeEntity** per road segment, with a `//`
    comment listing the road name and the suggested prefab name
-4. Splines include elevation data so they follow the terrain surface
+4. Splines include elevation data so they follow the terrain surface.
+   The heightmap is already level under the roads, across the width each
+   suggested prefab builds, so a road lies on the ground and not in it.
+   Bridges, tunnels, roads at the water's edge and the ground under
+   buildings are left as they are. A wider prefab than the suggested
+   one reaches past the levelled strip.
 
 ### Step 5.2: Attach a `RoadGeneratorEntity` to Each Spline
 

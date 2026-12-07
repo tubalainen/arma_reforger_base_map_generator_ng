@@ -241,6 +241,7 @@ def _roads() -> list[dict]:
             "highway_type": "primary",
             "surface": "asphalt",
             "width_m": 6.0,
+            "built_width_m": 12.0,
             "is_bridge": False,
             "is_tunnel": False,
             "enfusion_prefab": "RG_Road_Asphalt_E_01",
@@ -392,6 +393,15 @@ class TestAgreesWithRoadsLayer:
             f"  only in manifest: {sorted(set(manifest_names) - set(layer_names))}\n"
             f"  only in layer:    {sorted(set(layer_names) - set(manifest_names))}"
         )
+
+    def test_every_spline_says_how_wide_it_is_built(self, generated):
+        """The heightmap is levelled and the mask painted for the road the
+        prefab builds, not for the OSM width (#317); a reader that checks one
+        against the other needs both, on every part of a chunked road too."""
+        splines = generated["manifest"]["roads"]["splines"]
+        assert splines
+        assert [s["built_width_m"] for s in splines] == [12.0] * len(splines)
+        assert {s["width_m"] for s in splines} == {6.0}
 
     def test_spline_names_are_unique(self, generated):
         names = [s["entity"] for s in generated["manifest"]["roads"]["splines"]]

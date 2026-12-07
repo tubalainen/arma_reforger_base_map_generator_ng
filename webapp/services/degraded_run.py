@@ -89,6 +89,12 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "regional houses, which need a level plot, were replaced by the base "
         "game's buildings. Regenerate to try again.",
     ),
+    "road_bed_unavailable": (
+        "The ground under roads was not levelled — regenerate",
+        "The step that levels the ground under roads failed, so roads may lie "
+        "below the ground beside them, with grass growing through. Regenerate "
+        "to try again.",
+    ),
     "elevation_fallback": (
         "Heightmap is 30 m data, not the national model",
         "{source} did not return data, so the heightmap was built from 30 m "
