@@ -1065,10 +1065,16 @@ class EnfusionProjectGenerator:
             # `_partN` suffix keeps the relationship obvious in the hierarchy.
             for part_idx, local_points in enumerate(chunks):
                 origin = local_points[0]
-                # #308: no tree on the carriageway or its verge.
+                # #308: no tree on the carriageway or its verge. The
+                # carriageway is as wide as the prefab builds it, which can be
+                # wider than the real road (#317: no asphalt road is narrower
+                # than 8 m), and the ground is levelled that wide.
+                carriageway_m = max(
+                    float(road.get("width_m") or 4.0),
+                    float(road.get("built_width_m") or 0.0),
+                )
                 self._keep_clear_line(
-                    local_points,
-                    float(road.get("width_m") or 4.0) / 2.0 + TREE_ROAD_CLEARANCE_M,
+                    local_points, carriageway_m / 2.0 + TREE_ROAD_CLEARANCE_M,
                 )
 
                 point_defs = []

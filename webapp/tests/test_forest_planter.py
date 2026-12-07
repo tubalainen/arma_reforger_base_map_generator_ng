@@ -444,7 +444,7 @@ def _buildings():
 
 def _generate(tmp_path, *, forest=None, obstacles=True, elevation="plane",
               dims="2049x2049", map_name="TestMap", plant=None, name="p",
-              water=None, water_bed_mask=None):
+              water=None, water_bed_mask=None, road=None):
     """Run the whole project generation and return (generator, layers)."""
     from services.enfusion_project_generator import EnfusionProjectGenerator
 
@@ -454,7 +454,7 @@ def _generate(tmp_path, *, forest=None, obstacles=True, elevation="plane",
     gen = EnfusionProjectGenerator(
         map_name=map_name,
         metadata=_metadata(dims),
-        road_data={"roads": [_road()] if obstacles else []},
+        road_data={"roads": [road or _road()] if obstacles else []},
         transformer=_Transformer(),
         elevation_array=elevation,
         forest_features=_collection(
@@ -585,6 +585,21 @@ class TestTreesKeepClear:
 
         assert beside_road(unobstructed["trees"]).sum() > 50, "control: trees would stand there"
         assert beside_road(planted["trees"]).sum() == 0
+
+    def test_of_the_road_as_wide_as_it_is_built(self, tmp_path, unobstructed):
+        """A 3 m driveway is built by an 8 m prefab and the ground is levelled
+        8 m wide (#317): no tree on the part of the road OSM does not know."""
+        road = _road()
+        road.update(width_m=3.0, built_width_m=8.0, enfusion_prefab="RG_Road_Asphalt_E_01_Narrow")
+        _, layers = _generate(tmp_path, road=road, water=_collection())
+        trees = _all_trees(layers["vegetation"])
+        built = np.abs(trees[:, 2] - ROAD_Z) < 8.0 / 2.0 + TREE_ROAD_CLEARANCE_M - 0.01
+        osm_only = np.abs(unobstructed["trees"][:, 2] - ROAD_Z) < 3.0 / 2.0 + TREE_ROAD_CLEARANCE_M
+        assert np.count_nonzero(
+            (np.abs(unobstructed["trees"][:, 2] - ROAD_Z) < 8.0 / 2.0 + TREE_ROAD_CLEARANCE_M)
+            & ~osm_only
+        ) > 20, "control: trees would stand on the built road beyond the OSM width"
+        assert built.sum() == 0
 
     def test_of_the_river(self, planted, unobstructed):
         from services.enfusion_project_generator import _RIVER_WIDTH_M
