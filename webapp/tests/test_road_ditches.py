@@ -366,6 +366,37 @@ class TestTheStep:
         assert ditch is not None and ditch.any()                        # presence
         assert not (ditch & mask).any()
 
+    def test_urban_land_and_bare_rock_keep_ditches_out(self, transformer):
+        """A real land-use polygon through the step's own rasteriser, on the
+        terrain's own bounds: it lands where it is drawn."""
+        from services import heightmap_generator as hg
+
+        def _area(kind, x0, z0, x1, z1):
+            ring = [list(transformer.local_to_wgs84(x, z))
+                    for x, z in ((x0, z0), (x1, z0), (x1, z1), (x0, z1), (x0, z0))]
+            return {"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [ring]},
+                    "properties": {"type": kind}}
+
+        land = _collection(
+            _area("residential", 600.0, 300.0, 700.0, 400.0),
+            _area("bare_rock", 200.0, 700.0, 260.0, 760.0),
+            _area("farmland", 300.0, 100.0, 400.0, 200.0),
+        )
+        roads = _collection(_main(transformer))
+        metadata = {"warped_to_terrain": True, "bounds": transformer.terrain_bounds_projected}
+        mask = hg._no_ditch_land_mask(roads, land, transformer, metadata, (N, N))
+        assert mask is not None and mask.dtype == bool
+        x, z = _grid()
+        inside = lambda x0, z0, x1, z1: (x > x0) & (x < x1) & (z > z0) & (z < z1)
+        assert mask[inside(604, 304, 696, 396)].all()
+        assert mask[inside(204, 704, 256, 756)].all()
+        assert not mask[inside(300, 100, 400, 200)].any()
+        assert mask.sum() < (inside(596, 296, 704, 404) | inside(196, 696, 264, 764)).sum()
+        # Without a road that may have a ditch, nothing is rasterised at all.
+        assert hg._no_ditch_land_mask(
+            _collection(_main(transformer, ditch=False)), land, transformer, metadata, (N, N),
+        ) is None
+
     def test_a_failed_ditch_costs_only_the_ditch(self, transformer, monkeypatch):
         import services.road_bed as road_bed
         from services import heightmap_generator as hg
@@ -444,8 +475,11 @@ class TestEntrances:
             for a, b in gaps:
                 assert b - a >= ROAD_DITCH_CROSSING_WIDTH_M - CELL
             sides.append([round((a + b) / 2) for a, b in gaps])
-        # The two sides are crossed at different places.
-        assert sides[0] != sides[1]
+        # The two sides are crossed at different places: an entrance on one
+        # side has none opposite it, within 10 m, on the other.
+        right, left = (np.array(c, dtype=float) for c in sides)
+        alone = [c for c in right if np.abs(left - c).min() > 10.0]
+        assert len(alone) >= 1
 
     def test_an_entrance_is_level_with_the_road_shoulder(self, transformer):
         terrain = _terrain()
@@ -458,6 +492,18 @@ class TestEntrances:
         xs = np.arange(X + _half(transformer), X + bottom + 6.0, 0.5)
         across = sample_surface_local(out, xs, np.full_like(xs, mid), SIZE)
         assert np.abs(across - sample_surface_local(plain, xs, np.full_like(xs, mid), SIZE)).max() < 0.05
+
+    def test_no_tree_on_an_entrance(self, transformer):
+        terrain = _terrain()
+        out, stats = _bed(terrain, transformer, _main(transformer))
+        plain, _ = _bed(terrain, transformer, _main(transformer, ditch=False))
+        bottom = _bottom_offset(transformer)
+        zs, depth = _depth_along(out, plain, bottom)
+        a, b = _gaps(zs, depth)[0]
+        x, z = _grid()
+        on_it = (np.abs(x - (X + bottom)) <= 1.0) & (z >= a + 1) & (z <= b - 1)
+        assert on_it.any() and stats["ditch"][on_it].all()
+        assert stats["ditch_cells"] < int(stats["ditch"].sum())
 
     def test_the_same_road_gets_the_same_entrances(self, transformer):
         terrain = _terrain()

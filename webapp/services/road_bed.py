@@ -470,11 +470,11 @@ def _cut_ditches(work, pieces, lines_of, keep, apron, allowed, size, cell_size_m
     nearest. Beds laid afterwards fill the ditch where another road crosses
     it, which is what makes a driveway or a junction.
 
-    Returns ``(owner, cut, roads)``: for each cell the index into ``pieces``
-    of the road whose ditch it belongs to (-1 for none), the cells cut at
-    least ``ROAD_DITCH_MIN_CUT_M`` below the shoulder, and the number of
-    roads that may have a ditch. ``owner`` and ``cut`` are ``None`` when no
-    road may.
+    Returns ``(owner, cut, crossing, roads)``: for each cell the index into
+    ``pieces`` of the road whose ditch it belongs to (-1 for none), the cells
+    cut at least ``ROAD_DITCH_MIN_CUT_M`` below the shoulder, the cells of the
+    field and forest entrances across it, and the number of roads that may
+    have a ditch. The rasters are ``None`` when no road may.
     """
     shape = work.shape
     rows, cols = shape
@@ -485,7 +485,7 @@ def _cut_ditches(work, pieces, lines_of, keep, apron, allowed, size, cell_size_m
         for _, piece in members if id(piece.feature) in lines_of
     ]
     if not lines:
-        return None, None, len(members)
+        return None, None, None, len(members)
     margin, shoulder = ROAD_BED_MARGIN_M, ROAD_BED_SHOULDER_M
     inner, floor, outer = ROAD_DITCH_INNER_M, ROAD_DITCH_BOTTOM_M, ROAD_DITCH_OUTER_M
     total = inner + floor + outer
@@ -501,8 +501,9 @@ def _cut_ditches(work, pieces, lines_of, keep, apron, allowed, size, cell_size_m
         near &= allowed > 0
     owner = np.full(shape, -1, dtype=np.int32)
     cut = np.zeros(shape, dtype=bool)
+    crossing = np.zeros(shape, dtype=bool)
     if not near.any():
-        return owner, cut, len(members)
+        return owner, cut, crossing, len(members)
 
     valid = [piece.valid for _, piece in members]
     sx = np.concatenate([piece.x[v] for (_, piece), v in zip(members, valid)])
@@ -589,7 +590,10 @@ def _cut_ditches(work, pieces, lines_of, keep, apron, allowed, size, cell_size_m
             along_x[station] * (here[:, 1] - sz[station])
             - along_z[station] * (here[:, 0] - sx[station])
         ) > 0.0
-        depth *= np.where(left, open_left[station], open_right[station])
+        opening = np.where(left, open_left[station], open_right[station])
+        # The crossing itself is kept clear too (no tree on the way in).
+        crossing[rr[opening < 1.0], cc[opening < 1.0]] = True
+        depth *= opening
         # The cross slope, as the natural ground beside the road against the
         # road: constant across a plane, so the ditch does not thin out
         # towards its outer edge.
@@ -617,7 +621,7 @@ def _cut_ditches(work, pieces, lines_of, keep, apron, allowed, size, cell_size_m
         owner[rr, cc] = owner_of[station]
         touched[rr, cc] = True
         cut[rr, cc] = (blend - final) >= ROAD_DITCH_MIN_CUT_M
-    return owner, cut, len(members)
+    return owner, cut, crossing, len(members)
 
 
 def build_road_bed(
@@ -658,7 +662,8 @@ def build_road_bed(
     nothing to do, and then ``elevation`` is the array that was passed in.
     ``stats["flat"]`` and ``stats["street_flat"]`` are boolean rasters of the
     cells that now carry a road's height (all roads / streets only), and
-    ``stats["ditch"]`` the cells a ditch was cut into (``None`` without one);
+    ``stats["ditch"]`` the cells a ditch was cut into and the entrances
+    across it, which the forests keep off (``None`` without a ditch);
     the caller pops them before the stats go anywhere.
     """
     shape = elevation.shape
@@ -712,10 +717,10 @@ def build_road_bed(
     index_of = {id(piece): index for index, piece in enumerate(pieces)}
 
     # --- 2a. ditches, before any bed, so that every bed fills them ---------
-    owner = cut = None
+    owner = cut = crossing = None
     ditch_roads = 0
     if any(piece.ditch for piece in pieces):
-        owner, cut, ditch_roads = _cut_ditches(
+        owner, cut, crossing, ditch_roads = _cut_ditches(
             work, pieces, lines_of, keep, apron,
             _ditch_allowance(no_ditch_mask, shape, cell_size_m),
             size, cell_size_m, touched,
@@ -836,5 +841,6 @@ def build_road_bed(
         # A ditch a crossing road's bed was laid over is no ditch any more.
         ditch = cut & ~flat
         stats["ditch_cells"] = int(ditch.sum())
-        stats["ditch"] = ditch
+        # What the forests keep off: the ditch and the entrances across it.
+        stats["ditch"] = ditch | (crossing & ~flat)
     return result, stats
