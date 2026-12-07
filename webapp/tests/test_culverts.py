@@ -119,10 +119,16 @@ class TestWhereTheyGo:
             assert buried >= top + ROAD_CULVERT_COVER_M - 1e-6
 
     @pytest.mark.parametrize("cross", [0.0, 0.04])
-    def test_it_sits_into_the_ditch_bottom(self, transformer, cross):
+    def test_it_sits_into_the_ditch_bottom(self, transformer, cross, monkeypatch):
         """Its bottom is the ground at the mouth less ROAD_CULVERT_SINK_M, or
         lower where the fill would not cover its far end, but never more
-        than half the mouth below the ditch bottom."""
+        than half the mouth below the ditch bottom. On a shallow ditch (0.6 m,
+        as v1.24.0 cut them, and as a hollow-less crest still may), where the
+        cover rule is what sinks the pipe."""
+        import services.road_bed as road_bed
+        monkeypatch.setattr(road_bed, "ROAD_DITCH_DEPTH_M", 0.6)
+        monkeypatch.setattr(road_bed, "ROAD_DITCH_DEPTH_RANGE_M", (0.5, 1.6))
+        monkeypatch.setattr(road_bed, "ROAD_DITCH_WOBBLE_M", 0.0)
         _, _, heights, pipes, _ = _pipes(transformer, _terrain(cross=cross))
         assert pipes                                                    # presence
         sunk = 0

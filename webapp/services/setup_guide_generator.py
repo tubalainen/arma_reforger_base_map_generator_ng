@@ -18,6 +18,7 @@ import logging
 import math
 from pathlib import Path
 
+from config.roads import ROAD_DITCH_DEPTH_M, ROAD_DITCH_DEPTH_RANGE_M
 from config.buildings import building_catalogue, select_building_prefab
 from config.forests import FOREST_GENERATOR_MEASURED, KNOWN_FOREST_PREFABS
 from config.forest_trees import (
@@ -1196,8 +1197,11 @@ that behaviour. Attach the generator manually as described below.
                 f"{int(self.culverts.get('entrances') or 0)} entrances, one at each "
                 "end; an entrance with no ditch beyond it gets none."
             )
-        return f"""5. Rural roads have a ditch on each side, cut into the heightmap, crossed
-   every 80-250 m by a filled entrance to the fields or the forest.
+        lo, hi = ROAD_DITCH_DEPTH_RANGE_M
+        return f"""5. Rural roads have a ditch on each side, cut into the heightmap, about
+   {ROAD_DITCH_DEPTH_M:g} m deep ({lo:g}-{hi:g} m: deeper in hollows, shallower on crests and
+   steep grades), crossed every 80-250 m by a filled entrance to the fields
+   or the forest.
    {pipes}
    Whether a generator with **Adjust Height Map** fills a ditch back in
    has not been measured: check one before enabling it on every road.

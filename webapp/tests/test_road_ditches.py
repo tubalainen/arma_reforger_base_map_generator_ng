@@ -15,9 +15,13 @@ from config.roads import (
     ROAD_BED_MARGIN_M,
     ROAD_DITCH_BOTTOM_M,
     ROAD_DITCH_DEPTH_M,
+    ROAD_DITCH_DEPTH_RANGE_M,
+    ROAD_DITCH_GRADE_CUT_M,
     ROAD_DITCH_INNER_M,
     ROAD_DITCH_OUTER_M,
     ROAD_DITCH_PROP,
+    ROAD_DITCH_RELIEF_CAP_M,
+    ROAD_DITCH_WOBBLE_M,
     ROAD_SURFACE_PROP,
     ROAD_WIDTH_PROP,
 )
@@ -39,12 +43,17 @@ X = 500.0                                   # the north-south road
 
 @pytest.fixture(autouse=True)
 def _unbroken_ditches(request, monkeypatch):
-    """The ditch's own shape is tested along an unbroken ditch. The field and
-    forest entrances are switched off here, except in the tests about them."""
-    if request.node.cls is not None and request.node.cls.__name__ == "TestEntrances":
-        return
+    """The ditch's own shape is tested along an unbroken ditch of one depth.
+    The field and forest entrances are switched off here, except in the tests
+    about them, and so is the depth's irregularity, except in the tests about
+    the depth. (On a plane the land moves the depth nowhere: no relief, and
+    the fixture's grade is below ``ROAD_DITCH_GRADE_FULL``.)"""
     import services.road_bed as road_bed
-    monkeypatch.setattr(road_bed, "ROAD_DITCH_CROSSING_EVERY_M", (1e9, 1e9))
+    name = request.node.cls.__name__ if request.node.cls is not None else ""
+    if name != "TestTheDepth":
+        monkeypatch.setattr(road_bed, "ROAD_DITCH_WOBBLE_M", 0.0)
+    if name != "TestEntrances":
+        monkeypatch.setattr(road_bed, "ROAD_DITCH_CROSSING_EVERY_M", (1e9, 1e9))
 
 
 @pytest.fixture(scope="module")
@@ -177,7 +186,7 @@ class TestTheDitch:
 
     def test_its_inner_side_is_the_designed_slope(self, transformer):
         """From the edge of the level bed the ground falls in a straight line
-        to the bottom, 0.6 m below the lower of the road and the natural
+        to the bottom, ROAD_DITCH_DEPTH_M below the lower of the road and the natural
         ground. The road's own shoulder, laid after the ditch, must not pull
         it back up (on both sides: one is uphill, one downhill)."""
         terrain = _terrain()
@@ -283,7 +292,7 @@ class TestWhereNot:
         assert np.array_equal(out[town], plain[town])
         # It gets shallower towards the town, not a wall.
         depth = _below_road(out, bottom, z_from=560, z_to=601) - _below_road(plain, bottom, z_from=560, z_to=601)
-        assert np.all(np.diff(depth) <= 0.01) and depth[0] > 0.5 and depth[-1] <= 0.2
+        assert np.all(np.diff(depth) <= 0.01) and depth[0] > 0.5 and depth[-1] <= 0.3 * depth[0]
         assert stats["ditch_cells"] > 0
 
     def test_no_ditch_by_the_water(self, transformer):
@@ -536,3 +545,87 @@ class TestEntrances:
         plain, _ = _bed(terrain, transformer, _main(transformer, ditch=False))
         bottom = _bottom_offset(transformer)
         assert _gaps(*_depth_along(first, plain, bottom)) != _gaps(*_depth_along(other, plain, bottom))
+
+
+# ---------------------------------------------------------------------------
+# The depth follows the land (#337)
+# ---------------------------------------------------------------------------
+
+def _valley(rise=0.1, flat=15.0):
+    """The road at ``X`` along the floor of a valley ``2 * flat`` m wide whose
+    sides rise ``rise`` per metre (a ridge for a negative ``rise``)."""
+    x, z = _grid()
+    return 60.0 + rise * np.maximum(np.abs(x - X) - flat, 0.0)
+
+
+def _depth(out, terrain, transformer, z_from=200, z_to=800):
+    """The ditch's depth below the lower of the road and the natural ground,
+    at the middle of its bottom, every metre along the road, on both sides."""
+    offset = _bottom_offset(transformer)
+    return np.concatenate([
+        _below_road(out, side, z_from=z_from, z_to=z_to)
+        - np.maximum(_below_road(terrain, side, z_from=z_from, z_to=z_to), 0.0)
+        for side in (offset, -offset)
+    ])
+
+
+class TestTheDepth:
+    @pytest.fixture(autouse=True)
+    def _steady(self, monkeypatch):
+        import services.road_bed as road_bed
+        monkeypatch.setattr(road_bed, "ROAD_DITCH_WOBBLE_M", 0.0)
+
+    def test_on_level_open_ground_it_is_the_typical_depth(self, transformer):
+        terrain = _terrain(cross=0.0, along=0.0)
+        out, _ = _bed(terrain, transformer, _main(transformer))
+        depth = _depth(out, terrain, transformer)
+        assert np.abs(depth - ROAD_DITCH_DEPTH_M).max() < 0.03
+
+    def test_deeper_in_a_hollow_shallower_on_a_crest(self, transformer):
+        # Sides steep enough that the relief on both rings passes the cap.
+        valley, ridge = _valley(0.3), _valley(-0.3)
+        in_valley = _depth(_bed(valley, transformer, _main(transformer))[0], valley, transformer)
+        on_ridge = _depth(_bed(ridge, transformer, _main(transformer))[0], ridge, transformer)
+        assert np.abs(in_valley - (ROAD_DITCH_DEPTH_M + ROAD_DITCH_RELIEF_CAP_M)).max() < 0.05
+        assert np.abs(on_ridge - (ROAD_DITCH_DEPTH_M - ROAD_DITCH_RELIEF_CAP_M)).max() < 0.05
+
+    def test_shallower_where_the_road_is_steep(self, transformer):
+        gentle, steep = _terrain(cross=0.0, along=0.01), _terrain(cross=0.0, along=0.10)
+        on_gentle = _depth(_bed(gentle, transformer, _main(transformer))[0], gentle, transformer)
+        on_steep = _depth(_bed(steep, transformer, _main(transformer))[0], steep, transformer)
+        assert np.abs(on_gentle - ROAD_DITCH_DEPTH_M).max() < 0.03
+        assert np.abs(on_steep - (ROAD_DITCH_DEPTH_M - ROAD_DITCH_GRADE_CUT_M)).max() < 0.05
+
+    def test_never_outside_its_range(self, transformer, monkeypatch):
+        import services.road_bed as road_bed
+        monkeypatch.setattr(road_bed, "ROAD_DITCH_RELIEF_CAP_M", 5.0)
+        monkeypatch.setattr(road_bed, "ROAD_DITCH_RELIEF_GAIN", 5.0)
+        lo, hi = ROAD_DITCH_DEPTH_RANGE_M
+        for terrain, bound in ((_valley(0.3), hi), (_valley(-0.3), lo)):
+            depth = _depth(_bed(terrain, transformer, _main(transformer))[0], terrain, transformer)
+            assert np.abs(depth - bound).max() < 0.05, bound
+
+
+class TestTheDepthIsUneven:
+    """With the irregularity on (``_unbroken_ditches`` leaves it on only for
+    ``TestTheDepth``, so it is switched back on here)."""
+
+    @pytest.fixture(autouse=True)
+    def _uneven(self, monkeypatch):
+        import services.road_bed as road_bed
+        monkeypatch.setattr(road_bed, "ROAD_DITCH_WOBBLE_M", ROAD_DITCH_WOBBLE_M)
+
+    def test_it_varies_gently_along_the_road(self, transformer):
+        terrain = _terrain(cross=0.0, along=0.0)
+        out, _ = _bed(terrain, transformer, _main(transformer))
+        depth = _depth(out, terrain, transformer)
+        east = depth[: len(depth) // 2]
+        assert east.std() > 0.03                                   # it does vary
+        assert np.abs(depth - ROAD_DITCH_DEPTH_M).max() <= ROAD_DITCH_WOBBLE_M + 0.03
+        assert np.abs(np.diff(east)).max() < 0.03                  # and never steps (per metre)
+
+    def test_the_same_road_gets_the_same_ditch(self, transformer):
+        terrain = _terrain(cross=0.0, along=0.0)
+        first, _ = _bed(terrain, transformer, _main(transformer))
+        second, _ = _bed(terrain, transformer, _main(transformer))
+        assert np.array_equal(first, second)
