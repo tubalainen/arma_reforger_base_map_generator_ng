@@ -562,10 +562,41 @@ ROAD_DITCH_FADE_M = 8.0
 # crossing road's bed fills the ditch.
 ROAD_DITCH_CROSSING_EVERY_M: tuple[float, float] = (80.0, 250.0)
 ROAD_DITCH_CROSSING_WIDTH_M = 6.0
-ROAD_DITCH_CROSSING_RAMP_M = 3.0
+# The fill's ends slope down into the ditch over this distance (about 1:2.5
+# for a 0.6 m ditch, as a field entrance is built). Was 3.0 in v1.24.0; the
+# pipe under it (#334) shows its mouth where the end is steep.
+ROAD_DITCH_CROSSING_RAMP_M = 1.5
 # A cell counts as ditch (and keeps its trees off) where it lies this much
 # below the bed's own shoulder would have left it.
 ROAD_DITCH_MIN_CUT_M = 0.15
+
+# Culverts (#334): a concrete pipe under each end of a field or forest
+# entrance, lying along the ditch on its bottom, its mouth just past the toe
+# of the fill. The base game's only culvert (Culvert_01_small) is a 3.2 m
+# headwall that needs about 1.5 m of drop; a 0.6 m ditch takes this pipe.
+# Measured in Workbench 1.9.0.42 (workbench/sfp/pipe_measured.jsonl):
+# GenericEntity, absolute Y (not RELATIVE_Y), local AABB X -1.975..2.025,
+# Y 0..0.685, Z -0.344..0.341: 4 m long along X, origin at its bottom. It is
+# a destructible prop with a replication component, not a static structure.
+ROAD_CULVERT_PREFAB = "Prefabs/Props/Construction/ConcretePipe/ConcretePipe_01_Long.et"
+ROAD_CULVERT_PREFAB_GUID = "6720CD0D5B7B7768"
+ROAD_CULVERT_PREFAB_CLASS = "GenericEntity"
+ROAD_CULVERT_LENGTH_M = 4.0
+ROAD_CULVERT_DIAMETER_M = 0.685
+# The box's centre lies this far along local +X from the origin.
+ROAD_CULVERT_CENTRE_X_M = 0.025
+# The pipe's bottom lies at least this far below the ditch bottom at its
+# mouth (an invert is set into the bed, not on it), and deeper where the fill
+# would not cover its other end by ROAD_CULVERT_COVER_M: a 0.685 m pipe in a
+# 0.6 m ditch has little room. Never more than half the mouth is buried.
+ROAD_CULVERT_SINK_M = 0.15
+ROAD_CULVERT_COVER_M = 0.05
+# The mouth stands this far out past the toe of the fill: where the ditch has
+# its full depth again (measured on the 2 m grid: about 1.5 m past the toe).
+ROAD_CULVERT_MOUTH_OUT_M = 1.0
+# Only where the ditch is really there beyond the entrance: the ground at the
+# ditch bottom, a little past the mouth, at least this far below the road.
+ROAD_CULVERT_MIN_DITCH_M = 0.4
 
 # Road paint (services/surface_mask_generator.py): full weight across the
 # built width, then one cell of fade *outside* it. The fade used to run two

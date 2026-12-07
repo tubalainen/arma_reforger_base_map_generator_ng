@@ -221,6 +221,9 @@ def collect_config_references() -> dict[str, str | None]:
             raise AssertionError(f"road prefab {name} has no GUID")
         add(*_split(reference))
 
+    # #334: the pipe under a ditch entrance.
+    add(roads.ROAD_CULVERT_PREFAB, roads.ROAD_CULVERT_PREFAB_GUID)
+
     # Forest generators (#308): every catalogued file with its GUID, and
     # every path a forest type maps to, which must be one of them.
     for path, guid in forests.FOREST_PREFAB_GUIDS.items():

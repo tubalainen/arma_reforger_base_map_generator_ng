@@ -54,6 +54,9 @@ from config.enfusion import (
 )
 from config.roads import (
     ROAD_CLIP_MARGIN_M,
+    ROAD_CULVERT_PREFAB,
+    ROAD_CULVERT_PREFAB_CLASS,
+    ROAD_CULVERT_PREFAB_GUID,
     ROAD_HORIZONTAL_TOLERANCE_M,
     ROAD_VERTICAL_TOLERANCE_M,
     fully_qualified_road_prefab,
@@ -180,6 +183,7 @@ class EnfusionProjectGenerator:
         country_codes: Optional[list[str]] = None,
         water_bed_mask=None,
         ditch_mask=None,
+        ditch_entrances=None,
     ):
         """
         Initialize the project generator.
@@ -219,6 +223,12 @@ class EnfusionProjectGenerator:
         self.water_bed_mask = water_bed_mask
         # #332: the vertices the road bed cut as a ditch, same shape, or None.
         self.ditch_mask = ditch_mask
+        # #334: the field and forest entrances across the ditches
+        # (road_bed._entrances records), where culverts may go.
+        self.ditch_entrances = list(ditch_entrances or [])
+        self.culvert_count = 0
+        self.culvert_counts: dict = {}
+        self.culverts_failed = False
         # Pick the AmbientSounds_*.et variant from the detected country list,
         # falling back to the metadata's input.countries if not passed directly.
         if country_codes is None:
@@ -1184,7 +1194,60 @@ class EnfusionProjectGenerator:
             f"Generated {len(entities)} spline-only road entities for roads "
             f"layer (prefab name surfaced as a // comment per spline)"
         )
+        entities.extend(self._generate_culverts())
         return "\n".join(entities) + "\n"
+
+    def _generate_culverts(self) -> list[str]:
+        """A concrete pipe under each end of every ditch entrance (#334), as
+        prefab instances for the roads layer. A failure here costs the pipes
+        only: it is logged and flagged, and the roads stay."""
+        self.culvert_count = 0
+        self.culvert_counts = {}
+        self.culverts_failed = False
+        if not self.ditch_entrances:
+            return []
+        try:
+            from services.culverts import place_culverts
+
+            heights, reason = self._built_ground()
+            if heights is None:
+                raise ValueError(f"no terrain heights ({reason})")
+            pipes, counts = place_culverts(self.ditch_entrances, heights)
+            out = []
+            for pipe in pipes:
+                name = self._namer.make_name(
+                    "Culvert", properties={}, x_local=pipe["x"], z_local=pipe["z"],
+                )
+                out.append(
+                    self._render_prefab_instance(
+                        cls=ROAD_CULVERT_PREFAB_CLASS,
+                        guid=ROAD_CULVERT_PREFAB_GUID,
+                        path=ROAD_CULVERT_PREFAB,
+                        coords=(pipe["x"], pipe["y"], pipe["z"]),
+                        inline_comment=f"{name} | pipe under a ditch entrance",
+                        extra_lines=[f" angles 0 {pipe['yaw']:.2f} 0"],
+                    ).rstrip("\n")
+                )
+        except Exception:  # noqa: BLE001 - the pipes must not cost the roads
+            logger.warning("Placing culverts under the ditch entrances failed", exc_info=True)
+            self.culverts_failed = True
+            return []
+        self.culvert_count = len(out)
+        self.culvert_counts = counts
+        logger.info(
+            f"Culverts: {len(out)} pipe(s) under {counts['with_pipes']} of "
+            f"{counts['entrances']} ditch entrance(s); {counts['no_ditch']} had "
+            f"no ditch to drain, {counts['off_terrain']} were off the terrain"
+        )
+        return out
+
+    def culvert_summary(self) -> dict:
+        """What ``_generate_culverts`` wrote, for the metadata (#334)."""
+        return {
+            "pipes": self.culvert_count,
+            "failed": self.culverts_failed,
+            **self.culvert_counts,
+        }
 
     def _generate_vegetation_layer(self) -> str:
         """
@@ -1266,13 +1329,20 @@ class EnfusionProjectGenerator:
 
     def _terrain_heights(self):
         """The ground as Enfusion will build it from the heightmap, or None
-        (with the reason recorded) when it cannot be known."""
+        (with the reason recorded for the trees) when it cannot be known."""
+        heights, reason = self._built_ground()
+        if heights is None:
+            self.trees_not_planted_reason = reason
+        return heights
+
+    def _built_ground(self):
+        """``(TerrainHeights, None)``: the ground as Enfusion will build it
+        from the heightmap; ``(None, reason)`` when it cannot be known."""
         from services.forest_planter import TerrainHeights
 
         grid = self.elevation_array
         if grid is None:
-            self.trees_not_planted_reason = "no_elevation"
-            return None
+            return None, "no_elevation"
         expected = (self.vertex_count_z, self.vertex_count_x)
         if tuple(grid.shape) != expected:
             # Tree heights are only right on the grid the terrain is
@@ -1281,12 +1351,10 @@ class EnfusionProjectGenerator:
                 f"Elevation raster is {grid.shape[1]}x{grid.shape[0]}, the "
                 f"terrain is {expected[1]}x{expected[0]} vertices"
             )
-            self.trees_not_planted_reason = "elevation_shape"
-            return None
+            return None, "elevation_shape"
         finite = np.isfinite(np.asarray(grid, dtype=np.float64))
         if not finite.any():
-            self.trees_not_planted_reason = "elevation_empty"
-            return None
+            return None, "elevation_empty"
         # The heightmap file holds 16-bit steps between the lowest and the
         # highest cell. Stand the trees on the heights the file holds: the
         # function that encodes it, then the .asc writer's own arithmetic
@@ -1300,7 +1368,7 @@ class EnfusionProjectGenerator:
         ground = (
             encoded.astype(np.float32) * info["height_scale"] + info["height_offset"]
         ).astype(np.float64)
-        return TerrainHeights(np.where(finite, ground, np.nan), self.cell_size)
+        return TerrainHeights(np.where(finite, ground, np.nan), self.cell_size), None
 
     def _plant_forests(self, body: str) -> str:
         """Replace each forest's token line with its trees.
