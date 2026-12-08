@@ -125,14 +125,20 @@ PREFAB_SURFACE: dict[str, str] = {
 #     guard added for #198 is deliberately scoped to the buildings catalogue;
 #     do not generalise it here.
 #
-# Unlike the building prefabs, these GUIDs are never emitted as an entity
-# reference: roads.layer writes a bare `SplineShapeEntity <Name> { … }` by
-# design (v1.1.0 nested a prefab child here and Workbench stalled at 4% on
-# world load — reverted in v1.2.3). They reach the user only through the
-# trailing `//` comment on each spline and the SETUP_GUIDE, to paste into the
-# RoadGeneratorEntity *Prefab* field. A wrong value here is a paste that
-# fails visibly, not a silently broken world — which is why this table never
-# carried #198's severity.
+# Since #314 these GUIDs ARE emitted as an entity reference: roads.layer
+# writes a `RoadGeneratorEntity : "{GUID}path.et" { coords 0 0 0 }` child
+# under each road spline, in the form Workbench itself saves. A wrong value
+# here is now a generator that resolves to nothing at world load, so it has
+# #198's severity: check it against the game's resource database
+# (tests/test_vanilla_resources.py).
+#
+# History: v1.1.0 nested a child here and Workbench stalled at 4 % on world
+# load; v1.2.3 reverted it. That child was not this one. It was written as
+# `${58D0FB3206B6F859}Prefabs/WEGenerators/Roads/RG_Road_Asphalt_<W>m.et`:
+# the addon GUID instead of the file's (#198), a path that does not exist in
+# the game, no entity class, no anonymous child block, and splines with no
+# point cap (#161 came later). Which of those caused the stall was never
+# isolated; the form written now loads (contract §11.20, §11.26, §11.32).
 PREFAB_GUIDS: dict[str, str] = {
     "RG_Road_Asphalt_E_01":            "02AF8C5A31EC3A53",
     "RG_Road_Asphalt_E_01_DashedLine": "5E336AEB0923963F",
@@ -171,6 +177,22 @@ def fully_qualified_road_prefab(prefab_name: str) -> str | None:
     else:
         subdir = "Dirt"
     return f"{{{guid}}}{ROAD_PREFAB_BASE}/{subdir}/{prefab_name}.et"
+
+
+# The entity class of a road generator child (#314). Workbench saves it
+# unnamed under its spline: `RoadGeneratorEntity : "{GUID}path.et" { … }`.
+ROAD_GENERATOR_CLASS = "RoadGeneratorEntity"
+
+
+def road_generator_child(prefab_name: str) -> tuple[str, str, str] | None:
+    """``(entity class, resource GUID, path)`` of the generator to write under
+    a road spline, or ``None`` when the prefab has no measured GUID. ``None``
+    means: write the outline only (a bare path resolves to nothing)."""
+    guid = PREFAB_GUIDS.get(prefab_name)
+    fq = fully_qualified_road_prefab(prefab_name)
+    if guid is None or fq is None:
+        return None
+    return ROAD_GENERATOR_CLASS, guid, fq.split("}", 1)[1]
 
 # Single source of truth for OSM highway → Enfusion road mapping.
 # Each row picks the closest Atlas 2 prefab for the OSM tag's typical

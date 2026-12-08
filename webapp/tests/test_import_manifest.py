@@ -399,6 +399,8 @@ class TestSchema:
             (lambda m: m["surfaces"]["masks"][0].update(surprise=1), "unexpected key in a mask entry"),
             (lambda m: m.update(surprise=1), "unexpected top-level key"),
             (lambda m: m["terrain"].update(cell_size_m=0), "cell size must be > 0"),
+            (lambda m: m["roads"].update(generators_in_layer="yes"), "generators_in_layer must be a bool"),
+            (lambda m: m["roads"]["splines"][0].update(generator_in_layer=1), "generator_in_layer must be a bool"),
         ],
     )
     def test_validator_rejects_broken_manifests(self, generated, mutate, why):
@@ -451,6 +453,21 @@ class TestAgreesWithRoadsLayer:
         }
         assert fq_in_layer, "fixture produced no fq tokens"
         assert fq_in_manifest == fq_in_layer
+
+    def test_generators_in_layer_match_the_layer(self, generated):
+        """#314: the manifest says which splines already carry their
+        RoadGeneratorEntity, counted from the layer that was written, so an
+        importer never attaches a second one."""
+        roads = generated["manifest"]["roads"]
+        in_layer = re.findall(
+            r'RoadGeneratorEntity : "(\{[0-9A-F]{16}\}[^"]+\.et)"', generated["layer"]
+        )
+        assert in_layer, "fixture produced no generator children"
+        flagged = [s for s in roads["splines"] if s["generator_in_layer"]]
+        assert roads["generator_count"] == len(in_layer) == len(flagged)
+        assert roads["generators_in_layer"] is True
+        assert roads["roads_built_in_layer"] is False
+        assert sorted(s["prefab_fq"] for s in flagged) == sorted(in_layer)
 
     def test_every_fq_reference_is_guid_qualified(self, generated):
         """A bare path silently resolves to nothing in Workbench."""

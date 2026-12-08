@@ -1,16 +1,26 @@
 """
-Tests for the spline-only roads layer.
+Tests for the roads layer.
 
-v1.1.0 (Phase 1 / task A1) tried to auto-attach a ``RoadGeneratorEntity``
-child by nesting a ``${guid}path/to/prefab.et { coords ... }`` line inside
-each ``SplineShapeEntity`` body. That nesting form is unsupported and hung
-the World Editor at 4% on world load. v1.2.3 reverts to spline-only road
-entities, with the validated prefab name surfaced in the spline's ``//``
-comment so the user can attach the generator manually.
+Each road spline carries its ``RoadGeneratorEntity`` child (#314), in the
+form Workbench itself saves:
 
-These tests pin the spline-only behaviour and the new
-``_simplify_local_polyline`` vertex cap that protects the loader from
-multi-thousand-point OSM ways.
+    SplineShapeEntity Road_x {
+     coords …
+     Points { … }
+     {
+      RoadGeneratorEntity : "{GUID}PrefabLibrary/…/RG_….et" {
+       coords 0.000 0.000 0.000
+      }
+     }
+    }
+
+v1.1.0 nested a child too and the World Editor stalled at 4 % on world
+load (reverted in v1.2.3). That child was ``${addon GUID}<path that does not
+exist> { … }``: no class, no child block, the addon GUID. The guard against
+that form stays (no ``${`` anywhere).
+
+Also pinned: the ``_simplify_local_polyline`` vertex cap that protects the
+loader from multi-thousand-point OSM ways.
 """
 
 from __future__ import annotations
@@ -134,6 +144,62 @@ class TestRoadsLayerSplineOnly:
         # Workbench rejects nested ${guid}path.et inside SplineShapeEntity —
         # the .layer must contain zero such tokens.
         assert "${" not in out
+
+    def test_every_road_carries_its_generator_child(self, make_generator):
+        """#314: presence first, on a populated layer, then the form."""
+        import re
+        from config.roads import fully_qualified_road_prefab
+
+        prefabs = ["RG_Road_Asphalt_E_01", "RG_TrailGravel_01", "RG_TrailDirt_01"]
+        gen = make_generator([_road(i, p) for i, p in enumerate(prefabs)])
+        out = gen._generate_roads_layer()
+
+        assert out.count("SplineShapeEntity Road_") == 3
+        children = re.findall(
+            r'^  RoadGeneratorEntity : "(\{[0-9A-F]{16}\}[^"]+\.et)" \{$', out, re.M,
+        )
+        assert children == [fully_qualified_road_prefab(p) for p in prefabs]
+        # The anonymous child block sits after Points, inside the spline.
+        block = (
+            ' }\n'
+            ' {\n'
+            f'  RoadGeneratorEntity : "{fully_qualified_road_prefab(prefabs[0])}" {{\n'
+            '   coords 0.000 0.000 0.000\n'
+            '  }\n'
+            ' }\n'
+            '}'
+        )
+        assert block in out
+        assert gen.generator_children == {"RoadGeneratorEntity": 3}
+        assert all(s["generator_in_layer"] for s in gen.road_splines)
+        # Never the v1.1.0 form.
+        assert "${" not in out
+        assert "58D0FB3206B6F859" not in out
+        assert "Prefabs/WEGenerators/Roads" not in out
+
+    def test_header_says_the_roads_are_not_built(self, make_generator):
+        gen = make_generator([_road(0, "RG_Road_Asphalt_E_01")])
+        out = gen._generate_roads_layer()
+        assert out.startswith("// Roads: 1 splines, 1 with a RoadGeneratorEntity.")
+        assert "THE ROADS ARE NOT BUILT IN THIS FILE" in out
+        assert "RoadEntity {" not in out
+
+    def test_prefab_without_guid_keeps_the_outline_only(self, make_generator, monkeypatch):
+        from config import roads
+
+        guids = dict(roads.PREFAB_GUIDS)
+        del guids["RG_TrailDirt_01"]
+        monkeypatch.setattr(roads, "PREFAB_GUIDS", guids)
+        gen = make_generator([
+            _road(0, "RG_Road_Asphalt_E_01"),
+            _road(1, "RG_TrailDirt_01"),
+        ])
+        out = gen._generate_roads_layer()
+
+        assert out.count("SplineShapeEntity Road_") == 2
+        assert out.count("RoadGeneratorEntity :") == 1
+        assert [s["generator_in_layer"] for s in gen.road_splines] == [True, False]
+        assert "1 spline(s) have no generator" in out
 
     def test_no_road_data_emits_friendly_comment(self):
         from services.enfusion_project_generator import EnfusionProjectGenerator

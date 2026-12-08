@@ -248,12 +248,17 @@ def build_import_manifest(
 
     # --- roads -----------------------------------------------------------
     splines = list(road_splines or [])
+    # #314: each spline whose prefab has a known GUID carries its
+    # RoadGeneratorEntity in the layer already (`generator_in_layer` per
+    # spline); an importer attaches one only where that is false. The
+    # generators load empty: `roads_built_in_layer` stays false until
+    # Workbench rebuilds them and the RoadEntity children are saved.
+    generator_count = sum(1 for s in splines if s.get("generator_in_layer"))
     roads = {
-        # The child entity the user (or an importer) attaches to each spline.
-        # Not pre-attached in the .layer: the nested-prefab form stalls world
-        # load at 4% (v1.1.0, reverted in v1.2.3), so this is the one step the
-        # generated files cannot do for themselves.
         "generator_entity_class": "RoadGeneratorEntity",
+        "generators_in_layer": generator_count > 0,
+        "generator_count": generator_count,
+        "roads_built_in_layer": False,
         "layer": f"Worlds/{map_name}_Layers/roads.layer",
         "spline_count": len(splines),
         "segment_count": roads_meta.get("total_segments"),
