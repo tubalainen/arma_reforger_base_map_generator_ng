@@ -420,3 +420,69 @@ class TestProbeFailedMirrorsAreALastResort:
 
         assert calls == ["VK Maps"]
         assert len(roads["features"]) == 1
+
+
+class TestMultipolygonRelationsReachTheFeatures:
+    """#318: a relation comes out of the category processing whole, with its
+    holes, and an outline that does not close is reported in the job log."""
+
+    class _Job:
+        def __init__(self):
+            self.logs = []
+
+        def add_log(self, message, level="info"):
+            self.logs.append((level, message))
+
+    @staticmethod
+    def _way(role, *points):
+        return {"type": "way", "role": role,
+                "geometry": [{"lon": x, "lat": y} for x, y in points]}
+
+    def _lake(self):
+        return {
+            "type": "relation", "id": 7, "tags": {"natural": "water", "name": "Lake"},
+            "members": [
+                self._way("outer", (0, 0), (1, 0), (1, 1)),
+                self._way("outer", (1, 1), (0, 1), (0, 0)),
+                self._way("inner", (0.4, 0.4), (0.6, 0.4), (0.6, 0.6), (0.4, 0.6), (0.4, 0.4)),
+            ],
+        }
+
+    def _broken(self):
+        return {
+            "type": "relation", "id": 8, "tags": {"natural": "water", "name": "Broken"},
+            "members": [self._way("outer", (5, 5), (6, 5), (6, 6))],
+        }
+
+    def test_relation_becomes_one_polygon_with_its_hole(self):
+        from services.osm_service import _build_feature_collection
+        fc = _build_feature_collection("water", [self._lake()])
+        lakes = [f for f in fc["features"] if f["properties"]["osm_id"] == 7]
+        assert len(lakes) == 1
+        geom = lakes[0]["geometry"]
+        assert geom["type"] == "Polygon"
+        assert len(geom["coordinates"]) == 2          # the shore and the island
+
+    def test_forest_relation_keeps_its_clearing(self):
+        from services.osm_service import _build_feature_collection
+        rel = self._lake()
+        rel["tags"] = {"landuse": "forest"}
+        fc = _build_feature_collection("forests", [rel])
+        assert len(fc["features"]) == 1
+        assert len(fc["features"][0]["geometry"]["coordinates"]) == 2
+
+    def test_an_outline_that_does_not_close_is_left_out_and_logged(self):
+        from services.osm_service import _build_feature_collection
+        job = self._Job()
+        fc = _build_feature_collection("water", [self._lake(), self._broken()], job)
+        ids = [f["properties"]["osm_id"] for f in fc["features"]]
+        assert 7 in ids                                # presence first
+        assert 8 not in ids
+        warnings = [m for level, m in job.logs if level == "warning"]
+        assert any("Broken" in m and "does not close" in m for m in warnings)
+
+    def test_nothing_is_logged_when_every_outline_closes(self):
+        from services.osm_service import _build_feature_collection
+        job = self._Job()
+        _build_feature_collection("water", [self._lake()], job)
+        assert not [m for level, m in job.logs if level == "warning"]
