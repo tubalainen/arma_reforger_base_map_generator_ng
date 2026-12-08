@@ -34,6 +34,7 @@ from config.forest_trees import (
     TREE_MAX_TILT_DEG,
     TREE_MIN_SPACING_M,
     ForestRecipe,
+    LineRecipe,
 )
 
 
@@ -230,6 +231,12 @@ def plant_forest(
         dry = ~keep_off.touches(x, z)
         x, z = x[dry], z[dry]
 
+    return _stand(x, z, recipe.species, heights, rng)
+
+
+def _stand(x, z, species, heights, rng) -> PlantedForest:
+    """Give the objects at ``(x, z)`` their ground height, prefab, tilt,
+    heading and scale. A point with no ground is dropped."""
     if heights is not None:
         y = heights.at(x, z)
         ok = np.isfinite(y)
@@ -237,13 +244,13 @@ def plant_forest(
     else:
         y = np.zeros_like(x)
     n = x.size
-    if n == 0:
+    if n == 0 or not species:
         return _EMPTY
 
-    weights = np.array([k.weight for k in recipe.species], dtype=np.float64)
-    kind = rng.choice(len(recipe.species), size=n, p=weights / weights.sum())
-    lo = np.array([k.scale_min for k in recipe.species])[kind]
-    hi = np.array([k.scale_max for k in recipe.species])[kind]
+    weights = np.array([k.weight for k in species], dtype=np.float64)
+    kind = rng.choice(len(species), size=n, p=weights / weights.sum())
+    lo = np.array([k.scale_min for k in species])[kind]
+    hi = np.array([k.scale_max for k in species])[kind]
     return PlantedForest(
         kind=kind,
         x=x,
@@ -254,6 +261,79 @@ def plant_forest(
         roll=rng.uniform(-TREE_MAX_TILT_DEG, TREE_MAX_TILT_DEG, n),
         scale=rng.uniform(lo, hi),
     )
+
+
+def _clear_of(x, z, blocked, keep_off: Optional[GroundMask]):
+    """Keep the points that are outside ``blocked`` (a shapely geometry of
+    ground that must stay clear, or None) and off ``keep_off``."""
+    import shapely
+
+    keep = np.ones(x.size, dtype=bool)
+    if blocked is not None and not blocked.is_empty and x.size:
+        keep &= ~shapely.intersects_xy(blocked, x, z)
+    if keep_off is not None and x.size:
+        keep &= ~keep_off.touches(x, z)
+    return x[keep], z[keep]
+
+
+def plant_line(
+    line,
+    recipe: LineRecipe,
+    heights: Optional[TerrainHeights],
+    seed: int,
+    blocked=None,
+    keep_off: Optional[GroundMask] = None,
+) -> PlantedForest:
+    """Plant a tree row or a hedge along ``line`` (a shapely LineString in
+    terrain-local metres): one object every ``recipe.gap_m`` (each gap
+    drawn within ``gap_jitter`` of it), set off the line sideways by up to
+    ``offset_m``. Objects that fall in ``blocked`` or on ``keep_off`` are
+    dropped; the rest of the row keeps its spacing."""
+    if line is None or line.is_empty or not recipe.species or not line.length > 0:
+        return _EMPTY
+    rng = np.random.default_rng(seed)
+    length = float(line.length)
+    count = int(length / recipe.gap_m * (1.0 + recipe.gap_jitter)) + 2
+    gaps = recipe.gap_m * rng.uniform(
+        1.0 - recipe.gap_jitter, 1.0 + recipe.gap_jitter, count
+    )
+    along = rng.uniform(0.0, recipe.gap_m) + np.concatenate([[0.0], np.cumsum(gaps)])
+    along = along[along <= length]
+    if not along.size:
+        along = np.array([length / 2.0])
+    side = rng.uniform(-recipe.offset_m, recipe.offset_m, along.size)
+
+    import shapely
+    here = shapely.line_interpolate_point(line, along)
+    ahead = shapely.line_interpolate_point(line, np.minimum(along + 0.5, length))
+    behind = shapely.line_interpolate_point(line, np.maximum(along - 0.5, 0.0))
+    px, pz = shapely.get_x(here), shapely.get_y(here)
+    dx = shapely.get_x(ahead) - shapely.get_x(behind)
+    dz = shapely.get_y(ahead) - shapely.get_y(behind)
+    norm = np.hypot(dx, dz)
+    norm[norm == 0] = 1.0
+    x = px - dz / norm * side
+    z = pz + dx / norm * side
+    x, z = _clear_of(x, z, blocked, keep_off)
+    return _stand(x, z, recipe.species, heights, rng)
+
+
+def plant_points(
+    xs,
+    zs,
+    species,
+    heights: Optional[TerrainHeights],
+    seed: int,
+    blocked=None,
+    keep_off: Optional[GroundMask] = None,
+) -> PlantedForest:
+    """One object at each mapped point (a single tree), unless the point is
+    in ``blocked`` or on ``keep_off``."""
+    x = np.asarray(xs, dtype=np.float64)
+    z = np.asarray(zs, dtype=np.float64)
+    rng = np.random.default_rng(seed)
+    x, z = _clear_of(x, z, blocked, keep_off)
+    return _stand(x, z, species, heights, rng)
 
 
 def render_trees(
@@ -300,3 +380,45 @@ def render_trees(
         lines.append(f"{indent} }}")
     lines.append(f"{indent}}}")
     return lines
+
+
+def plant_rows(
+    area,
+    species,
+    row_gap_m: float,
+    tree_gap_m: float,
+    jitter_m: float,
+    heights: Optional[TerrainHeights],
+    seed: int,
+    keep_off: Optional[GroundMask] = None,
+) -> PlantedForest:
+    """Plant ``area`` (an orchard, already without its clear ground) in
+    rows ``row_gap_m`` apart, ``tree_gap_m`` between trees in a row, each
+    tree moved by up to ``jitter_m``. The rows run along the long side of
+    the area's minimum rotated rectangle, as orchards are laid out."""
+    import shapely
+
+    if area is None or area.is_empty or not species or row_gap_m <= 0 or tree_gap_m <= 0:
+        return _EMPTY
+    rng = np.random.default_rng(seed)
+    rect = area.minimum_rotated_rectangle
+    corners = np.asarray(rect.exterior.coords)[:4]
+    edges = np.diff(np.vstack([corners, corners[:1]]), axis=0)
+    long_edge = edges[int(np.argmax(np.hypot(edges[:, 0], edges[:, 1])))]
+    angle = math.atan2(long_edge[1], long_edge[0])
+    ux, uz = math.cos(angle), math.sin(angle)       # along the rows
+    vx, vz = -uz, ux                               # across them
+    cx, cz = area.centroid.x, area.centroid.y
+    reach = math.hypot(*np.ptp(corners, axis=0)) / 2 + max(row_gap_m, tree_gap_m)
+    a = np.arange(-reach, reach + 1e-9, tree_gap_m) + rng.uniform(0, tree_gap_m)
+    b = np.arange(-reach, reach + 1e-9, row_gap_m) + rng.uniform(0, row_gap_m)
+    aa, bb = np.meshgrid(a, b)
+    x = cx + aa.ravel() * ux + bb.ravel() * vx
+    z = cz + aa.ravel() * uz + bb.ravel() * vz
+    if jitter_m > 0:
+        x = x + rng.uniform(-jitter_m, jitter_m, x.size)
+        z = z + rng.uniform(-jitter_m, jitter_m, z.size)
+    inside = shapely.contains_xy(area, x, z)
+    x, z = x[inside], z[inside]
+    x, z = _clear_of(x, z, None, keep_off)
+    return _stand(x, z, species, heights, rng)

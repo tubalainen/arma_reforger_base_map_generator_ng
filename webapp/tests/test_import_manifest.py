@@ -296,10 +296,16 @@ def _forests() -> list[dict]:
 
 
 @pytest.fixture
-def generated():
-    """Run the roads layer, then build the manifest from the same generator."""
+def generated(monkeypatch):
+    """Run the roads layer, then build the manifest from the same generator.
+
+    Since #316 every forest type has a generator; scrub is taken out of
+    the table here so the fixture still has an outline to tell apart."""
+    import config.forests as forests
     from services.enfusion_project_generator import EnfusionProjectGenerator
     from services.import_manifest import build_import_manifest
+
+    monkeypatch.delitem(forests.KNOWN_FOREST_PREFABS, "scrub")
 
     metadata = _metadata()
     gen = EnfusionProjectGenerator(

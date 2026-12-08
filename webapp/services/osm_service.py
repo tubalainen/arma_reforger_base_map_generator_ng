@@ -129,7 +129,16 @@ CATEGORY_SELECTORS: dict[str, list[str]] = {
         'relation["landuse"="forest"];',
         'way["natural"="scrub"];',
         'way["natural"="heath"];',
+        'relation["natural"="scrub"];',
+        'relation["natural"="heath"];',
+    ],
+    # Trees that are not a forest (#316): single trees, tree rows and hedges.
+    # Points and lines, kept apart from the forest polygons that the surface
+    # masks and the forest splines read.
+    "trees": [
+        'node["natural"="tree"];',
         'way["natural"="tree_row"];',
+        'way["barrier"="hedge"];',
     ],
     "buildings": [
         'way["building"];',
@@ -177,9 +186,16 @@ def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
         return False
 
     if category == "forests":
-        if elem_type in ("way", "relation") and (natural == "wood" or landuse == "forest"):
-            return True
-        return elem_type == "way" and natural in ("scrub", "heath", "tree_row")
+        return elem_type in ("way", "relation") and (
+            natural in ("wood", "scrub", "heath") or landuse == "forest"
+        )
+
+    if category == "trees":
+        if elem_type == "node":
+            return natural == "tree"
+        return elem_type == "way" and (
+            natural == "tree_row" or tags.get("barrier", "") == "hedge"
+        )
 
     if category == "buildings":
         return elem_type in ("way", "relation") and "building" in tags
@@ -847,6 +863,8 @@ def _process_water_elements(elements: list, dropped: Optional[list] = None) -> l
                     "natural": tags.get("natural", ""),
                     "waterway": tags.get("waterway", ""),
                     "intermittent": tags.get("intermittent", "no"),
+                    # #316: bog, marsh, swamp ... (empty when not mapped)
+                    "wetland": tags.get("wetland", ""),
                 },
             }
             features.append(feature)
@@ -866,6 +884,7 @@ def _process_water_elements(elements: list, dropped: Optional[list] = None) -> l
                         "water_type": water_type,
                         "name": tags.get("name", ""),
                         "natural": tags.get("natural", ""),
+                        "wetland": tags.get("wetland", ""),
                     },
                 }
                 features.append(feature)
@@ -1001,6 +1020,45 @@ def _process_area_elements(
     return features
 
 
+def _process_tree_elements(elements: list) -> list:
+    """Single trees, tree rows and hedges (#316) as GeoJSON.
+
+    A ``natural=tree`` node is a Point. A tree row or a hedge is a line, and
+    stays one even when the way is closed (a hedge around a garden): it is
+    planted along its length, never filled like an area.
+    """
+    features = []
+    for elem in elements:
+        tags = elem.get("tags", {}) or {}
+        if elem.get("type") == "node":
+            if tags.get("natural") != "tree" or "lat" not in elem or "lon" not in elem:
+                continue
+            geometry = {"type": "Point", "coordinates": [elem["lon"], elem["lat"]]}
+            kind = "tree"
+        elif elem.get("type") == "way" and "geometry" in elem:
+            coords = extract_coords_from_geometry(elem["geometry"])
+            if len(coords) < 2:
+                continue
+            geometry = {"type": "LineString", "coordinates": coords}
+            kind = "tree_row" if tags.get("natural") == "tree_row" else "hedge"
+        else:
+            continue
+        features.append({
+            "type": "Feature",
+            "geometry": geometry,
+            "properties": {
+                "osm_id": elem["id"],
+                "category": "trees",
+                "type": kind,
+                "leaf_type": tags.get("leaf_type", ""),
+                "genus": tags.get("genus", ""),
+                "species": tags.get("species", ""),
+                "name": tags.get("name", ""),
+            },
+        })
+    return features
+
+
 # ---------------------------------------------------------------------------
 # Category plumbing
 # ---------------------------------------------------------------------------
@@ -1018,6 +1076,7 @@ def _processor(category: str, dropped: Optional[list] = None):
         "forests": lambda els: _process_area_elements(els, "forest", dropped),
         "buildings": lambda els: _process_building_elements(els),
         "land_use": lambda els: _process_area_elements(els, "land_use", dropped),
+        "trees": lambda els: _process_tree_elements(els),
     }[category]
 
 
@@ -1028,6 +1087,7 @@ _CATEGORY_LOG = {
     "forests": ("type", "forest/woodland features", "Forests", "areas"),
     "buildings": ("building_type", "building footprints", "Buildings", "structures"),
     "land_use": ("type", "land use features", "Land use", "areas"),
+    "trees": ("type", "single trees, tree rows and hedges", "Trees", "features"),
 }
 
 
@@ -1065,13 +1125,13 @@ def _build_feature_collection(category: str, elements: list, job=None) -> dict:
         logger.info(
             f"Fetched {len(features)} {noun} across {len(counts)} types: {top_types}"
         )
-    elif category in ("water", "forests"):
+    elif category in ("water", "forests", "trees"):
         logger.info(f"Fetched {len(features)} {noun}: {counts}")
     else:
         logger.info(f"Fetched {len(features)} {noun}. Top types: {top_types}")
 
     if job:
-        source = counts if category in ("water", "forests") else top_types
+        source = counts if category in ("water", "forests", "trees") else top_types
         details = ", ".join(f"{k}: {v}" for k, v in list(source.items())[:5])
         job.add_log(f"✓ {job_label}: {len(features)} {job_noun} ({details})", "success")
 
@@ -1225,7 +1285,8 @@ async def fetch_all_features(bbox: dict, job=None, country: Optional[str] = None
         job.add_log(
             f"Fetched {counts['roads']} roads, {counts['water']} water features, "
             f"{counts['forests']} forests, {counts['buildings']} buildings, "
-            f"{counts['land_use']} land use areas",
+            f"{counts['land_use']} land use areas, "
+            f"{counts['trees']} single trees, tree rows and hedges",
             "success"
         )
 

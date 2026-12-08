@@ -382,7 +382,7 @@ async def step_fetch_osm(
 
     if job is not None:
         osm_label = _osm_source_label(job)
-        for category in ("roads", "buildings", "water", "forests", "land_use"):
+        for category in osm_data:
             job.feature_sources[category] = osm_label
 
     return osm_data
@@ -492,7 +492,11 @@ async def _fetch_features_sweden(
     lm_land_cover_task = fetch_lantmateriet_land_cover(bbox_tuple, job)
     # Roads and buildings come back from a single merged Overpass query, so
     # this costs one query slot rather than two competing ones (issue #168).
-    osm_task = fetch_categories(bbox, ["roads", "buildings"], job, overpass_endpoints)
+    # Single trees, tree rows and hedges (#316) are OSM everywhere: Marktäcke
+    # maps areas only.
+    osm_task = fetch_categories(
+        bbox, ["roads", "buildings", "trees"], job, overpass_endpoints
+    )
 
     lm_water, lm_land_cover, osm_features = await asyncio.gather(
         lm_water_task,
@@ -509,6 +513,7 @@ async def _fetch_features_sweden(
         osm_features = {}
     osm_roads = osm_features.get("roads")
     osm_buildings = osm_features.get("buildings")
+    osm_trees = osm_features.get("trees")
 
     result = {}
     sources: dict[str, str] = {}
@@ -521,6 +526,10 @@ async def _fetch_features_sweden(
     # --- Buildings: always OSM ---
     result["buildings"] = _safe_result(osm_buildings, "buildings", job)
     sources["buildings"] = osm_label
+
+    # --- Single trees, tree rows, hedges: always OSM ---
+    result["trees"] = _safe_result(osm_trees, "trees", job)
+    sources["trees"] = osm_label
 
     # --- Water: Lantmäteriet Hydrografi primary, OSM fallback ---
     if isinstance(lm_water, Exception) or lm_water is None:
@@ -2028,6 +2037,8 @@ async def _run_pipeline(job: MapGenerationJob):
             transformer=transformer,
             elevation_array=heightmap_result.get("_elevation_array"),
             forest_features=osm_data.get("forests"),
+            tree_features=osm_data.get("trees"),
+            land_use_features=osm_data.get("land_use"),
             water_features=osm_data.get("water"),
             building_data=features.get("buildings"),
             country_codes=country_info.get("countries", []),
