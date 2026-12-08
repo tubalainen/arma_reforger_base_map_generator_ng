@@ -168,9 +168,10 @@ def _split(reference: str) -> tuple[str, str]:
 def collect_config_references() -> dict[str, str | None]:
     """Every vanilla resource ``config/`` names, as ``{path: GUID or None}``.
 
-    ``None`` marks a path the generator names without a GUID (surface
-    materials, which the user picks in the Resource Browser, and prefabs
-    that are catalogued but not emitted). Such a path must still exist.
+    ``None`` marks a path the generator names without a GUID (the
+    alternative surface materials, which the user picks in the Resource
+    Browser, and prefabs that are catalogued but not emitted). Such a path
+    must still exist.
 
     Paths come out through the same functions the emitters use, so a
     reference that is built wrongly is caught as well as one that is typed
@@ -236,8 +237,9 @@ def collect_config_references() -> dict[str, str | None]:
         for kind in recipe.species:
             add(kind.path, kind.guid)
 
+    # #305: the mapped materials carry a GUID; the alternatives are paths only.
     for material in surface_material_paths():
-        add(material, None)
+        add(material, enfusion.SURFACE_MATERIAL_GUIDS.get(material))
 
     return refs
 

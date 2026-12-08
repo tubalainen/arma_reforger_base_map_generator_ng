@@ -614,6 +614,26 @@ class TestDerivedValues:
         assert "crop" in surfaces["skipped_surfaces"]
         assert "crop" not in listed, "a skipped surface must not be advertised as a mask"
 
+    def test_every_surface_names_a_vanilla_material_resource(self, generated):
+        """#305: a terrain can be built from the package alone only if each
+        surface carries the {GUID}path its material list needs."""
+        from tests import vanilla_resources as vr
+
+        surfaces = generated["manifest"]["surfaces"]
+        entries = [surfaces["default_layer"], *surfaces["masks"]]
+        assert len(entries) > 1, "fixture has one surface: the check would be vacuous"
+        assert len({e["surface"] for e in entries}) == len(entries)
+
+        snapshot = vr.load_snapshot()["resources"]
+        for entry in entries:
+            resource = entry["material_resource"]
+            match = re.fullmatch(r"\{([0-9A-F]{16})\}(.+\.emat)", resource or "")
+            assert match, f"{entry['surface']}: no material_resource ({resource!r})"
+            guid, path = match.groups()
+            assert snapshot.get(path) == guid, f"{entry['surface']}: {resource} is not vanilla"
+            # The same material as material_path, without the addon prefix.
+            assert entry["material_path"] == "ArmaReforger/" + path
+
     def test_verification_counts_match_the_body(self, generated):
         m = generated["manifest"]
         assert m["verification"]["expected_mask_count"] == len(m["surfaces"]["masks"])

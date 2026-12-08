@@ -181,6 +181,38 @@ SURFACE_MATERIAL_ALTERNATIVES = {
     ],
 }
 
+# Resource GUID of every material in SURFACE_MATERIAL_MAP (#305), keyed by the
+# path as the game resolves it: no "ArmaReforger/" prefix. A terrain's material
+# list (MATS in Terrain.terr) stores "{GUID}path"; a path without its GUID
+# resolves to nothing. tests/test_vanilla_resources.py checks every pair
+# against the game's resource database snapshot.
+SURFACE_MATERIAL_GUIDS: dict[str, str] = {
+    "Terrains/Common/Surfaces/Asphalt_01.emat": "37DC7E40C529A95A",
+    "Terrains/Common/Surfaces/BeachGrass_01.emat": "FA496A6CA63EEB3D",
+    "Terrains/Common/Surfaces/Crop_Field_01.emat": "07FC277559849F54",
+    "Terrains/Common/Surfaces/Dirt_01.emat": "B7455636ABA4F383",
+    "Terrains/Common/Surfaces/Dirt_02.emat": "E9AD7F7514297D8C",
+    "Terrains/Common/Surfaces/ForestDeciduous_01_Base.emat": "1D56AF99835B3D59",
+    "Terrains/Common/Surfaces/ForestPine_01_Base.emat": "B065B644DA70652D",
+    "Terrains/Common/Surfaces/Grass_01.emat": "5E80F5F438B08C00",
+    "Terrains/Common/Surfaces/Pebbles_01.emat": "40CBF63A64D1D184",
+    "Terrains/Common/Surfaces/Rock_01.emat": "F606AF5AE35A6C4C",
+}
+
+_SURFACE_MATERIAL_ADDON_PREFIX = "ArmaReforger/"
+
+
+def surface_material_resource(material_path: str | None) -> str | None:
+    """``{GUID}path.emat`` for a SURFACE_MATERIAL_MAP path, or None when the
+    GUID is not known: never a guessed reference."""
+    if not material_path:
+        return None
+    path = material_path
+    if path.startswith(_SURFACE_MATERIAL_ADDON_PREFIX):
+        path = path[len(_SURFACE_MATERIAL_ADDON_PREFIX):]
+    guid = SURFACE_MATERIAL_GUIDS.get(path)
+    return f"{{{guid}}}{path}" if guid else None
+
 def parse_grid_string(value, default: tuple[int, int] = (0, 0)) -> tuple[int, int]:
     """
     Parse the ``"<x>x<z>"`` strings the pipeline uses for per-axis terrain

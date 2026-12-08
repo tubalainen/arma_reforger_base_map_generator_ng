@@ -25,9 +25,10 @@ Design rules, all of them load-bearing:
   ``metadata["enfusion_import"]`` carries.
 * **No invented resource references.** A prefab is quoted as ``{GUID}path``
   only where config already has the GUID; otherwise ``null``, because a bare
-  path silently resolves to nothing in Workbench. Surface materials are
-  ``.emat`` *paths* — config holds no GUIDs for them — so they live under a
-  key that says so.
+  path silently resolves to nothing in Workbench. Surface materials carry
+  both: ``material_path`` (the Resource Browser path) and, since #305,
+  ``material_resource`` (``{GUID}path.emat`` as a terrain's material list
+  stores it), ``null`` when config has no GUID for the material.
 
 A consumer must check ``schema_version`` and refuse a major version it does
 not know.
@@ -46,6 +47,7 @@ from config.enfusion import (
     SURFACE_BASE,
     SURFACE_LAYER_WEIGHT_BITS,
     SURFACE_MATERIAL_MAP,
+    surface_material_resource,
     ZERO_HEIGHT_TO_ENTITY_FRACTION,
     mask_import_order,
     parse_grid_string,
@@ -198,13 +200,19 @@ def build_import_manifest(
         masks.append({
             "order": order,
             "surface": surface,
-            # .emat resource PATH. config carries no GUIDs for surface
-            # materials, so this is deliberately not a {GUID}path reference.
+            # The Resource Browser path, and the {GUID}path reference a
+            # terrain's material list needs (#305).
             "material_path": SURFACE_MATERIAL_MAP.get(surface),
+            "material_resource": surface_material_resource(
+                SURFACE_MATERIAL_MAP.get(surface)
+            ),
             "mask": _in_sourcefiles(f"surface_{surface}.png"),
             "coverage_percent": _coverage_percent(coverage_per_surface, surface),
         })
 
+    default_material = SURFACE_MATERIAL_MAP.get(
+        default_surface, coverage.get("recommended_default_material")
+    )
     surfaces = {
         # Covers 100% of the terrain, applied with "Fill surface layer"
         # (SETUP_GUIDE Step 3.2). It is NOT one of `masks`: painting it from a
@@ -212,9 +220,8 @@ def build_import_manifest(
         # the dirt-type surfaces composite on top of it.
         "default_layer": {
             "surface": default_surface,
-            "material_path": SURFACE_MATERIAL_MAP.get(
-                default_surface, coverage.get("recommended_default_material")
-            ),
+            "material_path": default_material,
+            "material_resource": surface_material_resource(default_material),
             "mask": _in_sourcefiles(f"surface_{default_surface}.png"),
             "coverage_percent": _coverage_percent(coverage_per_surface, default_surface),
         },

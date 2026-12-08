@@ -111,6 +111,7 @@
           "properties": {
             "surface": { "type": "string" },
             "material_path": { "type": ["string", "null"] },
+            "material_resource": { "$ref": "#/$defs/materialResource" },
             "mask": { "oneOf": [{ "$ref": "#/$defs/packagePath" }, { "type": "null" }] },
             "coverage_percent": { "type": ["number", "null"] }
           }
@@ -128,9 +129,10 @@
               "order": { "type": "integer", "minimum": 1 },
               "surface": { "type": "string", "minLength": 1 },
               "material_path": {
-                "description": "An .emat resource PATH. Deliberately not a {GUID}path reference: config carries no GUIDs for surface materials.",
+                "description": "The .emat path as the Resource Browser shows it, with the addon name in front. For the {GUID}path reference see material_resource.",
                 "type": ["string", "null"]
               },
+              "material_resource": { "$ref": "#/$defs/materialResource" },
               "mask": { "$ref": "#/$defs/packagePath" },
               "coverage_percent": { "type": ["number", "null"] }
             }
@@ -266,6 +268,11 @@
     }
   },
   "$defs": {
+    "materialResource": {
+      "description": "The surface material as a terrain's material list stores it: {GUID}path.emat, the path as the game resolves it (no addon-name prefix). null when config has no GUID for the material.",
+      "type": ["string", "null"],
+      "pattern": "^\\{[0-9A-F]{16}\\}.+\\.emat$"
+    },
     "axisPairInt": {
       "description": "A per-axis value. Never collapse these to one number.",
       "type": "object",
