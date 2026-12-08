@@ -390,6 +390,14 @@ BUILDING_PAD_RING_PER_M = 4.0
 # covered 30 % of a town, so that most houses stood partly "on a road".
 BUILDING_PAD_STREET_HALF_WIDTH_PX = 1
 
+# Overlapping prefabs (issue #310, services.building_overlap). A building is
+# skipped when its placed box would share more than this part of the smaller
+# of two boxes with a building already kept; tagged or named buildings are
+# kept first, then the larger OSM footprint. The user chose 2 % on 2026-12-08
+# (no visible overlap) over 10 % and 25 %, which keep more buildings but
+# leave 13 % and 37 % of a French town's boxes overlapping a neighbour.
+BUILDING_OVERLAP_MAX_SHARE = 0.02
+
 
 def building_layer_y(path: str, terrain_altitude_m: float) -> float:
     """The Y to write in a building's layer ``coords`` (issue #306).
