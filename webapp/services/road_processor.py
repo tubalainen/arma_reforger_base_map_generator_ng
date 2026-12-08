@@ -21,8 +21,15 @@ from config import (
 )
 from config.roads import (
     PREFAB_SURFACE,
+    ROAD_ASPHALT_MAIN_MIN_WIDTH_M,
+    ROAD_ASPHALT_MAIN_PREFAB,
+    ROAD_ASPHALT_MINOR_PREFAB,
     ROAD_CLIP_MARGIN_M,
     ROAD_PREFAB_BY_CLASS,
+    road_built_width_m,
+    ROAD_DITCH_CLASSES,
+    ROAD_DITCH_COUNTRIES,
+    ROAD_DITCH_PROP,
     ROAD_SURFACE_PROP,
     ROAD_WIDTH_PROP,
     URBAN_LAND_USE_TYPES,
@@ -154,6 +161,70 @@ def get_width_class(width: float) -> str:
         return "narrow"
 
 
+def select_road_prefab(highway_type: str, surface: str, width: float) -> str:
+    """The generator prefab for a classified road.
+
+    The prefab follows the surface (#266). OSM_ROAD_TAGS picks the class of
+    road within a surface (motorway vs tertiary asphalt), but it holds one
+    static surface per highway type, so on its own it gave gravel roads an
+    asphalt mesh with dashed centre lines. Its choice is kept only when that
+    prefab paints the surface this road was classified as; otherwise the
+    prefab comes from (surface, width class).
+
+    And an asphalt prefab follows the width it builds (#317): a 12 m one only
+    for a road at least ``ROAD_ASPHALT_MAIN_MIN_WIDTH_M`` wide, an 8 m one for
+    anything narrower. That holds for a ``width`` or ``lanes`` tag too, not
+    only for the highway type's default.
+    """
+    prefab = ROAD_ENFUSION_PREFAB.get(highway_type)
+    if PREFAB_SURFACE.get(prefab) != surface:
+        prefab = ROAD_PREFAB_BY_CLASS.get((surface, get_width_class(width)))
+    # Snap to a known-good Atlas 2 prefab so we never write a fabricated
+    # name that fails to resolve in Workbench.
+    prefab = validate_road_prefab(prefab or "")
+    if PREFAB_SURFACE.get(prefab) == "asphalt":
+        is_main = road_built_width_m(prefab) >= ROAD_ASPHALT_MAIN_MIN_WIDTH_M
+        if width >= ROAD_ASPHALT_MAIN_MIN_WIDTH_M and not is_main:
+            prefab = ROAD_ASPHALT_MAIN_PREFAB
+        elif width < ROAD_ASPHALT_MAIN_MIN_WIDTH_M and is_main:
+            prefab = ROAD_ASPHALT_MINOR_PREFAB
+    return prefab
+
+
+def road_may_have_ditch(props: dict, country_code: str) -> bool:
+    """Whether a road may run between ditches (#332): a rural road class, on
+    the ground, on a map of a Nordic country.
+
+    Only the road's own tags and the map's country decide, and both are keys
+    the network merges roads by, so every road of the network agrees with
+    the ways it was made from. Where the ditch is actually cut (not in town,
+    not near a building, not beside water) is the road bed's business.
+    """
+    if (country_code or "").upper() not in ROAD_DITCH_COUNTRIES:
+        return False
+    if (props.get("highway") or "unclassified") not in ROAD_DITCH_CLASSES:
+        return False
+    for key in ("bridge", "tunnel"):
+        if props.get(key) not in (None, "", "no", False):
+            return False
+    return True
+
+
+def feature_built_width_m(feature: dict) -> float:
+    """Width of the road that will be built along a classified road feature.
+
+    Read by the heightmap's road bed and by the road paint, so the ground is
+    level and painted exactly as far as the road reaches. Needs the stamps of
+    :func:`classify_road_features`.
+    """
+    props = feature.get("properties") or {}
+    return road_built_width_m(select_road_prefab(
+        props.get("highway") or "unclassified",
+        props[ROAD_SURFACE_PROP],
+        float(props[ROAD_WIDTH_PROP]),
+    ))
+
+
 def _polygon_index(collection: Optional[dict], types: Optional[frozenset] = None):
     """STRtree over a collection's polygons, or None when there are none.
 
@@ -266,6 +337,7 @@ def classify_road_features(
             part_props = dict(props)
             part_props[ROAD_SURFACE_PROP] = surface
             part_props[ROAD_WIDTH_PROP] = width
+            part_props[ROAD_DITCH_PROP] = road_may_have_ditch(props, country_code)
             classified.append({
                 "type": "Feature",
                 "geometry": {"type": "LineString", "coordinates": part},
@@ -273,6 +345,34 @@ def classify_road_features(
             })
 
     return {**(road_features or {"type": "FeatureCollection"}), "features": classified}
+
+
+# Set on a FeatureCollection that `build_network` produced.
+ROAD_NETWORK_FLAG = "road_network_built"
+
+
+def build_network(
+    road_features: Optional[dict],
+    land_use: Optional[dict],
+    country_code: str,
+    forests: Optional[dict] = None,
+) -> dict:
+    """Classify the roads and stitch them into the network the splines use.
+
+    Returns a FeatureCollection of junction-to-junction roads (WGS84), each
+    stamped by :func:`classify_road_features`, flagged so :func:`process_roads`
+    does not build it a second time. The heightmap's road bed and the surface
+    masks rasterise this collection, and the splines are made from it, so all
+    three follow one geometry (#317).
+    """
+    classified = classify_road_features(road_features, land_use, country_code, forests)
+    features, stats = build_road_network(list(classified.get("features") or []))
+    return {
+        "type": "FeatureCollection",
+        "features": features,
+        ROAD_NETWORK_FLAG: True,
+        "topology_stats": stats,
+    }
 
 
 def process_roads(
@@ -312,7 +412,17 @@ def process_roads(
     # side-road ends onto the main road they join, and densify so the spline
     # has enough control points to follow the terrain. Runs before projection
     # so every point gets a real DEM elevation downstream.
-    source_features, topo_stats = build_road_network(road_features["features"])
+    #
+    # The pipeline does this once, before the heightmap (`build_network`), so
+    # the road bed, the road paint and these splines are all cut along the
+    # same lines (#317); a collection that already went through it is used as
+    # it is. Snapping can move a side road's end by up to 12 m, which is more
+    # than any bed is wide.
+    if road_features.get(ROAD_NETWORK_FLAG):
+        source_features = road_features["features"]
+        topo_stats = road_features.get("topology_stats") or {}
+    else:
+        source_features, topo_stats = build_road_network(road_features["features"])
     if job and topo_stats.get("merged_roads"):
         job.add_log(
             f"Road topology: {topo_stats['input_ways']} OSM ways → "
@@ -342,20 +452,7 @@ def process_roads(
         # (#265) — never inferred again here.
         surface = props[ROAD_SURFACE_PROP]
         width = props[ROAD_WIDTH_PROP]
-        width_class = get_width_class(width)
-
-        # The prefab follows the surface (#266). OSM_ROAD_TAGS picks the class
-        # of road within a surface (motorway vs tertiary asphalt), but it holds
-        # one static surface per highway type, so on its own it gave gravel
-        # roads an asphalt mesh with dashed centre lines. Keep its choice only
-        # when that prefab paints the surface this road was classified as;
-        # otherwise pick by (surface, width class).
-        prefab = ROAD_ENFUSION_PREFAB.get(highway_type)
-        if PREFAB_SURFACE.get(prefab) != surface:
-            prefab = ROAD_PREFAB_BY_CLASS.get((surface, width_class))
-        # Snap to a known-good Atlas 2 prefab so we never write a fabricated
-        # name that fails to resolve in Workbench.
-        prefab = validate_road_prefab(prefab or "")
+        prefab = select_road_prefab(highway_type, surface, width)
 
         # Convert coordinates to spline control points
         spline_points = []
@@ -372,6 +469,9 @@ def process_roads(
             "highway_type": highway_type,
             "surface": surface,
             "width_m": width,
+            # What the generator builds, which is what the heightmap's road
+            # bed and the road paint were made for (#317).
+            "built_width_m": road_built_width_m(prefab),
             "is_bridge": is_bridge,
             "is_tunnel": is_tunnel,
             "enfusion_prefab": prefab,

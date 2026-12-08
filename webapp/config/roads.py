@@ -179,21 +179,26 @@ def fully_qualified_road_prefab(prefab_name: str) -> str | None:
 # urban context), and this row's prefab is used only when it paints that
 # surface. Otherwise ROAD_PREFAB_BY_CLASS picks one that does (#266).
 OSM_ROAD_TAGS: dict[str, dict] = {
-    # --- Motorway / trunk: widest asphalt ---
-    "motorway":      {"width": 14,  "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_03"},
+    # The asphalt prefab follows the width the generator builds (#317,
+    # ROAD_PREFAB_GEOMETRY): the two 12 m prefabs only for roads at least
+    # ROAD_ASPHALT_MAIN_MIN_WIDTH_M wide, an 8 m one for everything narrower.
+    # Before #317 a 5 m residential street got the 12 m road and a 14 m
+    # motorway the 8 m one.
+    # --- Motorway / trunk: the 12 m road with a centre line ---
+    "motorway":      {"width": 14,  "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_DashedLine"},
     "motorway_link": {"width": 8,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_02"},
-    "trunk":         {"width": 10,  "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_02"},
+    "trunk":         {"width": 10,  "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_DashedLine"},
     "trunk_link":    {"width": 7,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_02"},
-    # --- Primary / secondary: standard 2-lane asphalt ---
+    # --- Primary / secondary / tertiary: 8 m asphalt ---
     "primary":       {"width": 8,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_02"},
-    "primary_link":  {"width": 6,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01"},
-    "secondary":     {"width": 7,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01"},
+    "primary_link":  {"width": 6,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_02"},
+    "secondary":     {"width": 7,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_02"},
     "secondary_link": {"width": 5,  "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
-    "tertiary":      {"width": 6,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01"},
+    "tertiary":      {"width": 6,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
     "tertiary_link": {"width": 5,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
-    # --- Residential / small urban: dashed-line variant ---
-    "residential":   {"width": 5,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_DashedLine"},
-    "unclassified":  {"width": 4,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_DashedLine"},
+    # --- Residential / small urban: 8 m asphalt, no centre line ---
+    "residential":   {"width": 5,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
+    "unclassified":  {"width": 4,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
     # --- Service / narrow: narrow asphalt ---
     "service":       {"width": 3.5, "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
     "living_street": {"width": 4,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
@@ -261,7 +266,7 @@ ROAD_CLIP_MARGIN_M: float = 1.0
 # Narrow gravel (< 4 m) stays on the trail.
 ROAD_PREFAB_BY_CLASS: dict[tuple[str, str], str] = {
     ("asphalt", "wide"):    "RG_Road_Asphalt_E_03",
-    ("asphalt", "medium"):  "RG_Road_Asphalt_E_01",
+    ("asphalt", "medium"):  "RG_Road_Asphalt_E_01_Narrow",
     ("asphalt", "narrow"):  "RG_Road_Asphalt_E_01_Narrow",
     ("gravel", "wide"):     "RG_Road_Forest_01",
     ("gravel", "medium"):   "RG_Road_Forest_01",
@@ -422,4 +427,203 @@ ROAD_MAX_DENSIFIED_POINTS = 5000
 # from the chord stay inside these bounds — the vertical term is what keeps the
 # spline on the ground.
 ROAD_HORIZONTAL_TOLERANCE_M = 1.0
-ROAD_VERTICAL_TOLERANCE_M = 0.25
+# 5 cm, not the 25 cm it was until #317: the heightmap now carries a road bed
+# at the spline's height, and a spline allowed to leave it by 25 cm lies under
+# the ground it was levelled into. The terrain's own height step is 1/32 m.
+ROAD_VERTICAL_TOLERANCE_M = 0.05
+
+
+# ---------------------------------------------------------------------------
+# What the road generator builds (#317)
+# ---------------------------------------------------------------------------
+# Read from the base game's generator prefabs, not from OSM and not from memory:
+# data007.pak, Prefabs/WEGenerators/Roads/**/RG_*.et, game 1.9.0.37.
+#
+#   width     `RoadWidth`. The generator hands it to the RoadEntity it builds:
+#             the street Workbench built from RG_Road_Asphalt_E_01_DashedLine
+#             was saved with `Width 12` although the prefab's own nested
+#             RoadEntity says 8 (ENFUSION_CONTRACT 11.21). This is the width
+#             of the road that exists in the world, whatever OSM says.
+#   falloff   `RoadFalloffWidth`, the distance over which the engine blends its
+#             own terrain adjustment back to the natural ground.
+#   priority  `AdjustHeightMapPriority`. Recorded, not used yet.
+#
+# The engine levels the terrain to the road only when the road is regenerated
+# in the editor. A scripted build changes no terrain tile (11.22), so the
+# heightmap has to arrive with the bed already in it (services/road_bed.py),
+# and the surface masks with the road painted at this width.
+ROAD_PREFAB_GEOMETRY: dict[str, dict[str, float]] = {
+    "RG_Road_Asphalt_E_01":            {"width": 12.0, "falloff": 2.0, "priority": 50},
+    "RG_Road_Asphalt_E_01_DashedLine": {"width": 12.0, "falloff": 2.0, "priority": 50},
+    "RG_Road_Asphalt_E_01_Narrow":     {"width": 8.0,  "falloff": 2.0, "priority": 50},
+    "RG_Road_Asphalt_E_02":            {"width": 8.0,  "falloff": 4.0, "priority": 47},
+    "RG_Road_Asphalt_E_03":            {"width": 8.0,  "falloff": 2.0, "priority": 46},
+    "RG_Road_Cobblestone_01":          {"width": 8.0,  "falloff": 4.0, "priority": 51},
+    "RG_Road_Dirt_01":                 {"width": 4.0,  "falloff": 4.0, "priority": 45},
+    "RG_Road_Dirt_02":                 {"width": 4.5,  "falloff": 4.0, "priority": 46},
+    "RG_Road_Forest_01":               {"width": 4.5,  "falloff": 4.0, "priority": 46},
+    "RG_TrailDirt_01":                 {"width": 1.75, "falloff": 2.2, "priority": 30},
+    "RG_TrailGravel_01":               {"width": 1.75, "falloff": 2.2, "priority": 29},
+}
+
+_unmeasured = KNOWN_ROAD_PREFABS - ROAD_PREFAB_GEOMETRY.keys()
+if _unmeasured:  # pragma: no cover - a config error, caught at import
+    raise RuntimeError(
+        f"Road prefabs without a measured width: {sorted(_unmeasured)}. "
+        f"Read RoadWidth from the prefab and add it to ROAD_PREFAB_GEOMETRY."
+    )
+
+# An asphalt road gets one of the two 12 m prefabs only when it is at least
+# this wide; anything narrower gets an 8 m one. The base game has no asphalt
+# generator narrower than 8 m.
+ROAD_ASPHALT_MAIN_MIN_WIDTH_M = 10.0
+ROAD_ASPHALT_MAIN_PREFAB = "RG_Road_Asphalt_E_01_DashedLine"
+ROAD_ASPHALT_MINOR_PREFAB = "RG_Road_Asphalt_E_01_Narrow"
+
+
+def road_built_width_m(prefab_name: str) -> float:
+    """Width in metres of the road the generator ``prefab_name`` builds."""
+    return ROAD_PREFAB_GEOMETRY[validate_road_prefab(prefab_name)]["width"]
+
+
+# --- The road bed in the heightmap (services/road_bed.py, #317) -------------
+#
+# The control is the one street Workbench itself levelled on the reference
+# map: terrain equal to the road's height to within one height step, flat to
+# 6-7 m from the centre line of a 12 m road, natural again by about 11 m.
+#
+# Flat beyond the road's edge by this much. The terrain is a 2 m grid of
+# triangles, so the vertex one cell outside the road still shapes the ground
+# under its edge; and the spline may leave the surveyed centre line by
+# ROAD_HORIZONTAL_TOLERANCE_M.
+ROAD_BED_MARGIN_M = 2.0
+# Beyond that the bed blends back to the natural ground over this distance.
+ROAD_BED_SHOULDER_M = 4.0
+# The bed's height along a road is the natural ground on its centre line,
+# smoothed along that road with a Gaussian of this sigma.
+ROAD_BED_PROFILE_SIGMA_M = 5.0
+# Roads that meet at a junction get one height there, the most important
+# road's. A lesser road is eased from that height back to its own over this
+# distance along itself.
+ROAD_BED_JUNCTION_BLEND_M = 15.0
+# The bed keeps this far from water (and its banks) before it has full
+# strength, so a road meets a carved stream without a step. Bridges are not built yet.
+ROAD_BED_WATER_FEATHER_M = 6.0
+
+# --- Ditches beside rural roads (services/road_bed.py, #332) -----------------
+#
+# Rural roads in the Nordic countries run between ditches. The ditch is cut
+# into the heightmap before the beds are laid, so every road that crosses it
+# fills it again (a driveway or a junction), and its profile starts at the
+# edge of the road's level bed (ROAD_BED_MARGIN_M beyond the built width):
+#
+#   bed (level) | inner slope | bottom | outer slope | natural ground
+#
+# Set by the road classifier on every road that may have a ditch; the bed
+# reads only this, never the country or the class again.
+ROAD_DITCH_PROP = "ditch"
+# Primary countries whose maps get ditches.
+ROAD_DITCH_COUNTRIES: tuple[str, ...] = ("SE", "NO", "DK", "FI")
+# Road classes that get one. Not links (an interchange is not a ditch), not
+# service ways (a driveway or a yard), not paths, footways or cycleways.
+ROAD_DITCH_CLASSES: tuple[str, ...] = (
+    "motorway", "trunk", "primary", "secondary", "tertiary",
+    "unclassified", "residential", "track",
+)
+# The bottom lies this far below the lower of the road and the natural ground
+# beside it. 1.2 m from v1.26 on (#337): the owner found the 0.6 m of v1.24.0
+# too shallow, and picked 1.2 m from street-level pictures of the same map at
+# 0.6, 0.9 and 1.2 m. With the 3 m inner run that is an inner slope of 1:2.5.
+ROAD_DITCH_DEPTH_M = 1.2
+# The depth follows the land (#337, the owner's choice): it is the typical
+# depth, moved per station along the road and kept within
+# ROAD_DITCH_DEPTH_RANGE_M, then smoothed along the road over
+# ROAD_DITCH_DEPTH_SMOOTH_M so it never steps.
+ROAD_DITCH_DEPTH_RANGE_M: tuple[float, float] = (0.8, 1.6)
+ROAD_DITCH_DEPTH_SMOOTH_M = 10.0
+# Deeper in a hollow, where water gathers; shallower on a crest. The relief
+# is the road's natural ground against the mean of the land on rings this far
+# round it; each metre of it moves the depth by the gain, at most by the cap.
+ROAD_DITCH_RELIEF_RINGS_M: tuple[float, ...] = (25.0, 50.0)
+ROAD_DITCH_RELIEF_GAIN = 0.15
+ROAD_DITCH_RELIEF_CAP_M = 0.3
+# Shallower where the road climbs or falls steeply along its length (the water
+# runs off along it): nothing below the first grade, the full cut at the second.
+ROAD_DITCH_GRADE_FULL = 0.02
+ROAD_DITCH_GRADE_SHALLOW = 0.08
+ROAD_DITCH_GRADE_CUT_M = 0.3
+# And a little irregular, so no ditch looks drawn with a ruler: two slow waves
+# along the road, their lengths drawn from this range, together at most this
+# much either way. Seeded by the road, like the entrances.
+ROAD_DITCH_WOBBLE_M = 0.15
+ROAD_DITCH_WOBBLE_WAVE_M: tuple[float, float] = (40.0, 120.0)
+# From the edge of the level bed down to the bottom. In place of the bed's
+# shoulder: the ditch is the road's way back to natural ground.
+ROAD_DITCH_INNER_M = 3.0
+# The bottom. Two metres, so that it holds at least one row of vertices
+# whatever the road's angle to the grid.
+ROAD_DITCH_BOTTOM_M = 2.0
+# From the bottom back up to natural ground.
+ROAD_DITCH_OUTER_M = 3.0
+# Across a slope steeper than this the ditch fades out, and is gone at the
+# second: the outer slope would become a cliff. The bed's shoulder stays.
+ROAD_DITCH_SLOPE_FULL = 0.15
+ROAD_DITCH_SLOPE_NONE = 0.25
+# No ditch this close to a building, nor in urban land use or on bare rock.
+ROAD_DITCH_BUILDING_CLEAR_M = 10.0
+ROAD_DITCH_NO_LAND_USE: tuple[str, ...] = (
+    "residential", "industrial", "commercial", "retail", "bare_rock", "scree",
+)
+# Where a ditch reaches one of those, or water, it gets shallower over this
+# distance instead of ending in a wall.
+ROAD_DITCH_FADE_M = 8.0
+# Field and forest entrances: the ditch is crossed where a tractor or a
+# forest machine leaves the road, mostly where no way is mapped. On each side
+# of a road, one every ROAD_DITCH_CROSSING_EVERY_M (drawn at random between
+# the two, the same for the same road on every run). The ditch is filled
+# over ROAD_DITCH_CROSSING_WIDTH_M and comes back over ROAD_DITCH_CROSSING_RAMP_M
+# to each side. Crossings at mapped junctions come on top: there the
+# crossing road's bed fills the ditch.
+ROAD_DITCH_CROSSING_EVERY_M: tuple[float, float] = (80.0, 250.0)
+ROAD_DITCH_CROSSING_WIDTH_M = 6.0
+# The fill's ends slope down into the ditch over this distance (about 1:1.25
+# for a 1.2 m ditch, as a field entrance is built). Was 3.0 in v1.24.0; the
+# pipe under it (#334) shows its mouth where the end is steep.
+ROAD_DITCH_CROSSING_RAMP_M = 1.5
+# A cell counts as ditch (and keeps its trees off) where it lies this much
+# below the bed's own shoulder would have left it.
+ROAD_DITCH_MIN_CUT_M = 0.15
+
+# Culverts (#334): a concrete pipe under each end of a field or forest
+# entrance, lying along the ditch on its bottom, its mouth just past the toe
+# of the fill. The base game's only culvert (Culvert_01_small) is a 3.2 m
+# headwall that needs about 1.5 m of drop; a 1.2 m ditch takes this pipe.
+# Measured in Workbench 1.9.0.42 (workbench/sfp/pipe_measured.jsonl):
+# GenericEntity, absolute Y (not RELATIVE_Y), local AABB X -1.975..2.025,
+# Y 0..0.685, Z -0.344..0.341: 4 m long along X, origin at its bottom. It is
+# a destructible prop with a replication component, not a static structure.
+ROAD_CULVERT_PREFAB = "Prefabs/Props/Construction/ConcretePipe/ConcretePipe_01_Long.et"
+ROAD_CULVERT_PREFAB_GUID = "6720CD0D5B7B7768"
+ROAD_CULVERT_PREFAB_CLASS = "GenericEntity"
+ROAD_CULVERT_LENGTH_M = 4.0
+ROAD_CULVERT_DIAMETER_M = 0.685
+# The box's centre lies this far along local +X from the origin.
+ROAD_CULVERT_CENTRE_X_M = 0.025
+# The pipe's bottom lies at least this far below the ditch bottom at its
+# mouth (an invert is set into the bed, not on it), and deeper where the fill
+# would not cover its other end by ROAD_CULVERT_COVER_M (where a ditch is
+# shallow, a 0.685 m pipe has little room). Never more than half the mouth is
+# buried.
+ROAD_CULVERT_SINK_M = 0.15
+ROAD_CULVERT_COVER_M = 0.05
+# The mouth stands this far out past the toe of the fill: where the ditch has
+# its full depth again (measured on the 2 m grid: about 1.5 m past the toe).
+ROAD_CULVERT_MOUTH_OUT_M = 1.0
+# Only where the ditch is really there beyond the entrance: the ground at the
+# ditch bottom, a little past the mouth, at least this far below the road.
+ROAD_CULVERT_MIN_DITCH_M = 0.4
+
+# Road paint (services/surface_mask_generator.py): full weight across the
+# built width, then one cell of fade *outside* it. The fade used to run two
+# cells inwards, which left a 5 m street without a single full-weight cell.
+ROAD_PAINT_FADE_PX = 1

@@ -92,6 +92,7 @@ def build_import_manifest(
     map_name: str,
     metadata: dict,
     road_splines: Optional[list] = None,
+    forest_splines: Optional[list] = None,
 ) -> dict:
     """
     Build the import manifest for one generated map.
@@ -109,6 +110,9 @@ def build_import_manifest(
             ``SplineShapeEntity`` actually written to ``roads.layer``. Omitted
             or empty means no road splines were emitted, which is a legitimate
             outcome for an area with no mapped roads.
+        forest_splines: ``EnfusionProjectGenerator.forest_splines`` — one
+            entry per forest spline written to ``vegetation.layer``, with
+            the generator it carries (or null).
 
     Returns:
         The manifest as a JSON-serialisable dict.
@@ -251,6 +255,27 @@ def build_import_manifest(
         "splines": splines,
     }
 
+    # --- forests (#308) ----------------------------------------------------
+    # A forest spline carries its generator, and since #308 the trees too,
+    # written under the generator the way Workbench saves a built forest.
+    # `trees_in_layer` and `tree_count` come from the count that reached
+    # the layer, never from the intention: a run whose planting step did
+    # not run says false and 0, and its generators are empty.
+    forest_list = list(forest_splines or [])
+    tree_count = sum(int(f.get("tree_count") or 0) for f in forest_list)
+    forest_trees = metadata.get("forest_trees") or {}
+    forests = {
+        "generator_entity_class": "ForestGeneratorEntity",
+        "layer": f"Worlds/{map_name}_Layers/vegetation.layer",
+        "spline_count": len(forest_list),
+        "generator_count": sum(1 for f in forest_list if f.get("generator_fq")),
+        "trees_in_layer": tree_count > 0,
+        "tree_entity_class": forest_trees.get("entity_class") or "Tree",
+        "tree_count": tree_count,
+        "tree_density_factor": forest_trees.get("density_factor", 1.0),
+        "splines": forest_list,
+    }
+
     # --- Workshop addons the project needs (#309) --------------------------
     # Filled by the pipeline from what the project generator wrote. An
     # importer must have each of these installed before it opens the
@@ -279,6 +304,9 @@ def build_import_manifest(
         # but is filled, so the PNG count on disk is this plus one.
         "expected_mask_count": len(masks),
         "expected_road_spline_count": len(splines),
+        "expected_forest_spline_count": forests["spline_count"],
+        "expected_forest_generator_count": forests["generator_count"],
+        "expected_tree_count": tree_count,
         "min_elevation_m": elev.get("min_elevation_m"),
         "max_elevation_m": elev.get("max_elevation_m"),
     }
@@ -325,6 +353,7 @@ def build_import_manifest(
         "surfaces": surfaces,
         "satellite": satellite_block,
         "roads": roads,
+        "forests": forests,
         "verification": verification,
         "navmesh": navmesh,
     }
@@ -335,6 +364,7 @@ def write_import_manifest(
     map_name: str,
     metadata: dict,
     road_splines: Optional[list] = None,
+    forest_splines: Optional[list] = None,
 ) -> Optional[Path]:
     """
     Write ``import_manifest.json`` to the project root.
@@ -348,7 +378,9 @@ def write_import_manifest(
     import json
 
     try:
-        manifest = build_import_manifest(map_name, metadata, road_splines)
+        manifest = build_import_manifest(
+            map_name, metadata, road_splines, forest_splines,
+        )
         path = Path(output_dir) / IMPORT_MANIFEST_FILENAME
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(manifest, fh, indent=2, ensure_ascii=False)

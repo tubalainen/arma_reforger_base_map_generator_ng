@@ -265,6 +265,51 @@ async def step_fetch_elevation(
     return result
 
 
+def note_forest_trees(job, metadata: dict, summary: dict) -> None:
+    """Record what the project generator planted (#308) and flag the job
+    when it is not what a clean run gives.
+
+    ``summary`` is ``EnfusionProjectGenerator.tree_summary()``. Two
+    outcomes are degradations: the planting step did not run, and the map
+    was over its tree budget so every forest was thinned. Both are raised
+    after the metadata took its copy of the job's degradations, so that
+    copy is refreshed here: SETUP_GUIDE.md is written from the metadata.
+    """
+    from services.degraded_run import mark
+
+    metadata["forest_trees"] = dict(summary)
+    if summary.get("not_planted_reason"):
+        mark(job, "trees_not_planted")
+    elif float(summary.get("density_factor") or 1.0) < 1.0:
+        mark(
+            job, "trees_thinned",
+            share=f"{summary['density_factor']:.0%}",
+            limit=f"{int(summary.get('max_objects') or 0):,}".replace(",", " "),
+        )
+    entries = getattr(job, "degradations", None)
+    if isinstance(entries, list):
+        metadata["degraded_run"] = list(entries)
+
+
+def note_culverts(job, metadata: dict, summary: dict) -> None:
+    """Record the pipes laid under the ditch entrances (#334), and flag the
+    job when placing them failed.
+
+    Like ``note_forest_trees`` it refreshes the metadata's copy of the job's
+    degradations, which SETUP_GUIDE.md is written from.
+    """
+    from services.degraded_run import mark
+
+    if not summary.get("entrances") and not summary.get("failed"):
+        return
+    metadata["culverts"] = dict(summary)
+    if summary.get("failed"):
+        mark(job, "culverts_unavailable")
+    entries = getattr(job, "degradations", None)
+    if isinstance(entries, list):
+        metadata["degraded_run"] = list(entries)
+
+
 def note_elevation_fallback(job, elevation_result: dict) -> None:
     """Flag the job when the country's national elevation model did not serve it.
 
@@ -535,6 +580,7 @@ def step_generate_heightmap(
         output_dir=output_dir,
         job=job,
         building_features=building_features,
+        land_use_features=osm_data.get("land_use"),
     )
 
 
@@ -543,26 +589,29 @@ def step_classify_roads(
     primary_country: str,
     job: Optional[MapGenerationJob] = None,
 ) -> dict:
-    """Step 4b: classify every road once, for both the masks and the splines.
+    """Step 3b: classify every road once and build the road network, for the
+    heightmap, the masks and the splines.
 
-    Returns a copy of ``osm_data`` whose ``roads`` carry the stamped surface and
-    width (#265). Done here, once and in WGS84, rather than inside each consumer:
-    the masks see the roads projected to the terrain CRS and the splines see them
-    stitched into junction-to-junction roads, so two independent classifications
-    could still disagree on a road's midpoint. ``osm_data`` itself is left as
+    Returns a copy of ``osm_data`` whose ``roads`` are the network the splines
+    are made from: classified (the stamped surface and width, #265), stitched
+    into junction-to-junction roads, side-road ends snapped onto the road they
+    join, densified. Done here, once and in WGS84, rather than inside each
+    consumer: the heightmap levels the ground under these lines, the masks
+    paint them and the splines follow them, so the three cannot disagree about
+    where a road runs or how wide it is (#317). ``osm_data`` itself is left as
     fetched, so the stamp never reaches ``features.json``.
     """
-    from services.road_processor import classify_road_features
+    from services.road_processor import build_network
 
-    roads = classify_road_features(
+    roads = build_network(
         osm_data.get("roads") or {"type": "FeatureCollection", "features": []},
         osm_data.get("land_use"),
         primary_country,
         osm_data.get("forests"),
     )
     by_surface: dict[str, int] = {}
-    for feature in roads.get("features", []):
-        surface = feature["properties"]["inferred_surface"]
+    for feature in roads.get("features") or []:
+        surface = (feature.get("properties") or {}).get("inferred_surface")
         by_surface[surface] = by_surface.get(surface, 0) + 1
     logger.info(f"Road classification (one pass for masks and splines): {by_surface}")
     return {**osm_data, "roads": roads}
@@ -912,6 +961,8 @@ def build_metadata(
             # #309: how many buildings had the ground levelled under them,
             # and by how much. None when the step did not run.
             "building_pads": heightmap_result.get("building_pads"),
+            # #317: how much ground the road bed moved. None without a bed.
+            "road_bed": heightmap_result.get("road_bed"),
             # Encoding scale (round-trips the .asc); not user-facing.
             "height_scale": heightmap_result["height_scale"],
             # Value the user types into the New Terrain dialog (#142). Derived
@@ -1363,13 +1414,20 @@ async def _run_pipeline(job: MapGenerationJob):
         # target_size (heightmap pixels) was derived from the bbox in step 2.
         target_resolution = cell_size
 
+        # One road classification and one road network feed the heightmap's
+        # road bed (here), the masks (step 5) and the splines (step 8), so the
+        # ground is levelled and painted where the road is built (#265, #317).
+        road_osm_data = await asyncio.to_thread(
+            step_classify_roads, osm_data, primary_country, job,
+        )
+
         from services.heightmap_generator import ElevationTruncatedError
 
         try:
             heightmap_result = await asyncio.to_thread(
                 step_generate_heightmap,
                 dem_bytes=elevation_result["data"],
-                osm_data=osm_data,
+                osm_data=road_osm_data,
                 target_size=target_size,
                 target_resolution=target_resolution,
                 output_dir=output_dir,
@@ -1423,7 +1481,7 @@ async def _run_pipeline(job: MapGenerationJob):
                 heightmap_result = await asyncio.to_thread(
                     step_generate_heightmap,
                     dem_bytes=fallback_data,
-                    osm_data=osm_data,
+                    osm_data=road_osm_data,
                     target_size=target_size,
                     target_resolution=target_resolution,
                     output_dir=output_dir,
@@ -1482,12 +1540,8 @@ async def _run_pipeline(job: MapGenerationJob):
         hm_w, hm_h = (int(p) for p in hm_dims_str.split("x"))
         mask_dims = (hm_w - 1, hm_h - 1)
 
-        # One road classification feeds both the masks (here) and the splines
-        # (step 8), so a road's paint and its spline agree (#265).
-        road_osm_data = await asyncio.to_thread(
-            step_classify_roads, osm_data, primary_country, job,
-        )
-
+        # `road_osm_data` (classified before step 4) feeds the masks here and
+        # the splines in step 8, so a road's paint and its spline agree (#265).
         surface_result = await asyncio.to_thread(
             step_generate_surface_masks,
             elevation_array=heightmap_result["_elevation_array"],
@@ -1847,6 +1901,9 @@ async def _run_pipeline(job: MapGenerationJob):
             water_features=osm_data.get("water"),
             building_data=features.get("buildings"),
             country_codes=country_info.get("countries", []),
+            water_bed_mask=heightmap_result.get("_water_bed_mask"),
+            ditch_mask=heightmap_result.get("_ditch_mask"),
+            ditch_entrances=heightmap_result.get("_ditch_entrances"),
         )
         # generate_all is pure CPU + file IO (shapely unions, RDP, layer
         # writing) and used to run inline on the event loop. On a large map
@@ -1857,6 +1914,13 @@ async def _run_pipeline(job: MapGenerationJob):
         enfusion_files = await asyncio.to_thread(
             enfusion_gen.generate_all, output_dir, job=job
         )
+
+        # #308: what was planted, from the count written to the layer.
+        note_forest_trees(job, metadata, enfusion_gen.tree_summary())
+        # #334: the pipes under the ditch entrances.
+        note_culverts(job, metadata, enfusion_gen.culvert_summary())
+        with open(output_dir / "metadata.json", "w") as f:
+            json.dump(metadata, f, indent=2)
 
         # #309: the addons the written project depends on besides the base
         # game. Known only now: a dependency is added when, and only when, a
@@ -1907,11 +1971,13 @@ async def _run_pipeline(job: MapGenerationJob):
             sanitized_name,
             metadata,
             enfusion_gen.road_splines,
+            enfusion_gen.forest_splines,
         )
         if manifest_path:
             job.add_log(
                 f"Wrote import_manifest.json "
-                f"({len(enfusion_gen.road_splines)} road spline(s), schema v"
+                f"({len(enfusion_gen.road_splines)} road spline(s), "
+                f"{len(enfusion_gen.forest_splines)} forest spline(s), schema v"
                 f"{IMPORT_MANIFEST_SCHEMA_VERSION})",
                 "success",
             )

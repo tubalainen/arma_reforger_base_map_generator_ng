@@ -92,8 +92,12 @@ class _Gate:
     def __init__(self):
         self.release = threading.Event()
         self.entered = threading.Event()
+        self.threads: list[threading.Thread] = []
+        self._lock = threading.Lock()
 
     def block(self):
+        with self._lock:
+            self.threads.append(threading.current_thread())
         self.entered.set()
         self.release.wait(SAFETY_S)
 
@@ -102,8 +106,16 @@ class _Gate:
 def gate():
     g = _Gate()
     yield g
-    # Let the abandoned threads finish so they don't outlive the test.
+    # Let the abandoned threads finish, and wait until they have: one that
+    # is still on its way out runs its GDAL cleanup inside a later test, and
+    # the test that counts cleanups then counts one too many (seen in the
+    # image's run of PR #325).
     g.release.set()
+    for thread in g.threads:
+        thread.join(SAFETY_S)
+    assert not any(thread.is_alive() for thread in g.threads), (
+        "an abandoned GDAL thread outlived its test"
+    )
 
 
 class _Dataset:

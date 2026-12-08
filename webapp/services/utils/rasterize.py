@@ -26,6 +26,25 @@ from PIL import Image, ImageChops, ImageDraw
 from scipy import ndimage
 
 
+def feature_matches_tags(
+    feature: dict, filter_tags: dict[str, list[str]] | None,
+) -> bool:
+    """True when any ``{tag: [allowed values]}`` entry matches the feature's
+    properties, or when there is no filter.
+
+    The one definition of the tag filter: the masks use it to pick what
+    they rasterise, and callers that must agree with a mask (the forest
+    planter with the lake mask, #308) use it on the same features.
+    """
+    if not filter_tags:
+        return True
+    props = feature.get("properties", {}) or {}
+    return any(
+        props.get(tag_key, "") in allowed_values
+        for tag_key, allowed_values in filter_tags.items()
+    )
+
+
 def rasterize_features_to_mask(
     geojson: dict,
     width: int,
@@ -65,16 +84,8 @@ def rasterize_features_to_mask(
 
     for feature in geojson.get("features", []):
         # Apply tag filter
-        if filter_tags:
-            props = feature.get("properties", {})
-            match = False
-            for tag_key, allowed_values in filter_tags.items():
-                val = props.get(tag_key, "")
-                if val in allowed_values:
-                    match = True
-                    break
-            if not match:
-                continue
+        if not feature_matches_tags(feature, filter_tags):
+            continue
 
         geom = feature.get("geometry", {})
         geom_type = geom.get("type", "")

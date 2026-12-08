@@ -241,6 +241,7 @@ def _roads() -> list[dict]:
             "highway_type": "primary",
             "surface": "asphalt",
             "width_m": 6.0,
+            "built_width_m": 12.0,
             "is_bridge": False,
             "is_tunnel": False,
             "enfusion_prefab": "RG_Road_Asphalt_E_01",
@@ -276,6 +277,24 @@ def _roads() -> list[dict]:
     return [normal, too_short, out_of_bounds, long_road]
 
 
+def _forests() -> list[dict]:
+    """Three forests inside the 2560 x 1280 m fixture terrain, far enough
+    apart not to merge: two typed ones and a scrub patch, which is what
+    tells a generator from an outline."""
+    def square(x: float, z: float, **props) -> dict:
+        ring = [[x, z], [x + 0.4, z], [x + 0.4, z + 0.4], [x, z + 0.4], [x, z]]
+        return {
+            "type": "Feature",
+            "properties": props,
+            "geometry": {"type": "Polygon", "coordinates": [ring]},
+        }
+    return [
+        square(0.1, 0.1, leaf_type="needleleaved"),
+        square(0.9, 0.1, leaf_type="broadleaved"),
+        square(1.7, 0.1, type="scrub"),
+    ]
+
+
 @pytest.fixture
 def generated():
     """Run the roads layer, then build the manifest from the same generator."""
@@ -289,11 +308,18 @@ def generated():
         road_data={"roads": _roads()},
         transformer=_IdentityTransformer(),
         elevation_array=None,
+        forest_features={"type": "FeatureCollection", "features": _forests()},
     )
     gen._reset_naming_state()
     layer = gen._generate_roads_layer()
-    manifest = build_import_manifest("TestMap", metadata, gen.road_splines)
-    return {"gen": gen, "layer": layer, "manifest": manifest, "metadata": metadata}
+    vegetation = gen._generate_vegetation_layer()
+    manifest = build_import_manifest(
+        "TestMap", metadata, gen.road_splines, gen.forest_splines,
+    )
+    return {
+        "gen": gen, "layer": layer, "vegetation": vegetation,
+        "manifest": manifest, "metadata": metadata,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -393,6 +419,15 @@ class TestAgreesWithRoadsLayer:
             f"  only in layer:    {sorted(set(layer_names) - set(manifest_names))}"
         )
 
+    def test_every_spline_says_how_wide_it_is_built(self, generated):
+        """The heightmap is levelled and the mask painted for the road the
+        prefab builds, not for the OSM width (#317); a reader that checks one
+        against the other needs both, on every part of a chunked road too."""
+        splines = generated["manifest"]["roads"]["splines"]
+        assert splines
+        assert [s["built_width_m"] for s in splines] == [12.0] * len(splines)
+        assert {s["width_m"] for s in splines} == {6.0}
+
     def test_spline_names_are_unique(self, generated):
         names = [s["entity"] for s in generated["manifest"]["roads"]["splines"]]
         assert len(names) == len(set(names)), f"duplicate spline names: {names}"
@@ -422,6 +457,56 @@ class TestAgreesWithRoadsLayer:
 # ---------------------------------------------------------------------------
 # Agreement with SETUP_GUIDE.md — the drift this file exists to prevent
 # ---------------------------------------------------------------------------
+
+class TestAgreesWithVegetationLayer:
+    """#308: the forests block lists what vegetation.layer holds, and says
+    in a form a tool can read that the generators are empty."""
+
+    def test_the_fixture_has_generators_and_an_outline(self, generated):
+        veg = generated["vegetation"]
+        assert veg.count("SplineShapeEntity Forest_") == 3
+        assert veg.count("ForestGeneratorEntity : ") == 2
+
+    def test_spline_names_match_the_layer_exactly(self, generated):
+        in_layer = re.findall(r"^SplineShapeEntity (\S+) \{", generated["vegetation"], re.M)
+        listed = [f["entity"] for f in generated["manifest"]["forests"]["splines"]]
+        assert len(in_layer) == 3
+        assert listed == in_layer
+
+    def test_each_generator_reference_is_the_one_in_the_layer(self, generated):
+        veg = generated["vegetation"]
+        splines = generated["manifest"]["forests"]["splines"]
+        with_generator = [f for f in splines if f["generator_fq"]]
+        assert len(with_generator) == 2
+        for f in with_generator:
+            block = veg[veg.index(f"SplineShapeEntity {f['entity']} {{"):]
+            block = block[:block.index("\n}") + 2]
+            assert f'ForestGeneratorEntity : "{f["generator_fq"]}" {{' in block
+        outline = [f for f in splines if not f["generator_fq"]]
+        assert [f["forest_type"] for f in outline] == ["scrub"]
+
+    def test_counts_and_the_empty_flag(self, generated):
+        forests = generated["manifest"]["forests"]
+        assert forests["generator_entity_class"] == "ForestGeneratorEntity"
+        assert forests["spline_count"] == 3
+        assert forests["generator_count"] == 2
+        assert forests["generator_count"] == generated["gen"].generator_children[
+            "ForestGeneratorEntity"
+        ]
+        assert forests["trees_in_layer"] is False
+        assert "Tree :" not in generated["vegetation"]
+        verification = generated["manifest"]["verification"]
+        assert verification["expected_forest_spline_count"] == 3
+        assert verification["expected_forest_generator_count"] == 2
+
+    def test_no_forests_is_a_valid_manifest(self):
+        from services.import_manifest import build_import_manifest
+
+        forests = build_import_manifest("TestMap", _metadata())["forests"]
+        assert forests["spline_count"] == 0
+        assert forests["generator_count"] == 0
+        assert forests["splines"] == []
+
 
 class TestAgreesWithSetupGuide:
     @pytest.fixture
@@ -666,7 +751,8 @@ class TestRobustness:
         from services.import_manifest import write_import_manifest
 
         path = write_import_manifest(
-            tmp_path, "TestMap", generated["metadata"], generated["gen"].road_splines
+            tmp_path, "TestMap", generated["metadata"],
+            generated["gen"].road_splines, generated["gen"].forest_splines,
         )
         assert path is not None
         assert path.name == IMPORT_MANIFEST_FILENAME

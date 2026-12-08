@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import tempfile
 from pathlib import Path
@@ -411,6 +412,16 @@ def flatten_roads_in_heightmap(
 
 
 _RIVER_WATER_TYPES = ("river", "stream", "canal", "ditch", "drain")
+
+# The polygons the lake pass carves as standing water: every
+# ``natural=water`` area, whatever kind of water it is. A river drawn as
+# an area is one of them (``water_type: river`` with ``natural: water``).
+# The forest planter keeps its trees off the same polygons (#308), so
+# the filter lives here once.
+STANDING_WATER_TAGS = {
+    "natural": ["water"],
+    "water_type": ["lake", "pond", "reservoir", "water", "basin"],
+}
 
 
 def _rasterize_river_mask(
@@ -1061,11 +1072,237 @@ def save_metadata(metadata: dict, output_path: str) -> str:
 # Main heightmap pipeline (composite)
 # ---------------------------------------------------------------------------
 
+# How many times the road bed is laid again around buildings it would
+# undermine. The first round finds nearly all of them; a later one only the
+# few whose neighbour's kept ground stopped the bed half way across theirs.
+_ROAD_BED_BUILDING_ROUNDS = 4
+
+
+def _has_ditches(roads) -> bool:
+    from config.roads import ROAD_DITCH_PROP
+
+    return any(
+        (feature.get("properties") or {}).get(ROAD_DITCH_PROP)
+        for feature in (roads or {}).get("features") or []
+    )
+
+
+def _without_ditches(roads) -> dict:
+    from config.roads import ROAD_DITCH_PROP
+
+    return {
+        **roads,
+        "features": [
+            {**feature, "properties": {**(feature.get("properties") or {}), ROAD_DITCH_PROP: False}}
+            for feature in roads.get("features") or []
+        ],
+    }
+
+
+def _no_ditch_mask(land_mask, buildings, transformer, shape, cell_size_m):
+    """Where no ditch is cut (#332): the urban land and bare rock of
+    ``land_mask``, and the ground within ``ROAD_DITCH_BUILDING_CLEAR_M`` of a
+    building. ``None`` when that is nowhere."""
+    from config.roads import ROAD_DITCH_BUILDING_CLEAR_M
+
+    mask = None
+    if land_mask is not None and land_mask.shape == shape and land_mask.any():
+        mask = land_mask.astype(bool)
+    if buildings:
+        from services.building_pads import building_ground_masks
+
+        masks = building_ground_masks(buildings, transformer, shape, cell_size_m)
+        if masks is not None:
+            clear_px = max(1, math.ceil(ROAD_DITCH_BUILDING_CLEAR_M / cell_size_m))
+            near = ndimage.binary_dilation(masks[1], iterations=clear_px)
+            mask = near if mask is None else (mask | near)
+    return mask
+
+
+def _no_ditch_land_mask(road_features_wgs84, land_use_features, transformer, metadata, shape):
+    """Urban land and bare rock on the terrain raster, where no ditch is cut
+    (#332). ``None`` when no road may have a ditch, or no such land is
+    mapped. Never fails the step: without it the buildings still keep ditches
+    out of town."""
+    from config.roads import ROAD_DITCH_NO_LAND_USE
+
+    if not land_use_features or not land_use_features.get("features"):
+        return None
+    if not _has_ditches(road_features_wgs84):
+        return None
+    try:
+        bbox = terrain_raster_bounds(metadata, transformer)
+        if not bbox:
+            return None
+        mask = rasterize_features_to_mask(
+            project_features_to_terrain(land_use_features, transformer),
+            shape[1], shape[0], bbox,
+            filter_tags={"type": list(ROAD_DITCH_NO_LAND_USE)},
+        ).astype(bool)
+    except Exception:  # noqa: BLE001 - the buildings still keep ditches out of town
+        logger.warning("Urban land could not be rasterised for the ditches", exc_info=True)
+        return None
+    logger.info(
+        f"Ditches: {int(mask.sum())} vertices of urban land or bare rock get none"
+    )
+    return mask if mask.any() else None
+
+
+def _lay_road_bed(elevation, roads, transformer, cell_size_m, water_mask_union, buildings, no_ditch):
+    """The bed, laid again around the buildings it would harm. Returns
+    ``(bedded, stats)`` as ``build_road_bed`` does."""
+    from services.road_bed import build_road_bed
+
+    bedded, stats = build_road_bed(
+        elevation, roads, transformer, cell_size_m,
+        protect_mask=water_mask_union, no_ditch_mask=no_ditch,
+    )
+    # A building keeps the ground it stands on (#309's promise). Most have
+    # foundation to spare and are left to the bed; the ones it would
+    # undermine, and the ones that need their plot levelled, get their ground
+    # back by laying the bed again around them. Keeping one building's ground
+    # can leave the bed half way across its neighbour's (an annexe inside the
+    # house's apron), so the bed is checked again until it harms none; the
+    # kept set only grows.
+    kept_buildings = 0
+    if stats is not None and buildings:
+        from services.building_pads import (
+            building_ground_masks, buildings_needing_their_ground,
+        )
+
+        theirs: list = []
+        seen: set[int] = set()
+        for _ in range(_ROAD_BED_BUILDING_ROUNDS):
+            more = [
+                building for building in buildings_needing_their_ground(
+                    elevation, bedded, buildings, transformer, cell_size_m,
+                )
+                if id(building) not in seen
+            ]
+            if not more:
+                break
+            theirs.extend(more)
+            seen.update(id(building) for building in more)
+            masks = building_ground_masks(
+                theirs, transformer, elevation.shape, cell_size_m,
+            )
+            if masks is None:
+                break
+            del bedded
+            bedded, stats = build_road_bed(
+                elevation, roads, transformer, cell_size_m,
+                protect_mask=water_mask_union, building_masks=masks,
+                no_ditch_mask=no_ditch,
+            )
+            kept_buildings = len(theirs)
+            if stats is None:
+                break
+    if stats is not None:
+        stats["buildings_kept_their_ground"] = kept_buildings
+    return bedded, stats
+
+
+def _road_bed_step(
+    elevation, road_features_wgs84, transformer, cell_size_m, water_mask_union, job,
+    buildings=None, no_ditch_land=None,
+):
+    """Step 5a of ``generate_heightmap``: the road bed (#317), with ditches
+    beside rural roads on Nordic maps (#332).
+
+    Returns ``(elevation, stats, flat, street_flat, ditch, entrances)``: the
+    terrain, the bed's numbers for the metadata (``None`` when no bed was
+    made), boolean rasters of the cells that now carry a road's height (every
+    road / streets only) and of the cells a ditch was cut into, ``None``
+    without a bed (``ditch``: without a ditch), and the field and forest
+    entrances across the ditches, where culverts may go (#334; empty without
+    a ditch). Like every step it must not take the
+    job down with it: on a failure the terrain is returned as it came and the
+    run is flagged. A failure in the ditches alone costs only the ditches.
+    """
+    from services.road_processor import classify_road_features
+
+    logger.info("Levelling the ground under roads...")
+    if job:
+        job.add_log(
+            f"Levelling the ground under "
+            f"{len(road_features_wgs84['features'])} roads..."
+        )
+    try:
+        # A no-op for the pipeline, whose roads arrive classified; a caller
+        # with raw OSM ways gets the default classification.
+        roads = classify_road_features(road_features_wgs84, None, "")
+        try:
+            no_ditch = (
+                _no_ditch_mask(no_ditch_land, buildings, transformer, elevation.shape, cell_size_m)
+                if _has_ditches(roads) else None
+            )
+            bedded, stats = _lay_road_bed(
+                elevation, roads, transformer, cell_size_m, water_mask_union,
+                buildings, no_ditch,
+            )
+        except Exception:  # noqa: BLE001 - the ditches must not cost the bed
+            if not _has_ditches(roads):
+                raise
+            logger.warning("Cutting ditches beside roads failed", exc_info=True)
+            from services.degraded_run import mark as _mark_degraded
+
+            _mark_degraded(job, "road_ditches_unavailable")
+            bedded, stats = _lay_road_bed(
+                elevation, _without_ditches(roads), transformer, cell_size_m,
+                water_mask_union, buildings, None,
+            )
+    except Exception:  # noqa: BLE001 - a failed step must not fail the job
+        logger.warning("Levelling the ground under roads failed", exc_info=True)
+        from services.degraded_run import mark as _mark_degraded
+
+        _mark_degraded(job, "road_bed_unavailable")
+        if job:
+            job.add_log(
+                "The ground under roads could not be levelled; "
+                "roads may lie below the ground beside them",
+                "warning",
+            )
+        return elevation, None, None, None, None, []
+    if stats is None:
+        return elevation, None, None, None, None, []
+    flat = stats.pop("flat")
+    street_flat = stats.pop("street_flat")
+    ditch = stats.pop("ditch", None)
+    entrances = stats.pop("entrances", [])
+    logger.info(
+        f"Road bed: {stats['roads']} roads joined at "
+        f"{stats['junctions_joined']} junctions, {stats['structures_skipped']} "
+        f"bridge/tunnel way(s) left out, {stats['cells_changed']} vertices "
+        f"moved ({stats['share_of_terrain'] * 100:.1f}% of the terrain), "
+        f"largest cut {stats['max_cut_m']:.2f} m, largest fill "
+        f"{stats['max_fill_m']:.2f} m; centre lines moved "
+        f"{stats['centreline_p99_change_m']:.2f} m at the 99th percentile, "
+        f"{stats['centreline_max_change_m']:.2f} m at most; "
+        f"{stats['buildings_kept_their_ground']} building(s) kept their ground; "
+        f"{stats['ditch_roads']} road(s) may have a ditch, "
+        f"{stats['ditch_cells']} vertices cut as ditch"
+    )
+    if job:
+        job.add_log(
+            f"Levelled the ground under {stats['roads']} roads "
+            f"({stats['share_of_terrain'] * 100:.1f}% of the terrain, largest "
+            f"cut {stats['max_cut_m']:.1f} m, largest fill "
+            f"{stats['max_fill_m']:.1f} m)"
+        )
+        if stats["ditch_cells"]:
+            job.add_log(
+                f"Cut ditches beside {stats['ditch_roads']} rural roads "
+                f"({stats['ditch_cells'] * cell_size_m * cell_size_m / 10000:.1f} ha)"
+            )
+    return bedded, stats, flat, street_flat, ditch, entrances
+
+
 def _seat_buildings_step(
     elevation, buildings, transformer, metadata, cell_size_m,
     road_features, road_mask, water_mask_union, job,
+    street_bed=None, before_bed=None,
 ):
-    """Step 5a of ``generate_heightmap``: level the ground under buildings
+    """Step 5b of ``generate_heightmap``: level the ground under buildings
     that need it. Returns ``(elevation, stats)``; ``stats`` is ``None`` when
     the step did not run.
 
@@ -1106,12 +1343,17 @@ def _seat_buildings_step(
                         filter_tags={"highway": list(ROAD_STREET_CLASSES)},
                         buffer_px=BUILDING_PAD_STREET_HALF_WIDTH_PX,
                     ).astype(bool)
+            # And the bed a street was just given (#317), which reaches as
+            # far as the street that will be built: a pad cut into it would
+            # put the ground back above the road's edge.
+            if street_bed is not None and street_bed.any():
+                streets = street_bed if streets is None else (streets | street_bed)
             # The swaps `seat_buildings` makes are kept only if it finishes:
             # it works on copies until then.
             trial = [dict(building) for building in buildings]
             seated, pad_stats = seat_buildings(
                 elevation, trial, transformer, cell_size_m,
-                protect_mask=banks, road_mask=streets,
+                protect_mask=banks, road_mask=streets, baseline=before_bed,
             )
         except Exception:  # noqa: BLE001 - a failed step must not fail the job
             logger.warning("Levelling the ground under buildings failed", exc_info=True)
@@ -1167,6 +1409,7 @@ def generate_heightmap(
     job = None,
     transformer=None,
     building_features: Optional[dict] = None,
+    land_use_features: Optional[dict] = None,
 ) -> dict:
     """
     Main heightmap generation pipeline.
@@ -1184,6 +1427,8 @@ def generate_heightmap(
         building_features: ``extract_building_features`` result. With a
             transformer, the ground is levelled under each building whose
             foundation is too shallow for its plot (issue #309).
+        land_use_features: land-use polygons (WGS84). No ditch is cut in
+            urban land or on bare rock (issue #332).
 
     Returns:
         Dict with heightmap data and metadata
@@ -1244,6 +1489,8 @@ def generate_heightmap(
     if job:
         job.add_log(f"Resampling elevation data to {size_x}x{size_z} pixels...")
         job.progress = 45
+    # The roads as they arrived (WGS84), for the road bed in step 5a.
+    road_features_wgs84 = road_features
     if transformer is not None:
         elevation, metadata = warp_dem_to_terrain(
             elevation, metadata, transformer, target_size,
@@ -1262,7 +1509,20 @@ def generate_heightmap(
     road_mask: np.ndarray | None = None
 
     # 3. Flatten roads
-    if road_features and road_features.get("features"):
+    #
+    # On the warped terrain raster the roads get a bed instead, in step 5a,
+    # after the water is carved and the final smoothing has run (#317): this
+    # step only smooths the ground along a road and leaves the slope across
+    # it, which is how the ground came to stand above the road's edge. It
+    # remains for callers without a terrain transformer.
+    has_roads = bool(road_features and road_features.get("features"))
+    bed_roads = (
+        has_roads
+        and transformer is not None
+        and bool(metadata.get("warped_to_terrain"))
+        and bool(getattr(transformer, "terrain_size_m", None))
+    )
+    if has_roads and not bed_roads:
         logger.info("Flattening terrain along roads...")
         if job:
             job.add_log(f"Flattening terrain along {len(road_features['features'])} road segments...")
@@ -1286,6 +1546,12 @@ def generate_heightmap(
     is_coastal_map = False
     # Kept as bool, not the rasterizers' uint8 — see compute_land_datum (#183).
     water_mask_union: np.ndarray | None = None
+    # #308: the vertices carved as a sea bed or a standing-water bed. Not
+    # the river bands (a ditch is 1.5 m wide and is drawn 4 m wide here)
+    # and not wetland, which is ground. The forest planter keeps its
+    # trees off this: the sea is often no polygon at all, only a
+    # coastline and a flood fill, so nothing else knows where it is.
+    water_bed_mask: np.ndarray | None = None
 
     # 4. Level water bodies — four passes, one per water type, so each
     # gets its own depth ceiling and rivers don't get merged into adjacent
@@ -1301,10 +1567,7 @@ def generate_heightmap(
 
             lake_mask = rasterize_features_to_mask(
                 water_features, arr_w, arr_h, bbox_tuple,
-                filter_tags={
-                    "natural": ["water"],
-                    "water_type": ["lake", "pond", "reservoir", "water", "basin"],
-                },
+                filter_tags=STANDING_WATER_TAGS,
             )
             river_mask = _rasterize_river_mask(
                 water_features, arr_w, arr_h, bbox_tuple, target_resolution_m,
@@ -1334,6 +1597,7 @@ def generate_heightmap(
                     sea_bool if water_mask_union is None
                     else (water_mask_union | sea_bool)
                 )
+                water_bed_mask = sea_bool.copy()
                 is_coastal_map = True
                 logger.info(
                     f"Carving sea bathymetry: {int(sea_mask.sum())} px "
@@ -1383,6 +1647,11 @@ def generate_heightmap(
                     mask_bool if water_mask_union is None
                     else (water_mask_union | mask_bool)
                 )
+                if mask is lake_mask:
+                    water_bed_mask = (
+                        mask_bool if water_bed_mask is None
+                        else (water_bed_mask | mask_bool)
+                    )
                 logger.info(
                     f"Carving bathymetry for {label} mask: "
                     f"{int(mask.sum())} px, max_depth={max_depth} m, "
@@ -1404,20 +1673,43 @@ def generate_heightmap(
         job.progress = 55
     elevation = parallel_gaussian_filter(elevation, sigma=0.5)
 
-    # 5a. Level the ground under buildings with a shallow foundation (#309).
+    # 5a. The road bed (#317): level ground under every road, at the height
+    # the road's spline will read from this same raster. After the final
+    # smoothing pass, which would tilt it again, and before the plots are
+    # levelled, so that a building is seated on the ground the street leaves.
+    bed_stats: dict | None = None
+    street_bed: np.ndarray | None = None
+    ditch_mask: np.ndarray | None = None
+    ditch_entrances: list = []
+    before_bed: np.ndarray | None = None
+    buildings = (building_features or {}).get("buildings")
+    if bed_roads:
+        before_bed = elevation
+        elevation, bed_stats, road_mask, street_bed, ditch_mask, ditch_entrances = _road_bed_step(
+            elevation, road_features_wgs84, transformer, target_resolution_m,
+            water_mask_union, job, buildings=buildings,
+            no_ditch_land=_no_ditch_land_mask(
+                road_features_wgs84, land_use_features, transformer, metadata,
+                elevation.shape,
+            ),
+        )
+
+    # 5b. Level the ground under buildings with a shallow foundation (#309).
     # After the roads, the water and the final smoothing pass: each of those
     # is a blur that would tilt a pad again, and a pad that is not exactly
     # flat is a wall hanging in the air. Only the datum shift (a constant)
     # and the 16-bit encoding come after this.
     pad_stats: dict | None = None
-    buildings = (building_features or {}).get("buildings")
     if buildings:
         elevation, pad_stats = _seat_buildings_step(
             elevation, buildings, transformer, metadata, target_resolution_m,
             road_features, road_mask, water_mask_union, job,
+            street_bed=street_bed,
+            before_bed=before_bed if bed_stats else None,
         )
+    del before_bed
 
-    # 5b. Re-datum the terrain so the lowest LAND point becomes world Y = 0
+    # 5c. Re-datum the terrain so the lowest LAND point becomes world Y = 0
     # (issue #165). For a coastal map the lowest land is already ~0 m, so this
     # is a no-op and sea level still lines up with the engine ocean plane. For
     # an inland map it is the difference between a terrain that sits on the
@@ -1470,6 +1762,9 @@ def generate_heightmap(
     # #309: how much ground was moved to seat buildings, for the metadata.
     if pad_stats is not None:
         height_info["building_pads"] = pad_stats
+    # #317: how much ground the road bed moved.
+    if bed_stats is not None:
+        height_info["road_bed"] = bed_stats
 
     # 7. Export
     if job:
@@ -1498,5 +1793,12 @@ def generate_heightmap(
         # so callers don't need to re-parse the DEM from raw bytes.
         "_elevation_array": elevation,
         "_dem_metadata": metadata,
+        # #308: bool, the shape of _elevation_array, or None when no sea
+        # or standing water was carved.
+        "_water_bed_mask": water_bed_mask,
+        # #332: bool, the shape of _elevation_array, the vertices cut as a
+        # ditch beside a road; None without one. The forests keep off it.
+        "_ditch_mask": ditch_mask,
+        "_ditch_entrances": ditch_entrances,
         **height_info,
     }

@@ -407,6 +407,39 @@ def _gaps(elevation, buildings):
     return np.array(out)
 
 
+def test_ground_a_road_bed_opened_is_counted_from_the_terrain_before_it():
+    """#317: the road bed is cut into the heightmap before the plots are
+    levelled. Where it reaches under a house it can open ground there, and
+    the pad cannot give a street's ground back. Counted from the terrain the
+    pads start on, that house was never made worse; counted from the terrain
+    before the bed (``baseline``), it was, and is reported."""
+    natural = _slope(0.0)
+    building = _building(VILLA, 300, 300)
+    bedded = natural.copy()
+    street = np.zeros(natural.shape, dtype=bool)
+    street[:, 152:155] = True                   # x = 304..308, through the box
+    bedded[street] -= 1.5
+    assert _gaps(natural, [building])[0] <= 0.0
+    assert _gaps(bedded, [building])[0] > 0.2
+
+    _, stats = level_building_pads(bedded, [building], _Transformer(), CELL,
+                                   road_mask=street)
+    assert stats["still_open"] == 1 and stats["made_worse"] == 0
+
+    open_list: list = []
+    out, stats = level_building_pads(bedded, [building], _Transformer(), CELL,
+                                     road_mask=street, baseline=natural,
+                                     still_open=open_list)
+    assert stats["still_open"] == 1 and stats["made_worse"] == 1
+    assert open_list == [building]
+    assert np.array_equal(out[street], bedded[street])
+
+    # A baseline of another shape is ignored, not an error.
+    _, stats = level_building_pads(bedded, [building], _Transformer(), CELL,
+                                   road_mask=street, baseline=natural[:-1])
+    assert stats["made_worse"] == 0
+
+
 def test_a_street_through_the_box_is_kept_and_the_house_is_not_raised_over_it():
     """A villa on a slope with a street along its downhill side. The street
     cannot move. A pad at the median would lift the house and open the gap

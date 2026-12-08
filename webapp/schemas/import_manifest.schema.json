@@ -214,6 +214,57 @@
         }
       }
     },
+    "forests": {
+      "description": "Forest splines in vegetation.layer, the generator each carries, and the trees written under it. A generator alone is not a forest: without trees it loads empty.",
+      "type": "object",
+      "required": ["generator_entity_class", "spline_count", "generator_count", "trees_in_layer", "splines"],
+      "properties": {
+        "generator_entity_class": { "const": "ForestGeneratorEntity" },
+        "layer": { "type": "string" },
+        "spline_count": { "type": "integer", "minimum": 0 },
+        "generator_count": { "type": "integer", "minimum": 0 },
+        "trees_in_layer": {
+          "description": "Whether vegetation.layer already holds the trees. true: they are written under each generator and nothing has to be built; an importer must not rebuild the generators. false: the generators are empty and plant their forest only when Workbench rebuilds them.",
+          "type": "boolean"
+        },
+        "tree_entity_class": { "type": "string" },
+        "tree_count": {
+          "description": "Trees and bushes written to vegetation.layer, all forests together. 0 when trees_in_layer is false.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "tree_density_factor": {
+          "description": "1 when every forest is planted at its usual density. Below 1: the map exceeded its tree budget and every forest was thinned by this factor.",
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        },
+        "splines": {
+          "description": "One entry per forest SplineShapeEntity written to vegetation.layer, named exactly as it appears there.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["entity", "generator_fq"],
+            "properties": {
+              "entity": { "type": "string", "minLength": 1 },
+              "layer": { "type": "string" },
+              "forest_type": { "type": ["string", "null"] },
+              "generator_fq": {
+                "description": "Fully-qualified {GUID}path.et of the ForestGeneratorEntity child written under the spline. null when the type has no generator (scrub, heath): the spline is an outline.",
+                "type": ["string", "null"],
+                "pattern": "^\\{[0-9A-F]{16}\\}.+\\.et$"
+              },
+              "point_count": { "type": "integer", "minimum": 0 },
+              "tree_count": {
+                "description": "Trees and bushes written under this spline's generator.",
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      }
+    },
     "verification": {
       "description": "Plain facts to re-read after importing and compare. Not named after any Workbench API's fields.",
       "type": "object",
@@ -225,6 +276,9 @@
         "heightmap_vertices": { "$ref": "#/$defs/axisPairInt" },
         "expected_mask_count": { "type": "integer", "minimum": 0 },
         "expected_road_spline_count": { "type": "integer", "minimum": 0 },
+        "expected_forest_spline_count": { "type": "integer", "minimum": 0 },
+        "expected_forest_generator_count": { "type": "integer", "minimum": 0 },
+        "expected_tree_count": { "type": "integer", "minimum": 0 },
         "min_elevation_m": { "type": ["number", "null"] },
         "max_elevation_m": { "type": ["number", "null"] }
       }

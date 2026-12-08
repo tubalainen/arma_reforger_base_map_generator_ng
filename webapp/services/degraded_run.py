@@ -89,6 +89,36 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "regional houses, which need a level plot, were replaced by the base "
         "game's buildings. Regenerate to try again.",
     ),
+    "trees_not_planted": (
+        "Forests have no trees: planting did not run — regenerate",
+        "The step that plants the forests did not run, so the vegetation "
+        "layer holds the forest outlines and their empty generators and "
+        "no trees. Regenerate to try again.",
+    ),
+    "trees_thinned": (
+        "Forests are thinned: the map is over its tree budget",
+        "The forests of this map would hold more than {limit} trees and "
+        "bushes, the most a generated project is given, so every forest "
+        "was planted at {share} of its usual density. Regenerating gives "
+        "the same result; a smaller area is planted at full density.",
+    ),
+    "road_bed_unavailable": (
+        "The ground under roads was not levelled — regenerate",
+        "The step that levels the ground under roads failed, so roads may lie "
+        "below the ground beside them, with grass growing through. Regenerate "
+        "to try again.",
+    ),
+    "road_ditches_unavailable": (
+        "Roads have no ditches — regenerate",
+        "The step that cuts ditches beside rural roads failed, so the ground "
+        "under roads was levelled without them. Regenerate to try again.",
+    ),
+    "culverts_unavailable": (
+        "Ditch entrances have no pipes — regenerate",
+        "The step that lays a concrete pipe under each field and forest "
+        "entrance across the ditches failed, so the entrances have none. "
+        "Regenerate to try again.",
+    ),
     "elevation_fallback": (
         "Heightmap is 30 m data, not the national model",
         "{source} did not return data, so the heightmap was built from 30 m "
