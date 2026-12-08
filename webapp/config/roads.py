@@ -138,7 +138,7 @@ PREFAB_SURFACE: dict[str, str] = {
 # the addon GUID instead of the file's (#198), a path that does not exist in
 # the game, no entity class, no anonymous child block, and splines with no
 # point cap (#161 came later). Which of those caused the stall was never
-# isolated; the form written now loads (contract §11.20, §11.26, §11.32).
+# isolated; the form written now loads (contract §11.20, §11.26, §11.33).
 PREFAB_GUIDS: dict[str, str] = {
     "RG_Road_Asphalt_E_01":            "02AF8C5A31EC3A53",
     "RG_Road_Asphalt_E_01_DashedLine": "5E336AEB0923963F",

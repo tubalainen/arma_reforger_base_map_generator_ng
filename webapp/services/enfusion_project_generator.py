@@ -1489,6 +1489,16 @@ class EnfusionProjectGenerator:
         )
         return out
 
+    def road_generator_summary(self) -> dict:
+        """What the roads layer wrote (#314), for the metadata the guide is
+        written from: splines, and how many carry their generator."""
+        return {
+            "splines": len(self.road_splines),
+            "generators": sum(
+                1 for s in self.road_splines if s.get("generator_in_layer")
+            ),
+        }
+
     def culvert_summary(self) -> dict:
         """What ``_generate_culverts`` wrote, for the metadata (#334)."""
         return {
