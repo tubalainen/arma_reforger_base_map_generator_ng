@@ -1210,7 +1210,9 @@ there is no road mesh.{rest}"""
   asphalt with lane markings, narrow asphalt, dirt trails.
 - **In the editor, moving one road spline** (by as little as 1 cm) rebuilt
   that road, on an earlier test map. A click path that rebuilds every road
-  at once has not been walked through, so none is written here.
+  at once has not been walked through, so none is written here. Building
+  all of them for you (an import tool, or a ready-made editor script) is
+  tracked in issue #353 of the generator's repository.
 - **That build left the terrain as it was**: no terrain tile changed. The
   heightmap is already level under the roads (Step 5.1), so this is what you
   want; moving a spline by hand in the editor did reshape the ground under

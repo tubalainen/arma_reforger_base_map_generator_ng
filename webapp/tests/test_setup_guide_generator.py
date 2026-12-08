@@ -263,6 +263,7 @@ class TestRoadsPhaseGuide:
         assert "A generator loads empty" in phase
         assert "### Step 5.2: Build the Roads" in phase
         assert "OnShapeChanged" in phase
+        assert "#353" in phase
         # The old manual-attach procedure is gone, and so is the 4 % story.
         assert "Add Child Entity" not in phase
         assert "4%" not in phase
