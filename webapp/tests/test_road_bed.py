@@ -63,7 +63,7 @@ def _hillside():
 
 
 def _road(transformer, points_xz, highway="residential", surface="asphalt",
-          width=5.0, **extra):
+          width=8.0, **extra):
     coords = [list(transformer.local_to_wgs84(x, z)) for x, z in points_xz]
     props = {"highway": highway, ROAD_SURFACE_PROP: surface, ROAD_WIDTH_PROP: width}
     props.update(extra)
@@ -293,7 +293,8 @@ class TestSteepGround:
         """Unconnected, 14 m apart, 4.2 m apart in height, five classes apart."""
         main = _north_south(transformer, x=500.0, highway="primary")
         drive = _north_south(transformer, x=514.0, highway="service", width=3.5)
-        assert feature_built_width_m(main) == 8.0 and feature_built_width_m(drive) == 8.0
+        # #323: the driveway is built at its own 3.5 m, not the prefab's 8 m.
+        assert feature_built_width_m(main) == 8.0 and feature_built_width_m(drive) == 3.5
         before = _steep()
         after, stats = build_road_bed(before, _collection(main, drive), transformer, CELL)
         assert stats["roads"] == 2
@@ -301,8 +302,8 @@ class TestSteepGround:
             assert np.abs(self._along(after, x) - self._along(before, x)).max() < 0.05
         assert stats["centreline_max_change_m"] < 0.05
         # Both are level across their built width.
-        for x in (500.0, 514.0):
-            for offset in (-4.0, 4.0):
+        for x, half in ((500.0, 4.0), (514.0, 1.75)):
+            for offset in (-half, half):
                 assert np.abs(_cross_section(after, x, offset, 240, 560)).max() < 0.03
 
     def test_a_bend_on_a_grade_is_level_across(self, transformer):
@@ -419,7 +420,9 @@ class TestBuildingsKeepTheirGround:
     def test_a_driveway_stays_off_the_plot(self, transformer):
         """Its box is 5.4 m wide to each side, the apron 3 m more: the bed of
         a driveway 12 m away reaches 10 m and would cut into both."""
-        drive = _north_south(transformer, x=500.0, highway="service", width=3.5)
+        # Built 8 m wide, as that driveway was before #323: the bed has to
+        # reach across the garage for the rounds to matter.
+        drive = _north_south(transformer, x=500.0, highway="service", width=8.0)
         house = _house(transformer, 512.0, 500.0)
         under, apron = self._masks(transformer, house)
         before = _hillside()
@@ -539,7 +542,9 @@ class TestBuildingsKeepTheirGround:
 
         x, _ = _grid()
         terrain = 50.0 + 0.45 * x                      # the garage is on the fill side
-        drive = _north_south(transformer, x=500.0, highway="service", width=3.5)
+        # Built 8 m wide, as that driveway was before #323: the bed has to
+        # reach across the garage for the rounds to matter.
+        drive = _north_south(transformer, x=500.0, highway="service", width=8.0)
         house = _house(transformer, 486.0, 500.0)      # its apron reaches x = 494
         garage = _house(transformer, 496.0, 500.0, GARAGE)
         houses = [house, garage]
@@ -847,7 +852,9 @@ class TestOneNetworkForBedPaintAndSpline:
         ]
         assert road["width_m"] == 5
         assert road["enfusion_prefab"] == "RG_Road_Asphalt_E_01_Narrow"
-        assert road["built_width_m"] == 8.0
+        # #323: built at its own 5 m, which is what the bed and paint read.
+        assert road["built_width_m"] == 5.0
+        assert road["built_width_m"] == feature_built_width_m(network["features"][0])
 
     def test_same_result_as_processing_the_raw_ways(self, transformer):
         via_network = process_roads(build_network(self._osm(transformer), None, "SE"), "SE")
@@ -874,8 +881,9 @@ class TestRoadPaint:
 
     def test_a_street_reaches_full_weight_across_what_is_built(self, tmp_path):
         """End to end through the mask generator, on its 1 m test grid: a
-        5 m residential street, built 8 m wide, is 255 across 9 cells with
-        one cell of fade to each side. On a 2 m grid it used to peak at 188."""
+        5 m residential street, built 5 m wide (#323; 8 m before), is 255
+        across 5 cells with one cell of fade to each side. On a 2 m grid it
+        used to peak at 188."""
         from tests.test_surface_mask_generator import (
             _empty_collection, _road_feature, _run_and_load,
         )
@@ -893,5 +901,5 @@ class TestRoadPaint:
         asphalt = _run_and_load(osm, tmp_path, "asphalt")
         assert asphalt.max() == 255
         column = asphalt[:, asphalt.shape[1] // 2]
-        assert int((column == 255).sum()) == 9
-        assert int((column > 0).sum()) == 11
+        assert int((column == 255).sum()) == 5
+        assert int((column > 0).sum()) == 7

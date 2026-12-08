@@ -496,16 +496,72 @@ if _unmeasured:  # pragma: no cover - a config error, caught at import
     )
 
 # An asphalt road gets one of the two 12 m prefabs only when it is at least
-# this wide; anything narrower gets an 8 m one. The base game has no asphalt
-# generator narrower than 8 m.
+# this wide; anything narrower gets an 8 m one, built at the road's own width
+# by a RoadWidth override (road_width_for, #323).
 ROAD_ASPHALT_MAIN_MIN_WIDTH_M = 10.0
 ROAD_ASPHALT_MAIN_PREFAB = "RG_Road_Asphalt_E_01_DashedLine"
 ROAD_ASPHALT_MINOR_PREFAB = "RG_Road_Asphalt_E_01_Narrow"
 
 
 def road_built_width_m(prefab_name: str) -> float:
-    """Width in metres of the road the generator ``prefab_name`` builds."""
+    """Width in metres of the road the generator ``prefab_name`` builds when
+    nothing overrides it: the prefab's own ``RoadWidth``.
+
+    A road's actual width is :func:`road_width_for`; this one is the prefab
+    default, which the 12 m / 8 m choice in ``select_road_prefab`` reads.
+    """
     return ROAD_PREFAB_GEOMETRY[validate_road_prefab(prefab_name)]["width"]
+
+
+# --- Narrower asphalt (#323) ------------------------------------------------
+#
+# A `RoadWidth` line on the RoadGeneratorEntity overrides the prefab's width,
+# and the RoadEntity Workbench builds from it has that Width. Measured in
+# Workbench 1.9.0.42 on the French test map: 219 asphalt generators given
+# their OSM width (3.5, 4, 5, 6, 7 m), built Width equal to it on every one,
+# the line kept by a save, no terrain tile changed, the mesh narrower with
+# the prefab's own texture (ENFUSION_CONTRACT 11.37). The base game does the
+# same: RG_Path_Concrete_USSR_01 is a 7.5 m generator at RoadWidth 2.25.
+#
+# Only the prefabs and the range that were measured. A road is never built
+# wider than its prefab (the 12 m choice is select_road_prefab's), and never
+# narrower than the narrowest width built (a 2 m asphalt cycleway gets 3.5 m).
+ROAD_WIDTH_OVERRIDE_PREFABS: frozenset[str] = frozenset({
+    "RG_Road_Asphalt_E_01_Narrow",
+    "RG_Road_Asphalt_E_02",
+})
+ROAD_WIDTH_OVERRIDE_MIN_M = 3.5
+
+
+def road_width_for(prefab_name: str, width_m: float) -> float:
+    """Width in metres of the road built along a road ``width_m`` wide (its
+    OSM or inferred width) with the generator ``prefab_name``.
+
+    The one place the built width is decided: the road bed, the paint, the
+    ditches, the tree clearance, the manifest and the layer's ``RoadWidth``
+    line all read it, so the ground is levelled and painted exactly as far as
+    the road reaches (#317, #323).
+    """
+    prefab = validate_road_prefab(prefab_name)
+    default = road_built_width_m(prefab)
+    if prefab not in ROAD_WIDTH_OVERRIDE_PREFABS:
+        return default
+    try:
+        width = float(width_m)
+    except (TypeError, ValueError):
+        return default
+    if width != width:  # NaN
+        return default
+    return min(default, max(ROAD_WIDTH_OVERRIDE_MIN_M, width))
+
+
+def road_width_override_m(prefab_name: str, built_width_m: float) -> float | None:
+    """The ``RoadWidth`` the layer has to write for a road built
+    ``built_width_m`` wide with ``prefab_name``, or ``None`` when the prefab's
+    own width is the one built."""
+    default = road_built_width_m(prefab_name)
+    built = float(built_width_m)
+    return built if built < default else None
 
 
 # --- The road bed in the heightmap (services/road_bed.py, #317) -------------

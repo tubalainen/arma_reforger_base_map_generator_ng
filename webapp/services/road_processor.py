@@ -27,6 +27,7 @@ from config.roads import (
     ROAD_CLIP_MARGIN_M,
     ROAD_PREFAB_BY_CLASS,
     road_built_width_m,
+    road_width_for,
     ROAD_DITCH_CLASSES,
     ROAD_DITCH_COUNTRIES,
     ROAD_DITCH_PROP,
@@ -218,11 +219,12 @@ def feature_built_width_m(feature: dict) -> float:
     :func:`classify_road_features`.
     """
     props = feature.get("properties") or {}
-    return road_built_width_m(select_road_prefab(
+    width = float(props[ROAD_WIDTH_PROP])
+    return road_width_for(select_road_prefab(
         props.get("highway") or "unclassified",
         props[ROAD_SURFACE_PROP],
-        float(props[ROAD_WIDTH_PROP]),
-    ))
+        width,
+    ), width)
 
 
 def _polygon_index(collection: Optional[dict], types: Optional[frozenset] = None):
@@ -470,8 +472,9 @@ def process_roads(
             "surface": surface,
             "width_m": width,
             # What the generator builds, which is what the heightmap's road
-            # bed and the road paint were made for (#317).
-            "built_width_m": road_built_width_m(prefab),
+            # bed and the road paint were made for (#317): the real width for
+            # a narrow asphalt road, the layer writing it as RoadWidth (#323).
+            "built_width_m": road_width_for(prefab, width),
             "is_bridge": is_bridge,
             "is_tunnel": is_tunnel,
             "enfusion_prefab": prefab,

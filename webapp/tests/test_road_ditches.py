@@ -72,7 +72,7 @@ def _terrain(cross=0.04, along=0.02):
     return 60.0 - cross * x + along * z
 
 
-def _road(transformer, points, highway="unclassified", ditch=True, width=5.0, **extra):
+def _road(transformer, points, highway="unclassified", ditch=True, width=8.0, **extra):
     coords = [list(transformer.local_to_wgs84(x, z)) for x, z in points]
     props = {
         "highway": highway, ROAD_SURFACE_PROP: "asphalt", ROAD_WIDTH_PROP: width,
@@ -580,6 +580,26 @@ class TestTheDepth:
         out, _ = _bed(terrain, transformer, _main(transformer))
         depth = _depth(out, terrain, transformer)
         assert np.abs(depth - ROAD_DITCH_DEPTH_M).max() < 0.03
+
+    def test_a_narrow_road_has_its_ditch_beside_what_is_built(self, transformer):
+        """#323: a 5 m road is built 5 m wide, and its ditch follows it in,
+        as deep as beside an 8 m road. Measured at the deepest point across
+        the bottom, which falls between the 2 m cells here."""
+        terrain = _terrain(cross=0.0, along=0.0)
+        road = _main(transformer, width=5.0)
+        assert feature_built_width_m(road) == 5.0
+        out, _ = _bed(terrain, transformer, road)
+        inner = 5.0 / 2.0 + ROAD_BED_MARGIN_M + ROAD_DITCH_INNER_M
+        for sign in (1.0, -1.0):
+            deepest = np.max([
+                _below_road(out, sign * off)
+                for off in np.arange(inner, inner + ROAD_DITCH_BOTTOM_M + 0.01, 0.25)
+            ], axis=0)
+            assert deepest.size > 500
+            assert np.abs(deepest - ROAD_DITCH_DEPTH_M).max() < 0.03, sign
+        # The road and its margin stay level.
+        for off in (2.5, 4.0 - 0.5):
+            assert np.abs(_below_road(out, off)).max() < 0.03, off
 
     def test_deeper_in_a_hollow_shallower_on_a_crest(self, transformer):
         # Sides steep enough that the relief on both rings passes the cap.
