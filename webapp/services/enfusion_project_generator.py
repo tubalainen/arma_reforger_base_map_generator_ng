@@ -1798,13 +1798,19 @@ class EnfusionProjectGenerator:
         )
 
     def _single_tree_blocks(self, trees) -> str:
-        """Single trees as top-level entities, one block each."""
+        """Single trees as top-level entities, one block each.
+
+        A top-level Tree's written height is read as height ABOVE THE
+        GROUND (measured #316: written at the ground height it stood at
+        twice that; written at 0 it stood on the ground to the mm). So the
+        height written is 0, unlike a tree inside a generator's block.
+        """
         out = []
         for i in range(len(trees)):
             kind = SINGLE_TREE_SPECIES[int(trees.kind[i])]
             out.append(
                 f'{TREE_ENTITY_CLASS} : "{kind.reference}" {{\n'
-                f" coords {trees.x[i]:.3f} {trees.y[i]:.3f} {trees.z[i]:.3f}\n"
+                f" coords {trees.x[i]:.3f} 0.000 {trees.z[i]:.3f}\n"
                 f" angles {trees.pitch[i]:.3f} {trees.yaw[i]:.3f} {trees.roll[i]:.3f}\n"
                 f" scale {trees.scale[i]:.3f}\n"
                 f"}}"

@@ -1465,6 +1465,9 @@ class TestTreesOutsideForests:
         assert gen.single_tree_count == 1                    # the one on the road is not
         singles = re.findall(r'^Tree : "\{0000000000000001|^Tree : "\{0000000000000002', veg, re.M)
         assert len(singles) == 1
+        # A top-level tree's height is above the ground: written as 0.
+        single = re.search(r'^Tree : "\{000000000000000[12]\}[^\n]*\n( coords [^\n]*)$', veg, re.M)
+        assert single and re.match(r"^ coords \S+ 0\.000 \S+$", single[1]), single
         # Counted in the map's total with the forest.
         forest_only = sum(f["tree_count"] for f in gen.forest_splines)
         assert gen.tree_count == forest_only + gen.tree_lines[0]["tree_count"] + 1
