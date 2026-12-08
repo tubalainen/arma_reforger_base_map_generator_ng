@@ -207,6 +207,25 @@ class TestHeightmapImportStep:
         assert "Set normal map options" not in guide
         assert "Tools 1.9.0.42" in step23
 
+    def test_disable_blocks_under_height_matches_workbench_1_9(self):
+        """#349: on Tools 1.9.0.42 the field shows 0 on a new project (read
+        by UI Automation), not -1e+06; 0, -1000 and 30 saved byte-identical
+        terrain for an .asc import with Resample off. The confirmation
+        dialog does not always appear, so the guide makes it conditional."""
+        from services.setup_guide_generator import SetupGuideGenerator
+
+        gen = SetupGuideGenerator(
+            "TestMap", _metadata(["grass"], {"grass": {"percentage": 100.0}})
+        )
+        guide = gen._phase_terrain_creation()
+        step22 = guide[guide.index("### Step 2.2"):guide.index("### Step 2.3")]
+
+        assert "1e+06" not in guide
+        assert "| **Disable blocks under height** | `0` (shown on a new project" in step22
+        assert "byte-identical" in step22
+        assert "HeightMap.desc" in step22
+        assert "If a dialog titled **Nonundoable action**" in step22
+
     def test_heightmap_phase_does_not_use_invented_labels(self):
         """Issue #130 regression — the previous wording invented labels
         (Min Height / Max Height / Resample to specified range / Invert X
