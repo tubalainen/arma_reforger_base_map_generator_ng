@@ -129,6 +129,20 @@ class TestConfigMatchesSnapshot:
         assert len(mapped) >= 10
         assert not [name for name in mapped if name not in vanilla]
 
+    def test_every_mapped_surface_material_has_a_guid(self):
+        """#305: the manifest's material_resource needs a GUID for every
+        material a surface maps to, and the table holds nothing else."""
+        from config import enfusion
+
+        mapped = {
+            path[len("ArmaReforger/"):]
+            for path in enfusion.SURFACE_MATERIAL_MAP.values()
+        }
+        assert len(mapped) > 1
+        assert set(enfusion.SURFACE_MATERIAL_GUIDS) == mapped
+        references = vr.collect_config_references()
+        assert all(references[path] for path in mapped)
+
     def test_no_guid_is_shared_between_two_paths(self):
         resources = vr.load_snapshot()["resources"]
         assert len(set(resources.values())) == len(resources)
