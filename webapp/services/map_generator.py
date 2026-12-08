@@ -704,6 +704,26 @@ def _rail_bed_features(osm_data: dict, track: bool = False) -> Optional[dict]:
     return bed_features(osm_data["railways"], track=track)
 
 
+def rail_track_gap_log(track: dict) -> str:
+    """One log line naming every stretch the track left out and every
+    piece not written (#355): a dropped piece is never silent. Empty when
+    nothing was left out."""
+    reasons = {
+        "off_ground": "piece(s) dropped: more than 1 m off the ground",
+        "off_line": "stretch(es) where the pieces could not follow the line",
+        "bridge_missed": "bridge(s) the spans could not cover",
+        "crossing_missed": "level crossing(s) the crossing piece could not take",
+        "tunnel": "tunnel(s): the track stops at the portal",
+        "double_track": "piece(s) of a second track dropped beside the first",
+    }
+    parts = [f"{n} {reasons.get(k, k)}" for k, n in sorted((track.get("gaps") or {}).items()) if n]
+    if track.get("pieces_too_steep"):
+        parts.append(f"{track['pieces_too_steep']} piece(s) dropped: steeper than 3°")
+    if track.get("pieces_off_terrain"):
+        parts.append(f"{track['pieces_off_terrain']} piece(s) dropped: off the terrain")
+    return ("Railways: left without track: " + "; ".join(parts)) if parts else ""
+
+
 def _rail_crossings(osm_data: dict) -> list:
     """The level crossings of the railways with the road network, ``[lon,
     lat]`` each (#355); empty without rail."""
@@ -2243,9 +2263,14 @@ async def _run_pipeline(job: MapGenerationJob):
                     f"Railways: {track['pieces']} Rail Enfusion Redux track "
                     f"piece(s), {track['track_km']} km on {track['lines']} main "
                     f"line(s); {track['level_crossings']['laid']} level "
-                    f"crossing(s), {track['bridges']['spans_laid']} bridge span(s)",
+                    f"crossing(s), {track['bridges']['spans_laid']} bridge span(s)"
+                    + (f" ({track['bridges']['underpasses']} over a road or stream "
+                       "under the line)" if track['bridges'].get('underpasses') else ""),
                     "success",
                 )
+                left_out = rail_track_gap_log(track)
+                if left_out:
+                    job.add_log(left_out, "warning")
             else:
                 job.add_log(
                     "Railways: no track piece could be laid; the main lines "

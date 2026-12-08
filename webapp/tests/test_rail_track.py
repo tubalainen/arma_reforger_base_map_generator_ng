@@ -332,6 +332,23 @@ class TestSeat:
         assert out["summary"]["gaps"]["off_ground"] == out["summary"]["pieces_off_ground"]
         assert len(out["entities"]) < len(flat["entities"])
 
+    def test_a_dropped_piece_is_in_the_log_and_the_manifest(self, transformer):
+        """Never silent: the count reaches the manifest's track block and a
+        warning line in the job log."""
+        from services.map_generator import rail_track_gap_log
+
+        pit = _ground(lambda x, z: 40.0 - 3.0 * (np.abs(x - 1001.0) < 30.0))
+        gen = _generator(transformer, _fc(_straight(transformer)))
+        gen.elevation_array = pit._grid.astype(np.float32)
+        gen.elevation_array[0, 0] = 0.0
+        gen._generate_railways_layer()
+        block = gen.rail_track_block()
+        n = block["pieces_off_ground"]
+        assert n > 0 and block["gaps"]["off_ground"] == n
+        assert f"{n} piece(s) dropped: more than 1 m off the ground" in rail_track_gap_log(block)
+        # Control: flat ground drops nothing and logs nothing.
+        assert rail_track_gap_log(_plan(transformer, _straight(transformer))["summary"]) == ""
+
     def test_the_deck_runs_straight_over_a_valley(self, transformer):
         valley = _ground(lambda x, z: 40.0 - 12.0 * np.clip(1.0 - np.abs(x - 930.0) / 25.0, 0.0, 1.0))
         west = _straight(transformer, x0=100.0, x1=900.0)
