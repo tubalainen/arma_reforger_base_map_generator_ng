@@ -719,6 +719,49 @@ class TestPhase3Layer:
         assert gen.rer_entity_count == 0 and gen.object_pack_dependencies() == []
         assert RER_ADDON_GUID not in gen._generate_gproj()
 
+    def test_the_manifest_logs_and_guide_report_them(self, transformer):
+        """Populated input first: a tunnel on an electrified line puts
+        portals, masts and wires in the manifest's track block (valid
+        against the schema), the success log line and the setup guide."""
+        import importlib.util
+        import json
+        from pathlib import Path
+
+        from services.map_generator import rail_phase3_log, rail_track_gap_log
+        from services.setup_guide_generator import SetupGuideGenerator
+
+        gen = _generator(transformer, _fc(*_tunnel_line(transformer, electrified="contact_line")))
+        gen._generate_railways_layer()
+        block = gen.rail_track_block()
+        res = gen.rail_track_result
+        assert block["portals"]["placed"] == len(res["portals"]) > 0
+        assert block["catenary"]["masts"] == len(res["masts"]) > 0
+        assert block["catenary"]["wire_spans"] == len(res["wires"]) > 0
+        assert block["rer_objects"] == gen.rer_entity_count
+        assert block["disused_ruins"] == 0
+
+        here = Path(__file__).resolve().parent
+        spec = importlib.util.spec_from_file_location("_manifest_tests", here / "test_import_manifest.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        schema = json.loads(mod.SCHEMA_PATH.read_text(encoding="utf-8"))
+        track_schema = schema["properties"]["railways"]["properties"]["track"]
+        assert mod._validate(block, track_schema, root=schema) == []
+
+        line = rail_phase3_log(block)
+        assert f"{block['portals']['placed']} tunnel portal(s)" in line
+        assert f"{block['catenary']['masts']} catenary mast(s)" in line
+        assert "without a portal" not in rail_track_gap_log(block)
+        note = " ".join(SetupGuideGenerator._rail_track_note(None, block).split())
+        assert "tunnel portal(s) stand there" in note and "overhead catenary" in note
+
+        # Control: a plain line logs none of it.
+        plain = _generator(transformer, _fc(_straight(transformer)))
+        plain._generate_railways_layer()
+        pblock = plain.rail_track_block()
+        assert rail_phase3_log(pblock) == ""
+        assert pblock["portals"]["placed"] == 0 and pblock["catenary"]["masts"] == 0
+
 
 class TestBeam:
     @pytest.mark.parametrize("x", [1403.0, 1603.0, 1803.0])

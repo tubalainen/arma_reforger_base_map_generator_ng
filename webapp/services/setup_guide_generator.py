@@ -1474,7 +1474,23 @@ bed.{structure_line}{dropped_line}
                    "the line without one." if bridges.get("underpasses") else ".")
             )
         if track.get("tunnels"):
-            parts.append(f"The track stops at the {track['tunnels']} tunnel(s): portals are not placed.")
+            placed = int((track.get("portals") or {}).get("placed") or 0)
+            if placed:
+                parts.append(
+                    f"The track stops at the mouth of the {track['tunnels']} tunnel(s); {placed} "
+                    "Rail Enfusion Redux tunnel portal(s) stand there, each a 25 m stub with its "
+                    "own cover mound. The bore beyond it is not built."
+                )
+            else:
+                parts.append(f"The track stops at the {track['tunnels']} tunnel(s): no portal could be placed.")
+        catenary = track.get("catenary") or {}
+        if catenary.get("masts"):
+            parts.append(
+                f"The {catenary.get('electrified_lines', 0)} electrified line(s) carry overhead "
+                f"catenary: {catenary['masts']} masts beside the track and "
+                f"{catenary.get('wire_spans', 0)} wire spans between them, none on a bridge or "
+                "beside a level crossing."
+            )
         if track.get("double_track_pieces_dropped"):
             parts.append(
                 "Where a line has two tracks side by side only one is laid: the pieces are "
@@ -1483,6 +1499,10 @@ bed.{structure_line}{dropped_line}
         if (gaps.get("off_line") or gaps.get("bridge_missed") or gaps.get("crossing_missed")
                 or gaps.get("off_ground")):
             parts.append("A few short stretches where the pieces could not follow the line have no track.")
+        if track.get("disused_ruins"):
+            parts.append(
+                f"Disused lines carry {track['disused_ruins']} ruined base-game track pieces."
+            )
         parts.append(
             "Yards, sidings, disused and abandoned lines keep the bed only. **The project "
             "needs Rail Enfusion Redux**: see the note at the top of this guide."

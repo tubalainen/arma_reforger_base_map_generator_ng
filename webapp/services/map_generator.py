@@ -721,7 +721,29 @@ def rail_track_gap_log(track: dict) -> str:
         parts.append(f"{track['pieces_too_steep']} piece(s) dropped: steeper than 3°")
     if track.get("pieces_off_terrain"):
         parts.append(f"{track['pieces_off_terrain']} piece(s) dropped: off the terrain")
+    portals = track.get("portals") or {}
+    unplaced = int(portals.get("tunnel_ends") or 0) - int(portals.get("placed") or 0)
+    if unplaced > 0:
+        parts.append(f"{unplaced} tunnel end(s) without a portal")
     return ("Railways: left without track: " + "; ".join(parts)) if parts else ""
+
+
+def rail_phase3_log(track: dict) -> str:
+    """The tunnel portals, catenary and disused-line ruins (#357) for the
+    success line, each only when some were written; empty otherwise."""
+    parts = []
+    placed = int((track.get("portals") or {}).get("placed") or 0)
+    if placed:
+        parts.append(f"{placed} tunnel portal(s)")
+    catenary = track.get("catenary") or {}
+    if catenary.get("masts"):
+        parts.append(
+            f"{catenary['masts']} catenary mast(s) and {catenary.get('wire_spans', 0)} "
+            f"wire span(s) on {catenary.get('electrified_lines', 0)} electrified line(s)"
+        )
+    if track.get("disused_ruins"):
+        parts.append(f"{track['disused_ruins']} ruined track piece(s) on disused lines")
+    return ("; " + ", ".join(parts)) if parts else ""
 
 
 def _rail_crossings(osm_data: dict) -> list:
@@ -2265,7 +2287,8 @@ async def _run_pipeline(job: MapGenerationJob):
                     f"line(s); {track['level_crossings']['laid']} level "
                     f"crossing(s), {track['bridges']['spans_laid']} bridge span(s)"
                     + (f" ({track['bridges']['underpasses']} over a road or stream "
-                       "under the line)" if track['bridges'].get('underpasses') else ""),
+                       "under the line)" if track['bridges'].get('underpasses') else "")
+                    + rail_phase3_log(track),
                     "success",
                 )
                 left_out = rail_track_gap_log(track)
