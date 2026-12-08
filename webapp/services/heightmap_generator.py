@@ -433,8 +433,10 @@ def _rasterize_river_mask(
     height: int,
     bbox_wgs84: tuple[float, float, float, float],
     pixel_size_m: float,
+    water_types: tuple = _RIVER_WATER_TYPES,
 ) -> np.ndarray:
-    """Rasterize OSM river/stream/canal LineStrings as a buffered band mask."""
+    """Rasterize OSM river/stream/canal LineStrings as a buffered band mask
+    (only ``water_types``, all flowing lines by default)."""
     from services.feature_extractor import _estimate_river_width
     from services.utils.rasterize import rasterize_lines_per_feature_width
 
@@ -446,7 +448,7 @@ def _rasterize_river_mask(
     def _is_river(feature: dict) -> bool:
         props = feature.get("properties", {}) or {}
         # #336: a stretch OSM puts under ground is not open water.
-        return props.get("water_type", "") in _RIVER_WATER_TYPES and not is_covered(props)
+        return props.get("water_type", "") in water_types and not is_covered(props)
 
     return rasterize_lines_per_feature_width(
         water_features,
@@ -1579,6 +1581,29 @@ def _lay_road_bed(
     return bedded, stats
 
 
+def _crossing_blocked(
+    water_features, bbox, cell_size_m, lake_mask, wetland_mask, sea_mask, river_area_mask,
+):
+    """The water a road over a small stream is never laid across (#336):
+    lakes, wetlands, the sea, rivers and canals (a bridge or a ford, even
+    beside a stream crossing), and river areas wider than a brook
+    (``stream_crossings.wide_parts``). Projected ``water_features``, as the
+    masks."""
+    from services.stream_crossings import CROSSING_WATER_TYPES, wide_parts
+
+    rows, cols = lake_mask.shape
+    blocked = (
+        lake_mask.astype(bool) | wetland_mask.astype(bool) | sea_mask.astype(bool)
+        | _rasterize_river_mask(
+            water_features, cols, rows, bbox, cell_size_m,
+            water_types=tuple(t for t in _RIVER_WATER_TYPES if t not in CROSSING_WATER_TYPES),
+        ).astype(bool)
+    )
+    if river_area_mask is not None and river_area_mask.any():
+        blocked |= wide_parts(river_area_mask, cell_size_m)
+    return blocked
+
+
 def _stream_crossings_step(
     road_features_wgs84, water_features_wgs84, transformer, shape, cell_size_m,
     water_mask_union, blocked, job,
@@ -2063,14 +2088,10 @@ def generate_heightmap(
                 for _m in (river_mask, wetland_mask, lake_mask):
                     _m &= keep
                 river_area_mask &= keep
-            crossing_blocked = (
-                lake_mask.astype(bool) | wetland_mask.astype(bool) | sea_mask.astype(bool)
+            crossing_blocked = _crossing_blocked(
+                water_features, bbox_tuple, target_resolution_m,
+                lake_mask, wetland_mask, sea_mask, river_area_mask,
             )
-            if river_area_mask.any():
-                # A brook drawn as an area still takes a pipe; a river does not.
-                from services.stream_crossings import wide_parts
-
-                crossing_blocked |= wide_parts(river_area_mask, target_resolution_m)
 
             # #304: rivers and streams follow the ground downhill, each line
             # its own profile; only standing water is levelled per region.

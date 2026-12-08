@@ -1261,8 +1261,10 @@ that behaviour. Attach the generator manually as described below.
         else:
             pipes = (
                 f"{int(self.culverts.get('stream_pipes') or 0)} concrete pipes "
-                "(`ConcretePipe_01_Long`, in the roads layer) run under them, end "
-                "to end along the stream, mouth to mouth past the embankment."
+                "(`ConcretePipe_01_Long`, in the roads layer) stand at the mouths, "
+                "where the stream goes in under the embankment and comes out; a "
+                "mouth on level ground, or one far from the road where OSM has the "
+                "stream piped under a town, gets none."
             )
         return f"""{number}. Where a road crosses a ditch, a drain or a stream ({crossings} on this
    map), the heightmap carries the road on over it on a low embankment

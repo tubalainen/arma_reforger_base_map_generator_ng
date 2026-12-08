@@ -231,27 +231,32 @@ class TestThePipes:
         half = ROAD_CULVERT_LENGTH_M / 2.0
         return (cx - ax * half, cz - az * half), (cx + ax * half, cz + az * half), (ax, az)
 
-    def test_every_crossing_gets_a_run_under_the_whole_embankment(self, transformer):
+    def test_every_crossing_gets_a_pipe_at_each_mouth(self, transformer):
         (c,), _, pipes, counts = self._setup(transformer)
-        assert counts["crossings"] == 1 and counts["stream_pipes"] == len(pipes) >= 1
-        # They lie along the stream, end to end, across the road.
-        xs = sorted(self._ends(p)[0][0] for p in pipes)
-        for a, b in zip(xs, xs[1:]):
-            assert b - a == pytest.approx(ROAD_CULVERT_LENGTH_M, abs=0.01)
+        assert counts["crossings"] == counts["with_pipes"] == 1
+        assert len(pipes) == counts["stream_pipes"] == 2
         for p in pipes:
-            ax, az = self._ends(p)[2]
+            a, b, (ax, az) = self._ends(p)
+            # Along the stream, on its line.
             assert abs(ax) == pytest.approx(1.0, abs=1e-6) and abs(az) < 1e-6
-            assert self._ends(p)[0][1] == pytest.approx(Z, abs=0.01)
-        first = min(min(e[0][0], e[1][0]) for e in map(self._ends, pipes))
-        last = max(max(e[0][0], e[1][0]) for e in map(self._ends, pipes))
+            assert a[1] == pytest.approx(Z, abs=0.01)
+        # Their outer ends past the toe of the embankment, one each side.
         toe = c["road_half_m"] + ROAD_BED_SHOULDER_M
-        assert X - first >= toe + ROAD_CULVERT_MOUTH_OUT_M - 1e-6
-        assert last - X >= toe + ROAD_CULVERT_MOUTH_OUT_M - 1e-6
+        xs = [x for p in pipes for x in (self._ends(p)[0][0], self._ends(p)[1][0])]
+        assert X - min(xs) >= toe + ROAD_CULVERT_MOUTH_OUT_M - 1e-6
+        assert max(xs) - X >= toe + ROAD_CULVERT_MOUTH_OUT_M - 1e-6
+        assert sum(1 for p in pipes if p["x"] < X) == 1
 
-    def test_a_skew_crossing_gets_a_longer_run(self, transformer):
-        straight = self._setup(transformer)[2]
-        skew = self._setup(transformer, angle_deg=40.0)[2]
-        assert len(skew) > len(straight)
+    def test_a_skew_crossing_reaches_further(self, transformer):
+        def span(pipes):
+            xs = [x for p in pipes for x in (self._ends(p)[0][0], self._ends(p)[1][0])]
+            return max(xs) - min(xs)
+
+        (c,), heights, straight, _ = self._setup(transformer)
+        # The same channel, crossed at 40 degrees.
+        skew, _ = place_stream_culverts([dict(c, angle_deg=40.0)], heights)
+        assert len(skew) == len(straight) == 2
+        assert span(skew) > span(straight) + ROAD_CULVERT_LENGTH_M
 
     def test_the_road_covers_them(self, transformer):
         _, heights, pipes, _ = self._setup(transformer)
@@ -274,7 +279,8 @@ class TestThePipes:
 
     def test_no_crossings_no_pipes(self):
         heights = TerrainHeights(_plain(), CELL)
-        assert place_stream_culverts([], heights) == ([], {"crossings": 0, "stream_pipes": 0, "covered": 0})
+        pipes, counts = place_stream_culverts([], heights)
+        assert pipes == [] and counts["crossings"] == counts["stream_pipes"] == 0
 
 
 class TestTheRecord:
@@ -323,3 +329,180 @@ class TestTheGuide:
         guide = self._guide(tmp_path, {"entrances": 7, "with_pipes": 5, "pipes": 10, "failed": False})
         assert "Rural roads have a ditch" in guide               # presence
         assert "Where a road crosses a ditch" not in guide
+
+
+class TestThePipesOnTheGround:
+    """Where the mouths stand, on ground shaped as the pipeline leaves it."""
+
+    def _place(self, transformer, crossings, terrain):
+        heights = TerrainHeights(terrain, CELL)
+        return place_stream_culverts(crossings, heights)
+
+    def test_in_a_channel_both_mouths_are_open(self, transformer):
+        crossings = _crossings(transformer, _water(transformer))
+        _, counts = self._place(transformer, crossings, _bed(transformer, crossings))
+        assert counts["open_mouths"] == 2 and counts["no_channel"] == 0
+
+    def test_on_level_ground_none(self, transformer):
+        """A stretch under ground, not carved: no channel at either end, so
+        no pipe to see. The same crossing in a channel gets both."""
+        (c,) = _crossings(transformer, _water(transformer, tunnel="culvert"))
+        assert c["covered"]
+        c = dict(c, covered_m=(8.0, 8.0))       # a short way under the road
+        pipes, counts = self._place(transformer, [c], _carved())
+        assert len(pipes) == 2 and counts["open_mouths"] == 2      # presence
+        pipes, counts = self._place(transformer, [c], _plain())
+        assert pipes == [] and counts["no_channel"] == 2 and counts["with_pipes"] == 0
+
+    def test_its_mouths_stand_at_the_ends_of_the_stretch_under_ground(self, transformer):
+        (c,) = _crossings(transformer, _water(transformer, tunnel="culvert"))
+        short, _ = self._place(transformer, [dict(c, covered_m=(0.0, 0.0))], _carved())
+        long, _ = self._place(transformer, [dict(c, covered_m=(14.0, 18.0))], _carved())
+        assert len(short) == len(long) == 2
+        xs = [TestThePipes._ends(p)[k][0] for p in long for k in (0, 1)]
+        assert X - min(xs) == pytest.approx(14.0, abs=1e-6)
+        assert max(xs) - X == pytest.approx(18.0, abs=1e-6)
+
+    def test_none_far_from_the_road(self, transformer):
+        """A stream piped on under a town comes out far from the road: that
+        side gets no pipe, the other still does."""
+        from services.culverts import STREAM_CULVERT_MAX_REACH_M
+
+        (c,) = _crossings(transformer, _water(transformer, tunnel="culvert"))
+        far = dict(c, covered_m=(0.0, STREAM_CULVERT_MAX_REACH_M + 5.0))
+        pipes, counts = self._place(transformer, [far], _carved())
+        assert len(pipes) == 1 and counts["too_far"] == 1 and pipes[0]["x"] < X
+
+    def test_two_crossings_of_one_stream_share_their_pipes(self, transformer):
+        (c,) = _crossings(transformer, _water(transformer))
+        terrain = _bed(transformer, [c])
+        both, counts = self._place(transformer, [c, dict(c, x=c["x"] + 1.0)], terrain)
+        assert counts["crossings"] == 2 and counts["shared_pipes"] == 2
+        assert len(both) == 2
+
+
+MARGIN_DEG = 0.004
+RIVER_Z = 520.0
+
+
+@pytest.fixture(scope="module")
+def pipeline(tmp_path_factory, transformer):
+    """``step_generate_heightmap`` over a plane falling east: a road north
+    over a stream, with a river 20 m on, and a bridge over the stream."""
+    pytest.importorskip("rasterio")
+    from rasterio.io import MemoryFile
+    from rasterio.transform import from_origin
+
+    from services.map_generator import step_generate_heightmap
+    from tests.test_road_ditches import BBOX
+
+    west, north = BBOX["west"] - MARGIN_DEG, BBOX["north"] + MARGIN_DEG
+    east, south = BBOX["east"] + MARGIN_DEG, BBOX["south"] - MARGIN_DEG
+    step = 0.00005
+    w, h = int(round((east - west) / step)), int(round((north - south) / step))
+    lon = west + (np.arange(w) + 0.5) * step
+    lat = north - (np.arange(h) + 0.5) * step
+    arr = (200.0 - (lon[None, :] - west) * 57_000.0 * 0.01
+           + (lat[:, None] - south) * 111_000.0 * 0.01).astype(np.float32)
+    with MemoryFile() as mem:
+        with mem.open(
+            driver="GTiff", height=h, width=w, count=1, dtype="float32",
+            transform=from_origin(west, north, step, step), crs="EPSG:4326",
+        ) as ds:
+            ds.write(arr, 1)
+        dem = mem.read()
+
+    def river(z):
+        coords = [list(transformer.local_to_wgs84(x, z)) for x in range(100, 925, 20)]
+        return {"type": "Feature", "geometry": {"type": "LineString", "coordinates": coords},
+                "properties": {"water_type": "river"}}
+
+    bridge = _road(transformer, [(X + 200.0, z) for z in range(400, 625, 8)],
+                   ditch=False, bridge="yes")
+    roads = _collection(_main(transformer), bridge)
+    out = {}
+    for name, water in (
+        ("bare", None),
+        ("water", _collection(_water(transformer), river(RIVER_Z))),
+    ):
+        out[name] = step_generate_heightmap(
+            dem_bytes=dem, osm_data={"roads": roads, "water": water, "land_use": None},
+            target_size=N, target_resolution=SIZE[0] / (N - 1),
+            output_dir=tmp_path_factory.mktemp(name), transformer=transformer,
+            road_flatten=True,
+        )
+    return out
+
+
+def _change(pipeline, x, z):
+    """How much the water lowered the ground at (x, z), against 20 m back
+    along the road, clear of both (the datum moves between runs)."""
+    def at(result, zz):
+        g = result["_elevation_array"]
+        return float(sample_surface_local(g, np.array([x]), np.array([zz]), SIZE)[0])
+
+    water, bare = pipeline["water"], pipeline["bare"]
+    return (at(bare, z) - at(water, z)) - (at(bare, Z - 20.0) - at(water, Z - 20.0))
+
+
+class TestThePipeline:
+    def test_it_returns_the_crossings(self, pipeline):
+        crossings = pipeline["water"]["_stream_crossings"]
+        assert len(crossings) == 1                     # the road, not the bridge
+        assert abs(crossings[0]["x"] - X) < 1.0 and abs(crossings[0]["z"] - Z) < 1.0
+        assert pipeline["bare"]["_stream_crossings"] == []
+
+    def test_the_stream_is_carved_beside_the_road(self, pipeline):
+        assert _change(pipeline, X - 60.0, Z) > 0.3         # presence
+
+    def test_the_road_runs_on_over_the_stream(self, pipeline):
+        assert abs(_change(pipeline, X, Z)) < 0.1
+
+    def test_but_dips_into_the_river_beside_it(self, pipeline):
+        """A river is a bridge or a ford: the stream's opening, 20 m off,
+        does not reach into it."""
+        assert _change(pipeline, X, RIVER_Z) > 0.5
+
+    def test_the_bridge_is_left_alone(self, pipeline):
+        assert _change(pipeline, X + 200.0, Z) > 0.3        # the stream, carved under it
+
+
+class TestAFailure:
+    def test_costs_the_crossings_only(self, transformer, monkeypatch):
+        import services.stream_crossings as sc
+        from services.heightmap_generator import _stream_crossings_step
+
+        class Job:
+            def __init__(self):
+                self.degradations, self.logs = [], []
+
+            def add_log(self, *a, **k):
+                self.logs.append(a)
+
+        road = _collection(_main(transformer))
+        water = _collection(_water(transformer))
+        args = (road, water, transformer, (N, N), CELL, _water_mask(), None)
+        crossings, mask = _stream_crossings_step(*args, Job())
+        assert crossings and mask is not None                      # presence
+
+        def boom(*_a, **_k):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(sc, "find_stream_crossings", boom)
+        job = Job()
+        assert _stream_crossings_step(*args, job) == ([], None)
+        assert any("stream_culverts_unavailable" in str(d) for d in job.degradations)
+
+
+class TestWhatIsNeverOpened:
+    def test_rivers_and_canals_but_not_the_streams(self, transformer):
+        from services.heightmap_generator import _crossing_blocked
+        from tests.test_road_ditches import BBOX
+
+        bbox = (BBOX["west"], BBOX["south"], BBOX["east"], BBOX["north"])
+        none = np.zeros((N, N), dtype=bool)
+        row = int(round((N - 1) - Z / CELL))
+        for water_type, blocked in (("river", True), ("canal", True), ("stream", False), ("ditch", False)):
+            water = _collection(_water(transformer, water_type))
+            got = _crossing_blocked(water, bbox, CELL, none, none, none, none)
+            assert bool(got[row, int(X / CELL)]) is blocked, water_type

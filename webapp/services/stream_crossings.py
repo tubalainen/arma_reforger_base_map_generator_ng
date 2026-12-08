@@ -102,8 +102,9 @@ def find_stream_crossings(
 
     Each record: ``x``, ``z`` (the crossing), ``road_dir`` and ``water_dir``
     (unit vectors in x/z), ``angle_deg``, ``water_type``, ``covered`` (the
-    stretch is tagged as under ground), ``road_half_m`` (half the road as
-    built), ``highway``.
+    stretch is tagged as under ground) and ``covered_m`` (how far it runs on
+    either side), ``road_half_m`` (half the road as built, with the bed's
+    margin), ``highway``.
     """
     from shapely.geometry import LineString
     from shapely.strtree import STRtree
@@ -162,7 +163,8 @@ def find_stream_crossings(
                     if blocked[row, col]:
                         continue
                 rdir = _direction_at(road, road.project(point))
-                wdir = _direction_at(water, water.project(point))
+                along = water.project(point)
+                wdir = _direction_at(water, along)
                 cos = abs(rdir[0] * wdir[0] + rdir[1] * wdir[1])
                 angle = math.degrees(math.acos(min(1.0, cos)))
                 if angle < CROSSING_MIN_ANGLE_DEG:
@@ -187,6 +189,13 @@ def find_stream_crossings(
                     "angle_deg": float(angle),
                     "water_type": wprops.get("water_type", ""),
                     "covered": is_covered(wprops),
+                    # How far the stretch under ground runs on from the
+                    # crossing, against and along ``water_dir``: where the
+                    # open stream starts again (0 for an open stream).
+                    "covered_m": (
+                        (float(along), float(water.length - along))
+                        if is_covered(wprops) else (0.0, 0.0)
+                    ),
                     "road_half_m": half,
                     "highway": rprops.get("highway") or rprops.get("highway_type") or "",
                 })
