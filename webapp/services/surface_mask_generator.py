@@ -475,6 +475,28 @@ def _rasterize_polygons(
     return mask.astype(bool)
 
 
+# The water types whose polygons have a shore: standing water, and a river,
+# canal or stream drawn as an area (#315), whose bed and banks are painted
+# like a lake's.
+SHORE_WATER_TYPES = (
+    "lake", "pond", "reservoir", "water", "river", "canal", "stream", "rapids",
+)
+
+
+def shore_water_polygons(water: dict | None) -> dict:
+    """The water polygons the shoreline is painted around. Polygons only:
+    the centre lines of rivers and streams share their water_type and are
+    not shore."""
+    return {
+        "type": "FeatureCollection",
+        "features": [
+            f for f in (water or {}).get("features", []) or []
+            if (f.get("geometry") or {}).get("type") in ("Polygon", "MultiPolygon")
+            and (f.get("properties") or {}).get("water_type") in SHORE_WATER_TYPES
+        ],
+    }
+
+
 # ---------------------------------------------------------------------------
 # Main generation function
 # ---------------------------------------------------------------------------
@@ -645,12 +667,11 @@ def generate_surface_masks(
     # Deciduous = all forest minus coniferous
     deciduous_binary = forest_binary & ~coniferous_binary
 
-    # Water bodies (for sand/shoreline transition)
+    # Water bodies (for sand/shoreline transition).
     if job:
         job.progress = 66
     water_binary = _rasterize_polygons(
-        osm_data.get("water"), bounds, w, h,
-        filter_tags={"water_type": ["lake", "pond", "reservoir", "water"]},
+        shore_water_polygons(osm_data.get("water")), bounds, w, h,
     )
 
     # Farmland areas

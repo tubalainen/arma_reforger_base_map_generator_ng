@@ -222,3 +222,81 @@ class TestStep:
         out = hg._carve_flowing_water_step(terrain, _features(STREAM), BBOX, CELL, None, job)
         assert out is terrain
         assert [d["key"] for d in job.degradations] == ["stream_beds_unavailable"]
+
+
+# ---------------------------------------------------------------------------
+# #315: a river drawn as an area
+# ---------------------------------------------------------------------------
+
+LAKE_TOP_Y = 60.0                          # the lake fills the flat floor below this
+
+
+def _area(water_type, x0, y0, x1, y1, natural="water"):
+    return {
+        "type": "Feature",
+        "geometry": {"type": "Polygon", "coordinates": [[[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]]},
+        "properties": {"water_type": water_type, "natural": natural},
+    }
+
+
+# A 30 m wide river area down the slope, its foot inside the lake.
+RIVER_AREA = _area("river", STREAM_X - 15.0, 40.0, STREAM_X + 15.0, 380.0)
+LAKE = _area("lake", 0.0, 0.0, N * CELL, LAKE_TOP_Y)
+CENTRE = _line("river", [[STREAM_X, 380.0], [STREAM_X, 20.0]])
+
+
+class TestRiverArea:
+    def test_the_fixture_reproduces_the_issue(self):
+        # Presence first: the river area is in the lake pass's mask, one
+        # region with the lake, and the old lake levelling cut its top down.
+        from services.heightmap_generator import STANDING_WATER_TAGS
+        from services.utils.rasterize import rasterize_features_to_mask
+        terrain = _valley_side()
+        lake_mask = rasterize_features_to_mask(
+            _features(RIVER_AREA, LAKE), N, N, BBOX, filter_tags=STANDING_WATER_TAGS,
+        )
+        labels, _ = ndimage.label(lake_mask)
+        top = _px(STREAM_X, 360.0)
+        assert labels[top] != 0 and labels[top] == labels[_px(10.0, 20.0)]
+        old = flatten_water_in_heightmap(terrain, lake_mask, transition_px=3, pixel_size_m=CELL)
+        assert terrain[top] - old[top] > 40.0
+
+    def test_the_area_follows_its_centre_line_downhill(self):
+        terrain = _valley_side()
+        out, stats = carve_flowing_water(
+            terrain, _features(RIVER_AREA, LAKE, CENTRE), BBOX, CELL,
+        )
+        assert stats["areas"] == 1 and stats["areas_without_line"] == 0
+        for y in (100.0, 200.0, 300.0, 360.0):
+            for dx in (-10.0, 0.0, 10.0):
+                row, col = _px(STREAM_X + dx, y)
+                assert 0.0 < terrain[row, col] - out[row, col] <= FLOW_MAX_CUT_M + 2.0
+        # Across the width the level is the centre line's: flat across
+        # (to within the shore ramp of one pixel).
+        row, _ = _px(0.0, 300.0)
+        _, c_left = _px(STREAM_X - 10.0, 0.0)
+        _, c_right = _px(STREAM_X + 10.0, 0.0)
+        assert out[row, c_left] == pytest.approx(out[row, c_right], abs=0.5)
+
+    def test_an_area_with_no_centre_line_is_levelled_on_its_own_ground(self):
+        terrain = _valley_side()
+        out, stats = carve_flowing_water(terrain, _features(RIVER_AREA), BBOX, CELL)
+        assert stats["areas"] == 1 and stats["areas_without_line"] == 1
+        assert np.all(out <= terrain + 1e-9)
+
+    def test_lines_alone_do_not_make_an_area(self):
+        from services.heightmap_generator import _rasterize_flowing_area_mask
+        assert not _rasterize_flowing_area_mask(_features(CENTRE, STREAM), N, N, BBOX).any()
+        assert _rasterize_flowing_area_mask(_features(RIVER_AREA, CENTRE), N, N, BBOX).any()
+
+
+class TestRiverAreaShore:
+    def test_river_areas_have_a_shore_and_centre_lines_do_not(self):
+        from services.surface_mask_generator import shore_water_polygons
+        shore = shore_water_polygons(_features(LAKE, RIVER_AREA, CENTRE, STREAM))
+        kinds = sorted(
+            (f["properties"]["water_type"], f["geometry"]["type"]) for f in shore["features"]
+        )
+        assert kinds == [("lake", "Polygon"), ("river", "Polygon")]
+        wet = _area("wetland", 0, 0, 10, 10, natural="wetland")
+        assert shore_water_polygons(_features(wet))["features"] == []
