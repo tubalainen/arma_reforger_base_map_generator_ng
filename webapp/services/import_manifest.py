@@ -43,10 +43,13 @@ from config.enfusion import (
     IMPORT_MANIFEST_FILENAME,
     IMPORT_MANIFEST_SCHEMA_VERSION,
     MAX_SURFACES_PER_BLOCK,
+    NAVMESH_PROJECTS,
+    SCENARIO_WORLD_PREFIX,
     SURFACE_BASE,
     SURFACE_LAYER_WEIGHT_BITS,
     SURFACE_MATERIAL_MAP,
     ZERO_HEIGHT_TO_ENTITY_FRACTION,
+    navmesh_map_max_y,
     mask_import_order,
     parse_grid_string,
 )
@@ -308,6 +311,15 @@ def build_import_manifest(
         "max_elevation_m": elev.get("max_elevation_m"),
     }
 
+    # --- navmesh -----------------------------------------------------------
+    # The AI world is in the scenario; its navmesh is built in Workbench.
+    # `map_max_y` is the ceiling the scenario's SCR_AIWorld already carries
+    # (raised from the prefab's 1000 m when the ground needs it, #319).
+    navmesh = {
+        "map_max_y": navmesh_map_max_y(elev.get("max_elevation_m")),
+        "projects": [project for project, _component, _settings in NAVMESH_PROJECTS],
+    }
+
     return {
         "schema_version": IMPORT_MANIFEST_SCHEMA_VERSION,
         "generator": {
@@ -318,8 +330,15 @@ def build_import_manifest(
         "project": {
             "map_name": map_name,
             "addon_gproj": "addon.gproj",
+            # The base world: terrain, roads, buildings. Open this one for
+            # terrain work.
             "world": f"Worlds/{map_name}.ent",
             "layers_dir": f"Worlds/{map_name}_Layers",
+            # The Game Master scenario, a sub-scene of `world` (#319): game
+            # mode and AI world. The mission header names this one; open it
+            # to play and to build the navmesh.
+            "scenario_world": f"Worlds/{SCENARIO_WORLD_PREFIX}{map_name}.ent",
+            "scenario_layers_dir": f"Worlds/{SCENARIO_WORLD_PREFIX}{map_name}_Layers",
             "setup_guide": "SETUP_GUIDE.md",
             # The base game, plus the addon of every object pack whose
             # prefabs the layers contain (#309) -- the same list addon.gproj
@@ -336,6 +355,7 @@ def build_import_manifest(
         "roads": roads,
         "forests": forests,
         "verification": verification,
+        "navmesh": navmesh,
     }
 
 

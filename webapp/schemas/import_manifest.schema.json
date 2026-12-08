@@ -41,6 +41,11 @@
         "addon_gproj": { "type": "string" },
         "world": { "type": "string" },
         "layers_dir": { "type": "string" },
+        "scenario_world": {
+          "description": "The Game Master scenario: a sub-scene of `world` holding the game mode and the AI world. The mission header names it; open it to play and to build the navmesh.",
+          "type": "string"
+        },
+        "scenario_layers_dir": { "type": "string" },
         "setup_guide": { "type": "string" },
         "depends_on": {
           "description": "Resource GUIDs the generated project depends on. The base game only — never a DLC.",
@@ -192,6 +197,20 @@
               "part_count": { "type": ["integer", "null"] }
             }
           }
+        }
+      }
+    },
+    "navmesh": {
+      "description": "The AI world is in the scenario; its navmesh is built in Workbench. map_max_y is the navmesh ceiling the scenario's SCR_AIWorld already carries: the prefab's 1000 m, raised when the ground needs it.",
+      "type": "object",
+      "required": ["map_max_y", "projects"],
+      "additionalProperties": false,
+      "properties": {
+        "map_max_y": { "type": "integer", "minimum": 1000 },
+        "projects": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["Soldiers", "BTRlike", "LowRes"] },
+          "minItems": 1
         }
       }
     },

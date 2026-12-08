@@ -41,6 +41,8 @@ from config.enfusion import (
     parse_grid_string,
     DEFAULT_ADDON_DIR,
     MANDATORY_BOOTSTRAP_KEYS,
+    SCENARIO_WORLD_PREFIX,
+    navmesh_map_max_y,
     WORLD_PREFABS,
     resolve_ambient_prefab,
 )
@@ -553,7 +555,8 @@ Import order is in `surface_assignments.json` (`surface_import_order`). Per Atla
 | File | Purpose |
 |------|---------|
 | `addon.gproj` | Add via Workbench → *Add Existing Project* |
-| `Worlds/{self.map_name}.ent` | Open this world |
+| `Worlds/{self.map_name}.ent` | Open this world for all terrain work |
+| `Worlds/{SCENARIO_WORLD_PREFIX}{self.map_name}.ent` | The Game Master scenario on top of it: open this one to play and to build the navmesh |
 | `Sourcefiles/heightmap.asc` | Heightmap import (16-bit `.png` alternative present) |
 | `Sourcefiles/satellite_map.png` | Sat map import |
 | `Sourcefiles/surface_*.png` | Per-material masks |
@@ -628,7 +631,7 @@ If anything in this section is unclear, the step-by-step phases below have the l
 5. **Paint surfaces** (Terrain Tool → Paint tab): for each surface, right-click the `.emat` in the Resource Browser → **Fill surface layer** → right-click surface in panel → **Priority Surface Mask Import** → pick `Sourcefiles/surface_<name>.png`
 6. **Import satellite**: `Sourcefiles/satellite_map.png` — turn **off** Linear Color Space → **File > Save World** → reopen
 7. **Roads**: each `SplineShapeEntity` in the `roads` layer needs a **RoadGeneratorEntity** child; prefab names are in `Reference/roads_reference.csv`
-8. **Play** (F5) — spawn in Game Master mode to verify terrain, surfaces, and roads
+8. **Play**: save, open `Worlds/{SCENARIO_WORLD_PREFIX}{self.map_name}.ent` (the Game Master scenario), press F5
 
 > Full step-by-step instructions with screenshots references start at **Phase 1** below."""
 
@@ -681,6 +684,13 @@ You should see this structure inside:
 1. In the **Resource Browser** (bottom panel), navigate to `Worlds/`
 2. Double-click **`{self.map_name}.ent`** to open the world
 3. The World Editor should open without errors
+
+> **Two worlds, one terrain.** `{self.map_name}.ent` is the base world: terrain, roads,
+> buildings. `{SCENARIO_WORLD_PREFIX}{self.map_name}.ent` is the **Game Master scenario**, a
+> sub-scene that loads the base world and adds the game mode and the AI world
+> (Bohemia's own layout: game modes never go in the base world). Do every phase
+> up to Phase 8 in `{self.map_name}.ent`. With the scenario open, anything you place
+> is saved into the scenario, not the base world.
 
 > **Note**: The world does not contain a terrain yet — you will create it in the next phase.
 > You should see an empty world with sky and lighting. If you see error messages, check
@@ -1542,8 +1552,10 @@ the plot it leads to."""
 
 ### Step 7.2: Play in Editor
 
-1. Click the **Play** button in the toolbar (or press F5)
-2. You should spawn in **Game Master** mode at the terrain centre
+1. Open **`Worlds/{SCENARIO_WORLD_PREFIX}{self.map_name}.ent`** — the Game Master scenario. The base
+   world has no game mode on purpose, so Play there has nothing to start.
+2. Click the **Play** button in the toolbar (or press F5)
+3. You should spawn in **Game Master** mode
 3. Use Game Master controls to fly around and inspect:
    - Terrain elevation and shape
    - Surface materials and transitions
@@ -1616,15 +1628,17 @@ the plot it leads to."""
 | File | Purpose |
 |------|---------|
 | `addon.gproj` | Enfusion project definition |
-| `Worlds/{self.map_name}.ent` | World file (empty — editor populates BSP + bounds on save) |
+| `Worlds/{self.map_name}.ent` | Base world (empty file — the content is in its layers) |
 | `Worlds/{self.map_name}_Layers/default.layer` | Terrain entity + atmosphere prefabs |
 | `Worlds/{self.map_name}_Layers/managers.layer` | Camera, weather, audio, destruction managers |
-| `Worlds/{self.map_name}_Layers/gamemode.layer` | Game Master mode (empty stub in v1.5.0) |
+| `Worlds/{self.map_name}_Layers/gamemode.layer` | Empty on purpose: the game mode is in the scenario |
 | `Worlds/{self.map_name}_Layers/roads.layer` | Pre-generated road entities |
 | `Worlds/{self.map_name}_Layers/vegetation.layer` | {self._vegetation_file_note()} |
 | `Worlds/{self.map_name}_Layers/water.layer` | Placeholder for water entities |
 | `Worlds/{self.map_name}_Layers/buildings.layer` | OSM-detected building entities |
-| `Missions/{self.map_name}.conf` | Mission header (makes world playable) |
+| `Worlds/{SCENARIO_WORLD_PREFIX}{self.map_name}.ent` | Game Master scenario: a sub-scene of the base world |
+| `Worlds/{SCENARIO_WORLD_PREFIX}{self.map_name}_Layers/default.layer` | Game mode, AI world (navmesh), perception manager, map |
+| `Missions/{self.map_name}.conf` | Mission header — names the scenario, so it is listed in the game |
 
 ### Source Files (for import into Workbench)
 | File | Purpose |
@@ -1971,7 +1985,7 @@ Once your basic terrain is set up, consider:
 
 1. {self._vegetation_next_step()}
 2. **Building placement**: Reference `features.json` for building locations and types
-3. **NavMesh generation**: Required for AI pathfinding — generate via World Editor tools
+3. **NavMesh generation**: Required for AI pathfinding. Build it last, with `{SCENARIO_WORLD_PREFIX}{self.map_name}.ent` open (World Editor → **Navmesh Tool**), for the Soldiers, BTRlike and LowRes projects, and save each into this project, not the game folder the save dialog opens in. Then name the three files in the scenario's `SCR_AIWorld`. Its navmesh ceiling (`MapMaxY`) is already {navmesh_map_max_y(self.elev.get('max_elevation_m'))} m for this terrain. Rebuild after any edit that changes where one can walk.
 4. **Additional detail**: Add power lines, fences, rocks, and other environmental objects
 5. **Lighting refinement**: Adjust sun angle, fog density, and time of day
 6. **Ocean setup**: If your terrain has coastline, configure ocean properties on the WorldEntity

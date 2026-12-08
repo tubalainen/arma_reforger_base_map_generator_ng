@@ -191,6 +191,10 @@ def collect_config_references() -> dict[str, str | None]:
     for key, path in enfusion.WORLD_PREFABS.items():
         add(path, enfusion.WORLD_PREFAB_GUIDS.get(key))
 
+    # The scenario sub-scene's entities (#319).
+    for key, path in enfusion.SCENARIO_PREFABS.items():
+        add(path, enfusion.SCENARIO_PREFAB_GUIDS[key])
+
     for path in set(enfusion.AMBIENT_SOUND_PREFABS.values()):
         add(path, enfusion.AMBIENT_SOUND_PREFAB_GUIDS.get(path))
 
