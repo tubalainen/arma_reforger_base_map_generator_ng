@@ -46,8 +46,8 @@ from services.utils.geo import bbox_to_overpass_str
 from services.utils.geojson import (
     extract_coords_from_geometry,
     close_ring,
-    extract_outer_rings_from_relation,
     make_polygon_or_multi,
+    polygons_from_relation,
 )
 
 logger = logging.getLogger(__name__)
@@ -806,7 +806,7 @@ def _process_road_elements(elements: list) -> list:
     return features
 
 
-def _process_water_elements(elements: list) -> list:
+def _process_water_elements(elements: list, dropped: Optional[list] = None) -> list:
     """Convert Overpass water elements to GeoJSON features."""
     features = []
     for elem in elements:
@@ -852,13 +852,15 @@ def _process_water_elements(elements: list) -> list:
             features.append(feature)
 
         elif elem.get("type") == "relation" and "members" in elem:
-            outer_rings = extract_outer_rings_from_relation(elem)
+            polygons, open_chains = polygons_from_relation(elem)
+            if open_chains and dropped is not None:
+                dropped.append((elem["id"], tags.get("name", ""), open_chains))
 
-            if outer_rings:
+            if polygons:
                 water_type = tags.get("water", tags.get("natural", "water"))
                 feature = {
                     "type": "Feature",
-                    "geometry": make_polygon_or_multi(outer_rings),
+                    "geometry": make_polygon_or_multi(polygons),
                     "properties": {
                         "osm_id": elem["id"],
                         "water_type": water_type,
@@ -928,7 +930,9 @@ def _process_building_elements(elements: list) -> list:
     return features
 
 
-def _process_area_elements(elements: list, category: str) -> list:
+def _process_area_elements(
+    elements: list, category: str, dropped: Optional[list] = None
+) -> list:
     """Generic processor for area elements (forests, land use, etc.)."""
     features = []
     for elem in elements:
@@ -969,9 +973,11 @@ def _process_area_elements(elements: list, category: str) -> list:
             features.append(feature)
 
         elif elem.get("type") == "relation" and "members" in elem:
-            outer_rings = extract_outer_rings_from_relation(elem)
+            polygons, open_chains = polygons_from_relation(elem)
+            if open_chains and dropped is not None:
+                dropped.append((elem["id"], tags.get("name", ""), open_chains))
 
-            if outer_rings:
+            if polygons:
                 area_type = (
                     tags.get("landuse", "")
                     or tags.get("natural", "")
@@ -981,7 +987,7 @@ def _process_area_elements(elements: list, category: str) -> list:
 
                 feature = {
                     "type": "Feature",
-                    "geometry": make_polygon_or_multi(outer_rings),
+                    "geometry": make_polygon_or_multi(polygons),
                     "properties": {
                         "osm_id": elem["id"],
                         "category": category,
@@ -1003,13 +1009,15 @@ def _process_area_elements(elements: list, category: str) -> list:
 # table is what lets the merged query and the per-category fallback produce
 # byte-identical output.
 
-def _processor(category: str):
+def _processor(category: str, dropped: Optional[list] = None):
+    """`dropped` collects (relation id, name, open chains) for every
+    multipolygon relation whose member ways did not all close into rings."""
     return {
         "roads": lambda els: _process_road_elements(els),
-        "water": lambda els: _process_water_elements(els),
-        "forests": lambda els: _process_area_elements(els, "forest"),
+        "water": lambda els: _process_water_elements(els, dropped),
+        "forests": lambda els: _process_area_elements(els, "forest", dropped),
         "buildings": lambda els: _process_building_elements(els),
-        "land_use": lambda els: _process_area_elements(els, "land_use"),
+        "land_use": lambda els: _process_area_elements(els, "land_use", dropped),
     }[category]
 
 
@@ -1025,8 +1033,27 @@ _CATEGORY_LOG = {
 
 def _build_feature_collection(category: str, elements: list, job=None) -> dict:
     """Process raw Overpass elements into a GeoJSON FeatureCollection and log it."""
-    features = _processor(category)(elements)
+    dropped: list = []
+    features = _processor(category, dropped)(elements)
     prop, noun, job_label, job_noun = _CATEGORY_LOG[category]
+
+    if dropped:
+        # A relation's outline that does not close is left out rather than
+        # closed with a chord (#318); say so, the area is missing from the map.
+        names = ", ".join(
+            (name or f"relation {rid}") for rid, name, _ in dropped[:5]
+        )
+        more = f" and {len(dropped) - 5} more" if len(dropped) > 5 else ""
+        logger.warning(
+            f"{job_label}: {len(dropped)} OSM multipolygon relation(s) have "
+            f"outlines that do not close; those parts are left out: {names}{more}"
+        )
+        if job:
+            job.add_log(
+                f"{job_label}: {len(dropped)} OpenStreetMap area(s) have an outline "
+                f"that does not close and were partly left out ({names}{more})",
+                "warning",
+            )
 
     counts: dict[str, int] = {}
     for feat in features:
