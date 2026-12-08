@@ -375,12 +375,29 @@ class SetupGuideGenerator:
         """
         if not self.required_addons:
             return ""
+        def uses(dep) -> str:
+            if dep.get("rail_pieces"):
+                return f"{dep['rail_pieces']} railway track piece(s) in this map use it"
+            return f"{dep.get('buildings')} building(s) in this map use it"
+
         items = "\n".join(
             f"> - **{dep.get('name')}** — Workshop ID `{dep.get('addon_guid')}` "
-            f"({dep.get('buildings')} building(s) in this map use it; its "
+            f"({uses(dep)}; its "
             f"prefabs were measured on version {dep.get('measured_version')})"
             for dep in self.required_addons
         )
+        off = []
+        if any(not dep.get("rail_pieces") for dep in self.required_addons):
+            off.append(
+                "To generate the same map with the\n> base game's buildings only, untick "
+                "**Regional buildings** on the generator\n> page (API: `\"object_pack\": \"none\"`)."
+            )
+        if any(dep.get("rail_pieces") for dep in self.required_addons):
+            off.append(
+                "To generate it without the railway\n> track (the track bed only, base game), "
+                "send `\"features\": {\"rail_track\": false}`."
+            )
+        off_text = " ".join(off)
         return f"""> **This project needs a Workshop addon. Get it before you open the project.**
 >
 {items}
@@ -393,9 +410,7 @@ class SetupGuideGenerator:
 > Workbench started with `-addonsDir` naming that folder.
 >
 > Anyone who plays the finished map needs the addon too; publishing the map
-> to the Workshop lists it as a dependency. To generate the same map with the
-> base game's buildings only, untick **Regional buildings** on the generator
-> page (API: `"object_pack": "none"`)."""
+> to the Workshop lists it as a dependency. {off_text}"""
 
     def _degraded_run_banner(self) -> str:
         """Say up front that this map is missing data it was meant to have.
@@ -1391,11 +1406,22 @@ there is no road mesh.{rest}"""
             f" {dropped} building(s) that OpenStreetMap puts on the track were not placed."
             if dropped else ""
         )
+        track = rail.get("track") or {}
+        laid = int(track.get("pieces") or 0)
+        title = (
+            "track bed, and Rail Enfusion Redux track on the main lines"
+            if laid else "track bed only, no rails"
+        )
+        intro = (
+            "This version builds the ground the track lies on, and lays the track on\n"
+            "the main lines:"
+            if laid else "This version builds the ground a track lies on, not the track:"
+        )
         return f"""
-### Step 5.1b: Railways (track bed only, no rails)
+### Step 5.1b: Railways ({title})
 
 This map has **{rail.get('ways', 0)}** railway ways ({rail.get('km', 0):g} km on the
-terrain). This version builds the ground a track lies on, not the track:
+terrain). {intro}
 {ground}{crossing_line}
 The top of the bed is painted with the gravel surface
 (`{rail.get('ballast_material') or 'Pebbles_01.emat'}`), trees, scrub and
@@ -1403,9 +1429,67 @@ hedges keep {RAIL_CLEARANCE_LINE_M:g} m from a running line and
 {RAIL_CLEARANCE_YARD_M:g} m from yard track, and an abandoned line keeps only its
 bed.{structure_line}{dropped_line}
 
-To lay rails, place track prefabs along the bed by hand. Rails from the
-Workshop's Rail Enfusion Redux are planned as the next step (#355).
+{self._rail_track_note(track)}
 """
+
+    def _rail_track_note(self, track: dict) -> str:
+        """#355 step 2: what was laid of Rail Enfusion Redux track, or why
+        nothing was."""
+        laid = int(track.get("pieces") or 0)
+        if not track.get("enabled"):
+            return (
+                "No rails were laid: railway track was switched off for this run, so\n"
+                "the project depends on the base game only. Place track prefabs along the\n"
+                "bed by hand, or generate again with `\"features\": {\"rail_track\": true}`."
+            )
+        if not laid:
+            return (
+                "No rails were laid: no standard-gauge main line on this map could take\n"
+                "Rail Enfusion Redux track (yards, sidings, old and narrow-gauge lines get\n"
+                "the bed only), so the project does not depend on the mod."
+            )
+        crossings = track.get("level_crossings") or {}
+        bridges = track.get("bridges") or {}
+        gaps = track.get("gaps") or {}
+        parts = [
+            f"**{laid}** Rail Enfusion Redux track pieces ({track.get('track_km', 0):g} km) lie on "
+            f"the {track.get('lines', 0)} main line(s), chained along the OpenStreetMap line by "
+            "the generator itself (`railways.layer`). They are plain prefabs: the mod's Railway "
+            "Generator is not used, so nothing rebuilds or moves them when the world is opened. "
+            "Each piece sits on the bed, its far end raised or lowered with the grade."
+        ]
+        if crossings.get("laid"):
+            parts.append(
+                f"At {crossings['laid']} level crossing(s) the track drops to the piece with road "
+                "plates and rises again after it."
+            )
+        missed = int(crossings.get("on_main_lines") or 0) - int(crossings.get("laid") or 0)
+        if missed > 0:
+            parts.append(f"{missed} level crossing(s) could not take the crossing piece; the track stops short of them.")
+        if bridges.get("spans_laid"):
+            parts.append(
+                f"{bridges['spans_laid']} 40 m bridge span(s) carry the line over the "
+                f"{bridges.get('on_main_lines', 0)} bridge(s) OpenStreetMap marks on it"
+                + (f" and over {bridges['underpasses']} road(s) or stream(s) that pass under "
+                   "the line without one." if bridges.get("underpasses") else ".")
+            )
+        if track.get("tunnels"):
+            parts.append(f"The track stops at the {track['tunnels']} tunnel(s): portals are not placed.")
+        if track.get("double_track_pieces_dropped"):
+            parts.append(
+                "Where a line has two tracks side by side only one is laid: the pieces are "
+                "wider than the space between them. The other track has its bed."
+            )
+        if (gaps.get("off_line") or gaps.get("bridge_missed") or gaps.get("crossing_missed")
+                or gaps.get("off_ground")):
+            parts.append("A few short stretches where the pieces could not follow the line have no track.")
+        parts.append(
+            "Yards, sidings, disused and abandoned lines keep the bed only. **The project "
+            "needs Rail Enfusion Redux**: see the note at the top of this guide."
+        )
+        import textwrap
+
+        return "\n".join(textwrap.wrap(" ".join(parts), 78))
 
     def _stream_crossing_note(self) -> str:
         """Step 5.1's note on the roads over small streams (#336); empty when

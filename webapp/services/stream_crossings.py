@@ -110,7 +110,7 @@ def find_stream_crossings(
     from shapely.strtree import STRtree
 
     from config.roads import ROAD_BED_MARGIN_M
-    from services.road_bed import _built_width_m, _is_structure
+    from services.road_bed import _built_width_m, _is_structure, _rail_width_m
 
     size = getattr(transformer, "terrain_size_m", None)
     if not size or not road_features or not water_features:
@@ -134,7 +134,9 @@ def find_stream_crossings(
         props = feature.get("properties", {}) or {}
         if _is_structure(props) or props.get("ford") not in (None, "", "no", False):
             continue
-        built = _built_width_m(feature)
+        # A railway's bed (#355, ``railways.bed_features``) runs on over a
+        # small stream as a road's does, with the pipes under it.
+        built = _rail_width_m(feature) or _built_width_m(feature)
         if not built:
             continue
         for part in _line_parts(feature.get("geometry")):
@@ -197,7 +199,8 @@ def find_stream_crossings(
                         if is_covered(wprops) else (0.0, 0.0)
                     ),
                     "road_half_m": half,
-                    "highway": rprops.get("highway") or rprops.get("highway_type") or "",
+                    "highway": rprops.get("highway") or rprops.get("highway_type") or (
+                        "railway" if _rail_width_m({"properties": rprops}) else ""),
                 })
     return out
 

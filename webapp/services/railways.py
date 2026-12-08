@@ -140,7 +140,7 @@ def ground_ways(railways: Optional[dict]) -> list:
     return [f for f in _features(railways) if not is_structure(f.get("properties") or {})]
 
 
-def bed_features(railways: Optional[dict]) -> dict:
+def bed_features(railways: Optional[dict], track: bool = False) -> dict:
     """The ways that get a bed, chained end to end.
 
     OSM cuts a line into ways every few hundred metres (at a bridge, a
@@ -152,6 +152,11 @@ def bed_features(railways: Optional[dict]) -> dict:
     pieces that meet are given one height there (``road_bed``'s junctions).
 
     Each feature carries ``rail_kind`` and ``RAIL_BED_WIDTH_PROP``.
+
+    With ``track`` (#355 step 2), a way that gets Rail Enfusion Redux track
+    (``rail_track.is_track_way``) has a bed as wide as the pieces
+    (``RAIL_TRACK_BED_WIDTH_M``): their embankment skirt then sits on the
+    level top, with room for the chain's distance from the OSM line.
     """
     from shapely.geometry import LineString, MultiLineString
     from shapely.ops import linemerge
@@ -162,7 +167,14 @@ def bed_features(railways: Optional[dict]) -> dict:
         coords = (feature.get("geometry") or {}).get("coordinates") or []
         if len(coords) < 2:
             continue
-        key = (props.get("rail_kind") or RAIL_KIND_LINE, bed_width_m(props))
+        width = bed_width_m(props)
+        if track:
+            from config.rail_track import RAIL_TRACK_BED_WIDTH_M
+            from services.rail_track import is_track_way
+
+            if is_track_way(props):
+                width = max(width, RAIL_TRACK_BED_WIDTH_M)
+        key = (props.get("rail_kind") or RAIL_KIND_LINE, width)
         groups.setdefault(key, []).append(
             LineString([(float(c[0]), float(c[1])) for c in coords])
         )
@@ -221,13 +233,16 @@ def crossing_points(railways: Optional[dict], roads: Optional[dict]) -> list:
 
 def drop_buildings_on_bed(
     buildings: Optional[list], railways: Optional[dict], transformer,
+    track: bool = False,
 ) -> dict:
     """Remove from ``buildings`` (in place) every building whose prefab box
     reaches onto the top of the bed of a running or yard track. Returns the
     counts.
 
     Only the top of the bed: a station building beside the track stays. An
-    old bed (``abandoned``) keeps what has been built on it since.
+    old bed (``abandoned``) keeps what has been built on it since. With
+    ``track`` (#355 step 2) a main line's bed is the wider one its track
+    pieces stand on (``bed_features``).
     """
     stats = {"considered": len(buildings or ()), "dropped": 0, "dropped_by_type": {}}
     if not buildings or transformer is None:
@@ -244,7 +259,14 @@ def drop_buildings_on_bed(
             continue
         line = _local_line(feature, transformer)
         if line is not None:
-            tops.append(line.buffer(bed_width_m(props) / 2.0 + RAIL_BUILDING_MARGIN_M))
+            width = bed_width_m(props)
+            if track:
+                from config.rail_track import RAIL_TRACK_BED_WIDTH_M
+                from services.rail_track import is_track_way
+
+                if is_track_way(props):
+                    width = max(width, RAIL_TRACK_BED_WIDTH_M)
+            tops.append(line.buffer(width / 2.0 + RAIL_BUILDING_MARGIN_M))
     if not tops:
         return stats
     bed = unary_union(tops)

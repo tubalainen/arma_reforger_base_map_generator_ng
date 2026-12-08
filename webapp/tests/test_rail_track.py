@@ -1,0 +1,588 @@
+"""
+Railways, step 2 of #355: Rail Enfusion Redux track laid by our own chain.
+
+Three promises. The pieces are the mod's own (path, GUID and connection
+points pinned to the addon). The chain follows the line, places a level
+crossing and a bridge where OSM has them, and seats every piece on the
+ground with no step at a joint. And a map gets the mod as a dependency only
+when a piece is written: every gate is tested on input that would pass it,
+beside the input it stops.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from config.rail_track import (
+    RAIL_CHAIN_MAX_ERROR_M,
+    RAIL_PIECES,
+    RAIL_TRACK_BED_WIDTH_M,
+    RER_ADDON_GUID,
+)
+from services import rail_track as rt
+from services.coordinate_transformer import CoordinateTransformer
+from services.forest_planter import TerrainHeights
+from services.railways import bed_features, drop_buildings_on_bed, rail_kind
+
+SIZE = (2048.0, 2048.0)
+CELL = 2.0
+N = 1025
+BBOX = {"west": 16.00, "south": 59.00, "east": 16.04, "north": 59.02}
+
+
+@pytest.fixture(scope="module")
+def transformer():
+    return CoordinateTransformer(bbox=BBOX, crs="EPSG:3006", terrain_size_m=SIZE)
+
+
+def _ground(fn):
+    rows, cols = np.mgrid[0:N, 0:N].astype(np.float64)
+    x, z = cols * CELL, (N - 1 - rows) * CELL
+    return TerrainHeights(fn(x, z), CELL)
+
+
+FLAT = None
+
+
+def _flat():
+    global FLAT
+    if FLAT is None:
+        FLAT = _ground(lambda x, z: np.full_like(x, 40.0))
+    return FLAT
+
+
+def _feature(transformer, points, props):
+    return {
+        "type": "Feature",
+        "geometry": {"type": "LineString",
+                     "coordinates": [list(transformer.local_to_wgs84(x, z)) for x, z in points]},
+        "properties": dict(props),
+    }
+
+
+def _rail(transformer, points, **tags):
+    props = {"railway": "rail", "bridge": "no", "tunnel": "no"}
+    props.update(tags)
+    props["rail_kind"] = rail_kind(props)
+    return _feature(transformer, points, props)
+
+
+def _fc(*features):
+    return {"type": "FeatureCollection", "features": list(features)}
+
+
+def _straight(transformer, z=1000.0, x0=100.0, x1=1900.0, **tags):
+    return _rail(transformer, [(float(x), z) for x in np.arange(x0, x1 + 1, 20.0)], **tags)
+
+
+def _arc(transformer, radius=400.0, centre=(1000.0, 600.0), a0=200.0, a1=340.0, **tags):
+    pts = [(centre[0] + radius * math.cos(math.radians(a)), centre[1] + radius * math.sin(math.radians(a)))
+           for a in np.arange(a0, a1 + 0.1, 2.0)]
+    return _rail(transformer, pts, **tags)
+
+
+def _plan(transformer, *features, crossings=(), ground=None):
+    return rt.plan_track(_fc(*features), transformer, list(crossings), ground or _flat(), SIZE)
+
+
+# ---------------------------------------------------------------------------
+# The pieces are the mod's
+# ---------------------------------------------------------------------------
+
+class TestPieces:
+    def test_config_matches_the_snapshot(self):
+        from tests.rer_pieces import SNAPSHOT_PATH, config_pieces
+
+        assert config_pieces() == json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
+
+    @pytest.mark.skipif(not (os.environ.get("RER_DIR") and os.environ.get("RER_UNPACKED_DIR")),
+                        reason="needs the addon (RER_DIR) and its unpacked data.pak (RER_UNPACKED_DIR)")
+    def test_config_matches_the_addon(self):
+        from tests.rer_pieces import addon_pieces, config_pieces
+
+        found = addon_pieces(Path(os.environ["RER_DIR"]), Path(os.environ["RER_UNPACKED_DIR"]))
+        assert found == config_pieces()
+
+    def test_step_reproduces_the_mods_own_saved_chain(self):
+        """RER's test world (RailTest.ent) saved the child after an L30_20
+        piece at (-1.741, 0, 19.897), angleY -10: the same step math."""
+        piece = RAIL_PIECES["curve_L30_20"]
+        end, heading, origin, yaw = rt.step((0.0, 0.0), 0.0, piece)
+        assert yaw == pytest.approx(-5.0)
+        # The next L30_20 starts at ``end`` with ``heading``: its origin and yaw.
+        _, _, origin2, yaw2 = rt.step(end, heading, piece)
+        rel = (origin2[0] - origin[0], origin2[1] - origin[1])
+        # In the first piece's frame (it is turned by ``yaw``).
+        back = rt._rot(-yaw, *rel)
+        assert back == pytest.approx((-1.741, 19.897), abs=0.002)
+        assert yaw2 - yaw == pytest.approx(-10.0)
+
+    def test_left_curves_turn_left(self):
+        end, heading, _, _ = rt.step((0.0, 0.0), 0.0, RAIL_PIECES["curve_L25_10"])
+        assert heading == pytest.approx(-10.0) and end[0] < 0
+        end, heading, _, _ = rt.step((0.0, 0.0), 0.0, RAIL_PIECES["curve_R25_10"])
+        assert heading == pytest.approx(10.0) and end[0] > 0
+
+
+# ---------------------------------------------------------------------------
+# Which lines get track
+# ---------------------------------------------------------------------------
+
+class TestWhichLines:
+    def test_a_main_line_does(self):
+        assert rt.is_track_way({"railway": "rail", "rail_kind": "line"})
+        assert rt.is_track_way({"railway": "rail", "rail_kind": "line", "gauge": "1435"})
+
+    @pytest.mark.parametrize("props", [
+        {"railway": "rail", "rail_kind": "yard", "service": "siding"},
+        {"railway": "disused", "rail_kind": "line"},
+        {"railway": "abandoned", "rail_kind": "bed"},
+        {"railway": "narrow_gauge", "rail_kind": "line"},
+        {"railway": "light_rail", "rail_kind": "line"},
+        {"railway": "rail", "rail_kind": "line", "gauge": "1067"},
+    ])
+    def test_others_do_not(self, props):
+        assert not rt.is_track_way(props)
+
+    def test_a_yard_beside_a_main_line_gets_none(self, transformer):
+        yard = _straight(transformer, z=1300.0, service="siding")
+        assert _plan(transformer, yard)["entities"] == []
+        assert _plan(transformer, yard, _straight(transformer))["entities"]
+
+
+# ---------------------------------------------------------------------------
+# The chain follows the line
+# ---------------------------------------------------------------------------
+
+class TestChain:
+    def test_a_straight_line_is_straight_track(self, transformer):
+        out = _plan(transformer, _straight(transformer))
+        keys = {e["key"] for e in out["entities"]}
+        assert keys <= {"straight_25", "straight_40"}
+        assert out["summary"]["error_m"]["max"] < 0.05
+        assert out["summary"]["track_km"] > 1.7
+
+    def test_a_curve_stays_on_the_line(self, transformer):
+        out = _plan(transformer, _arc(transformer))
+        assert out["entities"]
+        assert any(e["key"].startswith("curve_") for e in out["entities"])
+        assert out["summary"]["error_m"]["max"] <= RAIL_CHAIN_MAX_ERROR_M
+        assert out["summary"]["error_m"]["p95"] < 1.0
+
+    def test_joints_meet(self, transformer):
+        """Every piece starts where the last one ended (strict joints)."""
+        lines = rt.track_lines(_fc(_arc(transformer)), transformer)
+        pieces = rt.chain_line(lines[0]).pieces
+        for a, b in zip(pieces, pieces[1:]):
+            assert math.dist(a.end, b.start) < 1e-6
+
+    def test_a_level_crossing_gets_the_plates_on_the_road(self, transformer):
+        line = _straight(transformer)
+        crossing = list(transformer.local_to_wgs84(1003.0, 1000.0))
+        out = _plan(transformer, line, crossings=[crossing])
+        keys = [e["key"] for e in out["entities"]]
+        i = keys.index("crossing_25")
+        assert keys[i - 1] == "ramp_down_25" and keys[i + 1] == "ramp_up_25"
+        plate = out["entities"][i]
+        piece = RAIL_PIECES["crossing_25"]
+        a = rt._local_to_world(piece, plate["yaw"], 0.0, plate["coords"], piece.start)[0]
+        b = rt._local_to_world(piece, plate["yaw"], 0.0, plate["coords"], piece.end)[0]
+        assert min(a, b) <= 1003.0 - 3.0 and max(a, b) >= 1003.0 + 3.0
+        assert out["summary"]["level_crossings"] == {"on_main_lines": 1, "laid": 1}
+
+    def test_no_crossing_no_plates(self, transformer):
+        out = _plan(transformer, _straight(transformer))
+        assert "crossing_25" not in {e["key"] for e in out["entities"]}
+        # A crossing on a yard track is not the main line's.
+        crossing = list(transformer.local_to_wgs84(1000.0, 1300.0))
+        out = _plan(transformer, _straight(transformer), crossings=[crossing])
+        assert out["summary"]["level_crossings"]["on_main_lines"] == 0
+
+    def test_a_bridge_gets_spans_over_it(self, transformer):
+        west = _straight(transformer, x0=100.0, x1=900.0)
+        bridge = _straight(transformer, x0=900.0, x1=960.0, bridge="yes")
+        east = _straight(transformer, x0=960.0, x1=1900.0)
+        out = _plan(transformer, west, bridge, east)
+        spans = [e for e in out["entities"] if e["key"] == "bridge_40"]
+        assert spans and all(e["anchor"] == "bridge" for e in spans)
+        piece = RAIL_PIECES["bridge_40"]
+        xs = [rt._local_to_world(piece, e["yaw"], 0.0, e["coords"], p)[0]
+              for e in spans for p in (piece.start, piece.end)]
+        assert min(xs) <= 900.0 and max(xs) >= 960.0
+        # No other piece stands on the bridge.
+        for e in out["entities"]:
+            if e["key"] == "bridge_40":
+                continue
+            p = RAIL_PIECES[e["key"]]
+            mid = rt._local_to_world(p, e["yaw"], 0.0, e["coords"], (0.0, 0.0, (p.start[2] + p.end[2]) / 2))
+            assert not 905.0 < mid[0] < 955.0
+
+    def test_a_tunnel_has_no_track(self, transformer):
+        west = _straight(transformer, x0=100.0, x1=900.0)
+        tunnel = _straight(transformer, x0=900.0, x1=1100.0, tunnel="yes")
+        east = _straight(transformer, x0=1100.0, x1=1900.0)
+        out = _plan(transformer, west, tunnel, east)
+        assert out["summary"]["tunnels"] == 1 and out["summary"]["gaps"].get("tunnel") == 1
+        for e in out["entities"]:
+            assert not 905.0 < e["coords"][0] < 1095.0
+        assert any(e["coords"][0] > 1100 for e in out["entities"])
+
+    def test_double_track_lays_one(self, transformer):
+        a = _straight(transformer, z=1000.0)
+        b = _straight(transformer, z=1004.4)
+        out = _plan(transformer, a, b)
+        assert out["summary"]["double_track_pieces_dropped"] > 0
+        assert out["summary"]["lines"] == 2
+        assert all(abs(e["coords"][2] - 1000.0) < 1.0 for e in out["entities"]) or \
+            all(abs(e["coords"][2] - 1004.4) < 1.0 for e in out["entities"])
+        # Two lines far apart both get track.
+        far = _plan(transformer, a, _straight(transformer, z=1100.0))
+        assert far["summary"]["double_track_pieces_dropped"] == 0
+        assert {round(e["coords"][2], -2) for e in far["entities"]} == {1000.0, 1100.0}
+
+    def test_off_the_terrain_nothing(self, transformer):
+        out = _plan(transformer, _straight(transformer, z=3000.0))
+        assert out["entities"] == []
+
+
+# ---------------------------------------------------------------------------
+# Seated on the ground
+# ---------------------------------------------------------------------------
+
+def _joints(entities):
+    """World start and end rail points of each piece."""
+    out = []
+    for e in entities:
+        p = RAIL_PIECES[e["key"]]
+        out.append((rt._local_to_world(p, e["yaw"], e["pitch"], e["coords"], p.start),
+                    rt._local_to_world(p, e["yaw"], e["pitch"], e["coords"], p.end)))
+    return out
+
+
+class TestLineEnd:
+    def test_the_end_of_a_line_is_no_gap(self, transformer):
+        """A straight line on flat ground has nothing to leave out, whatever
+        its length. A last piece that overshot the line's end was dropped as
+        "off_line" for 17 of these 81 lengths (and for the flat control in
+        the image, where the beam's ties broke differently)."""
+        bad = []
+        for x1 in np.arange(1880.0, 1920.5, 0.5):
+            line = _rail(transformer, [(100.0, 1000.0), (float(x1), 1000.0)])
+            track = rt.chain_line(rt.track_lines(_fc(line), transformer, [])[0])
+            if track.gaps:
+                bad.append((float(x1), track.gaps))
+            last = track.pieces[-1]
+            assert last.end[0] <= x1 + 0.5
+            assert last.end[0] >= x1 - 45.0          # stops within a piece of the end
+        assert bad == []
+
+
+class TestSeat:
+    def test_on_a_slope_the_pieces_climb_and_meet(self, transformer):
+        slope = _ground(lambda x, z: 30.0 + 0.01 * x)
+        out = _plan(transformer, _straight(transformer), ground=slope)
+        ents = out["entities"]
+        assert all(e["pitch"] > 0 for e in ents)  # east is uphill
+        j = _joints(ents)
+        for (_, end), (start, _) in zip(j, j[1:]):
+            assert math.dist(end, start) < 1e-4
+        # The rail rides 0.752 m over the ground, the base on it.
+        for e, (start, _) in zip(ents, j):
+            g = float(slope.at(np.array([start[0]]), np.array([start[2]]))[0])
+            assert start[1] - g == pytest.approx(0.752, abs=0.01)
+        assert out["summary"]["base_vs_ground_p95_m"] < 0.05
+
+    def test_a_crossing_has_its_low_rail(self, transformer):
+        crossing = list(transformer.local_to_wgs84(1003.0, 1000.0))
+        out = _plan(transformer, _straight(transformer), crossings=[crossing])
+        ents = out["entities"]
+        i = [e["key"] for e in ents].index("crossing_25")
+        start, end = _joints([ents[i]])[0]
+        assert start[1] - 40.0 == pytest.approx(0.2, abs=0.01)
+        assert end[1] - 40.0 == pytest.approx(0.2, abs=0.01)
+        assert ents[i - 1]["pitch"] == pytest.approx(0.0, abs=0.01)
+
+    def test_a_narrow_dip_is_spanned_not_followed(self, transformer):
+        # A ditch-wide slot (2 m deep, under 2 m wide past 1 m): the track
+        # runs straight over it and every piece stays.
+        dip = _ground(lambda x, z: 40.0 - 2.0 * np.exp(-((x - 1001.0) / 1.0) ** 2))
+        out = _plan(transformer, _straight(transformer), ground=dip)
+        flat = _plan(transformer, _straight(transformer))
+        assert max(abs(e["pitch"]) for e in out["entities"]) < 0.5
+        assert len(out["entities"]) == len(flat["entities"])
+        assert out["summary"]["pieces_off_ground"] == 0
+        # Control: the same without the dip has no pitch at all.
+        flat = _plan(transformer, _straight(transformer))
+        assert max(abs(e["pitch"]) for e in flat["entities"]) < 1e-6
+
+    def test_a_road_notch_under_the_line_gets_a_bridge(self, transformer):
+        """Lillehammer's Moavegen: a road under the line with no bridge tag
+        keeps its own bed, a 3-6 m notch in the embankment. The track crosses
+        it on a bridge span instead of floating over it."""
+        notch = _ground(lambda x, z: 40.0 - 6.0 * (np.abs(x - 1001.0) < 4.0))
+        out = _plan(transformer, _straight(transformer), ground=notch)
+        spans = [e for e in out["entities"] if e["key"] == "bridge_40"]
+        assert out["summary"]["bridges"]["underpasses"] == 1
+        assert len(spans) == 1
+        (start, end), = _joints(spans)
+        assert min(start[0], end[0]) < 1001.0 - 4.0 and max(start[0], end[0]) > 1001.0 + 4.0
+        assert start[1] == pytest.approx(40.752, abs=0.05)
+        assert out["summary"]["pieces_off_ground"] == 0
+        # Control: flat ground has no underpass and no span.
+        flat = _plan(transformer, _straight(transformer))
+        assert flat["summary"]["bridges"]["underpasses"] == 0
+        assert not [e for e in flat["entities"] if e["key"] == "bridge_40"]
+
+    def test_a_piece_far_off_the_ground_is_not_written(self, transformer):
+        """The backstop: a pit too wide for a bridge (60 m, 3 m deep) that
+        the joint median spans leaves pieces in the air. They are dropped
+        and counted as a gap, never written floating."""
+        pit = _ground(lambda x, z: 40.0 - 3.0 * (np.abs(x - 1001.0) < 30.0))
+        out = _plan(transformer, _straight(transformer), ground=pit)
+        flat = _plan(transformer, _straight(transformer))
+        assert out["summary"]["pieces_off_ground"] > 0
+        assert out["summary"]["gaps"]["off_ground"] == out["summary"]["pieces_off_ground"]
+        assert len(out["entities"]) < len(flat["entities"])
+
+    def test_a_dropped_piece_is_in_the_log_and_the_manifest(self, transformer):
+        """Never silent: the count reaches the manifest's track block and a
+        warning line in the job log."""
+        from services.map_generator import rail_track_gap_log
+
+        pit = _ground(lambda x, z: 40.0 - 3.0 * (np.abs(x - 1001.0) < 30.0))
+        gen = _generator(transformer, _fc(_straight(transformer)))
+        gen.elevation_array = pit._grid.astype(np.float32)
+        gen.elevation_array[0, 0] = 0.0
+        gen._generate_railways_layer()
+        block = gen.rail_track_block()
+        n = block["pieces_off_ground"]
+        assert n > 0 and block["gaps"]["off_ground"] == n
+        assert f"{n} piece(s) dropped: more than 1 m off the ground" in rail_track_gap_log(block)
+        # Control: flat ground drops nothing and logs nothing.
+        assert rail_track_gap_log(_plan(transformer, _straight(transformer))["summary"]) == ""
+
+    def test_the_deck_runs_straight_over_a_valley(self, transformer):
+        valley = _ground(lambda x, z: 40.0 - 12.0 * np.clip(1.0 - np.abs(x - 930.0) / 25.0, 0.0, 1.0))
+        west = _straight(transformer, x0=100.0, x1=900.0)
+        bridge = _straight(transformer, x0=900.0, x1=960.0, bridge="yes")
+        east = _straight(transformer, x0=960.0, x1=1900.0)
+        out = _plan(transformer, west, bridge, east, ground=valley)
+        spans = [e for e in out["entities"] if e["key"] == "bridge_40"]
+        for start, end in _joints(spans):
+            assert start[1] == pytest.approx(40.752, abs=0.05)
+            assert end[1] == pytest.approx(40.752, abs=0.05)
+
+
+# ---------------------------------------------------------------------------
+# The bed under the track, and the buildings off it
+# ---------------------------------------------------------------------------
+
+class TestBed:
+    def test_a_main_line_bed_is_wider_with_track(self, transformer):
+        line = _straight(transformer)
+        yard = _straight(transformer, z=1300.0, service="siding")
+        plain = {f["properties"]["rail_kind"]: f["properties"]["rail_bed_width_m"]
+                 for f in bed_features(_fc(line, yard))["features"]}
+        wide = {f["properties"]["rail_kind"]: f["properties"]["rail_bed_width_m"]
+                for f in bed_features(_fc(line, yard), track=True)["features"]}
+        assert wide["line"] == RAIL_TRACK_BED_WIDTH_M > plain["line"]
+        assert wide["yard"] == plain["yard"]
+
+    def test_a_building_beside_the_narrow_bed_is_on_the_wide_one(self, transformer):
+        line = _straight(transformer)
+        def house():
+            # A house (a point without its footprint) 5 m from the line: clear of the
+            # top of the bed of step 1 (3.25 m), on the one track is laid on (6 m).
+            return [{"center": list(transformer.local_to_wgs84(1000.0, 1000.0 + 5.0)),
+                     "building_type": "house"}]
+
+        kept = house()
+        drop_buildings_on_bed(kept, _fc(line), transformer)
+        dropped = house()
+        drop_buildings_on_bed(dropped, _fc(line), transformer, track=True)
+        assert len(kept) == 1 and len(dropped) == 0
+
+
+# ---------------------------------------------------------------------------
+# The layer, the dependency, the manifest and the guide
+# ---------------------------------------------------------------------------
+
+def _generator(transformer, features, track=True, crossings=()):
+    from services.enfusion_project_generator import EnfusionProjectGenerator
+
+    ground = np.full((N, N), 40.0, dtype=np.float32)
+    ground[0, 0] = 0.0  # the 16-bit file needs a range to hold the heights in
+    gen = EnfusionProjectGenerator(
+        map_name="T",
+        metadata={
+            "heightmap": {"dimensions": f"{N}x{N}", "grid_cell_size_m": CELL},
+            "elevation": {"min_elevation_m": 0, "max_elevation_m": 100},
+        },
+        transformer=transformer, elevation_array=ground,
+        rail_features=features, rail_track=track, rail_crossings=list(crossings),
+    )
+    return gen
+
+
+class TestProjectGate:
+    def test_track_makes_a_layer_and_the_dependency(self, transformer):
+        gen = _generator(transformer, _fc(_straight(transformer)))
+        layer = gen._generate_railways_layer()
+        assert layer and layer.count("GenericEntity :") == gen.rail_piece_count > 0
+        assert "{83A56A2E7E84243E}Prefabs/Structures/Infrastructure/Rail/New/railsN_25_new.et" in layer \
+            or "{0A10C4684C6659B1}" in layer
+        deps = gen.object_pack_dependencies()
+        assert [d["addon_guid"] for d in deps] == [RER_ADDON_GUID]
+        assert deps[0]["rail_pieces"] == gen.rail_piece_count
+        assert f'"{RER_ADDON_GUID}"' in gen._generate_gproj()
+
+    @pytest.mark.parametrize("case", ["no_rail", "track_off", "yard_only", "off_terrain"])
+    def test_no_piece_no_layer_no_dependency(self, transformer, case):
+        features = {
+            "no_rail": None,
+            "track_off": _fc(_straight(transformer)),
+            "yard_only": _fc(_straight(transformer, service="siding")),
+            "off_terrain": _fc(_straight(transformer, z=3000.0)),
+        }[case]
+        gen = _generator(transformer, features, track=case != "track_off")
+        assert gen._generate_railways_layer() is None
+        assert gen.rail_piece_count == 0
+        assert gen.object_pack_dependencies() == []
+        assert RER_ADDON_GUID not in gen._generate_gproj()
+
+    def test_without_ground_no_track(self, transformer):
+        gen = _generator(transformer, _fc(_straight(transformer)))
+        gen.elevation_array = None
+        assert gen._generate_railways_layer() is None
+        assert gen.object_pack_dependencies() == []
+
+    def test_the_layer_writes_pitch_yaw_roll(self, transformer):
+        slope = 30.0 + 0.01 * (np.mgrid[0:N, 0:N][1] * CELL)
+        gen = _generator(transformer, _fc(_straight(transformer)))
+        gen.elevation_array = slope.astype(np.float32)
+        gen.elevation_array[0, 0] = 0.0
+        layer = gen._generate_railways_layer()
+        first = gen.rail_track_result["entities"][0]
+        assert f" angles {first['pitch']:.3f} {first['yaw']:.3f} 0" in layer
+        assert first["pitch"] > 0
+        # #111 / #198: every prefab is its own {GUID}path, never the addon's.
+        assert "58D0FB3206B6F859" not in layer
+        piece = RAIL_PIECES[first["key"]]
+        assert f"{{{piece.guid}}}{piece.path}" in layer
+
+
+class TestManifestAndGuide:
+    def test_track_block_and_required_addon_match_the_schema(self, transformer):
+        from services.import_manifest import build_import_manifest
+        from services.railways import summary
+        from tests.test_import_manifest import SCHEMA_PATH, _metadata, _validate
+
+        line = _straight(transformer)
+        gen = _generator(transformer, _fc(line))
+        gen._generate_railways_layer()
+        metadata = _metadata()
+        metadata["railways"] = summary(_fc(line), transformer, crossings=[], bed=None, buildings_dropped=0)
+        metadata["railways"]["track"] = gen.rail_track_block()
+        metadata["railways"]["option"] = "rer_track"
+        metadata["object_pack"] = {"selected": None, "reason": "off",
+                                   "dependencies": gen.object_pack_dependencies()}
+        manifest = build_import_manifest("TestMap", metadata)
+        schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+        assert not _validate(manifest, schema)
+        assert RER_ADDON_GUID in manifest["project"]["depends_on"]
+        assert manifest["project"]["required_addons"][0]["rail_pieces"] == gen.rail_piece_count
+        chain = manifest["railways"]["track"]["chain"]
+        assert len(chain) == gen.rail_piece_count and chain[0]["piece"] in RAIL_PIECES
+
+    def test_the_guide_names_the_mod_first(self, transformer):
+        from services.setup_guide_generator import SetupGuideGenerator
+
+        gen = _generator(transformer, _fc(_straight(transformer)))
+        gen._generate_railways_layer()
+        guide = SetupGuideGenerator("T", {
+            "object_pack": {"dependencies": gen.object_pack_dependencies()},
+            "railways": {"detected": True, "ways": 1, "km": 1.8, "bed": {"km": 1.8},
+                         "track": gen.rail_track_block()},
+        })
+        banner = guide._required_addons_banner()
+        assert "Rail Enfusion Redux" in banner and RER_ADDON_GUID in banner
+        assert "railway track piece(s) in this map use it" in banner
+        assert "rail_track" in banner and "Regional buildings" not in banner
+        section = guide._railways_section()
+        assert "Rail Enfusion Redux track on the main lines" in section
+        assert "Railway Generator is not used" in section.replace(chr(10), " ")
+
+    def test_track_off_or_none_laid_is_said(self, transformer):
+        from services.setup_guide_generator import SetupGuideGenerator
+
+        base = {"detected": True, "ways": 1, "km": 1.8, "bed": {"km": 1.8}}
+        off = SetupGuideGenerator("T", {"railways": dict(base, track={"enabled": False, "pieces": 0})})
+        assert "switched off" in off._railways_section()
+        none = SetupGuideGenerator("T", {"railways": dict(base, track={"enabled": True, "pieces": 0})})
+        assert "does not depend on the mod" in none._railways_section().replace(chr(10), " ")
+        assert none._required_addons_banner() == ""
+
+
+# ---------------------------------------------------------------------------
+# The sidebar's "Railway track" switch: read by the server (#324's lesson)
+# ---------------------------------------------------------------------------
+
+class TestTheSwitch:
+    @pytest.mark.parametrize("options, expected", [
+        ({}, True),
+        (None, True),
+        ({"features": {}}, True),
+        ({"features": {"rail_track": True}}, True),
+        ({"features": {"rail_track": False}}, False),
+        ({"rail_track": False}, True),     # not where the client sends it
+    ])
+    def test_missing_counts_as_on(self, options, expected):
+        from services.map_generator import rail_track_requested
+
+        assert rail_track_requested(options) is expected
+
+    def test_the_client_sends_it_and_the_job_keeps_it(self):
+        from services.map_generator import MapGenerationJob
+
+        app = (Path(__file__).parent.parent / "static" / "js" / "app.js").read_text(encoding="utf-8")
+        assert "rail_track: document.getElementById('opt-rail-track').checked" in app
+        page = (Path(__file__).parent.parent / "static" / "index.html").read_text(encoding="utf-8")
+        assert 'id="opt-rail-track" checked' in page
+        job = MapGenerationJob("j", [[0, 0]], {"features": {"rail_track": False}}, "s")
+        assert job.options["features"]["rail_track"] is False
+
+    def test_the_pipeline_passes_it_everywhere(self):
+        """Both heightmap calls (national DEM and its fallback), the building
+        drop, and the project generator."""
+        import inspect
+
+        from services import map_generator
+
+        src = inspect.getsource(map_generator)
+        assert src.count("rail_track=rail_track,") == 3
+        assert "rail_track_requested(job.options) and road_flatten_requested(job.options)" in src
+
+    @pytest.mark.parametrize("on", [True, False])
+    def test_both_states_reach_the_bed_and_the_project(self, transformer, on):
+        """On: the main line's bed is the wide one and pieces are written,
+        with the dependency. Off: the bed of step 1, no layer, no mod."""
+        from services.map_generator import _rail_bed_features, rail_track_requested
+
+        line = _straight(transformer)
+        track = rail_track_requested({"features": {"rail_track": on}})
+        widths = {f["properties"]["rail_bed_width_m"]
+                  for f in _rail_bed_features({"railways": _fc(line)}, track)["features"]}
+        gen = _generator(transformer, _fc(line), track=track)
+        layer = gen._generate_railways_layer()
+        if on:
+            assert widths == {RAIL_TRACK_BED_WIDTH_M}
+            assert layer and RER_ADDON_GUID in gen._generate_gproj()
+        else:
+            assert widths == {4.5}
+            assert layer is None and RER_ADDON_GUID not in gen._generate_gproj()

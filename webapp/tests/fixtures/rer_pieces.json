@@ -1,0 +1,194 @@
+{
+ "bridge_40": {
+  "end": [
+   0.0,
+   0.752,
+   20.0
+  ],
+  "end_rot": 0.0,
+  "guid": "E6CFA24C34FC0D63",
+  "path": "Prefabs/Structures/Infrastructure/Rail/New/rails_bridge_40_new.et",
+  "start": [
+   0.0,
+   0.752,
+   -19.999
+  ],
+  "start_rot": 0.0
+ },
+ "crossing_25": {
+  "end": [
+   0.0,
+   0.2,
+   22.553
+  ],
+  "end_rot": 0.0,
+  "guid": "2B09853F25AE934D",
+  "path": "Prefabs/Structures/Infrastructure/Rail/New/rails_passing_25_new.et",
+  "start": [
+   0.0,
+   0.2,
+   -2.447
+  ],
+  "start_rot": 0.0
+ },
+ "curve_L25_10": {
+  "end": [
+   -0.158,
+   0.752,
+   22.536
+  ],
+  "end_rot": -5.0,
+  "guid": "475DBFCF9E060E7F",
+  "path": "Prefabs/Structures/Infrastructure/Rail/New/railsN_curve_L25_10_new.et",
+  "start": [
+   0.055,
+   0.752,
+   -2.435
+  ],
+  "start_rot": -5.0
+ },
+ "curve_L25_5": {
+  "end": [
+   -0.081,
+   0.752,
+   22.543
+  ],
+  "end_rot": -2.5,
+  "guid": "AE2830245CC56A76",
+  "path": "Prefabs/Structures/Infrastructure/Rail/New/railsN_curve_L25_5_new.et",
+  "start": [
+   0.025,
+   0.752,
+   -2.438
+  ],
+  "start_rot": -2.5
+ },
+ "curve_L30_20": {
+  "end": [
+   -0.438,
+   0.752,
+   9.987
+  ],
+  "end_rot": -5.0,
+  "guid": "A3C9F8F6A0363667",
+  "path": "Prefabs/Structures/Infrastructure/Rail/New/railsN_curve_L30_20_new.et",
+  "start": [
+   0.434,
+   0.752,
+   -9.986
+  ],
+  "start_rot": -5.0
+ },
+ "curve_R25_10": {
+  "end": [
+   0.545,
+   0.752,
+   22.536
+  ],
+  "end_rot": 5.0,
+  "guid": "46F28C6569561D6F",
+  "path": "Prefabs/Structures/Infrastructure/Rail/New/railsN_curve_R25_10_new.et",
+  "start": [
+   0.331,
+   0.752,
+   -2.469
+  ],
+  "start_rot": 5.0
+ },
+ "curve_R25_5": {
+  "end": [
+   0.281,
+   0.752,
+   22.543
+  ],
+  "end_rot": 2.5,
+  "guid": "639CC5BB071E4933",
+  "path": "Prefabs/Structures/Infrastructure/Rail/New/railsN_curve_R25_5_new.et",
+  "start": [
+   0.175,
+   0.752,
+   -2.447
+  ],
+  "start_rot": 2.5
+ },
+ "curve_R30_20": {
+  "end": [
+   0.438,
+   0.752,
+   9.987
+  ],
+  "end_rot": 5.0,
+  "guid": "A266CB5C57662577",
+  "path": "Prefabs/Structures/Infrastructure/Rail/New/railsN_curve_R30_20_new.et",
+  "start": [
+   -0.434,
+   0.752,
+   -9.986
+  ],
+  "start_rot": 5.0
+ },
+ "ramp_down_25": {
+  "end": [
+   0.0,
+   0.2,
+   22.553
+  ],
+  "end_rot": 0.0,
+  "guid": "2D12F9CE3DFDD4F4",
+  "path": "Prefabs/Structures/Infrastructure/Rail/New/rails_down_25_new.et",
+  "start": [
+   0.0,
+   0.752,
+   -2.447
+  ],
+  "start_rot": 0.0
+ },
+ "ramp_up_25": {
+  "end": [
+   0.0,
+   0.752,
+   22.553
+  ],
+  "end_rot": 0.0,
+  "guid": "9CA937425E550EB5",
+  "path": "Prefabs/Structures/Infrastructure/Rail/New/rails_up_25_new.et",
+  "start": [
+   0.0,
+   0.2,
+   -2.447
+  ],
+  "start_rot": 0.0
+ },
+ "straight_25": {
+  "end": [
+   0.0,
+   0.752,
+   22.553
+  ],
+  "end_rot": 0.0,
+  "guid": "83A56A2E7E84243E",
+  "path": "Prefabs/Structures/Infrastructure/Rail/New/railsN_25_new.et",
+  "start": [
+   0.0,
+   0.752,
+   -2.447
+  ],
+  "start_rot": 0.0
+ },
+ "straight_40": {
+  "end": [
+   0.0,
+   0.752,
+   37.553
+  ],
+  "end_rot": 0.0,
+  "guid": "0A10C4684C6659B1",
+  "path": "Prefabs/Structures/Infrastructure/Rail/New/railsN_40_new.et",
+  "start": [
+   0.0,
+   0.752,
+   -2.447
+  ],
+  "start_rot": 0.0
+ }
+}

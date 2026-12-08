@@ -1,0 +1,725 @@
+"""
+Railway track from Rail Enfusion Redux pieces, laid along OSM main lines
+(#355, step 2).
+
+Step 1 (``services.railways``, ``road_bed``) grades a bed under every
+railway. This module chains RER's rigid pieces (25/40 m straights, 5 and
+10 degree curves, config/rail_track.py) along the main lines and seats them
+on that bed. The mod's own generator is not used: it rebuilds its children
+greedily and lands metres off the line (RAILWAY_PLAN §3.1).
+
+* **Which lines.** ``railway=rail`` without ``service`` (rail_kind
+  ``line``), standard gauge. Yards, sidings, disused and abandoned lines,
+  light rail and narrow gauge keep the bed only.
+* **Chaining.** The main-line ways are joined into continuous lines and cut
+  to the terrain. A beam search over the High set keeps the pieces on the
+  line (strict joints: every piece starts exactly where the last one
+  ended, with the same heading).
+* **Anchors.** Fixed runs the search must place:
+
+  * a **level crossing** is a down ramp, the 25 m piece with road plates
+    (only in the low set), and an up ramp, 75 m straight, placed so the
+    plates lie on the road;
+  * a **bridge** is a straight run of 40 m bridge spans covering the OSM
+    bridge.
+
+  A run of track that cannot reach an anchor is ended before it and begun
+  again after it; the gap is recorded.
+* **Tunnels** end the track at the portal, with a gap (portals are a later
+  phase).
+* **Double track.** A second track closer than ``RAIL_TRACK_MIN_SPACING_M``
+  to one already laid gets no pieces there (recorded).
+* **Heights.** Every joint is one point at the bed height plus the rail
+  height of the pieces meeting there; each piece's height and pitch follow
+  from its two joints, so no joint has a step. Over a bridge the joints
+  follow the straight deck between the bridge's ends.
+
+Pure functions; the layer text is written by ``EnfusionProjectGenerator``.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from dataclasses import dataclass, field
+from typing import Optional
+
+from config.rail_track import (
+    RAIL_BRIDGE_KEY,
+    RAIL_CHAIN_BEAM_WIDTH,
+    RAIL_CHAIN_KEYS,
+    RAIL_CHAIN_MAX_ERROR_M,
+    RAIL_CROSSING_KEYS,
+    RAIL_PIECES,
+    RAIL_TRACK_GAUGE_MM,
+    RAIL_TRACK_MIN_LINE_M,
+    RAIL_TRACK_MIN_SPACING_M,
+    RailPiece,
+)
+from config.railways import RAIL_KIND_LINE
+
+logger = logging.getLogger(__name__)
+
+# How the written angles turn a piece (measured in Workbench, see
+# config/rail_track.py): yaw is the compass bearing of the local +Z, and a
+# positive pitch raises the far end. ``angles`` is written "pitch yaw roll".
+PITCH_RAISES_END = True
+
+_CROSSING_COVER_M = 3.0      # the plates must cover the road this far either side
+_CROSSING_SLACK_M = 8.0      # how far the plates' middle may sit from the road
+_BRIDGE_MARGIN_M = 2.0       # bridge spans reach this far onto land at each end
+_BRIDGE_WINDOW_M = 10.0      # stations a run of spans may start from
+_SAMPLES_PER_PIECE = 5
+_MEDIAN_JOINTS = 7           # joints in the running median of the ground (~175 m)
+_DIP_M = 0.3                 # a joint further than this off it is spanned
+_MAX_PITCH_DEG = 3.0         # steeper (5 %) is not a main line: the piece is left out
+_EDGE_M = 5.0                # the track keeps this far inside the terrain
+_DONE_SLACK_M = 5.0
+_LINE_END_M = 0.5           # a piece may end this far past the line's end
+# Underpasses. A road or stream that crosses under a main line without a
+# bridge tag on the rail keeps its own level bed, so the built bed has a
+# notch there (Lillehammer: Moavegen 3.3 m, a cycleway in a tunnel). A
+# stretch of the line where the ground is this far below its running
+# median, and no wider than a bridge needs, gets a bridge run like an OSM
+# bridge.
+_NOTCH_M = 1.0
+_NOTCH_MEDIAN_M = 61.0       # running-median window along the line
+_NOTCH_MIN_M = 2.0           # narrower is a cell of noise, spanned anyway
+_NOTCH_MAX_M = 30.0          # wider is a valley the bed already follows
+# The backstop: a piece whose base is further than this off the built
+# ground along this much of its length is not written (a gap instead).
+_OFF_GROUND_M = 1.0
+_OFF_GROUND_RUN_M = 3.0
+
+
+# ---------------------------------------------------------------------------
+# Geometry
+# ---------------------------------------------------------------------------
+
+def _rot(yaw_deg: float, x: float, z: float) -> tuple[float, float]:
+    """A local (x, z) turned by a compass yaw (the local +Z to the bearing)."""
+    c, s = math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))
+    return x * c + z * s, -x * s + z * c
+
+
+def step(pos: tuple[float, float], heading: float, piece: RailPiece):
+    """Lay ``piece`` at the joint ``pos``, the line running on at
+    ``heading`` there. Returns ``(end, heading at the end, origin, yaw)``:
+    the yaw the piece is written with and its origin (x, z).
+
+    The mod's own step (``RER_RailGeneratorEntity``), not a rigid fit of
+    start point to end point: the start offset is turned by the incoming
+    heading, the piece by that plus ``startRotation``. Checked against the
+    chain RER saved in its test world (tests/test_rail_track.py)."""
+    yaw = heading + piece.start_rot
+    ox, oz = _rot(heading, -piece.start[0], -piece.start[2])
+    origin = (pos[0] + ox, pos[1] + oz)
+    ex, ez = _rot(yaw, piece.end[0], piece.end[2])
+    return (origin[0] + ex, origin[1] + ez), yaw + piece.end_rot, origin, yaw
+
+
+def arc_points(pos, heading, end, heading_end, k: int = _SAMPLES_PER_PIECE):
+    """``k`` points on the circular arc from ``pos`` to ``end`` (the last is
+    ``end``)."""
+    out = []
+    d = math.dist(pos, end)
+    turn = math.radians(heading_end - heading)
+    for i in range(1, k + 1):
+        t = i / k
+        h = math.radians(heading) + turn * t / 2.0
+        length = d * t if abs(turn) < 1e-9 else d * math.sin(turn * t / 2.0) / math.sin(turn / 2.0)
+        out.append((pos[0] + length * math.sin(h), pos[1] + length * math.cos(h)))
+    return out
+
+
+class _Line:
+    """A polyline in terrain metres with stations, and a windowed nearest
+    point search."""
+
+    def __init__(self, coords):
+        import numpy as np
+
+        self.p = np.asarray(coords, dtype=np.float64)
+        seg = np.hypot(*np.diff(self.p, axis=0).T)
+        self.cum = np.concatenate([[0.0], np.cumsum(seg)])
+        self.length = float(self.cum[-1])
+
+    def at(self, s: float) -> tuple[float, float]:
+        import numpy as np
+
+        s = min(max(s, 0.0), self.length)
+        return (float(np.interp(s, self.cum, self.p[:, 0])), float(np.interp(s, self.cum, self.p[:, 1])))
+
+    def heading(self, s: float, span: float = 10.0) -> float:
+        a, b = self.at(s - span), self.at(s + span)
+        return math.degrees(math.atan2(b[0] - a[0], b[1] - a[1]))
+
+    def nearest(self, pts, s_hint: float, back: float = 60.0, ahead: float = 120.0):
+        """``(distances, stations)`` of ``pts`` to the line, searching the
+        segments within ``[s_hint - back, s_hint + ahead]``."""
+        import numpy as np
+
+        lo = max(int(np.searchsorted(self.cum, s_hint - back)) - 1, 0)
+        hi = min(int(np.searchsorted(self.cum, s_hint + ahead)) + 1, len(self.p) - 1)
+        a = self.p[lo:hi]
+        b = self.p[lo + 1:hi + 1]
+        ab = b - a
+        q = np.asarray(pts, dtype=np.float64)
+        ap = q[:, None, :] - a[None, :, :]
+        den = np.maximum((ab * ab).sum(1), 1e-12)
+        t = np.clip((ap * ab[None]).sum(2) / den[None], 0.0, 1.0)
+        proj = a[None] + t[..., None] * ab[None]
+        d = np.hypot(*(q[:, None, :] - proj).transpose(2, 0, 1))
+        i = d.argmin(1)
+        rows = np.arange(len(q))
+        stations = self.cum[lo + i] + t[rows, i] * (self.cum[lo + i + 1] - self.cum[lo + i])
+        return d[rows, i], stations
+
+
+# ---------------------------------------------------------------------------
+# Which lines, and their anchors
+# ---------------------------------------------------------------------------
+
+def is_track_way(props: dict) -> bool:
+    """A way that gets RER track: a standard-gauge main line."""
+    if (props.get("railway") or "") != "rail":
+        return False
+    if (props.get("rail_kind") or RAIL_KIND_LINE) != RAIL_KIND_LINE or props.get("service"):
+        return False
+    gauge = str(props.get("gauge") or "").split(";")[0].strip()
+    return gauge in ("", str(RAIL_TRACK_GAUGE_MM))
+
+
+def _structure(props: dict) -> Optional[str]:
+    for key in ("tunnel", "bridge"):
+        value = str(props.get(key) or "no").lower()
+        if value not in ("no", "", "false", "0"):
+            return key
+    return None
+
+
+@dataclass
+class TrackLine:
+    """One continuous main line, in terrain metres."""
+    line: object                                   # _Line
+    bridges: list = field(default_factory=list)    # [(s0, s1)]
+    tunnels: list = field(default_factory=list)    # [(s0, s1)]
+    crossings: list = field(default_factory=list)  # [s]
+
+
+def track_lines(railways: Optional[dict], transformer, crossings_wgs84=()) -> list[TrackLine]:
+    """The main lines that get track, joined across bridges and tunnels and
+    cut to the terrain, longest first."""
+    import numpy as np
+    from shapely.geometry import LineString, MultiLineString, box
+    from shapely.ops import linemerge
+
+    feats = [f for f in (railways or {}).get("features") or []
+             if is_track_way(f.get("properties") or {})
+             and (f.get("geometry") or {}).get("type") == "LineString"]
+    if not feats:
+        return []
+    local, structures = [], []
+    for f in feats:
+        c = np.asarray([p[:2] for p in f["geometry"]["coordinates"]], dtype=np.float64)
+        x, z = transformer.wgs84_to_local_arrays(c[:, 0], c[:, 1])
+        ls = LineString(list(zip(x.tolist(), z.tolist())))
+        if ls.length <= 0:
+            continue
+        local.append(ls)
+        kind = _structure(f.get("properties") or {})
+        if kind:
+            structures.append((kind, ls))
+    merged = linemerge(MultiLineString(local)) if len(local) > 1 else local[0]
+    parts = list(merged.geoms) if hasattr(merged, "geoms") else [merged]
+    size = getattr(transformer, "terrain_size_m", None)
+    terrain = box(_EDGE_M, _EDGE_M, float(size[0]) - _EDGE_M, float(size[1]) - _EDGE_M) if size else None
+    cross_local = []
+    for lon, lat in crossings_wgs84 or ():
+        cross_local.append(transformer.wgs84_to_local(lon, lat))
+    out = []
+    for part in parts:
+        pieces = [part]
+        if terrain is not None:
+            clipped = part.intersection(terrain)
+            pieces = [g for g in getattr(clipped, "geoms", [clipped]) if g.geom_type == "LineString"]
+        for geom in pieces:
+            if geom.length < RAIL_TRACK_MIN_LINE_M:
+                continue
+            line = _Line(list(geom.coords))
+            tl = TrackLine(line=line)
+            for kind, ls in structures:
+                if ls.distance(geom) > 0.5:
+                    continue
+                a = geom.project(ls.interpolate(0.0))
+                b = geom.project(ls.interpolate(ls.length))
+                s0, s1 = min(a, b), max(a, b)
+                if s1 - s0 <= 0.5:
+                    continue
+                (tl.tunnels if kind == "tunnel" else tl.bridges).append((s0, s1))
+            from shapely.geometry import Point
+            for x, z in cross_local:
+                if geom.distance(Point(x, z)) <= 0.5:
+                    tl.crossings.append(float(geom.project(Point(x, z))))
+            tl.bridges.sort()
+            tl.tunnels.sort()
+            tl.crossings.sort()
+            out.append(tl)
+    out.sort(key=lambda t: -t.line.length)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Chaining
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Placed:
+    key: str
+    origin: tuple            # (x, z)
+    yaw: float
+    heading: float           # of the line at the start joint (``step``)
+    start: tuple             # (x, z) start joint
+    end: tuple               # (x, z) end joint
+    s0: float
+    s1: float
+    error_m: float           # largest distance of the piece's rail from the line
+    anchor: Optional[str] = None
+
+
+@dataclass
+class _Anchor:
+    kind: str                # "crossing" | "bridge"
+    lo: float                # the search may start the run with its start station in [lo, hi]
+    hi: float
+    cover: tuple             # the stations the run must cover; nothing else may
+    keys: tuple              # pieces of the run, in order
+    centre: float = 0.0
+
+
+def _notches(line: _Line, heights) -> list[tuple[float, float]]:
+    """Stretches ``(s0, s1)`` where the built ground on the line drops more
+    than ``_NOTCH_M`` below its running median, ``_NOTCH_MIN_M`` to
+    ``_NOTCH_MAX_M`` long: something crosses under the line there."""
+    import numpy as np
+
+    if line.length < _NOTCH_MEDIAN_M:
+        return []
+    st = np.arange(0.0, line.length, 1.0)
+    x = np.interp(st, line.cum, line.p[:, 0])
+    z = np.interp(st, line.cum, line.p[:, 1])
+    g = np.asarray(heights.at(x, z), dtype=np.float64)
+    if np.isnan(g).all():
+        return []
+    half = int(_NOTCH_MEDIAN_M // 2)
+    pad = np.pad(g, half, mode="edge")
+    win = np.lib.stride_tricks.sliding_window_view(pad, 2 * half + 1)
+    med = np.nanmedian(win, axis=1)
+    low = (med - g) > _NOTCH_M
+    out = []
+    i = 0
+    while i < len(st):
+        if not low[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 < len(st) and low[j + 1]:
+            j += 1
+        width = st[j] - st[i] + 1.0
+        if _NOTCH_MIN_M <= width <= _NOTCH_MAX_M:
+            out.append((float(st[i]), float(st[j]) + 1.0))
+        i = j + 1
+    return out
+
+
+def add_underpasses(tl: TrackLine, heights) -> int:
+    """Add every notch under ``tl`` to its bridges, merged with an OSM
+    bridge it touches. Returns how many notches were new."""
+    new = 0
+    spans = list(tl.bridges)
+    for a, b in _notches(tl.line, heights):
+        if any(t0 - 5.0 <= b and a <= t1 + 5.0 for t0, t1 in tl.tunnels):
+            continue
+        if any(abs(c - (a + b) / 2.0) < 15.0 for c in tl.crossings):
+            continue
+        hit = [k for k, (s0, s1) in enumerate(spans) if a <= s1 + 5.0 and s0 - 5.0 <= b]
+        if hit:
+            for k in hit:
+                s0, s1 = spans[k]
+                spans[k] = (min(s0, a), max(s1, b))
+        else:
+            spans.append((a, b))
+            new += 1
+    spans.sort()
+    merged = []
+    for s0, s1 in spans:
+        if merged and s0 <= merged[-1][1] + 5.0:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], s1))
+        else:
+            merged.append((s0, s1))
+    tl.bridges = merged
+    return new
+
+
+def _anchors(tl: TrackLine) -> list[_Anchor]:
+    out = []
+    bridge = RAIL_PIECES[RAIL_BRIDGE_KEY]
+    for s0, s1 in tl.bridges:
+        # Long enough that the run may start anywhere in a window of at
+        # least ``_BRIDGE_WINDOW_M`` and still cover the bridge with margin.
+        n = max(1, math.ceil((s1 - s0 + 2 * _BRIDGE_MARGIN_M + _BRIDGE_WINDOW_M) / bridge.length_m))
+        run = n * bridge.length_m
+        out.append(_Anchor("bridge", s1 + _BRIDGE_MARGIN_M - run, s0 - _BRIDGE_MARGIN_M,
+                           (s0, s1), (RAIL_BRIDGE_KEY,) * n, (s0 + s1) / 2.0))
+    trio = [RAIL_PIECES[k] for k in RAIL_CROSSING_KEYS]
+    to_middle = trio[0].length_m + trio[1].length_m / 2.0
+    for c in tl.crossings:
+        out.append(_Anchor("crossing", c - to_middle - _CROSSING_SLACK_M, c - to_middle + _CROSSING_SLACK_M,
+                           (c - _CROSSING_COVER_M, c + _CROSSING_COVER_M), RAIL_CROSSING_KEYS, c))
+    out.sort(key=lambda a: a.cover[0])
+    # Two anchors closer than a run apart cannot both be placed: keep the first.
+    kept = []
+    for a in out:
+        if kept and a.lo < kept[-1].cover[1] + 5.0:
+            continue
+        kept.append(a)
+    return kept
+
+
+def _lay(line: _Line, pos, heading, s, keys, anchor=None):
+    """Lay ``keys`` in order from ``pos``. Returns ``(placed list, pos,
+    heading, s, sum of squared errors, worst error)``."""
+    placed, sse, worst = [], 0.0, 0.0
+    for key in keys:
+        piece = RAIL_PIECES[key]
+        end, h2, origin, yaw = step(pos, heading, piece)
+        pts = arc_points(pos, heading, end, h2)
+        d, st = line.nearest(pts, s)
+        e = float(d.max())
+        placed.append(Placed(key, origin, yaw, heading, pos, end, s, float(st[-1]), e, anchor))
+        sse += float((d * d).sum())
+        worst = max(worst, e)
+        pos, heading, s = end, h2, float(st[-1])
+    return placed, pos, heading, s, sse, worst
+
+
+def _chain_segment(line: _Line, s_from: float, s_to: float, anchors: list[_Anchor]):
+    """Chain from station ``s_from`` towards ``s_to``. Returns ``(placed,
+    s_reached, missed anchor or None)``."""
+    pos = line.at(s_from)
+    heading = line.heading(s_from + 5.0, 5.0)
+    W = RAIL_CHAIN_BEAM_WIDTH
+    # state: (cost, pos, heading, s, placed tuple, next anchor index)
+    states = [(0.0, pos, heading, s_from, (), 0)]
+    finished = []
+    best_dead = None
+    while states:
+        nxt = []
+        for cost, pos, heading, s, placed, ai in states:
+            anchor = anchors[ai] if ai < len(anchors) else None
+            options = []
+            if anchor is not None and anchor.lo <= s <= anchor.hi:
+                options.append((anchor.keys, anchor.kind))
+            for key in RAIL_CHAIN_KEYS:
+                options.append(((key,), None))
+            for keys, kind in options:
+                run, p2, h2, s2, sse, worst = _lay(line, pos, heading, s, keys, kind)
+                if s2 <= s + 1.0:
+                    continue
+                # Nothing runs on past the end of the line: a piece that
+                # overshoots it is "off the line" by the overshoot and was
+                # dropped as such, a gap where no track is missing.
+                if s2 >= line.length - 1e-6 and math.dist(p2, line.at(line.length)) > _LINE_END_M:
+                    continue
+                if kind is None and anchor is not None and s2 > anchor.cover[0]:
+                    continue  # a plain piece may not run onto an anchor
+                ai2 = ai + 1 if kind is not None else ai
+                if kind is None and worst > RAIL_CHAIN_MAX_ERROR_M * 2:
+                    continue
+                st = (cost + sse, p2, h2, s2, placed + tuple(run), ai2)
+                done = s2 >= s_to - _DONE_SLACK_M
+                # Mid-line the search may pass a piece up to twice the
+                # limit so it can carry on (the piece becomes an off_line
+                # gap); a piece that ends the line has nothing to carry on
+                # to, so it must be within the limit or not be laid.
+                if done and kind is None and worst > RAIL_CHAIN_MAX_ERROR_M:
+                    continue
+                (finished if done else nxt).append(st)
+        if not nxt and not finished:
+            best_dead = min(states, key=lambda x: -x[3])
+            break
+        nxt.sort(key=lambda x: x[0] / max(x[3] - s_from, 1.0))
+        states = nxt[:W]
+        if len(finished) >= W:
+            break
+    if finished:
+        best = min(finished, key=lambda x: x[0] / max(x[3] - s_from, 1.0))
+        return list(best[4]), best[3], None
+    if best_dead is None:
+        return [], s_from, None
+    _, _, _, s, placed, ai = best_dead
+    return list(placed), s, (anchors[ai] if ai < len(anchors) else None)
+
+
+@dataclass
+class LineTrack:
+    pieces: list
+    gaps: list               # [(s0, s1, reason)]
+    length_m: float
+
+
+def chain_line(tl: TrackLine) -> LineTrack:
+    """Chain one line between its tunnels, around its anchors."""
+    line = tl.line
+    gaps: list = []
+    # Ground stretches between tunnels.
+    cuts, s = [], 0.0
+    for t0, t1 in tl.tunnels:
+        if t0 > s:
+            cuts.append((s, t0))
+        gaps.append((max(t0, s), t1, "tunnel"))
+        s = max(s, t1)
+    if s < line.length:
+        cuts.append((s, line.length))
+    anchors_all = _anchors(tl)
+    placed: list = []
+    for a, b in cuts:
+        start = a
+        while b - start >= RAIL_TRACK_MIN_LINE_M / 2:
+            anchors = [x for x in anchors_all if x.cover[0] >= start and x.cover[1] <= b]
+            run, reached, missed = _chain_segment(line, start, b, anchors)
+            placed.extend(run)
+            if missed is None:
+                break
+            gaps.append((reached, missed.cover[1], f"{missed.kind}_missed"))
+            start = missed.cover[1] + 1.0
+    # A piece that strays from the line ends the track there.
+    kept = []
+    for p in placed:
+        if p.anchor is None and p.error_m > RAIL_CHAIN_MAX_ERROR_M:
+            gaps.append((p.s0, p.s1, "off_line"))
+            continue
+        kept.append(p)
+    return LineTrack(kept, gaps, line.length)
+
+
+def drop_double_track(tracks: list[LineTrack]) -> int:
+    """Take off a later line's pieces that lie within
+    ``RAIL_TRACK_MIN_SPACING_M`` of an earlier line's. Returns how many."""
+    from shapely.geometry import LineString, MultiLineString
+
+    laid = []
+    dropped = 0
+    for track in tracks:
+        if laid:
+            near = MultiLineString(laid)
+            kept = []
+            for p in track.pieces:
+                mid = ((p.start[0] + p.end[0]) / 2.0, (p.start[1] + p.end[1]) / 2.0)
+                if near.distance(LineString([p.start, mid, p.end])) < RAIL_TRACK_MIN_SPACING_M:
+                    dropped += 1
+                    track.gaps.append((p.s0, p.s1, "double_track"))
+                    continue
+                kept.append(p)
+            track.pieces = kept
+        laid.extend(LineString([p.start, p.end]) for p in track.pieces)
+    return dropped
+
+
+# ---------------------------------------------------------------------------
+# Heights
+# ---------------------------------------------------------------------------
+
+def _pitched(piece: RailPiece, yaw: float, heading: float, start3, end_height: float):
+    """The pose that puts ``piece``'s start joint on ``start3`` (x, y, z) and
+    its end rail at ``end_height``, the start offset turned by ``heading``
+    as in ``step``. Returns ``(origin (x, y, z), pitch, end (x, y, z))``;
+    pitch positive raises the far end."""
+    vy = piece.end[1] - piece.start[1]
+    vz = piece.end[2] - piece.start[2]
+    rise = end_height - start3[1]
+    r = math.hypot(vy, vz)
+    pitch = math.degrees(math.asin(max(-1.0, min(1.0, rise / r))) - math.atan2(vy, vz))
+    origin = _local_to_world(piece, heading, pitch, start3, piece.start, inverse=True)
+    end = _local_to_world(piece, yaw, pitch, origin, piece.end)
+    return origin, pitch, end
+
+
+def _local_to_world(piece, yaw, pitch, at, local, inverse=False):
+    """World point of ``local`` for an entity at ``at`` (or, ``inverse``:
+    the origin that puts ``local`` on ``at``)."""
+    x, y, z = local
+    p = math.radians(pitch if PITCH_RAISES_END else -pitch)
+    y2 = y * math.cos(p) + z * math.sin(p)
+    z2 = -y * math.sin(p) + z * math.cos(p)
+    wx, wz = _rot(yaw, x, z2)
+    if inverse:
+        return (at[0] - wx, at[1] - y2, at[2] - wz)
+    return (at[0] + wx, at[1] + y2, at[2] + wz)
+
+
+def _longest_run(mask) -> int:
+    best = cur = 0
+    for v in mask:
+        cur = cur + 1 if v else 0
+        best = max(best, cur)
+    return best
+
+
+def seat(tracks: list[LineTrack], heights, bounds) -> tuple[list[dict], dict]:
+    """3D poses for every piece, on the built ground ``heights``
+    (``TerrainHeights``). A piece with any part off the terrain ``bounds``
+    is left out. Returns ``(entities, stats)``."""
+    import numpy as np
+
+    entities: list[dict] = []
+    off_terrain = 0
+    too_steep = 0
+    float_err = []
+    off_ground = 0
+    for li, track in enumerate(tracks):
+        runs = _runs(track.pieces)
+        for run in runs:
+            ground = _joint_ground(run, heights)
+            prev_end = None
+            for i, p in enumerate(run):
+                piece = RAIL_PIECES[p.key]
+                g0, g1 = ground[i], ground[i + 1]
+                start3 = prev_end if prev_end is not None else (p.start[0], g0 + piece.start[1], p.start[1])
+                origin, pitch, end3 = _pitched(piece, p.yaw, p.heading, start3, g1 + piece.end[1])
+                prev_end = end3
+                if abs(pitch) > _MAX_PITCH_DEG:
+                    too_steep += 1
+                    prev_end = None
+                    continue
+                corners = [_local_to_world(piece, p.yaw, pitch, origin, (sx, 0.0, sz))
+                           for sx in (-1.0, 1.0) for sz in (piece.start[2], piece.end[2])]
+                if not all(0.0 <= c[0] <= bounds[0] and 0.0 <= c[2] <= bounds[1] for c in corners):
+                    off_terrain += 1
+                    continue
+                if p.anchor != "bridge":
+                    k = max(2, int(math.ceil(piece.length_m)) + 1)     # every metre
+                    zs = np.linspace(piece.start[2], piece.end[2], k)
+                    xs = np.linspace(piece.start[0], piece.end[0], k)
+                    base = [_local_to_world(piece, p.yaw, pitch, origin, (x, 0.0, z)) for x, z in zip(xs, zs)]
+                    gy = heights.at(np.array([b[0] for b in base]), np.array([b[2] for b in base]))
+                    dev = np.array([b[1] for b in base]) - gy
+                    step_m = piece.length_m / (k - 1)
+                    if _longest_run(np.abs(dev) > _OFF_GROUND_M) * step_m >= _OFF_GROUND_RUN_M:
+                        off_ground += 1
+                        prev_end = None
+                        continue
+                    float_err.extend(dev.tolist())
+                entities.append({
+                    "key": p.key, "path": piece.path, "guid": piece.guid,
+                    "coords": origin, "yaw": round(p.yaw % 360.0, 3), "pitch": round(pitch, 3),
+                    "line": li, "s": round(p.s0, 1), "error_m": round(p.error_m, 2),
+                    "anchor": p.anchor,
+                })
+    fe = np.abs(np.asarray(float_err)) if float_err else np.zeros(1)
+    stats = {
+        "pieces_off_terrain": off_terrain,
+        "pieces_too_steep": too_steep,
+        "pieces_off_ground": off_ground,
+        "base_vs_ground_p95_m": round(float(np.percentile(fe, 95)), 3),
+        "base_vs_ground_max_m": round(float(fe.max()), 3),
+    }
+    return entities, stats
+
+
+def _runs(pieces: list[Placed]) -> list[list[Placed]]:
+    """Split a line's pieces into runs of joined track."""
+    runs, cur = [], []
+    for p in pieces:
+        if cur and math.dist(cur[-1].end, p.start) > 1e-6:
+            runs.append(cur)
+            cur = []
+        cur.append(p)
+    if cur:
+        runs.append(cur)
+    return runs
+
+
+def _joint_ground(run: list[Placed], heights) -> list[float]:
+    """The ground height at every joint of ``run`` (n pieces, n + 1 joints);
+    across a run of bridge spans, the straight deck between its two ends."""
+    import numpy as np
+
+    pts = [run[0].start] + [p.end for p in run]
+    raw = heights.at(np.array([p[0] for p in pts]), np.array([p[1] for p in pts])).astype(float)
+    # A narrow dip or bump under the line (a road kept at its own level in
+    # an underpass, a stream the bed leaves open, a spike in the model) is
+    # spanned, not followed: a joint more than ``_DIP_M`` off the running
+    # median of its neighbours takes the median.
+    half = _MEDIAN_JOINTS // 2
+    padded = np.pad(raw, half, mode="edge")
+    med = np.array([np.median(padded[k:k + _MEDIAN_JOINTS]) for k in range(len(raw))])
+    g = np.where(np.abs(raw - med) > _DIP_M, med, raw).tolist()
+    i = 0
+    while i < len(run):
+        if run[i].anchor != "bridge":
+            i += 1
+            continue
+        j = i
+        while j < len(run) and run[j].anchor == "bridge":
+            j += 1
+        a, b = g[i], g[j]
+        n = j - i
+        for k in range(1, n):
+            g[i + k] = a + (b - a) * k / n
+        i = j
+    return g
+
+
+# ---------------------------------------------------------------------------
+# All of it
+# ---------------------------------------------------------------------------
+
+def plan_track(railways, transformer, crossings_wgs84, heights, bounds) -> dict:
+    """Chain and seat track along every main line. Returns ``{"entities":
+    [...], "summary": {...}}``; ``entities`` is empty when nothing could be
+    laid (and then nothing depends on RER)."""
+    import numpy as np
+
+    lines = track_lines(railways, transformer, crossings_wgs84)
+    osm_bridges = sum(len(tl.bridges) for tl in lines)
+    underpasses = sum(add_underpasses(tl, heights) for tl in lines) if heights is not None else 0
+    tracks = [chain_line(tl) for tl in lines]
+    doubled = drop_double_track(tracks)
+    entities, seat_stats = seat(tracks, heights, bounds) if heights is not None else ([], {})
+    errs = np.asarray([e["error_m"] for e in entities if e["anchor"] is None]) if entities else np.zeros(0)
+    by_key: dict[str, int] = {}
+    for e in entities:
+        by_key[e["key"]] = by_key.get(e["key"], 0) + 1
+    gaps: dict[str, int] = {}
+    for t in tracks:
+        for _, _, reason in t.gaps:
+            gaps[reason] = gaps.get(reason, 0) + 1
+    if seat_stats.get("pieces_off_ground"):
+        gaps["off_ground"] = seat_stats["pieces_off_ground"]
+    summary = {
+        "lines": len(lines),
+        "line_km": round(sum(t.length_m for t in tracks) / 1000.0, 2),
+        "pieces": len(entities),
+        "track_km": round(sum(RAIL_PIECES[e["key"]].length_m for e in entities) / 1000.0, 2),
+        "by_piece": dict(sorted(by_key.items())),
+        "level_crossings": {
+            "on_main_lines": sum(len(tl.crossings) for tl in lines),
+            "laid": by_key.get("crossing_25", 0),
+        },
+        "bridges": {
+            "on_main_lines": osm_bridges,
+            "underpasses": underpasses,
+            "spans_laid": by_key.get(RAIL_BRIDGE_KEY, 0),
+        },
+        "tunnels": sum(len(tl.tunnels) for tl in lines),
+        "double_track_pieces_dropped": doubled,
+        "gaps": dict(sorted(gaps.items())),
+        "error_m": {
+            "p50": round(float(np.percentile(errs, 50)), 2) if errs.size else None,
+            "p95": round(float(np.percentile(errs, 95)), 2) if errs.size else None,
+            "max": round(float(errs.max()), 2) if errs.size else None,
+        },
+        **seat_stats,
+    }
+    return {"entities": entities, "summary": summary}
