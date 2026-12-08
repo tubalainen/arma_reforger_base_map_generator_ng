@@ -149,9 +149,14 @@ class TestOneWidthEverywhere:
                     r'RoadGeneratorEntity : "\{[0-9A-F]{16}\}[^"]+\.et" \{\n'
                     r"   coords 0\.000 0\.000 0\.000\n"
                     r"   RoadWidth [0-9.]+\n"
-                    r"  \}\n",
+                    r"   \{\n"
+                    r"    RoadEntity \{\n",
                     block,
                 ), block
+                # #353: the road written under it is built that wide.
+                assert re.search(r"RoadWidth (\S+)", block).group(1) == re.search(
+                    r"\n     Width (\S+)\n", block,
+                ).group(1), block
 
     def test_wide_roads_and_trails_carry_no_override(self, built):
         _, _, gen, layer = built

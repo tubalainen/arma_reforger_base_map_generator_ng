@@ -69,6 +69,8 @@ from config.roads import (
     ROAD_HORIZONTAL_TOLERANCE_M,
     ROAD_VERTICAL_TOLERANCE_M,
     ROAD_GENERATOR_CLASS,
+    road_built_width_m,
+    road_entity_lines,
     road_width_override_m,
     fully_qualified_road_prefab,
     road_generator_child,
@@ -322,6 +324,8 @@ class EnfusionProjectGenerator:
         # generator knows what reached the layer after merging and clipping.
         self.forest_splines: list[dict] = []
         self.generator_children: dict[str, int] = {}
+        # #353: road splines written with their RoadEntity (the road built).
+        self.roads_built: int = 0
         # #308: the forests are planted here. See _plant_forests.
         self.plant_trees: bool = FOREST_PLANT_TREES
         self._reset_tree_state()
@@ -366,6 +370,7 @@ class EnfusionProjectGenerator:
         # (#308). Read by the guide and the import manifest: a generator in a
         # layer is not a built forest.
         self.generator_children: dict[str, int] = {}
+        self.roads_built = 0
         self.surface_assignments = {}
         self.road_splines = []
         self.forest_splines = []
@@ -1362,13 +1367,15 @@ class EnfusionProjectGenerator:
                 )
 
                 point_defs = []
+                positions = []
                 for j, pt in enumerate(local_points):
                     rel_x = pt["x"] - origin["x"]
                     rel_y = pt["y"] - origin["y"]
                     rel_z = pt["z"] - origin["z"]
+                    positions.append(f"{rel_x:.3f} {rel_y:.3f} {rel_z:.3f}")
                     point_defs.append(
                         f'   ShapePoint sp_{j} {{\n'
-                        f'    Position {rel_x:.3f} {rel_y:.3f} {rel_z:.3f}\n'
+                        f'    Position {positions[-1]}\n'
                         f'   }}'
                     )
 
@@ -1409,12 +1416,17 @@ class EnfusionProjectGenerator:
                 #     coords 0 0 0
                 #    }
                 #   }
-                # It loads empty; the road is built when Workbench rebuilds it.
+                # Written alone it loads empty; #353 writes the road under it.
                 # #323: a narrow asphalt road carries its real width as
                 # RoadWidth, the line and form Workbench saved (§11.37), so
                 # the road built is as wide as the bed and the paint.
+                # #353: and the road built, as Workbench saves it after the
+                # build (§11.41): a RoadEntity under the generator, keyed by
+                # the ID of the prefab's own RoadEntity child so it inherits
+                # the prefab's material. The road then loads built.
                 child_block = ""
                 road_width = None
+                road_built = False
                 generator = road_generator_child(prefab_name)
                 if generator:
                     cls, guid, path = generator
@@ -1422,12 +1434,23 @@ class EnfusionProjectGenerator:
                         road_width = road_width_override_m(
                             prefab_name, road["built_width_m"],
                         )
+                    extra = (
+                        [f" RoadWidth {road_width:g}"]
+                        if road_width is not None else []
+                    )
+                    built_width = road.get("built_width_m")
+                    if built_width is None:
+                        built_width = road_built_width_m(prefab_name)
+                    road_lines = road_entity_lines(
+                        prefab_name, positions, float(built_width), entity_name,
+                    )
+                    if road_lines:
+                        extra += [f" {line}" for line in road_lines]
+                        road_built = True
+                        self.roads_built += 1
                     instance = self._render_prefab_instance(
                         cls=cls, guid=guid, path=path,
-                        extra_lines=(
-                            [f" RoadWidth {road_width:g}"]
-                            if road_width is not None else None
-                        ),
+                        extra_lines=extra or None,
                     )
                     child_block = (
                         " {\n"
@@ -1462,6 +1485,8 @@ class EnfusionProjectGenerator:
                     # #314: the RoadGeneratorEntity is in the layer under
                     # this spline. An importer must not attach a second one.
                     "generator_in_layer": bool(generator),
+                    # #353: its RoadEntity is written too: the road loads built.
+                    "road_in_layer": road_built,
                     "osm_id": road.get("osm_id"),
                     "road_name": road_name or None,
                     "highway_type": road.get("highway_type"),
@@ -1493,14 +1518,22 @@ class EnfusionProjectGenerator:
         built = self.generator_children.get(ROAD_GENERATOR_CLASS, 0)
         logger.info(
             f"Generated {len(entities)} road splines for the roads layer, "
-            f"{built} with a {ROAD_GENERATOR_CLASS} child"
+            f"{built} with a {ROAD_GENERATOR_CLASS} child, "
+            f"{self.roads_built} written built"
         )
         header = (
-            f"// Roads: {len(entities)} splines, {built} with a {ROAD_GENERATOR_CLASS}.\n"
-            "// THE ROADS ARE NOT BUILT IN THIS FILE. A road generator loads empty\n"
-            "// and builds its road (a RoadEntity child) when Workbench rebuilds it:\n"
-            "// see SETUP_GUIDE.md, the roads phase.\n"
+            f"// Roads: {len(entities)} splines, {built} with a {ROAD_GENERATOR_CLASS},\n"
+            f"// {self.roads_built} of them with the road built (a RoadEntity under the generator).\n"
         )
+        if self.roads_built < built:
+            logger.warning(
+                f"{built - self.roads_built} road generator(s) written empty: "
+                "their prefab's RoadEntity child ID is not known (#353)"
+            )
+            header += (
+                f"// {built - self.roads_built} generator(s) load empty and build their road\n"
+                "// only when Workbench rebuilds them: see SETUP_GUIDE.md, the roads phase.\n"
+            )
         if built < len(entities):
             header += (
                 f"// {len(entities) - built} spline(s) have no generator: their prefab has\n"
@@ -1564,11 +1597,16 @@ class EnfusionProjectGenerator:
 
     def road_generator_summary(self) -> dict:
         """What the roads layer wrote (#314), for the metadata the guide is
-        written from: splines, and how many carry their generator."""
+        written from: splines, how many carry their generator, and how many
+        of those carry the road built (#353)."""
         return {
             "splines": len(self.road_splines),
             "generators": sum(
                 1 for s in self.road_splines if s.get("generator_in_layer")
+            ),
+            "roads_built": sum(
+                1 for s in self.road_splines
+                if s.get("generator_in_layer") and s.get("road_in_layer")
             ),
         }
 

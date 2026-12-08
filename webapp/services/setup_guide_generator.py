@@ -137,6 +137,8 @@ class SetupGuideGenerator:
         road_generators = metadata.get("road_generators") or {}
         self.road_spline_count = int(road_generators.get("splines") or 0)
         self.road_generator_count = int(road_generators.get("generators") or 0)
+        # #353: of those, the generators written with their road built.
+        self.road_built_count = int(road_generators.get("roads_built") or 0)
         self.features = metadata.get("features", {})
         self.satellite = metadata.get("satellite", {})
         self.input_data = metadata.get("input", {})
@@ -654,7 +656,7 @@ If anything in this section is unclear, the step-by-step phases below have the l
 4. **Import heightmap**: `Sourcefiles/heightmap.asc` — ✓ Invert Z axis, ✗ Resample heights, leave Disable blocks under height → **OK** → **Nonundoable action** (if asked): **Yes** → **Generate Normal/Vegetation Map** opens by itself: **OK** → **File > Save World** → reopen
 5. **Paint surfaces** (Terrain Tool → Paint tab): for each surface, right-click the `.emat` in the Resource Browser → **Fill surface layer** → right-click surface in panel → **Priority Surface Mask Import** → pick `Sourcefiles/surface_<name>.png`
 6. **Import satellite**: `Sourcefiles/satellite_map.png` — turn **off** Linear Color Space → **File > Save World** → reopen
-7. **Roads**: every road spline already carries its **RoadGeneratorEntity**; the road surface appears when Workbench rebuilds the generators (Phase 6)
+7. **Roads**: {self._roads_overview_line()}
 8. **Play**: save, open `Worlds/{SCENARIO_WORLD_PREFIX}{self.map_name}.ent` (the Game Master scenario), press F5
 9. **Navmesh** (last, in the scenario): **Navmesh Tool** → `Generate` → Soldiers, BTRlike, LowRes → `Save Navmesh` → `Other`, into `Worlds/Navmeshes/` of this project (the dialog opens in the game folder) → name each file in `SCR_AIWorld`'s `NavmeshFile`
 
@@ -1093,7 +1095,16 @@ No roads were found in the selected area."""
         by_surface = self.roads.get("by_surface", {})
         surface_str = ", ".join(f"{k}: {v}" for k, v in by_surface.items())
 
-        return f"""## Phase 6: Roads (generators in place, built in Workbench)
+        built_here = (
+            self.road_generator_count
+            and self.road_built_count == self.road_generator_count
+        )
+        title = (
+            "generators and roads in place" if built_here
+            else "generators in place, built in Workbench"
+        )
+        step = "Check the Roads" if built_here else "Build the Roads"
+        return f"""## Phase 6: Roads ({title})
 
 Your terrain has **{road_count}** road segments ({surface_str}).
 {self._road_flatten_off_note()}
@@ -1141,7 +1152,7 @@ Bohemia moved the files and kept the GUIDs, so both spellings resolve.)
    buildings are left as they are. A wider prefab than the suggested
    one reaches past the levelled strip.
 {self._ditch_note()}{self._stream_crossing_note()}{self._railways_section()}
-### Step 5.2: Build the Roads
+### Step 5.2: {step}
 
 {self._road_build_steps()}
 
@@ -1175,10 +1186,27 @@ Bohemia moved the files and kept the GUIDs, so both spellings resolve.)
             f" The other {total - n} have no known prefab GUID and need one "
             "attached by hand."
         )
+        built = self.road_built_count
+        if built == n:
+            state = (
+                "**with the road already built** under each one (a "
+                "`RoadEntity`, as Workbench saves it after a build): nothing "
+                "to build."
+            )
+        elif built:
+            state = (
+                f"{built} of them with the road already built. **The other "
+                f"{n - built} load empty:** their road is built when Workbench "
+                "rebuilds them (Phase 6)."
+            )
+        else:
+            state = (
+                "**A generator loads empty:** the road surface is built when "
+                "Workbench rebuilds it (Phase 6)."
+            )
         return (
             f"{n} of {total} splines carry their `RoadGeneratorEntity` in the "
-            "layer already. **A generator loads empty:** the road surface is "
-            f"built when Workbench rebuilds it (Phase 6).{rest}"
+            f"layer already, {state}{rest}"
         )
 
     def _road_generators_section(self) -> str:
@@ -1206,16 +1234,59 @@ SplineShapeEntity Road_Storgatan_Asphalt {{
  {{
   RoadGeneratorEntity : "{{5E336AEB0923963F}}PrefabLibrary/DefaultLibrary/Generators/Roads/Asphalt/RG_Road_Asphalt_E_01_DashedLine.et" {{
    coords 0.000 0.000 0.000
+   {{
+    RoadEntity {{
+     ID "556C6556FAB8EA7A"
+     SplinePoints {{ … the spline's points … }}
+     IsClosedSpline 0
+     Width 8
+    }}
+   }}
   }}
  }}
 }}
 ```
 
-**A generator loads empty.** The road itself (a `RoadEntity` under each
-generator, the surface you drive on) exists only once Workbench rebuilds the
-generator, and is then saved into `roads.layer`. Until then the hierarchy
-shows the generators and the ground shows the painted road surface, but
-there is no road mesh.{rest}"""
+{self._road_built_paragraph()}{rest}"""
+
+    def _roads_overview_line(self) -> str:
+        n, built = self.road_generator_count, self.road_built_count
+        if n and built == n:
+            return (
+                "every road spline already carries its **RoadGeneratorEntity** "
+                "with the road built under it: nothing to build (Phase 6)"
+            )
+        return (
+            "every road spline already carries its **RoadGeneratorEntity**; "
+            "the road surface appears when Workbench rebuilds the generators "
+            "(Phase 6)"
+        )
+
+    def _road_built_paragraph(self) -> str:
+        n, built = self.road_generator_count, self.road_built_count
+        empty = (
+            "The road itself (a `RoadEntity` under each generator, the surface "
+            "you drive on) exists only once Workbench rebuilds the generator, "
+            "and is then saved into `roads.layer`. Until then the hierarchy "
+            "shows the generators and the ground shows the painted road "
+            "surface, but there is no road mesh."
+        )
+        if not built:
+            return f"**A generator loads empty.** {empty}"
+        done = (
+            "The `RoadEntity` under each generator is the road itself, the "
+            "surface you drive on, written the way Workbench saves it after "
+            "it has built the road: the spline's points, the width built, and "
+            "the `ID` of the road inside the generator's prefab, from which it "
+            "takes its material. It loads as a built road."
+        )
+        if built == n:
+            return f"**The roads are built in the layer.** {done}"
+        return (
+            f"**{built} of the {n} roads are built in the layer.** {done} "
+            f"The other {n - built} generators were written without one "
+            f"(their prefab's road is not known to the generator). {empty}"
+        )
 
     def _road_build_steps(self) -> str:
         if not self.road_generator_count:
@@ -1223,6 +1294,39 @@ there is no road mesh.{rest}"""
                 "Once each spline has its generator, the road is built when "
                 "the generator is rebuilt: see below."
             )
+        if self.road_built_count == self.road_generator_count:
+            return self._roads_come_built()
+        return self._roads_to_build()
+
+    def _roads_come_built(self) -> str:
+        return """**Nothing to build: the roads are already in `roads.layer`.** Each road
+generator is written with the road it builds, in the form Workbench saves
+after a build. What has been measured, on Workbench 1.9.0.42, on two
+generated maps (2 494 and 280 roads):
+
+- **The map opens with every road built**: one `RoadEntity` under each
+  generator, as many as an engine build gives, with the prefab's own
+  material. From street level the asphalt, lane markings and trails look
+  the same as the same map built by the engine.
+- **Saving keeps them** as they are, and **rebuilding** a generator (the
+  engine's `OnShapeChanged`, what moving a spline in the editor calls)
+  rebuilds that road in place: still one road under the generator, not two.
+- **A road is as wide as its prefab builds** (the `built_width_m` of each
+  spline in `import_manifest.json`); an asphalt road narrower than its
+  prefab's 8 m carries its own width as `RoadWidth` on its generator and
+  the same `Width` on its road (`road_width_m` in the manifest).
+- **Some roads log "There are N invalid segments on the road of …"** when
+  the map opens, the same lines an engine build logs: 523 of 2 494 roads on
+  a steep Norwegian town map, 61 of 280 on a French one, mostly where a road
+  turns tighter than its width. The editor marks such a place with red fans
+  at the road's bends. The road is still there.
+- **Not measured:** whether a road already in the layer follows the ground
+  when you import the heightmap in the editor (Phase 2) after it is loaded.
+  The heightmap the roads were written for is the one in this ZIP, so
+  import it before you change anything else, and look along one road from
+  the ground afterwards."""
+
+    def _roads_to_build(self) -> str:
         return """What has been measured, on Workbench 1.9.0.42, on two generated maps
 (2 496 and 280 roads):
 
@@ -1237,9 +1341,8 @@ there is no road mesh.{rest}"""
   asphalt with lane markings, narrow asphalt, dirt trails.
 - **In the editor, moving one road spline** (by as little as 1 cm) rebuilt
   that road, on an earlier test map. A click path that rebuilds every road
-  at once has not been walked through, so none is written here. Building
-  all of them for you (an import tool, or a ready-made editor script) is
-  tracked in issue #353 of the generator's repository.
+  at once has not been walked through, so none is written here. A map whose
+  every generator is written with its road built needs none of this.
 - **That build left the terrain as it was**: no terrain tile changed. The
   heightmap is already level under the roads (Step 5.1), so this is what you
   want; moving a spline by hand in the editor did reshape the ground under
@@ -2258,10 +2361,12 @@ changes, which is a separate hazard documented in Step 2.2.
 
 ### Roads not visible
 - Ensure the **roads** layer is **enabled** (eye icon checked) in the hierarchy
-- Each road spline carries its `RoadGeneratorEntity`, but a generator loads
-  empty: the road mesh exists only after Workbench has rebuilt it (Phase 6,
-  Step 5.2). A spline whose generator was not rebuilt shows the painted road
-  surface on the ground and no road.
+- Each road spline carries its `RoadGeneratorEntity`, and (on a map from
+  this version on) the road built under it. A generator written without its
+  road loads empty: the road mesh exists only after Workbench has rebuilt it
+  (Phase 6, Step 5.2), and until then the spline shows the painted road
+  surface on the ground and no road. `import_manifest.json` says which
+  (`road_in_layer` per spline).
 - Splines without a generator render as a thin debug line only
 
 ### "resource not registered" warnings for Reference/ files
