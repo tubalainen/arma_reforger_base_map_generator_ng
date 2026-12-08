@@ -93,6 +93,18 @@ def road_flatten_requested(options) -> bool:
     return features.get("road_flatten", True) is not False
 
 
+def rail_track_requested(options) -> bool:
+    """Does the run lay Rail Enfusion Redux track on the main lines (#355
+    step 2)? Sent as ``options["features"]["rail_track"]``; missing counts as
+    yes, only an explicit ``False`` turns it off. Off, the railways keep the
+    base-game bed of step 1 and the project never depends on the mod. On, it
+    depends on the mod only when a piece is written."""
+    features = options.get("features") if isinstance(options, dict) else None
+    if not isinstance(features, dict):
+        return True
+    return features.get("rail_track", True) is not False
+
+
 class MapGenerationJob:
     """Represents a map generation job with progress tracking."""
 
@@ -620,6 +632,7 @@ def step_generate_heightmap(
     transformer=None,
     building_features: Optional[dict] = None,
     road_flatten: bool = True,
+    rail_track: bool = False,
 ) -> dict:
     """Step 4: Generate heightmap with road flattening and water leveling.
 
@@ -658,7 +671,7 @@ def step_generate_heightmap(
         job=job,
         building_features=building_features,
         land_use_features=osm_data.get("land_use"),
-        rail_features=_rail_bed_features(osm_data) if road_flatten else None,
+        rail_features=_rail_bed_features(osm_data, rail_track) if road_flatten else None,
     )
 
 
@@ -681,13 +694,24 @@ def _railways_block(osm_data, transformer, prep, heightmap_result) -> Optional[d
         return {"detected": True, "summary_failed": True}
 
 
-def _rail_bed_features(osm_data: dict) -> Optional[dict]:
-    """The railway pieces that get a bed (#355), or ``None`` without rail."""
+def _rail_bed_features(osm_data: dict, track: bool = False) -> Optional[dict]:
+    """The railway pieces that get a bed (#355), or ``None`` without rail.
+    With ``track`` the main lines' bed is as wide as the track pieces."""
     if not (osm_data.get("railways") or {}).get("features"):
         return None
     from services.railways import bed_features
 
-    return bed_features(osm_data["railways"])
+    return bed_features(osm_data["railways"], track=track)
+
+
+def _rail_crossings(osm_data: dict) -> list:
+    """The level crossings of the railways with the road network, ``[lon,
+    lat]`` each (#355); empty without rail."""
+    if not (osm_data.get("railways") or {}).get("features"):
+        return []
+    from services.railways import crossing_points
+
+    return crossing_points(osm_data["railways"], osm_data.get("roads"))
 
 
 def step_prepare_railways(
@@ -696,9 +720,11 @@ def step_prepare_railways(
     transformer,
     output_dir: Optional[Path] = None,
     job: Optional[MapGenerationJob] = None,
+    track: bool = False,
 ) -> Optional[dict]:
     """Step 3c (#355): keep the railways that lie on the terrain, and take
-    off it the buildings OSM put on the track.
+    off it the buildings OSM put on the track (with ``track``, off the wider
+    bed the track pieces stand on).
 
     Drops ``osm_data["railways"]`` when none of it is on the terrain, so the
     map is made exactly as it would be without rail. Returns the counts for
@@ -722,7 +748,7 @@ def step_prepare_railways(
         return None
     osm_data["railways"] = kept
     buildings = (building_features or {}).get("buildings") or []
-    dropped = drop_buildings_on_bed(buildings, kept, transformer)
+    dropped = drop_buildings_on_bed(buildings, kept, transformer, track=track)
     if building_features is not None and dropped["dropped"]:
         summary = building_features.setdefault("stats", {})
         summary["on_railway"] = dropped
@@ -735,7 +761,8 @@ def step_prepare_railways(
         job.add_log(
             f"Railways: {len(kept['features'])} ways on the terrain "
             f"({', '.join(f'{n} {v}' for v, n in sorted(by_value.items()))}); "
-            f"a track bed is laid, no rails"
+            + ("a track bed is laid, and Rail Enfusion Redux track on the main lines"
+               if track else "a track bed is laid, no rails")
         )
         if dropped["dropped"]:
             job.add_log(
@@ -1662,6 +1689,7 @@ async def _run_pipeline(job: MapGenerationJob):
         rail_prep = await asyncio.to_thread(
             step_prepare_railways, osm_data, building_features, transformer,
             output_dir, job,
+            rail_track_requested(job.options) and road_flatten_requested(job.options),
         )
 
         # Step 4: Generate heightmap (40% -> 60%)
@@ -1684,6 +1712,11 @@ async def _run_pipeline(job: MapGenerationJob):
 
         # #324: the sidebar's "Flatten terrain along roads" switch.
         road_flatten = road_flatten_requested(job.options)
+        # #355 step 2: track pieces on the main lines (they need the bed).
+        rail_track = (
+            rail_track_requested(job.options) and road_flatten
+            and bool((road_osm_data.get("railways") or {}).get("features"))
+        )
 
         try:
             heightmap_result = await asyncio.to_thread(
@@ -1697,6 +1730,7 @@ async def _run_pipeline(job: MapGenerationJob):
                 transformer=transformer,
                 building_features=building_features,
                 road_flatten=road_flatten,
+                rail_track=rail_track,
             )
         except ElevationTruncatedError as e:
             # The national WCS source returned truncated data.
@@ -1752,6 +1786,7 @@ async def _run_pipeline(job: MapGenerationJob):
                     transformer=transformer,
                     building_features=building_features,
                     road_flatten=road_flatten,
+                    rail_track=rail_track,
                 )
             except ElevationTruncatedError as e2:
                 # Fallback also looks truncated — most likely a coastal/ocean
@@ -2179,6 +2214,8 @@ async def _run_pipeline(job: MapGenerationJob):
             road_signs=road_signs,
             stream_crossings=heightmap_result.get("_stream_crossings"),
             rail_features=road_osm_data.get("railways"),
+            rail_track=rail_track,
+            rail_crossings=_rail_crossings(road_osm_data) if rail_track else None,
         )
         # generate_all is pure CPU + file IO (shapely unions, RDP, layer
         # writing) and used to run inline on the event loop. On a large map
@@ -2196,6 +2233,26 @@ async def _run_pipeline(job: MapGenerationJob):
         note_culverts(job, metadata, enfusion_gen.culvert_summary())
         # #314: the road generators written under the road splines.
         metadata["road_generators"] = enfusion_gen.road_generator_summary()
+        # #355 step 2: the track laid on the main lines, piece by piece.
+        if rail_track and isinstance(metadata.get("railways"), dict):
+            track = enfusion_gen.rail_track_block()
+            metadata["railways"]["track"] = track
+            if track.get("pieces"):
+                metadata["railways"]["option"] = "rer_track"
+                job.add_log(
+                    f"Railways: {track['pieces']} Rail Enfusion Redux track "
+                    f"piece(s), {track['track_km']} km on {track['lines']} main "
+                    f"line(s); {track['level_crossings']['laid']} level "
+                    f"crossing(s), {track['bridges']['spans_laid']} bridge span(s)",
+                    "success",
+                )
+            else:
+                job.add_log(
+                    "Railways: no track piece could be laid; the main lines "
+                    "keep their bed and the project does not depend on Rail "
+                    "Enfusion Redux",
+                    "warning",
+                )
         with open(output_dir / "metadata.json", "w") as f:
             json.dump(metadata, f, indent=2)
 
@@ -2209,11 +2266,16 @@ async def _run_pipeline(job: MapGenerationJob):
             with open(output_dir / "metadata.json", "w") as f:
                 json.dump(metadata, f, indent=2)
             for dep in metadata["object_pack"]["dependencies"]:
+                uses = (
+                    f"{dep['rail_pieces']} railway track piece(s) use it"
+                    if dep.get("rail_pieces") else
+                    f"{dep['buildings']} building(s) and "
+                    f"{dep.get('signs', 0)} road sign(s) use it"
+                )
                 job.add_log(
                     f"The project depends on the Workshop addon {dep['name']} "
-                    f"({dep['addon_guid']}): {dep['buildings']} building(s) and "
-                    f"{dep.get('signs', 0)} road sign(s) use it. Workbench will "
-                    f"not open the project without it.",
+                    f"({dep['addon_guid']}): {uses}. Workbench will not open "
+                    f"the project without it.",
                     "warning",
                 )
 

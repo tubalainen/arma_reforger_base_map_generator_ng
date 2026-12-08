@@ -343,6 +343,8 @@ class TestBootstrapEntities:
 
         for name in layer_methods:
             layer = getattr(gen, name)()
+            if layer is None:  # a layer only written when it has content (railways, #355)
+                continue
             for bad in ("{58D0FB3206B6F859}Prefabs/",
                         "${58D0FB3206B6F859}Prefabs/"):
                 assert bad not in layer, (

@@ -664,6 +664,8 @@ async function startGeneration() {
             buildings: document.getElementById('opt-buildings').checked,
             surface_masks: document.getElementById('opt-surface-masks').checked,
             road_flatten: document.getElementById('opt-road-flatten').checked,
+            // #355: Rail Enfusion Redux track on main lines; off = bed only.
+            rail_track: document.getElementById('opt-rail-track').checked,
         },
         // #309: "auto" = the country's default object pack (SFP Objects on
         // Swedish, Norwegian and Danish maps), "none" = base game only.

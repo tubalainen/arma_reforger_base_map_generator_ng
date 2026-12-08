@@ -1606,7 +1606,7 @@ def _crossing_blocked(
 
 def _stream_crossings_step(
     road_features_wgs84, water_features_wgs84, transformer, shape, cell_size_m,
-    water_mask_union, blocked, job,
+    water_mask_union, blocked, job, rail_features=None,
 ):
     """Find where roads cross small streams (#336) and the water the road
     bed is laid over there. Returns ``(crossings, open_mask)``; on a failure
@@ -1618,7 +1618,16 @@ def _stream_crossings_step(
         from services.road_processor import classify_road_features
         from services.stream_crossings import crossing_open_mask, find_stream_crossings
 
-        roads = classify_road_features(road_features_wgs84, None, "")
+        roads = (
+            classify_road_features(road_features_wgs84, None, "")
+            if road_features_wgs84 else {"type": "FeatureCollection", "features": []}
+        )
+        if rail_features and rail_features.get("features"):
+            # The railway beds too (#355): they run on over small streams.
+            roads = {
+                "type": "FeatureCollection",
+                "features": list(roads.get("features") or []) + list(rail_features["features"]),
+            }
         crossings = find_stream_crossings(
             roads, water_features_wgs84, transformer, blocked=blocked,
             cell_size_m=cell_size_m,
@@ -2212,11 +2221,12 @@ def generate_heightmap(
     rail_bed: dict | None = None
     if bed_roads or bed_rails:
         open_mask = None
-        if bed_roads:
+        if bed_roads or bed_rails:
             stream_crossings, open_mask = _stream_crossings_step(
-                road_features_wgs84, water_features_wgs84, transformer,
-                elevation.shape, target_resolution_m, water_mask_union,
+                road_features_wgs84 if bed_roads else None, water_features_wgs84,
+                transformer, elevation.shape, target_resolution_m, water_mask_union,
                 crossing_blocked, job,
+                rail_features=rail_features if bed_rails else None,
             )
         before_bed = elevation
         elevation, bed_stats, road_mask, street_bed, ditch_mask, ditch_entrances = _road_bed_step(

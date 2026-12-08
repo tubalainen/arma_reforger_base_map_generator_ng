@@ -232,6 +232,8 @@ class EnfusionProjectGenerator:
         land_use_features: Optional[dict] = None,
         stream_crossings=None,
         rail_features: Optional[dict] = None,
+        rail_track: bool = False,
+        rail_crossings: Optional[list] = None,
     ):
         """
         Initialize the project generator.
@@ -285,6 +287,12 @@ class EnfusionProjectGenerator:
         # #355: the railways on the terrain (WGS84, osm_service "railways"),
         # or None. Trees, scrub and hedges keep off their beds.
         self.rail_features = rail_features
+        # #355 step 2: lay Rail Enfusion Redux track on the main lines, with
+        # the level crossings (``[lon, lat]``) the road network shares.
+        self.rail_track = bool(rail_track)
+        self.rail_crossings = list(rail_crossings or [])
+        self.rail_track_result: Optional[dict] = None
+        self.rail_piece_count = 0
         self.culvert_count = 0
         self.culvert_counts: dict = {}
         self.culverts_failed = False
@@ -684,6 +692,14 @@ class EnfusionProjectGenerator:
             self._generate_props_layer()
         )
 
+        # #355 step 2: railways.layer exists only when a track piece is
+        # written; a map without one is exactly what it was before.
+        railways_layer = self._generate_railways_layer()
+        if railways_layer is not None:
+            files["railways.layer"] = self._write_file(
+                layers_dir / "railways.layer", railways_layer,
+            )
+
         files["vegetation.layer"] = self._write_file(
             layers_dir / "vegetation.layer",
             self._generate_vegetation_layer()
@@ -875,6 +891,23 @@ class EnfusionProjectGenerator:
             if signs:  # props.layer (#311); absent when no sign is placed
                 entry["signs"] = signs
             out.append(entry)
+        # #355 step 2: Rail Enfusion Redux, only when a track piece was
+        # written (railways.layer). Its Railway Generator comes in through
+        # RER's own addon.gproj.
+        if self.rail_piece_count > 0:
+            from config.rail_track import (
+                RER_ADDON_GUID, RER_ADDON_ID, RER_ADDON_NAME, RER_MEASURED_VERSION,
+            )
+
+            out.append({
+                "key": "rail_enfusion_redux",
+                "name": RER_ADDON_NAME,
+                "addon_id": RER_ADDON_ID,
+                "addon_guid": RER_ADDON_GUID,
+                "measured_version": RER_MEASURED_VERSION,
+                "buildings": 0,
+                "rail_pieces": int(self.rail_piece_count),
+            })
         return out
 
     def _generate_world_ent(self) -> str:
@@ -2285,6 +2318,91 @@ class EnfusionProjectGenerator:
         if entities:
             self.object_pack_sign_usage[SIGN_PACK_KEY] = len(entities)
         return header + "\n".join(lines) + ("\n" if lines else "")
+
+    def _generate_railways_layer(self) -> Optional[str]:
+        """Rail Enfusion Redux track along the OSM main lines (#355 step 2,
+        ``services.rail_track``), or ``None`` when no piece is laid (track
+        off, no main line, no ground). Each piece is an absolute-Y
+        ``GenericEntity`` written "pitch yaw roll"; nothing in this layer
+        is a generator, so nothing rebuilds or moves the pieces."""
+        from config.rail_track import RAIL_PIECE_CLASS
+        from services.rail_track import plan_track
+
+        self.rail_track_result = None
+        self.rail_piece_count = 0
+        if not self.rail_track or not (self.rail_features or {}).get("features"):
+            return None
+        if self.transformer is None:
+            return None
+        heights = self._built_ground()[0]
+        if heights is None:
+            return None
+        try:
+            result = plan_track(
+                self.rail_features, self.transformer, self.rail_crossings, heights,
+                (self.terrain_width, self.terrain_depth),
+            )
+        except Exception:  # noqa: BLE001 - track must never cost the map
+            logger.warning("Laying the railway track failed", exc_info=True)
+            self.rail_track_result = {"failed": True, "entities": [], "summary": {}}
+            return None
+        self.rail_track_result = result
+        entities = result["entities"]
+        if not entities:
+            return None
+        header = (
+            "// Railways layer: Rail Enfusion Redux track pieces chained along the\n"
+            "// OpenStreetMap main lines (services/rail_track.py, config/rail_track.py,\n"
+            "// issue #355). Each is an absolute-Y GenericEntity, angles are\n"
+            "// pitch yaw roll; no generator, so nothing rebuilds them.\n"
+        )
+        lines = []
+        for n, ent in enumerate(entities):
+            x, y, z = ent["coords"]
+            label = ent["key"] + (f" ({ent['anchor']})" if ent["anchor"] else "")
+            lines.append(self._render_prefab_instance(
+                cls=RAIL_PIECE_CLASS, guid=ent["guid"], path=ent["path"],
+                coords=(x, y, z),
+                inline_comment=f"Rail_{ent['line'] + 1:02d}_{n + 1:04d} | {label} | station {ent['s']:.0f} m",
+                extra_lines=[f" angles {ent['pitch']:.3f} {ent['yaw']:.3f} 0"],
+            ).rstrip("\n"))
+        self.rail_piece_count = len(entities)
+        return header + "\n".join(lines) + "\n"
+
+    def rail_track_block(self) -> dict:
+        """The ``track`` part of the ``railways`` block (#355 step 2): the
+        numbers and every piece written, in chain order."""
+        from config.rail_track import RER_ADDON_GUID, RER_MEASURED_VERSION
+
+        result = self.rail_track_result or {"entities": [], "summary": {}}
+        summary = dict(result.get("summary") or {})
+        block = {
+            "enabled": bool(self.rail_track),
+            "addon_guid": RER_ADDON_GUID,
+            "measured_version": RER_MEASURED_VERSION,
+            "pieces": len(result.get("entities") or []),
+            "track_km": summary.get("track_km", 0.0),
+            "lines": summary.get("lines", 0),
+            "level_crossings": summary.get("level_crossings", {"on_main_lines": 0, "laid": 0}),
+            "bridges": summary.get("bridges", {"on_main_lines": 0, "spans_laid": 0}),
+        }
+        if result.get("failed"):
+            block["failed"] = True
+        for key in ("line_km", "by_piece", "tunnels", "double_track_pieces_dropped", "gaps",
+                    "error_m", "pieces_off_terrain", "pieces_too_steep",
+                    "base_vs_ground_p95_m", "base_vs_ground_max_m"):
+            if key in summary:
+                block[key] = summary[key]
+        block["chain"] = [
+            {
+                "piece": e["key"], "line": e["line"], "station_m": e["s"],
+                "x": round(e["coords"][0], 3), "y": round(e["coords"][1], 3),
+                "z": round(e["coords"][2], 3), "yaw": e["yaw"], "pitch": e["pitch"],
+                "error_m": e["error_m"], **({"anchor": e["anchor"]} if e["anchor"] else {}),
+            }
+            for e in result.get("entities") or []
+        ]
+        return block
 
     def _generate_buildings_layer(self) -> str:
         """

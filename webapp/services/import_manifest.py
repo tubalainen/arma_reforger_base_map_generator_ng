@@ -311,6 +311,8 @@ def build_import_manifest(
             "addon_guid": dep.get("addon_guid"),
             "measured_version": dep.get("measured_version"),
             "buildings": dep.get("buildings"),
+            # #355 step 2: Rail Enfusion Redux, for its track pieces.
+            **({"rail_pieces": dep["rail_pieces"]} if dep.get("rail_pieces") else {}),
         }
         for dep in ((metadata.get("object_pack") or {}).get("dependencies") or [])
         if dep.get("addon_guid")

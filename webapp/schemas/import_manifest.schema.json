@@ -228,12 +228,12 @@
       }
     },
     "railways": {
-      "description": "Railways (#355, step 1): the track bed and its ballast, no rails. detected is false on a map without rail, and then nothing else is present. On a map with rail: the ways and km on the terrain by OSM railway value and by kind (line, yard, bed), the bridges and tunnels left to the user, the level crossings, the ballast mask and material, the buildings not placed because OSM puts them on the track, and the bed's numbers (null when no bed was laid).",
+      "description": "Railways (#355, step 1): the track bed and its ballast, no rails. detected is false on a map without rail, and then nothing else is present. On a map with rail: the ways and km on the terrain by OSM railway value and by kind (line, yard, bed), the bridges and tunnels left to the user, the level crossings, the ballast mask and material, the buildings not placed because OSM puts them on the track, and the bed's numbers (null when no bed was laid). Step 2: option rer_track when Rail Enfusion Redux track pieces were laid on the main lines; track holds their numbers and the chain, piece by piece (absent when track was off).",
       "type": "object",
       "required": ["detected"],
       "properties": {
         "detected": { "type": "boolean" },
-        "option": { "type": "string", "enum": ["bed_only"] },
+        "option": { "type": "string", "enum": ["bed_only", "rer_track"] },
         "ways": { "type": "integer", "minimum": 0 },
         "km": { "type": "number", "minimum": 0 },
         "by_value": { "type": "object" },
@@ -245,7 +245,54 @@
         "ballast_material": { "type": ["string", "null"] },
         "buildings_dropped": { "type": "integer", "minimum": 0 },
         "bed": { "type": ["object", "null"] },
-        "summary_failed": { "type": "boolean" }
+        "summary_failed": { "type": "boolean" },
+        "track": {
+          "description": "Rail Enfusion Redux track on the main lines (#355 step 2). pieces 0: nothing was laid and the project does not depend on the mod.",
+          "type": "object",
+          "required": ["enabled", "pieces", "chain"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "failed": { "type": "boolean" },
+            "addon_guid": { "type": "string", "pattern": "^[0-9A-F]{16}$" },
+            "measured_version": { "type": "string" },
+            "pieces": { "type": "integer", "minimum": 0 },
+            "track_km": { "type": "number" },
+            "line_km": { "type": "number" },
+            "lines": { "type": "integer", "minimum": 0 },
+            "by_piece": { "type": "object" },
+            "level_crossings": { "type": "object" },
+            "bridges": { "type": "object" },
+            "tunnels": { "type": "integer", "minimum": 0 },
+            "double_track_pieces_dropped": { "type": "integer", "minimum": 0 },
+            "gaps": { "type": "object" },
+            "error_m": { "type": "object" },
+            "pieces_off_terrain": { "type": "integer", "minimum": 0 },
+            "pieces_too_steep": { "type": "integer", "minimum": 0 },
+            "base_vs_ground_p95_m": { "type": "number" },
+            "base_vs_ground_max_m": { "type": "number" },
+            "chain": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["piece", "line", "station_m", "x", "y", "z", "yaw", "pitch"],
+                "properties": {
+                  "piece": { "type": "string" },
+                  "line": { "type": "integer", "minimum": 0 },
+                  "station_m": { "type": "number" },
+                  "x": { "type": "number" },
+                  "y": { "type": "number" },
+                  "z": { "type": "number" },
+                  "yaw": { "type": "number" },
+                  "pitch": { "type": "number" },
+                  "error_m": { "type": "number" },
+                  "anchor": { "type": "string", "enum": ["crossing", "bridge"] }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "additionalProperties": false
+        }
       },
       "additionalProperties": false
     },
