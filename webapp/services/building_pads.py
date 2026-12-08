@@ -628,12 +628,14 @@ def revert_object_pack(buildings: Optional[list[dict]]) -> int:
     return sum(1 for building in buildings or () if _fall_back_to_base(building))
 
 
-def _fall_back_to_base(building: dict) -> bool:
-    """Replace an object-pack prefab by the base game's choice for the same
-    footprint, when that has more foundation. ``True`` when it did."""
+def base_fallback(building: dict) -> Optional[tuple[str, float]]:
+    """``(prefab, rotation_deg)`` the building would get if its plot cannot
+    be levelled: the base game's choice for the same footprint, when the
+    building has an object-pack prefab and that choice has more foundation.
+    ``None`` otherwise. Changes nothing."""
     prefab = building.get("enfusion_prefab")
     if prefab not in BUILDING_PREFAB_ADDON:
-        return False
+        return None
     box = building.get("footprint_box_m") or (0.0, 0.0)
     base = select_building_prefab(
         building.get("prefab_category") or "Building_Generic",
@@ -643,13 +645,22 @@ def _fall_back_to_base(building: dict) -> bool:
     if base == prefab or (
         BUILDING_PREFAB_FOUNDATION_M.get(base, 0.0) <= BUILDING_PREFAB_FOUNDATION_M[prefab]
     ):
-        return False
-    building["object_pack_fallback"] = prefab
-    building["enfusion_prefab"] = base
-    building["rotation_deg"] = (
+        return None
+    rotation = (
         building_yaw_deg(base, building.get("footprint_bearing_deg") or 0.0)
         if box[0] else 0.0
     )
+    return base, rotation
+
+
+def _fall_back_to_base(building: dict) -> bool:
+    """Replace an object-pack prefab by the base game's choice for the same
+    footprint, when that has more foundation. ``True`` when it did."""
+    fallback = base_fallback(building)
+    if fallback is None:
+        return False
+    building["object_pack_fallback"] = building.get("enfusion_prefab")
+    building["enfusion_prefab"], building["rotation_deg"] = fallback
     return True
 
 

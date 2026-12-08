@@ -861,6 +861,40 @@ def step_extract_buildings(
     )
 
 
+def step_resolve_building_overlaps(
+    building_features: Optional[dict],
+    transformer,
+    job: Optional[MapGenerationJob] = None,
+) -> Optional[dict]:
+    """Skip the buildings whose prefab would stand inside another's (#310).
+
+    Runs right after ``step_extract_buildings``, before the heightmap, so the
+    ground is only levelled for buildings that are placed. The counts go
+    into ``building_features["stats"]["overlaps"]``.
+    """
+    from services.building_overlap import resolve_building_overlaps
+
+    if not building_features or transformer is None:
+        return None
+    buildings = building_features.get("buildings") or []
+    stats = resolve_building_overlaps(buildings, transformer)
+    summary = building_features.setdefault("stats", {})
+    summary["overlaps"] = stats
+    summary["total"] = len(buildings)
+    by_type: dict = {}
+    for building in buildings:
+        kind = building.get("building_type")
+        by_type[kind] = by_type.get(kind, 0) + 1
+    summary["by_type"] = by_type
+    if job and stats["dropped"]:
+        job.add_log(
+            f"Buildings: skipped {stats['dropped']} of {stats['considered']} "
+            f"whose prefab would stand inside another building's (more than "
+            f"{stats['max_share']:.0%} of the smaller one)"
+        )
+    return stats
+
+
 def select_object_pack(options: dict, primary_country: str, job=None):
     """The object pack this map is generated with, or ``None`` (#309).
 
@@ -1454,6 +1488,11 @@ async def _run_pipeline(job: MapGenerationJob):
         building_features = await asyncio.to_thread(
             step_extract_buildings, osm_data, primary_country, job,
             object_pack.key if object_pack else None,
+        )
+        # #310: attached and close-set footprints would each get a whole
+        # prefab, standing inside each other. Decided before the pads.
+        await asyncio.to_thread(
+            step_resolve_building_overlaps, building_features, transformer, job,
         )
 
         # Step 4: Generate heightmap (40% -> 60%)

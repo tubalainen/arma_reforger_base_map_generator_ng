@@ -1479,6 +1479,7 @@ methodology and the per-entry provenance count.
 Buildings whose centroid would have fallen on top of an asphalt road have
 been dropped automatically (so traffic/pathing isn't broken — known as the
 "L12 de-conflict" step).
+{self._building_overlaps_note()}
 
 **To swap a variant** (e.g. use a wooden house instead of `House_Village_E_1I01`
 for `Building_House`): edit `webapp/config/buildings.py` and change **both**
@@ -1540,6 +1541,24 @@ so the same map always comes out the same. The pack's prefabs in use:
 class, box, foundation) on addon version {pack.measured_version}; a later
 version of the addon that renames one will leave those buildings missing
 without an error, so check the entity count as described below.
+"""
+
+    def _building_overlaps_note(self) -> str:
+        """How many buildings were skipped for standing inside another (#310)."""
+        overlaps = self.features.get("building_overlaps") or {}
+        dropped = overlaps.get("dropped") or 0
+        if not dropped:
+            return ""
+        share = overlaps.get("max_share") or 0.0
+        return f"""
+**{dropped} building(s) were skipped because their prefab would have stood
+inside another one.** Every OSM footprint gets one whole catalogue prefab, so
+a terrace mapped one unit at a time, or a house with its garage mapped as a
+second building, became houses standing inside each other. Where two placed
+prefabs would share more than {share:.0%} of the smaller one, the building
+with a real `building=*` type or a name was kept, then the one with the
+larger OSM footprint; the kept ones are placed exactly as before. Drag in a
+prefab by hand where you want a gap filled.
 """
 
     def _building_pads_note(self) -> str:

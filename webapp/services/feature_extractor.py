@@ -546,6 +546,9 @@ def extract_all_features(
         "rivers": water["stats"].get("rivers", 0),
         "forest_areas": forests["stats"].get("total_areas", 0),
         "buildings": buildings["stats"].get("total", 0),
+        # #310: buildings skipped because their prefab would stand inside
+        # another's. None when the pass did not run.
+        "building_overlaps": buildings["stats"].get("overlaps"),
     }
 
     if job:
