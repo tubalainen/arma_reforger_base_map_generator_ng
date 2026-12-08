@@ -68,7 +68,9 @@ from config.roads import (
     ROAD_CULVERT_PREFAB_GUID,
     ROAD_HORIZONTAL_TOLERANCE_M,
     ROAD_VERTICAL_TOLERANCE_M,
+    ROAD_GENERATOR_CLASS,
     fully_qualified_road_prefab,
+    road_generator_child,
     validate_road_prefab,
 )
 from config.forests import (
@@ -1172,17 +1174,26 @@ class EnfusionProjectGenerator:
 
     def _generate_roads_layer(self) -> str:
         """
-        Generate the roads layer with one spline-only SplineShapeEntity per road.
+        Generate the roads layer: one SplineShapeEntity per road, with its
+        ``RoadGeneratorEntity`` child (#314).
 
-        v1.1.0 attempted to auto-attach a ``RoadGeneratorEntity`` child by
-        nesting a ``${guid}path/to/prefab.et { coords 0 0 0 }`` instance line
-        inside the SplineShapeEntity body. Workbench rejects that nesting
-        form and stalls "Loading entity data..." at 4%. Reverted in v1.2.3.
+        The child is written in the form Workbench itself saves, in an
+        anonymous child block of the spline, with the prefab file's own GUID
+        (``config.roads.road_generator_child``). A prefab without a measured
+        GUID keeps the outline only: a bare path resolves to nothing.
 
-        The validated prefab name is still computed (via ``validate_road_prefab``)
-        and surfaced in the entity's trailing ``//`` comment so the user can
-        attach the right ``RoadGeneratorEntity`` child manually in Workbench.
-        ``Reference/roads_reference.csv`` carries the same data per road.
+        The generator LOADS EMPTY, like a forest generator: its
+        ``RoadEntity`` (the drivable surface) exists only after Workbench
+        rebuilds it (``OnShapeChanged``, contract §11.22).
+
+        v1.1.0 also nested a child here and world load stalled at 4 %
+        (reverted in v1.2.3). That child used the addon GUID, paths that do
+        not exist in the game, no entity class and no child block; see the
+        comment over ``PREFAB_GUIDS`` in ``config/roads.py``.
+
+        The prefab name and its ``{GUID}path`` stay in the trailing ``//``
+        comment too, and ``Reference/roads_reference.csv`` carries them per
+        road: a Workbench save drops comments.
 
         Spline points include Y (elevation) values sampled from the heightmap
         so roads follow the terrain surface, and are simplified to at most
@@ -1190,12 +1201,17 @@ class EnfusionProjectGenerator:
         on long OSM ways.
 
         Entity format:
-          SplineShapeEntity Road_N { // <name> | prefab: RG_Road_<Surface>_<W>m
+          SplineShapeEntity Road_N { // <name> | prefab: RG_Road_… | fq: {GUID}…
            coords X Y Z
            Points {
             ShapePoint sp_0 { Position 0 0 0 }
             ShapePoint sp_1 { Position relX relY relZ }
             ...
+           }
+           {
+            RoadGeneratorEntity : "{GUID}PrefabLibrary/…/RG_Road_….et" {
+             coords 0.000 0.000 0.000
+            }
            }
           }
 
@@ -1329,13 +1345,37 @@ class EnfusionProjectGenerator:
                     comment_parts.append(f"fq: {fq}")
                 comment = " // " + " | ".join(comment_parts)
 
+                # #314: the generator, as Workbench saves it (§11.20):
+                #   {
+                #    RoadGeneratorEntity : "{GUID}path.et" {
+                #     coords 0 0 0
+                #    }
+                #   }
+                # It loads empty; the road is built when Workbench rebuilds it.
+                child_block = ""
+                generator = road_generator_child(prefab_name)
+                if generator:
+                    cls, guid, path = generator
+                    instance = self._render_prefab_instance(
+                        cls=cls, guid=guid, path=path,
+                    )
+                    child_block = (
+                        " {\n"
+                        + "".join(f"  {line}\n" for line in instance.splitlines())
+                        + " }\n"
+                    )
+                    self.generator_children[cls] = (
+                        self.generator_children.get(cls, 0) + 1
+                    )
+
                 entities.append(
                     f'SplineShapeEntity {entity_name} {{{comment}\n'
                     f' coords {origin["x"]:.3f} {origin["y"]:.3f} {origin["z"]:.3f}\n'
                     f' Points {{\n'
                     + "\n".join(point_defs) + "\n"
                     f' }}\n'
-                    f'}}'
+                    + child_block
+                    + '}'
                 )
 
                 # Record the spline exactly as emitted, for import_manifest.json.
@@ -1349,6 +1389,9 @@ class EnfusionProjectGenerator:
                     "layer": "roads",
                     "prefab": prefab_name,
                     "prefab_fq": fq,
+                    # #314: the RoadGeneratorEntity is in the layer under
+                    # this spline. An importer must not attach a second one.
+                    "generator_in_layer": bool(generator),
                     "osm_id": road.get("osm_id"),
                     "road_name": road_name or None,
                     "highway_type": road.get("highway_type"),
@@ -1374,12 +1417,24 @@ class EnfusionProjectGenerator:
                 f"share their boundary vertex (#161)"
             )
 
+        built = self.generator_children.get(ROAD_GENERATOR_CLASS, 0)
         logger.info(
-            f"Generated {len(entities)} spline-only road entities for roads "
-            f"layer (prefab name surfaced as a // comment per spline)"
+            f"Generated {len(entities)} road splines for the roads layer, "
+            f"{built} with a {ROAD_GENERATOR_CLASS} child"
         )
+        header = (
+            f"// Roads: {len(entities)} splines, {built} with a {ROAD_GENERATOR_CLASS}.\n"
+            "// THE ROADS ARE NOT BUILT IN THIS FILE. A road generator loads empty\n"
+            "// and builds its road (a RoadEntity child) when Workbench rebuilds it:\n"
+            "// see SETUP_GUIDE.md, the roads phase.\n"
+        )
+        if built < len(entities):
+            header += (
+                f"// {len(entities) - built} spline(s) have no generator: their prefab has\n"
+                "// no known resource GUID. Attach one by hand (Reference/roads_reference.csv).\n"
+            )
         entities.extend(self._generate_culverts())
-        return "\n".join(entities) + "\n"
+        return header + "\n".join(entities) + "\n"
 
     def _generate_culverts(self) -> list[str]:
         """A concrete pipe under each end of every ditch entrance (#334), as
@@ -1433,6 +1488,16 @@ class EnfusionProjectGenerator:
             f"over a stream"
         )
         return out
+
+    def road_generator_summary(self) -> dict:
+        """What the roads layer wrote (#314), for the metadata the guide is
+        written from: splines, and how many carry their generator."""
+        return {
+            "splines": len(self.road_splines),
+            "generators": sum(
+                1 for s in self.road_splines if s.get("generator_in_layer")
+            ),
+        }
 
     def culvert_summary(self) -> dict:
         """What ``_generate_culverts`` wrote, for the metadata (#334)."""

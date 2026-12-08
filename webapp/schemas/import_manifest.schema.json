@@ -170,6 +170,18 @@
         "generator_entity_class": { "const": "RoadGeneratorEntity" },
         "layer": { "type": "string" },
         "spline_count": { "type": "integer", "minimum": 0 },
+        "generators_in_layer": {
+          "description": "True when roads.layer already carries a RoadGeneratorEntity under at least one spline (#314). Each spline's generator_in_layer says which; an importer attaches one only where that is false.",
+          "type": "boolean"
+        },
+        "generator_count": {
+          "description": "RoadGeneratorEntity children written to roads.layer, counted from what was written.",
+          "type": "integer", "minimum": 0
+        },
+        "roads_built_in_layer": {
+          "description": "Whether roads.layer holds built RoadEntity children. A generator written as text loads empty and builds when Workbench rebuilds it (OnShapeChanged), so the web app always writes false.",
+          "type": "boolean"
+        },
         "segment_count": { "type": ["integer", "null"] },
         "by_surface": { "type": "object" },
         "reference_csv": { "type": "string" },
@@ -187,6 +199,10 @@
                 "description": "Fully-qualified {GUID}path.et, paste-ready into a RoadGeneratorEntity's Prefab field. null when the prefab is not in the GUID catalogue - a bare path silently resolves to nothing in Workbench, so a consumer must fall back to a Resource Browser search rather than guess.",
                 "type": ["string", "null"],
                 "pattern": "^\\{[0-9A-F]{16}\\}.+\\.et$"
+              },
+              "generator_in_layer": {
+                "description": "True when this spline's RoadGeneratorEntity (prefab_fq) is already written under it in roads.layer (#314). An importer must not attach a second one.",
+                "type": "boolean"
               },
               "osm_id": { "type": ["integer", "string", "null"] },
               "road_name": { "type": ["string", "null"] },

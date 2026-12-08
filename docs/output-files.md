@@ -64,7 +64,10 @@ The generated ZIP package is organized into an Enfusion-ready project structure:
 package, states the same facts for a program: terrain grid per axis, cell size, height scale and
 the rest of the New Terrain dialog; the heightmap path and its import switches; the surface masks
 in import order with their `.emat` material and coverage; the satellite image; and one entry per
-road spline naming the `RoadGeneratorEntity` prefab to attach.
+road spline naming its `RoadGeneratorEntity` prefab and whether that generator is already written
+under the spline in `roads.layer` (`generator_in_layer`; it is, for every prefab with a known GUID).
+A generator written as text loads empty, so `roads_built_in_layer` is false: the road surface exists
+once Workbench rebuilds the generators.
 
 It exists so a tool never has to parse the guide's prose or re-derive a number the generator
 already knows. Notes for anyone writing such a tool:

@@ -132,6 +132,11 @@ class SetupGuideGenerator:
         self.elev = metadata.get("elevation", {})
         self.surf = metadata.get("surface_masks", {})
         self.roads = metadata.get("roads", {})
+        # #314: road generators written under the road splines, from the
+        # count the roads layer wrote. Absent (older metadata, tests): none.
+        road_generators = metadata.get("road_generators") or {}
+        self.road_spline_count = int(road_generators.get("splines") or 0)
+        self.road_generator_count = int(road_generators.get("generators") or 0)
         self.features = metadata.get("features", {})
         self.satellite = metadata.get("satellite", {})
         self.input_data = metadata.get("input", {})
@@ -542,8 +547,8 @@ Import order is in `surface_assignments.json` (`surface_import_order`). Per Atla
 ### Roads
 
 - One `SplineShapeEntity` per OSM segment in `Worlds/{self.map_name}_Layers/roads.layer`.
-- Each spline header carries `// prefab: <name> | fq: {{GUID}}path.et` — the `fq:` token is paste-ready into a child `RoadGeneratorEntity`'s **Prefab** field.
-- No `RoadGeneratorEntity` is pre-attached (v1.1.0 tried; the nested-prefab syntax hung world load at 4% → reverted in v1.2.3). Attach it manually per spline, or script in bulk from `Reference/roads_reference.csv`.
+- {self._road_generator_quick_line()}
+- Each spline header carries `// prefab: <name> | fq: {{GUID}}path.et`, the same prefab, for reference (a Workbench save drops `//` comments; `Reference/roads_reference.csv` keeps them).
 - The heightmap is already level under the roads, across the width each suggested prefab builds (`built_width_m` per spline in `import_manifest.json`), and each spline takes its heights from that heightmap. Not levelled: bridges, tunnels, a road at the water's edge, and the ground a building stands on. A wider prefab than the suggested one reaches past the levelled strip.
 - Optional: enable **Adjust Height Map** on the generator to carve roads into the terrain.
 
@@ -634,7 +639,7 @@ If anything in this section is unclear, the step-by-step phases below have the l
 4. **Import heightmap**: `Sourcefiles/heightmap.asc` — ✓ Invert Z axis, ✗ Resample heights → **OK** → **Nonundoable action**: **Yes** → **Generate Normal/Vegetation Map** opens by itself: **OK** → **File > Save World** → reopen
 5. **Paint surfaces** (Terrain Tool → Paint tab): for each surface, right-click the `.emat` in the Resource Browser → **Fill surface layer** → right-click surface in panel → **Priority Surface Mask Import** → pick `Sourcefiles/surface_<name>.png`
 6. **Import satellite**: `Sourcefiles/satellite_map.png` — turn **off** Linear Color Space → **File > Save World** → reopen
-7. **Roads**: each `SplineShapeEntity` in the `roads` layer needs a **RoadGeneratorEntity** child; prefab names are in `Reference/roads_reference.csv`
+7. **Roads**: every road spline already carries its **RoadGeneratorEntity**; the road surface appears when Workbench rebuilds the generators (Phase 6)
 8. **Play**: save, open `Worlds/{SCENARIO_WORLD_PREFIX}{self.map_name}.ent` (the Game Master scenario), press F5
 9. **Navmesh** (last, in the scenario): **Navmesh Tool** → `Generate` → Soldiers, BTRlike, LowRes → `Save Navmesh` → `Other`, into `Worlds/Navmeshes/` of this project (the dialog opens in the game folder) → name each file in `SCR_AIWorld`'s `NavmeshFile`
 
@@ -1064,7 +1069,7 @@ No roads were found in the selected area."""
         by_surface = self.roads.get("by_surface", {})
         surface_str = ", ".join(f"{k}: {v}" for k, v in by_surface.items())
 
-        return f"""## Phase 6: Roads (manual generator attach)
+        return f"""## Phase 6: Roads (generators in place, built in Workbench)
 
 Your terrain has **{road_count}** road segments ({surface_str}).
 {self._road_flatten_off_note()}
@@ -1084,8 +1089,7 @@ SplineShapeEntity Road_Asphalt_NE_001 {{ // prefab: RG_Road_Asphalt_E_01_Narrow 
 ```
 
 The `fq:` token in each comment is the fully-qualified `{{guid}}path.et`
-string you can paste directly into the **RoadGeneratorEntity > Prefab**
-field. The prefab names are the ones Atlas 2 lists in its
+of the generator written under that spline. The prefab names are the ones Atlas 2 lists in its
 `SCR_SHPPrefabDataList` ([`docs/Atlas2.pdf`](../docs/Atlas2.pdf) p. 12);
 each GUID and path is checked against the game's own resource database
 (Arma Reforger 1.9.0.37).
@@ -1098,10 +1102,7 @@ all under `PrefabLibrary/DefaultLibrary/Generators/Roads/{{Asphalt|Cobblestone|D
 (Guides and layers from before 2026 write this without `DefaultLibrary/`;
 Bohemia moved the files and kept the GUIDs, so both spellings resolve.)
 
-Splines are emitted **without** an attached `RoadGeneratorEntity` child —
-v1.1.0 attempted to auto-attach the generator but the resulting nested
-prefab syntax hangs the World Editor at 4% on world load. v1.2.3 reverts
-that behaviour. Attach the generator manually as described below.
+{self._road_generators_section()}
 
 ### Step 5.1: Verify Splines Loaded
 
@@ -1116,17 +1117,9 @@ that behaviour. Attach the generator manually as described below.
    buildings are left as they are. A wider prefab than the suggested
    one reaches past the levelled strip.
 {self._ditch_note()}{self._stream_crossing_note()}
-### Step 5.2: Attach a `RoadGeneratorEntity` to Each Spline
+### Step 5.2: Build the Roads
 
-1. Select the **SplineShapeEntity** in the hierarchy
-2. Right-click > **Add Child Entity** > **RoadGeneratorEntity**
-3. In the new child's properties, set the **Prefab** field to the `fq:`
-   value from the spline's `//` comment — the whole
-   `{{GUID}}PrefabLibrary/DefaultLibrary/Generators/Roads/…/<prefab>.et` string
-4. Optionally enable **Adjust Height Map** on the generator to carve the
-   road into the terrain
-5. Repeat for each road spline. `Reference/roads_reference.csv` has the
-   complete per-road prefab list if you want to script this in bulk.
+{self._road_build_steps()}
 
 ### Step 5.3: Reference Data
 
@@ -1138,10 +1131,99 @@ that behaviour. Attach the generator manually as described below.
 > **Note**: These road generators are in the World Editor prefab library,
 > under `PrefabLibrary/DefaultLibrary/Generators/Roads/` in the ArmaReforger
 > data. `Prefabs/WEGenerators/Roads/` holds generators with the same names
-> but **different GUIDs**, so paste the `fq:` value as written rather than
-> retyping the path. The suggested prefab is snapped to a known-good name
-> (asphalt, gravel, dirt at the widths shipped with stock Reforger), so it
-> should load without errors."""
+> but **different GUIDs**, so if you attach one by hand, paste the `fq:`
+> value as written rather than retyping the path."""
+
+    # ------------------------------------------------------------------
+    # #314: road generators. Every sentence is chosen by the count the
+    # roads layer wrote, never by what it was asked to do.
+    # ------------------------------------------------------------------
+
+    def _road_generator_quick_line(self) -> str:
+        n, total = self.road_generator_count, self.road_spline_count
+        if not n:
+            return (
+                "No `RoadGeneratorEntity` is written under the splines of this "
+                "map: attach one per spline, with the prefab from "
+                "`Reference/roads_reference.csv`."
+            )
+        rest = "" if n == total else (
+            f" The other {total - n} have no known prefab GUID and need one "
+            "attached by hand."
+        )
+        return (
+            f"{n} of {total} splines carry their `RoadGeneratorEntity` in the "
+            "layer already. **A generator loads empty:** the road surface is "
+            f"built when Workbench rebuilds it (Phase 6).{rest}"
+        )
+
+    def _road_generators_section(self) -> str:
+        n, total = self.road_generator_count, self.road_spline_count
+        if not n:
+            return (
+                "**No road generator is written into this map's layer**, so "
+                "each spline needs a `RoadGeneratorEntity` child attached by "
+                "hand: select the spline, add the child, and set its prefab to "
+                "the spline's `fq:` value."
+            )
+        rest = "" if n == total else (
+            f"\n\nThe other {total - n} spline(s) have no known prefab GUID: "
+            "the layer file's header says so, and each needs a generator "
+            "attached by hand, with its prefab from "
+            "`Reference/roads_reference.csv`."
+        )
+        return f"""**{n} of {total} road splines carry their `RoadGeneratorEntity`
+already**, written under the spline the way Workbench saves it:
+
+```
+SplineShapeEntity Road_Storgatan_Asphalt {{
+ coords …
+ Points {{ … }}
+ {{
+  RoadGeneratorEntity : "{{5E336AEB0923963F}}PrefabLibrary/DefaultLibrary/Generators/Roads/Asphalt/RG_Road_Asphalt_E_01_DashedLine.et" {{
+   coords 0.000 0.000 0.000
+  }}
+ }}
+}}
+```
+
+**A generator loads empty.** The road itself (a `RoadEntity` under each
+generator, the surface you drive on) exists only once Workbench rebuilds the
+generator, and is then saved into `roads.layer`. Until then the hierarchy
+shows the generators and the ground shows the painted road surface, but
+there is no road mesh.{rest}"""
+
+    def _road_build_steps(self) -> str:
+        if not self.road_generator_count:
+            return (
+                "Once each spline has its generator, the road is built when "
+                "the generator is rebuilt: see below."
+            )
+        return """What has been measured, on Workbench 1.9.0.42, on two generated maps
+(2 496 and 280 roads):
+
+- **A script that asks every generator to rebuild** (the engine's
+  `OnShapeChanged` on each `RoadGeneratorEntity`, then a save) built every
+  road: as many `RoadEntity` as splines, each as wide as its prefab builds
+  (the `built_width_m` of each spline in `import_manifest.json`), in about
+  2.5 s for 2 496 roads. Looked at from street level, the roads are there:
+  asphalt with lane markings, narrow asphalt, dirt trails.
+- **In the editor, moving one road spline** (by as little as 1 cm) rebuilt
+  that road, on an earlier test map. A click path that rebuilds every road
+  at once has not been walked through, so none is written here. Building
+  all of them for you (an import tool, or a ready-made editor script) is
+  tracked in issue #353 of the generator's repository.
+- **That build left the terrain as it was**: no terrain tile changed. The
+  heightmap is already level under the roads (Step 5.1), so this is what you
+  want; moving a spline by hand in the editor did reshape the ground under
+  that one road.
+- **Some roads log "There are N invalid segments on the road of …"** while
+  they build: 752 of 2 496 roads on a steep Norwegian town map, 85 of 280 on
+  a French one, most of them service roads and footways built 8 m wide. The
+  editor marks such a place with red fans at the road's bends. The road is
+  still built. Every road whose outline turns tighter than half its built
+  width was among them; that explains only some of them, and why the
+  others log it is not known yet."""
 
 
     # ------------------------------------------------------------------
@@ -1984,10 +2066,10 @@ changes, which is a separate hazard documented in Step 2.2.
 
 ### Roads not visible
 - Ensure the **roads** layer is **enabled** (eye icon checked) in the hierarchy
-- Road splines are emitted spline-only — they need a `RoadGeneratorEntity`
-  child to render. Right-click each SplineShapeEntity > **Add Child Entity**
-  > **RoadGeneratorEntity** and set the prefab from the spline's `// prefab: …`
-  comment (or `Reference/roads_reference.csv` for the full per-road list)
+- Each road spline carries its `RoadGeneratorEntity`, but a generator loads
+  empty: the road mesh exists only after Workbench has rebuilt it (Phase 6,
+  Step 5.2). A spline whose generator was not rebuilt shows the painted road
+  surface on the ground and no road.
 - Splines without a generator render as a thin debug line only
 
 ### "resource not registered" warnings for Reference/ files

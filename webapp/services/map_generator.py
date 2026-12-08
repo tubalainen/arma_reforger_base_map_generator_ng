@@ -2063,6 +2063,8 @@ async def _run_pipeline(job: MapGenerationJob):
         note_forest_trees(job, metadata, enfusion_gen.tree_summary())
         # #334: the pipes under the ditch entrances.
         note_culverts(job, metadata, enfusion_gen.culvert_summary())
+        # #314: the road generators written under the road splines.
+        metadata["road_generators"] = enfusion_gen.road_generator_summary()
         with open(output_dir / "metadata.json", "w") as f:
             json.dump(metadata, f, indent=2)
 

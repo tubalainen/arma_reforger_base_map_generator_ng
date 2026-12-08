@@ -238,9 +238,9 @@ class TestHeightmapImportStep:
 
 
 class TestRoadsPhaseGuide:
-    """v1.2.3 — §5 documents manual generator attach (the v1.1.0 auto-attach
-    nested ``${guid}...`` syntax was reverted because Workbench rejected it
-    and hung at 4% on world load)."""
+    """#314: every road spline carries its RoadGeneratorEntity, and the guide
+    says so from the count the roads layer wrote. A generator loads empty;
+    the guide must never say the roads are built."""
 
     def test_no_roads_skipped_message(self):
         from services.setup_guide_generator import SetupGuideGenerator
@@ -249,20 +249,37 @@ class TestRoadsPhaseGuide:
         # v1.4.0 — bootstrap-entities phase was inserted, so Roads is now Phase 6.
         assert "Phase 6: Roads (Skipped)" in guide
 
-    def test_with_roads_describes_manual_attach(self):
+    @staticmethod
+    def _guide(generators, splines=12):
         from services.setup_guide_generator import SetupGuideGenerator
         meta = _metadata(["grass"], {"grass": {"percentage": 100.0}}, road_count=12)
-        guide = SetupGuideGenerator("TestMap", meta)._phase_roads()
+        meta["road_generators"] = {"splines": splines, "generators": generators}
+        return SetupGuideGenerator("TestMap", meta)
 
-        # Headline + body describe manual generator attach.
-        assert "manual generator attach" in guide
-        assert "Add Child Entity" in guide
-        assert "RoadGeneratorEntity" in guide
-        # Prefab hint format from the .layer comment is documented.
-        assert "// prefab:" in guide
-        # The auto-attach framing from v1.1.0–v1.2.2 must be gone.
-        assert "Auto-attached" not in guide
-        assert "already carries" not in guide
+    def test_generators_in_layer_are_counted_and_not_called_built(self):
+        gen = self._guide(12)
+        phase = gen._phase_roads()
+        assert "12 of 12 road splines carry their `RoadGeneratorEntity`" in phase
+        assert "A generator loads empty" in phase
+        assert "### Step 5.2: Build the Roads" in phase
+        assert "OnShapeChanged" in phase
+        assert "#353" in phase
+        # The old manual-attach procedure is gone, and so is the 4 % story.
+        assert "Add Child Entity" not in phase
+        assert "4%" not in phase
+        assert "12 of 12 splines carry" in gen._road_generator_quick_line()
+
+    def test_splines_without_a_generator_are_named(self):
+        phase = self._guide(10)._phase_roads()
+        assert "10 of 12 road splines" in phase
+        assert "The other 2 spline(s) have no known prefab GUID" in phase
+
+    def test_no_generators_written_asks_for_the_attach(self):
+        gen = self._guide(0)
+        phase = gen._phase_roads()
+        assert "No road generator is written" in phase
+        assert "carry their `RoadGeneratorEntity`" not in phase
+        assert "No `RoadGeneratorEntity` is written" in gen._road_generator_quick_line()
 
 
 class TestDataSourcesAppendix:
