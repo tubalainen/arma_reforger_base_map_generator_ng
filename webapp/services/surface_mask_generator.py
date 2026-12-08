@@ -740,6 +740,29 @@ def generate_surface_masks(
         filter_fn=lambda f: _road_surface(f) == "dirt",
     ).astype(bool)
 
+    # #355: the ballast on top of a track bed, painted as gravel
+    # (Pebbles_01.emat), the width of the bed's top. Not on a bridge, in a
+    # tunnel or on an old bed, and not where a road is: at a level crossing
+    # the road keeps its own surface. A map without rail has no
+    # ``railways`` here and its masks are made exactly as before.
+    railways = osm_data.get("railways")
+    if railways and railways.get("features"):
+        from services.railways import ballast_features, bed_width_m
+
+        ballast_binary = rasterize_lines_per_feature_width(
+            ballast_features(railways),
+            width=w,
+            height=h,
+            bbox_wgs84=bounds,
+            buffer_px_fn=lambda f: half_width_px(
+                bed_width_m(f.get("properties") or {}), cell_size_m,
+            ),
+        ).astype(bool)
+        gravel_binary = gravel_binary | (
+            ballast_binary & ~asphalt_binary & ~dirt_roads_binary
+        )
+        logger.info(f"Railway ballast: {int(ballast_binary.sum())} pixels painted as gravel")
+
     # =========================================================================
     # Step 3: Compute soft-edge float masks [0.0, 1.0]
     # =========================================================================

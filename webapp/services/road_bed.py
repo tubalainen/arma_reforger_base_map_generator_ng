@@ -100,6 +100,15 @@ from config.roads import (
     ROAD_STREET_CLASSES,
     ROAD_SURFACE_PROP,
 )
+from config.railways import (
+    RAIL_CROSSING_BLEND_M,
+    RAIL_BED_MARGIN_M,
+    RAIL_BED_PROFILE_SIGMA_M,
+    RAIL_BED_SIDE_SLOPE,
+    RAIL_BED_SLOPE_REACH_M,
+    RAIL_BED_WIDTH_PROP,
+    RAIL_KIND_LINE,
+)
 from services.road_topology import road_rank
 from services.utils.rasterize import _clip_polyline
 from services.utils.terrain_surface import sample_surface_local
@@ -110,6 +119,10 @@ logger = logging.getLogger(__name__)
 # ground inside the terrain has no height of its own (the middle of a causeway).
 _MIN_SUPPORT = 0.05
 _LEAST_IMPORTANT_RANK = max(ROAD_CLASS_RANK.values())
+# A railway (#355) ranks above every road: where a road crosses it on the
+# level, the road is brought to the track's height, never the other way. A
+# running line ranks above its yard track.
+_RAIL_LEVEL = _LEAST_IMPORTANT_RANK - min(ROAD_CLASS_RANK.values()) + 2
 # Rows of the raster handled at a time when the ground is given its height.
 _BAND_ROWS = 1024
 
@@ -133,6 +146,18 @@ def _built_width_m(feature: dict) -> Optional[float]:
     try:
         return feature_built_width_m(feature)
     except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _rail_width_m(feature: dict) -> Optional[float]:
+    """Top width of the bed of a railway piece (``railways.bed_features``),
+    ``None`` for a road."""
+    value = (feature.get("properties") or {}).get(RAIL_BED_WIDTH_PROP)
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
         return None
 
 
@@ -220,7 +245,7 @@ class _Piece:
 
     __slots__ = (
         "feature", "level", "width", "street", "ditch", "s", "x", "z", "natural",
-        "weight", "profile", "valid", "vertex_s",
+        "weight", "profile", "valid", "vertex_s", "rail",
     )
 
 
@@ -271,7 +296,6 @@ def _pieces(
     width_m, depth_m = size
     rows, cols = elevation.shape
     step = cell_size_m / 2.0
-    reach = ROAD_BED_PROFILE_SIGMA_M * 4.0
     pieces: list[_Piece] = []
     for feature in (road_features or {}).get("features") or []:
         geom = feature.get("geometry") or {}
@@ -282,7 +306,13 @@ def _pieces(
             if counts is not None:
                 counts["structures"] = counts.get("structures", 0) + 1
             continue
-        built = _built_width_m(feature)
+        # A railway (#355) is a piece like a road, with a wider, much
+        # smoother profile; ``_lay_rail_tier`` gives it its own cross section.
+        rail_width = _rail_width_m(feature)
+        rail = rail_width is not None
+        built = rail_width if rail else _built_width_m(feature)
+        sigma_m = RAIL_BED_PROFILE_SIGMA_M if rail else ROAD_BED_PROFILE_SIGMA_M
+        reach = sigma_m * 4.0
         coords = geom.get("coordinates") or []
         if built is None or len(coords) < 2:
             continue
@@ -299,7 +329,11 @@ def _pieces(
             continue
         piece = _Piece()
         piece.feature = feature
-        piece.level = _level(feature)
+        piece.rail = rail
+        piece.level = (
+            (_RAIL_LEVEL + (props.get("rail_kind") == RAIL_KIND_LINE)) if rail
+            else _level(feature)
+        )
         piece.width = float(built)
         piece.street = props.get("highway") in ROAD_STREET_CLASSES
         piece.ditch = bool(props.get(ROAD_DITCH_PROP))
@@ -321,7 +355,7 @@ def _pieces(
         if not piece.weight.any():
             continue
         piece.profile, support = _smooth_along(
-            piece.natural, piece.weight, max(ROAD_BED_PROFILE_SIGMA_M / step, 0.5),
+            piece.natural, piece.weight, max(sigma_m / step, 0.5),
         )
         piece.valid = inside & (support >= _MIN_SUPPORT)
         if lay is not None and lay is not keep and piece.valid.any():
@@ -339,6 +373,72 @@ def _pieces(
         if piece.valid.any():
             pieces.append(piece)
     return pieces
+
+
+def _ease_in(s: np.ndarray, ats: list[float], deltas: list[float], blend: float) -> np.ndarray:
+    """A change of ``deltas[k]`` at ``ats[k]`` along a piece with stations
+    ``s``, eased back to nothing over ``blend`` on either side (between two
+    points closer than ``2 * blend``, straight from one to the other)."""
+    length = float(s[-1])
+    xs: list[float] = []
+    ys: list[float] = []
+    if ats[0] > blend:
+        xs.append(ats[0] - blend)
+        ys.append(0.0)
+    for k, (at, delta) in enumerate(zip(ats, deltas)):
+        xs.append(at)
+        ys.append(delta)
+        following = ats[k + 1] if k + 1 < len(ats) else None
+        if following is None:
+            if length - at > blend:
+                xs.append(at + blend)
+                ys.append(0.0)
+        elif following - at > 2.0 * blend:
+            xs.extend((at + blend, following - blend))
+            ys.extend((0.0, 0.0))
+    return np.interp(s, xs, ys)
+
+
+def _pin_rails_at_crossings(pieces: list[_Piece]) -> None:
+    """Bring each railway piece to the road's own height at its level
+    crossings (#355), eased in over ``RAIL_CROSSING_BLEND_M`` along the line.
+
+    The junction join that follows then gives the road the track's height
+    there; with the track already at the road's, the road is hardly moved.
+    Without this a road crossing an embankment 3 m high would climb it
+    within ``ROAD_BED_JUNCTION_BLEND_M``, at 20 %.
+    """
+    road_heights: dict[tuple[float, float], list[float]] = {}
+    for piece in pieces:
+        if piece.rail:
+            continue
+        coords = piece.feature["geometry"]["coordinates"]
+        for vertex, coord in enumerate(coords):
+            at = float(piece.vertex_s[vertex])
+            if float(np.interp(at, piece.s, piece.valid.astype(np.float64))) < 0.5:
+                continue
+            key = (round(float(coord[0]), 7), round(float(coord[1]), 7))
+            road_heights.setdefault(key, []).append(float(np.interp(at, piece.s, piece.profile)))
+    if not road_heights:
+        return
+    for piece in pieces:
+        if not piece.rail:
+            continue
+        coords = piece.feature["geometry"]["coordinates"]
+        at_delta: dict[float, float] = {}
+        for vertex, coord in enumerate(coords):
+            key = (round(float(coord[0]), 7), round(float(coord[1]), 7))
+            if key not in road_heights:
+                continue
+            at = float(piece.vertex_s[vertex])
+            if float(np.interp(at, piece.s, piece.valid.astype(np.float64))) < 0.5:
+                continue
+            at_delta[at] = float(np.mean(road_heights[key])) - float(np.interp(at, piece.s, piece.profile))
+        if at_delta:
+            ats = sorted(at_delta)
+            piece.profile = piece.profile + _ease_in(
+                piece.s, ats, [at_delta[at] for at in ats], RAIL_CROSSING_BLEND_M,
+            )
 
 
 def _join_at_junctions(pieces: list[_Piece]) -> int:
@@ -381,6 +481,10 @@ def _join_at_junctions(pieces: list[_Piece]) -> int:
                 anchors.setdefault(index, {}).setdefault(at, []).append(height - own)
         for index, at_delta in anchors.items():
             piece = pieces[index]
+            # A railway is eased over a railway's distance (#355): over a
+            # road's 15 m a step of a metre between two tracks at a switch
+            # would be a 7 % grade.
+            blend = RAIL_CROSSING_BLEND_M if piece.rail else ROAD_BED_JUNCTION_BLEND_M
             length = float(piece.s[-1])
             ats = sorted(at_delta)
             deltas = [float(np.mean(at_delta[at])) for at in ats]
@@ -780,6 +884,139 @@ def _keep_off(protect_mask, cell_size_m) -> Optional[np.ndarray]:
     return keep
 
 
+def _lay_rail_tier(
+    work, members, lines, built, shape, size, cell_size_m, lay, apron, flat, rail,
+):
+    """Lay the bed of the railway pieces ``members`` (one kind and width,
+    #355) into ``work``.
+
+    Level across the top (``built`` wide, plus ``RAIL_BED_MARGIN_M``) at the
+    height of the nearest point of the centre line; beyond it a side slope of
+    1 in ``RAIL_BED_SIDE_SLOPE`` down to the ground (an embankment) or up to
+    it (a cutting), for at most ``RAIL_BED_SLOPE_REACH_M``. The ground the
+    slope meets is left as it is. A road's level bed, or a track's laid
+    before, is not buried under a slope: a road beside the line keeps its
+    height (under the track too), and the slope stops at it.
+
+    ``rail`` holds the rasters the tier writes into: ``flat`` (the top) and
+    ``touched`` (every cell it changed).
+    """
+    rows, cols = shape
+    width_m, depth_m = size
+    flat_half = built / 2.0 + RAIL_BED_MARGIN_M
+    reach = flat_half + RAIL_BED_SLOPE_REACH_M
+    draw_px = 2 * (half_width_px(built, cell_size_m, RAIL_BED_MARGIN_M + RAIL_BED_SLOPE_REACH_M) + 1) + 1
+    near = _draw(shape, lines, lambda f: draw_px)
+    if lay is not None:
+        near &= lay > 0
+    if not near.any():
+        return
+    valid = [m.valid for m in members]
+    sx = np.concatenate([m.x[v] for m, v in zip(members, valid)])
+    sz = np.concatenate([m.z[v] for m, v in zip(members, valid)])
+    heights = np.concatenate([m.profile[v] for m, v in zip(members, valid)])
+    joined = np.concatenate([np.append(np.diff(np.flatnonzero(v)) == 1, False) for v in valid])
+    tree = cKDTree(np.column_stack([sx, sz]))
+    for top in range(0, rows, _BAND_ROWS):
+        band = slice(top, min(top + _BAND_ROWS, rows))
+        rr, cc = np.nonzero(near[band])
+        if not rr.size:
+            continue
+        rr += top
+        points = np.column_stack([
+            cc * (width_m / (cols - 1)),
+            ((rows - 1) - rr) * (depth_m / (rows - 1)),
+        ])
+        dist, station = tree.query(points, distance_upper_bound=reach, workers=-1)
+        hit = np.isfinite(dist)
+        if not hit.any():
+            continue
+        rr, cc, station = rr[hit], cc[hit], station[hit]
+        dist, bed = _project(points[hit], station, sx, sz, heights, joined)
+        ground = work[rr, cc].astype(np.float64)
+        out = dist - flat_half
+        rise = np.maximum(out, 0.0) / RAIL_BED_SIDE_SLOPE
+        target = np.where(
+            ground < bed, np.maximum(ground, bed - rise), np.minimum(ground, bed + rise),
+        )
+        strength = np.ones(len(rr))
+        level = out <= 0.0
+        if lay is not None:
+            held = lay[rr, cc].astype(np.float64)
+            strength *= held
+            level &= held >= 1.0
+        if apron is not None:
+            off = apron[rr, cc]
+            strength[off] = 0.0
+            level &= ~off
+        # A road's level bed keeps its height, under the track too: at a
+        # level crossing the two are at one height already, and a road an
+        # old line crosses without a shared point (a street over a removed
+        # track) is not given the track's. A track laid before keeps its
+        # height beside this one's top: the slope stops at it.
+        kept = flat[rr, cc] | (rail["flat"][rr, cc] & (out > 0.0))
+        strength[kept] = 0.0
+        level &= ~kept
+        final = ground + (target - ground) * strength
+        changed = final != ground
+        rr_c, cc_c = rr[changed], cc[changed]
+        work[rr_c, cc_c] = final[changed].astype(np.float32)
+        rail["touched"][rr_c, cc_c] = True
+        rail["flat"][rr[level], cc[level]] = True
+
+
+def _rail_stats(rails, roads, cells, before, after) -> dict:
+    """The railway bed's numbers (#355), and its rasters: ``flat`` (the top
+    of the bed, where the ballast lies) and ``touched`` (every cell the bed
+    or its slopes changed), which the caller pops."""
+    touched = cells["touched"]
+    change = after[touched].astype(np.float64) - before[touched].astype(np.float64)
+    grades = [
+        np.abs(np.gradient(p.profile[p.valid], p.s[p.valid]))
+        for p in rails if int(p.valid.sum()) > 1
+    ]
+    grade = np.concatenate(grades) if grades else np.zeros(0)
+    centre = np.abs(np.concatenate([(p.profile - p.natural)[p.valid & (p.weight >= 1.0)] for p in rails]))
+    # Level crossings: points of the network a railway shares with a road.
+    rail_points = {
+        (round(float(c[0]), 7), round(float(c[1]), 7))
+        for p in rails for c in p.feature["geometry"]["coordinates"]
+    }
+    road_points = {
+        (round(float(c[0]), 7), round(float(c[1]), 7))
+        for p in roads for c in p.feature["geometry"]["coordinates"]
+    }
+    # Where water crosses the line with no bridge mapped: the bed keeps off
+    # it (a stream is not dammed), so the embankment has a gap there.
+    water_gaps = 0
+    for p in rails:
+        wet = p.weight < 1.0
+        inside = np.flatnonzero(~wet)
+        if inside.size < 2:
+            continue
+        between = wet[inside[0]:inside[-1] + 1]
+        water_gaps += int(np.count_nonzero(between[1:] & ~between[:-1]))
+    return {
+        "pieces": len(rails),
+        "water_gaps": water_gaps,
+        # Along the stations on the terrain, not the whole chained piece.
+        "km": round(sum(
+            float(p.valid.sum()) * float(p.s[1] - p.s[0]) for p in rails if len(p.s) > 1
+        ) / 1000.0, 2),
+        "level_crossings_joined": len(rail_points & road_points),
+        "cells_levelled": int(cells["flat"].sum()),
+        "cells_changed": int((np.abs(change) > 0.005).sum()),
+        "max_cut_m": float(max(0.0, -change.min())) if change.size else 0.0,
+        "max_fill_m": float(max(0.0, change.max())) if change.size else 0.0,
+        "max_grade": float(grade.max()) if grade.size else 0.0,
+        "p99_grade": float(np.percentile(grade, 99)) if grade.size else 0.0,
+        "centreline_max_change_m": float(centre.max()) if centre.size else 0.0,
+        "centreline_p95_change_m": float(np.percentile(centre, 95)) if centre.size else 0.0,
+        "flat": cells["flat"],
+        "touched": touched,
+    }
+
+
 def build_road_bed(
     elevation: np.ndarray,
     road_features: Optional[dict],
@@ -829,6 +1066,15 @@ def build_road_bed(
     across it, which the forests keep off (``None`` without a ditch), and
     ``stats["entrances"]`` the entrances as ``_entrances`` describes them;
     the caller pops them before the stats go anywhere.
+
+    Railways (#355): a feature carrying ``RAIL_BED_WIDTH_PROP``
+    (``railways.bed_features``) is a railway piece. It ranks above every
+    road, so a road that shares a point with it (a level crossing) is brought
+    to its height there and eased back over ``ROAD_BED_JUNCTION_BLEND_M``,
+    and it is laid last with its own cross section (``_lay_rail_tier``).
+    With any railway piece, ``stats["rail"]`` holds its numbers and two more
+    rasters to pop (``_rail_stats``); ``stats["roads"]`` and the centre-line
+    numbers count the roads only. Without one, nothing here differs.
     """
     shape = elevation.shape
     rows, cols = shape
@@ -856,6 +1102,8 @@ def build_road_bed(
     pieces = _pieces(road_features, transformer, elevation, keep, cell_size_m, counts, lay)
     if not pieces:
         return elevation, None
+    if any(piece.rail for piece in pieces):
+        _pin_rails_at_crossings(pieces)
     junctions = _join_at_junctions(pieces)
 
     # --- 2 and 3. the ground beside it ------------------------------------
@@ -886,11 +1134,24 @@ def build_road_bed(
     tiers: dict[tuple[int, bool, float], list[_Piece]] = {}
     for piece in pieces:
         tiers.setdefault((piece.level, piece.street, piece.width), []).append(piece)
+    rail_cells = None
+    if any(piece.rail for piece in pieces):
+        rail_cells = {
+            "flat": np.zeros(shape, dtype=bool),
+            "touched": np.zeros(shape, dtype=bool),
+        }
     for (_, _, built), members in sorted(tiers.items()):
         flat_half = built / 2.0 + margin
         streets_here = members[0].street
         lines = [(m.feature, lines_of[id(m.feature)]) for m in members if id(m.feature) in lines_of]
         if not lines:
+            continue
+        if members[0].rail:
+            # The railways rank above every road, so they come last.
+            _lay_rail_tier(
+                work, members, lines, built, shape, size, cell_size_m, lay, apron,
+                flat, rail_cells,
+            )
             continue
         # A little wider than the bed can reach; the distance below decides.
         draw_px = 2 * (half_width_px(built, cell_size_m, margin + shoulder) + 1) + 1
@@ -960,6 +1221,8 @@ def build_road_bed(
             street_flat[rr[streets], cc[streets]] = True
         del near, tree
 
+    if rail_cells is not None:
+        touched |= rail_cells["touched"]
     if not touched.any():
         return elevation, None
 
@@ -973,9 +1236,13 @@ def build_road_bed(
 
     # How far the road itself was moved, as opposed to the ground beside it:
     # on a road that follows the terrain this stays small whatever the slope.
-    centre = np.abs(np.concatenate([(p.profile - p.natural)[p.valid & (p.weight >= 1.0)] for p in pieces]))
+    roads = [p for p in pieces if not p.rail]
+    centre = (
+        np.abs(np.concatenate([(p.profile - p.natural)[p.valid & (p.weight >= 1.0)] for p in roads]))
+        if roads else np.zeros(0)
+    )
     stats = {
-        "roads": len(pieces),
+        "roads": len(roads),
         # Both come from the network as it arrives. A town with no junction
         # and no bridge means the roads no longer share their points, or lost
         # their tags, on the way here.
@@ -996,9 +1263,16 @@ def build_road_bed(
         "ditch": None,
         "entrances": [],
     }
+    if rail_cells is not None:
+        stats["rail"] = _rail_stats(
+            [p for p in pieces if p.rail], roads, rail_cells, elevation, result,
+        )
     if cut is not None:
         # A ditch a crossing road's bed was laid over is no ditch any more.
         ditch = cut & ~flat
+        if rail_cells is not None:
+            # Nor is one a railway's bed or slope was laid over.
+            ditch &= ~rail_cells["touched"]
         stats["ditch_cells"] = int(ditch.sum())
         # What the forests keep off: the ditch and the entrances across it.
         stats["ditch"] = ditch | (crossing & ~flat)

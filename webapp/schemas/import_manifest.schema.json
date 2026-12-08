@@ -227,6 +227,28 @@
         }
       }
     },
+    "railways": {
+      "description": "Railways (#355, step 1): the track bed and its ballast, no rails. detected is false on a map without rail, and then nothing else is present. On a map with rail: the ways and km on the terrain by OSM railway value and by kind (line, yard, bed), the bridges and tunnels left to the user, the level crossings, the ballast mask and material, the buildings not placed because OSM puts them on the track, and the bed's numbers (null when no bed was laid).",
+      "type": "object",
+      "required": ["detected"],
+      "properties": {
+        "detected": { "type": "boolean" },
+        "option": { "type": "string", "enum": ["bed_only"] },
+        "ways": { "type": "integer", "minimum": 0 },
+        "km": { "type": "number", "minimum": 0 },
+        "by_value": { "type": "object" },
+        "by_kind": { "type": "object" },
+        "bridges": { "type": "integer", "minimum": 0 },
+        "tunnels": { "type": "integer", "minimum": 0 },
+        "level_crossings": { "type": "integer", "minimum": 0 },
+        "ballast_mask": { "type": "string" },
+        "ballast_material": { "type": ["string", "null"] },
+        "buildings_dropped": { "type": "integer", "minimum": 0 },
+        "bed": { "type": ["object", "null"] },
+        "summary_failed": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
     "navmesh": {
       "description": "The AI world is in the scenario; its navmesh is built in Workbench. map_max_y is the navmesh ceiling the scenario's SCR_AIWorld already carries: the prefab's 1000 m, raised when the ground needs it.",
       "type": "object",

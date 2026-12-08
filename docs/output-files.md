@@ -53,6 +53,7 @@ The generated ZIP package is organized into an Enfusion-ready project structure:
 | `osm_forests.geojson` | GeoJSON | Raw OSM forest/woodland areas |
 | `osm_buildings.geojson` | GeoJSON | Raw OSM building footprints |
 | `osm_land_use.geojson` | GeoJSON | Raw OSM land use polygons |
+| `osm_railways.geojson` | GeoJSON | Raw OSM railway ways (only on a map with rail, #355) |
 | `features.json` | JSON | Processed feature data (water, forests, buildings with metadata) |
 | `metadata.json` | JSON | Complete generation metadata + Enfusion import settings |
 
@@ -88,6 +89,10 @@ already knows. Notes for anyone writing such a tool:
 - **`prefab_fq` is `null` when the prefab's GUID is not catalogued.** A bare resource path silently
   resolves to nothing in Workbench, so fall back to a Resource Browser search rather than pasting a
   path that will fail quietly.
+- **`railways` is always present.** `{"detected": false}` on a map without rail. On a map with
+  rail it lists the ways and kilometres on the terrain, the bridges and tunnels left to you, the
+  level crossings, the ballast mask and material, and the track bed's numbers. Step 1 of #355 lays
+  the bed and its ballast only: no rails.
 - `verification` holds plain post-import facts (face counts, tile counts, expected mask and spline
   counts) to compare against the imported world.
 

@@ -1649,7 +1649,7 @@ def _stream_crossings_step(
 
 def _road_bed_step(
     elevation, road_features_wgs84, transformer, cell_size_m, water_mask_union, job,
-    buildings=None, no_ditch_land=None, open_mask=None,
+    buildings=None, no_ditch_land=None, open_mask=None, rail_features=None,
 ):
     """Step 5a of ``generate_heightmap``: the road bed (#317), with ditches
     beside rural roads on Nordic maps (#332).
@@ -1660,18 +1660,31 @@ def _road_bed_step(
     road / streets only) and of the cells a ditch was cut into, ``None``
     without a bed (``ditch``: without a ditch), and the field and forest
     entrances across the ditches, where culverts may go (#334; empty without
-    a ditch). Like every step it must not take the
+    a ditch). ``rail_features`` (``railways.bed_features``, #355) are laid in
+    the same call, above every road; their numbers and rasters come back in
+    ``stats["rail"]``. Like every step it must not take the
     job down with it: on a failure the terrain is returned as it came and the
     run is flagged. A failure in the ditches alone costs only the ditches.
     """
     from services.road_processor import classify_road_features
 
+    rails = list((rail_features or {}).get("features") or [])
+    if road_features_wgs84 is None:
+        road_features_wgs84 = {"type": "FeatureCollection", "features": []}
     logger.info("Levelling the ground under roads...")
     if job:
         job.add_log(
             f"Levelling the ground under "
-            f"{len(road_features_wgs84['features'])} roads..."
+            f"{len(road_features_wgs84['features'])} roads"
+            + (f" and {len(rails)} railway pieces" if rails else "")
+            + "..."
         )
+
+    def _with_rails(collection):
+        if not rails:
+            return collection
+        return {**collection, "features": list(collection.get("features") or []) + rails}
+
     try:
         # A no-op for the pipeline, whose roads arrive classified; a caller
         # with raw OSM ways gets the default classification.
@@ -1682,7 +1695,7 @@ def _road_bed_step(
                 if _has_ditches(roads) else None
             )
             bedded, stats = _lay_road_bed(
-                elevation, roads, transformer, cell_size_m, water_mask_union,
+                elevation, _with_rails(roads), transformer, cell_size_m, water_mask_union,
                 buildings, no_ditch, open_mask,
             )
         except Exception:  # noqa: BLE001 - the ditches must not cost the bed
@@ -1693,7 +1706,7 @@ def _road_bed_step(
 
             _mark_degraded(job, "road_ditches_unavailable")
             bedded, stats = _lay_road_bed(
-                elevation, _without_ditches(roads), transformer, cell_size_m,
+                elevation, _with_rails(_without_ditches(roads)), transformer, cell_size_m,
                 water_mask_union, buildings, None, open_mask,
             )
     except Exception:  # noqa: BLE001 - a failed step must not fail the job
@@ -1727,6 +1740,23 @@ def _road_bed_step(
         f"{stats['ditch_roads']} road(s) may have a ditch, "
         f"{stats['ditch_cells']} vertices cut as ditch"
     )
+    rail = stats.get("rail")
+    if rail is not None:
+        logger.info(
+            f"Railway bed: {rail['pieces']} piece(s), {rail['km']:.1f} km; "
+            f"{rail['level_crossings_joined']} level crossing(s) joined to the "
+            f"road; {rail['cells_changed']} vertices moved, largest cut "
+            f"{rail['max_cut_m']:.2f} m, largest fill {rail['max_fill_m']:.2f} m; "
+            f"steepest grade {rail['max_grade'] * 100:.1f}% "
+            f"(99th percentile {rail['p99_grade'] * 100:.1f}%)"
+        )
+        if job:
+            job.add_log(
+                f"Laid a track bed along {rail['km']:.1f} km of railway "
+                f"(largest cut {rail['max_cut_m']:.1f} m, largest fill "
+                f"{rail['max_fill_m']:.1f} m, {rail['level_crossings_joined']} "
+                f"level crossing(s))"
+            )
     if job:
         job.add_log(
             f"Levelled the ground under {stats['roads']} roads "
@@ -1855,6 +1885,7 @@ def generate_heightmap(
     transformer=None,
     building_features: Optional[dict] = None,
     land_use_features: Optional[dict] = None,
+    rail_features: Optional[dict] = None,
 ) -> dict:
     """
     Main heightmap generation pipeline.
@@ -1874,6 +1905,9 @@ def generate_heightmap(
             foundation is too shallow for its plot (issue #309).
         land_use_features: land-use polygons (WGS84). No ditch is cut in
             urban land or on bare rock (issue #332).
+        rail_features: the railway pieces that get a bed
+            (``railways.bed_features``, WGS84, #355). Laid with the road bed
+            on the warped terrain raster; ``None`` or empty changes nothing.
 
     Returns:
         Dict with heightmap data and metadata
@@ -1965,6 +1999,13 @@ def generate_heightmap(
     has_roads = bool(road_features and road_features.get("features"))
     bed_roads = (
         has_roads
+        and transformer is not None
+        and bool(metadata.get("warped_to_terrain"))
+        and bool(getattr(transformer, "terrain_size_m", None))
+    )
+    # #355: the track bed, on the same terms as the road bed.
+    bed_rails = (
+        bool(rail_features and rail_features.get("features"))
         and transformer is not None
         and bool(metadata.get("warped_to_terrain"))
         and bool(getattr(transformer, "terrain_size_m", None))
@@ -2168,27 +2209,39 @@ def generate_heightmap(
     before_bed: np.ndarray | None = None
     buildings = (building_features or {}).get("buildings")
     stream_crossings: list = []
-    if bed_roads:
-        stream_crossings, open_mask = _stream_crossings_step(
-            road_features_wgs84, water_features_wgs84, transformer,
-            elevation.shape, target_resolution_m, water_mask_union,
-            crossing_blocked, job,
-        )
+    rail_bed: dict | None = None
+    if bed_roads or bed_rails:
+        open_mask = None
+        if bed_roads:
+            stream_crossings, open_mask = _stream_crossings_step(
+                road_features_wgs84, water_features_wgs84, transformer,
+                elevation.shape, target_resolution_m, water_mask_union,
+                crossing_blocked, job,
+            )
         before_bed = elevation
         elevation, bed_stats, road_mask, street_bed, ditch_mask, ditch_entrances = _road_bed_step(
-            elevation, road_features_wgs84, transformer, target_resolution_m,
-            water_mask_union, job, buildings=buildings,
+            elevation, road_features_wgs84 if bed_roads else None, transformer,
+            target_resolution_m, water_mask_union, job, buildings=buildings,
             no_ditch_land=_no_ditch_land_mask(
                 road_features_wgs84, land_use_features, transformer, metadata,
                 elevation.shape,
-            ),
+            ) if bed_roads else None,
             open_mask=open_mask,
+            rail_features=rail_features if bed_rails else None,
         )
         del open_mask
         if bed_stats is None:
             # No embankment over the streams, so nothing for a pipe to run
             # under.
             stream_crossings = []
+        else:
+            rail_bed = bed_stats.pop("rail", None)
+        if rail_bed is not None:
+            # The top of the track bed is kept as it is by the plots
+            # levelled next (#309), as a street's is.
+            rail_top = rail_bed.pop("flat")
+            rail_bed.pop("touched", None)
+            street_bed = rail_top if street_bed is None else (street_bed | rail_top)
 
     # 5b. Level the ground under buildings with a shallow foundation (#309).
     # After the roads, the water and the final smoothing pass: each of those
@@ -2261,6 +2314,9 @@ def generate_heightmap(
     # #317: how much ground the road bed moved.
     if bed_stats is not None:
         height_info["road_bed"] = bed_stats
+    # #355: and the track bed. Absent on a map without rail.
+    if rail_bed is not None:
+        height_info["rail_bed"] = rail_bed
 
     # 7. Export
     if job:

@@ -35,6 +35,7 @@ from config import (
     OVERPASS_REGIONAL_ENDPOINTS,
     overpass_planet_endpoints, overpass_status_url,
 )
+from config.railways import RAILWAY_VALUES
 from config.overpass_local import (
     LocalOverpassConfigError, local_countries, local_enabled, local_only,
     local_region,
@@ -109,6 +110,9 @@ _LANDUSE_VALUES = (
 )
 _LEISURE_VALUES = "park|garden|pitch|playground|golf_course"
 _NATURAL_LANDUSE_VALUES = "beach|sand|bare_rock|scree|grassland|fell"
+# #355: the railways that get a bed. Razed, proposed and construction lines
+# are left out by the selector itself.
+_RAILWAY_VALUES = "|".join(RAILWAY_VALUES)
 
 CATEGORY_SELECTORS: dict[str, list[str]] = {
     "roads": [
@@ -150,6 +154,11 @@ CATEGORY_SELECTORS: dict[str, list[str]] = {
         f'way["leisure"~"^({_LEISURE_VALUES})$"];',
         f'way["natural"~"^({_NATURAL_LANDUSE_VALUES})$"];',
     ],
+    # #355: railway lines. A map without one is left exactly as it was: the
+    # pipeline drops the category when it comes back empty.
+    "railways": [
+        f'way["railway"~"^({_RAILWAY_VALUES})$"];',
+    ],
 }
 
 ALL_CATEGORIES = tuple(CATEGORY_SELECTORS)
@@ -159,6 +168,7 @@ _WATERWAY_SET = set(_WATERWAY_VALUES.split("|"))
 _LANDUSE_SET = set(_LANDUSE_VALUES.split("|"))
 _LEISURE_SET = set(_LEISURE_VALUES.split("|"))
 _NATURAL_LANDUSE_SET = set(_NATURAL_LANDUSE_VALUES.split("|"))
+_RAILWAY_SET = set(RAILWAY_VALUES)
 
 
 def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
@@ -210,6 +220,15 @@ def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
                 or natural in _NATURAL_LANDUSE_SET
             )
         return False
+
+    if category == "railways":
+        # A way that is a road as well (a cycleway on an old line) stays a
+        # road: it is built, levelled and painted as one.
+        return (
+            elem_type == "way"
+            and tags.get("railway", "") in _RAILWAY_SET
+            and tags.get("highway", "") not in _ROAD_SET
+        )
 
     return False
 
@@ -1066,6 +1085,40 @@ def _process_tree_elements(elements: list) -> list:
     return features
 
 
+def _process_rail_elements(elements: list) -> list:
+    """Railway ways (#355) as GeoJSON lines, each with its kind
+    (``railways.rail_kind``): a running line, yard track or an old bed."""
+    from services.railways import rail_kind
+
+    features = []
+    for elem in elements:
+        if elem.get("type") != "way" or "geometry" not in elem:
+            continue
+        tags = elem.get("tags", {}) or {}
+        kind = rail_kind(tags)
+        if kind is None:
+            continue
+        coords = extract_coords_from_geometry(elem["geometry"])
+        if len(coords) < 2:
+            continue
+        features.append({
+            "type": "Feature",
+            "geometry": {"type": "LineString", "coordinates": coords},
+            "properties": {
+                "osm_id": elem["id"],
+                "railway": tags.get("railway", ""),
+                "rail_kind": kind,
+                "service": tags.get("service", ""),
+                "usage": tags.get("usage", ""),
+                "gauge": tags.get("gauge", ""),
+                "bridge": tags.get("bridge", "no"),
+                "tunnel": tags.get("tunnel", "no"),
+                "name": tags.get("name", ""),
+            },
+        })
+    return features
+
+
 # ---------------------------------------------------------------------------
 # Category plumbing
 # ---------------------------------------------------------------------------
@@ -1084,6 +1137,7 @@ def _processor(category: str, dropped: Optional[list] = None):
         "buildings": lambda els: _process_building_elements(els),
         "land_use": lambda els: _process_area_elements(els, "land_use", dropped),
         "trees": lambda els: _process_tree_elements(els),
+        "railways": lambda els: _process_rail_elements(els),
     }[category]
 
 
@@ -1095,6 +1149,7 @@ _CATEGORY_LOG = {
     "buildings": ("building_type", "building footprints", "Buildings", "structures"),
     "land_use": ("type", "land use features", "Land use", "areas"),
     "trees": ("type", "single trees, tree rows and hedges", "Trees", "features"),
+    "railways": ("railway", "railway ways", "Railways", "ways"),
 }
 
 
@@ -1293,7 +1348,8 @@ async def fetch_all_features(bbox: dict, job=None, country: Optional[str] = None
             f"Fetched {counts['roads']} roads, {counts['water']} water features, "
             f"{counts['forests']} forests, {counts['buildings']} buildings, "
             f"{counts['land_use']} land use areas, "
-            f"{counts['trees']} single trees, tree rows and hedges",
+            f"{counts['trees']} single trees, tree rows and hedges"
+            + (f", {counts['railways']} railway ways" if counts.get("railways") else ""),
             "success"
         )
 
