@@ -1,10 +1,10 @@
 # Web framework
-fastapi==0.162.0
-uvicorn[standard]==0.34.0
-python-multipart==0.0.32
+fastapi==0.165.0
+uvicorn[standard]==0.55.0
+python-multipart==0.0.34
 
 # HTTP client
-httpx==0.28.1
+httpx==0.29.0
 
 # Scientific / numeric
 numpy==2.5.5
@@ -33,13 +33,13 @@ pytest-asyncio==1.5.0
 # something newer. Pinning them makes the scan describe what actually ships
 # and makes the build reproducible.
 anyio==4.16.0          # via starlette, httpx
-certifi==2026.10.23    # via httpx
+certifi==2026.11.20    # via httpx
 idna==3.20             # via httpx, anyio
 pygments==2.21.0       # via pytest
 
-# opentelemetry-api is required by fastapi 0.162 itself (not an extra), and
+# opentelemetry-api is required by fastapi 0.165 itself (not an extra), and
 # its native telemetry runs on every request. Pinned to 1.45.3, the last
-# release that fastapi 0.162.0 works with. Do not take a 1.46.x bump on a
+# release that fastapi 0.162.0-0.165.0 work with. Do not take a 1.46.x bump on a
 # green health check alone:
 #  - 1.46.0 made get_logger()'s arguments after `name` keyword-only. fastapi
 #    calls it positionally, so every request returned 500 with a TypeError.
