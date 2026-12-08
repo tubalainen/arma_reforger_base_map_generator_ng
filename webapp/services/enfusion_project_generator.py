@@ -293,6 +293,9 @@ class EnfusionProjectGenerator:
         self.rail_crossings = list(rail_crossings or [])
         self.rail_track_result: Optional[dict] = None
         self.rail_piece_count = 0
+        # Everything railways.layer holds from RER: pieces, portals, masts
+        # and wires (#357). The dependency follows this, not the pieces.
+        self.rer_entity_count = 0
         self.culvert_count = 0
         self.culvert_counts: dict = {}
         self.culverts_failed = False
@@ -891,10 +894,10 @@ class EnfusionProjectGenerator:
             if signs:  # props.layer (#311); absent when no sign is placed
                 entry["signs"] = signs
             out.append(entry)
-        # #355 step 2: Rail Enfusion Redux, only when a track piece was
-        # written (railways.layer). Its Railway Generator comes in through
-        # RER's own addon.gproj.
-        if self.rail_piece_count > 0:
+        # #355 step 2: Rail Enfusion Redux, only when railways.layer holds
+        # something of it (a track piece, a portal, a mast or a wire, #357).
+        # Its Railway Generator comes in through RER's own addon.gproj.
+        if self.rer_entity_count > 0:
             from config.rail_track import (
                 RER_ADDON_GUID, RER_ADDON_ID, RER_ADDON_NAME, RER_MEASURED_VERSION,
             )
@@ -907,6 +910,7 @@ class EnfusionProjectGenerator:
                 "measured_version": RER_MEASURED_VERSION,
                 "buildings": 0,
                 "rail_pieces": int(self.rail_piece_count),
+                "rail_objects": int(self.rer_entity_count),
             })
         return out
 
@@ -2328,33 +2332,49 @@ class EnfusionProjectGenerator:
         from config.rail_track import RAIL_PIECE_CLASS
         from services.rail_track import plan_track
 
+        from config import rail_track as rail_cfg
+        from services.rail_track import disused_ruins
+
         self.rail_track_result = None
         self.rail_piece_count = 0
-        if not self.rail_track or not (self.rail_features or {}).get("features"):
-            return None
-        if self.transformer is None:
+        self.rer_entity_count = 0
+        self.rail_ruins = []
+        if not (self.rail_features or {}).get("features") or self.transformer is None:
             return None
         heights = self._built_ground()[0]
         if heights is None:
             return None
-        try:
-            result = plan_track(
-                self.rail_features, self.transformer, self.rail_crossings, heights,
-                (self.terrain_width, self.terrain_depth),
-            )
-        except Exception:  # noqa: BLE001 - track must never cost the map
-            logger.warning("Laying the railway track failed", exc_info=True)
-            self.rail_track_result = {"failed": True, "entities": [], "summary": {}}
-            return None
-        self.rail_track_result = result
+        bounds = (self.terrain_width, self.terrain_depth)
+        # #357, the owner's choice: ruined base-game track on disused lines is
+        # laid whatever the Railway track switch says; it needs no mod.
+        if rail_cfg.RAIL_DISUSED_TRACK == "ruin":
+            try:
+                self.rail_ruins = disused_ruins(self.rail_features, self.transformer, heights, bounds)
+            except Exception:  # noqa: BLE001 - ruins must never cost the map
+                logger.warning("Laying the disused-line ruins failed", exc_info=True)
+        ruins = self.rail_ruins
+        result = {"entities": [], "summary": {}}
+        if self.rail_track:
+            try:
+                result = plan_track(
+                    self.rail_features, self.transformer, self.rail_crossings, heights, bounds,
+                )
+            except Exception:  # noqa: BLE001 - track must never cost the map
+                logger.warning("Laying the railway track failed", exc_info=True)
+                result = {"failed": True, "entities": [], "summary": {}}
+            self.rail_track_result = result
         entities = result["entities"]
-        if not entities:
+        portals = result.get("portals") or []
+        masts = result.get("masts") or []
+        wires = result.get("wires") or []
+        if not (entities or portals or masts or wires or ruins):
             return None
         header = (
             "// Railways layer: Rail Enfusion Redux track pieces chained along the\n"
             "// OpenStreetMap main lines (services/rail_track.py, config/rail_track.py,\n"
             "// issue #355). Each is an absolute-Y GenericEntity, angles are\n"
-            "// pitch yaw roll; no generator, so nothing rebuilds them.\n"
+            "// pitch yaw roll; no generator, so nothing rebuilds them. Then the\n"
+            "// tunnel portals, catenary masts and wires, then the base-game ruins (#357).\n"
         )
         lines = []
         for n, ent in enumerate(entities):
@@ -2366,7 +2386,40 @@ class EnfusionProjectGenerator:
                 inline_comment=f"Rail_{ent['line'] + 1:02d}_{n + 1:04d} | {label} | station {ent['s']:.0f} m",
                 extra_lines=[f" angles {ent['pitch']:.3f} {ent['yaw']:.3f} 0"],
             ).rstrip("\n"))
+        from config.rail_track import RAIL_MAST, RAIL_PORTAL, RAIL_WIRE_CLASS, RAIL_WIRE_MATERIAL
+
+        for prop, items, label in ((RAIL_PORTAL, portals, "Portal"), (RAIL_MAST, masts, "Mast")):
+            for n, ent in enumerate(items):
+                x, y, z = ent["coords"]
+                if prop.relative_y:
+                    y -= ent["ground"]
+                lines.append(self._render_prefab_instance(
+                    cls=prop.cls, guid=prop.guid, path=prop.path, coords=(x, y, z),
+                    inline_comment=f"{label}_{ent['line'] + 1:02d}_{n + 1:04d} | station {ent['s']:.0f} m",
+                    extra_lines=[f" angleY {ent['yaw']:.3f}"],
+                ).rstrip("\n"))
+        for n, ent in enumerate(ruins):
+            lines.append(self._render_prefab_instance(
+                cls=ent["cls"], guid=ent["guid"], path=ent["path"], coords=ent["coords"],
+                inline_comment=f"Ruin_{ent['line'] + 1:02d}_{n + 1:04d} | station {ent['s']:.0f} m",
+                extra_lines=[f" angles {ent['pitch']:.3f} {ent['yaw']:.3f} 0"],
+            ).rstrip("\n"))
+        for n, w in enumerate(wires):
+            x, y, z = w["coords"]
+            body = [f"{RAIL_WIRE_CLASS} {{ // Wire_{w['line'] + 1:02d}_{n + 1:04d}",
+                    f" coords {x:.3f} {y:.3f} {z:.3f}",
+                    f' Material "{RAIL_WIRE_MATERIAL}"',
+                    " Cables {"]
+            for k, (a, b) in enumerate(w["cables"]):
+                cid = f"{0x5A1E000000000000 + (n << 4) + k:016X}"
+                body += [f'  Cable "{{{cid}}}" {{',
+                         f"   StartPoint {a[0]:.3f} {a[1]:.3f} {a[2]:.3f}",
+                         f"   EndPoint {b[0]:.3f} {b[1]:.3f} {b[2]:.3f}",
+                         "  }"]
+            body += [" }", "}"]
+            lines.append("\n".join(body))
         self.rail_piece_count = len(entities)
+        self.rer_entity_count = len(entities) + len(portals) + len(masts) + len(wires)
         return header + "\n".join(lines) + "\n"
 
     def rail_track_block(self) -> dict:
@@ -2388,9 +2441,12 @@ class EnfusionProjectGenerator:
         }
         if result.get("failed"):
             block["failed"] = True
+        # #357: every Rail Enfusion Redux object written (pieces, portals,
+        # masts, wires); the dependency hangs on this, not on pieces alone.
+        block["rer_objects"] = int(getattr(self, "rer_entity_count", 0) or 0)
         for key in ("line_km", "by_piece", "tunnels", "double_track_pieces_dropped", "gaps",
                     "error_m", "pieces_off_terrain", "pieces_too_steep", "pieces_off_ground",
-                    "base_vs_ground_p95_m", "base_vs_ground_max_m"):
+                    "base_vs_ground_p95_m", "base_vs_ground_max_m", "portals", "catenary"):
             if key in summary:
                 block[key] = summary[key]
         block["chain"] = [

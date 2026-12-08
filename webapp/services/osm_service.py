@@ -1111,6 +1111,7 @@ def _process_rail_elements(elements: list) -> list:
                 "service": tags.get("service", ""),
                 "usage": tags.get("usage", ""),
                 "gauge": tags.get("gauge", ""),
+                "electrified": tags.get("electrified", ""),
                 "bridge": tags.get("bridge", "no"),
                 "tunnel": tags.get("tunnel", "no"),
                 "name": tags.get("name", ""),

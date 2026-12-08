@@ -234,6 +234,7 @@
       "properties": {
         "detected": { "type": "boolean" },
         "option": { "type": "string", "enum": ["bed_only", "rer_track"] },
+        "disused_ruins": { "description": "Ruined base-game track pieces (RailwayTrackRuin_01_20m) laid on disused lines (#357). Laid whether or not the Rail Enfusion Redux track is on; no dependency.", "type": "integer", "minimum": 0 },
         "ways": { "type": "integer", "minimum": 0 },
         "km": { "type": "number", "minimum": 0 },
         "by_value": { "type": "object" },
@@ -271,6 +272,30 @@
             "pieces_off_ground": { "type": "integer", "minimum": 0 },
             "base_vs_ground_p95_m": { "type": "number" },
             "base_vs_ground_max_m": { "type": "number" },
+            "rer_objects": { "description": "Every Rail Enfusion Redux object written (#357): pieces, tunnel portals, catenary masts and wires. The dependency is written when, and only when, this is above 0.", "type": "integer", "minimum": 0 },
+            "portals": {
+              "description": "Tunnel portals at the ends of tunnel sections (#357).",
+              "type": "object",
+              "properties": {
+                "tunnel_ends": { "type": "integer", "minimum": 0 },
+                "placed": { "type": "integer", "minimum": 0 },
+                "on_line": { "type": "integer", "minimum": 0 },
+                "off_terrain": { "type": "integer", "minimum": 0 },
+                "no_track": { "description": "Portals not placed because no track piece was laid on the map.", "type": "integer", "minimum": 0 }
+              },
+              "additionalProperties": false
+            },
+            "catenary": {
+              "description": "Overhead line on electrified=contact_line ways (#357).",
+              "type": "object",
+              "properties": {
+                "electrified_lines": { "type": "integer", "minimum": 0 },
+                "masts": { "type": "integer", "minimum": 0 },
+                "wire_spans": { "type": "integer", "minimum": 0 },
+                "longest_span_m": { "type": "number" }
+              },
+              "additionalProperties": false
+            },
             "chain": {
               "type": "array",
               "items": {

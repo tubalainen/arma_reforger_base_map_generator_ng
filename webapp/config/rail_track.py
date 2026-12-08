@@ -127,6 +127,62 @@ RAIL_TRACK_MIN_SPACING_M = 7.0
 # drop, inside the 1.19 m skirt.
 RAIL_TRACK_BED_WIDTH_M = 10.0
 
+# ---------------------------------------------------------------------------
+# Phase 3 (#357): tunnel portals and catenary, also from RER 1.0.12.
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RailProp:
+    """An RER prefab that is not track: placed, not chained."""
+    key: str
+    path: str
+    guid: str
+    cls: str
+    # The layer's Y is the height above the terrain (the entity has
+    # RELATIVE_Y), not the absolute height the track pieces are written at.
+    relative_y: bool
+
+
+# The portal (with its own terrain cover mesh; ``_NoTerrain`` has none).
+RAIL_PORTAL = RailProp(
+    "tunnel_portal",
+    "Prefabs/Structures/Infrastructure/Rail/Other/RailwayTunnelPortal/RailwayTunnelPortal.et",
+    "25C8430C9EFB0CA9", "SCR_DestructibleBuildingEntity", True)
+
+# A single-track catenary mast. Its two wire slots, from the prefab's
+# ``m_aSlots`` (local x, y, z): the messenger wire above, the contact wire
+# 1.71 m below it. The slots hang 2.95 m to the mast's local -X: the mast
+# stands beside the track and its arm reaches over it.
+RAIL_MAST = RailProp(
+    "catenary_mast",
+    "Prefabs/Structures/Infrastructure/Rail/Other/Catenary/Catenary_01_SingleNew.et",
+    "173EC5AC86761994", "SCR_PowerPole", True)
+RAIL_MAST_SLOTS: tuple[tuple[float, float, float], ...] = ((-2.95, 7.62, -0.01), (-2.95, 5.91, -0.01))
+# The wire, as RER's own catenary generator (PG_Catenary_base.et) writes it.
+RAIL_WIRE_CLASS = "PowerlineEntity"
+RAIL_WIRE_MATERIAL = "{E04805CCCB109E42}Assets/Structures/Infrastructure/Power/Powerlines/data/Catenary_01_wire.emat"
+# Masts at most this far apart (RER's generator: ``m_fDistance 60``), and
+# closer on a curve: a straight wire between two masts may pass at most
+# ``RAIL_WIRE_MAX_OFFSET_M`` from the track's centre (a real contact wire
+# zig-zags +-0.3 m).
+RAIL_MAST_MAX_SPACING_M = 60.0
+RAIL_WIRE_MAX_OFFSET_M = 0.4
+
+# Disused lines (``railway=disused``): what they get is the owner's choice
+# (#357): "bed" (step 1 only), "ruin" (base-game ruined track, no
+# dependency) or "rer" (RER track like a main line).
+RAIL_DISUSED_TRACK = "ruin"
+
+# The base game's ruined track (``RailwayTrackRuin_01``, from the game's
+# resourceDatabase.rdb): a StaticModelEntity with absolute Y (its base
+# prefab clears Railway_Base's RELATIVE_Y flag), origin mid-piece, 20 m long.
+RUIN_PIECE = RailProp(
+    "ruin_20",
+    "Prefabs/Structures/Infrastructure/Railways/RailwayTrackRuin_01/RailwayTrackRuin_01_20m.et",
+    "BAE2D44D39BA8DF9", "StaticModelEntity", False)
+RUIN_PIECE_LENGTH_M = 20.0
+
 # Beam search (RAILWAY_PLAN §3.1: strict joints, p95 0.66 m inside a way).
 RAIL_CHAIN_BEAM_WIDTH = 40
 # A piece of the chain is written only while the line is within this of it;

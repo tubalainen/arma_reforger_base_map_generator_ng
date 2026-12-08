@@ -1408,6 +1408,12 @@ there is no road mesh.{rest}"""
         )
         track = rail.get("track") or {}
         laid = int(track.get("pieces") or 0)
+        ruins = int(rail.get("disused_ruins") or 0)
+        ruin_line = (
+            f" The disused lines carry {ruins} ruined track pieces\n"
+            "(`RailwayTrackRuin_01_20m`, base game: no mod needed)."
+            if ruins else ""
+        )
         title = (
             "track bed, and Rail Enfusion Redux track on the main lines"
             if laid else "track bed only, no rails"
@@ -1427,12 +1433,12 @@ The top of the bed is painted with the gravel surface
 (`{rail.get('ballast_material') or 'Pebbles_01.emat'}`), trees, scrub and
 hedges keep {RAIL_CLEARANCE_LINE_M:g} m from a running line and
 {RAIL_CLEARANCE_YARD_M:g} m from yard track, and an abandoned line keeps only its
-bed.{structure_line}{dropped_line}
+bed.{ruin_line}{structure_line}{dropped_line}
 
-{self._rail_track_note(track)}
+{self._rail_track_note(track, ruins)}
 """
 
-    def _rail_track_note(self, track: dict) -> str:
+    def _rail_track_note(self, track: dict, ruins: int = 0) -> str:
         """#355 step 2: what was laid of Rail Enfusion Redux track, or why
         nothing was."""
         laid = int(track.get("pieces") or 0)
@@ -1474,7 +1480,23 @@ bed.{structure_line}{dropped_line}
                    "the line without one." if bridges.get("underpasses") else ".")
             )
         if track.get("tunnels"):
-            parts.append(f"The track stops at the {track['tunnels']} tunnel(s): portals are not placed.")
+            placed = int((track.get("portals") or {}).get("placed") or 0)
+            if placed:
+                parts.append(
+                    f"The track stops at the mouth of the {track['tunnels']} tunnel(s); {placed} "
+                    "Rail Enfusion Redux tunnel portal(s) stand there, each a 25 m stub with its "
+                    "own cover mound. The bore beyond it is not built."
+                )
+            else:
+                parts.append(f"The track stops at the {track['tunnels']} tunnel(s): no portal could be placed.")
+        catenary = track.get("catenary") or {}
+        if catenary.get("masts"):
+            parts.append(
+                f"The {catenary.get('electrified_lines', 0)} electrified line(s) carry overhead "
+                f"catenary: {catenary['masts']} masts beside the track and "
+                f"{catenary.get('wire_spans', 0)} wire spans between them, none on a bridge or "
+                "beside a level crossing."
+            )
         if track.get("double_track_pieces_dropped"):
             parts.append(
                 "Where a line has two tracks side by side only one is laid: the pieces are "
@@ -1484,7 +1506,8 @@ bed.{structure_line}{dropped_line}
                 or gaps.get("off_ground")):
             parts.append("A few short stretches where the pieces could not follow the line have no track.")
         parts.append(
-            "Yards, sidings, disused and abandoned lines keep the bed only. **The project "
+            ("Yards, sidings and abandoned lines keep the bed only. " if ruins
+             else "Yards, sidings, disused and abandoned lines keep the bed only. ") + "**The project "
             "needs Rail Enfusion Redux**: see the note at the top of this guide."
         )
         import textwrap

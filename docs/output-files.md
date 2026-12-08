@@ -14,7 +14,7 @@ The generated ZIP package is organized into an Enfusion-ready project structure:
 | `*_roads.layer` | Enfusion layer | Road spline entities (one `SplineShapeEntity` per road segment) |
 | `*_vegetation.layer` | Enfusion layer | One closed `SplineShapeEntity` per forest polygon — drag a Forest Generator (`FG_*`) prefab onto each |
 | `*_water.layer` | Enfusion layer | One closed `SplineShapeEntity` per lake/pond/reservoir — drag a Lake Generator (`LG_*`) prefab onto each |
-| `*_railways.layer` | Enfusion layer | Rail Enfusion Redux track pieces chained along the main lines (#355 step 2), seated on the track bed; only when at least one piece is laid, and then the project depends on Rail Enfusion Redux |
+| `*_railways.layer` | Enfusion layer | Rail Enfusion Redux track pieces chained along the main lines (#355 step 2), seated on the track bed, plus tunnel portals, catenary masts and wires on electrified lines, and ruined base-game track on disused lines (#357); only when something is written. The project depends on Rail Enfusion Redux only when a Rail Enfusion Redux object is written |
 | `*_buildings.layer` | Enfusion layer | One positioned `Building_*.et` prefab instance per OSM building (rotation-aligned to longest wall) — no spline wiring needed |
 | `*.conf` | Enfusion config | Mission configuration |
 | `*.meta` | Enfusion metadata | Resource metadata for each asset |
@@ -97,7 +97,12 @@ already knows. Notes for anyone writing such a tool:
   pieces laid on the main lines (count, kilometres, level crossings and bridge spans laid, gaps,
   chain error) and `chain`, one entry per piece with its position, yaw, pitch and error. The
   sidebar's *Railway track* switch (`features.rail_track`, on by default) turns it off; then the
-  map gets the bed only and no dependency. `required_addons` lists the mod with `rail_pieces`.
+  map gets the bed only and no dependency. `required_addons` lists the mod with `rail_pieces`
+  and `rail_objects`. #357 adds to `railways.track`: `portals` (tunnel ends, portals placed),
+  `catenary` (electrified lines, masts, wire spans, longest span) and `rer_objects`, the count
+  the dependency hangs on. `railways.disused_ruins` counts the ruined base-game track pieces
+  (`RailwayTrackRuin_01_20m`) laid on disused lines, with or without the track switch: they need
+  no mod.
 - `verification` holds plain post-import facts (face counts, tile counts, expected mask and spline
   counts) to compare against the imported world.
 
