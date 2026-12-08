@@ -231,6 +231,7 @@ class EnfusionProjectGenerator:
         tree_features: Optional[dict] = None,
         land_use_features: Optional[dict] = None,
         stream_crossings=None,
+        rail_features: Optional[dict] = None,
     ):
         """
         Initialize the project generator.
@@ -281,6 +282,9 @@ class EnfusionProjectGenerator:
         # (stream_crossings.find_stream_crossings records); a pipe goes
         # under each.
         self.stream_crossings = list(stream_crossings or [])
+        # #355: the railways on the terrain (WGS84, osm_service "railways"),
+        # or None. Trees, scrub and hedges keep off their beds.
+        self.rail_features = rail_features
         self.culvert_count = 0
         self.culvert_counts: dict = {}
         self.culverts_failed = False
@@ -421,6 +425,21 @@ class EnfusionProjectGenerator:
             self._keep_clear(polygon.buffer(margin_m))
         except Exception:  # noqa: BLE001
             logger.warning("Could not record clear ground for a ring", exc_info=True)
+
+    def _keep_clear_railways(self) -> None:
+        """Trees, scrub and hedges keep off the track bed (#355):
+        ``RAIL_CLEARANCE_LINE_M`` from a running line's centre,
+        ``RAIL_CLEARANCE_YARD_M`` from yard track; none on a bridge, in a
+        tunnel or on an old bed."""
+        if not (self.rail_features or {}).get("features") or self.transformer is None:
+            return
+        try:
+            from services.railways import keep_clear_lines
+
+            for line, reach in keep_clear_lines(self.rail_features, self.transformer):
+                self._keep_clear(line.buffer(reach))
+        except Exception:  # noqa: BLE001 - the trees are planted all the same
+            logger.warning("Could not keep the trees off the railways", exc_info=True)
 
     def _keep_clear_mapped_water(self) -> None:
         """Trees keep off every water body in the map's data, whether or
@@ -1704,6 +1723,7 @@ class EnfusionProjectGenerator:
             )
             return {}
         self._keep_clear_mapped_water()
+        self._keep_clear_railways()
         water_beds = self._water_beds()
 
         inset = TREE_TERRAIN_INSET_M

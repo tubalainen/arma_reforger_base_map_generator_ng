@@ -380,6 +380,10 @@ def build_import_manifest(
         "forests": forests,
         "verification": verification,
         "navmesh": navmesh,
+        # #355: the railways the map was given a track bed for (step 1: the
+        # bed and its ballast, no rails). Always present, so
+        # `{"detected": false}` positively states a map without rail.
+        "railways": metadata.get("railways") or {"detected": False},
     }
 
 

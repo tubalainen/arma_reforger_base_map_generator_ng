@@ -375,7 +375,7 @@ async def step_fetch_osm(
     """Step 3 (fallback): Fetch all features from OSM and save raw GeoJSON."""
     from services.osm_service import fetch_all_features
 
-    osm_data = await fetch_all_features(bbox, job, country)
+    osm_data = _drop_empty_railways(await fetch_all_features(bbox, job, country))
 
     for name, data in osm_data.items():
         with open(output_dir / f"osm_{name}.geojson", "w") as f:
@@ -386,6 +386,16 @@ async def step_fetch_osm(
         for category in osm_data:
             job.feature_sources[category] = osm_label
 
+    return osm_data
+
+
+def _drop_empty_railways(osm_data: dict) -> dict:
+    """#355: a map without rail is left exactly as it was, so an empty
+    ``railways`` category is dropped as soon as it is fetched: no
+    ``osm_railways.geojson``, no feature source, nothing downstream."""
+    railways = osm_data.get("railways")
+    if railways is not None and not railways.get("features"):
+        osm_data.pop("railways")
     return osm_data
 
 
@@ -495,8 +505,9 @@ async def _fetch_features_sweden(
     # this costs one query slot rather than two competing ones (issue #168).
     # Single trees, tree rows and hedges (#316) are OSM everywhere: Marktäcke
     # maps areas only.
+    # Railways (#355) are OSM everywhere too.
     osm_task = fetch_categories(
-        bbox, ["roads", "buildings", "trees"], job, overpass_endpoints
+        bbox, ["roads", "buildings", "trees", "railways"], job, overpass_endpoints
     )
 
     lm_water, lm_land_cover, osm_features = await asyncio.gather(
@@ -531,6 +542,12 @@ async def _fetch_features_sweden(
     # --- Single trees, tree rows, hedges: always OSM ---
     result["trees"] = _safe_result(osm_trees, "trees", job)
     sources["trees"] = osm_label
+
+    # --- Railways (#355): OSM, and only when there are any ---
+    osm_rail = osm_features.get("railways")
+    if osm_rail and osm_rail.get("features"):
+        result["railways"] = osm_rail
+        sources["railways"] = osm_label
 
     # --- Water: Lantmäteriet Hydrografi primary, OSM fallback ---
     if isinstance(lm_water, Exception) or lm_water is None:
@@ -606,6 +623,9 @@ def step_generate_heightmap(
 ) -> dict:
     """Step 4: Generate heightmap with road flattening and water leveling.
 
+    The railways of ``osm_data`` (#355) get a track bed on the same terms as
+    the roads: none with ``road_flatten`` off.
+
     Args:
         target_size: Output heightmap dimensions.
             - int: square heightmap (size x size)
@@ -638,7 +658,91 @@ def step_generate_heightmap(
         job=job,
         building_features=building_features,
         land_use_features=osm_data.get("land_use"),
+        rail_features=_rail_bed_features(osm_data) if road_flatten else None,
     )
+
+
+def _railways_block(osm_data, transformer, prep, heightmap_result) -> Optional[dict]:
+    """The ``railways`` block of the metadata (#355), ``None`` without rail.
+    Never fails the run: a block that cannot be made says so."""
+    if prep is None or not (osm_data.get("railways") or {}).get("features"):
+        return None
+    try:
+        from services.railways import crossing_points, summary
+
+        return summary(
+            osm_data["railways"], transformer,
+            crossings=crossing_points(osm_data["railways"], osm_data.get("roads")),
+            bed=heightmap_result.get("rail_bed"),
+            buildings_dropped=prep.get("buildings_dropped", 0),
+        )
+    except Exception:  # noqa: BLE001 - a summary must not cost the map
+        logger.warning("The railways summary could not be made", exc_info=True)
+        return {"detected": True, "summary_failed": True}
+
+
+def _rail_bed_features(osm_data: dict) -> Optional[dict]:
+    """The railway pieces that get a bed (#355), or ``None`` without rail."""
+    if not (osm_data.get("railways") or {}).get("features"):
+        return None
+    from services.railways import bed_features
+
+    return bed_features(osm_data["railways"])
+
+
+def step_prepare_railways(
+    osm_data: dict,
+    building_features: Optional[dict],
+    transformer,
+    output_dir: Optional[Path] = None,
+    job: Optional[MapGenerationJob] = None,
+) -> Optional[dict]:
+    """Step 3c (#355): keep the railways that lie on the terrain, and take
+    off it the buildings OSM put on the track.
+
+    Drops ``osm_data["railways"]`` when none of it is on the terrain, so the
+    map is made exactly as it would be without rail. Returns the counts for
+    the ``railways`` block, or ``None`` without rail. Run before the
+    heightmap: a building that is not placed must not have its plot
+    levelled into the bed.
+    """
+    railways = osm_data.get("railways")
+    if not (railways or {}).get("features"):
+        return None
+    from services.railways import drop_buildings_on_bed, on_terrain
+
+    kept = on_terrain(railways, transformer)
+    if not kept["features"]:
+        osm_data.pop("railways", None)
+        if output_dir is not None:
+            (Path(output_dir) / "osm_railways.geojson").unlink(missing_ok=True)
+        if job is not None:
+            job.feature_sources.pop("railways", None)
+        logger.info("Railways: none of the fetched ways lies on the terrain")
+        return None
+    osm_data["railways"] = kept
+    buildings = (building_features or {}).get("buildings") or []
+    dropped = drop_buildings_on_bed(buildings, kept, transformer)
+    if building_features is not None and dropped["dropped"]:
+        summary = building_features.setdefault("stats", {})
+        summary["on_railway"] = dropped
+        summary["total"] = len(buildings)
+    if job:
+        by_value: dict[str, int] = {}
+        for feature in kept["features"]:
+            value = (feature.get("properties") or {}).get("railway")
+            by_value[value] = by_value.get(value, 0) + 1
+        job.add_log(
+            f"Railways: {len(kept['features'])} ways on the terrain "
+            f"({', '.join(f'{n} {v}' for v, n in sorted(by_value.items()))}); "
+            f"a track bed is laid, no rails"
+        )
+        if dropped["dropped"]:
+            job.add_log(
+                f"Railways: skipped {dropped['dropped']} building(s) that "
+                f"OpenStreetMap puts on the track"
+            )
+    return {"buildings_dropped": dropped["dropped"]}
 
 
 def step_classify_roads(
@@ -1044,8 +1148,13 @@ def build_metadata(
     map_name: str = None,
     feature_sources: dict = None,
     degradations: list = None,
+    railways: dict = None,
 ) -> dict:
-    """Assemble the output metadata.json content."""
+    """Assemble the output metadata.json content.
+
+    ``railways`` (#355): the ``railways.summary`` block of a map with rail;
+    a map without rail has no such key (it is made exactly as before).
+    """
     from config.enfusion import SURFACE_BASE, mask_import_order, pick_clean_height_scale
 
     # The PNGs the mask writer actually wrote, and the import order derived
@@ -1175,6 +1284,9 @@ def build_metadata(
     # block records who provided the OSM/Lantmäteriet vectors for THIS run.
     if feature_sources:
         metadata["feature_sources"] = dict(feature_sources)
+
+    if railways is not None:
+        metadata["railways"] = railways
 
     # Configured sources that failed and fell back (services.degraded_run).
     # Always present, so "[]" positively states a clean run; SETUP_GUIDE.md
@@ -1544,6 +1656,12 @@ async def _run_pipeline(job: MapGenerationJob):
         # prefab, standing inside each other. Decided before the pads.
         await asyncio.to_thread(
             step_resolve_building_overlaps, building_features, transformer, job,
+        )
+        # #355: the railways on the terrain, and the buildings OSM put on
+        # the track taken off it, before any ground is levelled.
+        rail_prep = await asyncio.to_thread(
+            step_prepare_railways, osm_data, building_features, transformer,
+            output_dir, job,
         )
 
         # Step 4: Generate heightmap (40% -> 60%)
@@ -1984,6 +2102,9 @@ async def _run_pipeline(job: MapGenerationJob):
             map_name=map_name,
             feature_sources=job.feature_sources,
             degradations=job.degradations,
+            railways=_railways_block(
+                road_osm_data, transformer, rail_prep, heightmap_result,
+            ),
         )
 
         # Step 10b: Validate the raster dimension/encoding contract and harden
@@ -2057,6 +2178,7 @@ async def _run_pipeline(job: MapGenerationJob):
             ditch_entrances=heightmap_result.get("_ditch_entrances"),
             road_signs=road_signs,
             stream_crossings=heightmap_result.get("_stream_crossings"),
+            rail_features=road_osm_data.get("railways"),
         )
         # generate_all is pure CPU + file IO (shapely unions, RDP, layer
         # writing) and used to run inline on the event loop. On a large map

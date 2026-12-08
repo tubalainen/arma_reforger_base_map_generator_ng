@@ -1116,7 +1116,7 @@ Bohemia moved the files and kept the GUIDs, so both spellings resolve.)
    Bridges, tunnels, roads at the water's edge and the ground under
    buildings are left as they are. A wider prefab than the suggested
    one reaches past the levelled strip.
-{self._ditch_note()}{self._stream_crossing_note()}
+{self._ditch_note()}{self._stream_crossing_note()}{self._railways_section()}
 ### Step 5.2: Build the Roads
 
 {self._road_build_steps()}
@@ -1334,6 +1334,77 @@ there is no road mesh.{rest}"""
    {pipes}
    Whether a generator with **Adjust Height Map** fills a ditch back in
    has not been measured: check one before enabling it on every road.
+"""
+
+    def _railways_section(self) -> str:
+        """#355, step 1: the track bed under the map's railways. Empty on a
+        map without rail, which gets the guide it always got."""
+        rail = self.metadata.get("railways") or {}
+        if not rail.get("detected"):
+            return ""
+        from config.railways import (
+            RAIL_BED_SIDE_SLOPE, RAIL_BED_WIDTH_M, RAIL_CLEARANCE_LINE_M,
+            RAIL_CLEARANCE_YARD_M,
+        )
+
+        bed = rail.get("bed") or {}
+        if bed:
+            ground = (
+                f"Along {bed.get('km', 0):g} km the heightmap carries a level track bed, "
+                f"{RAIL_BED_WIDTH_M:g} m across the top for one track, with "
+                f"1:{RAIL_BED_SIDE_SLOPE:g} embankments and cuttings back to the ground "
+                f"(largest cut {float(bed.get('max_cut_m') or 0):.1f} m, largest fill "
+                f"{float(bed.get('max_fill_m') or 0):.1f} m, steepest grade "
+                f"{float(bed.get('max_grade') or 0) * 100:.1f} %)."
+            )
+        else:
+            ground = (
+                "**No track bed was laid on this map** (terrain levelling was "
+                "off, or the bed failed): the ground under the railways is as "
+                "measured."
+            )
+        gaps = int(bed.get("water_gaps") or 0)
+        if gaps:
+            ground += (
+                f" Where water crosses the line with no bridge mapped ({gaps} on this "
+                "map) the bed keeps off it, so the embankment has a gap: a culvert "
+                "or a small bridge goes there."
+            )
+        crossings = int(rail.get("level_crossings") or 0)
+        crossing_line = (
+            f" Where a road crosses the line on the level ({crossings} on this map) "
+            "the road is brought to the track's height."
+            if crossings else ""
+        )
+        structures = []
+        if rail.get("bridges"):
+            structures.append(f"{rail['bridges']} bridge way(s)")
+        if rail.get("tunnels"):
+            structures.append(f"{rail['tunnels']} tunnel way(s)")
+        structure_line = (
+            f" {' and '.join(structures)} are left as the ground is: no bed is "
+            "laid on them and nothing is built."
+            if structures else ""
+        )
+        dropped = int(rail.get("buildings_dropped") or 0)
+        dropped_line = (
+            f" {dropped} building(s) that OpenStreetMap puts on the track were not placed."
+            if dropped else ""
+        )
+        return f"""
+### Step 5.1b: Railways (track bed only, no rails)
+
+This map has **{rail.get('ways', 0)}** railway ways ({rail.get('km', 0):g} km on the
+terrain). This version builds the ground a track lies on, not the track:
+{ground}{crossing_line}
+The top of the bed is painted with the gravel surface
+(`{rail.get('ballast_material') or 'Pebbles_01.emat'}`), trees, scrub and
+hedges keep {RAIL_CLEARANCE_LINE_M:g} m from a running line and
+{RAIL_CLEARANCE_YARD_M:g} m from yard track, and an abandoned line keeps only its
+bed.{structure_line}{dropped_line}
+
+To lay rails, place track prefabs along the bed by hand. Rails from the
+Workshop's Rail Enfusion Redux are planned as the next step (#355).
 """
 
     def _stream_crossing_note(self) -> str:
