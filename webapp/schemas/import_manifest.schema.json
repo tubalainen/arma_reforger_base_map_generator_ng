@@ -279,7 +279,8 @@
                 "tunnel_ends": { "type": "integer", "minimum": 0 },
                 "placed": { "type": "integer", "minimum": 0 },
                 "on_line": { "type": "integer", "minimum": 0 },
-                "off_terrain": { "type": "integer", "minimum": 0 }
+                "off_terrain": { "type": "integer", "minimum": 0 },
+                "no_track": { "description": "Portals not placed because no track piece was laid on the map.", "type": "integer", "minimum": 0 }
               },
               "additionalProperties": false
             },

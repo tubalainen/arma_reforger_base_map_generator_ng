@@ -976,6 +976,11 @@ def plan_track(railways, transformer, crossings_wgs84, heights, bounds) -> dict:
     doubled = drop_double_track(tracks)
     entities, seat_stats = seat(tracks, heights, bounds) if heights is not None else ([], {})
     portals, portal_stats = tunnel_portals(lines, entities, heights, bounds) if heights is not None else ([], {})
+    if not entities and portals:
+        # A portal alone would make the project depend on the mod for no track:
+        # without a single piece laid, no RER object is written at all (#357).
+        portal_stats = {**portal_stats, "placed": 0, "on_line": 0, "no_track": len(portals)}
+        portals = []
     masts, wires, wire_stats = catenary(lines, entities, heights, bounds) if heights is not None else ([], [], {})
     from config import rail_track as cfg
 

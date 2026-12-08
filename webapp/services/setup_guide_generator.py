@@ -1504,7 +1504,8 @@ bed.{structure_line}{dropped_line}
                 f"Disused lines carry {track['disused_ruins']} ruined base-game track pieces."
             )
         parts.append(
-            "Yards, sidings, disused and abandoned lines keep the bed only. **The project "
+            ("Yards, sidings and abandoned lines keep the bed only. " if track.get("disused_ruins")
+             else "Yards, sidings, disused and abandoned lines keep the bed only. ") + "**The project "
             "needs Rail Enfusion Redux**: see the note at the top of this guide."
         )
         import textwrap

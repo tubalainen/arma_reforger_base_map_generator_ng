@@ -763,6 +763,25 @@ class TestPhase3Layer:
         assert pblock["portals"]["placed"] == 0 and pblock["catenary"]["masts"] == 0
 
 
+    def test_no_track_means_no_portal_and_no_dependency(self, transformer):
+        """A tunnel on a line where no piece can be laid (all steeper than
+        3°): a portal alone must not make the project depend on the mod
+        while the log and guide say it does not."""
+        from services.setup_guide_generator import SetupGuideGenerator
+
+        steep = _ground(lambda x, z: 0.1 * x)
+        gen = _generator(transformer, _fc(*_tunnel_line(transformer)))
+        gen.elevation_array = steep._grid.astype(np.float32)
+        gen.elevation_array[0, 0] = 0.0
+        assert gen._generate_railways_layer() is None
+        block = gen.rail_track_block()
+        assert block["pieces"] == 0 and block["rer_objects"] == 0
+        assert block["portals"]["tunnel_ends"] == 2 and block["portals"]["no_track"] == 2
+        assert block["portals"]["placed"] == 0
+        assert gen.object_pack_dependencies() == [] and RER_ADDON_GUID not in gen._generate_gproj()
+        assert "does not depend on" in " ".join(SetupGuideGenerator._rail_track_note(None, block).split())
+
+
 class TestBeam:
     @pytest.mark.parametrize("x", [1403.0, 1603.0, 1803.0])
     def test_a_crossing_far_down_the_line_is_laid(self, transformer, x):
