@@ -54,6 +54,11 @@ from config.rail_track import (
     RAIL_TRACK_GAUGE_MM,
     RAIL_TRACK_MIN_LINE_M,
     RAIL_TRACK_MIN_SPACING_M,
+    RAIL_MAST,
+    RAIL_MAST_MAX_SPACING_M,
+    RAIL_MAST_SLOTS,
+    RAIL_PORTAL,
+    RAIL_WIRE_MAX_OFFSET_M,
     RailPiece,
 )
 from config.railways import RAIL_KIND_LINE
@@ -182,9 +187,14 @@ class _Line:
 
 def is_track_way(props: dict) -> bool:
     """A way that gets RER track: a standard-gauge main line."""
-    if (props.get("railway") or "") != "rail":
+    from config import rail_track as cfg
+
+    railway = props.get("railway") or ""
+    if railway == "disused" and cfg.RAIL_DISUSED_TRACK == "rer":
+        pass                       # the owner's choice for disused lines (#357)
+    elif railway != "rail":
         return False
-    if (props.get("rail_kind") or RAIL_KIND_LINE) != RAIL_KIND_LINE or props.get("service"):
+    elif (props.get("rail_kind") or RAIL_KIND_LINE) != RAIL_KIND_LINE or props.get("service"):
         return False
     gauge = str(props.get("gauge") or "").split(";")[0].strip()
     return gauge in ("", str(RAIL_TRACK_GAUGE_MM))
@@ -205,6 +215,7 @@ class TrackLine:
     bridges: list = field(default_factory=list)    # [(s0, s1)]
     tunnels: list = field(default_factory=list)    # [(s0, s1)]
     crossings: list = field(default_factory=list)  # [s]
+    electrified: list = field(default_factory=list)  # [(s0, s1)] under a contact line
 
 
 def track_lines(railways: Optional[dict], transformer, crossings_wgs84=()) -> list[TrackLine]:
@@ -219,7 +230,7 @@ def track_lines(railways: Optional[dict], transformer, crossings_wgs84=()) -> li
              and (f.get("geometry") or {}).get("type") == "LineString"]
     if not feats:
         return []
-    local, structures = [], []
+    local, structures, wired = [], [], []
     for f in feats:
         c = np.asarray([p[:2] for p in f["geometry"]["coordinates"]], dtype=np.float64)
         x, z = transformer.wgs84_to_local_arrays(c[:, 0], c[:, 1])
@@ -230,6 +241,8 @@ def track_lines(railways: Optional[dict], transformer, crossings_wgs84=()) -> li
         kind = _structure(f.get("properties") or {})
         if kind:
             structures.append((kind, ls))
+        if str((f.get("properties") or {}).get("electrified") or "").lower() == "contact_line":
+            wired.append(ls)
     merged = linemerge(MultiLineString(local)) if len(local) > 1 else local[0]
     parts = list(merged.geoms) if hasattr(merged, "geoms") else [merged]
     size = getattr(transformer, "terrain_size_m", None)
@@ -257,15 +270,35 @@ def track_lines(railways: Optional[dict], transformer, crossings_wgs84=()) -> li
                 if s1 - s0 <= 0.5:
                     continue
                 (tl.tunnels if kind == "tunnel" else tl.bridges).append((s0, s1))
+            for ls in wired:
+                if ls.distance(geom) > 0.5:
+                    continue
+                a = geom.project(ls.interpolate(0.0))
+                b = geom.project(ls.interpolate(ls.length))
+                if abs(b - a) > 0.5:
+                    tl.electrified.append((min(a, b), max(a, b)))
             from shapely.geometry import Point
             for x, z in cross_local:
                 if geom.distance(Point(x, z)) <= 0.5:
                     tl.crossings.append(float(geom.project(Point(x, z))))
             tl.bridges.sort()
-            tl.tunnels.sort()
+            # A tunnel mapped as several ways is one tunnel: one portal at
+            # each of its ends, none where two of its ways meet.
+            tl.tunnels = _merged(tl.tunnels, 1.0)
+            tl.electrified = _merged(tl.electrified, 1.0)
             tl.crossings.sort()
             out.append(tl)
     out.sort(key=lambda t: -t.line.length)
+    return out
+
+
+def _merged(spans, gap: float) -> list:
+    out = []
+    for s0, s1 in sorted(spans):
+        if out and s0 <= out[-1][1] + gap:
+            out[-1] = (out[-1][0], max(out[-1][1], s1))
+        else:
+            out.append((s0, s1))
     return out
 
 
@@ -403,9 +436,11 @@ def _lay(line: _Line, pos, heading, s, keys, anchor=None):
     return placed, pos, heading, s, sse, worst
 
 
-def _chain_segment(line: _Line, s_from: float, s_to: float, anchors: list[_Anchor]):
+def _chain_segment(line: _Line, s_from: float, s_to: float, anchors: list[_Anchor], hard_end: bool = False):
     """Chain from station ``s_from`` towards ``s_to``. Returns ``(placed,
-    s_reached, missed anchor or None)``."""
+    s_reached, missed anchor or None)``. ``hard_end``: ``s_to`` is a tunnel
+    mouth, and no piece may run on into the tunnel (#357: the portal stands
+    on the track's end)."""
     pos = line.at(s_from)
     heading = line.heading(s_from + 5.0, 5.0)
     W = RAIL_CHAIN_BEAM_WIDTH
@@ -431,6 +466,8 @@ def _chain_segment(line: _Line, s_from: float, s_to: float, anchors: list[_Ancho
                 # dropped as such, a gap where no track is missing.
                 if s2 >= line.length - 1e-6 and math.dist(p2, line.at(line.length)) > _LINE_END_M:
                     continue
+                if hard_end and s2 > s_to + _LINE_END_M:
+                    continue
                 if kind is None and anchor is not None and s2 > anchor.cover[0]:
                     continue  # a plain piece may not run onto an anchor
                 ai2 = ai + 1 if kind is not None else ai
@@ -449,7 +486,16 @@ def _chain_segment(line: _Line, s_from: float, s_to: float, anchors: list[_Ancho
             best_dead = min(states, key=lambda x: -x[3])
             break
         nxt.sort(key=lambda x: x[0] / max(x[3] - s_from, 1.0))
-        states = nxt[:W]
+        # The same pieces in another order end at the same joint: keep the
+        # best of each, or the beam fills with copies of one state and never
+        # reaches an anchor's window far down the line.
+        seen, uniq = set(), []
+        for st in nxt:
+            key = (round(st[1][0], 1), round(st[1][1], 1), round(st[2], 2), st[5])
+            if key not in seen:
+                seen.add(key)
+                uniq.append(st)
+        states = uniq[:W]
         if len(finished) >= W:
             break
     if finished:
@@ -476,18 +522,18 @@ def chain_line(tl: TrackLine) -> LineTrack:
     cuts, s = [], 0.0
     for t0, t1 in tl.tunnels:
         if t0 > s:
-            cuts.append((s, t0))
+            cuts.append((s, t0, True))
         gaps.append((max(t0, s), t1, "tunnel"))
         s = max(s, t1)
     if s < line.length:
-        cuts.append((s, line.length))
+        cuts.append((s, line.length, False))
     anchors_all = _anchors(tl)
     placed: list = []
-    for a, b in cuts:
+    for a, b, into_tunnel in cuts:
         start = a
         while b - start >= RAIL_TRACK_MIN_LINE_M / 2:
             anchors = [x for x in anchors_all if x.cover[0] >= start and x.cover[1] <= b]
-            run, reached, missed = _chain_segment(line, start, b, anchors)
+            run, reached, missed = _chain_segment(line, start, b, anchors, hard_end=into_tunnel)
             placed.extend(run)
             if missed is None:
                 break
@@ -615,6 +661,10 @@ def seat(tracks: list[LineTrack], heights, bounds) -> tuple[list[dict], dict]:
                     "coords": origin, "yaw": round(p.yaw % 360.0, 3), "pitch": round(pitch, 3),
                     "line": li, "s": round(p.s0, 1), "error_m": round(p.error_m, 2),
                     "anchor": p.anchor,
+                    # Not written: the rail joints in 3D, and the stations,
+                    # for the portals and the catenary.
+                    "start3": start3, "end3": end3, "s1": p.s1,
+                    "heading0": p.heading, "heading1": p.yaw + piece.end_rot,
                 })
     fe = np.abs(np.asarray(float_err)) if float_err else np.zeros(1)
     stats = {
@@ -672,6 +722,244 @@ def _joint_ground(run: list[Placed], heights) -> list[float]:
 
 
 # ---------------------------------------------------------------------------
+# Tunnel portals and catenary (#357)
+# ---------------------------------------------------------------------------
+
+# A track end this close (along the line) to a tunnel's end is where the
+# portal stands; with no track there the portal stands on the line itself.
+_PORTAL_SEARCH_M = 15.0
+
+
+def _in(s: float, spans) -> bool:
+    return any(a - 1e-6 <= s <= b + 1e-6 for a, b in spans)
+
+
+def _line_runs(entities: list[dict], li: int) -> list[list[dict]]:
+    """The pieces of line ``li`` in runs of joined track, in chain order."""
+    runs, cur = [], []
+    for e in entities:
+        if e["line"] != li:
+            continue
+        if cur and math.dist(cur[-1]["end3"], e["start3"]) > 0.05:
+            runs.append(cur)
+            cur = []
+        cur.append(e)
+    if cur:
+        runs.append(cur)
+    return runs
+
+
+def tunnel_portals(lines: list[TrackLine], entities: list[dict], heights, bounds) -> tuple[list[dict], dict]:
+    """A portal at each end of each tunnel that lies inside the terrain,
+    facing out of the tunnel, its mouth on the end of the track. Returns
+    ``(portals, stats)``."""
+    import numpy as np
+
+    portals: list[dict] = []
+    stats = {"tunnel_ends": 0, "placed": 0, "on_line": 0, "off_terrain": 0}
+    for li, tl in enumerate(lines):
+        line = tl.line
+        mine = [e for e in entities if e["line"] == li]
+        for t0, t1 in tl.tunnels:
+            for s_end, inward in ((t0, 1), (t1, -1)):
+                if not (_EDGE_M < s_end < line.length - _EDGE_M):
+                    continue        # the tunnel runs on past the terrain
+                stats["tunnel_ends"] += 1
+                # The track end that faces this tunnel end.
+                best = None
+                for e in mine:
+                    st, pt, h, joint = ((e["s1"], e["end3"], e["heading1"], RAIL_PIECES[e["key"]].end)
+                                        if inward > 0 else
+                                        (e["s"], e["start3"], e["heading0"] + 180.0, RAIL_PIECES[e["key"]].start))
+                    d = abs(st - s_end)
+                    if d <= _PORTAL_SEARCH_M and (best is None or d < best[0]):
+                        best = (d, pt, h, joint)
+                if best is not None:
+                    _, pt, heading, joint = best
+                    x, z = pt[0], pt[2]
+                    base = pt[1] - joint[1]
+                else:
+                    x, z = line.at(s_end)
+                    heading = line.heading(s_end) + (0.0 if inward > 0 else 180.0)
+                    base = float(np.asarray(heights.at(np.array([x]), np.array([z])))[0])
+                    stats["on_line"] += 1
+                if not (0.0 <= x <= bounds[0] and 0.0 <= z <= bounds[1]):
+                    stats["off_terrain"] += 1
+                    continue
+                ground = float(np.asarray(heights.at(np.array([x]), np.array([z])))[0])
+                portals.append({
+                    "key": RAIL_PORTAL.key, "path": RAIL_PORTAL.path, "guid": RAIL_PORTAL.guid,
+                    "cls": RAIL_PORTAL.cls, "coords": (x, base, z), "ground": ground,
+                    "yaw": round(heading % 360.0, 3), "line": li, "s": round(s_end, 1),
+                })
+                stats["placed"] += 1
+    return portals, stats
+
+
+def _joints(run: list[dict]) -> list[dict]:
+    """Every joint of a run: rail point (x, y, z), heading, station, and
+    whether a mast may stand there."""
+    out = []
+    for k in range(len(run) + 1):
+        before = run[k - 1] if k > 0 else None
+        after = run[k] if k < len(run) else None
+        if after is not None:
+            pt, h, st = after["start3"], after["heading0"], after["s"]
+        else:
+            pt, h, st = before["end3"], before["heading1"], before["s1"]
+        keys = {e["key"] for e in (before, after) if e is not None}
+        bridge_inside = before is not None and after is not None and before["anchor"] == after["anchor"] == "bridge"
+        out.append({"pt": pt, "h": h, "s": st,
+                    "mast_ok": not bridge_inside and "crossing_25" not in keys})
+    return out
+
+
+def _centre(run: list[dict]) -> list[tuple[float, float]]:
+    """Points on the rail centre line of a run, a few per piece."""
+    pts = [(run[0]["start3"][0], run[0]["start3"][2])]
+    for e in run:
+        a = (e["start3"][0], e["start3"][2])
+        b = (e["end3"][0], e["end3"][2])
+        pts.extend(arc_points(a, e["heading0"], b, e["heading1"], k=8))
+    return pts
+
+
+def _mast_pose(joint: dict, heights):
+    """The mast that hangs its wires over ``joint``: (origin (x, y, z),
+    yaw), standing on the built ground beside the track."""
+    import numpy as np
+
+    sx = RAIL_MAST_SLOTS[0][0]
+    h = joint["h"]
+    dx, dz = _rot(h, -sx, 0.0)          # from the wire to the mast foot
+    x, z = joint["pt"][0] + dx, joint["pt"][2] + dz
+    y = float(np.asarray(heights.at(np.array([x]), np.array([z])))[0])
+    return (x, y, z), h
+
+
+def _slot(origin, yaw, slot):
+    wx, wz = _rot(yaw, slot[0], slot[2])
+    return (origin[0] + wx, origin[1] + slot[1], origin[2] + wz)
+
+
+def catenary(lines: list[TrackLine], entities: list[dict], heights, bounds) -> tuple[list[dict], list[dict], dict]:
+    """Masts and wires over the laid track of every line under a contact
+    line (``electrified=contact_line``). Masts stand at joints (never inside
+    a run of bridge spans, nor beside the crossing plates), at most
+    ``RAIL_MAST_MAX_SPACING_M`` apart and close enough that the straight
+    wire stays within ``RAIL_WIRE_MAX_OFFSET_M`` of the track. Returns
+    ``(masts, wires, stats)``."""
+    from shapely.geometry import LineString, Point
+
+    masts: list[dict] = []
+    wires: list[dict] = []
+    stats = {"masts": 0, "wire_spans": 0, "longest_span_m": 0.0}
+    for li, tl in enumerate(lines):
+        if not tl.electrified:
+            continue
+        for run in _line_runs(entities, li):
+            joints = _joints(run)
+            centre = LineString(_centre(run))
+            ok = [j["mast_ok"] and _in(j["s"], tl.electrified) for j in joints]
+            i = next((k for k, v in enumerate(ok) if v), None)
+            prev = None                  # (mast origin, yaw, joint index)
+            while i is not None:
+                origin, yaw = _mast_pose(joints[i], heights)
+                if not (0.0 <= origin[0] <= bounds[0] and 0.0 <= origin[2] <= bounds[1]):
+                    prev = None
+                else:
+                    masts.append({"key": RAIL_MAST.key, "path": RAIL_MAST.path, "guid": RAIL_MAST.guid,
+                                  "cls": RAIL_MAST.cls, "coords": origin, "ground": origin[1],
+                                  "yaw": round(yaw % 360.0, 3), "line": li, "s": round(joints[i]["s"], 1)})
+                    if prev is not None:
+                        a = [_slot(prev[0], prev[1], sl) for sl in RAIL_MAST_SLOTS]
+                        b = [_slot(origin, yaw, sl) for sl in RAIL_MAST_SLOTS]
+                        wires.append({"coords": a[0], "cables": [
+                            (tuple(p - q for p, q in zip(a[k], a[0])), tuple(p - q for p, q in zip(b[k], a[0])))
+                            for k in range(len(RAIL_MAST_SLOTS))], "line": li})
+                        stats["wire_spans"] += 1
+                        stats["longest_span_m"] = max(stats["longest_span_m"], round(math.dist(
+                            (a[0][0], a[0][2]), (b[0][0], b[0][2])), 1))
+                    prev = (origin, yaw, i)
+                # The farthest next joint the wire can reach.
+                nxt = None
+                for k in range(i + 1, len(joints)):
+                    if not _in(joints[k]["s"], tl.electrified):
+                        break
+                    if not ok[k]:
+                        continue
+                    p, q = joints[i]["pt"], joints[k]["pt"]
+                    span = math.dist((p[0], p[2]), (q[0], q[2]))
+                    if span > RAIL_MAST_MAX_SPACING_M and nxt is not None:
+                        break
+                    chord = LineString([(p[0], p[2]), (q[0], q[2])])
+                    s_a = centre.project(Point(p[0], p[2]))
+                    s_b = centre.project(Point(q[0], q[2]))
+                    n = max(2, int((s_b - s_a) / 2.0))
+                    off = max(chord.distance(centre.interpolate(s_a + (s_b - s_a) * t / n)) for t in range(n + 1))
+                    if off > RAIL_WIRE_MAX_OFFSET_M and nxt is not None:
+                        break
+                    nxt = k
+                    if span > RAIL_MAST_MAX_SPACING_M or off > RAIL_WIRE_MAX_OFFSET_M:
+                        break        # the next joint itself is past the limit: take it anyway
+                if nxt is None:
+                    # No wire on from here: start again at the next joint a
+                    # mast may stand on (after a stretch with no contact line).
+                    prev = None
+                    nxt = next((k for k in range(i + 1, len(joints)) if ok[k]), None)
+                i = nxt
+    stats["masts"] = len(masts)
+    return masts, wires, stats
+
+
+def disused_ruins(railways: Optional[dict], transformer, heights, bounds) -> list[dict]:
+    """Base-game ruined track along every ``railway=disused`` way: 20 m
+    pieces laid as chords of the line, each on the built ground."""
+    import numpy as np
+    from shapely.geometry import LineString, MultiLineString, box
+    from shapely.ops import linemerge
+
+    from config.rail_track import RUIN_PIECE, RUIN_PIECE_LENGTH_M
+
+    local = []
+    for f in (railways or {}).get("features") or []:
+        props = f.get("properties") or {}
+        if props.get("railway") != "disused" or _structure(props):
+            continue
+        if (f.get("geometry") or {}).get("type") != "LineString":
+            continue
+        c = np.asarray([p[:2] for p in f["geometry"]["coordinates"]], dtype=np.float64)
+        x, z = transformer.wgs84_to_local_arrays(c[:, 0], c[:, 1])
+        ls = LineString(list(zip(x.tolist(), z.tolist())))
+        if ls.length > 0:
+            local.append(ls)
+    if not local:
+        return []
+    merged = linemerge(MultiLineString(local)) if len(local) > 1 else local[0]
+    terrain = box(_EDGE_M, _EDGE_M, float(bounds[0]) - _EDGE_M, float(bounds[1]) - _EDGE_M)
+    out = []
+    for li, part in enumerate(getattr(merged, "geoms", [merged])):
+        clipped = part.intersection(terrain)
+        for geom in getattr(clipped, "geoms", [clipped]):
+            if geom.geom_type != "LineString" or geom.length < RUIN_PIECE_LENGTH_M:
+                continue
+            n = int(geom.length // RUIN_PIECE_LENGTH_M)
+            s0 = (geom.length - n * RUIN_PIECE_LENGTH_M) / 2.0
+            for k in range(n):
+                a = geom.interpolate(s0 + k * RUIN_PIECE_LENGTH_M)
+                b = geom.interpolate(s0 + (k + 1) * RUIN_PIECE_LENGTH_M)
+                g = np.asarray(heights.at(np.array([a.x, (a.x + b.x) / 2, b.x]),
+                                          np.array([a.y, (a.y + b.y) / 2, b.y])), dtype=float)
+                yaw = math.degrees(math.atan2(b.x - a.x, b.y - a.y))
+                pitch = math.degrees(math.atan2(g[2] - g[0], RUIN_PIECE_LENGTH_M))
+                out.append({"key": RUIN_PIECE.key, "path": RUIN_PIECE.path, "guid": RUIN_PIECE.guid,
+                            "cls": RUIN_PIECE.cls, "coords": ((a.x + b.x) / 2, float(g.mean()), (a.y + b.y) / 2),
+                            "ground": float(g[1]), "yaw": round(yaw % 360.0, 3), "pitch": round(pitch, 3),
+                            "line": li, "s": round(s0 + k * RUIN_PIECE_LENGTH_M, 1)})
+    return out
+
+
+# ---------------------------------------------------------------------------
 # All of it
 # ---------------------------------------------------------------------------
 
@@ -687,6 +975,12 @@ def plan_track(railways, transformer, crossings_wgs84, heights, bounds) -> dict:
     tracks = [chain_line(tl) for tl in lines]
     doubled = drop_double_track(tracks)
     entities, seat_stats = seat(tracks, heights, bounds) if heights is not None else ([], {})
+    portals, portal_stats = tunnel_portals(lines, entities, heights, bounds) if heights is not None else ([], {})
+    masts, wires, wire_stats = catenary(lines, entities, heights, bounds) if heights is not None else ([], [], {})
+    from config import rail_track as cfg
+
+    ruins = (disused_ruins(railways, transformer, heights, bounds)
+             if heights is not None and cfg.RAIL_DISUSED_TRACK == "ruin" else [])
     errs = np.asarray([e["error_m"] for e in entities if e["anchor"] is None]) if entities else np.zeros(0)
     by_key: dict[str, int] = {}
     for e in entities:
@@ -713,6 +1007,8 @@ def plan_track(railways, transformer, crossings_wgs84, heights, bounds) -> dict:
             "spans_laid": by_key.get(RAIL_BRIDGE_KEY, 0),
         },
         "tunnels": sum(len(tl.tunnels) for tl in lines),
+        "portals": portal_stats,
+        "catenary": {"electrified_lines": sum(1 for tl in lines if tl.electrified), **wire_stats},
         "double_track_pieces_dropped": doubled,
         "gaps": dict(sorted(gaps.items())),
         "error_m": {
@@ -722,4 +1018,6 @@ def plan_track(railways, transformer, crossings_wgs84, heights, bounds) -> dict:
         },
         **seat_stats,
     }
-    return {"entities": entities, "summary": summary}
+    summary["disused_ruins"] = len(ruins)
+    return {"entities": entities, "portals": portals, "masts": masts, "wires": wires, "ruins": ruins,
+            "summary": summary}

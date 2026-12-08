@@ -586,3 +586,147 @@ class TestTheSwitch:
         else:
             assert widths == {4.5}
             assert layer is None and RER_ADDON_GUID not in gen._generate_gproj()
+
+
+# ---------------------------------------------------------------------------
+# Phase 3 (#357): tunnel portals and catenary
+# ---------------------------------------------------------------------------
+
+def _tunnel_line(transformer, a=900.0, b=1100.0, **tags):
+    return (_straight(transformer, x0=100.0, x1=a, **tags),
+            _straight(transformer, x0=a, x1=b, tunnel="yes", **tags),
+            _straight(transformer, x0=b, x1=1900.0, **tags))
+
+
+class TestPortals:
+    def test_a_portal_at_each_end_facing_into_the_tunnel(self, transformer):
+        out = _plan(transformer, *_tunnel_line(transformer))
+        portals = sorted(out["portals"], key=lambda p: p["coords"][0])
+        assert len(portals) == 2 and out["summary"]["portals"]["placed"] == 2
+        west, east = portals
+        # Into the tunnel: the west one faces east (+x, bearing 90), the east one west.
+        assert abs(west["yaw"] - 90.0) < 3.0 and abs(east["yaw"] - 270.0) < 3.0
+        assert 885.0 <= west["coords"][0] <= 915.0 and 1085.0 <= east["coords"][0] <= 1115.0
+        # Its mouth is on the end of the track: a piece joint, at the bed.
+        ends = [e["end3"] for e in out["entities"]] + [e["start3"] for e in out["entities"]]
+        for p in portals:
+            assert min(math.dist((p["coords"][0], p["coords"][2]), (q[0], q[2])) for q in ends) < 0.01
+            assert abs(p["coords"][1] - 40.0) < 0.05 and p["ground"] == pytest.approx(40.0, abs=0.01)
+
+    def test_a_tunnel_of_several_ways_is_one_tunnel(self, transformer):
+        west, _, east = _tunnel_line(transformer)
+        t1 = _straight(transformer, x0=900.0, x1=1000.0, tunnel="yes")
+        t2 = _straight(transformer, x0=1000.0, x1=1100.0, tunnel="yes")
+        out = _plan(transformer, west, t1, t2, east)
+        assert out["summary"]["tunnels"] == 1 and len(out["portals"]) == 2
+
+    def test_a_tunnel_that_leaves_the_terrain_gets_one_portal(self, transformer):
+        inside = _straight(transformer, x0=100.0, x1=1800.0)
+        tunnel = _straight(transformer, x0=1800.0, x1=2300.0, tunnel="yes")
+        out = _plan(transformer, inside, tunnel)
+        assert len(out["portals"]) == 1 and abs(out["portals"][0]["yaw"] - 90.0) < 3.0
+
+    def test_no_tunnel_no_portal(self, transformer):
+        out = _plan(transformer, _straight(transformer))
+        assert out["portals"] == [] and out["summary"]["portals"]["tunnel_ends"] == 0
+
+
+def _wire_points(w):
+    x, y, z = w["coords"]
+    return [((x + a[0], y + a[1], z + a[2]), (x + b[0], y + b[1], z + b[2])) for a, b in w["cables"]]
+
+
+class TestCatenary:
+    def test_masts_beside_and_wires_over_the_track(self, transformer):
+        out = _plan(transformer, _straight(transformer, electrified="contact_line"))
+        masts, wires = out["masts"], out["wires"]
+        assert len(masts) >= 25 and len(wires) == len(masts) - 1
+        for m in masts:
+            assert abs(abs(m["coords"][2] - 1000.0) - 2.95) < 0.05     # beside the track
+        xs = sorted(m["coords"][0] for m in masts)
+        assert max(b - a for a, b in zip(xs, xs[1:])) <= 60.0 + 1e-6
+        rail_top = 40.0 + RAIL_PIECES["straight_25"].start[1]
+        for w in wires:
+            (a_up, b_up), (a_lo, b_lo) = _wire_points(w)
+            for p in (a_up, b_up, a_lo, b_lo):
+                assert abs(p[2] - 1000.0) < 0.05                     # over the centre
+            assert a_lo[1] - rail_top == pytest.approx(5.91 - 0.752, abs=0.05)
+            assert a_up[1] - a_lo[1] == pytest.approx(1.71, abs=0.01)
+
+    def test_no_contact_line_no_catenary(self, transformer):
+        out = _plan(transformer, _straight(transformer))
+        assert out["masts"] == [] and out["wires"] == []
+        out = _plan(transformer, _straight(transformer, electrified="no"))
+        assert out["masts"] == []
+
+    def test_on_a_curve_the_wire_follows_the_track(self, transformer):
+        centre, radius = (1000.0, 600.0), 400.0
+        out = _plan(transformer, _arc(transformer, radius=radius, centre=centre, electrified="contact_line"))
+        assert out["wires"]
+        for w in out["wires"]:
+            (a, b), _ = _wire_points(w)
+            mid = ((a[0] + b[0]) / 2, (a[2] + b[2]) / 2)
+            # The track lies up to 1.5 m off the OSM arc, the wire 0.4 m off the track.
+            assert abs(math.dist(mid, centre) - radius) < 1.5 + 0.4 + 0.1
+            assert math.dist((a[0], a[2]), (b[0], b[2])) <= 60.0 + 1e-6
+
+    def test_no_mast_inside_a_bridge_or_beside_the_plates(self, transformer):
+        west = _straight(transformer, x0=100.0, x1=900.0, electrified="contact_line")
+        bridge = _straight(transformer, x0=900.0, x1=1000.0, bridge="yes", electrified="contact_line")
+        east = _straight(transformer, x0=1000.0, x1=1900.0, electrified="contact_line")
+        crossing = list(transformer.local_to_wgs84(1503.0, 1000.0))
+        out = _plan(transformer, west, bridge, east, crossings=[crossing])
+        spans = [e for e in out["entities"] if e["anchor"] == "bridge"]
+        lo = min(min(e["start3"][0], e["end3"][0]) for e in spans)
+        hi = max(max(e["start3"][0], e["end3"][0]) for e in spans)
+        plate = next(e for e in out["entities"] if e["key"] == "crossing_25")
+        p0, p1 = sorted((plate["start3"][0], plate["end3"][0]))
+        for m in out["masts"]:
+            assert not lo + 0.5 < m["coords"][0] < hi - 0.5
+            assert not p0 - 0.5 < m["coords"][0] < p1 + 0.5
+
+    def test_only_the_electrified_part_is_wired(self, transformer):
+        wired = _straight(transformer, x0=100.0, x1=1000.0, electrified="contact_line")
+        bare = _straight(transformer, x0=1000.0, x1=1900.0)
+        out = _plan(transformer, wired, bare)
+        assert out["masts"] and max(m["coords"][0] for m in out["masts"]) <= 1000.0 + 41.0
+
+
+class TestPhase3Layer:
+    def test_portals_masts_and_wires_are_written_and_need_the_mod(self, transformer):
+        gen = _generator(transformer, _fc(*_tunnel_line(transformer, electrified="contact_line")))
+        layer = gen._generate_railways_layer()
+        res = gen.rail_track_result
+        assert res["portals"] and res["masts"] and res["wires"]
+        assert layer.count('SCR_DestructibleBuildingEntity : "{25C8430C9EFB0CA9}Prefabs/Structures/Infrastructure/'
+                           'Rail/Other/RailwayTunnelPortal/RailwayTunnelPortal.et"') == len(res["portals"])
+        assert layer.count('SCR_PowerPole : "{173EC5AC86761994}Prefabs/Structures/Infrastructure/Rail/Other/'
+                           'Catenary/Catenary_01_SingleNew.et"') == len(res["masts"])
+        assert layer.count("PowerlineEntity {") == len(res["wires"])
+        assert layer.count("{E04805CCCB109E42}Assets/Structures/Infrastructure/Power/Powerlines/data/"
+                           "Catenary_01_wire.emat") == len(res["wires"])
+        # Portals and masts carry RELATIVE_Y: written at their height above the ground.
+        p = res["portals"][0]
+        assert f" coords {p['coords'][0]:.3f} {p['coords'][1] - p['ground']:.3f} {p['coords'][2]:.3f}" in layer
+        assert f" angleY {p['yaw']:.3f}" in layer
+        assert gen.rer_entity_count == (len(res["entities"]) + len(res["portals"])
+                                        + len(res["masts"]) + len(res["wires"]))
+        assert gen.object_pack_dependencies()[0]["rail_objects"] == gen.rer_entity_count
+
+    def test_the_switch_off_writes_none_of_it(self, transformer):
+        gen = _generator(transformer, _fc(*_tunnel_line(transformer, electrified="contact_line")), track=False)
+        assert gen._generate_railways_layer() is None
+        assert gen.rer_entity_count == 0 and gen.object_pack_dependencies() == []
+        assert RER_ADDON_GUID not in gen._generate_gproj()
+
+
+class TestBeam:
+    @pytest.mark.parametrize("x", [1403.0, 1603.0, 1803.0])
+    def test_a_crossing_far_down_the_line_is_laid(self, transformer, x):
+        """v1.29.0 missed every crossing more than ~1.3 km from the chain's
+        start on a straight line: the beam held copies of one state (the
+        same pieces in another order) and none reached the plates' window."""
+        crossing = list(transformer.local_to_wgs84(x, 1000.0))
+        out = _plan(transformer, _straight(transformer), crossings=[crossing])
+        assert out["summary"]["level_crossings"] == {"on_main_lines": 1, "laid": 1}
+        assert "crossing_missed" not in out["summary"]["gaps"]
