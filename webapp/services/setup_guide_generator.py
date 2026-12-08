@@ -42,6 +42,7 @@ from config.enfusion import (
     DEFAULT_ADDON_DIR,
     MANDATORY_BOOTSTRAP_KEYS,
     SCENARIO_WORLD_PREFIX,
+    NAVMESH_DEFAULT_MAP_MAX_Y,
     navmesh_map_max_y,
     WORLD_PREFABS,
     resolve_ambient_prefab,
@@ -336,6 +337,7 @@ class SetupGuideGenerator:
             self._phase_roads(),
             self._phase_vegetation_water(),
             self._phase_testing(),
+            self._phase_navmesh(),
             self._known_limitations(),
             self._appendix_files(),
             self._appendix_parameters(),
@@ -616,7 +618,7 @@ If anything in this section is unclear, the step-by-step phases below have the l
 | **Estimated Setup Time** | ~20-30 minutes |"""
 
     def _quick_path(self) -> str:
-        """Compact 8-step summary for experienced World Editor creators."""
+        """Compact 9-step summary for experienced World Editor creators."""
         cell_size = self.hm.get("grid_cell_size_m", 2.0)
         height_scale = self.elev.get("dialog_height_scale", 0.03125)
 
@@ -632,6 +634,7 @@ If anything in this section is unclear, the step-by-step phases below have the l
 6. **Import satellite**: `Sourcefiles/satellite_map.png` — turn **off** Linear Color Space → **File > Save World** → reopen
 7. **Roads**: each `SplineShapeEntity` in the `roads` layer needs a **RoadGeneratorEntity** child; prefab names are in `Reference/roads_reference.csv`
 8. **Play**: save, open `Worlds/{SCENARIO_WORLD_PREFIX}{self.map_name}.ent` (the Game Master scenario), press F5
+9. **Navmesh** (last, in the scenario): **Navmesh Tool** → `Generate` → Soldiers, BTRlike, LowRes → `Save Navmesh` → `Other`, into `Worlds/Navmeshes/` of this project (the dialog opens in the game folder) → name each file in `SCR_AIWorld`'s `NavmeshFile`
 
 > Full step-by-step instructions with screenshots references start at **Phase 1** below."""
 
@@ -689,8 +692,8 @@ You should see this structure inside:
 > buildings. `{SCENARIO_WORLD_PREFIX}{self.map_name}.ent` is the **Game Master scenario**, a
 > sub-scene that loads the base world and adds the game mode and the AI world
 > (Bohemia's own layout: game modes never go in the base world). Do every phase
-> up to Phase 8 in `{self.map_name}.ent`. With the scenario open, anything you place
-> is saved into the scenario, not the base world.
+> up to Phase 8 in `{self.map_name}.ent`; the navmesh (Phase 9) is built in the scenario.
+> With the scenario open, anything you place is saved into the scenario, not the base world.
 
 > **Note**: The world does not contain a terrain yet — you will create it in the next phase.
 > You should see an empty world with sky and lighting. If you see error messages, check
@@ -1583,6 +1586,99 @@ the plot it leads to."""
 - [ ] Roads follow correct paths (if placed)
 - [ ] Sky, lighting, and fog look correct"""
 
+    def _navmesh_ceiling_note(self) -> str:
+        """The `MapMaxY` advice: printed only when this terrain needs the raise (#320)."""
+        max_ground = self.elev.get("max_elevation_m")
+        max_y = navmesh_map_max_y(max_ground)
+        if max_y == NAVMESH_DEFAULT_MAP_MAX_Y:
+            return ""
+        return f"""
+> **The navmesh ceiling is already raised.** The highest ground on this map is
+> {float(max_ground):.0f} m. The AI world prefab stops the navmesh at `MapMaxY {NAVMESH_DEFAULT_MAP_MAX_Y}`, so the
+> scenario's `SCR_AIWorld` already carries `MapMaxY {max_y}` on all three navmesh projects.
+> Leave it as it is. A navmesh built under the {NAVMESH_DEFAULT_MAP_MAX_Y} m ceiling has nothing above it, and AI
+> cannot walk on that ground.
+"""
+
+    def _phase_navmesh(self) -> str:
+        scenario = f"{SCENARIO_WORLD_PREFIX}{self.map_name}"
+        return f"""## Phase 9: AI Navmesh (build it last)
+
+AI can only move where a navmesh has been built. The ZIP cannot carry one, because Workbench
+builds it from the finished map. Without it the map loads and plays, but AI stands still.
+
+> The labels below were read off the running Navmesh Tool on **Arma Reforger Tools 1.9.0.42**.
+
+### Step 9.1: Build last, in the scenario
+
+1. First finish everything that changes where one can walk: roads, buildings, trees and terrain edits.
+   The navmesh is static. **Build it again after any later edit of that kind.**
+2. Open **`Worlds/{scenario}.ent`**, the Game Master scenario. Its `default` layer holds the
+   `SCR_AIWorld` the navmesh belongs to. It has three navmesh projects: **Soldiers**, **BTRlike**
+   (vehicles) and **LowRes**.
+{self._navmesh_ceiling_note()}
+### Step 9.2: Build and save each of the three navmeshes
+
+1. Click the **Navmesh Tool** toggle on the World Editor toolbar. A panel opens with `Vertical Offset`,
+   `Navmesh`, `Show`, the tabs `Generate` / `View`, and the buttons `Generate`,
+   `Stop Generation` and `Save Navmesh`.
+2. Click **Generate**. A dialog titled **Connect** asks for `Navmesh types:`. Pick **Soldiers**
+   and click **OK**. This choice decides what is built; the `Navmesh` list in the panel only
+   decides what is shown.
+3. A dialog titled **Generator area** follows (tabs `Index` / `Position`, `From` / `To`,
+   `Tile x:` / `Tile y:`). It is already filled in with the whole map. Click **OK** to start.
+4. Progress shows as `n / N (ETA: …)`. The log reports `Generation starts on area: …`, and
+   `Generation finished! Total time: …` when it is done.
+5. Click **Save Navmesh**. A dialog titled **Choose Navmesh** opens. Its list stays empty until a navmesh
+   file exists. Click **Other**.
+6. A save dialog titled `Choose navmesh` opens (type `Navmesh files (*.nmn)`).
+   **It starts in the game's own `addons/data` folder, not in this project**, so pressing Save
+   there writes into the game install. Instead, browse to
+   `{DEFAULT_ADDON_DIR}\\{self.map_name}\\Worlds\\`, create a `Navmeshes` folder there and save into it.
+   Bohemia's scenarios name their three files `X.nmn`, `X_vehicles.nmn` and `X_LowRes.nmn`:
+
+   | Navmesh type | Save as |
+   |---|---|
+   | Soldiers | `Worlds/Navmeshes/{scenario}.nmn` |
+   | BTRlike | `Worlds/Navmeshes/{scenario}_vehicles.nmn` |
+   | LowRes | `Worlds/Navmeshes/{scenario}_LowRes.nmn` |
+
+7. Repeat steps 2 to 6 for **BTRlike** and **LowRes**.
+
+Each save writes `X.nmn`, `X.nmn.meta` and a folder `.NavData/X/` next to them. Keep all three.
+
+### Step 9.3: Name the files in `SCR_AIWorld`
+
+**Saving changes no world or layer file**, so the map does not use the navmesh yet.
+
+1. In `Worlds/{scenario}.ent`, select **`SCR_AIWorld`** in the `default` layer.
+2. Its components include three `NavmeshWorldComponent`s, one per navmesh project (Soldiers,
+   BTRlike, LowRes). In each one, set `NavmeshFile` to the `.nmn` you saved for that project.
+   These are the names as the layer file stores them.
+3. **File > Save World**.
+
+To check, read the log when the scenario opens.
+`No navmesh file specified! Will initialize empty navmesh world.` means a project still has no
+file named, and AI that uses it will not move. Nothing else tells you.
+
+### What to expect
+
+Measured on a generated 2 048 x 2 048 m map (2 496 roads, 1 772 buildings, **no trees**),
+on 12 cores, with peak memory at 2.8 GB:
+
+| Navmesh | Tiles | Time | Size |
+|---|---|---|---|
+| LowRes | 100 | 2 s | 0.1 MB |
+| BTRlike | 7 225 | 19 s | 12.8 MB |
+| Soldiers | 7 225 | 1 min 36 s | 26.0 MB |
+
+**Larger maps and maps with trees are not measured.** Time and size grow at least with the
+area, so expect a long build on a big map.
+
+> **Not checked yet:** whether a packed or published addon includes the `.NavData` folders,
+> whether AI moves in play mode on a generated map, and whether **Generator area** can rebuild
+> part of a map after an edit."""
+
     def _known_limitations(self) -> str:
         crs = self.input_data.get("crs", "Unknown")
         countries = self.input_data.get("countries", [])
@@ -1998,7 +2094,7 @@ Once your basic terrain is set up, consider:
 
 1. {self._vegetation_next_step()}
 2. **Building placement**: Reference `features.json` for building locations and types
-3. **NavMesh generation**: Required for AI pathfinding. Build it last, with `{SCENARIO_WORLD_PREFIX}{self.map_name}.ent` open (World Editor → **Navmesh Tool**), for the Soldiers, BTRlike and LowRes projects, and save each into this project, not the game folder the save dialog opens in. Then name the three files in the scenario's `SCR_AIWorld`. Its navmesh ceiling (`MapMaxY`) is already {navmesh_map_max_y(self.elev.get('max_elevation_m'))} m for this terrain. Rebuild after any edit that changes where one can walk.
+3. **NavMesh generation**: AI cannot move without it. Build it last, in the scenario: see **Phase 9**.
 4. **Additional detail**: Add power lines, fences, rocks, and other environmental objects
 5. **Lighting refinement**: Adjust sun angle, fog density, and time of day
 6. **Ocean setup**: If your terrain has coastline, configure ocean properties on the WorldEntity

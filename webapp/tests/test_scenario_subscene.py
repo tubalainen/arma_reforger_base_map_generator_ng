@@ -240,9 +240,78 @@ class TestManifestAndGuide:
         ).read_text(encoding="utf-8")
         assert "Worlds/GM_TestMap.ent" in guide
         assert "Game Master scenario" in guide
-        assert "(`MapMaxY`) is already 2000 m" in guide
+        assert "already carries `MapMaxY 2000`" in guide
         # The play step opens the scenario, not the base world.
         play = guide[guide.index("### Step 7.2: Play in Editor"):]
         play = play[: play.index("###", 5)]
         assert "GM_TestMap.ent" in play
         assert "empty stub" not in guide
+
+
+def _guide(tmp_path, max_elevation_m):
+    from services.setup_guide_generator import SetupGuideGenerator
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    return Path(
+        SetupGuideGenerator("TestMap", _metadata(max_elevation_m)).generate(tmp_path)
+    ).read_text(encoding="utf-8")
+
+
+def _section(text: str, heading: str) -> str:
+    start = text.index(heading)
+    end = text.find("\n## ", start + len(heading))
+    return text[start:] if end == -1 else text[start:end]
+
+
+class TestNavmeshGuide:
+    """#320: the guide carries the measured Navmesh Tool procedure."""
+
+    # Read off the running tool by UI Automation (Tools 1.9.0.42, issue #320).
+    TOOL_LABELS = (
+        "**Navmesh Tool**",
+        "`Generate`",
+        "`Stop Generation`",
+        "`Save Navmesh`",
+        "**Connect**",
+        "`Navmesh types:`",
+        "**Generator area**",
+        "**Choose Navmesh**",
+        "**Other**",
+        "`Choose navmesh`",
+        "`Navmesh files (*.nmn)`",
+        "`Generation finished! Total time: …`",
+        "`No navmesh file specified! Will initialize empty navmesh world.`",
+    )
+
+    def test_phase_9_is_after_testing_and_names_every_label(self, tmp_path):
+        guide = _guide(tmp_path, 100.0)
+        assert guide.index("## Phase 8:") < guide.index("## Phase 9: AI Navmesh")
+        phase = _section(guide, "## Phase 9: AI Navmesh")
+        for label in self.TOOL_LABELS:
+            assert label in phase, label
+        assert "Tools 1.9.0.42" in phase
+
+    def test_it_is_built_in_the_scenario_and_saved_into_the_project(self, tmp_path):
+        phase = _section(_guide(tmp_path, 100.0), "## Phase 9: AI Navmesh")
+        assert "`Worlds/GM_TestMap.ent`" in phase
+        # The save-folder trap, and where the three files go instead.
+        assert "game's own `addons/data` folder" in phase
+        for name in ("GM_TestMap.nmn", "GM_TestMap_vehicles.nmn", "GM_TestMap_LowRes.nmn"):
+            assert f"`Worlds/Navmeshes/{name}`" in phase
+        # The wiring and the rebuild rule.
+        assert "`NavmeshFile`" in phase and "`SCR_AIWorld`" in phase
+        assert "Build it again" in phase
+        # Measured figures, and the honest limit.
+        assert "1 min 36 s" in phase
+        assert "not measured" in phase
+
+    def test_ceiling_advice_only_where_the_ground_needs_it(self, tmp_path):
+        low = _section(_guide(tmp_path / "low", 100.0), "## Phase 9: AI Navmesh")
+        high = _section(_guide(tmp_path / "high", 1843.0), "## Phase 9: AI Navmesh")
+        assert "MapMaxY" not in low
+        assert "already carries `MapMaxY 2000`" in high
+        assert "1843 m" in high
+
+    def test_appendix_points_to_the_phase(self, tmp_path):
+        appendix = _section(_guide(tmp_path, 100.0), "## Appendix E")
+        assert "**Phase 9**" in appendix
+        assert "World Editor tools" not in appendix
