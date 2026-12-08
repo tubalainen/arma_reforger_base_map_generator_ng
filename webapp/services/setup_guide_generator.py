@@ -552,6 +552,7 @@ Import order is in `surface_assignments.json` (`surface_import_order`). Per Atla
 {self._vegetation_quick_line()}
 - `water.layer` — closed splines for lakes (`Lake_<name|quadrant>_NNN`), open splines for rivers. Drag a `LG_*.et` (lakes) / `R_RiverMedium_01.et` (rivers) per spline, or populate `webapp/config/lakes.py::KNOWN_LAKE_PREFABS`.
 - `buildings.layer` — every OSM building footprint is **already placed** as a stock Reforger prefab (`House_Village_E_1I01`, `ChurchSmall_E_01`, etc.). Buildings whose centroid landed on an asphalt road have been dropped (L12 de-conflict). Override per-category in `webapp/config/buildings.py::KNOWN_BUILDING_PREFABS`.
+- `props.layer` — road signs from the SFP Objects pack on Swedish maps, where OSM marks a stop, a level crossing, a marked pedestrian crossing or a change of speed limit. Empty on other maps.{self._road_signs_note()}
 
 ### Files you'll actually touch
 
@@ -1561,6 +1562,19 @@ larger OSM footprint; the kept ones are placed exactly as before. Drag in a
 prefab by hand where you want a gap filled.
 """
 
+    def _road_signs_note(self) -> str:
+        """What props.layer holds (#311)."""
+        counts = self.metadata.get("road_signs") or {}
+        total = sum(counts.values())
+        if not total:
+            return ""
+        parts = ", ".join(f"{n} {kind}" for kind, n in sorted(counts.items()))
+        return (
+            f" This map has **{total}** ({parts}). Only what OpenStreetMap "
+            "marks is signed: the pack has no place-name sign and no give-way "
+            "triangle, so town names and `highway=give_way` are not."
+        )
+
     def _building_pads_note(self) -> str:
         """How much ground was moved to seat buildings (#309)."""
         pads = self.elev.get("building_pads") or {}
@@ -1779,6 +1793,7 @@ area, so expect a long build on a big map.
 | `Worlds/{self.map_name}_Layers/vegetation.layer` | {self._vegetation_file_note()} |
 | `Worlds/{self.map_name}_Layers/water.layer` | Placeholder for water entities |
 | `Worlds/{self.map_name}_Layers/buildings.layer` | OSM-detected building entities |
+| `Worlds/{self.map_name}_Layers/props.layer` | Road signs (Swedish maps with the SFP Objects pack) |
 | `Worlds/{SCENARIO_WORLD_PREFIX}{self.map_name}.ent` | Game Master scenario: a sub-scene of the base world |
 | `Worlds/{SCENARIO_WORLD_PREFIX}{self.map_name}_Layers/default.layer` | Game mode, AI world (navmesh), perception manager, map |
 | `Missions/{self.map_name}.conf` | Mission header — names the scenario, so it is listed in the game |

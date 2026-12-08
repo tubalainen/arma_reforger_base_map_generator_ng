@@ -160,7 +160,7 @@ class TestGeneratorBanner:
         gen = _make_gen()
         files = gen.generate_all(tmp_path)
         for key in ("default.layer", "managers.layer", "buildings.layer",
-                    "roads.layer", "vegetation.layer", "water.layer",
+                    "roads.layer", "vegetation.layer", "water.layer", "props.layer",
                     "world.ent", "scenario.ent", "scenario.default.layer",
                     "addon.gproj"):
             content = Path(files[key]).read_text(encoding="utf-8")

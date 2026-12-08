@@ -1230,3 +1230,72 @@ async def fetch_all_features(bbox: dict, job=None, country: Optional[str] = None
         )
 
     return result
+
+
+# ---------------------------------------------------------------------------
+# Road signs (issue #311): point data, fetched on its own
+# ---------------------------------------------------------------------------
+# Kept apart from the feature categories above: a sign needs the nodes the
+# roads are made of (where a stop or a level crossing is, where one speed
+# limit meets another), which the GeoJSON of those categories drops. One
+# query, asked only for maps that place signs.
+
+SIGN_ROAD_VALUES = (
+    "motorway|trunk|primary|secondary|tertiary|unclassified|residential|"
+    "living_street|motorway_link|trunk_link|primary_link|secondary_link|"
+    "tertiary_link|service"
+)
+
+
+def build_sign_query(bbox: dict, timeout: int = None) -> str:
+    """The Overpass query for ``fetch_road_sign_points``."""
+    budget = timeout if timeout is not None else OVERPASS_TIMEOUT
+    roads = f'["highway"~"^({SIGN_ROAD_VALUES})$"]'
+    return f"""
+    [out:json][timeout:{budget}][bbox:{_bbox_to_overpass(bbox)}];
+    (
+      node["highway"="stop"];
+      node["railway"="level_crossing"];
+      node["highway"="crossing"];
+    )->.signs;
+    .signs out body;
+    (
+      way(bn.signs){roads};
+      way{roads}["maxspeed"];
+    );
+    out body geom;
+    """
+
+
+async def fetch_road_sign_points(bbox: dict, job=None, endpoints=None) -> Optional[dict]:
+    """Stops, level crossings, pedestrian crossings and the roads through
+    them, plus every road way that carries ``maxspeed``.
+
+    Returns ``{"nodes": [...], "ways": [...]}``: a node is
+    ``{"id", "lon", "lat", "tags"}``, a way ``{"id", "tags", "nodes",
+    "coords"}`` with ``coords[i]`` the ``[lon, lat]`` of ``nodes[i]``.
+    ``None`` when every mirror failed: like every service failure, the caller
+    goes on without signs.
+    """
+    query = build_sign_query(bbox)
+    logger.info(f"Fetching road sign points from Overpass API (bbox: {_bbox_to_overpass(bbox)})...")
+    result = await _run_overpass_query(
+        query, job=job, endpoints=endpoints, query_type="road sign points",
+    )
+    if not result or "elements" not in result:
+        logger.warning("No road sign data returned from Overpass API; no signs are placed")
+        return None
+    nodes, ways = [], []
+    for elem in result["elements"]:
+        if elem.get("type") == "node" and "lat" in elem:
+            nodes.append({"id": elem["id"], "lon": float(elem["lon"]),
+                          "lat": float(elem["lat"]), "tags": elem.get("tags", {})})
+        elif elem.get("type") == "way":
+            ids, geometry = elem.get("nodes") or [], elem.get("geometry") or []
+            if len(ids) < 2 or len(ids) != len(geometry):
+                continue
+            ways.append({
+                "id": elem["id"], "tags": elem.get("tags", {}), "nodes": list(ids),
+                "coords": [[float(p["lon"]), float(p["lat"])] for p in geometry],
+            })
+    return {"nodes": nodes, "ways": ways}
