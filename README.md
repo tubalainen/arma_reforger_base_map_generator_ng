@@ -101,8 +101,8 @@ The ZIP is a pre-configured Enfusion project. The high-level workflow:
 4. Batch-import the `surface_*.png` masks via Terrain Tools → Import Surface Mask
 5. Import `satellite_map.png` as the satellite texture overlay
 6. Drag a Lake Generator (`LG_*`) onto each lake spline. Every road spline already carries its
-   road generator, but a generator loads empty: the road surface is built when Workbench rebuilds
-   it (see the guide, Phase 6). The forests are already planted and stand on the ground once the
+   road generator with the road built under it, so the roads are there when the map opens (see
+   the guide, Phase 6). The forests are already planted and stand on the ground once the
    heightmap is imported and the world saved and reopened (see the guide, Phase 7)
 
 The **`SETUP_GUIDE.md` inside the ZIP** has exact steps with pre-computed values for your

@@ -1,5 +1,8 @@
 """Road classification tables for Enfusion (Atlas 2 alignment, v1.4.0)."""
 
+import hashlib
+import math
+
 from config.enfusion import ROAD_PREFAB_BASE
 
 # Country-specific road surface inference rules
@@ -193,6 +196,56 @@ def road_generator_child(prefab_name: str) -> tuple[str, str, str] | None:
     if guid is None or fq is None:
         return None
     return ROAD_GENERATOR_CLASS, guid, fq.split("}", 1)[1]
+
+
+# #353: the built road, written under its generator as Workbench saves it after
+# a build (ENFUSION_CONTRACT 11.41). Each generator's base prefab
+# (Prefabs/WEGenerators/Roads/<sub>/<prefab>.et) holds one RoadEntity child; a
+# built road is saved as an override of that child, keyed by the child's ID,
+# and inherits its Material from it. Any other ID loads as a separate road
+# with no material (drawn with the editor's checker texture) and the generator
+# adds an empty child of its own. The first two ShapePoints keep the names of
+# the prefab child's two points, as the engine's own save does.
+# Read from the 1.9.0.42 game data (data.pak); ID equal in every engine build.
+ROAD_ENTITY_CHILD: dict[str, tuple[str, tuple[str, str]]] = {
+    "RG_Road_Asphalt_E_01":            ("556C655491CDCD64", ("556C6554868CB1B0", "556C6554868CB0CE")),
+    "RG_Road_Asphalt_E_01_DashedLine": ("556C6556FAB8EA7A", ("556C6556BF2A9CBB", "556C6556BF2A9DE7")),
+    "RG_Road_Asphalt_E_01_Narrow":     ("556C6554AF23997E", ("556C6554868CB1B0", "556C6554868CB0CE")),
+    "RG_Road_Asphalt_E_02":            ("556C6C02C8F45A73", ("556C6C02BD077CFC", "556C6C02BD077389")),
+    "RG_Road_Asphalt_E_03":            ("556C655534397360", ("556C6556BF2A9CBB", "556C6556BF2A9DE7")),
+    "RG_Road_Cobblestone_01":          ("56F07CB2CD0F496C", ("56F07CB28583E030", "56F07CB28583FED6")),
+    "RG_Road_Dirt_01":                 ("523EAA80CAA6C6B5", ("52346539D885C296", "52346539D885C1A2")),
+    "RG_Road_Dirt_02":                 ("556C65569DF42CF7", ("556C65561A62B78A", "556C65561A62EBA9")),
+    "RG_Road_Forest_01":               ("55F85D16D1C7EB8E", ("556C65561A62B78A", "556C65561A62EBA9")),
+    "RG_TrailDirt_01":                 ("526283EEB3C31502", ("5256E6ED186CB7B5", "5256E6ED186CB58D")),
+    "RG_TrailGravel_01":               ("5262CB47BB2B3833", ("5256DA7852E4536F", "5256DA7852E450A5")),
+}
+
+
+def road_entity_lines(
+    prefab_name: str, positions: list[str], width_m: float, seed: str,
+) -> list[str] | None:
+    """The built road's lines, to go after the generator's own properties:
+    an anonymous child block with the ``RoadEntity`` in the form Workbench
+    saves (ENFUSION_CONTRACT 11.41). ``positions`` are the spline's points as
+    printed (``"x y z"``, relative to its first point). A later point equal to
+    the first is left out, as the engine's build does (a loop back to the
+    start); every other point is kept. ``None`` when the prefab's child is not
+    known: the generator is then written empty, to be built in Workbench."""
+    child = ROAD_ENTITY_CHILD.get(prefab_name)
+    if child is None or not positions or not math.isfinite(width_m) or width_m <= 0:
+        return None
+    child_id, first_names = child
+    kept = positions[:1] + [p for p in positions[1:] if p != positions[0]]
+    lines = ["{", " RoadEntity {", f'  ID "{child_id}"', "  SplinePoints {"]
+    for k, pos in enumerate(kept):
+        if k < len(first_names):
+            name = first_names[k]
+        else:
+            name = hashlib.sha256(f"{seed}|{k}".encode()).hexdigest()[:16].upper()
+        lines += [f'   ShapePoint "{{{name}}}" {{', f"    Position {pos}", "   }"]
+    lines += ["  }", "  IsClosedSpline 0", f"  Width {width_m:g}", " }", "}"]
+    return lines
 
 # Single source of truth for OSM highway → Enfusion road mapping.
 # Each row picks the closest Atlas 2 prefab for the OSM tag's typical

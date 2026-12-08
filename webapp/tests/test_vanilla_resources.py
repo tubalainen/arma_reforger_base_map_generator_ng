@@ -254,6 +254,27 @@ class TestAgainstInstalledGame:
             ":\n  " + "\n  ".join(problems)
         )
 
+    def test_road_child_ids_match_the_installed_game(self):
+        """#353: a built road is written as an override of its generator
+        prefab's RoadEntity child, keyed by that child's ID. A game update
+        that changes an ID would load every road without its material."""
+        from config.roads import ROAD_ENTITY_CHILD, fully_qualified_road_prefab
+
+        prefabs = {
+            name: fully_qualified_road_prefab(name).split("}", 1)[1]
+            for name in ROAD_ENTITY_CHILD
+        }
+        assert len(prefabs) == 11
+        game = vr.road_entity_children(GAME_DIR, prefabs)
+        wrong = {
+            name: (game[name], ROAD_ENTITY_CHILD[name])
+            for name in prefabs if game[name] != ROAD_ENTITY_CHILD[name]
+        }
+        assert not wrong, (
+            f"config.roads.ROAD_ENTITY_CHILD disagrees with Arma Reforger "
+            f"{vr.read_game_version(GAME_DIR)} (game, config): {wrong}"
+        )
+
     def test_snapshot_is_current(self, database):
         fresh = vr.build_snapshot(GAME_DIR)
         stored = vr.load_snapshot()

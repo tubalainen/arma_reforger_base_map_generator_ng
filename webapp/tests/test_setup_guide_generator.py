@@ -250,11 +250,38 @@ class TestRoadsPhaseGuide:
         assert "Phase 6: Roads (Skipped)" in guide
 
     @staticmethod
-    def _guide(generators, splines=12):
+    def _guide(generators, splines=12, built=None):
         from services.setup_guide_generator import SetupGuideGenerator
         meta = _metadata(["grass"], {"grass": {"percentage": 100.0}}, road_count=12)
         meta["road_generators"] = {"splines": splines, "generators": generators}
+        if built is not None:
+            meta["road_generators"]["roads_built"] = built
         return SetupGuideGenerator("TestMap", meta)
+
+    def test_roads_written_built_are_called_built(self):
+        """#353: every generator carries its road, so nothing is to build."""
+        gen = self._guide(12, built=12)
+        phase = gen._phase_roads()
+        assert "**The roads are built in the layer.**" in phase
+        assert "## Phase 6: Roads (generators and roads in place)" in phase
+        assert "### Step 5.2: Check the Roads" in phase
+        assert "with the road built under it" in gen._roads_overview_line()
+        assert "Nothing to build: the roads are already in `roads.layer`." in phase
+        assert '     ID "556C6556FAB8EA7A"' in phase
+        assert "A generator loads empty" not in phase
+        assert "A script that asks every generator to rebuild" not in phase
+        quick = gen._road_generator_quick_line()
+        assert "**with the road already built**" in quick
+        assert "loads empty" not in quick
+
+    def test_some_roads_written_built_name_the_rest(self):
+        gen = self._guide(12, built=9)
+        phase = gen._phase_roads()
+        assert "**9 of the 12 roads are built in the layer.**" in phase
+        assert "The other 3 generators were written without one" in phase
+        # The rest still need the rebuild, so its measurements stay.
+        assert "A script that asks every generator to rebuild" in phase
+        assert "The other 3 load empty" in gen._road_generator_quick_line()
 
     def test_generators_in_layer_are_counted_and_not_called_built(self):
         gen = self._guide(12)
@@ -263,7 +290,7 @@ class TestRoadsPhaseGuide:
         assert "A generator loads empty" in phase
         assert "### Step 5.2: Build the Roads" in phase
         assert "OnShapeChanged" in phase
-        assert "#353" in phase
+        assert "## Phase 6: Roads (generators in place, built in Workbench)" in phase
         # The old manual-attach procedure is gone, and so is the 4 % story.
         assert "Add Child Entity" not in phase
         assert "4%" not in phase

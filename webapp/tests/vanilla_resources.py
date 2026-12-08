@@ -329,6 +329,79 @@ def compare(references: dict[str, str | None], truth: dict[str, str]) -> list[st
     return problems
 
 
+def read_pak_files(game_dir: Path | str, wanted: set[str]) -> dict[str, bytes]:
+    """The base game's files at the ``wanted`` paths, read out of its
+    ``addons/data/*.pak`` (FORM/PAC1: a ``FILE`` chunk holds the tree; a dir
+    entry is ``u8 0, u8 len, name, u32 count``, a file entry ``u8 1, u8 len,
+    name, u32 offset, u32 csize, u32 usize`` and 12 more bytes; zlib when
+    ``csize != usize``). Read-only, standard library only."""
+    import mmap
+    import zlib
+
+    found: dict[str, bytes] = {}
+    for pak in sorted((Path(game_dir) / "addons" / "data").glob("*.pak")):
+        with open(pak, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as m:
+            off = 12
+            while m[off:off + 4] != b"FILE":
+                off += 8 + struct.unpack(">I", m[off + 4:off + 8])[0]
+            size = struct.unpack(">I", m[off + 4:off + 8])[0]
+            tree = m[off + 8:off + 8 + size]
+
+            def walk(p: int, prefix: str) -> int:
+                kind, n = tree[p], tree[p + 1]
+                name = tree[p + 2:p + 2 + n].decode("utf-8")
+                p += 2 + n
+                full = (prefix + "/" + name).lstrip("/") if name else prefix
+                if kind == 0:
+                    count = struct.unpack("<I", tree[p:p + 4])[0]
+                    p += 4
+                    for _ in range(count):
+                        p = walk(p, full)
+                    return p
+                o, cs, us = struct.unpack("<3I", tree[p:p + 12])
+                if full in wanted:
+                    data = m[o:o + cs]
+                    found[full] = data if cs == us else zlib.decompress(data)
+                return p + 24
+
+            walk(0, "")
+    return found
+
+
+def road_entity_children(game_dir: Path | str, prefabs: dict[str, str]) -> dict:
+    """For each road prefab (name -> its ``PrefabLibrary`` path), what the
+    game says about the RoadEntity child a built road overrides (#353):
+    ``(child ID, first two point names)`` from the ``Prefabs/WEGenerators``
+    base it inherits, or a problem string when the chain is not as measured
+    (the library prefab overriding the child, a missing file or child)."""
+    base = {
+        name: path.replace(
+            "PrefabLibrary/DefaultLibrary/Generators/", "Prefabs/WEGenerators/"
+        )
+        for name, path in prefabs.items()
+    }
+    files = read_pak_files(game_dir, set(prefabs.values()) | set(base.values()))
+    out: dict = {}
+    for name, path in prefabs.items():
+        lib, root = files.get(path), files.get(base[name])
+        if lib is None or root is None:
+            out[name] = f"missing in the game data: {path if lib is None else base[name]}"
+            continue
+        lib_text, root_text = lib.decode("utf-8"), root.decode("utf-8")
+        if "RoadEntity" in lib_text or base[name] not in lib_text:
+            out[name] = f"{path} no longer just inherits {base[name]}"
+            continue
+        at = root_text.find("RoadEntity {")
+        child = root_text[at:] if at >= 0 else ""
+        ident = re.search(r'ID "([0-9A-F]{16})"', child)
+        names = re.findall(r'ShapePoint "\{([0-9A-F]{16})\}"', child)
+        if not ident or len(names) < 2:
+            out[name] = f"{base[name]} has no RoadEntity child with an ID and two points"
+            continue
+        out[name] = (ident.group(1), tuple(names[:2]))
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Check config/ against an installed game's resource database."

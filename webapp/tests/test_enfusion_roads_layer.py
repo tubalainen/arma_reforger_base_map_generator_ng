@@ -159,12 +159,28 @@ class TestRoadsLayerSplineOnly:
             r'^  RoadGeneratorEntity : "(\{[0-9A-F]{16}\}[^"]+\.et)" \{$', out, re.M,
         )
         assert children == [fully_qualified_road_prefab(p) for p in prefabs]
-        # The anonymous child block sits after Points, inside the spline.
+        # The anonymous child block sits after Points, inside the spline, and
+        # (#353) carries the road built, in the form Workbench saves (§11.41).
         block = (
             ' }\n'
             ' {\n'
             f'  RoadGeneratorEntity : "{fully_qualified_road_prefab(prefabs[0])}" {{\n'
             '   coords 0.000 0.000 0.000\n'
+            '   {\n'
+            '    RoadEntity {\n'
+            '     ID "556C655491CDCD64"\n'
+            '     SplinePoints {\n'
+            '      ShapePoint "{556C6554868CB1B0}" {\n'
+            '       Position 0.000 0.000 0.000\n'
+            '      }\n'
+            '      ShapePoint "{556C6554868CB0CE}" {\n'
+            '       Position 1000.000 0.000 1000.000\n'
+            '      }\n'
+            '     }\n'
+            '     IsClosedSpline 0\n'
+            '     Width 12\n'
+            '    }\n'
+            '   }\n'
             '  }\n'
             ' }\n'
             '}'
@@ -172,19 +188,79 @@ class TestRoadsLayerSplineOnly:
         assert block in out
         assert gen.generator_children == {"RoadGeneratorEntity": 3}
         assert all(s["generator_in_layer"] for s in gen.road_splines)
+        assert all(s["road_in_layer"] for s in gen.road_splines)
         # What the guide is written from (metadata["road_generators"]).
-        assert gen.road_generator_summary() == {"splines": 3, "generators": 3}
+        assert gen.road_generator_summary() == {
+            "splines": 3, "generators": 3, "roads_built": 3,
+        }
         # Never the v1.1.0 form.
         assert "${" not in out
         assert "58D0FB3206B6F859" not in out
         assert "Prefabs/WEGenerators/Roads" not in out
 
-    def test_header_says_the_roads_are_not_built(self, make_generator):
+    def test_header_says_the_roads_are_built(self, make_generator):
         gen = make_generator([_road(0, "RG_Road_Asphalt_E_01")])
         out = gen._generate_roads_layer()
-        assert out.startswith("// Roads: 1 splines, 1 with a RoadGeneratorEntity.")
-        assert "THE ROADS ARE NOT BUILT IN THIS FILE" in out
-        assert "RoadEntity {" not in out
+        assert out.startswith(
+            "// Roads: 1 splines, 1 with a RoadGeneratorEntity,\n"
+            "// 1 of them with the road built (a RoadEntity under the generator).\n"
+        )
+        assert out.count("    RoadEntity {\n") == 1
+        assert "load empty" not in out
+
+    def test_a_generator_without_a_known_road_child_loads_empty(
+        self, make_generator, monkeypatch,
+    ):
+        """#353: a prefab whose RoadEntity child ID is not known keeps its
+        generator, written empty (a wrong ID loads a road with no material),
+        and the header, the spline and the summary say so."""
+        from config import roads
+
+        children = dict(roads.ROAD_ENTITY_CHILD)
+        del children["RG_TrailDirt_01"]
+        monkeypatch.setattr(roads, "ROAD_ENTITY_CHILD", children)
+        gen = make_generator([
+            _road(0, "RG_Road_Asphalt_E_01"),
+            _road(1, "RG_TrailDirt_01"),
+        ])
+        out = gen._generate_roads_layer()
+        # Presence first: the known one is built.
+        assert out.count("    RoadEntity {\n") == 1
+        assert out.count("  RoadGeneratorEntity : ") == 2
+        assert "// 1 generator(s) load empty" in out
+        flags = {s["prefab"]: s["road_in_layer"] for s in gen.road_splines}
+        assert flags == {"RG_Road_Asphalt_E_01": True, "RG_TrailDirt_01": False}
+        assert gen.road_generator_summary()["roads_built"] == 1
+
+    def test_road_ids_are_the_prefab_childs_and_unique_point_names(
+        self, make_generator,
+    ):
+        """#353: every RoadEntity ID is its prefab's child ID; point names
+        past the prefab's two are unique in the layer and stable."""
+        import re
+        from config.roads import ROAD_ENTITY_CHILD
+
+        road = _road(0, "RG_TrailGravel_01")
+        road["spline_points"] = [
+            {"x": 1.0 + k / 50, "y": 1.0 + (k % 2) / 50, "z": 0} for k in range(6)
+        ]
+        other = _road(1, "RG_TrailGravel_01")
+        other["spline_points"] = [
+            {"x": 1.3 + (k % 2) / 50, "y": 1.2 + k / 50, "z": 0} for k in range(6)
+        ]
+        gen = make_generator([road, other])
+        out = gen._generate_roads_layer()
+        ids = re.findall(r'^     ID "(\w+)"$', out, re.M)
+        assert ids == [ROAD_ENTITY_CHILD["RG_TrailGravel_01"][0]] * 2
+        names = re.findall(r'^      ShapePoint "\{(\w{16})\}" \{$', out, re.M)
+        assert len(names) == 12
+        first_two = list(ROAD_ENTITY_CHILD["RG_TrailGravel_01"][1])
+        assert names[:2] == first_two and names[6:8] == first_two
+        rest = names[2:6] + names[8:]
+        assert len(set(rest)) == 8
+        again = make_generator([road, other])._generate_roads_layer()
+        assert again == out
+
 
     def test_prefab_without_guid_keeps_the_outline_only(self, make_generator, monkeypatch):
         from config import roads
@@ -201,7 +277,9 @@ class TestRoadsLayerSplineOnly:
         assert out.count("SplineShapeEntity Road_") == 2
         assert out.count("RoadGeneratorEntity :") == 1
         assert [s["generator_in_layer"] for s in gen.road_splines] == [True, False]
-        assert gen.road_generator_summary() == {"splines": 2, "generators": 1}
+        assert gen.road_generator_summary() == {
+            "splines": 2, "generators": 1, "roads_built": 1,
+        }
         assert "1 spline(s) have no generator" in out
 
     def test_no_road_data_emits_friendly_comment(self):
@@ -392,3 +470,64 @@ class TestRoadsFollowTerrain:
 
         pts = [{"x": float(i), "y": 0.0, "z": 0.0} for i in range(10)]
         assert EnfusionProjectGenerator._chunk_polyline(pts, max_pts=200) == [pts]
+
+
+class TestRoadEntityLines:
+    """#353: the built road's block on its own."""
+
+    def test_form_as_workbench_saves_it(self):
+        from config.roads import road_entity_lines
+
+        lines = road_entity_lines(
+            "RG_Road_Asphalt_E_01_Narrow", ["0.000 0.000 0.000", "1.000 0.000 2.000"],
+            6.0, "Road_X",
+        )
+        assert lines == [
+            "{",
+            " RoadEntity {",
+            '  ID "556C6554AF23997E"',
+            "  SplinePoints {",
+            '   ShapePoint "{556C6554868CB1B0}" {',
+            "    Position 0.000 0.000 0.000",
+            "   }",
+            '   ShapePoint "{556C6554868CB0CE}" {',
+            "    Position 1.000 0.000 2.000",
+            "   }",
+            "  }",
+            "  IsClosedSpline 0",
+            "  Width 6",
+            " }",
+            "}",
+        ]
+
+    def test_only_a_return_to_the_first_point_is_left_out(self):
+        """Measured on 2 774 engine builds: a later point equal to the first
+        is dropped (a loop back to the start), any other repeat is kept."""
+        from config.roads import road_entity_lines
+
+        a, b, c = "0.000 0.000 0.000", "4.000 0.000 6.000", "9.000 0.000 1.000"
+        lines = road_entity_lines("RG_TrailDirt_01", [a, b, a, c, b], 1.75, "R")
+        positions = [l.split("Position ")[1] for l in lines if "Position" in l]
+        assert positions == [a, b, c, b]
+
+    def test_unknown_prefab_or_bad_width_writes_nothing(self):
+        import math
+        from config.roads import road_entity_lines
+
+        pts = ["0.000 0.000 0.000", "1.000 0.000 0.000"]
+        assert road_entity_lines("RG_Road_Asphalt_E_01", pts, 12.0, "R")
+        assert road_entity_lines("RG_Not_A_Road", pts, 12.0, "R") is None
+        assert road_entity_lines("RG_Road_Asphalt_E_01", pts, math.nan, "R") is None
+        assert road_entity_lines("RG_Road_Asphalt_E_01", pts, 0.0, "R") is None
+        assert road_entity_lines("RG_Road_Asphalt_E_01", [], 12.0, "R") is None
+
+    def test_every_catalogued_prefab_has_its_road_child(self):
+        """A prefab the emitter can write but whose child is unknown would
+        load empty again: the two tables must cover the same prefabs."""
+        from config.roads import PREFAB_GUIDS, ROAD_ENTITY_CHILD
+
+        assert set(ROAD_ENTITY_CHILD) == set(PREFAB_GUIDS)
+        assert all(
+            len(cid) == 16 and len(names) == 2
+            for cid, names in ROAD_ENTITY_CHILD.values()
+        )

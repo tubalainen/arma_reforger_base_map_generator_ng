@@ -251,14 +251,22 @@ def build_import_manifest(
     # #314: each spline whose prefab has a known GUID carries its
     # RoadGeneratorEntity in the layer already (`generator_in_layer` per
     # spline); an importer attaches one only where that is false. The
-    # generators load empty: `roads_built_in_layer` stays false until
-    # Workbench rebuilds them and the RoadEntity children are saved.
+    # generators load empty unless their road is written under them too
+    # (#353, `road_in_layer` per spline). `roads_built_in_layer` is true only
+    # when every generator carries its road: then nothing needs a rebuild.
     generator_count = sum(1 for s in splines if s.get("generator_in_layer"))
+    road_count = sum(
+        1 for s in splines if s.get("generator_in_layer") and s.get("road_in_layer")
+    )
     roads = {
         "generator_entity_class": "RoadGeneratorEntity",
         "generators_in_layer": generator_count > 0,
         "generator_count": generator_count,
-        "roads_built_in_layer": False,
+        "road_count": road_count,
+        # Generators written empty because their prefab's road child is not
+        # known (never a guessed ID): they build only in Workbench.
+        "generators_without_road": generator_count - road_count,
+        "roads_built_in_layer": generator_count > 0 and road_count == generator_count,
         "layer": f"Worlds/{map_name}_Layers/roads.layer",
         "spline_count": len(splines),
         "segment_count": roads_meta.get("total_segments"),

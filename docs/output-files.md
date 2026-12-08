@@ -70,8 +70,9 @@ road spline naming its `RoadGeneratorEntity` prefab and whether that generator i
 under the spline in `roads.layer` (`generator_in_layer`; it is, for every prefab with a known GUID),
 with the width it builds (`built_width_m`) and, for an asphalt road narrower than its prefab's 8 m,
 the `RoadWidth` written on that generator (`road_width_m`).
-A generator written as text loads empty, so `roads_built_in_layer` is false: the road surface exists
-once Workbench rebuilds the generators.
+Each generator is written with its road built (`road_in_layer`, #353): a `RoadEntity` in the form
+Workbench saves after a build, so the roads load built and `roads_built_in_layer` is true (`road_count`
+of them). A generator written without one loads empty and builds only when Workbench rebuilds it.
 
 It exists so a tool never has to parse the guide's prose or re-derive a number the generator
 already knows. Notes for anyone writing such a tool:

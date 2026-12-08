@@ -178,8 +178,16 @@
           "description": "RoadGeneratorEntity children written to roads.layer, counted from what was written.",
           "type": "integer", "minimum": 0
         },
+        "road_count": {
+          "description": "Generators written with their built road, a RoadEntity child (#353), counted from what was written.",
+          "type": "integer", "minimum": 0
+        },
+        "generators_without_road": {
+          "description": "Generators written empty (#353): their prefab's RoadEntity child ID is not known, so no road block is written under them and they build only when Workbench rebuilds them. generator_count - road_count.",
+          "type": "integer", "minimum": 0
+        },
         "roads_built_in_layer": {
-          "description": "Whether roads.layer holds built RoadEntity children. A generator written as text loads empty and builds when Workbench rebuilds it (OnShapeChanged), so the web app always writes false.",
+          "description": "True when every RoadGeneratorEntity in roads.layer carries its built RoadEntity (#353): the roads load built and need no rebuild. False when any generator was written empty; those build only when Workbench rebuilds them (OnShapeChanged). Each spline's road_in_layer says which.",
           "type": "boolean"
         },
         "segment_count": { "type": ["integer", "null"] },
@@ -202,6 +210,10 @@
               },
               "generator_in_layer": {
                 "description": "True when this spline's RoadGeneratorEntity (prefab_fq) is already written under it in roads.layer (#314). An importer must not attach a second one.",
+                "type": "boolean"
+              },
+              "road_in_layer": {
+                "description": "True when this spline's generator is written with its built road, a RoadEntity child (#353). An importer rebuilds only generators where this is false.",
                 "type": "boolean"
               },
               "osm_id": { "type": ["integer", "string", "null"] },

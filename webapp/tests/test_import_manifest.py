@@ -468,8 +468,40 @@ class TestAgreesWithRoadsLayer:
         flagged = [s for s in roads["splines"] if s["generator_in_layer"]]
         assert roads["generator_count"] == len(in_layer) == len(flagged)
         assert roads["generators_in_layer"] is True
-        assert roads["roads_built_in_layer"] is False
+        # #353: every generator is written with its road built.
+        built = re.findall(r"\n\s+RoadEntity \{\n", generated["layer"])
+        assert len(built) == len(in_layer)
+        assert roads["road_count"] == len(in_layer)
+        assert roads["generators_without_road"] == 0
+        assert all(s["road_in_layer"] for s in flagged)
+        assert roads["roads_built_in_layer"] is True
         assert sorted(s["prefab_fq"] for s in flagged) == sorted(in_layer)
+
+    def test_unknown_road_child_falls_back_to_an_empty_generator(self, monkeypatch):
+        """#353: never a guessed ID. A prefab whose RoadEntity child is not
+        known keeps today's empty generator, and the manifest counts it."""
+        import config.roads as roads
+        from services.enfusion_project_generator import EnfusionProjectGenerator
+        from services.import_manifest import build_import_manifest
+
+        children = dict(roads.ROAD_ENTITY_CHILD)
+        del children["RG_Road_Asphalt_E_01"]
+        monkeypatch.setattr(roads, "ROAD_ENTITY_CHILD", children)
+        metadata = _metadata()
+        gen = EnfusionProjectGenerator(
+            map_name="TestMap", metadata=metadata, road_data={"roads": _roads()},
+            transformer=_IdentityTransformer(), elevation_array=None,
+        )
+        gen._reset_naming_state()
+        layer = gen._generate_roads_layer()
+        roads_block = build_import_manifest("TestMap", metadata, gen.road_splines, [])["roads"]
+        # Presence first: the generators are still written.
+        assert roads_block["generator_count"] >= 2
+        assert "RoadEntity {" not in layer
+        assert roads_block["road_count"] == 0
+        assert roads_block["generators_without_road"] == roads_block["generator_count"]
+        assert roads_block["roads_built_in_layer"] is False
+        assert not any(s["road_in_layer"] for s in roads_block["splines"])
 
     def test_every_fq_reference_is_guid_qualified(self, generated):
         """A bare path silently resolves to nothing in Workbench."""
