@@ -46,6 +46,16 @@ class ForestRecipe:
     species: tuple[TreeKind, ...]
 
 
+@dataclass(frozen=True)
+class LineRecipe:
+    """A row of objects along a line (a tree row, a hedge), as a vanilla
+    line generator plants it."""
+    gap_m: float          # distance between neighbours along the line
+    gap_jitter: float     # each gap is drawn within this share of gap_m
+    offset_m: float       # set off the line sideways by up to this much
+    species: tuple[TreeKind, ...]
+
+
 # generator prefab path -> what it plants.
 FOREST_RECIPES: dict[str, ForestRecipe] = {
     # coniferous: read from 17 built polygons, 5.46 ha, 2702 objects.

@@ -1350,3 +1350,73 @@ class TestTheJobIsFlagged:
         assert [d["key"] for d in metadata["degraded_run"]] == [
             "elevation_fallback", "trees_not_planted",
         ]
+
+
+# --- #316: rows along a line, single trees at a point ----------------------
+
+from config.forest_trees import LineRecipe, TreeKind  # noqa: E402
+from services.forest_planter import plant_line, plant_points  # noqa: E402
+
+_ROW_KINDS = (
+    TreeKind("0000000000000001", "a.et", 60.0, 0.9, 1.1),
+    TreeKind("0000000000000002", "b.et", 40.0, 0.8, 1.0),
+)
+_ROW = LineRecipe(gap_m=4.0, gap_jitter=0.25, offset_m=0.5, species=_ROW_KINDS)
+
+
+class TestPlantLine:
+    def _line(self):
+        from shapely.geometry import LineString
+        return LineString([(10, 10), (110, 10), (110, 60)])   # 150 m, one bend
+
+    def test_plants_along_the_whole_line_at_the_spacing(self):
+        row = plant_line(self._line(), _ROW, None, seed=1)
+        assert 150 / 4.0 * 0.8 <= len(row) <= 150 / 4.0 * 1.25
+        from shapely.geometry import LineString, Point
+        line = self._line()
+        along = np.sort([line.project(Point(x, z)) for x, z in zip(row.x, row.z)])
+        gaps = np.diff(along)
+        assert gaps.min() >= 4.0 * 0.75 - 1.0      # bend and offset cost a little
+        assert np.median(gaps) == pytest.approx(4.0, rel=0.2)
+        assert along[0] <= 4.0 and along[-1] >= 150 - 4.0 * 1.25
+        off = [line.distance(Point(x, z)) for x, z in zip(row.x, row.z)]
+        assert max(off) <= 0.5 + 1e-6
+        assert set(np.unique(row.kind)) == {0, 1}
+
+    def test_same_seed_same_row(self):
+        a = plant_line(self._line(), _ROW, None, seed=7)
+        b = plant_line(self._line(), _ROW, None, seed=7)
+        assert np.array_equal(a.x, b.x) and np.array_equal(a.kind, b.kind)
+
+    def test_blocked_ground_is_left_out_and_the_rest_kept(self):
+        from shapely.geometry import box
+        road = box(50, 0, 60, 20)
+        free = plant_line(self._line(), _ROW, None, seed=3)
+        cut = plant_line(self._line(), _ROW, None, seed=3, blocked=road)
+        assert len(free) > len(cut) > 0
+        inside = (free.x >= 50) & (free.x <= 60)
+        assert inside.any()                         # the control is not zero
+        assert not ((cut.x >= 50) & (cut.x <= 60)).any()
+
+    def test_heights_come_from_the_ground(self):
+        heights = TerrainHeights(np.full((3, 3), 12.5), 100.0)
+        row = plant_line(self._line(), _ROW, heights, seed=2)
+        assert len(row) and np.allclose(row.y, 12.5)
+
+    def test_short_line_still_gets_one(self):
+        from shapely.geometry import LineString
+        assert len(plant_line(LineString([(0, 0), (1, 0)]), _ROW, None, seed=1)) == 1
+
+
+class TestPlantPoints:
+    def test_one_per_point_except_blocked(self):
+        from shapely.geometry import box
+        xs, zs = [5.0, 50.0, 95.0], [5.0, 50.0, 95.0]
+        assert len(plant_points(xs, zs, _ROW_KINDS, None, seed=1)) == 3
+        kept = plant_points(xs, zs, _ROW_KINDS, None, seed=1, blocked=box(40, 40, 60, 60))
+        assert sorted(kept.x.tolist()) == [5.0, 95.0]
+
+    def test_point_off_the_terrain_is_dropped(self):
+        heights = TerrainHeights(np.zeros((3, 3)), 50.0)    # 100 m square
+        kept = plant_points([10.0, 150.0], [10.0, 10.0], _ROW_KINDS, heights, seed=1)
+        assert kept.x.tolist() == [10.0]
