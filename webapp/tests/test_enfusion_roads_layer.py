@@ -172,6 +172,8 @@ class TestRoadsLayerSplineOnly:
         assert block in out
         assert gen.generator_children == {"RoadGeneratorEntity": 3}
         assert all(s["generator_in_layer"] for s in gen.road_splines)
+        # What the guide is written from (metadata["road_generators"]).
+        assert gen.road_generator_summary() == {"splines": 3, "generators": 3}
         # Never the v1.1.0 form.
         assert "${" not in out
         assert "58D0FB3206B6F859" not in out
@@ -199,6 +201,7 @@ class TestRoadsLayerSplineOnly:
         assert out.count("SplineShapeEntity Road_") == 2
         assert out.count("RoadGeneratorEntity :") == 1
         assert [s["generator_in_layer"] for s in gen.road_splines] == [True, False]
+        assert gen.road_generator_summary() == {"splines": 2, "generators": 1}
         assert "1 spline(s) have no generator" in out
 
     def test_no_road_data_emits_friendly_comment(self):
