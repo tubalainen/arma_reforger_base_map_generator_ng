@@ -265,6 +265,24 @@ def _joints(entities):
     return out
 
 
+class TestLineEnd:
+    def test_the_end_of_a_line_is_no_gap(self, transformer):
+        """A straight line on flat ground has nothing to leave out, whatever
+        its length. A last piece that overshot the line's end was dropped as
+        "off_line" for 17 of these 81 lengths (and for the flat control in
+        the image, where the beam's ties broke differently)."""
+        bad = []
+        for x1 in np.arange(1880.0, 1920.5, 0.5):
+            line = _rail(transformer, [(100.0, 1000.0), (float(x1), 1000.0)])
+            track = rt.chain_line(rt.track_lines(_fc(line), transformer, [])[0])
+            if track.gaps:
+                bad.append((float(x1), track.gaps))
+            last = track.pieces[-1]
+            assert last.end[0] <= x1 + 0.5
+            assert last.end[0] >= x1 - 45.0          # stops within a piece of the end
+        assert bad == []
+
+
 class TestSeat:
     def test_on_a_slope_the_pieces_climb_and_meet(self, transformer):
         slope = _ground(lambda x, z: 30.0 + 0.01 * x)

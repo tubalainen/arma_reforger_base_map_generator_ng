@@ -75,6 +75,7 @@ _DIP_M = 0.3                 # a joint further than this off it is spanned
 _MAX_PITCH_DEG = 3.0         # steeper (5 %) is not a main line: the piece is left out
 _EDGE_M = 5.0                # the track keeps this far inside the terrain
 _DONE_SLACK_M = 5.0
+_LINE_END_M = 0.5           # a piece may end this far past the line's end
 # Underpasses. A road or stream that crosses under a main line without a
 # bridge tag on the rail keeps its own level bed, so the built bed has a
 # notch there (Lillehammer: Moavegen 3.3 m, a cycleway in a tunnel). A
@@ -425,13 +426,25 @@ def _chain_segment(line: _Line, s_from: float, s_to: float, anchors: list[_Ancho
                 run, p2, h2, s2, sse, worst = _lay(line, pos, heading, s, keys, kind)
                 if s2 <= s + 1.0:
                     continue
+                # Nothing runs on past the end of the line: a piece that
+                # overshoots it is "off the line" by the overshoot and was
+                # dropped as such, a gap where no track is missing.
+                if s2 >= line.length - 1e-6 and math.dist(p2, line.at(line.length)) > _LINE_END_M:
+                    continue
                 if kind is None and anchor is not None and s2 > anchor.cover[0]:
                     continue  # a plain piece may not run onto an anchor
                 ai2 = ai + 1 if kind is not None else ai
                 if kind is None and worst > RAIL_CHAIN_MAX_ERROR_M * 2:
                     continue
                 st = (cost + sse, p2, h2, s2, placed + tuple(run), ai2)
-                (finished if s2 >= s_to - _DONE_SLACK_M else nxt).append(st)
+                done = s2 >= s_to - _DONE_SLACK_M
+                # Mid-line the search may pass a piece up to twice the
+                # limit so it can carry on (the piece becomes an off_line
+                # gap); a piece that ends the line has nothing to carry on
+                # to, so it must be within the limit or not be laid.
+                if done and kind is None and worst > RAIL_CHAIN_MAX_ERROR_M:
+                    continue
+                (finished if done else nxt).append(st)
         if not nxt and not finished:
             best_dead = min(states, key=lambda x: -x[3])
             break
