@@ -2294,6 +2294,8 @@ async def _run_pipeline(job: MapGenerationJob):
                     f"piece(s), {track['track_km']} km on {track['lines']} main "
                     f"line(s); {track['level_crossings']['laid']} level "
                     f"crossing(s), {track['bridges']['spans_laid']} bridge span(s)"
+                    + (f" bent at most {track['bridges']['max_joint_deg']:g} degrees at a joint"
+                       if track['bridges'].get('max_joint_deg') else "")
                     + (f" ({track['bridges']['underpasses']} over a road or stream "
                        "under the line)" if track['bridges'].get('underpasses') else "")
                     + rail_phase3_log(track),

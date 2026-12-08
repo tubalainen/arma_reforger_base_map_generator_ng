@@ -167,6 +167,10 @@ RAIL_WIRE_MATERIAL = "{E04805CCCB109E42}Assets/Structures/Infrastructure/Power/P
 # ``RAIL_WIRE_MAX_OFFSET_M`` from the track's centre (a real contact wire
 # zig-zags +-0.3 m).
 RAIL_MAST_MAX_SPACING_M = 60.0
+# A mast between two bridge spans stands on the deck, this far below the
+# rail top (the spans' joints are 0.752 m above their origin; #357, to be
+# measured in Workbench).
+RAIL_MAST_DECK_BELOW_RAIL_M = 0.752
 RAIL_WIRE_MAX_OFFSET_M = 0.4
 
 # Disused lines (``railway=disused``): what they get is the owner's choice
@@ -188,5 +192,11 @@ RAIL_CHAIN_BEAM_WIDTH = 40
 # A piece of the chain is written only while the line is within this of it;
 # a larger miss ends the run of track there (recorded as a gap).
 RAIL_CHAIN_MAX_ERROR_M = 1.5
+# A run of bridge spans on a curve bends at each span joint (a pier) by at
+# most this much, so it follows the line instead of running off it on a
+# chord (#357, the owner's choice). A curve that needs more is too tight for
+# 40 m spans: the run is not laid (a bridge_missed gap) rather than laid
+# metres off the line.
+RAIL_BRIDGE_MAX_JOINT_DEG = 3.0
 # Lines shorter than this get no track (a stub between two switches).
 RAIL_TRACK_MIN_LINE_M = 100.0

@@ -20,8 +20,15 @@ greedily and lands metres off the line (RAILWAY_PLAN §3.1).
   * a **level crossing** is a down ramp, the 25 m piece with road plates
     (only in the low set), and an up ramp, 75 m straight, placed so the
     plates lie on the road;
-  * a **bridge** is a straight run of 40 m bridge spans covering the OSM
-    bridge.
+  * a **bridge** is a run of 40 m bridge spans covering the OSM bridge.
+    Each span is straight; on a curve the run bends at the span joints
+    (the piers), at most ``RAIL_BRIDGE_MAX_JOINT_DEG`` at each, so it
+    follows the line instead of leaving it on a chord (#357).
+
+  Several level-crossing nodes that fit on one plate (a road with a
+  cycleway each side) are one anchor. An anchor run that would lie more
+  than twice ``RAIL_CHAIN_MAX_ERROR_M`` off the line is not laid: it is a
+  gap, not track metres off its bed.
 
   A run of track that cannot reach an anchor is ended before it and begun
   again after it; the gap is recorded.
@@ -46,6 +53,7 @@ from typing import Optional
 
 from config.rail_track import (
     RAIL_BRIDGE_KEY,
+    RAIL_BRIDGE_MAX_JOINT_DEG,
     RAIL_CHAIN_BEAM_WIDTH,
     RAIL_CHAIN_KEYS,
     RAIL_CHAIN_MAX_ERROR_M,
@@ -55,6 +63,7 @@ from config.rail_track import (
     RAIL_TRACK_MIN_LINE_M,
     RAIL_TRACK_MIN_SPACING_M,
     RAIL_MAST,
+    RAIL_MAST_DECK_BELOW_RAIL_M,
     RAIL_MAST_MAX_SPACING_M,
     RAIL_MAST_SLOTS,
     RAIL_PORTAL,
@@ -82,6 +91,11 @@ _EDGE_M = 5.0                # the track keeps this far inside the terrain
 _DONE_SLACK_M = 5.0
 _LINE_END_M = 0.5           # a piece may end this far past the line's end
 _DEAD_END_SKIP_M = 20.0      # where no piece can carry on, restart this far on
+_BEAM_PER_ANCHOR = 10        # beam states kept for each anchor index, whatever their cost
+# A pier kink costs like this many metres of error per degree, so the beam
+# arrives at a bridge already turned along it: the kinks stay small.
+_KINK_COST_M = 1.0
+_MISSED_FAR_M = 60.0         # a beam that dies further than this before an anchor did not miss it
 # Underpasses. A road or stream that crosses under a main line without a
 # bridge tag on the rail keeps its own level bed, so the built bed has a
 # notch there (Lillehammer: Moavegen 3.3 m, a cycleway in a tunnel). A
@@ -319,6 +333,7 @@ class Placed:
     s1: float
     error_m: float           # largest distance of the piece's rail from the line
     anchor: Optional[str] = None
+    kink_deg: float = 0.0    # turn at the start joint (a bridge span on a curve)
 
 
 @dataclass
@@ -395,6 +410,19 @@ def add_underpasses(tl: TrackLine, heights) -> int:
     return new
 
 
+def crossing_groups(stations) -> list[list[float]]:
+    """Level-crossing stations of one line in groups that one plate
+    covers, each with ``_CROSSING_COVER_M`` to spare at both ends."""
+    plate = RAIL_PIECES[RAIL_CROSSING_KEYS[1]].length_m
+    groups: list[list[float]] = []
+    for c in sorted(stations):
+        if groups and c - groups[-1][0] + 2 * _CROSSING_COVER_M <= plate:
+            groups[-1].append(c)
+        else:
+            groups.append([c])
+    return groups
+
+
 def _anchors(tl: TrackLine) -> list[_Anchor]:
     out = []
     bridge = RAIL_PIECES[RAIL_BRIDGE_KEY]
@@ -407,9 +435,13 @@ def _anchors(tl: TrackLine) -> list[_Anchor]:
                            (s0, s1), (RAIL_BRIDGE_KEY,) * n, (s0 + s1) / 2.0))
     trio = [RAIL_PIECES[k] for k in RAIL_CROSSING_KEYS]
     to_middle = trio[0].length_m + trio[1].length_m / 2.0
-    for c in tl.crossings:
+    for group in crossing_groups(tl.crossings):
+        # One plate for every node that fits on it (a road and the cycleways
+        # beside it): centred on the group, not on its first node, which
+        # left the others on the ramps by chance (#357).
+        c = (group[0] + group[-1]) / 2.0
         out.append(_Anchor("crossing", c - to_middle - _CROSSING_SLACK_M, c - to_middle + _CROSSING_SLACK_M,
-                           (c - _CROSSING_COVER_M, c + _CROSSING_COVER_M), RAIL_CROSSING_KEYS, c))
+                           (group[0] - _CROSSING_COVER_M, group[-1] + _CROSSING_COVER_M), RAIL_CROSSING_KEYS, c))
     out.sort(key=lambda a: a.cover[0])
     # Two anchors closer than a run apart cannot both be placed: keep the first.
     kept = []
@@ -420,18 +452,37 @@ def _anchors(tl: TrackLine) -> list[_Anchor]:
     return kept
 
 
+def _aim(line: _Line, pos, s: float, reach: float) -> float:
+    """The bearing from ``pos`` to the point of the line ``reach`` metres
+    away (straight), searched ahead of station ``s``."""
+    t = s + reach
+    for _ in range(4):
+        t += reach - math.dist(pos, line.at(t))
+    q = line.at(t)
+    return math.degrees(math.atan2(q[0] - pos[0], q[1] - pos[1]))
+
+
 def _lay(line: _Line, pos, heading, s, keys, anchor=None):
     """Lay ``keys`` in order from ``pos``. Returns ``(placed list, pos,
-    heading, s, sum of squared errors, worst error)``."""
+    heading, s, sum of squared errors, worst error)``.
+
+    A bridge run bends: each span turns at its start joint (a pier) towards
+    the line 40 m on, by at most ``RAIL_BRIDGE_MAX_JOINT_DEG``."""
     placed, sse, worst = [], 0.0, 0.0
     for key in keys:
         piece = RAIL_PIECES[key]
+        kink = 0.0
+        if anchor == "bridge":
+            want = _aim(line, pos, s, piece.length_m)
+            kink = (want - heading + 180.0) % 360.0 - 180.0
+            kink = max(-RAIL_BRIDGE_MAX_JOINT_DEG, min(RAIL_BRIDGE_MAX_JOINT_DEG, kink))
+            heading = heading + kink
         end, h2, origin, yaw = step(pos, heading, piece)
         pts = arc_points(pos, heading, end, h2)
         d, st = line.nearest(pts, s)
         e = float(d.max())
-        placed.append(Placed(key, origin, yaw, heading, pos, end, s, float(st[-1]), e, anchor))
-        sse += float((d * d).sum())
+        placed.append(Placed(key, origin, yaw, heading, pos, end, s, float(st[-1]), e, anchor, round(kink, 2)))
+        sse += float((d * d).sum()) + len(d) * (kink * _KINK_COST_M) ** 2
         worst = max(worst, e)
         pos, heading, s = end, h2, float(st[-1])
     return placed, pos, heading, s, sse, worst
@@ -472,7 +523,10 @@ def _chain_segment(line: _Line, s_from: float, s_to: float, anchors: list[_Ancho
                 if kind is None and anchor is not None and s2 > anchor.cover[0]:
                     continue  # a plain piece may not run onto an anchor
                 ai2 = ai + 1 if kind is not None else ai
-                if kind is None and worst > RAIL_CHAIN_MAX_ERROR_M * 2:
+                # Plain pieces and anchor runs alike: a crossing or bridge
+                # further off than this is not laid (#357: SE_60N_13E had a
+                # crossing 12 m off its bed, Lillehammer a bridge 10 m off).
+                if worst > RAIL_CHAIN_MAX_ERROR_M * 2:
                     continue
                 st = (cost + sse, p2, h2, s2, placed + tuple(run), ai2)
                 done = s2 >= s_to - _DONE_SLACK_M
@@ -496,7 +550,18 @@ def _chain_segment(line: _Line, s_from: float, s_to: float, anchors: list[_Ancho
             if key not in seen:
                 seen.add(key)
                 uniq.append(st)
+        # The states that have just laid an anchor run carry its error over
+        # 75-240 m and rank below cheap states that have already passed the
+        # anchor's window and can never lay it: keep the best few of every
+        # anchor index as well, or the beam fills with dead ends (#357).
         states = uniq[:W]
+        per_anchor: dict[int, int] = {}
+        for st in states:
+            per_anchor[st[5]] = per_anchor.get(st[5], 0) + 1
+        for st in uniq[W:]:
+            if per_anchor.get(st[5], 0) < _BEAM_PER_ANCHOR:
+                per_anchor[st[5]] = per_anchor.get(st[5], 0) + 1
+                states.append(st)
         if len(finished) >= W:
             break
     if finished:
@@ -542,6 +607,12 @@ def chain_line(tl: TrackLine) -> LineTrack:
                 # A dead end with no anchor ahead (a kink no piece can follow):
                 # until #357 the rest of the line was dropped here without a
                 # word. It is a gap, and the track starts again past it.
+                gaps.append((reached, reached + _DEAD_END_SKIP_M, "off_line"))
+                start = max(reached, start) + _DEAD_END_SKIP_M
+                continue
+            if missed.lo - reached > _MISSED_FAR_M:
+                # The track died long before the anchor (#357: 430 m before
+                # a bridge on SE_60N_13E): a dead end, not a missed anchor.
                 gaps.append((reached, reached + _DEAD_END_SKIP_M, "off_line"))
                 start = max(reached, start) + _DEAD_END_SKIP_M
                 continue
@@ -673,6 +744,7 @@ def seat(tracks: list[LineTrack], heights, bounds) -> tuple[list[dict], dict]:
                     # for the portals and the catenary.
                     "start3": start3, "end3": end3, "s1": p.s1,
                     "heading0": p.heading, "heading1": p.yaw + piece.end_rot,
+                    "kink_deg": p.kink_deg,
                 })
     fe = np.abs(np.asarray(float_err)) if float_err else np.zeros(1)
     stats = {
@@ -804,9 +876,14 @@ def tunnel_portals(lines: list[TrackLine], entities: list[dict], heights, bounds
     return portals, stats
 
 
+_RAMP_KEYS = (RAIL_CROSSING_KEYS[0], RAIL_CROSSING_KEYS[2])
+
+
 def _joints(run: list[dict]) -> list[dict]:
-    """Every joint of a run: rail point (x, y, z), heading, station, and
-    whether a mast may stand there."""
+    """Every joint of a run: rail point (x, y, z), heading, station, whether
+    a mast may stand there, and whether it stands on a bridge deck. The
+    middle of each crossing ramp is a place for a mast too, so the wire over
+    a crossing spans 50 m, not the 75 m from ramp end to ramp end (#357)."""
     out = []
     for k in range(len(run) + 1):
         before = run[k - 1] if k > 0 else None
@@ -816,9 +893,13 @@ def _joints(run: list[dict]) -> list[dict]:
         else:
             pt, h, st = before["end3"], before["heading1"], before["s1"]
         keys = {e["key"] for e in (before, after) if e is not None}
-        bridge_inside = before is not None and after is not None and before["anchor"] == after["anchor"] == "bridge"
-        out.append({"pt": pt, "h": h, "s": st,
-                    "mast_ok": not bridge_inside and "crossing_25" not in keys})
+        deck = before is not None and after is not None and before["anchor"] == after["anchor"] == "bridge"
+        out.append({"pt": pt, "h": h, "s": st, "deck": deck,
+                    "mast_ok": RAIL_CROSSING_KEYS[1] not in keys})
+        if after is not None and after["key"] in _RAMP_KEYS:
+            a, b = after["start3"], after["end3"]
+            out.append({"pt": tuple((p + q) / 2.0 for p, q in zip(a, b)), "h": after["heading0"],
+                        "s": (after["s"] + after["s1"]) / 2.0, "deck": False, "mast_ok": True})
     return out
 
 
@@ -833,16 +914,19 @@ def _centre(run: list[dict]) -> list[tuple[float, float]]:
 
 
 def _mast_pose(joint: dict, heights):
-    """The mast that hangs its wires over ``joint``: (origin (x, y, z),
-    yaw), standing on the built ground beside the track."""
+    """The mast that hangs its wires over ``joint``: (origin (x, y, z), yaw,
+    ground under the foot). It stands on the built ground beside the track,
+    or on a bridge, on the deck: the rail height less
+    ``RAIL_MAST_DECK_BELOW_RAIL_M``, whatever is under the bridge."""
     import numpy as np
 
     sx = RAIL_MAST_SLOTS[0][0]
     h = joint["h"]
     dx, dz = _rot(h, -sx, 0.0)          # from the wire to the mast foot
     x, z = joint["pt"][0] + dx, joint["pt"][2] + dz
-    y = float(np.asarray(heights.at(np.array([x]), np.array([z])))[0])
-    return (x, y, z), h
+    ground = float(np.asarray(heights.at(np.array([x]), np.array([z])))[0])
+    y = joint["pt"][1] - RAIL_MAST_DECK_BELOW_RAIL_M if joint.get("deck") else ground
+    return (x, y, z), h, ground
 
 
 def _slot(origin, yaw, slot):
@@ -852,8 +936,9 @@ def _slot(origin, yaw, slot):
 
 def catenary(lines: list[TrackLine], entities: list[dict], heights, bounds) -> tuple[list[dict], list[dict], dict]:
     """Masts and wires over the laid track of every line under a contact
-    line (``electrified=contact_line``). Masts stand at joints (never inside
-    a run of bridge spans, nor beside the crossing plates), at most
+    line (``electrified=contact_line``). Masts stand at joints (on the deck
+    between bridge spans, never beside the crossing plates; mid-ramp at a
+    crossing), at most
     ``RAIL_MAST_MAX_SPACING_M`` apart and close enough that the straight
     wire stays within ``RAIL_WIRE_MAX_OFFSET_M`` of the track. Returns
     ``(masts, wires, stats)``."""
@@ -872,12 +957,12 @@ def catenary(lines: list[TrackLine], entities: list[dict], heights, bounds) -> t
             i = next((k for k, v in enumerate(ok) if v), None)
             prev = None                  # (mast origin, yaw, joint index)
             while i is not None:
-                origin, yaw = _mast_pose(joints[i], heights)
+                origin, yaw, ground = _mast_pose(joints[i], heights)
                 if not (0.0 <= origin[0] <= bounds[0] and 0.0 <= origin[2] <= bounds[1]):
                     prev = None
                 else:
                     masts.append({"key": RAIL_MAST.key, "path": RAIL_MAST.path, "guid": RAIL_MAST.guid,
-                                  "cls": RAIL_MAST.cls, "coords": origin, "ground": origin[1],
+                                  "cls": RAIL_MAST.cls, "coords": origin, "ground": ground,
                                   "yaw": round(yaw % 360.0, 3), "line": li, "s": round(joints[i]["s"], 1)})
                     if prev is not None:
                         a = [_slot(prev[0], prev[1], sl) for sl in RAIL_MAST_SLOTS]
@@ -996,6 +1081,8 @@ def plan_track(railways, transformer, crossings_wgs84, heights, bounds) -> dict:
     by_key: dict[str, int] = {}
     for e in entities:
         by_key[e["key"]] = by_key.get(e["key"], 0) + 1
+    plates = [e for e in entities if e["key"] == RAIL_CROSSING_KEYS[1]]
+    spans = [e for e in entities if e["key"] == RAIL_BRIDGE_KEY]
     gaps: dict[str, int] = {}
     for t in tracks:
         for _, _, reason in t.gaps:
@@ -1008,14 +1095,21 @@ def plan_track(railways, transformer, crossings_wgs84, heights, bounds) -> dict:
         "pieces": len(entities),
         "track_km": round(sum(RAIL_PIECES[e["key"]].length_m for e in entities) / 1000.0, 2),
         "by_piece": dict(sorted(by_key.items())),
+        # A road crossing counts as laid when its node lies on a plate: one
+        # plate can carry a road and the cycleways beside it (#357).
         "level_crossings": {
             "on_main_lines": sum(len(tl.crossings) for tl in lines),
-            "laid": by_key.get("crossing_25", 0),
+            "laid": sum(1 for li, tl in enumerate(lines) for c in tl.crossings
+                        if any(e["line"] == li and e["s"] - 0.1 <= c <= e["s1"] + 0.1
+                               for e in plates)),
+            "plates": len(plates),
         },
         "bridges": {
             "on_main_lines": osm_bridges,
             "underpasses": underpasses,
             "spans_laid": by_key.get(RAIL_BRIDGE_KEY, 0),
+            "max_joint_deg": round(max((abs(e["kink_deg"]) for e in spans), default=0.0), 2),
+            "max_error_m": round(max((e["error_m"] for e in spans), default=0.0), 2),
         },
         "tunnels": sum(len(tl.tunnels) for tl in lines),
         "portals": portal_stats,

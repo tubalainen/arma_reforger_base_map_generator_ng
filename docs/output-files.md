@@ -103,7 +103,10 @@ already knows. Notes for anyone writing such a tool:
   `catenary` (electrified lines, masts, wire spans, longest span) and `rer_objects`, the count
   the dependency hangs on. `railways.disused_ruins` counts the ruined base-game track pieces
   (`RailwayTrackRuin_01_20m`) laid on disused lines, with or without the track switch: they need
-  no mod.
+  no mod. #357: `level_crossings.laid` counts the road crossings that lie on a crossing piece
+  (one piece can carry a road and the cycleways beside it; `plates` counts the pieces), and
+  `bridges` adds `max_joint_deg` and `max_error_m`: a run of bridge spans bends at its span
+  joints to follow a curve, and a curve too tight for that is a `bridge_missed` gap.
 - `verification` holds plain post-import facts (face counts, tile counts, expected mask and spline
   counts) to compare against the imported world.
 
