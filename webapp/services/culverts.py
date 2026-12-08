@@ -118,12 +118,13 @@ def place_culverts(entrances, heights) -> tuple[list[dict], dict]:
     return pipes, counts
 
 
-# Stream crossings (#336). A mouth stands no further from the road than this:
-# a stretch OSM puts under ground for longer (a stream piped under a town)
-# comes out far from the road, and gets no pipe on that side.
+# Stream crossings (#336). A chain reaches no further from the road than
+# this on either side: a stretch OSM puts under ground for longer (a stream
+# piped under a town) comes out far from the road, and the chain ends,
+# buried, here.
 STREAM_CULVERT_MAX_REACH_M = 20.0
 # A mouth is open where the ground there lies this far below the mean of the
-# ground either side of the stream (a channel); elsewhere it gets no pipe.
+# ground either side of the stream (a channel); elsewhere the end is buried.
 STREAM_CULVERT_CHANNEL_M = 0.2
 # Where the banks are read: past the carved channel and its banks (#304:
 # FLOW_BANK_PX on the 2 m grid).
@@ -138,23 +139,25 @@ def place_stream_culverts(crossings, heights) -> tuple[list[dict], dict]:
     (``stream_crossings.find_stream_crossings`` records) on the ground
     ``heights`` (``TerrainHeights``), after the road bed was laid over them.
 
-    As under the ditch entrances (#334), one ``ROAD_CULVERT_PREFAB`` at each
-    mouth, lying along the stream, its outer end where the water comes out:
+    Every crossing gets a chain of ``ROAD_CULVERT_PREFAB`` end to end along
+    the stream (the owner's choice on #336): on each side as far as
     ``ROAD_CULVERT_MOUTH_OUT_M`` past the toe of the embankment (the bed and
-    its shoulder, wider where the road crosses at a slant), or the end of a
-    stretch OSM puts under ground (``covered_m``), whichever is further. The
-    pipes between would lie wholly under the road, where no one sees them,
-    and each is a replicated, destructible prop, so they are not laid.
+    its shoulder, further where the road crosses at a slant), or the end of
+    a stretch OSM puts under ground (``covered_m``), whichever is further,
+    and ``STREAM_CULVERT_MAX_REACH_M`` at most. Every pipe lies level.
 
-    A mouth gets its pipe only where it lies in the stream's channel, within
-    ``STREAM_CULVERT_MAX_REACH_M`` of the road: a stretch under ground that
-    runs on further, or a stream not carved there, has nothing to see. The
-    pipe's bottom is ``ROAD_CULVERT_SINK_M`` into the bed at the mouth, lower
-    where the ground over it would not cover it by ``ROAD_CULVERT_COVER_M``,
-    and never more than half the mouth below the bed. Where two crossings of
-    one stream lie close together a pipe already laid is not laid twice.
+    An end is open where it lies in the stream's channel: the bottom there is
+    ``ROAD_CULVERT_SINK_M`` into the bed, never more than half the mouth
+    below it. An end on level ground (a stretch under ground running on, a
+    stream not carved there) is buried. In between, the bottoms run straight
+    from one end to the other, and lower where the ground over a pipe would
+    not cover it by ``ROAD_CULVERT_COVER_M``.
 
-    Returns ``(pipes, counts)``, the pipes as ``place_culverts`` gives them.
+    The road bed was laid over each crossing, and an embankment with no pipe
+    in it would be a dam, so none is left without. Where two crossings of one
+    stream lie close together their chains overlap; a pipe already laid is
+    not laid twice. Returns ``(pipes, counts)``, the pipes as
+    ``place_culverts`` gives them.
     """
     from config.roads import ROAD_BED_SHOULDER_M
 
@@ -164,7 +167,7 @@ def place_stream_culverts(crossings, heights) -> tuple[list[dict], dict]:
     laid: list[tuple[float, float, float]] = []
     counts = {
         "crossings": 0, "with_pipes": 0, "stream_pipes": 0, "covered": 0,
-        "open_mouths": 0, "no_channel": 0, "too_far": 0, "shared_pipes": 0,
+        "open_mouths": 0, "buried_ends": 0, "too_far": 0, "shared_pipes": 0,
     }
     for crossing in crossings or []:
         counts["crossings"] += 1
@@ -174,44 +177,59 @@ def place_stream_culverts(crossings, heights) -> tuple[list[dict], dict]:
         nx, nz = -wz, wx
         sin = max(math.sin(math.radians(crossing["angle_deg"])), 1e-3)
         reach = (crossing["road_half_m"] + ROAD_BED_SHOULDER_M) / sin + ROAD_CULVERT_MOUTH_OUT_M
-        yaw = culvert_yaw_deg(wx, wz)
-        off_e, off_n = local_to_world(ROAD_CULVERT_CENTRE_X_M, 0.0, yaw)
-        got = False
-        for k, covered in zip((-1.0, 1.0), crossing.get("covered_m") or (0.0, 0.0)):
+        sides = []
+        for covered in crossing.get("covered_m") or (0.0, 0.0):
             out = max(reach, float(covered))
             if out > STREAM_CULVERT_MAX_REACH_M:
                 counts["too_far"] += 1
-                continue
-            # The mouth and the banks beside it, then the pipe's inner end
-            # and its centre.
-            along = k * np.array([out, out, out, out - 2 * half_len, out - half_len])
-            side = np.array([0.0, -_BANK_M, _BANK_M, 0.0, 0.0])
-            ys = heights.at(x0 + wx * along + nx * side, z0 + wz * along + nz * side)
-            if not np.isfinite(ys).all():
-                counts["no_channel"] += 1
-                continue
-            mouth = float(ys[0])
-            # Against the mean of the banks: on a hillside the bank below the
-            # stream may lie lower than its bed.
-            if mouth > float(ys[1:3].mean()) - STREAM_CULVERT_CHANNEL_M:
-                counts["no_channel"] += 1
-                continue
-            counts["open_mouths"] += 1
-            bottom = min(mouth - ROAD_CULVERT_SINK_M, float(ys[3:].min()) - cover)
-            bottom = max(bottom, mouth - ROAD_CULVERT_DIAMETER_M / 2.0)
-            centre = k * (out - half_len)
-            cx, cz = x0 + wx * centre, z0 + wz * centre
+                out = max(STREAM_CULVERT_MAX_REACH_M, min(reach, 2 * STREAM_CULVERT_MAX_REACH_M))
+            sides.append(out)
+        back, ahead = sides
+        n = max(1, math.ceil((back + ahead) / ROAD_CULVERT_LENGTH_M - 1e-9))
+        # Spread the slack over both ends.
+        slack = (n * ROAD_CULVERT_LENGTH_M - back - ahead) / 2.0
+        ends = np.array([-(back + slack), ahead + slack])
+        offsets = [ends[0] + half_len * (2 * i + 1) for i in range(n)]
+        # Ground at the two ends and either side of each (the banks), and at
+        # each pipe's two ends and centre.
+        along = np.concatenate([
+            np.repeat(ends, 3),
+            np.array([[o - half_len, o, o + half_len] for o in offsets]).ravel(),
+        ])
+        side = np.concatenate([np.tile([0.0, -_BANK_M, _BANK_M], 2), np.zeros(3 * n)])
+        ys = heights.at(x0 + wx * along + nx * side, z0 + wz * along + nz * side)
+        if not np.isfinite(ys).all():
+            # Clamp to what the terrain has; a crossing is kept inside it.
+            ys = np.where(np.isfinite(ys), ys, np.nanmin(ys) if np.isfinite(ys).any() else 0.0)
+        mouth = ys[:6].reshape(2, 3)
+        over = ys[6:].reshape(n, 3)
+        # Against the mean of the banks: on a hillside the bank below the
+        # stream may lie lower than its bed.
+        is_open = mouth[:, 0] <= mouth[:, 1:].mean(axis=1) - STREAM_CULVERT_CHANNEL_M
+        counts["open_mouths"] += int(is_open.sum())
+        counts["buried_ends"] += int((~is_open).sum())
+        at_end = np.where(is_open, mouth[:, 0] - ROAD_CULVERT_SINK_M, mouth[:, 0] - cover)
+        yaw = culvert_yaw_deg(wx, wz)
+        off_e, off_n = local_to_world(ROAD_CULVERT_CENTRE_X_M, 0.0, yaw)
+        mine: list[tuple[float, float, float]] = []
+        for i, offset in enumerate(offsets):
+            t = (offset - ends[0]) / (ends[1] - ends[0])
+            bottom = float(at_end[0] + t * (at_end[1] - at_end[0]))
+            bottom = min(bottom, float(over[i].min()) - cover)
+            for k, last in ((0, i == 0), (1, i == n - 1)):
+                if last and is_open[k]:
+                    bottom = max(bottom, float(mouth[k, 0]) - ROAD_CULVERT_DIAMETER_M / 2.0)
+            cx, cz = x0 + wx * offset, z0 + wz * offset
             if any(
                 math.hypot(lx - cx, lz - cz) < _SAME_PIPE_M
                 and min(abs(ly - yaw) % 180.0, 180.0 - abs(ly - yaw) % 180.0) < 15.0
                 for lx, lz, ly in laid
             ):
                 counts["shared_pipes"] += 1
-                got = True
                 continue
-            laid.append((cx, cz, yaw))
+            mine.append((cx, cz, yaw))
             pipes.append({"x": cx - off_e, "y": bottom, "z": cz - off_n, "yaw": yaw})
-            got = True
-        counts["with_pipes"] += got
+        laid.extend(mine)
+        counts["with_pipes"] += 1
     counts["stream_pipes"] = len(pipes)
     return pipes, counts
