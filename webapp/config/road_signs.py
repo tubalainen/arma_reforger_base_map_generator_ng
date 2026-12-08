@@ -17,8 +17,16 @@ What the measurement said, and what follows from it:
   ``_pole`` variants are a pole from 0.78 m below the origin to 2.33 m above
   it, with the plate as a child entity. Only ``_pole`` variants are used.
 * The plate is thin along the prefab's local Z (-0.034 .. 0.076 m), so it
-  faces along Z. Which side is the front was seen in Workbench pictures:
-  ``SIGN_FRONT_LOCAL_Z``.
+  faces along Z. Which side is the front was seen in Workbench pictures
+  (2026-12-08, camera 4 m out on local +Z looking back): the faces of the
+  stop, speed 50, both pedestrian and both railway signs look along local
+  +Z, and the stop sign seen from -Z shows its bare back, so
+  ``SIGN_FRONT_LOCAL_Z`` is +1.
+* The same pictures fixed which plate is which: ``Sign_railroad_cont_pole``
+  is the Swedish A35 (a gate: crossing with barriers),
+  ``Sign_railroad_uncont_pole`` the A36 (a steam train: without barriers),
+  ``SignCross_Ped_pole`` the blue square B11 that stands at a marked
+  crossing, and ``Sign_pedcross_pole`` the A20 triangle warning of one ahead.
 """
 
 from __future__ import annotations
@@ -57,14 +65,16 @@ SIGN_FOR_KIND: dict[str, str] = {
     "stop": _P + "Sign_stop_pole.et",
     "rail_barrier": _P + "Sign_railroad_cont_pole.et",
     "rail": _P + "Sign_railroad_uncont_pole.et",
-    "pedestrian": _P + "Sign_pedcross_pole.et",
+    # The blue square B11 that stands at a Swedish marked crossing; the pack's
+    # Sign_pedcross_pole is the A20 warning triangle for one ahead.
+    "pedestrian": _P + "SignCross_Ped_pole.et",
 }
 SIGN_FOR_SPEED: dict[int, str] = {
     v: _P + f"Speed/SignMaxSpeed{v}_pole.et" for v in (30, 50, 70, 90, 110)
 }
 
 # +1 when the face of the plate looks along the prefab's local +Z, -1 when
-# along -Z. Seen in Workbench pictures (see the module docstring).
+# along -Z. Seen in Workbench pictures (see the module docstring): +Z.
 SIGN_FRONT_LOCAL_Z = +1
 
 # Clear ground between the road's built edge and the pole, metres.
