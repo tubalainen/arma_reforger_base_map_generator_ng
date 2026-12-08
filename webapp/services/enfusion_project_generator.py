@@ -2389,7 +2389,7 @@ class EnfusionProjectGenerator:
         if result.get("failed"):
             block["failed"] = True
         for key in ("line_km", "by_piece", "tunnels", "double_track_pieces_dropped", "gaps",
-                    "error_m", "pieces_off_terrain", "pieces_too_steep",
+                    "error_m", "pieces_off_terrain", "pieces_too_steep", "pieces_off_ground",
                     "base_vs_ground_p95_m", "base_vs_ground_max_m"):
             if key in summary:
                 block[key] = summary[key]

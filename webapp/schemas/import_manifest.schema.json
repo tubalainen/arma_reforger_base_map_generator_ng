@@ -268,6 +268,7 @@
             "error_m": { "type": "object" },
             "pieces_off_terrain": { "type": "integer", "minimum": 0 },
             "pieces_too_steep": { "type": "integer", "minimum": 0 },
+            "pieces_off_ground": { "type": "integer", "minimum": 0 },
             "base_vs_ground_p95_m": { "type": "number" },
             "base_vs_ground_max_m": { "type": "number" },
             "chain": {

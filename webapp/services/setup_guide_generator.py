@@ -1469,7 +1469,9 @@ bed.{structure_line}{dropped_line}
         if bridges.get("spans_laid"):
             parts.append(
                 f"{bridges['spans_laid']} 40 m bridge span(s) carry the line over the "
-                f"{bridges.get('on_main_lines', 0)} bridge(s) OpenStreetMap marks on it."
+                f"{bridges.get('on_main_lines', 0)} bridge(s) OpenStreetMap marks on it"
+                + (f" and over {bridges['underpasses']} road(s) or stream(s) that pass under "
+                   "the line without one." if bridges.get("underpasses") else ".")
             )
         if track.get("tunnels"):
             parts.append(f"The track stops at the {track['tunnels']} tunnel(s): portals are not placed.")
@@ -1478,7 +1480,8 @@ bed.{structure_line}{dropped_line}
                 "Where a line has two tracks side by side only one is laid: the pieces are "
                 "wider than the space between them. The other track has its bed."
             )
-        if gaps.get("off_line") or gaps.get("bridge_missed") or gaps.get("crossing_missed"):
+        if (gaps.get("off_line") or gaps.get("bridge_missed") or gaps.get("crossing_missed")
+                or gaps.get("off_ground")):
             parts.append("A few short stretches where the pieces could not follow the line have no track.")
         parts.append(
             "Yards, sidings, disused and abandoned lines keep the bed only. **The project "

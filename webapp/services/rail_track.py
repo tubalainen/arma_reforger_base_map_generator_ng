@@ -75,6 +75,20 @@ _DIP_M = 0.3                 # a joint further than this off it is spanned
 _MAX_PITCH_DEG = 3.0         # steeper (5 %) is not a main line: the piece is left out
 _EDGE_M = 5.0                # the track keeps this far inside the terrain
 _DONE_SLACK_M = 5.0
+# Underpasses. A road or stream that crosses under a main line without a
+# bridge tag on the rail keeps its own level bed, so the built bed has a
+# notch there (Lillehammer: Moavegen 3.3 m, a cycleway in a tunnel). A
+# stretch of the line where the ground is this far below its running
+# median, and no wider than a bridge needs, gets a bridge run like an OSM
+# bridge.
+_NOTCH_M = 1.0
+_NOTCH_MEDIAN_M = 61.0       # running-median window along the line
+_NOTCH_MIN_M = 2.0           # narrower is a cell of noise, spanned anyway
+_NOTCH_MAX_M = 30.0          # wider is a valley the bed already follows
+# The backstop: a piece whose base is further than this off the built
+# ground along this much of its length is not written (a gap instead).
+_OFF_GROUND_M = 1.0
+_OFF_GROUND_RUN_M = 3.0
 
 
 # ---------------------------------------------------------------------------
@@ -282,6 +296,70 @@ class _Anchor:
     centre: float = 0.0
 
 
+def _notches(line: _Line, heights) -> list[tuple[float, float]]:
+    """Stretches ``(s0, s1)`` where the built ground on the line drops more
+    than ``_NOTCH_M`` below its running median, ``_NOTCH_MIN_M`` to
+    ``_NOTCH_MAX_M`` long: something crosses under the line there."""
+    import numpy as np
+
+    if line.length < _NOTCH_MEDIAN_M:
+        return []
+    st = np.arange(0.0, line.length, 1.0)
+    x = np.interp(st, line.cum, line.p[:, 0])
+    z = np.interp(st, line.cum, line.p[:, 1])
+    g = np.asarray(heights.at(x, z), dtype=np.float64)
+    if np.isnan(g).all():
+        return []
+    half = int(_NOTCH_MEDIAN_M // 2)
+    pad = np.pad(g, half, mode="edge")
+    win = np.lib.stride_tricks.sliding_window_view(pad, 2 * half + 1)
+    med = np.nanmedian(win, axis=1)
+    low = (med - g) > _NOTCH_M
+    out = []
+    i = 0
+    while i < len(st):
+        if not low[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 < len(st) and low[j + 1]:
+            j += 1
+        width = st[j] - st[i] + 1.0
+        if _NOTCH_MIN_M <= width <= _NOTCH_MAX_M:
+            out.append((float(st[i]), float(st[j]) + 1.0))
+        i = j + 1
+    return out
+
+
+def add_underpasses(tl: TrackLine, heights) -> int:
+    """Add every notch under ``tl`` to its bridges, merged with an OSM
+    bridge it touches. Returns how many notches were new."""
+    new = 0
+    spans = list(tl.bridges)
+    for a, b in _notches(tl.line, heights):
+        if any(t0 - 5.0 <= b and a <= t1 + 5.0 for t0, t1 in tl.tunnels):
+            continue
+        if any(abs(c - (a + b) / 2.0) < 15.0 for c in tl.crossings):
+            continue
+        hit = [k for k, (s0, s1) in enumerate(spans) if a <= s1 + 5.0 and s0 - 5.0 <= b]
+        if hit:
+            for k in hit:
+                s0, s1 = spans[k]
+                spans[k] = (min(s0, a), max(s1, b))
+        else:
+            spans.append((a, b))
+            new += 1
+    spans.sort()
+    merged = []
+    for s0, s1 in spans:
+        if merged and s0 <= merged[-1][1] + 5.0:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], s1))
+        else:
+            merged.append((s0, s1))
+    tl.bridges = merged
+    return new
+
+
 def _anchors(tl: TrackLine) -> list[_Anchor]:
     out = []
     bridge = RAIL_PIECES[RAIL_BRIDGE_KEY]
@@ -467,6 +545,14 @@ def _local_to_world(piece, yaw, pitch, at, local, inverse=False):
     return (at[0] + wx, at[1] + y2, at[2] + wz)
 
 
+def _longest_run(mask) -> int:
+    best = cur = 0
+    for v in mask:
+        cur = cur + 1 if v else 0
+        best = max(best, cur)
+    return best
+
+
 def seat(tracks: list[LineTrack], heights, bounds) -> tuple[list[dict], dict]:
     """3D poses for every piece, on the built ground ``heights``
     (``TerrainHeights``). A piece with any part off the terrain ``bounds``
@@ -477,6 +563,7 @@ def seat(tracks: list[LineTrack], heights, bounds) -> tuple[list[dict], dict]:
     off_terrain = 0
     too_steep = 0
     float_err = []
+    off_ground = 0
     for li, track in enumerate(tracks):
         runs = _runs(track.pieces)
         for run in runs:
@@ -498,11 +585,18 @@ def seat(tracks: list[LineTrack], heights, bounds) -> tuple[list[dict], dict]:
                     off_terrain += 1
                     continue
                 if p.anchor != "bridge":
-                    zs = np.linspace(piece.start[2], piece.end[2], 6)
-                    xs = np.linspace(piece.start[0], piece.end[0], 6)
+                    k = max(2, int(math.ceil(piece.length_m)) + 1)     # every metre
+                    zs = np.linspace(piece.start[2], piece.end[2], k)
+                    xs = np.linspace(piece.start[0], piece.end[0], k)
                     base = [_local_to_world(piece, p.yaw, pitch, origin, (x, 0.0, z)) for x, z in zip(xs, zs)]
                     gy = heights.at(np.array([b[0] for b in base]), np.array([b[2] for b in base]))
-                    float_err.extend((np.array([b[1] for b in base]) - gy).tolist())
+                    dev = np.array([b[1] for b in base]) - gy
+                    step_m = piece.length_m / (k - 1)
+                    if _longest_run(np.abs(dev) > _OFF_GROUND_M) * step_m >= _OFF_GROUND_RUN_M:
+                        off_ground += 1
+                        prev_end = None
+                        continue
+                    float_err.extend(dev.tolist())
                 entities.append({
                     "key": p.key, "path": piece.path, "guid": piece.guid,
                     "coords": origin, "yaw": round(p.yaw % 360.0, 3), "pitch": round(pitch, 3),
@@ -513,6 +607,7 @@ def seat(tracks: list[LineTrack], heights, bounds) -> tuple[list[dict], dict]:
     stats = {
         "pieces_off_terrain": off_terrain,
         "pieces_too_steep": too_steep,
+        "pieces_off_ground": off_ground,
         "base_vs_ground_p95_m": round(float(np.percentile(fe, 95)), 3),
         "base_vs_ground_max_m": round(float(fe.max()), 3),
     }
@@ -574,6 +669,8 @@ def plan_track(railways, transformer, crossings_wgs84, heights, bounds) -> dict:
     import numpy as np
 
     lines = track_lines(railways, transformer, crossings_wgs84)
+    osm_bridges = sum(len(tl.bridges) for tl in lines)
+    underpasses = sum(add_underpasses(tl, heights) for tl in lines) if heights is not None else 0
     tracks = [chain_line(tl) for tl in lines]
     doubled = drop_double_track(tracks)
     entities, seat_stats = seat(tracks, heights, bounds) if heights is not None else ([], {})
@@ -585,6 +682,8 @@ def plan_track(railways, transformer, crossings_wgs84, heights, bounds) -> dict:
     for t in tracks:
         for _, _, reason in t.gaps:
             gaps[reason] = gaps.get(reason, 0) + 1
+    if seat_stats.get("pieces_off_ground"):
+        gaps["off_ground"] = seat_stats["pieces_off_ground"]
     summary = {
         "lines": len(lines),
         "line_km": round(sum(t.length_m for t in tracks) / 1000.0, 2),
@@ -596,7 +695,8 @@ def plan_track(railways, transformer, crossings_wgs84, heights, bounds) -> dict:
             "laid": by_key.get("crossing_25", 0),
         },
         "bridges": {
-            "on_main_lines": sum(len(tl.bridges) for tl in lines),
+            "on_main_lines": osm_bridges,
+            "underpasses": underpasses,
             "spans_laid": by_key.get(RAIL_BRIDGE_KEY, 0),
         },
         "tunnels": sum(len(tl.tunnels) for tl in lines),

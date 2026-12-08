@@ -291,12 +291,46 @@ class TestSeat:
         assert ents[i - 1]["pitch"] == pytest.approx(0.0, abs=0.01)
 
     def test_a_narrow_dip_is_spanned_not_followed(self, transformer):
-        dip = _ground(lambda x, z: 40.0 - 6.0 * np.exp(-((x - 1001.0) / 3.0) ** 2))
+        # A ditch-wide slot (2 m deep, under 2 m wide past 1 m): the track
+        # runs straight over it and every piece stays.
+        dip = _ground(lambda x, z: 40.0 - 2.0 * np.exp(-((x - 1001.0) / 1.0) ** 2))
         out = _plan(transformer, _straight(transformer), ground=dip)
+        flat = _plan(transformer, _straight(transformer))
         assert max(abs(e["pitch"]) for e in out["entities"]) < 0.5
+        assert len(out["entities"]) == len(flat["entities"])
+        assert out["summary"]["pieces_off_ground"] == 0
         # Control: the same without the dip has no pitch at all.
         flat = _plan(transformer, _straight(transformer))
         assert max(abs(e["pitch"]) for e in flat["entities"]) < 1e-6
+
+    def test_a_road_notch_under_the_line_gets_a_bridge(self, transformer):
+        """Lillehammer's Moavegen: a road under the line with no bridge tag
+        keeps its own bed, a 3-6 m notch in the embankment. The track crosses
+        it on a bridge span instead of floating over it."""
+        notch = _ground(lambda x, z: 40.0 - 6.0 * (np.abs(x - 1001.0) < 4.0))
+        out = _plan(transformer, _straight(transformer), ground=notch)
+        spans = [e for e in out["entities"] if e["key"] == "bridge_40"]
+        assert out["summary"]["bridges"]["underpasses"] == 1
+        assert len(spans) == 1
+        (start, end), = _joints(spans)
+        assert min(start[0], end[0]) < 1001.0 - 4.0 and max(start[0], end[0]) > 1001.0 + 4.0
+        assert start[1] == pytest.approx(40.752, abs=0.05)
+        assert out["summary"]["pieces_off_ground"] == 0
+        # Control: flat ground has no underpass and no span.
+        flat = _plan(transformer, _straight(transformer))
+        assert flat["summary"]["bridges"]["underpasses"] == 0
+        assert not [e for e in flat["entities"] if e["key"] == "bridge_40"]
+
+    def test_a_piece_far_off_the_ground_is_not_written(self, transformer):
+        """The backstop: a pit too wide for a bridge (60 m, 3 m deep) that
+        the joint median spans leaves pieces in the air. They are dropped
+        and counted as a gap, never written floating."""
+        pit = _ground(lambda x, z: 40.0 - 3.0 * (np.abs(x - 1001.0) < 30.0))
+        out = _plan(transformer, _straight(transformer), ground=pit)
+        flat = _plan(transformer, _straight(transformer))
+        assert out["summary"]["pieces_off_ground"] > 0
+        assert out["summary"]["gaps"]["off_ground"] == out["summary"]["pieces_off_ground"]
+        assert len(out["entities"]) < len(flat["entities"])
 
     def test_the_deck_runs_straight_over_a_valley(self, transformer):
         valley = _ground(lambda x, z: 40.0 - 12.0 * np.clip(1.0 - np.abs(x - 930.0) / 25.0, 0.0, 1.0))
