@@ -895,6 +895,38 @@ def step_resolve_building_overlaps(
     return stats
 
 
+# Countries whose maps get the pack's road signs (#311): the signs are Swedish.
+ROAD_SIGN_COUNTRIES = ("SE",)
+
+
+async def step_plan_road_signs(
+    bbox: dict, primary_country: str, object_pack, transformer,
+    job: Optional[MapGenerationJob] = None,
+) -> list:
+    """Where the road signs go (#311): Swedish maps generated with the SFP
+    Objects pack only, the same switch as its buildings. Fetches the OSM
+    points on its own query; any failure means no signs, never a failed job.
+    """
+    from config.road_signs import SIGN_PACK_KEY
+
+    if (primary_country not in ROAD_SIGN_COUNTRIES or object_pack is None
+            or object_pack.key != SIGN_PACK_KEY or transformer is None):
+        return []
+    try:
+        from services.osm_service import fetch_road_sign_points
+        from services.road_signs import plan_sign_spots
+
+        data = await fetch_road_sign_points(bbox, job)
+        spots = await asyncio.to_thread(plan_sign_spots, data, transformer)
+    except Exception:  # noqa: BLE001 - signs are optional
+        logger.warning("Planning road signs failed; none are placed", exc_info=True)
+        return []
+    if job and spots:
+        job.add_log(f"Road signs: {len(spots)} from OpenStreetMap stops, level "
+                    f"crossings, marked crossings and speed-limit changes")
+    return spots
+
+
 def select_object_pack(options: dict, primary_country: str, job=None):
     """The object pack this map is generated with, or ``None`` (#309).
 
@@ -1986,6 +2018,9 @@ async def _run_pipeline(job: MapGenerationJob):
         from services.enfusion_project_generator import EnfusionProjectGenerator, sanitize_project_name
 
         sanitized_name = sanitize_project_name(map_name)
+        road_signs = await step_plan_road_signs(
+            bbox, primary_country, object_pack, transformer, job,
+        )
         enfusion_gen = EnfusionProjectGenerator(
             map_name=sanitized_name,
             metadata=metadata,
@@ -1999,6 +2034,7 @@ async def _run_pipeline(job: MapGenerationJob):
             water_bed_mask=heightmap_result.get("_water_bed_mask"),
             ditch_mask=heightmap_result.get("_ditch_mask"),
             ditch_entrances=heightmap_result.get("_ditch_entrances"),
+            road_signs=road_signs,
         )
         # generate_all is pure CPU + file IO (shapely unions, RDP, layer
         # writing) and used to run inline on the event loop. On a large map
@@ -2021,14 +2057,17 @@ async def _run_pipeline(job: MapGenerationJob):
         # game. Known only now: a dependency is added when, and only when, a
         # pack prefab was written to a layer.
         metadata["object_pack"]["dependencies"] = enfusion_gen.object_pack_dependencies()
-        if metadata["object_pack"]["dependencies"]:
+        # #311: the signs written to props.layer, by kind.
+        metadata["road_signs"] = dict(enfusion_gen.sign_counts)
+        if metadata["object_pack"]["dependencies"] or metadata["road_signs"]:
             with open(output_dir / "metadata.json", "w") as f:
                 json.dump(metadata, f, indent=2)
             for dep in metadata["object_pack"]["dependencies"]:
                 job.add_log(
                     f"The project depends on the Workshop addon {dep['name']} "
-                    f"({dep['addon_guid']}): {dep['buildings']} building(s) "
-                    f"use it. Workbench will not open the project without it.",
+                    f"({dep['addon_guid']}): {dep['buildings']} building(s) and "
+                    f"{dep.get('signs', 0)} road sign(s) use it. Workbench will "
+                    f"not open the project without it.",
                     "warning",
                 )
 

@@ -193,6 +193,7 @@ class EnfusionProjectGenerator:
         water_bed_mask=None,
         ditch_mask=None,
         ditch_entrances=None,
+        road_signs: Optional[list] = None,
     ):
         """
         Initialize the project generator.
@@ -268,6 +269,11 @@ class EnfusionProjectGenerator:
         # Filled by the buildings layer; the project's dependency list is
         # derived from it, so an addon is required exactly when it is used.
         self.object_pack_usage: dict[str, int] = {}
+        # #311: the road signs (services.road_signs.SignSpot) for props.layer,
+        # and how many of each pack's signs it holds (part of the dependency).
+        self.road_signs = list(road_signs or [])
+        self.object_pack_sign_usage: dict[str, int] = {}
+        self.sign_counts: dict[str, int] = {}
         # Reset on each `generate_all` so a generator reused across requests
         # never carries naming state forward — see _reset_naming_state().
         self._namer: Optional[EntityNamer] = None
@@ -599,6 +605,11 @@ class EnfusionProjectGenerator:
             self._generate_buildings_layer()
         )
 
+        files["props.layer"] = self._write_file(
+            layers_dir / "props.layer",
+            self._generate_props_layer()
+        )
+
         files["vegetation.layer"] = self._write_file(
             layers_dir / "vegetation.layer",
             self._generate_vegetation_layer()
@@ -767,18 +778,23 @@ class EnfusionProjectGenerator:
         from config.object_packs import OBJECT_PACKS
 
         out = []
-        for key in sorted(self.object_pack_usage):
-            pack, count = OBJECT_PACKS.get(key), self.object_pack_usage[key]
-            if pack is None or count <= 0:
+        for key in sorted(set(self.object_pack_usage) | set(self.object_pack_sign_usage)):
+            pack = OBJECT_PACKS.get(key)
+            count = self.object_pack_usage.get(key, 0)
+            signs = self.object_pack_sign_usage.get(key, 0)
+            if pack is None or count + signs <= 0:
                 continue
-            out.append({
+            entry = {
                 "key": pack.key,
                 "name": pack.name,
                 "addon_id": pack.addon_id,
                 "addon_guid": pack.addon_guid,
                 "measured_version": pack.measured_version,
                 "buildings": count,
-            })
+            }
+            if signs:  # props.layer (#311); absent when no sign is placed
+                entry["signs"] = signs
+            out.append(entry)
         return out
 
     def _generate_world_ent(self) -> str:
@@ -1774,6 +1790,44 @@ class EnfusionProjectGenerator:
     # -----------------------------------------------------------------------
     # Buildings layer (Phase 2 / task A2 + L12)
     # -----------------------------------------------------------------------
+
+    def _generate_props_layer(self) -> str:
+        """Road signs where OSM marks a stop, a level crossing, a marked
+        pedestrian crossing or a change of speed limit (#311,
+        services.road_signs). Empty but for the header on a map without
+        them; the pack is a dependency only when a sign is written."""
+        from config.road_signs import SIGN_PACK_KEY
+        from services.road_signs import sign_entities
+
+        header = (
+            "// Props layer: road signs from the SFP Objects pack, placed where\n"
+            "// OpenStreetMap has highway=stop, railway=level_crossing, a marked\n"
+            "// highway=crossing, or two road ways meeting with a different maxspeed\n"
+            "// (services/road_signs.py, config/road_signs.py, issue #311). Each is\n"
+            "// an absolute-Y GenericEntity: coords Y is the terrain altitude.\n"
+        )
+        self.object_pack_sign_usage = {}
+        self.sign_counts = {}
+        if not self.road_signs:
+            return header
+        heights = self._built_ground()[0]
+        entities = sign_entities(
+            self.road_signs, heights, (self.terrain_width, self.terrain_depth),
+        )
+        lines = []
+        for ent in entities:
+            label = ent["kind"] + (f" {ent['value']}" if ent["value"] else "")
+            yaw = ent["yaw"]
+            lines.append(self._render_prefab_instance(
+                cls=ent["cls"], guid=ent["guid"], path=ent["path"],
+                coords=ent["coords"],
+                inline_comment=f"Sign | {label} | osm node {ent['osm_node']}",
+                extra_lines=[f" angles 0 {yaw:.2f} 0"] if yaw else None,
+            ).rstrip("\n"))
+            self.sign_counts[label] = self.sign_counts.get(label, 0) + 1
+        if entities:
+            self.object_pack_sign_usage[SIGN_PACK_KEY] = len(entities)
+        return header + "\n".join(lines) + ("\n" if lines else "")
 
     def _generate_buildings_layer(self) -> str:
         """
