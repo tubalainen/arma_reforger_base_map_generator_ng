@@ -1,0 +1,220 @@
+"""
+Where roads cross small streams, and what is built there (#336).
+
+A road crossing a ditch, a drain or a stream does not dip into the stream's
+carve: the road bed is laid on across it, and a pipe carries the water under
+the embankment (``culverts.place_stream_culverts``). This module decides,
+once, which crossings those are, in local terrain metres; the road bed opens
+the water there (``crossing_open_mask``) and the pipes are laid at the same
+list, so a crossing that got an embankment always gets its pipe.
+
+A crossing qualifies when:
+
+* the water is a ditch, a drain or a stream (``CROSSING_WATER_TYPES``).
+  Rivers and canals are wider than any pipe: a bridge or a ford, as on
+  Everon and Arland (the survey on #336), which is separate work;
+* the road is one that gets a bed: classified, not on a bridge or in a
+  tunnel, not a ford;
+* it is on the terrain, and not inside a lake, a river area, a wetland or
+  the sea (``blocked``), where there is no channel to pipe;
+* the two cross at ``CROSSING_MIN_ANGLE_DEG`` or more. A road running along
+  a stream is not crossing it.
+
+The owner's answer on #336: a small crossing gets a pipe and a continuous
+road whether OSM tags it ``tunnel=culvert`` or not.
+
+A stretch of stream OSM puts under ground (any ``tunnel`` other than "no")
+is not carved and not drawn as water at all (``is_covered``). Where such a
+stretch crosses a road, the crossing is kept (the pipe is still the way the
+water passes), and ``covered`` says so.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from typing import Optional
+
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+# The water a pipe can carry. A river or a canal is a bridge or a ford.
+CROSSING_WATER_TYPES = ("ditch", "drain", "stream")
+# Below this angle a road runs along the water rather than across it.
+CROSSING_MIN_ANGLE_DEG = 20.0
+# Two crossings of one road and one stream closer than this are one (a way
+# split at the crossing, or a road drawn twice).
+_MERGE_M = 4.0
+# Keep crossings this far inside the terrain edge, so the pipes under them
+# (culverts.place_stream_culverts, at most 10 x 4 m) stay on it.
+_EDGE_M = 25.0
+
+
+def is_covered(props: dict) -> bool:
+    """A waterway OSM tags as running under ground (``tunnel=culvert`` under a
+    road, a stream piped under a town)."""
+    value = (props or {}).get("tunnel")
+    return value not in (None, "", "no", False)
+
+
+def _line_parts(geometry: dict) -> list:
+    coords = (geometry or {}).get("coordinates") or []
+    kind = (geometry or {}).get("type")
+    if kind == "LineString":
+        return [coords]
+    if kind == "MultiLineString":
+        return list(coords)
+    return []
+
+
+def _local(transformer, coords) -> list[tuple[float, float]]:
+    points = [{"x": float(c[0]), "y": float(c[1])} for c in coords if len(c) >= 2]
+    if not points:
+        return []
+    return [(p["x"], p["z"]) for p in transformer.transform_points(points)]
+
+
+def _unit(dx: float, dz: float) -> tuple[float, float]:
+    n = math.hypot(dx, dz)
+    return (dx / n, dz / n) if n > 0 else (1.0, 0.0)
+
+
+def _direction_at(line, distance: float) -> tuple[float, float]:
+    a = line.interpolate(max(0.0, distance - 2.0))
+    b = line.interpolate(min(line.length, distance + 2.0))
+    return _unit(b.x - a.x, b.y - a.y)
+
+
+def find_stream_crossings(
+    road_features: Optional[dict],
+    water_features: Optional[dict],
+    transformer,
+    blocked: Optional[np.ndarray] = None,
+    cell_size_m: float = 2.0,
+) -> list[dict]:
+    """The crossings of classified roads (WGS84) and small flowing water
+    (WGS84), in local terrain metres.
+
+    Each record: ``x``, ``z`` (the crossing), ``road_dir`` and ``water_dir``
+    (unit vectors in x/z), ``angle_deg``, ``water_type``, ``covered`` (the
+    stretch is tagged as under ground), ``road_half_m`` (half the road as
+    built), ``highway``.
+    """
+    from shapely.geometry import LineString
+    from shapely.strtree import STRtree
+
+    from config.roads import ROAD_BED_MARGIN_M
+    from services.road_bed import _built_width_m, _is_structure
+
+    size = getattr(transformer, "terrain_size_m", None)
+    if not size or not road_features or not water_features:
+        return []
+    width_m, depth_m = size
+
+    waters = []
+    for feature in water_features.get("features", []) or []:
+        props = feature.get("properties", {}) or {}
+        if props.get("water_type") not in CROSSING_WATER_TYPES:
+            continue
+        for part in _line_parts(feature.get("geometry")):
+            pts = _local(transformer, part)
+            if len(pts) >= 2:
+                waters.append((props, LineString(pts)))
+    if not waters:
+        return []
+
+    roads = []
+    for feature in road_features.get("features", []) or []:
+        props = feature.get("properties", {}) or {}
+        if _is_structure(props) or props.get("ford") not in (None, "", "no", False):
+            continue
+        built = _built_width_m(feature)
+        if not built:
+            continue
+        for part in _line_parts(feature.get("geometry")):
+            pts = _local(transformer, part)
+            if len(pts) >= 2:
+                roads.append((props, built, LineString(pts)))
+    if not roads:
+        return []
+
+    tree = STRtree([line for _, _, line in roads])
+    rows, cols = (blocked.shape if blocked is not None else (0, 0))
+    out: list[dict] = []
+    for wprops, water in waters:
+        for index in tree.query(water):
+            rprops, built, road = roads[int(index)]
+            hit = road.intersection(water)
+            for point in getattr(hit, "geoms", [hit]):
+                if point.is_empty or point.geom_type != "Point":
+                    continue
+                x, z = point.x, point.y
+                if not (_EDGE_M <= x <= width_m - _EDGE_M and _EDGE_M <= z <= depth_m - _EDGE_M):
+                    continue
+                if blocked is not None:
+                    col = int(round(x / width_m * (cols - 1)))
+                    row = int(round((rows - 1) - z / depth_m * (rows - 1)))
+                    if blocked[row, col]:
+                        continue
+                rdir = _direction_at(road, road.project(point))
+                wdir = _direction_at(water, water.project(point))
+                cos = abs(rdir[0] * wdir[0] + rdir[1] * wdir[1])
+                angle = math.degrees(math.acos(min(1.0, cos)))
+                if angle < CROSSING_MIN_ANGLE_DEG:
+                    continue
+                if any(
+                    math.hypot(c["x"] - x, c["z"] - z) < _MERGE_M for c in out
+                ):
+                    continue
+                out.append({
+                    "x": float(x),
+                    "z": float(z),
+                    "road_dir": rdir,
+                    "water_dir": wdir,
+                    "angle_deg": float(angle),
+                    "water_type": wprops.get("water_type", ""),
+                    "covered": is_covered(wprops),
+                    "road_half_m": float(built) / 2.0 + ROAD_BED_MARGIN_M,
+                    "highway": rprops.get("highway") or rprops.get("highway_type") or "",
+                })
+    return out
+
+
+def crossing_open_mask(
+    crossings: list[dict],
+    shape: tuple[int, int],
+    transformer,
+    water_mask: Optional[np.ndarray],
+    blocked: Optional[np.ndarray] = None,
+) -> Optional[np.ndarray]:
+    """Cells of ``water_mask`` the road bed may be laid over: the stream
+    under each crossing's embankment, its feather and the shoulder. Never
+    ``blocked`` water (a lake, a river area, the sea)."""
+    from config.roads import ROAD_BED_SHOULDER_M, ROAD_BED_WATER_FEATHER_M
+
+    if not crossings or water_mask is None:
+        return None
+    rows, cols = shape
+    width_m, depth_m = transformer.terrain_size_m
+    cell_x = width_m / (cols - 1)
+    cell_z = depth_m / (rows - 1)
+    out = np.zeros(shape, dtype=bool)
+    for c in crossings:
+        # Wide enough for the bed, its shoulder and the water's feather, and
+        # the fade beyond it (road_bed: two more cells).
+        radius = c["road_half_m"] + ROAD_BED_SHOULDER_M + ROAD_BED_WATER_FEATHER_M + 2 * max(cell_x, cell_z)
+        c0 = max(0, int((c["x"] - radius) / cell_x))
+        c1 = min(cols, int((c["x"] + radius) / cell_x) + 2)
+        r0 = max(0, int((rows - 1) - (c["z"] + radius) / cell_z))
+        r1 = min(rows, int((rows - 1) - (c["z"] - radius) / cell_z) + 2)
+        if c0 >= c1 or r0 >= r1:
+            continue
+        cc, rr = np.meshgrid(np.arange(c0, c1), np.arange(r0, r1))
+        dx = cc * cell_x - c["x"]
+        dz = ((rows - 1) - rr) * cell_z - c["z"]
+        out[r0:r1, c0:c1] |= (dx * dx + dz * dz) <= radius * radius
+    out &= np.asarray(water_mask, dtype=bool)
+    if blocked is not None:
+        out &= ~np.asarray(blocked, dtype=bool)
+    return out if out.any() else None

@@ -865,6 +865,10 @@ def _process_water_elements(elements: list, dropped: Optional[list] = None) -> l
                     "intermittent": tags.get("intermittent", "no"),
                     # #316: bog, marsh, swamp ... (empty when not mapped)
                     "wetland": tags.get("wetland", ""),
+                    # #336: a stretch under ground (tunnel=culvert under a
+                    # road, or piped under a town) and its level.
+                    "tunnel": tags.get("tunnel", ""),
+                    "layer": tags.get("layer", ""),
                 },
             }
             features.append(feature)

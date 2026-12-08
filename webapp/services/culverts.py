@@ -116,3 +116,78 @@ def place_culverts(entrances, heights) -> tuple[list[dict], dict]:
             })
         counts["with_pipes"] += 1
     return pipes, counts
+
+
+# Stream crossings (#336): the most pipes laid under one road. A road
+# crossing a stream at CROSSING_MIN_ANGLE_DEG on a wide embankment needs a
+# long run; past this the pipe is cut at the run's length either side.
+STREAM_CULVERT_MAX_PIPES = 10
+
+
+def place_stream_culverts(crossings, heights) -> tuple[list[dict], dict]:
+    """The pipes under the roads at ``crossings``
+    (``stream_crossings.find_stream_crossings`` records) on the ground
+    ``heights`` (``TerrainHeights``), after the road bed was laid over them.
+
+    Each crossing gets a run of ``ROAD_CULVERT_PREFAB`` end to end along the
+    stream, centred on the road, long enough to pass under the bed and its
+    shoulders and stand ``ROAD_CULVERT_MOUTH_OUT_M`` out past the toe at each
+    end. Every pipe lies level; its bottom follows a straight line from the
+    stream bed at one mouth to the bed at the other (``ROAD_CULVERT_SINK_M``
+    into it), and lower where the ground over it would not cover it by
+    ``ROAD_CULVERT_COVER_M``. The two mouth pipes keep at least half their
+    mouth open.
+
+    Every crossing gets its pipes: the road bed was laid over each one, and
+    an embankment with no pipe under it would be a dam. Returns
+    ``(pipes, counts)``, the pipes as ``place_culverts`` gives them.
+    """
+    from config.roads import ROAD_BED_SHOULDER_M
+
+    half_len = ROAD_CULVERT_LENGTH_M / 2.0
+    pipes: list[dict] = []
+    counts = {"crossings": 0, "stream_pipes": 0, "covered": 0}
+    for crossing in crossings or []:
+        counts["crossings"] += 1
+        counts["covered"] += bool(crossing.get("covered"))
+        wx, wz = crossing["water_dir"]
+        sin = max(math.sin(math.radians(crossing["angle_deg"])), 1e-3)
+        # The embankment's width along the stream, toe to toe.
+        span = 2.0 * (crossing["road_half_m"] + ROAD_BED_SHOULDER_M) / sin
+        n = math.ceil((span + 2.0 * ROAD_CULVERT_MOUTH_OUT_M) / ROAD_CULVERT_LENGTH_M)
+        n = max(1, min(STREAM_CULVERT_MAX_PIPES, n))
+        reach = n * half_len
+        x0, z0 = crossing["x"], crossing["z"]
+        # Each pipe's centre, along the stream from one mouth to the other.
+        offsets = [-reach + half_len * (2 * i + 1) for i in range(n)]
+        mouths = np.array([-reach, reach])
+        # Ground at the two mouths, and at each pipe's two ends and centre.
+        along = np.concatenate([
+            mouths,
+            np.array([[o - half_len, o, o + half_len] for o in offsets]).ravel(),
+        ])
+        ys = heights.at(x0 + wx * along, z0 + wz * along)
+        if not np.isfinite(ys).all():
+            # Clamp to what the terrain has; a crossing is kept inside it.
+            ys = np.where(np.isfinite(ys), ys, np.nanmin(ys) if np.isfinite(ys).any() else 0.0)
+        mouth_ground = ys[:2]
+        over = ys[2:].reshape(n, 3)
+        bottoms_at_mouth = mouth_ground - ROAD_CULVERT_SINK_M
+        yaw = culvert_yaw_deg(wx, wz)
+        off_e, off_n = local_to_world(ROAD_CULVERT_CENTRE_X_M, 0.0, yaw)
+        for i, offset in enumerate(offsets):
+            t = (offset + reach) / (2.0 * reach)
+            bottom = float(bottoms_at_mouth[0] + t * (bottoms_at_mouth[1] - bottoms_at_mouth[0]))
+            bottom = min(bottom, float(over[i].min()) - ROAD_CULVERT_DIAMETER_M - ROAD_CULVERT_COVER_M)
+            if i == 0:
+                bottom = max(bottom, float(mouth_ground[0]) - ROAD_CULVERT_DIAMETER_M / 2.0)
+            if i == n - 1:
+                bottom = max(bottom, float(mouth_ground[1]) - ROAD_CULVERT_DIAMETER_M / 2.0)
+            pipes.append({
+                "x": x0 + wx * offset - off_e,
+                "y": bottom,
+                "z": z0 + wz * offset - off_n,
+                "yaw": yaw,
+            })
+            counts["stream_pipes"] += 1
+    return pipes, counts

@@ -424,6 +424,9 @@ STANDING_WATER_TAGS = {
 }
 
 
+from services.stream_crossings import is_covered  # noqa: E402
+
+
 def _rasterize_river_mask(
     water_features: dict,
     width: int,
@@ -441,8 +444,9 @@ def _rasterize_river_mask(
         return max(1, int(round(width_m / (2.0 * pixel_size_m))))
 
     def _is_river(feature: dict) -> bool:
-        water_type = (feature.get("properties", {}) or {}).get("water_type", "")
-        return water_type in _RIVER_WATER_TYPES
+        props = feature.get("properties", {}) or {}
+        # #336: a stretch OSM puts under ground is not open water.
+        return props.get("water_type", "") in _RIVER_WATER_TYPES and not is_covered(props)
 
     return rasterize_lines_per_feature_width(
         water_features,
@@ -1093,7 +1097,7 @@ def _flowing_lines(water_features: dict) -> list[tuple[str, list]]:
     for feature in water_features.get("features", []) or []:
         props = feature.get("properties", {}) or {}
         water_type = props.get("water_type", "")
-        if water_type not in _RIVER_WATER_TYPES:
+        if water_type not in _RIVER_WATER_TYPES or is_covered(props):
             continue
         geom = feature.get("geometry", {}) or {}
         coords = geom.get("coordinates") or []
@@ -1516,14 +1520,19 @@ def _no_ditch_land_mask(road_features_wgs84, land_use_features, transformer, met
     return mask if mask.any() else None
 
 
-def _lay_road_bed(elevation, roads, transformer, cell_size_m, water_mask_union, buildings, no_ditch):
+def _lay_road_bed(
+    elevation, roads, transformer, cell_size_m, water_mask_union, buildings, no_ditch,
+    open_mask=None,
+):
     """The bed, laid again around the buildings it would harm. Returns
-    ``(bedded, stats)`` as ``build_road_bed`` does."""
+    ``(bedded, stats)`` as ``build_road_bed`` does. ``open_mask``: the water
+    the bed is laid over all the same (the stream crossings, #336)."""
     from services.road_bed import build_road_bed
 
     bedded, stats = build_road_bed(
         elevation, roads, transformer, cell_size_m,
         protect_mask=water_mask_union, no_ditch_mask=no_ditch,
+        open_mask=open_mask,
     )
     # A building keeps the ground it stands on (#309's promise). Most have
     # foundation to spare and are left to the bed; the ones it would
@@ -1560,7 +1569,7 @@ def _lay_road_bed(elevation, roads, transformer, cell_size_m, water_mask_union, 
             bedded, stats = build_road_bed(
                 elevation, roads, transformer, cell_size_m,
                 protect_mask=water_mask_union, building_masks=masks,
-                no_ditch_mask=no_ditch,
+                no_ditch_mask=no_ditch, open_mask=open_mask,
             )
             kept_buildings = len(theirs)
             if stats is None:
@@ -1570,9 +1579,52 @@ def _lay_road_bed(elevation, roads, transformer, cell_size_m, water_mask_union, 
     return bedded, stats
 
 
+def _stream_crossings_step(
+    road_features_wgs84, water_features_wgs84, transformer, shape, cell_size_m,
+    water_mask_union, blocked, job,
+):
+    """Find where roads cross small streams (#336) and the water the road
+    bed is laid over there. Returns ``(crossings, open_mask)``; on a failure
+    ``([], None)`` and the run is flagged: the roads then dip into the streams
+    as before, and no pipe is laid, but the job goes on."""
+    if transformer is None or water_mask_union is None or not water_features_wgs84:
+        return [], None
+    try:
+        from services.road_processor import classify_road_features
+        from services.stream_crossings import crossing_open_mask, find_stream_crossings
+
+        roads = classify_road_features(road_features_wgs84, None, "")
+        crossings = find_stream_crossings(
+            roads, water_features_wgs84, transformer, blocked=blocked,
+            cell_size_m=cell_size_m,
+        )
+        open_mask = crossing_open_mask(
+            crossings, shape, transformer, water_mask_union, blocked=blocked,
+        )
+    except Exception:  # noqa: BLE001 - a failed step must not fail the job
+        logger.warning("Finding road and stream crossings failed", exc_info=True)
+        from services.degraded_run import mark as _mark_degraded
+
+        _mark_degraded(job, "stream_culverts_unavailable")
+        if job:
+            job.add_log(
+                "Road and stream crossings could not be found; roads dip into "
+                "the streams they cross and no culverts are laid",
+                "warning",
+            )
+        return [], None
+    if crossings:
+        logger.info(
+            f"Stream crossings: {len(crossings)} road(s) over a ditch, drain or "
+            f"stream ({sum(1 for c in crossings if c['covered'])} tagged as "
+            f"under ground); the road bed is laid across them"
+        )
+    return crossings, open_mask
+
+
 def _road_bed_step(
     elevation, road_features_wgs84, transformer, cell_size_m, water_mask_union, job,
-    buildings=None, no_ditch_land=None,
+    buildings=None, no_ditch_land=None, open_mask=None,
 ):
     """Step 5a of ``generate_heightmap``: the road bed (#317), with ditches
     beside rural roads on Nordic maps (#332).
@@ -1606,7 +1658,7 @@ def _road_bed_step(
             )
             bedded, stats = _lay_road_bed(
                 elevation, roads, transformer, cell_size_m, water_mask_union,
-                buildings, no_ditch,
+                buildings, no_ditch, open_mask,
             )
         except Exception:  # noqa: BLE001 - the ditches must not cost the bed
             if not _has_ditches(roads):
@@ -1617,7 +1669,7 @@ def _road_bed_step(
             _mark_degraded(job, "road_ditches_unavailable")
             bedded, stats = _lay_road_bed(
                 elevation, _without_ditches(roads), transformer, cell_size_m,
-                water_mask_union, buildings, None,
+                water_mask_union, buildings, None, open_mask,
             )
     except Exception:  # noqa: BLE001 - a failed step must not fail the job
         logger.warning("Levelling the ground under roads failed", exc_info=True)
@@ -1859,6 +1911,8 @@ def generate_heightmap(
         job.progress = 45
     # The roads as they arrived (WGS84), for the road bed in step 5a.
     road_features_wgs84 = road_features
+    # And the water, for the stream crossings (#336).
+    water_features_wgs84 = water_features
     if transformer is not None:
         elevation, metadata = warp_dem_to_terrain(
             elevation, metadata, transformer, target_size,
@@ -1920,6 +1974,9 @@ def generate_heightmap(
     # trees off this: the sea is often no polygon at all, only a
     # coastline and a flood fill, so nothing else knows where it is.
     water_bed_mask: np.ndarray | None = None
+    # #336: water with no channel to pipe under a road (lakes, river areas,
+    # wetlands, the sea).
+    crossing_blocked: np.ndarray | None = None
 
     # 4. Level water bodies — four passes, one per water type, so each
     # gets its own depth ceiling and rivers don't get merged into adjacent
@@ -2006,6 +2063,10 @@ def generate_heightmap(
                 for _m in (river_mask, wetland_mask, lake_mask):
                     _m &= keep
                 river_area_mask &= keep
+            crossing_blocked = (
+                lake_mask.astype(bool) | river_area_mask | wetland_mask.astype(bool)
+                | sea_mask.astype(bool)
+            )
 
             # #304: rivers and streams follow the ground downhill, each line
             # its own profile; only standing water is levelled per region.
@@ -2081,7 +2142,13 @@ def generate_heightmap(
     ditch_entrances: list = []
     before_bed: np.ndarray | None = None
     buildings = (building_features or {}).get("buildings")
+    stream_crossings: list = []
     if bed_roads:
+        stream_crossings, open_mask = _stream_crossings_step(
+            road_features_wgs84, water_features_wgs84, transformer,
+            elevation.shape, target_resolution_m, water_mask_union,
+            crossing_blocked, job,
+        )
         before_bed = elevation
         elevation, bed_stats, road_mask, street_bed, ditch_mask, ditch_entrances = _road_bed_step(
             elevation, road_features_wgs84, transformer, target_resolution_m,
@@ -2090,7 +2157,13 @@ def generate_heightmap(
                 road_features_wgs84, land_use_features, transformer, metadata,
                 elevation.shape,
             ),
+            open_mask=open_mask,
         )
+        del open_mask
+        if bed_stats is None:
+            # No embankment over the streams, so nothing for a pipe to run
+            # under.
+            stream_crossings = []
 
     # 5b. Level the ground under buildings with a shallow foundation (#309).
     # After the roads, the water and the final smoothing pass: each of those
@@ -2198,5 +2271,8 @@ def generate_heightmap(
         # ditch beside a road; None without one. The forests keep off it.
         "_ditch_mask": ditch_mask,
         "_ditch_entrances": ditch_entrances,
+        # #336: the road/stream crossings the bed was laid over, where the
+        # culverts go (``stream_crossings.find_stream_crossings``).
+        "_stream_crossings": stream_crossings,
         **height_info,
     }
