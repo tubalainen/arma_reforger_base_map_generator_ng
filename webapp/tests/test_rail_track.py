@@ -823,6 +823,20 @@ class TestDisusedRuins:
 
 
 class TestBeam:
+    def test_a_dead_end_is_a_gap_and_the_track_carries_on(self, transformer):
+        """A right-angle corner no piece can turn: the beam dies there with
+        no anchor ahead. Until #357 the rest of the line was dropped without
+        a gap; now the corner is an off_line gap and the second leg is laid."""
+        pts = [(float(x), 1000.0) for x in np.arange(100.0, 1001.0, 20.0)]
+        pts += [(1000.0, float(z)) for z in np.arange(980.0, 199.0, -20.0)]
+        out = _plan(transformer, _rail(transformer, pts))
+        xs = [e["coords"][0] for e in out["entities"]]
+        zs = [e["coords"][2] for e in out["entities"]]
+        assert max(xs) > 900.0                       # the first leg
+        assert min(zs) < 400.0                       # the second leg, past the corner
+        assert out["summary"]["gaps"].get("off_line", 0) >= 1
+        assert out["summary"]["track_km"] > 1.3
+
     @pytest.mark.parametrize("x", [1403.0, 1603.0, 1803.0])
     def test_a_crossing_far_down_the_line_is_laid(self, transformer, x):
         """v1.29.0 missed every crossing more than ~1.3 km from the chain's

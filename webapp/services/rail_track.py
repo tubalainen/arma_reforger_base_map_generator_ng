@@ -81,6 +81,7 @@ _MAX_PITCH_DEG = 3.0         # steeper (5 %) is not a main line: the piece is le
 _EDGE_M = 5.0                # the track keeps this far inside the terrain
 _DONE_SLACK_M = 5.0
 _LINE_END_M = 0.5           # a piece may end this far past the line's end
+_DEAD_END_SKIP_M = 20.0      # where no piece can carry on, restart this far on
 # Underpasses. A road or stream that crosses under a main line without a
 # bridge tag on the rail keeps its own level bed, so the built bed has a
 # notch there (Lillehammer: Moavegen 3.3 m, a cycleway in a tunnel). A
@@ -536,7 +537,14 @@ def chain_line(tl: TrackLine) -> LineTrack:
             run, reached, missed = _chain_segment(line, start, b, anchors, hard_end=into_tunnel)
             placed.extend(run)
             if missed is None:
-                break
+                if reached >= b - _DONE_SLACK_M or b - reached < RAIL_TRACK_MIN_LINE_M / 2:
+                    break
+                # A dead end with no anchor ahead (a kink no piece can follow):
+                # until #357 the rest of the line was dropped here without a
+                # word. It is a gap, and the track starts again past it.
+                gaps.append((reached, reached + _DEAD_END_SKIP_M, "off_line"))
+                start = max(reached, start) + _DEAD_END_SKIP_M
+                continue
             gaps.append((reached, missed.cover[1], f"{missed.kind}_missed"))
             start = missed.cover[1] + 1.0
     # A piece that strays from the line ends the track there.
