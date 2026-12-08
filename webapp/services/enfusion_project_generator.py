@@ -797,6 +797,10 @@ class EnfusionProjectGenerator:
             # Whether the heightmap's sea and lake beds were kept clear
             # too (a map with no carved water has none to keep clear).
             "water_beds_kept_clear": bool(self.water_bed_used),
+            # #316: planted outside the forests (in tree_count too).
+            "tree_lines": [dict(r) for r in self.tree_lines],
+            "line_tree_count": sum(int(r["tree_count"]) for r in self.tree_lines),
+            "single_tree_count": int(self.single_tree_count),
         }
 
     def object_pack_dependencies(self) -> list[dict]:
@@ -1466,6 +1470,12 @@ class EnfusionProjectGenerator:
                 "// written under each generator the way Workbench saves a built\n"
                 "// forest, clear of the roads, buildings and water of this map.\n"
             )
+            lines = sum(int(r["tree_count"]) for r in self.tree_lines)
+            if lines or self.single_tree_count:
+                head += (
+                    f"// Of these, {lines} stand in {len(self.tree_lines)} tree row(s)\n"
+                    f"// and hedge(s), and {self.single_tree_count} are mapped single trees.\n"
+                )
             if self.tree_density_factor < 1.0:
                 head += (
                     f"// Thinned to {self.tree_density_factor:.0%} of the usual density to stay\n"

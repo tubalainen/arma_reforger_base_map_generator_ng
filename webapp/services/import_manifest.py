@@ -269,8 +269,15 @@ def build_import_manifest(
     # the layer, never from the intention: a run whose planting step did
     # not run says false and 0, and its generators are empty.
     forest_list = list(forest_splines or [])
-    tree_count = sum(int(f.get("tree_count") or 0) for f in forest_list)
     forest_trees = metadata.get("forest_trees") or {}
+    # #316: tree rows, hedges and single trees are in the same layer.
+    tree_lines = list(forest_trees.get("tree_lines") or [])
+    single_trees = int(forest_trees.get("single_tree_count") or 0)
+    tree_count = (
+        sum(int(f.get("tree_count") or 0) for f in forest_list)
+        + sum(int(r.get("tree_count") or 0) for r in tree_lines)
+        + single_trees
+    )
     forests = {
         "generator_entity_class": "ForestGeneratorEntity",
         "layer": f"Worlds/{map_name}_Layers/vegetation.layer",
@@ -281,6 +288,8 @@ def build_import_manifest(
         "tree_count": tree_count,
         "tree_density_factor": forest_trees.get("density_factor", 1.0),
         "splines": forest_list,
+        "tree_lines": tree_lines,
+        "single_tree_count": single_trees,
     }
 
     # --- Workshop addons the project needs (#309) --------------------------
