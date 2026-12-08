@@ -1517,3 +1517,21 @@ class TestOpenWetland:
         _, swamp = _generate(tmp_path, obstacles=False, water=self._water("swamp"), name="swamp")
         assert self._inside(bog) == 0
         assert self._inside(swamp) > 100
+
+
+class TestPlantRows:
+    def test_rows_along_the_long_side_at_the_spacing(self):
+        from shapely import affinity
+        from shapely.geometry import box
+        from services.forest_planter import plant_rows
+        orchard = affinity.rotate(box(0, 0, 120, 40), 30, origin=(0, 0))   # 120 x 40 m, turned
+        rows = plant_rows(orchard, _ROW_KINDS, 6.0, 4.0, 0.0, None, seed=1)
+        assert len(rows) == pytest.approx(120 * 40 / 24, rel=0.15)
+        # In the orchard's own frame the trees sit on a 4 x 6 m grid.
+        ang = math.radians(-30)
+        a = rows.x * math.cos(ang) - rows.z * math.sin(ang)
+        b = rows.x * math.sin(ang) + rows.z * math.cos(ang)
+        assert np.ptp(np.mod(a - a[0] + 0.01, 4.0)) < 0.05
+        assert np.ptp(np.mod(b - b[0] + 0.01, 6.0)) < 0.05
+        from shapely.geometry import Point
+        assert all(orchard.contains(Point(x, z)) for x, z in zip(rows.x, rows.z))

@@ -211,6 +211,7 @@ class EnfusionProjectGenerator:
         ditch_entrances=None,
         road_signs: Optional[list] = None,
         tree_features: Optional[dict] = None,
+        land_use_features: Optional[dict] = None,
     ):
         """
         Initialize the project generator.
@@ -245,6 +246,8 @@ class EnfusionProjectGenerator:
         self.forest_features = forest_features
         # #316: single trees (points), tree rows and hedges (lines).
         self.tree_features = tree_features
+        # #316: land use areas; orchards are planted from them.
+        self.land_use_features = land_use_features
         self.water_features = water_features
         self.building_data = building_data
         # #308: the heightmap step's sea and standing-water beds, one flag

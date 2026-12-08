@@ -380,3 +380,45 @@ def render_trees(
         lines.append(f"{indent} }}")
     lines.append(f"{indent}}}")
     return lines
+
+
+def plant_rows(
+    area,
+    species,
+    row_gap_m: float,
+    tree_gap_m: float,
+    jitter_m: float,
+    heights: Optional[TerrainHeights],
+    seed: int,
+    keep_off: Optional[GroundMask] = None,
+) -> PlantedForest:
+    """Plant ``area`` (an orchard, already without its clear ground) in
+    rows ``row_gap_m`` apart, ``tree_gap_m`` between trees in a row, each
+    tree moved by up to ``jitter_m``. The rows run along the long side of
+    the area's minimum rotated rectangle, as orchards are laid out."""
+    import shapely
+
+    if area is None or area.is_empty or not species or row_gap_m <= 0 or tree_gap_m <= 0:
+        return _EMPTY
+    rng = np.random.default_rng(seed)
+    rect = area.minimum_rotated_rectangle
+    corners = np.asarray(rect.exterior.coords)[:4]
+    edges = np.diff(np.vstack([corners, corners[:1]]), axis=0)
+    long_edge = edges[int(np.argmax(np.hypot(edges[:, 0], edges[:, 1])))]
+    angle = math.atan2(long_edge[1], long_edge[0])
+    ux, uz = math.cos(angle), math.sin(angle)       # along the rows
+    vx, vz = -uz, ux                               # across them
+    cx, cz = area.centroid.x, area.centroid.y
+    reach = math.hypot(*np.ptp(corners, axis=0)) / 2 + max(row_gap_m, tree_gap_m)
+    a = np.arange(-reach, reach + 1e-9, tree_gap_m) + rng.uniform(0, tree_gap_m)
+    b = np.arange(-reach, reach + 1e-9, row_gap_m) + rng.uniform(0, row_gap_m)
+    aa, bb = np.meshgrid(a, b)
+    x = cx + aa.ravel() * ux + bb.ravel() * vx
+    z = cz + aa.ravel() * uz + bb.ravel() * vz
+    if jitter_m > 0:
+        x = x + rng.uniform(-jitter_m, jitter_m, x.size)
+        z = z + rng.uniform(-jitter_m, jitter_m, z.size)
+    inside = shapely.contains_xy(area, x, z)
+    x, z = x[inside], z[inside]
+    x, z = _clear_of(x, z, None, keep_off)
+    return _stand(x, z, species, heights, rng)
