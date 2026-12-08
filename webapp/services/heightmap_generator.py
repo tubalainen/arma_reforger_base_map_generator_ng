@@ -2064,9 +2064,13 @@ def generate_heightmap(
                     _m &= keep
                 river_area_mask &= keep
             crossing_blocked = (
-                lake_mask.astype(bool) | river_area_mask | wetland_mask.astype(bool)
-                | sea_mask.astype(bool)
+                lake_mask.astype(bool) | wetland_mask.astype(bool) | sea_mask.astype(bool)
             )
+            if river_area_mask.any():
+                # A brook drawn as an area still takes a pipe; a river does not.
+                from services.stream_crossings import wide_parts
+
+                crossing_blocked |= wide_parts(river_area_mask, target_resolution_m)
 
             # #304: rivers and streams follow the ground downhill, each line
             # its own profile; only standing water is levelled per region.

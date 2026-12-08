@@ -15,8 +15,9 @@ A crossing qualifies when:
   Everon and Arland (the survey on #336), which is separate work;
 * the road is one that gets a bed: classified, not on a bridge or in a
   tunnel, not a ford;
-* it is on the terrain, and not inside a lake, a river area, a wetland or
-  the sea (``blocked``), where there is no channel to pipe;
+* it is on the terrain, and not inside a lake, a river area wider than
+  ``PIPEABLE_AREA_WIDTH_M`` (``wide_parts``), a wetland or the sea
+  (``blocked``), where there is no channel to pipe;
 * the two cross at ``CROSSING_MIN_ANGLE_DEG`` or more. A road running along
   a stream is not crossing it.
 
@@ -46,6 +47,9 @@ CROSSING_MIN_ANGLE_DEG = 20.0
 # Two crossings of one road and one stream closer than this are one (a way
 # split at the crossing, or a road drawn twice).
 _MERGE_M = 4.0
+# A river area (#315) narrower than this is a stream drawn as an area too
+# (``water=stream`` polygons along a brook): a pipe still takes it.
+PIPEABLE_AREA_WIDTH_M = 8.0
 # Keep crossings this far inside the terrain edge, so the pipes under them
 # (culverts.place_stream_culverts, at most 10 x 4 m) stay on it.
 _EDGE_M = 25.0
@@ -163,10 +167,18 @@ def find_stream_crossings(
                 angle = math.degrees(math.acos(min(1.0, cos)))
                 if angle < CROSSING_MIN_ANGLE_DEG:
                     continue
-                if any(
-                    math.hypot(c["x"] - x, c["z"] - z) < _MERGE_M for c in out
-                ):
-                    continue
+                near = [
+                    i for i, c in enumerate(out)
+                    if math.hypot(c["x"] - x, c["z"] - z) < _MERGE_M
+                ]
+                half = float(built) / 2.0 + ROAD_BED_MARGIN_M
+                if near:
+                    # One crossing: a road and the footway beside it, or a
+                    # way split at the stream. The widest road's, whose
+                    # embankment and pipes reach under the other.
+                    if out[near[0]]["road_half_m"] >= half:
+                        continue
+                    del out[near[0]]
                 out.append({
                     "x": float(x),
                     "z": float(z),
@@ -175,10 +187,23 @@ def find_stream_crossings(
                     "angle_deg": float(angle),
                     "water_type": wprops.get("water_type", ""),
                     "covered": is_covered(wprops),
-                    "road_half_m": float(built) / 2.0 + ROAD_BED_MARGIN_M,
+                    "road_half_m": half,
                     "highway": rprops.get("highway") or rprops.get("highway_type") or "",
                 })
     return out
+
+
+def wide_parts(area_mask: Optional[np.ndarray], cell_size_m: float) -> Optional[np.ndarray]:
+    """The parts of ``area_mask`` (river areas) wider than
+    ``PIPEABLE_AREA_WIDTH_M``: the ones a crossing is not piped through."""
+    from scipy import ndimage
+
+    if area_mask is None or not area_mask.any():
+        return None
+    radius = max(1, int(round(PIPEABLE_AREA_WIDTH_M / 2.0 / cell_size_m)))
+    yy, xx = np.mgrid[-radius:radius + 1, -radius:radius + 1]
+    disk = (xx * xx + yy * yy) <= radius * radius
+    return ndimage.binary_opening(np.asarray(area_mask, dtype=bool), structure=disk)
 
 
 def crossing_open_mask(

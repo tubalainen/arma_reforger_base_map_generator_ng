@@ -140,6 +140,26 @@ class TestWhichCrossings:
         lake[200:300, 200:300] = True               # the crossing is at row/col 256/250
         assert _crossings(transformer, _water(transformer), blocked=lake) == []
 
+    def test_a_brook_drawn_as_an_area_takes_a_pipe_a_river_does_not(self, transformer):
+        from services.stream_crossings import wide_parts
+
+        _, z = _grid()
+        for width_m, kept in ((4.0, True), (30.0, False)):
+            area = np.abs(z - Z) <= width_m / 2.0
+            blocked = wide_parts(area, CELL)
+            got = _crossings(transformer, _water(transformer), blocked=blocked)
+            assert (len(got) == 1) is kept, width_m
+
+    def test_two_roads_at_one_crossing_keep_the_wider(self, transformer):
+        path = _road(transformer, [(X + 2.0, z) for z in range(100, 925, 8)],
+                     highway="path", ditch=False, width=1.5)
+        main = _main(transformer, highway="primary", width=10.0)
+        alone = _crossings(transformer, _water(transformer), road=path)[0]["road_half_m"]
+        both = find_stream_crossings(
+            _collection(path, main), _collection(_water(transformer)), transformer,
+        )
+        assert len(both) == 1 and both[0]["road_half_m"] > alone
+
     def test_a_stretch_tagged_under_ground_is_kept_and_marked(self, transformer):
         (c,) = _crossings(transformer, _water(transformer, tunnel="culvert"))
         assert c["covered"]
@@ -255,3 +275,51 @@ class TestThePipes:
     def test_no_crossings_no_pipes(self):
         heights = TerrainHeights(_plain(), CELL)
         assert place_stream_culverts([], heights) == ([], {"crossings": 0, "stream_pipes": 0, "covered": 0})
+
+
+class TestTheRecord:
+    def test_a_map_with_crossings_only_is_recorded(self):
+        from services.map_generator import note_culverts
+
+        metadata: dict = {}
+        note_culverts(None, metadata, {"pipes": 0, "failed": False, "entrances": 0, "crossings": 0})
+        assert "culverts" not in metadata
+        note_culverts(None, metadata, {
+            "pipes": 8, "failed": False, "entrances": 0, "crossings": 2, "stream_pipes": 8,
+        })
+        assert metadata["culverts"]["crossings"] == 2
+
+
+class TestTheGuide:
+    def _guide(self, tmp_path, culverts):
+        from services.setup_guide_generator import SetupGuideGenerator
+
+        metadata = {
+            "heightmap": {"dimensions": "513x513", "grid_cell_size_m": CELL},
+            "elevation": {"min_elevation_m": 0, "max_elevation_m": 100},
+            "degraded_run": [],
+            "roads": {"total_segments": 3, "by_surface": {"gravel": 3}},
+            "culverts": culverts,
+        }
+        return SetupGuideGenerator("T", metadata).generate(tmp_path).read_text(encoding="utf-8")
+
+    def test_it_counts_the_crossings_and_their_pipes(self, tmp_path):
+        guide = self._guide(tmp_path, {
+            "entrances": 7, "with_pipes": 5, "pipes": 18, "stream_pipes": 8,
+            "crossings": 2, "failed": False,
+        })
+        assert "10 concrete pipes" in guide          # the entrances' own
+        assert "(2 on this\n   map)" in guide and "8 concrete pipes" in guide
+        assert "6. Where a road crosses a ditch" in guide
+
+    def test_without_ditches_it_is_note_five(self, tmp_path):
+        guide = self._guide(tmp_path, {
+            "entrances": 0, "pipes": 4, "stream_pipes": 4, "crossings": 1, "failed": False,
+        })
+        assert "5. Where a road crosses a ditch" in guide
+        assert "Rural roads have a ditch" not in guide
+
+    def test_none_without_crossings(self, tmp_path):
+        guide = self._guide(tmp_path, {"entrances": 7, "with_pipes": 5, "pipes": 10, "failed": False})
+        assert "Rural roads have a ditch" in guide               # presence
+        assert "Where a road crosses a ditch" not in guide
