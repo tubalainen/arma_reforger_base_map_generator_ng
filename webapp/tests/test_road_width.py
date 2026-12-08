@@ -26,6 +26,7 @@ from config.roads import (
     road_width_override_m,
 )
 from services.coordinate_transformer import CoordinateTransformer
+from config.roads import ROAD_WIDTH_PROP
 from services.road_processor import build_network, feature_built_width_m, process_roads
 
 SIZE = (1024.0, 1024.0)
@@ -184,3 +185,128 @@ class TestOneWidthEverywhere:
                 assert float(written.group(1)) == spline["road_width_m"]
                 assert spline["road_width_m"] == spline["built_width_m"]
                 assert spline["road_width_m"] < road_built_width_m(spline["prefab"])
+
+    def test_signs_read_the_same_widths(self, built):
+        """#323: a sign stands off the road as built, looked up by OSM way."""
+        network, _, gen, _ = built
+        bed = {
+            f["properties"]["osm_id"]: feature_built_width_m(f)
+            for f in network["features"]
+        }
+        assert gen._road_built_widths() == bed
+
+
+# ---------------------------------------------------------------------------
+# Sidewalks mapped as their own ways (the owner's rule, #323)
+# ---------------------------------------------------------------------------
+
+def _square(transformer, x0, z0, x1, z1, kind="residential"):
+    ring = [list(transformer.local_to_wgs84(x, z))
+            for x, z in ((x0, z0), (x1, z0), (x1, z1), (x0, z1), (x0, z0))]
+    return {"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [ring]},
+            "properties": {"type": kind}}
+
+
+class TestSidewalks:
+    def _osm(self, transformer):
+        def way(osm_id, x, **tags):
+            return {
+                "type": "Feature",
+                "geometry": {"type": "LineString", "coordinates": [
+                    list(transformer.local_to_wgs84(x, z)) for z in (100.0, 250.0, 400.0)
+                ]},
+                "properties": {"osm_id": osm_id, **tags},
+            }
+        return {"type": "FeatureCollection", "features": [
+            # In the town (x 100..500): kept, at its own width.
+            way(1, 200.0, highway="footway", footway="sidewalk",
+                surface="paving_stones", width="4"),
+            way(2, 300.0, highway="footway", footway="sidewalk"),
+            # Out of town: left out; the street's shoulder stands in for it.
+            way(3, 800.0, highway="footway", footway="sidewalk",
+                surface="asphalt", width="2"),
+            # A footway that is not a sidewalk stays wherever it is.
+            way(4, 900.0, highway="footway"),
+            # Between a town's land-use polygons, a house 40 m away: built-up.
+            way(5, 650.0, highway="footway", footway="sidewalk"),
+        ]}
+
+    def _buildings(self, transformer):
+        # A house 40 m east of sidewalk 5, at the middle of its line.
+        return {"type": "FeatureCollection", "features": [
+            _square(transformer, 690.0, 240.0, 700.0, 260.0, kind="house"),
+        ]}
+
+    def _land_use(self, transformer):
+        return {"type": "FeatureCollection",
+                "features": [_square(transformer, 100.0, 50.0, 500.0, 450.0)]}
+
+    def test_kept_in_a_built_up_area_dropped_outside(self, transformer):
+        network = build_network(
+            self._osm(transformer), self._land_use(transformer), "SE",
+            buildings=self._buildings(transformer),
+        )
+        kept = {f["properties"]["osm_id"]: f for f in network["features"]}
+        # Presence first: the three town sidewalks and the plain footway.
+        assert set(kept) == {1, 2, 4, 5}
+        assert network["sidewalk_stats"] == {
+            "kept_in_built_up": 3, "dropped_outside_built_up": 1,
+        }
+        # At its own width: a paved 4 m sidewalk is a 4 m asphalt road...
+        assert kept[1]["properties"][ROAD_WIDTH_PROP] == 4.0
+        assert feature_built_width_m(kept[1]) == 4.0
+        roads = {r["osm_id"]: r for r in process_roads(network, "SE")["roads"]}
+        assert roads[1]["enfusion_prefab"] == "RG_Road_Asphalt_E_01_Narrow"
+        assert roads[1]["built_width_m"] == 4.0
+        # ...and an untagged one the dirt trail every footway is.
+        assert roads[2]["enfusion_prefab"] == "RG_TrailDirt_01"
+        assert 3 not in roads
+
+    def test_no_built_up_area_means_no_sidewalk(self, transformer):
+        network = build_network(self._osm(transformer), None, "SE")
+        assert {f["properties"]["osm_id"] for f in network["features"]} == {4}
+        assert network["sidewalk_stats"]["dropped_outside_built_up"] == 4
+
+    def test_a_house_further_than_a_tettsted_gap_is_not_town(self, transformer):
+        from config.roads import ROAD_SIDEWALK_BUILT_UP_BUILDING_M
+
+        assert ROAD_SIDEWALK_BUILT_UP_BUILDING_M == 50.0
+        far = {"type": "FeatureCollection", "features": [
+            _square(transformer, 705.0, 240.0, 715.0, 260.0, kind="house"),  # 55 m off
+        ]}
+        network = build_network(self._osm(transformer), None, "SE", buildings=far)
+        assert 5 not in {f["properties"]["osm_id"] for f in network["features"]}
+
+
+class TestSignsStandOffTheBuiltRoad:
+    def test_half_width_is_the_built_width(self):
+        from services.road_signs import road_half_width_m
+
+        assert road_half_width_m("residential", 5.0) == 2.5
+        assert road_half_width_m("primary", 12.0) == 6.0
+
+    def test_without_a_road_the_type_default_is_built_narrow(self):
+        from services.road_signs import road_half_width_m
+
+        # residential 5 m and service 3.5 m are built at their own width
+        # now, not the prefab's 8 m; a primary road keeps its prefab's 8 m.
+        assert road_half_width_m("residential") == 2.5
+        assert road_half_width_m("service") == 1.75
+        assert road_half_width_m("primary") == 4.0
+
+    def test_the_pole_follows_the_road_it_stands_by(self):
+        from services.road_signs import SignSpot, sign_position
+
+        spot = SignSpot("stop", None, 0.0, 0.0, 0.0, "residential", 7, 70)
+        prefab = "x"
+        import config.road_signs as rs
+
+        width = {prefab: 0.0}
+        orig = rs.SIGN_PREFAB_WIDTH_M
+        rs.SIGN_PREFAB_WIDTH_M = width
+        try:
+            narrow = sign_position(spot, prefab, 3.5)[0]
+            wide = sign_position(spot, prefab, 8.0)[0]
+        finally:
+            rs.SIGN_PREFAB_WIDTH_M = orig
+        assert wide - narrow == pytest.approx(2.25)

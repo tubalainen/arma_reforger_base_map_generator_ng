@@ -532,6 +532,15 @@ ROAD_WIDTH_OVERRIDE_PREFABS: frozenset[str] = frozenset({
 })
 ROAD_WIDTH_OVERRIDE_MIN_M = 3.5
 
+# A sidewalk mapped as a way of its own is kept only in a built-up area (the
+# owner's rule for #323: "only in tätorter"). Built-up: urban land use
+# (URBAN_LAND_USE_TYPES), or a building within this distance of the
+# sidewalk's middle. 50 m is the gap between houses that Statistics Norway's
+# tettsted definition allows. OSM land use alone left out 147 of Lillehammer's
+# 191 sidewalks, all of them in town between the land-use polygons; with a
+# building within 50 m, 3 were left out.
+ROAD_SIDEWALK_BUILT_UP_BUILDING_M = 50.0
+
 
 def road_width_for(prefab_name: str, width_m: float) -> float:
     """Width in metres of the road built along a road ``width_m`` wide (its

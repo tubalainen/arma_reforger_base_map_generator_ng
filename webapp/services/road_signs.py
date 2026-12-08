@@ -315,12 +315,20 @@ def sign_prefab(spot: SignSpot) -> Optional[str]:
     return SIGN_FOR_KIND.get(spot.kind)
 
 
-def road_half_width_m(highway: str) -> float:
-    """Half the width of the road the generator builds for ``highway``."""
-    from config.roads import ROAD_ENFUSION_PREFAB, road_built_width_m
+def road_half_width_m(highway: str, built_width_m: Optional[float] = None) -> float:
+    """Half the width of the road built along the sign's way.
 
+    ``built_width_m`` is that road's own width as the splines build it
+    (``config.roads.road_width_for``, #323: a narrow asphalt road is built at
+    its own width, not the prefab's 8 m). Without it, the width the highway
+    type's prefab builds for the type's default width."""
+    from config.roads import ROAD_DEFAULT_WIDTH, ROAD_ENFUSION_PREFAB, road_width_for
+
+    if built_width_m is not None and built_width_m > 0:
+        return float(built_width_m) / 2.0
     try:
-        return road_built_width_m(ROAD_ENFUSION_PREFAB[highway]) / 2.0
+        default = ROAD_DEFAULT_WIDTH.get(highway, {}).get("width", 8.0)
+        return road_width_for(ROAD_ENFUSION_PREFAB[highway], default) / 2.0
     except (KeyError, ValueError):
         return 4.0
 
@@ -338,22 +346,29 @@ def sign_yaw_deg(travel_bearing_deg: float) -> float:
     return round(yaw, 2) % 360.0
 
 
-def sign_position(spot: SignSpot, prefab: str) -> tuple[float, float]:
-    """(x, z) of the pole: right of the traffic, clear of the built road."""
+def sign_position(
+    spot: SignSpot, prefab: str, built_width_m: Optional[float] = None,
+) -> tuple[float, float]:
+    """(x, z) of the pole: right of the traffic, clear of the built road.
+    ``built_width_m``: the width the road of ``spot.way_id`` is built at."""
     from config.road_signs import SIGN_EDGE_CLEARANCE_M, SIGN_PREFAB_WIDTH_M
 
-    offset = (road_half_width_m(spot.highway) + SIGN_EDGE_CLEARANCE_M
+    offset = (road_half_width_m(spot.highway, built_width_m) + SIGN_EDGE_CLEARANCE_M
               + SIGN_PREFAB_WIDTH_M[prefab] / 2.0)
     right = math.radians(spot.travel_bearing_deg + 90.0)
     return spot.x + offset * math.sin(right), spot.z + offset * math.cos(right)
 
 
-def sign_entities(spots: list[SignSpot], heights, bounds: tuple[float, float]) -> list[dict]:
+def sign_entities(
+    spots: list[SignSpot], heights, bounds: tuple[float, float],
+    built_widths: Optional[dict] = None,
+) -> list[dict]:
     """The entities for ``spots``: ``{"path", "guid", "cls", "coords",
     "yaw", "kind", "value", "osm_node"}``. ``heights`` is the built ground
     (``TerrainHeights``), needed because the signs are absolute-Y; without
     it no sign is placed. A sign outside the terrain ``bounds`` (width,
-    depth) is left out."""
+    depth) is left out. ``built_widths`` maps an OSM way id to the width its
+    road is built at (#323), so a sign stands just off the real road edge."""
     import numpy as np
 
     from config.road_signs import (
@@ -367,7 +382,7 @@ def sign_entities(spots: list[SignSpot], heights, bounds: tuple[float, float]) -
         prefab = sign_prefab(spot)
         if prefab is None:
             continue
-        x, z = sign_position(spot, prefab)
+        x, z = sign_position(spot, prefab, (built_widths or {}).get(spot.way_id))
         if not (0.0 <= x <= bounds[0] and 0.0 <= z <= bounds[1]):
             continue
         y = float(heights.at(np.array([x]), np.array([z]))[0])

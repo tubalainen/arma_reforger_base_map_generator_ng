@@ -665,12 +665,21 @@ def step_classify_roads(
         osm_data.get("land_use"),
         primary_country,
         osm_data.get("forests"),
+        osm_data.get("buildings"),
     )
     by_surface: dict[str, int] = {}
     for feature in roads.get("features") or []:
         surface = (feature.get("properties") or {}).get("inferred_surface")
         by_surface[surface] = by_surface.get(surface, 0) + 1
     logger.info(f"Road classification (one pass for masks and splines): {by_surface}")
+    sidewalks = roads.get("sidewalk_stats") or {}
+    if job and (sidewalks.get("kept_in_built_up") or sidewalks.get("dropped_outside_built_up")):
+        # #323: a sidewalk mapped as its own way is kept only in a built-up area.
+        job.add_log(
+            f"Sidewalks mapped as their own ways: {sidewalks['kept_in_built_up']} "
+            f"kept in built-up areas, {sidewalks['dropped_outside_built_up']} left "
+            f"out elsewhere (the street's shoulder stands in for them)"
+        )
     return {**osm_data, "roads": roads}
 
 

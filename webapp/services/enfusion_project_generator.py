@@ -2212,6 +2212,21 @@ class EnfusionProjectGenerator:
     # Buildings layer (Phase 2 / task A2 + L12)
     # -----------------------------------------------------------------------
 
+    def _road_built_widths(self) -> dict:
+        """OSM way id -> the width its road is built at (#323), for the
+        signs. A way the network stitched into a longer road is listed under
+        that road's ``osm_ids``; a way split at junctions keeps the widest."""
+        widths: dict = {}
+        for road in (self.road_data or {}).get("roads") or []:
+            built = road.get("built_width_m")
+            if built is None:
+                continue
+            ids = road.get("osm_ids") or [road.get("osm_id")]
+            for way_id in ids:
+                if way_id is not None:
+                    widths[way_id] = max(float(built), widths.get(way_id, 0.0))
+        return widths
+
     def _generate_props_layer(self) -> str:
         """Road signs where OSM marks a stop, a level crossing, a marked
         pedestrian crossing or a change of speed limit (#311,
@@ -2234,6 +2249,7 @@ class EnfusionProjectGenerator:
         heights = self._built_ground()[0]
         entities = sign_entities(
             self.road_signs, heights, (self.terrain_width, self.terrain_depth),
+            built_widths=self._road_built_widths(),
         )
         lines = []
         for ent in entities:

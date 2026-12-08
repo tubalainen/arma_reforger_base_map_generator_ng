@@ -20,6 +20,7 @@ from config import (
     validate_road_prefab,
 )
 from config.roads import (
+    ROAD_SIDEWALK_BUILT_UP_BUILDING_M,
     PREFAB_SURFACE,
     ROAD_ASPHALT_MAIN_MIN_WIDTH_M,
     ROAD_ASPHALT_MAIN_PREFAB,
@@ -259,6 +260,7 @@ def classify_road_features(
     land_use: Optional[dict],
     country_code: str,
     forests: Optional[dict] = None,
+    buildings: Optional[dict] = None,
 ) -> dict:
     """
     Classify every road once and stamp the result on the feature (#265).
@@ -303,6 +305,7 @@ def classify_road_features(
 
     urban_index = _polygon_index(land_use, URBAN_LAND_USE_TYPES)
     forest_index = _polygon_index(forests)
+    building_index = _polygon_index(buildings)
 
     def _mid_inside(index, coords: list) -> bool:
         if index is None:
@@ -310,7 +313,32 @@ def classify_road_features(
         mid = coords[len(coords) // 2]
         return len(index.query(Point(mid[0], mid[1]), predicate="intersects")) > 0
 
+    def _mid_near(index, coords: list, metres: float) -> bool:
+        """A polygon of ``index`` within ``metres`` of the line's middle
+        vertex, measured in metres on a local plane (WGS84 in, so the
+        degrees are scaled at the vertex's latitude)."""
+        if index is None:
+            return False
+        import math
+
+        from shapely import affinity
+        from shapely.geometry import box
+
+        lon, lat = coords[len(coords) // 2][:2]
+        m_lat = 111_320.0
+        m_lon = m_lat * max(math.cos(math.radians(lat)), 1e-6)
+        dlon, dlat = metres / m_lon, metres / m_lat
+        mid = Point(0.0, 0.0)
+        for i in index.query(box(lon - dlon, lat - dlat, lon + dlon, lat + dlat)):
+            local = affinity.affine_transform(
+                index.geometries[i], [m_lon, 0, 0, m_lat, -lon * m_lon, -lat * m_lat],
+            )
+            if local.distance(mid) <= metres:
+                return True
+        return False
+
     classified = []
+    sidewalks = {"kept_in_built_up": 0, "dropped_outside_built_up": 0}
     for feature in features:
         geom = feature.get("geometry") or {}
         gtype = geom.get("type")
@@ -328,10 +356,25 @@ def classify_road_features(
         for part in parts:
             if not part or len(part) < 2:
                 continue
+            in_urban = _mid_inside(urban_index, part)
+            # #323, the owner's rule: a sidewalk mapped as its own way is a
+            # narrow path of its own in a built-up area, and nothing outside
+            # one, where the street's shoulder stands in for it. Built-up:
+            # urban land use, or a building within
+            # ROAD_SIDEWALK_BUILT_UP_BUILDING_M (land use alone missed most
+            # of a town's sidewalks, which run between its polygons).
+            if is_sidewalk(props):
+                built_up = in_urban or _mid_near(
+                    building_index, part, ROAD_SIDEWALK_BUILT_UP_BUILDING_M,
+                )
+                if not built_up:
+                    sidewalks["dropped_outside_built_up"] += 1
+                    continue
+                sidewalks["kept_in_built_up"] += 1
             surface = infer_road_surface(
                 highway, props.get("surface") or "", country_code,
                 is_in_forest=_mid_inside(forest_index, part),
-                is_in_urban=_mid_inside(urban_index, part),
+                is_in_urban=in_urban,
             )
             width = infer_road_width(
                 highway, props.get("width") or "", props.get("lanes") or "", surface,
@@ -346,8 +389,21 @@ def classify_road_features(
                 "properties": part_props,
             })
 
-    return {**(road_features or {"type": "FeatureCollection"}), "features": classified}
+    return {
+        **(road_features or {"type": "FeatureCollection"}),
+        "features": classified,
+        ROAD_SIDEWALK_STATS: sidewalks,
+    }
 
+
+def is_sidewalk(props: dict) -> bool:
+    """A sidewalk mapped as a way of its own: ``footway=sidewalk`` (on a
+    ``highway=footway`` or ``path``), the OSM convention."""
+    return (props.get("footway") or "") == "sidewalk"
+
+
+# Set on the classified collection: what the sidewalk rule did (#323).
+ROAD_SIDEWALK_STATS = "sidewalk_stats"
 
 # Set on a FeatureCollection that `build_network` produced.
 ROAD_NETWORK_FLAG = "road_network_built"
@@ -358,6 +414,7 @@ def build_network(
     land_use: Optional[dict],
     country_code: str,
     forests: Optional[dict] = None,
+    buildings: Optional[dict] = None,
 ) -> dict:
     """Classify the roads and stitch them into the network the splines use.
 
@@ -367,13 +424,16 @@ def build_network(
     masks rasterise this collection, and the splines are made from it, so all
     three follow one geometry (#317).
     """
-    classified = classify_road_features(road_features, land_use, country_code, forests)
+    classified = classify_road_features(
+        road_features, land_use, country_code, forests, buildings,
+    )
     features, stats = build_road_network(list(classified.get("features") or []))
     return {
         "type": "FeatureCollection",
         "features": features,
         ROAD_NETWORK_FLAG: True,
         "topology_stats": stats,
+        ROAD_SIDEWALK_STATS: classified.get(ROAD_SIDEWALK_STATS),
     }
 
 
@@ -467,6 +527,9 @@ def process_roads(
 
         road_data = {
             "osm_id": props.get("osm_id"),
+            # Every OSM way stitched into this road (road_topology), so a
+            # sign on any of them finds the road's built width (#323).
+            "osm_ids": props.get("osm_ids") or None,
             "name": props.get("name", ""),
             "highway_type": highway_type,
             "surface": surface,

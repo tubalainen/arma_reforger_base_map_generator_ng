@@ -1208,8 +1208,8 @@ there is no road mesh.{rest}"""
   (the `built_width_m` of each spline in `import_manifest.json`), in about
   2.5 s for 2 496 roads. An asphalt road narrower than its prefab's 8 m
   carries its own width as `RoadWidth` on its generator (`road_width_m` in
-  the manifest); on the French map, 219 such roads were built 3.5 to 7 m
-  wide with the prefab's own asphalt. Looked at from street level, the roads are there:
+  the manifest); on the two maps, 1 751 and 219 such roads were built 3.5
+  to 7 m wide with the prefab's own asphalt. Looked at from street level, the roads are there:
   asphalt with lane markings, narrow asphalt, dirt trails.
 - **In the editor, moving one road spline** (by as little as 1 cm) rebuilt
   that road, on an earlier test map. A click path that rebuilds every road
@@ -1223,8 +1223,8 @@ there is no road mesh.{rest}"""
 - **Some roads log "There are N invalid segments on the road of …"** while
   they build: 752 of 2 496 roads on a steep Norwegian town map, 85 of 280 on
   a French one, most of them service roads and footways when they were
-  built 8 m wide. With each narrow asphalt road at its own width, the French
-  map logged it on 57 roads instead of 85. The editor marks such a place
+  built 8 m wide. With each narrow asphalt road at its own width, it is
+  523 roads on the Norwegian map and 61 on the French one. The editor marks such a place
   with red fans at the road's bends. The road is still built. Every road
   whose outline turns tighter than half its built width was among them;
   that explains only some of them, and why the others log it is not known
