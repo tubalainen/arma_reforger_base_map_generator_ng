@@ -90,6 +90,7 @@ from config.forest_trees import (
     TREE_ROAD_CLEARANCE_M,
     TREE_TERRAIN_INSET_M,
     TREE_WATER_CLEARANCE_M,
+    WETLAND_KEPT_OPEN,
     ForestRecipe,
 )
 from config.lakes import LAKE_RING_BUFFER_M, validate_lake_prefab
@@ -175,6 +176,15 @@ def _indent(text: str, level: int = 1) -> str:
 # ---------------------------------------------------------------------------
 # Generator class
 # ---------------------------------------------------------------------------
+
+def _is_open_wetland(feature: dict) -> bool:
+    """A mapped wetland whose ``wetland=*`` subtag is one that
+    ``WETLAND_KEPT_OPEN`` keeps free of trees (#316)."""
+    props = feature.get("properties", {}) or {}
+    if props.get("natural") != "wetland" and props.get("water_type") != "wetland":
+        return False
+    return (props.get("wetland") or "") in WETLAND_KEPT_OPEN
+
 
 class EnfusionProjectGenerator:
     """
@@ -426,14 +436,19 @@ class EnfusionProjectGenerator:
                     for line in ([coords] if kind == "LineString" else coords):
                         self._keep_clear_line(local(line), reach)
                 elif kind in ("Polygon", "MultiPolygon"):
-                    if not feature_matches_tags(feature, STANDING_WATER_TAGS):
+                    margin = TREE_WATER_CLEARANCE_M
+                    if _is_open_wetland(feature):
+                        # #316: an open mire grows no forest; a wooded
+                        # wetland (swamp, or no subtag) stays planted.
+                        margin = 0.0
+                    elif not feature_matches_tags(feature, STANDING_WATER_TAGS):
                         continue
                     for rings in ([coords] if kind == "Polygon" else coords):
                         if not rings:
                             continue
                         self._keep_clear_ring(
                             [(p["x"], p["z"]) for p in local(rings[0])],
-                            TREE_WATER_CLEARANCE_M,
+                            margin,
                             holes=[
                                 [(p["x"], p["z"]) for p in local(hole)]
                                 for hole in rings[1:]

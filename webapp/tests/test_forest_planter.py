@@ -1490,3 +1490,30 @@ class TestTreesOutsideForests:
         gen, layers = _generate(tmp_path, forest=[], trees=_tree_features())
         assert gen.tree_lines and gen.single_tree_count == 1
         assert gen.tree_count == gen.tree_lines[0]["tree_count"] + 1
+
+
+class TestOpenWetland:
+    """#316: a mapped wetland is planted unless its subtag is kept open."""
+
+    MIRE = _ring(1.0, 1.0, 1.08, 1.08)     # inside FOREST, clear of the clearing and houses
+
+    def _water(self, subtag):
+        return _collection(_poly(self.MIRE, natural="wetland", water_type="wetland",
+                                 wetland=subtag))
+
+    def _inside(self, layers):
+        return int(_in_ring(_all_trees(layers["vegetation"]), self.MIRE, shrink=0.5).sum())
+
+    def test_planted_when_nothing_is_kept_open(self, tmp_path, monkeypatch):
+        import services.enfusion_project_generator as epg
+        monkeypatch.setattr(epg, "WETLAND_KEPT_OPEN", ())
+        _, layers = _generate(tmp_path, obstacles=False, water=self._water("bog"))
+        assert self._inside(layers) > 100                      # the control
+
+    def test_bog_kept_open_swamp_planted(self, tmp_path, monkeypatch):
+        import services.enfusion_project_generator as epg
+        monkeypatch.setattr(epg, "WETLAND_KEPT_OPEN", ("bog", "fen", "marsh"))
+        _, bog = _generate(tmp_path, obstacles=False, water=self._water("bog"), name="bog")
+        _, swamp = _generate(tmp_path, obstacles=False, water=self._water("swamp"), name="swamp")
+        assert self._inside(bog) == 0
+        assert self._inside(swamp) > 100

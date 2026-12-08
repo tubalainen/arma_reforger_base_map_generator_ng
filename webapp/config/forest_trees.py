@@ -281,6 +281,12 @@ TREE_ROAD_CLEARANCE_M = 1.5
 TREE_BUILDING_CLEARANCE_M = 2.0
 TREE_WATER_CLEARANCE_M = 1.0
 
+# Mapped wetland whose OSM ``wetland=*`` subtag is listed here is kept free
+# of trees (#316): an open mire, where the data says so. OSM's own wooded
+# wetland is ``swamp``. Empty: every wetland is planted like the forest
+# around it (the #308 behaviour).
+WETLAND_KEPT_OPEN: tuple[str, ...] = ()
+
 # Nothing is planted closer than this to the terrain's edge. The engine's
 # build put 46 objects at x = -1, y = -256: outside the terrain, where there
 # is no ground.
