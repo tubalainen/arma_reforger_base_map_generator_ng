@@ -166,7 +166,7 @@ def place_stream_culverts(crossings, heights) -> tuple[list[dict], dict]:
     pipes: list[dict] = []
     laid: list[tuple[float, float, float]] = []
     counts = {
-        "crossings": 0, "with_pipes": 0, "stream_pipes": 0, "covered": 0,
+        "crossings": 0, "crossings_with_pipes": 0, "stream_pipes": 0, "covered": 0,
         "open_mouths": 0, "buried_ends": 0, "too_far": 0, "shared_pipes": 0,
     }
     for crossing in crossings or []:
@@ -230,6 +230,6 @@ def place_stream_culverts(crossings, heights) -> tuple[list[dict], dict]:
             mine.append((cx, cz, yaw))
             pipes.append({"x": cx - off_e, "y": bottom, "z": cz - off_n, "yaw": yaw})
         laid.extend(mine)
-        counts["with_pipes"] += 1
+        counts["crossings_with_pipes"] += 1
     counts["stream_pipes"] = len(pipes)
     return pipes, counts

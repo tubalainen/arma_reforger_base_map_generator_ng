@@ -2047,6 +2047,7 @@ async def _run_pipeline(job: MapGenerationJob):
             ditch_mask=heightmap_result.get("_ditch_mask"),
             ditch_entrances=heightmap_result.get("_ditch_entrances"),
             road_signs=road_signs,
+            stream_crossings=heightmap_result.get("_stream_crossings"),
         )
         # generate_all is pure CPU + file IO (shapely unions, RDP, layer
         # writing) and used to run inline on the event loop. On a large map

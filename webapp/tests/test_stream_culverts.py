@@ -233,7 +233,7 @@ class TestThePipes:
 
     def test_every_crossing_gets_a_chain_under_the_whole_embankment(self, transformer):
         (c,), _, pipes, counts = self._setup(transformer)
-        assert counts["crossings"] == counts["with_pipes"] == 1
+        assert counts["crossings"] == counts["crossings_with_pipes"] == 1
         assert len(pipes) == counts["stream_pipes"] >= 3
         # Along the stream, on its line, end to end.
         for p in pipes:
@@ -384,7 +384,7 @@ class TestThePipesOnTheGround:
         terrain = _bed(transformer, [c])
         one, _ = self._place(transformer, [c], terrain)
         both, counts = self._place(transformer, [c, dict(c, x=c["x"] + 6.0)], terrain)
-        assert counts["shared_pipes"] > 0 and counts["with_pipes"] == 2
+        assert counts["shared_pipes"] > 0 and counts["crossings_with_pipes"] == 2
         centres = [(p["x"], p["z"]) for p in both]
         for i, a in enumerate(centres):
             for b in centres[i + 1:]:
@@ -517,3 +517,70 @@ class TestWhatIsNeverOpened:
             water = _collection(_water(transformer, water_type))
             got = _crossing_blocked(water, bbox, CELL, none, none, none, none)
             assert bool(got[row, int(X / CELL)]) is blocked, water_type
+
+
+class TestTheLayer:
+    def _generator(self, transformer, elevation, crossings=None, entrances=None, water=None):
+        from services.enfusion_project_generator import EnfusionProjectGenerator
+
+        gen = EnfusionProjectGenerator(
+            map_name="StreamCulvertTest",
+            metadata={
+                "heightmap": {"dimensions": f"{N}x{N}", "grid_cell_size_m": CELL},
+                "elevation": {"min_elevation_m": 0, "max_elevation_m": 100},
+            },
+            road_data={"roads": []},
+            transformer=transformer,
+            elevation_array=elevation,
+            ditch_entrances=entrances,
+            stream_crossings=crossings,
+            water_features=water,
+        )
+        gen._reset_naming_state()
+        return gen
+
+    def test_the_stream_pipes_are_written_beside_the_entrance_pipes(self, transformer):
+        from config.roads import ROAD_CULVERT_PREFAB, ROAD_CULVERT_PREFAB_GUID
+
+        crossings = _crossings(transformer, _water(transformer))
+        out = _bed(transformer, crossings)
+        gen = self._generator(transformer, out, crossings=crossings)
+        lines = gen._generate_culverts()
+        head = f'GenericEntity : "{{{ROAD_CULVERT_PREFAB_GUID}}}{ROAD_CULVERT_PREFAB}"'
+        assert len(lines) >= 3 and all(line.startswith(head) for line in lines)
+        assert all("pipe under a road over a stream" in line for line in lines)
+        summary = gen.culvert_summary()
+        assert summary["stream_pipes"] == summary["pipes"] == len(lines)
+        assert summary["crossings"] == summary["crossings_with_pipes"] == 1
+
+    def test_the_entrances_keep_their_own_counts(self, transformer):
+        from tests.test_road_ditches import _bed as _ditch_bed, _main as _ditch_main, _terrain
+
+        out, stats = _ditch_bed(_terrain(), transformer, _ditch_main(transformer))
+        alone = self._generator(transformer, out, entrances=stats["entrances"])
+        alone._generate_culverts()
+        crossings = _crossings(transformer, _water(transformer))
+        both = self._generator(transformer, out, crossings=crossings, entrances=stats["entrances"])
+        both._generate_culverts()
+        a, b = alone.culvert_summary(), both.culvert_summary()
+        assert a["with_pipes"] > 0 and b["with_pipes"] == a["with_pipes"]
+        assert b["pipes"] == a["pipes"] + b["stream_pipes"] and b["stream_pipes"] > 0
+
+    def test_a_failure_costs_the_pipes_only(self, transformer, monkeypatch):
+        import services.culverts as culverts
+
+        crossings = _crossings(transformer, _water(transformer))
+        gen = self._generator(transformer, _bed(transformer, crossings), crossings=crossings)
+        assert gen._generate_culverts()                                 # presence
+
+        def boom(*_a, **_k):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(culverts, "place_stream_culverts", boom)
+        assert gen._generate_culverts() == [] and gen.culverts_failed
+
+    def test_no_river_spline_for_a_stretch_under_ground(self, transformer):
+        for tunnel, drawn in (("", True), ("culvert", False)):
+            water = _collection(_water(transformer, tunnel=tunnel))
+            gen = self._generator(transformer, _plain(), water=water)
+            assert ("SplineShapeEntity" in gen._generate_river_splines()) is drawn, tunnel
