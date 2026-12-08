@@ -2021,7 +2021,7 @@ about any file it does not recognise. You can safely ignore these warnings.
 
         feature_rows = []
         if self.feature_sources:
-            for category in ("roads", "buildings", "water", "forests", "land_use"):
+            for category in ("roads", "buildings", "water", "forests", "land_use", "trees"):
                 src = self.feature_sources.get(category)
                 if src:
                     feature_rows.append(f"| {category.replace('_', ' ').title():<10} | {src} |")

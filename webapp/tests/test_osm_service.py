@@ -239,13 +239,32 @@ class TestSplitElementsByCategory:
         assert all(not els for els in buckets.values())
 
     def test_relation_only_selectors_are_respected(self):
-        # `way["natural"="scrub"]` has no relation counterpart, and
-        # `way["leisure"=...]` has none either.
-        elements = [_relation(1, natural="scrub"), _relation(2, leisure="park"),
-                    _relation(3, natural="grassland")]
+        # `way["leisure"=...]` and `way["natural"~grassland]` have no
+        # relation counterpart.
+        elements = [_relation(2, leisure="park"), _relation(3, natural="grassland")]
         buckets = split_elements_by_category(elements)
         assert not buckets["forests"]
         assert not buckets["land_use"]
+
+    def test_scrub_and_heath_relations_are_forests(self):
+        # #316: a scrub or heath mapped as a multipolygon is fetched whole.
+        elements = [_relation(1, natural="scrub"), _relation(2, natural="heath")]
+        buckets = split_elements_by_category(elements)
+        assert [e["id"] for e in buckets["forests"]] == [1, 2]
+
+    def test_trees_category_takes_points_rows_and_hedges(self):
+        elements = [
+            {"type": "node", "id": 1, "tags": {"natural": "tree"}},
+            _way(2, natural="tree_row"),
+            _way(3, barrier="hedge"),
+            _way(4, natural="wood"),
+            {"type": "node", "id": 5, "tags": {"natural": "peak"}},
+        ]
+        buckets = split_elements_by_category(elements)
+        assert [e["id"] for e in buckets["trees"]] == [1, 2, 3]
+        # A tree row is not a forest area any more (it was closed into a
+        # sliver polygon before #316).
+        assert [e["id"] for e in buckets["forests"]] == [4]
 
     def test_untagged_element_matches_nothing(self):
         buckets = split_elements_by_category([{"type": "way", "id": 1}])
@@ -486,3 +505,48 @@ class TestMultipolygonRelationsReachTheFeatures:
         job = self._Job()
         _build_feature_collection("water", [self._lake()], job)
         assert not [m for level, m in job.logs if level == "warning"]
+
+
+class TestTreeElementsKeepTheirShape:
+    """#316: single trees are points, tree rows and hedges are lines."""
+
+    def _geo(self, pts):
+        return [{"lon": x, "lat": y} for x, y in pts]
+
+    def test_node_row_and_closed_hedge(self):
+        from services.osm_service import _build_feature_collection
+
+        elements = [
+            {"type": "node", "id": 1, "lat": 61.1, "lon": 10.4,
+             "tags": {"natural": "tree", "genus": "Betula"}},
+            {"type": "way", "id": 2, "tags": {"natural": "tree_row"},
+             "geometry": self._geo([(10.0, 61.0), (10.001, 61.0), (10.002, 61.001)])},
+            {"type": "way", "id": 3, "tags": {"barrier": "hedge"},
+             "geometry": self._geo([(10.0, 61.0), (10.001, 61.0), (10.001, 61.001), (10.0, 61.0)])},
+        ]
+        fc = _build_feature_collection("trees", elements)
+        by_id = {f["properties"]["osm_id"]: f for f in fc["features"]}
+        assert by_id[1]["geometry"] == {"type": "Point", "coordinates": [10.4, 61.1]}
+        assert by_id[1]["properties"]["type"] == "tree"
+        assert by_id[1]["properties"]["genus"] == "Betula"
+        assert by_id[2]["geometry"]["type"] == "LineString"
+        assert len(by_id[2]["geometry"]["coordinates"]) == 3     # not closed
+        assert by_id[2]["properties"]["type"] == "tree_row"
+        assert by_id[3]["geometry"]["type"] == "LineString"     # a ring, still a line
+        assert by_id[3]["properties"]["type"] == "hedge"
+
+
+class TestWetlandSubtagIsKept:
+    def test_way_and_relation(self):
+        from services.osm_service import _build_feature_collection
+
+        ring = [{"lon": 10.0, "lat": 61.0}, {"lon": 10.01, "lat": 61.0},
+                {"lon": 10.01, "lat": 61.01}, {"lon": 10.0, "lat": 61.0}]
+        elements = [
+            {"type": "way", "id": 1, "tags": {"natural": "wetland", "wetland": "bog"},
+             "geometry": ring},
+            {"type": "way", "id": 2, "tags": {"natural": "wetland"}, "geometry": ring},
+        ]
+        fc = _build_feature_collection("water", elements)
+        got = {f["properties"]["osm_id"]: f["properties"]["wetland"] for f in fc["features"]}
+        assert got == {1: "bog", 2: ""}
