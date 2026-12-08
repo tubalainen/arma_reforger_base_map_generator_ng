@@ -481,6 +481,10 @@ def _join_at_junctions(pieces: list[_Piece]) -> int:
                 anchors.setdefault(index, {}).setdefault(at, []).append(height - own)
         for index, at_delta in anchors.items():
             piece = pieces[index]
+            # A railway is eased over a railway's distance (#355): over a
+            # road's 15 m a step of a metre between two tracks at a switch
+            # would be a 7 % grade.
+            blend = RAIL_CROSSING_BLEND_M if piece.rail else ROAD_BED_JUNCTION_BLEND_M
             length = float(piece.s[-1])
             ats = sorted(at_delta)
             deltas = [float(np.mean(at_delta[at])) for at in ats]
@@ -892,7 +896,7 @@ def _lay_rail_tier(
     it (a cutting), for at most ``RAIL_BED_SLOPE_REACH_M``. The ground the
     slope meets is left as it is. A road's level bed, or a track's laid
     before, is not buried under a slope: a road beside the line keeps its
-    height, and the slope stops at it.
+    height (under the track too), and the slope stops at it.
 
     ``rail`` holds the rasters the tier writes into: ``flat`` (the top) and
     ``touched`` (every cell it changed).
@@ -945,10 +949,14 @@ def _lay_rail_tier(
             off = apron[rr, cc]
             strength[off] = 0.0
             level &= ~off
-        # A road's bed, or a track laid before, keeps its height beside the
-        # top: the slope stops at it.
-        kept = (flat[rr, cc] | rail["flat"][rr, cc]) & (out > 0.0)
+        # A road's level bed keeps its height, under the track too: at a
+        # level crossing the two are at one height already, and a road an
+        # old line crosses without a shared point (a street over a removed
+        # track) is not given the track's. A track laid before keeps its
+        # height beside this one's top: the slope stops at it.
+        kept = flat[rr, cc] | (rail["flat"][rr, cc] & (out > 0.0))
         strength[kept] = 0.0
+        level &= ~kept
         final = ground + (target - ground) * strength
         changed = final != ground
         rr_c, cc_c = rr[changed], cc[changed]
@@ -991,7 +999,10 @@ def _rail_stats(rails, roads, cells, before, after) -> dict:
     return {
         "pieces": len(rails),
         "water_gaps": water_gaps,
-        "km": round(float(sum(float(p.s[-1]) for p in rails)) / 1000.0, 2),
+        # Along the stations on the terrain, not the whole chained piece.
+        "km": round(sum(
+            float(p.valid.sum()) * float(p.s[1] - p.s[0]) for p in rails if len(p.s) > 1
+        ) / 1000.0, 2),
         "level_crossings_joined": len(rail_points & road_points),
         "cells_levelled": int(cells["flat"].sum()),
         "cells_changed": int((np.abs(change) > 0.005).sum()),
