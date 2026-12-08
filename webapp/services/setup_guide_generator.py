@@ -1038,7 +1038,7 @@ No roads were found in the selected area."""
         return f"""## Phase 6: Roads (manual generator attach)
 
 Your terrain has **{road_count}** road segments ({surface_str}).
-
+{self._road_flatten_off_note()}
 The roads layer (`Worlds/{self.map_name}_Layers/roads.layer`) carries one
 **SplineShapeEntity** per road segment, projected to Enfusion local
 coordinates and following terrain elevation.
@@ -1181,6 +1181,19 @@ that behaviour. Attach the generator manually as described below.
             if recipe:
                 parts.append(f"{forest_type} {recipe.objects_per_ha:g}")
         return ", ".join(parts)
+
+    def _road_flatten_off_note(self) -> str:
+        """#324: the note for a map made with "Flatten terrain along roads"
+        switched off; empty otherwise."""
+        if self.elev.get("road_flatten", True) is not False:
+            return ""
+        return """
+> **Flatten terrain along roads was off for this map.** The heightmap is
+> the ground as measured, not levelled under the roads, and there are no
+> ditches and no pipes beside them. Where this guide says the ground is
+> level under a road, it is not on this map: enable **Adjust Height Map**
+> on a road's generator to level it in Workbench.
+"""
 
     def _ditch_note(self) -> str:
         """Step 5.1's note on the ditches and the pipes under their

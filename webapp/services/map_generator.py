@@ -58,6 +58,41 @@ JOB_TIMEOUT_MINUTES = _env_minutes("JOB_TIMEOUT_MINUTES", 60)
 # Job model and storage
 # ---------------------------------------------------------------------------
 
+# Switches the sidebar no longer has. An old client (a cached page) may still
+# send them: they are accepted and dropped, so they never reach metadata.json
+# looking as if they did something. "Level water bodies" (#324) never did:
+# the water is always levelled.
+_RETIRED_FEATURE_OPTIONS = ("water_level",)
+
+
+def _without_retired_options(options) -> dict:
+    """``options`` without the retired feature switches (a copy)."""
+    if not isinstance(options, dict):
+        return {}
+    features = options.get("features")
+    if not isinstance(features, dict):
+        return dict(options)
+    return {
+        **options,
+        "features": {k: v for k, v in features.items() if k not in _RETIRED_FEATURE_OPTIONS},
+    }
+
+
+def road_flatten_requested(options) -> bool:
+    """Does the run level the ground under roads? The sidebar's "Flatten
+    terrain along roads" switch, sent as ``options["features"]["road_flatten"]``
+    (#324). Missing counts as yes; only an explicit ``False`` turns it off.
+
+    Off, the heightmap gets no road bed (#317), so no ditches (#332, #337)
+    and no pipes under their entrances (#334) either: they are cut into the
+    bed and have nothing to belong to without it.
+    """
+    features = options.get("features") if isinstance(options, dict) else None
+    if not isinstance(features, dict):
+        return True
+    return features.get("road_flatten", True) is not False
+
+
 class MapGenerationJob:
     """Represents a map generation job with progress tracking."""
 
@@ -66,7 +101,7 @@ class MapGenerationJob:
     ):
         self.job_id = job_id
         self.polygon_coords = polygon_coords
-        self.options = options
+        self.options = _without_retired_options(options)
         self.session_id = session_id  # Owner session for access control
         self.status = "pending"
         self.progress = 0
@@ -557,6 +592,7 @@ def step_generate_heightmap(
     job: Optional[MapGenerationJob] = None,
     transformer=None,
     building_features: Optional[dict] = None,
+    road_flatten: bool = True,
 ) -> dict:
     """Step 4: Generate heightmap with road flattening and water leveling.
 
@@ -564,15 +600,26 @@ def step_generate_heightmap(
         target_size: Output heightmap dimensions.
             - int: square heightmap (size x size)
             - tuple (size_x, size_z): non-square heightmap (width x height)
+        road_flatten: ``False`` leaves the ground under roads as the DEM has
+            it (#324): the heightmap is made without the roads, so there is
+            no road bed, no ditch and no ditch entrance.
 
     Returns result dict including '_elevation_array' and '_dem_metadata'
     for reuse in step 5 (avoids re-parsing the DEM).
     """
     from services.heightmap_generator import generate_heightmap
 
+    if not road_flatten:
+        logger.info("Road levelling is switched off: the ground under roads is left as it is")
+        if job:
+            job.add_log(
+                "Flatten terrain along roads is off: the ground under roads is "
+                "left as it is, with no ditches"
+            )
+
     return generate_heightmap(
         dem_bytes=dem_bytes,
-        road_features=osm_data.get("roads"),
+        road_features=osm_data.get("roads") if road_flatten else None,
         water_features=osm_data.get("water"),
         transformer=transformer,
         target_size=target_size,
@@ -963,6 +1010,10 @@ def build_metadata(
             "building_pads": heightmap_result.get("building_pads"),
             # #317: how much ground the road bed moved. None without a bed.
             "road_bed": heightmap_result.get("road_bed"),
+            # #324: False when the user switched road levelling off, which
+            # is why there is no bed (and no ditches); `road_bed: None` alone
+            # also means a failed bed or a map without roads.
+            "road_flatten": road_flatten_requested(options),
             # Encoding scale (round-trips the .asc); not user-facing.
             "height_scale": heightmap_result["height_scale"],
             # Value the user types into the New Terrain dialog (#142). Derived
@@ -1423,6 +1474,9 @@ async def _run_pipeline(job: MapGenerationJob):
 
         from services.heightmap_generator import ElevationTruncatedError
 
+        # #324: the sidebar's "Flatten terrain along roads" switch.
+        road_flatten = road_flatten_requested(job.options)
+
         try:
             heightmap_result = await asyncio.to_thread(
                 step_generate_heightmap,
@@ -1434,6 +1488,7 @@ async def _run_pipeline(job: MapGenerationJob):
                 job=job,
                 transformer=transformer,
                 building_features=building_features,
+                road_flatten=road_flatten,
             )
         except ElevationTruncatedError as e:
             # The national WCS source returned truncated data.
@@ -1488,6 +1543,7 @@ async def _run_pipeline(job: MapGenerationJob):
                     job=job,
                     transformer=transformer,
                     building_features=building_features,
+                    road_flatten=road_flatten,
                 )
             except ElevationTruncatedError as e2:
                 # Fallback also looks truncated — most likely a coastal/ocean
