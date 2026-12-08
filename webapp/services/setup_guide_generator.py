@@ -511,14 +511,15 @@ phases below. All numeric values are pre-computed for **this** generation.
 - Height scale: **{height_scale:.6g}** — {height_scale_note}
 - Everything else: defaults
 
-**Import Height Map** (Terrain Tool → Manage → *Import Height Map…*)
+**Import Height Map** (Terrain Tool → Manage → *Import height map...*)
 - File: `Sourcefiles/heightmap.asc`
 - **Invert in Z axis: CHECK** (rows run N→S in source; importer reads S→N)
 - **Resample heights: UNCHECK** (the .asc already carries heights in metres — do not rescale)
 - *Lowest / Highest source height* fields are greyed out while Resample is off; ignore them
-- Then: **Generate normal map** (accept defaults)
+- **OK** → **Nonundoable action**: **Yes** (the undo history is cleared)
+- **Generate Normal/Vegetation Map** then opens by itself: **OK** (defaults). No separate normal-map click is needed after an import
 
-**Import Satellite Map** (Terrain Tool → Manage → *Import Satellite Map…*)
+**Import Satellite Map** (Terrain Tool → Manage → *Import satellite map...*)
 - File: {sat_line}
 - **Linear Color Space: OFF** (PNG is already sRGB)
 
@@ -577,7 +578,7 @@ Import order is in `surface_assignments.json` (`surface_import_order`). Per Atla
 - **Block saturation**: if any block exceeds 5 surfaces, *Info & Diags* → Ctrl+X in the viewport shows red 3×3 indicators. Use *Merge* to reduce. Current violations: **{block_violations} / {total_blocks}**.
 - **Sky / atmosphere** comes from the `GenericWorldEntity world {{ … }}` block written at the top of `default.layer` (v1.5.7+). Ocean materials are intentionally not shipped — drag one in if your map has coastline (Atlas 2 p.5).
 - **Do not run *World Editor Plugins → World Setup → Entities Setup* on this project** (new in Reforger 1.8). That plugin populates a *fresh* terrain with the basic world entities from `Configs/Workbench/WorldEditor/WorldSetupPlugin/1_BaseWorldSetup.conf`. This project already ships those entities in `default.layer` and `managers.layer`, so running it would duplicate them.
-- **Normal map now feeds Far Hide (1.8)** — its alpha channel carries the grass coverage mask, so a stale normal map breaks long-range concealment as well as lighting. Regenerate via *Terrain Tool → Generate normal map* after any change to terrain height.
+- **Normal map now feeds Far Hide (1.8)** — its alpha channel carries the grass coverage mask, so a stale normal map breaks long-range concealment as well as lighting. Regenerate via *Terrain Tool → Manage → Generate normal/vegetation map...* after any change to terrain height.
 - **Arma Reforger 1.9 changes nothing in this project's format** — a map generated before 1.9 loads as it is. Two things are new for terrain makers. World Editor plugins that sculpt or paint through script may have stopped working, because 1.9 removed `WorldEditorAPI.ModifyHeightMap` and `ModifyLayers`; the built-in imports this guide uses are unaffected. And the reworked vehicle simulation takes grip, dust and mud from the surface under each wheel, so the road surface masks now change how a road drives, not only how it looks — do not skip painting them.
 
 If anything in this section is unclear, the step-by-step phases below have the longer form with screenshots references. Otherwise, you're done with this section — open the project and go."""
@@ -629,7 +630,7 @@ If anything in this section is unclear, the step-by-step phases below have the l
 1. **Copy** `{self.map_name}/` from the ZIP → `{DEFAULT_ADDON_DIR}\\`
 2. **Add project** in Workbench launcher → `{self.map_name}\\addon.gproj` → open `{self.map_name}.ent`
 3. **Create terrain** (right-click **Terrain** in hierarchy): grid `{self.face_x}×{self.face_z}`{'' if self.is_square else ' (turn off the width/height sync button first — this terrain is rectangular)'}, cell `{cell_size}m`, height scale `{height_scale:.6g}` (default)
-4. **Import heightmap**: `Sourcefiles/heightmap.asc` — ✓ Invert Z axis, ✗ Resample heights → **Generate normal map** → **File > Save World** → reopen
+4. **Import heightmap**: `Sourcefiles/heightmap.asc` — ✓ Invert Z axis, ✗ Resample heights → **OK** → **Nonundoable action**: **Yes** → **Generate Normal/Vegetation Map** opens by itself: **OK** → **File > Save World** → reopen
 5. **Paint surfaces** (Terrain Tool → Paint tab): for each surface, right-click the `.emat` in the Resource Browser → **Fill surface layer** → right-click surface in panel → **Priority Surface Mask Import** → pick `Sourcefiles/surface_<name>.png`
 6. **Import satellite**: `Sourcefiles/satellite_map.png` — turn **off** Linear Color Space → **File > Save World** → reopen
 7. **Roads**: each `SplineShapeEntity` in the `roads` layer needs a **RoadGeneratorEntity** child; prefab names are in `Reference/roads_reference.csv`
@@ -743,8 +744,10 @@ You should see this structure inside:
 
 1. With the terrain entity selected, select the **Terrain Tool** or press _(Ctrl+T)_ to open the **Terrain Tool** panel
 2. Go to the **Manage** tab
-3. Click **Import Height Map...**
-4. Navigate to: `{self.map_name}/Sourcefiles/heightmap.asc`
+3. Click **Import height map...** — the **Import Height Map** dialog opens
+4. Click **...** next to the file name and, in the **Import heightmap** file dialog, pick
+   `{self.map_name}/Sourcefiles/heightmap.asc`. **Imported width** and **Imported height** then
+   show the file's size.
 5. Settings — **use these exact values** (the labels below match the Workbench dialog verbatim):
 
    | Field | Value |
@@ -758,7 +761,12 @@ You should see this structure inside:
 
    > **Why this matters:** the `.asc` file already contains height values in metres ({self.height_range_note}), so leaving **Resample heights** unchecked tells Workbench to use those metres directly. Enabling **Resample heights** *and* accepting the field defaults (`Lowest = 0`, `Highest = 1`) rescales the whole map into a 0–1 m strip, producing a paper-flat terrain and an inconsistent project state that has crashed Workbench on the subsequent reload (issue #120). The `Lowest`/`Highest` values shown above come from this map's editor height range in `Reference/metadata.json` — only relevant if you deliberately re-enable Resample.
 
-6. Click **Import**
+6. Click **OK**
+7. A dialog titled **Nonundoable action** asks first: *"This action cannot be undone. The undo
+   stack has to be cleared before (i.e. you won't be able to undo any actions done until now).
+   Do you want to continue?"* Click **Yes**. The import starts only after this answer.
+8. A progress window, **Importing height map**, shows while it runs. Before it closes, the
+   **Generate Normal/Vegetation Map** dialog opens by itself — see Step 2.3.
 
 > **About Invert in Z axis:** real-world `.asc` rows run north→south, but
 > Workbench's importer reads them south→north, so we leave **Invert in Z axis
@@ -768,12 +776,19 @@ You should see this structure inside:
 
 ### Step 2.3: Generate the Normal Map
 
-After importing, generate the normal map so lighting and the paint tool have
+The import asks for the normal map itself, so lighting and the paint tool have
 valid surface normals to work with:
 
-1. In the **Terrain Tool**, click **Generate normal map**
-2. If a **"Set normal map options"** dialog appears, click **OK** to accept the defaults
-3. Wait for it to finish
+1. The **Generate Normal/Vegetation Map** dialog opens by itself at the end of the import
+   (Step 2.2). Leave the defaults and click **OK**.
+2. That is all after an import: you do **not** need to click the Terrain Tool button as well.
+   Measured on a 1152 × 1152 map: with only this **OK**, the save in Step 2.4 wrote a normal
+   map tile (`Terrain_<n>_normal.edds`) for every one of the 81 terrain tiles.
+3. **Generate normal/vegetation map...** (Terrain Tool → **Manage** tab) opens the same dialog.
+   Use it if you clicked **Cancel** there, and again after any later change to the terrain's
+   heights (sculpting).
+
+> The dialog and button labels in Steps 2.2 and 2.3 were read off Arma Reforger Tools 1.9.0.42.
 
 > **Why this matters:** Atlas 2 lists this as a required post-import step, and a
 > missing/stale normal map is the documented cause of the "big square over part
@@ -995,7 +1010,7 @@ To check manually:
             return """## Phase 5: Satellite Map (Skipped)
 
 No satellite imagery was available for this region. You can add satellite imagery
-manually later via Terrain Tool (Ctrl+T) > Manage tab > Import Satellite Map."""
+manually later via Terrain Tool (Ctrl+T) > Manage tab > **Import satellite map...**."""
 
         return f"""## Phase 5: Satellite Map (5 minutes)
 {self.satellite_void_note}
@@ -1003,7 +1018,7 @@ manually later via Terrain Tool (Ctrl+T) > Manage tab > Import Satellite Map."""
 
 1. With the terrain entity selected, open the **Terrain Tool** _(Ctrl+T)_
 2. Go to the **Manage** tab
-3. Click **Import Satellite Map...**
+3. Click **Import satellite map...**
 4. Navigate to: `{self.map_name}/Sourcefiles/satellite_map.png`
 5. **Turn OFF "Linear Color Space"** — the PNG is already in sRGB, so leaving
    this on darkens the imagery. (If it still looks too dark, re-import with it on.)

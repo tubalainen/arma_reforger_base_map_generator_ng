@@ -179,6 +179,34 @@ class TestHeightmapImportStep:
         # The load-bearing instruction: keep Resample unchecked.
         assert "UNCHECKED" in guide
 
+    def test_import_confirmation_and_normal_map_dialog_1_9(self):
+        """#322: on Tools 1.9.0.42 the import asks "Nonundoable action"
+        (Yes/No) before it runs, and the Generate Normal/Vegetation Map
+        dialog opens by itself afterwards. Labels read by UI Automation."""
+        from services.setup_guide_generator import SetupGuideGenerator
+
+        guide = SetupGuideGenerator(
+            "TestMap", _metadata(["grass"], {"grass": {"percentage": 100.0}})
+        )._phase_terrain_creation()
+        step22 = guide[guide.index("### Step 2.2"):guide.index("### Step 2.3")]
+        step23 = guide[guide.index("### Step 2.3"):guide.index("### Step 2.4")]
+
+        assert "**Import height map...**" in step22
+        assert "**Import heightmap** file dialog" in step22
+        assert "Click **OK**" in step22
+        assert "Click **Import**" not in step22, "the dialog's button is OK"
+        assert "**Nonundoable action**" in step22
+        assert "Click **Yes**" in step22
+        assert step22.index("Click **OK**") < step22.index("**Nonundoable action**")
+        assert "**Importing height map**" in step22
+
+        assert "opens by itself" in step23
+        assert "**Generate Normal/Vegetation Map**" in step23
+        assert "do **not** need to click" in step23
+        assert "**Generate normal/vegetation map...**" in step23
+        assert "Set normal map options" not in guide
+        assert "Tools 1.9.0.42" in step23
+
     def test_heightmap_phase_does_not_use_invented_labels(self):
         """Issue #130 regression — the previous wording invented labels
         (Min Height / Max Height / Resample to specified range / Invert X
