@@ -2037,6 +2037,7 @@ async def _run_pipeline(job: MapGenerationJob):
             transformer=transformer,
             elevation_array=heightmap_result.get("_elevation_array"),
             forest_features=osm_data.get("forests"),
+            tree_features=osm_data.get("trees"),
             water_features=osm_data.get("water"),
             building_data=features.get("buildings"),
             country_codes=country_info.get("countries", []),

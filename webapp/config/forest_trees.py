@@ -243,6 +243,28 @@ FOREST_RECIPES: dict[str, ForestRecipe] = {
     ),
 }
 
+# --- Trees that are not a forest (#316) ------------------------------------
+#
+# A tree row or a hedge is written the way Workbench saves a built line
+# generator: a PolylineShapeEntity with a PrefabGeneratorEntity child (the
+# vanilla line generator, by its own GUID) holding the objects. The recipe
+# is what that generator planted when it was built headless (filled from
+# measurement; an OSM kind with no entry is not planted).
+LINE_GENERATOR_CLASS = "PrefabGeneratorEntity"
+
+# OSM kind ("tree_row", "hedge") -> vanilla line generator path.
+TREE_LINE_PREFABS: dict[str, str] = {}
+
+# line generator path -> its own resource GUID.
+TREE_LINE_PREFAB_GUIDS: dict[str, str] = {}
+
+# line generator path -> what it plants along a line.
+TREE_LINE_RECIPES: dict[str, LineRecipe] = {}
+
+# What a mapped single tree (natural=tree) is planted as; empty: nothing.
+SINGLE_TREE_SPECIES: tuple[TreeKind, ...] = ()
+
+
 # --- Placement rules -------------------------------------------------------
 
 # Off: forests carry their generator and no trees.

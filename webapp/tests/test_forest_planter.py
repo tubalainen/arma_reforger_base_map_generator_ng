@@ -444,7 +444,8 @@ def _buildings():
 
 def _generate(tmp_path, *, forest=None, obstacles=True, elevation="plane",
               dims="2049x2049", map_name="TestMap", plant=None, name="p",
-              water=None, water_bed_mask=None, road=None, ditch_mask=None):
+              water=None, water_bed_mask=None, road=None, ditch_mask=None,
+              trees=None):
     """Run the whole project generation and return (generator, layers)."""
     from services.enfusion_project_generator import EnfusionProjectGenerator
 
@@ -467,6 +468,7 @@ def _generate(tmp_path, *, forest=None, obstacles=True, elevation="plane",
         building_data={"buildings": _buildings() if obstacles else []},
         water_bed_mask=water_bed_mask,
         ditch_mask=ditch_mask,
+        tree_features=trees,
     )
     if plant is not None:
         gen.plant_trees = plant
@@ -1420,3 +1422,71 @@ class TestPlantPoints:
         heights = TerrainHeights(np.zeros((3, 3)), 50.0)    # 100 m square
         kept = plant_points([10.0, 150.0], [10.0, 10.0], _ROW_KINDS, heights, seed=1)
         assert kept.x.tolist() == [10.0]
+
+
+# --- #316: rows, hedges and single trees in the layer -----------------------
+
+_HEDGE_PATH = "Prefabs/WEGenerators/Bushline/PG_Bushline_Corylus_01.et"
+
+
+@pytest.fixture()
+def tree_tables(monkeypatch):
+    """A made-up line recipe and single-tree species: the mechanics are
+    under test here, not the recipes (those are checked against the game)."""
+    import services.enfusion_project_generator as epg
+    monkeypatch.setattr(epg, "TREE_LINE_PREFABS", {"hedge": _HEDGE_PATH})
+    monkeypatch.setattr(epg, "TREE_LINE_PREFAB_GUIDS", {_HEDGE_PATH: "59B839313DD31D8C"})
+    monkeypatch.setattr(epg, "TREE_LINE_RECIPES", {_HEDGE_PATH: _ROW})
+    monkeypatch.setattr(epg, "SINGLE_TREE_SPECIES", _ROW_KINDS)
+
+
+def _tree_features():
+    return _collection(
+        {"type": "Feature", "properties": {"type": "hedge", "osm_id": 1},
+         # 100 m north-south, across the road at z = 1000 m.
+         "geometry": {"type": "LineString", "coordinates": [[0.75, 0.95], [0.75, 1.05]]}},
+        {"type": "Feature", "properties": {"type": "tree", "osm_id": 2},
+         "geometry": {"type": "Point", "coordinates": [0.5, 0.5]}},
+        {"type": "Feature", "properties": {"type": "tree", "osm_id": 3},
+         "geometry": {"type": "Point", "coordinates": [0.75, 1.0]}},        # on the road
+        {"type": "Feature", "properties": {"type": "tree_row", "osm_id": 4},  # no recipe
+         "geometry": {"type": "LineString", "coordinates": [[0.3, 0.3], [0.4, 0.3]]}},
+    )
+
+
+class TestTreesOutsideForests:
+    def test_hedge_and_single_trees_are_written(self, tmp_path, tree_tables):
+        gen, layers = _generate(tmp_path, trees=_tree_features())
+        veg = layers["vegetation"]
+        assert veg.count("PolylineShapeEntity ") == 1         # the hedge; the row has no recipe
+        assert f'PrefabGeneratorEntity : "{{59B839313DD31D8C}}{_HEDGE_PATH}"' in veg
+        assert len(gen.tree_lines) == 1 and gen.tree_lines[0]["kind"] == "hedge"
+        assert 15 <= gen.tree_lines[0]["tree_count"] <= 25    # 100 m at 4 m, less the road
+        assert gen.single_tree_count == 1                    # the one on the road is not
+        singles = re.findall(r'^Tree : "\{0000000000000001|^Tree : "\{0000000000000002', veg, re.M)
+        assert len(singles) == 1
+        # Counted in the map's total with the forest.
+        forest_only = sum(f["tree_count"] for f in gen.forest_splines)
+        assert gen.tree_count == forest_only + gen.tree_lines[0]["tree_count"] + 1
+
+    def test_hedge_keeps_off_the_road(self, tmp_path, tree_tables):
+        gen, layers = _generate(tmp_path, trees=_tree_features())
+        veg = layers["vegetation"]
+        block = veg[veg.index("PolylineShapeEntity "):]
+        origin = tuple(map(float, re.search(r"^ coords (\S+) (\S+) (\S+)$", block, re.M).groups()))
+        rel = np.array([tuple(map(float, m)) for m in re.findall(
+            r"^ {5,6}coords (\S+) (\S+) (\S+)$", block, re.M)])
+        z = rel[:, 2] + origin[2]
+        assert len(z) and (z < ROAD_Z).any() and (z > ROAD_Z).any()   # both sides planted
+        reach = ROAD_WIDTH / 2 + TREE_ROAD_CLEARANCE_M
+        assert np.abs(z - ROAD_Z).min() >= reach - 0.6               # offset up to 0.5 m
+
+    def test_nothing_without_recipes(self, tmp_path):
+        gen, layers = _generate(tmp_path, trees=_tree_features())
+        assert "PolylineShapeEntity" not in layers["vegetation"]
+        assert gen.single_tree_count == 0 and gen.tree_lines == []
+
+    def test_rows_and_trees_without_any_forest(self, tmp_path, tree_tables):
+        gen, layers = _generate(tmp_path, forest=[], trees=_tree_features())
+        assert gen.tree_lines and gen.single_tree_count == 1
+        assert gen.tree_count == gen.tree_lines[0]["tree_count"] + 1
