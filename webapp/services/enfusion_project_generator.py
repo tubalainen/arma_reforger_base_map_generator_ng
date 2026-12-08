@@ -69,6 +69,7 @@ from config.roads import (
     ROAD_HORIZONTAL_TOLERANCE_M,
     ROAD_VERTICAL_TOLERANCE_M,
     ROAD_GENERATOR_CLASS,
+    road_width_override_m,
     fully_qualified_road_prefab,
     road_generator_child,
     validate_road_prefab,
@@ -1292,9 +1293,10 @@ class EnfusionProjectGenerator:
             for part_idx, local_points in enumerate(chunks):
                 origin = local_points[0]
                 # #308: no tree on the carriageway or its verge. The
-                # carriageway is as wide as the prefab builds it, which can be
-                # wider than the real road (#317: no asphalt road is narrower
-                # than 8 m), and the ground is levelled that wide.
+                # carriageway is as wide as the generator builds it, which can
+                # be wider than the real road (#317: a 4 m dirt prefab under a
+                # 3 m track, an asphalt road under 3.5 m), and the ground is
+                # levelled that wide.
                 carriageway_m = max(
                     float(road.get("width_m") or 4.0),
                     float(road.get("built_width_m") or 0.0),
@@ -1352,12 +1354,24 @@ class EnfusionProjectGenerator:
                 #    }
                 #   }
                 # It loads empty; the road is built when Workbench rebuilds it.
+                # #323: a narrow asphalt road carries its real width as
+                # RoadWidth, the line and form Workbench saved (§11.37), so
+                # the road built is as wide as the bed and the paint.
                 child_block = ""
+                road_width = None
                 generator = road_generator_child(prefab_name)
                 if generator:
                     cls, guid, path = generator
+                    if road.get("built_width_m") is not None:
+                        road_width = road_width_override_m(
+                            prefab_name, road["built_width_m"],
+                        )
                     instance = self._render_prefab_instance(
                         cls=cls, guid=guid, path=path,
+                        extra_lines=(
+                            [f" RoadWidth {road_width:g}"]
+                            if road_width is not None else None
+                        ),
                     )
                     child_block = (
                         " {\n"
@@ -1401,6 +1415,9 @@ class EnfusionProjectGenerator:
                     # heightmap was levelled for and the mask painted to
                     # (#317). `width_m` is the real road's, from OSM.
                     "built_width_m": road.get("built_width_m"),
+                    # #323: the RoadWidth written on this spline's generator,
+                    # null when the prefab's own width is the one built.
+                    "road_width_m": road_width,
                     "expected_paint_surface": paints or None,
                     "point_count": len(local_points),
                     "part": part_idx + 1 if len(chunks) > 1 else None,
@@ -2195,6 +2212,21 @@ class EnfusionProjectGenerator:
     # Buildings layer (Phase 2 / task A2 + L12)
     # -----------------------------------------------------------------------
 
+    def _road_built_widths(self) -> dict:
+        """OSM way id -> the width its road is built at (#323), for the
+        signs. A way the network stitched into a longer road is listed under
+        that road's ``osm_ids``; a way split at junctions keeps the widest."""
+        widths: dict = {}
+        for road in (self.road_data or {}).get("roads") or []:
+            built = road.get("built_width_m")
+            if built is None:
+                continue
+            ids = road.get("osm_ids") or [road.get("osm_id")]
+            for way_id in ids:
+                if way_id is not None:
+                    widths[way_id] = max(float(built), widths.get(way_id, 0.0))
+        return widths
+
     def _generate_props_layer(self) -> str:
         """Road signs where OSM marks a stop, a level crossing, a marked
         pedestrian crossing or a change of speed limit (#311,
@@ -2217,6 +2249,7 @@ class EnfusionProjectGenerator:
         heights = self._built_ground()[0]
         entities = sign_entities(
             self.road_signs, heights, (self.terrain_width, self.terrain_depth),
+            built_widths=self._road_built_widths(),
         )
         lines = []
         for ent in entities:

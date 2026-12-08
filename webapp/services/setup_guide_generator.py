@@ -549,7 +549,7 @@ Import order is in `surface_assignments.json` (`surface_import_order`). Per Atla
 - One `SplineShapeEntity` per OSM segment in `Worlds/{self.map_name}_Layers/roads.layer`.
 - {self._road_generator_quick_line()}
 - Each spline header carries `// prefab: <name> | fq: {{GUID}}path.et`, the same prefab, for reference (a Workbench save drops `//` comments; `Reference/roads_reference.csv` keeps them).
-- The heightmap is already level under the roads, across the width each suggested prefab builds (`built_width_m` per spline in `import_manifest.json`), and each spline takes its heights from that heightmap. Not levelled: bridges, tunnels, a road at the water's edge, and the ground a building stands on. A wider prefab than the suggested one reaches past the levelled strip.
+- The heightmap is already level under the roads, across the width each suggested prefab builds (`built_width_m` per spline in `import_manifest.json`), and each spline takes its heights from that heightmap. Not levelled: bridges, tunnels, a road at the water's edge, and the ground a building stands on. A wider prefab than the suggested one reaches past the levelled strip, and so does a narrow asphalt road whose `RoadWidth` line is removed from its generator: it is then built at the prefab's 8 m.
 - Optional: enable **Adjust Height Map** on the generator to carve roads into the terrain.
 
 ### Vegetation, water, buildings
@@ -1206,7 +1206,10 @@ there is no road mesh.{rest}"""
   `OnShapeChanged` on each `RoadGeneratorEntity`, then a save) built every
   road: as many `RoadEntity` as splines, each as wide as its prefab builds
   (the `built_width_m` of each spline in `import_manifest.json`), in about
-  2.5 s for 2 496 roads. Looked at from street level, the roads are there:
+  2.5 s for 2 496 roads. An asphalt road narrower than its prefab's 8 m
+  carries its own width as `RoadWidth` on its generator (`road_width_m` in
+  the manifest); on the two maps, 1 751 and 219 such roads were built 3.5
+  to 7 m wide with the prefab's own asphalt. Looked at from street level, the roads are there:
   asphalt with lane markings, narrow asphalt, dirt trails.
 - **In the editor, moving one road spline** (by as little as 1 cm) rebuilt
   that road, on an earlier test map. A click path that rebuilds every road
@@ -1219,11 +1222,13 @@ there is no road mesh.{rest}"""
   that one road.
 - **Some roads log "There are N invalid segments on the road of …"** while
   they build: 752 of 2 496 roads on a steep Norwegian town map, 85 of 280 on
-  a French one, most of them service roads and footways built 8 m wide. The
-  editor marks such a place with red fans at the road's bends. The road is
-  still built. Every road whose outline turns tighter than half its built
-  width was among them; that explains only some of them, and why the
-  others log it is not known yet."""
+  a French one, most of them service roads and footways when they were
+  built 8 m wide. With each narrow asphalt road at its own width, it is
+  523 roads on the Norwegian map and 61 on the French one. The editor marks such a place
+  with red fans at the road's bends. The road is still built. Every road
+  whose outline turns tighter than half its built width was among them;
+  that explains only some of them, and why the others log it is not known
+  yet."""
 
 
     # ------------------------------------------------------------------

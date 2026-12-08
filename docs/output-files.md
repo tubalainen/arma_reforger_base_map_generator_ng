@@ -65,7 +65,9 @@ package, states the same facts for a program: terrain grid per axis, cell size, 
 the rest of the New Terrain dialog; the heightmap path and its import switches; the surface masks
 in import order with their `.emat` material and coverage; the satellite image; and one entry per
 road spline naming its `RoadGeneratorEntity` prefab and whether that generator is already written
-under the spline in `roads.layer` (`generator_in_layer`; it is, for every prefab with a known GUID).
+under the spline in `roads.layer` (`generator_in_layer`; it is, for every prefab with a known GUID),
+with the width it builds (`built_width_m`) and, for an asphalt road narrower than its prefab's 8 m,
+the `RoadWidth` written on that generator (`road_width_m`).
 A generator written as text loads empty, so `roads_built_in_layer` is false: the road surface exists
 once Workbench rebuilds the generators.
 

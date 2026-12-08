@@ -815,6 +815,9 @@ def _process_road_elements(elements: list) -> list:
                 "bridge": bridge,
                 "tunnel": tunnel,
                 "lanes": lanes,
+                # #323: `footway=sidewalk` marks a sidewalk mapped as its
+                # own way; road_processor keeps it only in built-up areas.
+                "footway": tags.get("footway", ""),
             },
         }
         features.append(feature)

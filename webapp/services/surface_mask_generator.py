@@ -707,10 +707,10 @@ def generate_surface_masks(
         return (feature.get("properties") or {}).get(ROAD_SURFACE_PROP)
 
     def _feature_buffer_px(feature: dict) -> int:
-        # The width of the road that is built along this line, which the
-        # generator prefab sets, not the OSM width (#317): a 5 m street is
-        # built 8 m wide, and the 1.5 m to each side that the paint did not
-        # reach grew grass through the road.
+        # The width of the road that is built along this line, not the OSM
+        # width (#317): before #323 a 5 m street was built 8 m wide, and the
+        # 1.5 m to each side that the paint did not reach grew grass through
+        # the road. A narrow asphalt road is now built at its own width.
         return half_width_px(feature_built_width_m(feature), cell_size_m)
 
     asphalt_binary = rasterize_lines_per_feature_width(

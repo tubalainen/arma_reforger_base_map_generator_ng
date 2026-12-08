@@ -401,6 +401,8 @@ class TestSchema:
             (lambda m: m["terrain"].update(cell_size_m=0), "cell size must be > 0"),
             (lambda m: m["roads"].update(generators_in_layer="yes"), "generators_in_layer must be a bool"),
             (lambda m: m["roads"]["splines"][0].update(generator_in_layer=1), "generator_in_layer must be a bool"),
+            (lambda m: m["roads"]["splines"][0].update(road_width_m="5"), "road_width_m must be a number"),
+            (lambda m: m["roads"]["splines"][0].update(road_width_m=0), "road_width_m must be > 0"),
         ],
     )
     def test_validator_rejects_broken_manifests(self, generated, mutate, why):

@@ -209,6 +209,15 @@
               "highway_type": { "type": ["string", "null"] },
               "surface": { "type": ["string", "null"] },
               "width_m": { "type": ["number", "null"] },
+              "built_width_m": {
+                "description": "Width in metres of the road the generator builds: what the heightmap was levelled for and the masks painted to (#317).",
+                "type": ["number", "null"]
+              },
+              "road_width_m": {
+                "description": "The RoadWidth written on this spline's RoadGeneratorEntity in roads.layer (#323): a narrow asphalt road built at its own width rather than the prefab's 8 m. Equals built_width_m when set; null when the prefab's own width is the one built. An importer that attaches its own generator must set the same RoadWidth.",
+                "type": ["number", "null"],
+                "exclusiveMinimum": 0
+              },
               "expected_paint_surface": { "type": ["string", "null"] },
               "point_count": { "type": ["integer", "null"] },
               "part": { "type": ["integer", "null"] },
