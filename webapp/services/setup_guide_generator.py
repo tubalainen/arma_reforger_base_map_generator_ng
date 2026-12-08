@@ -536,7 +536,7 @@ phases below. All numeric values are pre-computed for **this** generation.
 - **Invert in Z axis: CHECK** (rows run N→S in source; importer reads S→N)
 - **Resample heights: UNCHECK** (the .asc already carries heights in metres — do not rescale)
 - *Lowest / Highest source height* fields are greyed out while Resample is off; ignore them
-- **OK** → **Nonundoable action**: **Yes** (the undo history is cleared)
+- **OK** → if **Nonundoable action** asks: **Yes** (the undo history is cleared)
 - **Generate Normal/Vegetation Map** then opens by itself: **OK** (defaults). No separate normal-map click is needed after an import
 
 **Import Satellite Map** (Terrain Tool → Manage → *Import satellite map...*)
@@ -651,7 +651,7 @@ If anything in this section is unclear, the step-by-step phases below have the l
 1. **Copy** `{self.map_name}/` from the ZIP → `{DEFAULT_ADDON_DIR}\\`
 2. **Add project** in Workbench launcher → `{self.map_name}\\addon.gproj` → open `{self.map_name}.ent`
 3. **Create terrain** (right-click **Terrain** in hierarchy): grid `{self.face_x}×{self.face_z}`{'' if self.is_square else ' (turn off the width/height sync button first — this terrain is rectangular)'}, cell `{cell_size}m`, height scale `{height_scale:.6g}` (default)
-4. **Import heightmap**: `Sourcefiles/heightmap.asc` — ✓ Invert Z axis, ✗ Resample heights → **OK** → **Nonundoable action**: **Yes** → **Generate Normal/Vegetation Map** opens by itself: **OK** → **File > Save World** → reopen
+4. **Import heightmap**: `Sourcefiles/heightmap.asc` — ✓ Invert Z axis, ✗ Resample heights, leave Disable blocks under height → **OK** → **Nonundoable action** (if asked): **Yes** → **Generate Normal/Vegetation Map** opens by itself: **OK** → **File > Save World** → reopen
 5. **Paint surfaces** (Terrain Tool → Paint tab): for each surface, right-click the `.emat` in the Resource Browser → **Fill surface layer** → right-click surface in panel → **Priority Surface Mask Import** → pick `Sourcefiles/surface_<name>.png`
 6. **Import satellite**: `Sourcefiles/satellite_map.png` — turn **off** Linear Color Space → **File > Save World** → reopen
 7. **Roads**: every road spline already carries its **RoadGeneratorEntity**; the road surface appears when Workbench rebuilds the generators (Phase 6)
@@ -775,15 +775,24 @@ You should see this structure inside:
    |-------|-------|
    | **Invert in X axis** | unchecked (default) |
    | **Invert in Z axis** | **checked** |
-   | **Disable blocks under height** | `-1e+06` (default — leave as-is) |
+   | **Disable blocks under height** | `0` (shown on a new project — leave as-is) |
    | **Resample heights** | **UNCHECKED** (default — do **not** enable for .asc imports) |
    | **Lowest source height is** | *(disabled, ignored)* — would be **{min_elev:.3f}** if you ever resample |
    | **Highest source height is** | *(disabled, ignored)* — would be **{max_elev:.3f}** if you ever resample |
 
    > **Why this matters:** the `.asc` file already contains height values in metres ({self.height_range_note}), so leaving **Resample heights** unchecked tells Workbench to use those metres directly. Enabling **Resample heights** *and* accepting the field defaults (`Lowest = 0`, `Highest = 1`) rescales the whole map into a 0–1 m strip, producing a paper-flat terrain and an inconsistent project state that has crashed Workbench on the subsequent reload (issue #120). The `Lowest`/`Highest` values shown above come from this map's editor height range in `Reference/metadata.json` — only relevant if you deliberately re-enable Resample.
 
+   > **About Disable blocks under height (issue #349):** on Tools 1.9.0.42, with an `.asc`
+   > file and **Resample heights** off, importing a test map that reaches 14.9 m below sea
+   > level with this field at `0`, `-1000` and `30` saved byte-identical terrain, so the
+   > ground below 0 m is kept. Leave the field as it is.
+   >
+   > **On a re-import**, Workbench fills the file name and this field from the project's
+   > last import (`Worlds/Terrain/.EditorData/HeightMap.desc`), so check the file and the
+   > boxes again before clicking **OK**.
+
 6. Click **OK**
-7. A dialog titled **Nonundoable action** asks first: *"This action cannot be undone. The undo
+7. If a dialog titled **Nonundoable action** asks first: *"This action cannot be undone. The undo
    stack has to be cleared before (i.e. you won't be able to undo any actions done until now).
    Do you want to continue?"* Click **Yes**. The import starts only after this answer.
 8. A progress window, **Importing height map**, shows while it runs. Before it closes, the
