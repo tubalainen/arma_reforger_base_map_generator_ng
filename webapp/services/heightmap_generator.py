@@ -997,6 +997,275 @@ def flatten_water_in_heightmap(
 
 
 # ---------------------------------------------------------------------------
+# Flowing water (#304)
+# ---------------------------------------------------------------------------
+# A river or stream is not a lake: its surface runs downhill. Every flowing
+# line gets its own profile, read from the ground along the line, and the bed
+# is carved below that profile, not below one level for a whole connected
+# region (which cut a stream network down to the river it joins).
+
+# How far the water level may sit below the ground at the line. A level that
+# never rises carries a pit, or the foot of an embankment the stream passes
+# through, downstream; the cap lets the level rise again instead, and those
+# places are counted (they are where a culvert belongs, #336).
+FLOW_MAX_CUT_M = 3.0
+# Bank: ground this many pixels beyond the channel's edge slopes down to the
+# water level (only lowered, never raised).
+FLOW_BANK_PX = 3
+# Channel depth below the water level: the old river pass's ceiling and shore
+# slope, so a stream keeps the depth it had.
+FLOW_MAX_DEPTH_M = 2.0
+FLOW_SHORE_SLOPE_M_PER_M = 0.3
+# Sample spacing along a line, in pixels, and the samples one raster window
+# covers.
+_FLOW_STEP_PX = 0.5
+_FLOW_CHUNK = 400
+
+
+def bounded_downhill_levels(
+    ground: np.ndarray, max_cut_m: float, start_level: float | None = None,
+) -> tuple[np.ndarray, int]:
+    """The highest water level along a line that does not rise, never stands
+    above the ground, and stays at most ``max_cut_m`` below it.
+
+    ``ground`` is ordered downstream. Where the cut would exceed the cap the
+    level rises to ``ground - max_cut_m``: the count of those samples is
+    returned with the levels. ``start_level`` ties the first sample to the end
+    of the line flowing into it.
+    """
+    ground = np.asarray(ground, dtype=np.float64)
+    levels = np.empty_like(ground)
+    capped = 0
+    prev = np.inf if start_level is None else float(start_level)
+    for i, g in enumerate(ground):
+        level = prev if prev < g else g
+        if g - level > max_cut_m:
+            level = g - max_cut_m
+            capped += 1
+        levels[i] = level
+        prev = level
+    return levels, capped
+
+
+def _densify_px(coords_px: np.ndarray, step: float) -> np.ndarray:
+    """Points every ``step`` pixels along a polyline (pixel coordinates)."""
+    if len(coords_px) < 2:
+        return coords_px.copy()
+    seg = np.diff(coords_px, axis=0)
+    seg_len = np.hypot(seg[:, 0], seg[:, 1])
+    out = [coords_px[:1]]
+    for p, d, n in zip(coords_px[:-1], seg, seg_len):
+        k = max(1, int(np.ceil(n / step)))
+        t = (np.arange(1, k + 1) / k)[:, None]
+        out.append(p + d * t)
+    return np.vstack(out)
+
+
+def _flowing_lines(water_features: dict) -> list[tuple[str, list]]:
+    """(water_type, coordinates) of every flowing line, merged end to end
+    within one water type so a stream split into several ways is one line."""
+    from shapely.geometry import LineString, MultiLineString
+    from shapely.ops import linemerge
+
+    by_type: dict[str, list] = {}
+    for feature in water_features.get("features", []) or []:
+        props = feature.get("properties", {}) or {}
+        water_type = props.get("water_type", "")
+        if water_type not in _RIVER_WATER_TYPES:
+            continue
+        geom = feature.get("geometry", {}) or {}
+        coords = geom.get("coordinates") or []
+        if geom.get("type") == "LineString":
+            parts = [coords]
+        elif geom.get("type") == "MultiLineString":
+            parts = coords
+        else:
+            continue
+        for part in parts:
+            if len(part) >= 2:
+                by_type.setdefault(water_type, []).append(
+                    [(float(c[0]), float(c[1])) for c in part]
+                )
+
+    lines: list[tuple[str, list]] = []
+    for water_type, parts in by_type.items():
+        try:
+            merged = linemerge(MultiLineString(parts))
+            geoms = [merged] if isinstance(merged, LineString) else list(merged.geoms)
+            lines.extend((water_type, list(g.coords)) for g in geoms if len(g.coords) >= 2)
+        except Exception:
+            lines.extend((water_type, p) for p in parts)
+    return lines
+
+
+def _carve_flowing_water_step(
+    elevation, water_features, bbox, cell_size_m, sea_mask, job, standing_mask=None,
+):
+    """Run ``carve_flowing_water``; a failure leaves the streams uncarved and
+    flags the run, it never fails the job (and never falls back to levelling
+    streams per region, which is the bug of #304).
+
+    Ground inside ``standing_mask`` (the lake pass's polygons) is left alone:
+    the lake pass re-levels it anyway, and its level is the 10th percentile
+    of the ground in the lake, which a channel cut first would drag down."""
+    import time
+
+    try:
+        started = time.perf_counter()
+        carved, stats = carve_flowing_water(
+            elevation, water_features, bbox, cell_size_m,
+        )
+        if sea_mask is not None and sea_mask.any():
+            # The sea was carved to its own profile already (#215).
+            carved = np.where(sea_mask.astype(bool), elevation, carved)
+        if standing_mask is not None and standing_mask.any():
+            carved = np.where(standing_mask.astype(bool), elevation, carved)
+        logger.info(
+            f"Flowing water: {stats['lines']} line(s), {stats['samples']} samples, "
+            f"level capped {FLOW_MAX_CUT_M:.0f} m below the ground at "
+            f"{stats['capped']} sample(s), deepest cut {stats['max_cut_m']:.1f} m, "
+            f"{time.perf_counter() - started:.1f} s"
+        )
+        if job:
+            job.add_log(
+                f"Carved {stats['lines']} river and stream bed(s) along the ground"
+            )
+        return carved
+    except Exception:  # noqa: BLE001 - a failed step must not fail the job
+        logger.warning("Carving river and stream beds failed", exc_info=True)
+        from services.degraded_run import mark as _mark_degraded
+
+        _mark_degraded(job, "stream_beds_unavailable")
+        if job:
+            job.add_log(
+                "River and stream beds could not be carved; streams lie on the "
+                "ground as it is",
+                "warning",
+            )
+        return elevation
+
+
+def carve_flowing_water(
+    elevation: np.ndarray,
+    water_features: dict,
+    bbox: tuple[float, float, float, float],
+    pixel_size_m: float,
+    max_cut_m: float = FLOW_MAX_CUT_M,
+    bank_px: int = FLOW_BANK_PX,
+) -> tuple[np.ndarray, dict]:
+    """Carve every river, stream, canal, ditch and drain along its own profile.
+
+    For each line: the ground under it (the lowest pixel within the channel's
+    half width, so a line drawn a metre off the real channel still finds it),
+    a water level that runs downhill along it (``bounded_downhill_levels``, in
+    whichever direction the ground falls), and a channel below that level,
+    ``FLOW_MAX_DEPTH_M`` at most, with banks that slope down to it. Ground is
+    only ever lowered. Lines are tied where one flows into another.
+
+    Returns the new elevation and a stats dict.
+    """
+    from services.feature_extractor import _estimate_river_width
+
+    west, south, east, north = bbox
+    height, width = elevation.shape
+    sx = width / (east - west)
+    sy = height / (north - south)
+
+    source = np.asarray(elevation, dtype=np.float64)
+    result = source.copy()
+    ground_by_radius: dict[int, np.ndarray] = {}
+
+    # 1. Every line in pixel coordinates (pixel centres), cut to the raster.
+    runs = []   # (half_width_px, depth_m, samples Nx2 (col,row))
+    for water_type, coords in _flowing_lines(water_features):
+        width_m = _estimate_river_width(water_type)
+        hw_px = max(1, int(round(width_m / (2.0 * pixel_size_m))))
+        depth_m = min(FLOW_MAX_DEPTH_M, hw_px * pixel_size_m * FLOW_SHORE_SLOPE_M_PER_M)
+        px = np.array([((x - west) * sx - 0.5, (north - y) * sy - 0.5) for x, y in coords])
+        pts = _densify_px(px, _FLOW_STEP_PX)
+        inside = (
+            (pts[:, 0] >= 0) & (pts[:, 0] <= width - 1)
+            & (pts[:, 1] >= 0) & (pts[:, 1] <= height - 1)
+        )
+        # Contiguous runs inside the raster.
+        edges = np.flatnonzero(np.diff(np.concatenate(([0], inside.astype(np.int8), [0]))))
+        for a, b in zip(edges[::2], edges[1::2]):
+            if b - a >= 2:
+                runs.append((hw_px, depth_m, pts[a:b]))
+
+    stats = {"lines": len(runs), "samples": 0, "capped": 0, "max_cut_m": 0.0}
+    if not runs:
+        return result, stats
+
+    # 2. Ground and orientation per run.
+    prepared = []
+    for hw_px, depth_m, pts in runs:
+        if hw_px not in ground_by_radius:
+            ground_by_radius[hw_px] = ndimage.minimum_filter(source, size=2 * hw_px + 1)
+        ground_img = ground_by_radius[hw_px]
+        rc = np.rint(pts[:, ::-1]).astype(np.intp)
+        ground = ground_img[rc[:, 0], rc[:, 1]]
+        down, _ = bounded_downhill_levels(ground, max_cut_m)
+        up, _ = bounded_downhill_levels(ground[::-1], max_cut_m)
+        if np.sum(ground - down) > np.sum(ground[::-1] - up):
+            pts, ground = pts[::-1], ground[::-1]
+        prepared.append([hw_px, depth_m, pts, ground])
+
+    # 3. Levels, upstream lines first, each tied to the lines ending where
+    # it starts.
+    prepared.sort(key=lambda r: -float(r[3][0]))
+    end_levels: dict[tuple[int, int], float] = {}
+
+    def _key(p):
+        return (int(round(p[0])), int(round(p[1])))
+
+    for run in prepared:
+        hw_px, depth_m, pts, ground = run
+        start = end_levels.get(_key(pts[0]))
+        levels, capped = bounded_downhill_levels(ground, max_cut_m, start_level=start)
+        run.append(levels)
+        k = _key(pts[-1])
+        end_levels[k] = min(end_levels.get(k, np.inf), float(levels[-1]))
+        stats["samples"] += len(levels)
+        stats["capped"] += capped
+        if len(levels):
+            stats["max_cut_m"] = max(stats["max_cut_m"], float(np.max(ground - levels)))
+
+    # 4. Raster: the channel and its banks, window by window.
+    for hw_px, depth_m, pts, ground, levels in prepared:
+        reach = hw_px + bank_px + 2
+        for c0 in range(0, len(pts), _FLOW_CHUNK):
+            c_pts = pts[c0:c0 + _FLOW_CHUNK]
+            c_lv = levels[c0:c0 + _FLOW_CHUNK]
+            r0 = max(0, int(np.floor(c_pts[:, 1].min())) - reach)
+            r1 = min(height, int(np.ceil(c_pts[:, 1].max())) + reach + 1)
+            q0 = max(0, int(np.floor(c_pts[:, 0].min())) - reach)
+            q1 = min(width, int(np.ceil(c_pts[:, 0].max())) + reach + 1)
+            level_img = np.full((r1 - r0, q1 - q0), np.inf)
+            rr = np.rint(c_pts[:, 1]).astype(np.intp) - r0
+            cc = np.rint(c_pts[:, 0]).astype(np.intp) - q0
+            np.minimum.at(level_img, (rr, cc), c_lv)
+            centre = np.isfinite(level_img)
+            dist, (ir, ic) = ndimage.distance_transform_edt(~centre, return_indices=True)
+            surface = level_img[ir, ic]
+            win_src = source[r0:r1, q0:q1]
+            win_out = result[r0:r1, q0:q1]
+
+            in_channel = dist <= hw_px
+            norm = np.clip(1.0 - dist / (hw_px + 1.0), 0.0, 1.0)
+            target = np.where(in_channel, surface - depth_m * norm, np.inf)
+
+            in_bank = (dist > hw_px) & (dist <= hw_px + bank_px)
+            t = (dist - hw_px) / float(bank_px)
+            bank = surface + (win_src - surface) * t
+            target = np.where(in_bank, bank, target)
+
+            np.minimum(win_out, target, out=win_out)
+
+    return result, stats
+
+
+# ---------------------------------------------------------------------------
 # Export functions
 # ---------------------------------------------------------------------------
 
@@ -1630,8 +1899,22 @@ def generate_heightmap(
                 for _m in (river_mask, wetland_mask, lake_mask):
                     _m &= keep
 
+            # #304: rivers and streams follow the ground downhill, each line
+            # its own profile; only standing water is levelled per region.
+            # The band mask stays the river mask the rest of the pipeline
+            # knows (road bed, pads, ditches, the forest planter).
+            if river_mask.sum():
+                river_bool = river_mask.astype(bool)
+                water_mask_union = (
+                    river_bool if water_mask_union is None
+                    else (water_mask_union | river_bool)
+                )
+                elevation = _carve_flowing_water_step(
+                    elevation, water_features, bbox_tuple,
+                    target_resolution_m, sea_mask, job, standing_mask=lake_mask,
+                )
+
             for mask, max_depth, slope, label in (
-                (river_mask, 2.0, 0.3, "river/stream"),
                 (wetland_mask, 1.0, 0.3, "wetland"),
                 (
                     lake_mask,

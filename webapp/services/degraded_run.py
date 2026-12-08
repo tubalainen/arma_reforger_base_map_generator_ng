@@ -102,6 +102,12 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "was planted at {share} of its usual density. Regenerating gives "
         "the same result; a smaller area is planted at full density.",
     ),
+    "stream_beds_unavailable": (
+        "Rivers and streams have no bed — regenerate",
+        "The step that carves river and stream beds along the ground failed, "
+        "so streams lie on the ground as it is, with no channel. Regenerate "
+        "to try again.",
+    ),
     "road_bed_unavailable": (
         "The ground under roads was not levelled — regenerate",
         "The step that levels the ground under roads failed, so roads may lie "
