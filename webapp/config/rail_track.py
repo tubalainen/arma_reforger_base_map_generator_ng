@@ -172,7 +172,7 @@ RAIL_WIRE_MAX_OFFSET_M = 0.4
 # Disused lines (``railway=disused``): what they get is the owner's choice
 # (#357): "bed" (step 1 only), "ruin" (base-game ruined track, no
 # dependency) or "rer" (RER track like a main line).
-RAIL_DISUSED_TRACK = "bed"
+RAIL_DISUSED_TRACK = "ruin"
 
 # The base game's ruined track (``RailwayTrackRuin_01``, from the game's
 # resourceDatabase.rdb): a StaticModelEntity with absolute Y (its base

@@ -234,6 +234,7 @@
       "properties": {
         "detected": { "type": "boolean" },
         "option": { "type": "string", "enum": ["bed_only", "rer_track"] },
+        "disused_ruins": { "description": "Ruined base-game track pieces (RailwayTrackRuin_01_20m) laid on disused lines (#357). Laid whether or not the Rail Enfusion Redux track is on; no dependency.", "type": "integer", "minimum": 0 },
         "ways": { "type": "integer", "minimum": 0 },
         "km": { "type": "number", "minimum": 0 },
         "by_value": { "type": "object" },
@@ -295,7 +296,6 @@
               },
               "additionalProperties": false
             },
-            "disused_ruins": { "description": "Base-game ruined track pieces on disused lines (#357); 0 unless that option is chosen.", "type": "integer", "minimum": 0 },
             "chain": {
               "type": "array",
               "items": {

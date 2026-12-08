@@ -729,7 +729,7 @@ def rail_track_gap_log(track: dict) -> str:
 
 
 def rail_phase3_log(track: dict) -> str:
-    """The tunnel portals, catenary and disused-line ruins (#357) for the
+    """The tunnel portals and catenary (#357) for the
     success line, each only when some were written; empty otherwise."""
     parts = []
     placed = int((track.get("portals") or {}).get("placed") or 0)
@@ -741,8 +741,6 @@ def rail_phase3_log(track: dict) -> str:
             f"{catenary['masts']} catenary mast(s) and {catenary.get('wire_spans', 0)} "
             f"wire span(s) on {catenary.get('electrified_lines', 0)} electrified line(s)"
         )
-    if track.get("disused_ruins"):
-        parts.append(f"{track['disused_ruins']} ruined track piece(s) on disused lines")
     return ("; " + ", ".join(parts)) if parts else ""
 
 
@@ -2275,6 +2273,16 @@ async def _run_pipeline(job: MapGenerationJob):
         note_culverts(job, metadata, enfusion_gen.culvert_summary())
         # #314: the road generators written under the road splines.
         metadata["road_generators"] = enfusion_gen.road_generator_summary()
+        # #357: ruined base-game track on disused lines, laid with or without
+        # the Railway track switch (the owner's choice).
+        if isinstance(metadata.get("railways"), dict) and metadata["railways"].get("detected"):
+            ruins = len(getattr(enfusion_gen, "rail_ruins", None) or [])
+            metadata["railways"]["disused_ruins"] = ruins
+            if ruins:
+                job.add_log(
+                    f"Railways: {ruins} ruined track piece(s) (base game) on the disused lines",
+                    "success",
+                )
         # #355 step 2: the track laid on the main lines, piece by piece.
         if rail_track and isinstance(metadata.get("railways"), dict):
             track = enfusion_gen.rail_track_block()

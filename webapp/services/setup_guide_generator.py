@@ -1408,6 +1408,12 @@ there is no road mesh.{rest}"""
         )
         track = rail.get("track") or {}
         laid = int(track.get("pieces") or 0)
+        ruins = int(rail.get("disused_ruins") or 0)
+        ruin_line = (
+            f" The disused lines carry {ruins} ruined track pieces\n"
+            "(`RailwayTrackRuin_01_20m`, base game: no mod needed)."
+            if ruins else ""
+        )
         title = (
             "track bed, and Rail Enfusion Redux track on the main lines"
             if laid else "track bed only, no rails"
@@ -1427,12 +1433,12 @@ The top of the bed is painted with the gravel surface
 (`{rail.get('ballast_material') or 'Pebbles_01.emat'}`), trees, scrub and
 hedges keep {RAIL_CLEARANCE_LINE_M:g} m from a running line and
 {RAIL_CLEARANCE_YARD_M:g} m from yard track, and an abandoned line keeps only its
-bed.{structure_line}{dropped_line}
+bed.{ruin_line}{structure_line}{dropped_line}
 
-{self._rail_track_note(track)}
+{self._rail_track_note(track, ruins)}
 """
 
-    def _rail_track_note(self, track: dict) -> str:
+    def _rail_track_note(self, track: dict, ruins: int = 0) -> str:
         """#355 step 2: what was laid of Rail Enfusion Redux track, or why
         nothing was."""
         laid = int(track.get("pieces") or 0)
@@ -1499,12 +1505,8 @@ bed.{structure_line}{dropped_line}
         if (gaps.get("off_line") or gaps.get("bridge_missed") or gaps.get("crossing_missed")
                 or gaps.get("off_ground")):
             parts.append("A few short stretches where the pieces could not follow the line have no track.")
-        if track.get("disused_ruins"):
-            parts.append(
-                f"Disused lines carry {track['disused_ruins']} ruined base-game track pieces."
-            )
         parts.append(
-            ("Yards, sidings and abandoned lines keep the bed only. " if track.get("disused_ruins")
+            ("Yards, sidings and abandoned lines keep the bed only. " if ruins
              else "Yards, sidings, disused and abandoned lines keep the bed only. ") + "**The project "
             "needs Rail Enfusion Redux**: see the note at the top of this guide."
         )

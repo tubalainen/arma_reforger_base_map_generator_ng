@@ -2332,31 +2332,41 @@ class EnfusionProjectGenerator:
         from config.rail_track import RAIL_PIECE_CLASS
         from services.rail_track import plan_track
 
+        from config import rail_track as rail_cfg
+        from services.rail_track import disused_ruins
+
         self.rail_track_result = None
         self.rail_piece_count = 0
         self.rer_entity_count = 0
-        if not self.rail_track or not (self.rail_features or {}).get("features"):
-            return None
-        if self.transformer is None:
+        self.rail_ruins = []
+        if not (self.rail_features or {}).get("features") or self.transformer is None:
             return None
         heights = self._built_ground()[0]
         if heights is None:
             return None
-        try:
-            result = plan_track(
-                self.rail_features, self.transformer, self.rail_crossings, heights,
-                (self.terrain_width, self.terrain_depth),
-            )
-        except Exception:  # noqa: BLE001 - track must never cost the map
-            logger.warning("Laying the railway track failed", exc_info=True)
-            self.rail_track_result = {"failed": True, "entities": [], "summary": {}}
-            return None
-        self.rail_track_result = result
+        bounds = (self.terrain_width, self.terrain_depth)
+        # #357, the owner's choice: ruined base-game track on disused lines is
+        # laid whatever the Railway track switch says; it needs no mod.
+        if rail_cfg.RAIL_DISUSED_TRACK == "ruin":
+            try:
+                self.rail_ruins = disused_ruins(self.rail_features, self.transformer, heights, bounds)
+            except Exception:  # noqa: BLE001 - ruins must never cost the map
+                logger.warning("Laying the disused-line ruins failed", exc_info=True)
+        ruins = self.rail_ruins
+        result = {"entities": [], "summary": {}}
+        if self.rail_track:
+            try:
+                result = plan_track(
+                    self.rail_features, self.transformer, self.rail_crossings, heights, bounds,
+                )
+            except Exception:  # noqa: BLE001 - track must never cost the map
+                logger.warning("Laying the railway track failed", exc_info=True)
+                result = {"failed": True, "entities": [], "summary": {}}
+            self.rail_track_result = result
         entities = result["entities"]
         portals = result.get("portals") or []
         masts = result.get("masts") or []
         wires = result.get("wires") or []
-        ruins = result.get("ruins") or []
         if not (entities or portals or masts or wires or ruins):
             return None
         header = (
@@ -2364,7 +2374,7 @@ class EnfusionProjectGenerator:
             "// OpenStreetMap main lines (services/rail_track.py, config/rail_track.py,\n"
             "// issue #355). Each is an absolute-Y GenericEntity, angles are\n"
             "// pitch yaw roll; no generator, so nothing rebuilds them. Then the\n"
-            "// tunnel portals, catenary masts and wires (#357).\n"
+            "// tunnel portals, catenary masts and wires, then the base-game ruins (#357).\n"
         )
         lines = []
         for n, ent in enumerate(entities):
@@ -2436,8 +2446,7 @@ class EnfusionProjectGenerator:
         block["rer_objects"] = int(getattr(self, "rer_entity_count", 0) or 0)
         for key in ("line_km", "by_piece", "tunnels", "double_track_pieces_dropped", "gaps",
                     "error_m", "pieces_off_terrain", "pieces_too_steep", "pieces_off_ground",
-                    "base_vs_ground_p95_m", "base_vs_ground_max_m", "portals", "catenary",
-                    "disused_ruins"):
+                    "base_vs_ground_p95_m", "base_vs_ground_max_m", "portals", "catenary"):
             if key in summary:
                 block[key] = summary[key]
         block["chain"] = [

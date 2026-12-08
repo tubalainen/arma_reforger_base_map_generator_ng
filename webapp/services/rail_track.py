@@ -984,8 +984,6 @@ def plan_track(railways, transformer, crossings_wgs84, heights, bounds) -> dict:
     masts, wires, wire_stats = catenary(lines, entities, heights, bounds) if heights is not None else ([], [], {})
     from config import rail_track as cfg
 
-    ruins = (disused_ruins(railways, transformer, heights, bounds)
-             if heights is not None and cfg.RAIL_DISUSED_TRACK == "ruin" else [])
     errs = np.asarray([e["error_m"] for e in entities if e["anchor"] is None]) if entities else np.zeros(0)
     by_key: dict[str, int] = {}
     for e in entities:
@@ -1023,6 +1021,5 @@ def plan_track(railways, transformer, crossings_wgs84, heights, bounds) -> dict:
         },
         **seat_stats,
     }
-    summary["disused_ruins"] = len(ruins)
-    return {"entities": entities, "portals": portals, "masts": masts, "wires": wires, "ruins": ruins,
+    return {"entities": entities, "portals": portals, "masts": masts, "wires": wires,
             "summary": summary}

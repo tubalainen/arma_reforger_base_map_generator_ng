@@ -738,7 +738,6 @@ class TestPhase3Layer:
         assert block["catenary"]["masts"] == len(res["masts"]) > 0
         assert block["catenary"]["wire_spans"] == len(res["wires"]) > 0
         assert block["rer_objects"] == gen.rer_entity_count
-        assert block["disused_ruins"] == 0
 
         here = Path(__file__).resolve().parent
         spec = importlib.util.spec_from_file_location("_manifest_tests", here / "test_import_manifest.py")
@@ -780,6 +779,47 @@ class TestPhase3Layer:
         assert block["portals"]["placed"] == 0
         assert gen.object_pack_dependencies() == [] and RER_ADDON_GUID not in gen._generate_gproj()
         assert "does not depend on" in " ".join(SetupGuideGenerator._rail_track_note(None, block).split())
+
+
+class TestDisusedRuins:
+    """#357, the owner's choice: disused lines get ruined base-game track,
+    laid whether or not the Rail Enfusion Redux track is on."""
+
+    def test_the_default_is_ruin(self):
+        from config import rail_track as cfg
+
+        assert cfg.RAIL_DISUSED_TRACK == "ruin"
+
+    @pytest.mark.parametrize("track", [True, False])
+    def test_ruins_are_laid_with_the_switch_on_or_off(self, transformer, track):
+        from services.setup_guide_generator import SetupGuideGenerator
+
+        disused = _straight(transformer, z=600.0, railway="disused")
+        gen = _generator(transformer, _fc(disused), track=track)
+        layer = gen._generate_railways_layer()
+        assert len(gen.rail_ruins) > 50
+        assert layer.count('StaticModelEntity : "{BAE2D44D39BA8DF9}') == len(gen.rail_ruins)
+        # Base game: no RER object, so no dependency either way.
+        assert gen.rer_entity_count == 0 and gen.object_pack_dependencies() == []
+        assert RER_ADDON_GUID not in gen._generate_gproj()
+        note = " ".join(SetupGuideGenerator._rail_track_note(None, gen.rail_track_block(), len(gen.rail_ruins)).split())
+        assert "disused and abandoned lines keep the bed only" not in note
+
+    def test_the_switch_off_still_lays_ruins_beside_a_main_line(self, transformer):
+        gen = _generator(transformer, _fc(*_tunnel_line(transformer, electrified="contact_line"),
+                                          _straight(transformer, z=600.0, railway="disused")), track=False)
+        layer = gen._generate_railways_layer()
+        assert gen.rail_ruins and "RailwayTrackRuin_01_20m" in layer
+        assert "SCR_PowerPole" not in layer and "RailwayTunnelPortal" not in layer
+        assert "GenericEntity :" not in layer
+        assert gen.object_pack_dependencies() == []
+
+    def test_a_choice_other_than_ruin_lays_none(self, transformer, monkeypatch):
+        from config import rail_track as cfg
+
+        monkeypatch.setattr(cfg, "RAIL_DISUSED_TRACK", "bed")
+        gen = _generator(transformer, _fc(_straight(transformer, z=600.0, railway="disused")), track=False)
+        assert gen._generate_railways_layer() is None and gen.rail_ruins == []
 
 
 class TestBeam:
