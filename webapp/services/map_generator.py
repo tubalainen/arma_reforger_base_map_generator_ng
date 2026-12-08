@@ -327,15 +327,16 @@ def note_forest_trees(job, metadata: dict, summary: dict) -> None:
 
 
 def note_culverts(job, metadata: dict, summary: dict) -> None:
-    """Record the pipes laid under the ditch entrances (#334), and flag the
-    job when placing them failed.
+    """Record the pipes laid under the ditch entrances (#334) and under the
+    roads over small streams (#336), and flag the job when placing them
+    failed.
 
     Like ``note_forest_trees`` it refreshes the metadata's copy of the job's
     degradations, which SETUP_GUIDE.md is written from.
     """
     from services.degraded_run import mark
 
-    if not summary.get("entrances") and not summary.get("failed"):
+    if not summary.get("entrances") and not summary.get("crossings") and not summary.get("failed"):
         return
     metadata["culverts"] = dict(summary)
     if summary.get("failed"):
@@ -2046,6 +2047,7 @@ async def _run_pipeline(job: MapGenerationJob):
             ditch_mask=heightmap_result.get("_ditch_mask"),
             ditch_entrances=heightmap_result.get("_ditch_entrances"),
             road_signs=road_signs,
+            stream_crossings=heightmap_result.get("_stream_crossings"),
         )
         # generate_all is pure CPU + file IO (shapely unions, RDP, layer
         # writing) and used to run inline on the event loop. On a large map

@@ -119,11 +119,17 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "The step that cuts ditches beside rural roads failed, so the ground "
         "under roads was levelled without them. Regenerate to try again.",
     ),
+    "stream_culverts_unavailable": (
+        "Roads dip into the streams they cross — regenerate",
+        "The step that finds where roads cross ditches and streams failed, so "
+        "the road dips into each stream instead of running on over a pipe, "
+        "and no culvert was laid. Regenerate to try again.",
+    ),
     "culverts_unavailable": (
-        "Ditch entrances have no pipes — regenerate",
+        "Ditch entrances and stream crossings have no pipes — regenerate",
         "The step that lays a concrete pipe under each field and forest "
-        "entrance across the ditches failed, so the entrances have none. "
-        "Regenerate to try again.",
+        "entrance across the ditches, and under each road over a stream, "
+        "failed, so they have none. Regenerate to try again.",
     ),
     "elevation_fallback": (
         "Heightmap is 30 m data, not the national model",

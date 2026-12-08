@@ -227,6 +227,7 @@ class EnfusionProjectGenerator:
         road_signs: Optional[list] = None,
         tree_features: Optional[dict] = None,
         land_use_features: Optional[dict] = None,
+        stream_crossings=None,
     ):
         """
         Initialize the project generator.
@@ -273,6 +274,10 @@ class EnfusionProjectGenerator:
         # #334: the field and forest entrances across the ditches
         # (road_bed._entrances records), where culverts may go.
         self.ditch_entrances = list(ditch_entrances or [])
+        # #336: where roads cross small streams on an embankment
+        # (stream_crossings.find_stream_crossings records); a pipe goes
+        # under each.
+        self.stream_crossings = list(stream_crossings or [])
         self.culvert_count = 0
         self.culvert_counts: dict = {}
         self.culverts_failed = False
@@ -1383,17 +1388,24 @@ class EnfusionProjectGenerator:
         self.culvert_count = 0
         self.culvert_counts = {}
         self.culverts_failed = False
-        if not self.ditch_entrances:
+        if not self.ditch_entrances and not self.stream_crossings:
             return []
         try:
-            from services.culverts import place_culverts
+            from services.culverts import place_culverts, place_stream_culverts
 
             heights, reason = self._built_ground()
             if heights is None:
                 raise ValueError(f"no terrain heights ({reason})")
             pipes, counts = place_culverts(self.ditch_entrances, heights)
+            # #336: and a run of them under the road at each stream crossing.
+            stream_pipes, stream_counts = place_stream_culverts(
+                self.stream_crossings, heights,
+            )
+            counts.update(stream_counts)
             out = []
-            for pipe in pipes:
+            for pipe, what in [(p, "a ditch entrance") for p in pipes] + [
+                (p, "a road over a stream") for p in stream_pipes
+            ]:
                 name = self._namer.make_name(
                     "Culvert", properties={}, x_local=pipe["x"], z_local=pipe["z"],
                 )
@@ -1403,7 +1415,7 @@ class EnfusionProjectGenerator:
                         guid=ROAD_CULVERT_PREFAB_GUID,
                         path=ROAD_CULVERT_PREFAB,
                         coords=(pipe["x"], pipe["y"], pipe["z"]),
-                        inline_comment=f"{name} | pipe under a ditch entrance",
+                        inline_comment=f"{name} | pipe under {what}",
                         extra_lines=[f" angles 0 {pipe['yaw']:.2f} 0"],
                     ).rstrip("\n")
                 )
@@ -1416,7 +1428,9 @@ class EnfusionProjectGenerator:
         logger.info(
             f"Culverts: {len(out)} pipe(s) under {counts['with_pipes']} of "
             f"{counts['entrances']} ditch entrance(s); {counts['no_ditch']} had "
-            f"no ditch to drain, {counts['off_terrain']} were off the terrain"
+            f"no ditch to drain, {counts['off_terrain']} were off the terrain; "
+            f"{counts['stream_pipes']} pipe(s) under {counts['crossings']} road(s) "
+            f"over a stream"
         )
         return out
 
@@ -1995,10 +2009,14 @@ class EnfusionProjectGenerator:
             return ""
 
         features = self.water_features.get("features", []) or []
+        from services.stream_crossings import is_covered
+
         river_features = [
             f for f in features
             if (f.get("properties", {}) or {}).get("water_type", "") in _RIVER_WIDTH_M
             and (f.get("geometry", {}) or {}).get("type") == "LineString"
+            # #336: a stretch OSM puts under ground is a pipe, not a river.
+            and not is_covered(f.get("properties", {}) or {})
         ]
         if not river_features:
             return ""

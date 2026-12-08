@@ -38,12 +38,13 @@ is one source for both and they cannot drift apart through the plot levelling,
 the datum shift or the 16-bit encoding that follow.
 
 Left alone, on purpose: water and its banks (the water step has already
-carved them, and a bed across a stream would be a dam), ways tagged as a
+carved them, and a bed across a stream would be a dam: except across a small
+stream, where a pipe takes the water, ``open_mask``, #336), ways tagged as a
 bridge or a tunnel (a bed there would be an embankment across the valley or a
 trench through the hill), and the ground of a building that the bed would
 undermine or whose plot has to be levelled (``build_road_bed``'s
-``building_masks``). A road therefore still dips into a carved stream it
-crosses. Bridges are their own piece of work.
+``building_masks``). A road still dips into a river it crosses (a ford, or a
+bridge, which is its own piece of work).
 
 Ditches (#332). A road the classifier stamped ``ROAD_DITCH_PROP`` (a rural
 road on a Nordic map) gets a ditch on each side, cut into the terrain before
@@ -253,10 +254,17 @@ def _smooth_along(height: np.ndarray, weight: np.ndarray, sigma: float) -> tuple
     return smoothed, support
 
 
-def _pieces(road_features, transformer, elevation, keep, cell_size_m, counts=None) -> list[_Piece]:
+def _pieces(
+    road_features, transformer, elevation, keep, cell_size_m, counts=None, lay=None,
+) -> list[_Piece]:
     """The roads that get a bed, sampled every half cell along their centre
     lines, each with the natural ground under it. ``counts["structures"]``
-    is raised for every bridge or tunnel left out."""
+    is raised for every bridge or tunnel left out.
+
+    ``lay`` (``build_road_bed``): where it opens water ``keep`` holds off (a
+    stream crossing, #336), the stations the ground beside the water cannot
+    give a height are bridged, straight from the last good station on one
+    side to the first on the other."""
     size = getattr(transformer, "terrain_size_m", None)
     if not size:
         return []
@@ -316,6 +324,18 @@ def _pieces(road_features, transformer, elevation, keep, cell_size_m, counts=Non
             piece.natural, piece.weight, max(ROAD_BED_PROFILE_SIGMA_M / step, 0.5),
         )
         piece.valid = inside & (support >= _MIN_SUPPORT)
+        if lay is not None and lay is not keep and piece.valid.any():
+            # Near the water the ground on one side outweighs the other, so
+            # every station of the opened stretch is bridged, not only the
+            # ones with no height at all.
+            opened = inside & (lay[row, col] > keep[row, col])
+            good = np.flatnonzero(piece.valid & ~opened)
+            if opened.any() and good.size >= 2:
+                at = np.flatnonzero(opened)
+                # Only between two good stations, never past a road's end.
+                at = at[(at > good[0]) & (at < good[-1])]
+                piece.profile[at] = np.interp(at, good, piece.profile[good])
+                piece.valid[at] = True
         if piece.valid.any():
             pieces.append(piece)
     return pieces
@@ -743,6 +763,23 @@ def _cut_ditches(work, pieces, lines_of, keep, apron, allowed, size, cell_size_m
     return owner, cut, crossing, len(members)
 
 
+def _keep_off(protect_mask, cell_size_m) -> Optional[np.ndarray]:
+    """How much of the bed each cell takes near water: 0 on the water and
+    ``ROAD_BED_WATER_FEATHER_M`` round it, fading in over two more cells,
+    1 elsewhere. ``None`` without water."""
+    if protect_mask is None or not protect_mask.any():
+        return None
+    feather_px = max(1, math.ceil(ROAD_BED_WATER_FEATHER_M / cell_size_m))
+    grown = ndimage.binary_dilation(protect_mask.astype(bool), iterations=feather_px)
+    keep = np.where(grown, np.float32(0.0), np.float32(1.0))
+    fade = 2
+    for step in range(1, fade + 1):
+        wider = ndimage.binary_dilation(grown)
+        keep[wider & ~grown] = step / (fade + 1.0)
+        grown = wider
+    return keep
+
+
 def build_road_bed(
     elevation: np.ndarray,
     road_features: Optional[dict],
@@ -751,6 +788,7 @@ def build_road_bed(
     protect_mask: Optional[np.ndarray] = None,
     building_masks: Optional[tuple[np.ndarray, np.ndarray]] = None,
     no_ditch_mask: Optional[np.ndarray] = None,
+    open_mask: Optional[np.ndarray] = None,
 ) -> tuple[np.ndarray, Optional[dict]]:
     """Level the ground under the roads of ``road_features``.
 
@@ -776,6 +814,12 @@ def build_road_bed(
             ground near buildings. A ditch fades out towards them over
             ``ROAD_DITCH_FADE_M``. Only roads stamped ``ROAD_DITCH_PROP``
             get a ditch at all.
+        open_mask: cells of ``protect_mask`` the bed is laid over all the
+            same: the small streams under a road (#336,
+            ``stream_crossings``), where the road runs on, on an embankment,
+            and a pipe takes the water. The road's height along itself is
+            still read from the dry ground either side (``protect_mask``),
+            so it bridges the stream instead of dipping into it.
 
     Returns ``(elevation, stats)``. ``stats`` is ``None`` when there was
     nothing to do, and then ``elevation`` is the array that was passed in.
@@ -795,17 +839,11 @@ def build_road_bed(
 
     # Water and its banks: the bed has no strength there, takes no height
     # from there, and fades in over the next cells.
-    keep = None
-    if protect_mask is not None and protect_mask.any():
-        feather_px = max(1, math.ceil(ROAD_BED_WATER_FEATHER_M / cell_size_m))
-        grown = ndimage.binary_dilation(protect_mask.astype(bool), iterations=feather_px)
-        keep = np.where(grown, np.float32(0.0), np.float32(1.0))
-        fade = 2
-        for step in range(1, fade + 1):
-            wider = ndimage.binary_dilation(grown)
-            keep[wider & ~grown] = step / (fade + 1.0)
-            grown = wider
-        del grown, wider
+    keep = _keep_off(protect_mask, cell_size_m)
+    # Where the bed is laid: the same, less the stream crossings (#336).
+    lay = keep
+    if keep is not None and open_mask is not None and open_mask.any():
+        lay = _keep_off(protect_mask.astype(bool) & ~open_mask.astype(bool), cell_size_m)
 
     under = apron = None
     if building_masks is not None:
@@ -815,7 +853,7 @@ def build_road_bed(
 
     # --- 1. each road's height along itself ------------------------------
     counts: dict[str, int] = {}
-    pieces = _pieces(road_features, transformer, elevation, keep, cell_size_m, counts)
+    pieces = _pieces(road_features, transformer, elevation, keep, cell_size_m, counts, lay)
     if not pieces:
         return elevation, None
     junctions = _join_at_junctions(pieces)
@@ -857,8 +895,8 @@ def build_road_bed(
         # A little wider than the bed can reach; the distance below decides.
         draw_px = 2 * (half_width_px(built, cell_size_m, margin + shoulder) + 1) + 1
         near = _draw(shape, lines, lambda f, w=draw_px: w)
-        if keep is not None:
-            near &= keep > 0
+        if lay is not None:
+            near &= lay > 0
         if not near.any():
             continue
         valid = [m.valid for m in members]
@@ -899,8 +937,8 @@ def build_road_bed(
                 (flat_half + shoulder - dist) / shoulder, 0.0, 1.0,
             ).astype(np.float32)
             level = strength >= 1.0
-            if keep is not None:
-                held = keep[rr, cc]
+            if lay is not None:
+                held = lay[rr, cc]
                 strength *= held
                 level &= held >= 1.0
             if apron is not None:

@@ -1115,7 +1115,7 @@ that behaviour. Attach the generator manually as described below.
    Bridges, tunnels, roads at the water's edge and the ground under
    buildings are left as they are. A wider prefab than the suggested
    one reaches past the levelled strip.
-{self._ditch_note()}
+{self._ditch_note()}{self._stream_crossing_note()}
 ### Step 5.2: Attach a `RoadGeneratorEntity` to Each Spline
 
 1. Select the **SplineShapeEntity** in the hierarchy
@@ -1233,7 +1233,7 @@ that behaviour. Attach the generator manually as described below.
             pipes = "Laying pipes under the entrances failed on this run, so they have none."
         else:
             pipes = (
-                f"{int(self.culverts.get('pipes') or 0)} concrete pipes "
+                f"{int(self.culverts.get('pipes') or 0) - int(self.culverts.get('stream_pipes') or 0)} concrete pipes "
                 f"(`ConcretePipe_01_Long`, in the roads layer) lie under "
                 f"{int(self.culverts.get('with_pipes') or 0)} of the "
                 f"{int(self.culverts.get('entrances') or 0)} entrances, one at each "
@@ -1247,6 +1247,29 @@ that behaviour. Attach the generator manually as described below.
    {pipes}
    Whether a generator with **Adjust Height Map** fills a ditch back in
    has not been measured: check one before enabling it on every road.
+"""
+
+    def _stream_crossing_note(self) -> str:
+        """Step 5.1's note on the roads over small streams (#336); empty when
+        the map has none."""
+        crossings = int(self.culverts.get("crossings") or 0)
+        if not crossings:
+            return ""
+        number = 6 if self._ditch_note() else 5
+        if self.culverts.get("failed"):
+            pipes = "Laying the pipes failed on this run, so these crossings have none."
+        else:
+            pipes = (
+                f"{int(self.culverts.get('stream_pipes') or 0)} concrete pipes "
+                "(`ConcretePipe_01_Long`, in the roads layer) lie end to end under "
+                "them along the stream, from mouth to mouth; an end on level "
+                "ground, where OSM has the stream piped on under ground, is buried."
+            )
+        return f"""{number}. Where a road crosses a ditch, a drain or a stream ({crossings} on this
+   map), the heightmap carries the road on over it on a low embankment
+   instead of dipping into the stream's bed. {pipes}
+   A river or a canal is still crossed at the ground's own height: it
+   needs a bridge or a ford.
 """
 
     def _forest_trees_section(self) -> str:
