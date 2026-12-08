@@ -311,6 +311,27 @@ class TestWaterLayer:
         # applies because filter_values keeps standing-water only).
         assert out.count("SplineShapeEntity Lake_") + out.count("SplineShapeEntity Pond_") == 2
 
+    def test_lake_touching_a_wetland_keeps_its_spline(self, generator_factory):
+        # #318: the polygon union ran over every water polygon, so a lake
+        # sharing its shore with a larger wetland was merged into it, took
+        # the wetland's properties and was filtered out.
+        lake_ring = [[0.5, 0.5], [1.0, 0.5], [1.0, 1.0], [0.5, 1.0], [0.5, 0.5]]
+        bog_ring = [[1.0, 0.2], [2.5, 0.2], [2.5, 2.5], [1.0, 2.5], [1.0, 1.0], [1.0, 0.5], [1.0, 0.2]]
+        lake_only = generator_factory(water_features={
+            "type": "FeatureCollection",
+            "features": [_polygon_feature([lake_ring], water_type="lake")],
+        })._generate_water_layer()
+        assert lake_only.count("SplineShapeEntity Lake_") == 1   # presence first
+        gen = generator_factory(water_features={
+            "type": "FeatureCollection",
+            "features": [
+                _polygon_feature([lake_ring], water_type="lake"),
+                _polygon_feature([bog_ring], water_type="wetland"),
+            ],
+        })
+        out = gen._generate_water_layer()
+        assert out.count("SplineShapeEntity Lake_") == 1
+
     def test_no_water_features_emits_empty_message(self, generator_factory):
         gen = generator_factory(water_features=None)
         out = gen._generate_water_layer()

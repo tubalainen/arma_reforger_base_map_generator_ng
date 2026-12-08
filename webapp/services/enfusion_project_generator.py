@@ -1615,9 +1615,21 @@ class EnfusionProjectGenerator:
         # v1.4.4 — dedup/union lake polygons before projection (issues #93,
         # #88). Coastlines + rivers pass through unchanged; polygon water
         # features (lake / pond / reservoir / water) get merged.
-        cleaned_water = self._normalized_polygon_collection(
-            self.water_features, "lake"
-        )
+        # Only standing water goes into the union: a lake that touches a
+        # wetland or a river area was merged with it, took its properties
+        # and lost its spline (9 of 50 lakes on an 8 km Lillehammer map, #318).
+        standing_values = ("lake", "pond", "reservoir", "water")
+        water_in = self.water_features
+        if water_in and water_in.get("features"):
+            water_in = {
+                "type": "FeatureCollection",
+                "features": [
+                    f for f in water_in["features"]
+                    if ((f.get("geometry") or {}).get("type") not in ("Polygon", "MultiPolygon"))
+                    or (f.get("properties") or {}).get("water_type") in standing_values
+                ],
+            }
+        cleaned_water = self._normalized_polygon_collection(water_in, "lake")
 
         lake_body = self._polygon_features_to_splines(
             cleaned_water,
