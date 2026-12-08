@@ -332,7 +332,8 @@ class TestRecipes:
         for forest_type, path in KNOWN_FOREST_PREFABS.items():
             recipe = FOREST_RECIPES.get(path)
             assert recipe is not None, forest_type
-            assert 200.0 < recipe.objects_per_ha < 800.0
+            # Heath stands at 190 per hectare, scrub 219 (measured #316).
+            assert 150.0 < recipe.objects_per_ha < 800.0
             assert len(recipe.species) >= 5
 
     def test_every_species_is_a_guid_qualified_prefab_with_a_sane_scale(self):
@@ -445,7 +446,7 @@ def _buildings():
 def _generate(tmp_path, *, forest=None, obstacles=True, elevation="plane",
               dims="2049x2049", map_name="TestMap", plant=None, name="p",
               water=None, water_bed_mask=None, road=None, ditch_mask=None,
-              trees=None):
+              trees=None, land_use=None):
     """Run the whole project generation and return (generator, layers)."""
     from services.enfusion_project_generator import EnfusionProjectGenerator
 
@@ -469,6 +470,7 @@ def _generate(tmp_path, *, forest=None, obstacles=True, elevation="plane",
         water_bed_mask=water_bed_mask,
         ditch_mask=ditch_mask,
         tree_features=trees,
+        land_use_features=land_use,
     )
     if plant is not None:
         gen.plant_trees = plant
@@ -1484,7 +1486,10 @@ class TestTreesOutsideForests:
         reach = ROAD_WIDTH / 2 + TREE_ROAD_CLEARANCE_M
         assert np.abs(z - ROAD_Z).min() >= reach - 0.6               # offset up to 0.5 m
 
-    def test_nothing_without_recipes(self, tmp_path):
+    def test_nothing_without_recipes(self, tmp_path, monkeypatch):
+        import services.enfusion_project_generator as epg
+        monkeypatch.setattr(epg, "TREE_LINE_PREFABS", {})
+        monkeypatch.setattr(epg, "SINGLE_TREE_SPECIES", ())
         gen, layers = _generate(tmp_path, trees=_tree_features())
         assert "PolylineShapeEntity" not in layers["vegetation"]
         assert gen.single_tree_count == 0 and gen.tree_lines == []
@@ -1493,6 +1498,91 @@ class TestTreesOutsideForests:
         gen, layers = _generate(tmp_path, forest=[], trees=_tree_features())
         assert gen.tree_lines and gen.single_tree_count == 1
         assert gen.tree_count == gen.tree_lines[0]["tree_count"] + 1
+
+
+class TestTheDecidedRecipes:
+    """#316 with the tables as shipped (owner's choices, 2026-12-08)."""
+
+    def test_rows_hedges_and_trees_use_the_chosen_generators(self, tmp_path):
+        from config.forest_trees import SINGLE_TREE_SPECIES, TREE_LINE_PREFABS
+        gen, layers = _generate(tmp_path, trees=_tree_features())
+        veg = layers["vegetation"]
+        kinds = sorted(r["kind"] for r in gen.tree_lines)
+        assert kinds == ["hedge", "tree_row"]
+        assert "PG_Bushline_Corylus_01.et" in TREE_LINE_PREFABS["hedge"]
+        assert "PG_Treeline_Birch_02.et" in TREE_LINE_PREFABS["tree_row"]
+        for path in TREE_LINE_PREFABS.values():
+            assert f"}}{path}\" {{" in veg
+        assert gen.single_tree_count == 1
+        assert all("betula" in k.path for k in SINGLE_TREE_SPECIES)
+        single = re.search(r'^Tree : "\{[0-9A-F]{16}\}([^"]+)"[^\n]*\n coords \S+ 0\.000 ', veg, re.M)
+        assert single and "betula" in single[1]
+
+    def test_a_needleleaved_tree_is_a_spruce_or_pine(self, tmp_path):
+        trees = _collection(
+            {"type": "Feature", "properties": {"type": "tree", "osm_id": 2, "leaf_type": "needleleaved"},
+             "geometry": {"type": "Point", "coordinates": [0.5, 0.5]}},
+            {"type": "Feature", "properties": {"type": "tree", "osm_id": 5, "genus": "Pinus"},
+             "geometry": {"type": "Point", "coordinates": [0.5, 0.6]}},
+            {"type": "Feature", "properties": {"type": "tree", "osm_id": 6, "genus": "Quercus"},
+             "geometry": {"type": "Point", "coordinates": [0.5, 0.7]}},
+        )
+        gen, layers = _generate(tmp_path, forest=[], trees=trees)
+        paths = re.findall(r'^Tree : "\{[0-9A-F]{16}\}([^"]+)"', layers["vegetation"], re.M)
+        assert gen.single_tree_count == 3 and len(paths) == 3
+        conifers = [p for p in paths if "picea" in p or "pinus" in p]
+        assert len(conifers) == 2
+        assert len([p for p in paths if "betula" in p]) == 1
+
+    def test_an_orchard_is_planted_in_rows(self, tmp_path):
+        from config.forest_trees import ORCHARD_ROW_GAP_M, ORCHARD_TREE_GAP_M
+        orchard = _poly(_ring(0.3, 0.3, 0.42, 0.36), type="orchard", osm_id=9)   # 120 x 60 m
+        gen, layers = _generate(tmp_path, forest=[], land_use=_collection(orchard))
+        veg = layers["vegetation"]
+        assert len(gen.orchards) == 1
+        n = gen.orchards[0]["tree_count"]
+        expected = 120 * 60 / (ORCHARD_ROW_GAP_M * ORCHARD_TREE_GAP_M)
+        assert expected * 0.75 <= n <= expected * 1.2
+        rows = re.findall(r'^Tree : "\{[0-9A-F]{16}\}([^"]+)"[^\n]*\n coords (\S+) 0\.000 (\S+)$', veg, re.M)
+        assert len(rows) == n
+        assert all("malus" in p or "prunus" in p for p, _, _ in rows)
+        xs = np.array([float(x) for _, x, _ in rows])
+        zs = np.array([float(z) for _, _, z in rows])
+        assert xs.min() >= 300 - 1.1 and xs.max() <= 420 + 1.1
+        assert zs.min() >= 300 - 1.1 and zs.max() <= 360 + 1.1
+        # Rows run along the long (x) side: few distinct row lines in z.
+        assert len(np.unique(np.round(zs / ORCHARD_ROW_GAP_M))) <= 7
+        assert gen.tree_count == n
+        assert gen.tree_summary()["orchard_tree_count"] == n
+
+    def test_a_farmland_area_is_not_an_orchard(self, tmp_path):
+        farm = _poly(_ring(0.3, 0.3, 0.42, 0.36), type="farmland")
+        gen, _ = _generate(tmp_path, forest=[], land_use=_collection(farm))
+        assert gen.orchards == [] and gen.tree_count == 0
+
+    @pytest.mark.parametrize("kind,marker", [
+        ("scrub", "FG_Brushland_Sparse.et"),
+        ("heath", "FG_Brushland_JuniperusPinusWeathered_2.et"),
+    ])
+    def test_scrub_and_heath_are_planted(self, tmp_path, kind, marker):
+        gen, layers = _generate(tmp_path, forest=[_poly(FOREST, type=kind)], obstacles=False)
+        veg = layers["vegetation"]
+        assert marker in veg
+        trees = _all_trees(veg)
+        # 16 ha at about 200 per hectare.
+        assert 16 * 150 <= len(trees) <= 16 * 260
+        assert gen.forest_splines[0]["tree_count"] == len(trees)
+
+    def test_bog_is_kept_open_and_swamp_is_planted(self, tmp_path):
+        mire = TestOpenWetland.MIRE
+        def water(subtag):
+            return _collection(_poly(mire, natural="wetland", water_type="wetland", wetland=subtag))
+        _, bog = _generate(tmp_path, obstacles=False, water=water("bog"), name="bog")
+        _, swamp = _generate(tmp_path, obstacles=False, water=water("swamp"), name="swamp")
+        _, plain = _generate(tmp_path, obstacles=False, water=water(""), name="plain")
+        inside = lambda layers: int(_in_ring(_all_trees(layers["vegetation"]), mire, shrink=0.5).sum())
+        assert inside(swamp) > 100 and inside(plain) > 100
+        assert inside(bog) == 0
 
 
 class TestOpenWetland:

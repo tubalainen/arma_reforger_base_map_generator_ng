@@ -133,7 +133,10 @@ class TestForestGeneratorChild:
             assert out.count(KNOWN_FOREST_PREFABS[key]) == 1, key
         assert gen.generator_children == {"ForestGeneratorEntity": 3}
 
-    def test_scrub_and_heath_stay_outlines(self):
+    def test_scrub_and_heath_get_the_brushland_generators(self):
+        """#316: owner's choice 2026-12-08 (they were outlines before)."""
+        from config.forests import KNOWN_FOREST_PREFABS
+
         gen, out = self._layer(
             _poly_feature([_RING], type="scrub"),
             _poly_feature(
@@ -142,15 +145,20 @@ class TestForestGeneratorChild:
             ),
         )
         assert out.count("SplineShapeEntity ") == 2
-        assert "GeneratorEntity" not in out
-        assert gen.generator_children == {}
+        assert "FG_Brushland_Sparse.et" in KNOWN_FOREST_PREFABS["scrub"]
+        assert "FG_Brushland_JuniperusPinusWeathered_2.et" in KNOWN_FOREST_PREFABS["heath"]
+        for key in ("scrub", "heath"):
+            assert out.count(KNOWN_FOREST_PREFABS[key]) == 1, key
+        assert gen.generator_children == {"ForestGeneratorEntity": 2}
 
     def test_every_catalogued_type_has_a_generator_with_a_guid(self):
         from config.forests import (
             FOREST_PREFAB_GUIDS, KNOWN_FOREST_PREFABS, generator_child_reference,
         )
 
-        assert set(KNOWN_FOREST_PREFABS) == {"coniferous", "deciduous", "mixed"}
+        assert set(KNOWN_FOREST_PREFABS) == {
+            "coniferous", "deciduous", "mixed", "scrub", "heath",
+        }
         for path in KNOWN_FOREST_PREFABS.values():
             assert generator_child_reference(path) == (
                 "ForestGeneratorEntity", FOREST_PREFAB_GUIDS[path],
@@ -192,7 +200,8 @@ class TestForestGeneratorChild:
         from config.forests import KNOWN_FOREST_PREFABS, validate_forest_prefab
 
         assert validate_forest_prefab("coniferous") == KNOWN_FOREST_PREFABS["coniferous"]
-        assert validate_forest_prefab("scrub") is None
+        assert validate_forest_prefab("scrub") == KNOWN_FOREST_PREFABS["scrub"]
+        assert validate_forest_prefab("wetland") is None
         assert validate_forest_prefab(None) is None
 
 
@@ -387,7 +396,7 @@ class TestSetupGuidePhase3:
         from config.forests import FOREST_GENERATOR_MEASURED, KNOWN_FOREST_PREFABS
 
         out = self._make_guide()._phase_vegetation_water()
-        assert len(KNOWN_FOREST_PREFABS) == 3
+        assert len(KNOWN_FOREST_PREFABS) == 5
         for forest_type, path in KNOWN_FOREST_PREFABS.items():
             name = path.rsplit("/", 1)[-1].removesuffix(".et")
             per_ha, mix = FOREST_GENERATOR_MEASURED[path]

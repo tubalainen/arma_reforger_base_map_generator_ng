@@ -18,6 +18,7 @@ from __future__ import annotations
 FOREST_GENERATOR_CLASS = "ForestGeneratorEntity"
 
 _FG = "Prefabs/WEGenerators/Forest/"
+_BL = "Prefabs/WEGenerators/Brushland/"
 
 # path -> the file's own resource GUID (game 1.9.0.42).
 FOREST_PREFAB_GUIDS: dict[str, str] = {
@@ -29,6 +30,9 @@ FOREST_PREFAB_GUIDS: dict[str, str] = {
     _FG + "FG_Forest_Spruce_1/FG_Forest_Spruce_Pine_Mix_50.et": "5A5A06188A91D905",
     _FG + "FG_Forest_Spruce_1/FG_Forest_Spruce_Betula_Mix_50.et": "0C3BD9F01AF7140A",
     _FG + "FG_Forest_Pioneer_BirchSpruce1.et": "CCD82E9DD6A982A6",
+    # #316: scrub and heath.
+    _BL + "FG_Brushland_Sparse.et": "EBD3B60C5329E2BF",
+    _FG + "FG_Brushland_JuniperusPinusWeathered_2.et": "D865067362ABB9BE",
 }
 
 # path -> (objects per hectare, what it placed), read from the trees each
@@ -52,15 +56,22 @@ FOREST_GENERATOR_MEASURED: dict[str, tuple[str, str]] = {
         "422", "spruce 89 %, birch 8 %"),
     _FG + "FG_Forest_Pioneer_BirchSpruce1.et": (
         "373 to 415", "birch 66 to 71 %, spruce 25 to 27 %, hazel bushes 3 to 4 %"),
+    # #316, two bakes of about 8 polygons pooled, trees and bushes only.
+    _BL + "FG_Brushland_Sparse.et": (
+        "219", "raspberry 66 %, hazel 12 %, wild rose 8 %, birch 8 %, pine 5 %"),
+    _FG + "FG_Brushland_JuniperusPinusWeathered_2.et": (
+        "190", "juniper 50 %, birch 20 %, pine 18 %, hazel 7 %, wild rose 5 %"),
 }
 
 # forest_type -> generator. Keys come from forest_type_from_osm().
-# "scrub" and "heath" have no entry: the brushland generators have not been
-# built and looked at, so those polygons stay outlines.
+# Scrub and heath (#316): vanilla brushland generators, chosen by the owner
+# 2026-12-08 from 23 that were built and measured.
 KNOWN_FOREST_PREFABS: dict[str, str] = {
     "coniferous": _FG + "FG_Forest_Spruce_1/FG_Forest_Spruce_Pine_Mix_50.et",
     "deciduous": _FG + "FG_Forest_Birch.et",
     "mixed": _FG + "FG_Forest_Pioneer_BirchSpruce1.et",
+    "scrub": _BL + "FG_Brushland_Sparse.et",
+    "heath": _FG + "FG_Brushland_JuniperusPinusWeathered_2.et",
 }
 
 

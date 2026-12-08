@@ -241,6 +241,22 @@ def collect_config_references() -> dict[str, str | None]:
         for kind in recipe.species:
             add(kind.path, kind.guid)
 
+    # #316: the line generators, what they and the single and orchard
+    # trees are planted with.
+    for path, guid in forest_trees.TREE_LINE_PREFAB_GUIDS.items():
+        add(path, guid)
+    for path in forest_trees.TREE_LINE_PREFABS.values():
+        add(path, forest_trees.TREE_LINE_PREFAB_GUIDS.get(path))
+    for recipe in forest_trees.TREE_LINE_RECIPES.values():
+        for kind in recipe.species:
+            add(kind.path, kind.guid)
+    for kind in (
+        *forest_trees.SINGLE_TREE_SPECIES,
+        *forest_trees.SINGLE_TREE_SPECIES_NEEDLELEAVED,
+        *forest_trees.ORCHARD_SPECIES,
+    ):
+        add(kind.path, kind.guid)
+
     # #305: the mapped materials carry a GUID; the alternatives are paths only.
     for material in surface_material_paths():
         add(material, enfusion.SURFACE_MATERIAL_GUIDS.get(material))

@@ -1181,9 +1181,9 @@ that behaviour. Attach the generator manually as described below.
     def _vegetation_next_step(self) -> str:
         if self.tree_count:
             return (
-                "**Vegetation detail**: forests are planted; scrub, heath "
-                "and tree rows are not. Add bushes and single trees where "
-                "the map needs them"
+                "**Vegetation detail**: forests, scrub, heath, mapped tree "
+                "rows, hedges, single trees and orchards are planted. Add "
+                "bushes and trees where the map has none mapped"
             )
         return (
             "**Vegetation density**: Use Forest Generator to add tree cover "
@@ -1391,14 +1391,18 @@ Your terrain has **{forests}** forest areas identified from OpenStreetMap.
 They are closed `SplineShapeEntity` outlines in the vegetation layer
 (touching areas are merged, so the layer can hold fewer splines than
 that; `import_manifest.json` lists every one under `forests`). Each
-coniferous, deciduous or mixed forest has a `ForestGeneratorEntity`
-child chosen by its type:
+coniferous, deciduous, mixed, scrub or heath polygon has a
+`ForestGeneratorEntity` child chosen by its type:
 
 {self._forest_generator_table()}
 
 {self._forest_trees_section()}
 
-Scrub and heath polygons have no generator and are outlines only.
+Mapped tree rows and hedges are lines with a vanilla line generator
+(`PrefabGeneratorEntity`) and their plants inside it. Mapped single trees
+and orchard trees stand on their own; orchards are planted in rows and the
+ground under them stays painted as farmland. Bogs, fens, marshes, reed
+beds, wet meadows and salt marshes are kept free of trees.
 
 > The table lives in `webapp/config/forests.py`: `KNOWN_FOREST_PREFABS`
 > maps a forest type to a generator, and `FOREST_PREFAB_GUIDS` holds each

@@ -273,10 +273,12 @@ def build_import_manifest(
     # #316: tree rows, hedges and single trees are in the same layer.
     tree_lines = list(forest_trees.get("tree_lines") or [])
     single_trees = int(forest_trees.get("single_tree_count") or 0)
+    orchards = list(forest_trees.get("orchards") or [])
     tree_count = (
         sum(int(f.get("tree_count") or 0) for f in forest_list)
         + sum(int(r.get("tree_count") or 0) for r in tree_lines)
         + single_trees
+        + sum(int(r.get("tree_count") or 0) for r in orchards)
     )
     forests = {
         "generator_entity_class": "ForestGeneratorEntity",
@@ -290,6 +292,7 @@ def build_import_manifest(
         "splines": forest_list,
         "tree_lines": tree_lines,
         "single_tree_count": single_trees,
+        "orchards": orchards,
     }
 
     # --- Workshop addons the project needs (#309) --------------------------

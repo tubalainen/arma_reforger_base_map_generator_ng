@@ -80,7 +80,13 @@ from config.forest_trees import (
     FOREST_PLANT_TREES,
     FOREST_RECIPES,
     LINE_GENERATOR_CLASS,
+    NEEDLELEAVED_GENERA,
+    ORCHARD_JITTER_M,
+    ORCHARD_ROW_GAP_M,
+    ORCHARD_SPECIES,
+    ORCHARD_TREE_GAP_M,
     SINGLE_TREE_SPECIES,
+    SINGLE_TREE_SPECIES_NEEDLELEAVED,
     TREE_LINE_PREFAB_GUIDS,
     TREE_LINE_PREFABS,
     TREE_LINE_RECIPES,
@@ -176,6 +182,15 @@ def _indent(text: str, level: int = 1) -> str:
 # ---------------------------------------------------------------------------
 # Generator class
 # ---------------------------------------------------------------------------
+
+def _is_needleleaved(props: dict) -> bool:
+    """Whether a mapped single tree is a conifer: leaf_type, or a genus or
+    species tag naming one (#316)."""
+    if (props.get("leaf_type") or "").lower() == "needleleaved":
+        return True
+    named = f"{props.get('genus') or ''} {props.get('species') or ''}".lower()
+    return any(g in named for g in NEEDLELEAVED_GENERA)
+
 
 def _is_open_wetland(feature: dict) -> bool:
     """A mapped wetland whose ``wetland=*`` subtag is one that
@@ -347,6 +362,7 @@ class EnfusionProjectGenerator:
         self._extras_text: str = ""
         self.tree_lines: list[dict] = []
         self.single_tree_count: int = 0
+        self.orchards: list[dict] = []
         self.tree_count: int = 0
         # Below 1.0 when the map's forests exceeded TREE_MAX_OBJECTS and
         # were all thinned by this factor.
@@ -804,6 +820,8 @@ class EnfusionProjectGenerator:
             "tree_lines": [dict(r) for r in self.tree_lines],
             "line_tree_count": sum(int(r["tree_count"]) for r in self.tree_lines),
             "single_tree_count": int(self.single_tree_count),
+            "orchards": [dict(r) for r in self.orchards],
+            "orchard_tree_count": sum(int(r["tree_count"]) for r in self.orchards),
         }
 
     def object_pack_dependencies(self) -> list[dict]:
@@ -1416,9 +1434,9 @@ class EnfusionProjectGenerator:
         forest generator for its type as a child.
 
         The generator comes from ``config.forests.KNOWN_FOREST_PREFABS``
-        (coniferous / deciduous / mixed) and is written in the form Workbench
-        saves, with the file's own resource GUID. A type without a generator
-        (scrub, heath) stays an outline.
+        (coniferous / deciduous / mixed / scrub / heath) and is written in the
+        form Workbench saves, with the file's own resource GUID. A type
+        without a generator stays an outline.
 
         A generator written here loads EMPTY (measured, #308): the trees
         appear only when Workbench rebuilds it. The layer header and the
@@ -1474,10 +1492,12 @@ class EnfusionProjectGenerator:
                 "// forest, clear of the roads, buildings and water of this map.\n"
             )
             lines = sum(int(r["tree_count"]) for r in self.tree_lines)
-            if lines or self.single_tree_count:
+            fruit = sum(int(r["tree_count"]) for r in self.orchards)
+            if lines or self.single_tree_count or fruit:
                 head += (
                     f"// Of these, {lines} stand in {len(self.tree_lines)} tree row(s)\n"
-                    f"// and hedge(s), and {self.single_tree_count} are mapped single trees.\n"
+                    f"// and hedge(s), {self.single_tree_count} are mapped single trees\n"
+                    f"// and {fruit} stand in {len(self.orchards)} orchard(s).\n"
                 )
             if self.tree_density_factor < 1.0:
                 head += (
@@ -1490,7 +1510,6 @@ class EnfusionProjectGenerator:
                 "// its forest when Workbench rebuilds it: see SETUP_GUIDE.md, Phase 7.\n"
             )
         return head + (
-            "// Scrub and heath have no generator yet and are outlines only.\n"
             "// Source data: Reference/osm_forests.geojson and features.json.\n"
         )
 
@@ -1663,7 +1682,17 @@ class EnfusionProjectGenerator:
             path = TREE_LINE_PREFABS.get(kind or "")
             if path and path in TREE_LINE_RECIPES and path in TREE_LINE_PREFAB_GUIDS:
                 return True
-        return False
+        return bool(ORCHARD_SPECIES) and any(
+            True for _ in self._orchard_features()
+        )
+
+    def _orchard_features(self):
+        """The land use areas tagged orchard, as GeoJSON features."""
+        for feature in (self.land_use_features or {}).get("features", []) or []:
+            if (feature.get("properties") or {}).get("type") != "orchard":
+                continue
+            if (feature.get("geometry") or {}).get("type") in ("Polygon", "MultiPolygon"):
+                yield feature
 
     def _plant_outside_forests(self, heights, terrain, clear, index, water_beds):
         """Plant the map's tree rows, hedges and single trees (#316).
@@ -1680,6 +1709,7 @@ class EnfusionProjectGenerator:
 
         self.tree_lines = []
         self.single_tree_count = 0
+        self.orchards = []
         if not self._tree_extras_wanted() or not self.transformer:
             return "", 0
 
@@ -1691,8 +1721,9 @@ class EnfusionProjectGenerator:
 
         blocks: list[str] = []
         count = 0
-        points: list[tuple[float, float]] = []
-        for feature in self.tree_features.get("features", []) or []:
+        # (x, z, needle-leaved) per mapped single tree.
+        points: list[tuple[float, float, bool]] = []
+        for feature in (self.tree_features or {}).get("features", []) or []:
             props = feature.get("properties") or {}
             geometry = feature.get("geometry") or {}
             kind = props.get("type")
@@ -1702,7 +1733,7 @@ class EnfusionProjectGenerator:
                     [{"x": float(coords[0]), "y": float(coords[1])}]
                 )
                 if local:
-                    points.append((local[0]["x"], local[0]["z"]))
+                    points.append((local[0]["x"], local[0]["z"], _is_needleleaved(props)))
                 continue
             path = TREE_LINE_PREFABS.get(kind or "")
             recipe = TREE_LINE_RECIPES.get(path or "")
@@ -1740,30 +1771,39 @@ class EnfusionProjectGenerator:
                 })
                 count += len(row)
 
-        if points and SINGLE_TREE_SPECIES:
-            import numpy as np
-            xs = np.array([p[0] for p in points])
-            zs = np.array([p[1] for p in points])
+        # Owner 2026-12-08: a single tree is a birch, or a spruce or pine
+        # when OSM says it is needle-leaved.
+        for needle, species in (
+            (False, SINGLE_TREE_SPECIES),
+            (True, SINGLE_TREE_SPECIES_NEEDLELEAVED or SINGLE_TREE_SPECIES),
+        ):
+            group = [p for p in points if p[2] == needle]
+            if not group or not species:
+                continue
+            xs = np.array([p[0] for p in group])
+            zs = np.array([p[1] for p in group])
             inside = shapely.contains_xy(terrain, xs, zs)
             xs, zs = xs[inside], zs[inside]
             area = shapely.MultiPoint(list(zip(xs, zs))).buffer(1.0) if xs.size else None
             trees = plant_points(
-                xs, zs, SINGLE_TREE_SPECIES, heights,
-                forest_seed("single trees", self.map_name),
+                xs, zs, species, heights,
+                forest_seed("needle-leaved trees" if needle else "single trees", self.map_name),
                 blocked=near(area) if area is not None else None,
                 keep_off=water_beds,
             )
             if len(trees):
-                blocks.append(self._single_tree_blocks(trees))
-                self.single_tree_count = len(trees)
+                blocks.append(self._single_tree_blocks(trees, species))
+                self.single_tree_count += len(trees)
                 count += len(trees)
+
+        count += self._plant_orchards(blocks, heights, terrain, clear, index, water_beds)
 
         if not blocks:
             return "", 0
         header = (
-            "\n// Tree rows, hedges and single trees (#316): each row is a line\n"
-            "// with the vanilla line generator as a child, planted as Workbench\n"
-            "// saves a built one.\n"
+            "\n// Tree rows, hedges, single trees and orchards (#316): each row is\n"
+            "// a line with the vanilla line generator as a child, planted as\n"
+            "// Workbench saves a built one; single and orchard trees stand alone.\n"
         )
         return header + "\n".join(blocks) + "\n", count
 
@@ -1797,7 +1837,71 @@ class EnfusionProjectGenerator:
             f"}}"
         )
 
-    def _single_tree_blocks(self, trees) -> str:
+    def _plant_orchards(self, blocks, heights, terrain, clear, index, water_beds) -> int:
+        """Plant each orchard in rows along its long side (#316, owner
+        2026-12-08), as top-level trees like the mapped single ones: no
+        vanilla generator plants an orchard. The ground stays painted as
+        farmland. Returns the objects planted; appends to ``blocks``."""
+        from shapely.geometry import shape
+
+        from services.forest_planter import forest_seed, plant_rows, plantable_area
+
+        if not ORCHARD_SPECIES:
+            return 0
+        count = 0
+        for n, feature in enumerate(self._orchard_features()):
+            local = self._local_polygon(shape(feature["geometry"]))
+            if local is None:
+                continue
+            local = local.intersection(terrain)
+            if local.is_empty or local.area < 1.0:
+                continue
+            near = [clear[i] for i in index.query(local)] if index is not None else []
+            props = feature.get("properties") or {}
+            key = f"orchard {props.get('osm_id') or n}"
+            trees = plant_rows(
+                plantable_area(local, near), ORCHARD_SPECIES,
+                ORCHARD_ROW_GAP_M, ORCHARD_TREE_GAP_M, ORCHARD_JITTER_M,
+                heights, forest_seed(key, self.map_name), keep_off=water_beds,
+            )
+            if not len(trees):
+                continue
+            blocks.append(self._single_tree_blocks(trees, ORCHARD_SPECIES))
+            self.orchards.append({
+                "osm_id": props.get("osm_id"),
+                "area_ha": round(local.area / 1e4, 3),
+                "tree_count": len(trees),
+            })
+            count += len(trees)
+        return count
+
+    def _local_polygon(self, geometry):
+        """A lon/lat (Multi)Polygon in terrain metres (x, z), or None."""
+        from shapely.geometry import MultiPolygon, Polygon
+
+        def ring(coords):
+            pts = self.transformer.transform_points(
+                [{"x": float(c[0]), "y": float(c[1])} for c in coords]
+            )
+            return [(p["x"], p["z"]) for p in pts]
+
+        parts = []
+        for poly in getattr(geometry, "geoms", [geometry]):
+            if poly.geom_type != "Polygon":
+                continue
+            shell = ring(poly.exterior.coords)
+            if len(shell) < 4:
+                continue
+            holes = [h for h in (ring(i.coords) for i in poly.interiors) if len(h) >= 4]
+            p = Polygon(shell, holes)
+            parts.append(p if p.is_valid else p.buffer(0))
+        if not parts:
+            return None
+        return parts[0] if len(parts) == 1 else MultiPolygon(
+            [g for p in parts for g in getattr(p, "geoms", [p])]
+        ).buffer(0)
+
+    def _single_tree_blocks(self, trees, species) -> str:
         """Single trees as top-level entities, one block each.
 
         A top-level Tree's written height is read as height ABOVE THE
@@ -1807,7 +1911,7 @@ class EnfusionProjectGenerator:
         """
         out = []
         for i in range(len(trees)):
-            kind = SINGLE_TREE_SPECIES[int(trees.kind[i])]
+            kind = species[int(trees.kind[i])]
             out.append(
                 f'{TREE_ENTITY_CLASS} : "{kind.reference}" {{\n'
                 f" coords {trees.x[i]:.3f} 0.000 {trees.z[i]:.3f}\n"
@@ -3189,7 +3293,7 @@ class EnfusionProjectGenerator:
 
         if naming_kind == "Forest":
             # For import_manifest.json. `generator_fq` is null for a type
-            # without a generator (scrub, heath): the spline is an outline.
+            # without a generator: the spline is an outline.
             self.forest_splines.append({
                 "entity": entity_name,
                 "layer": "vegetation",

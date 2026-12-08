@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from config.forests import _FG
+from config.forests import _BL, _FG
 
 TREE_ENTITY_CLASS = "Tree"
 
@@ -241,6 +241,85 @@ FOREST_RECIPES: dict[str, ForestRecipe] = {
                      0.6, 0.74, 1.16),
         ),
     ),
+    # --- #316: scrub and heath, chosen by the owner 2026-12-08 ------------
+    # Built twice headless on 2 km Lillehammer (Workbench 1.9.0.42), about
+    # 8 polygons per bake, pooled. Only Tree objects (granite stones are
+    # another class and are not written).
+    # scrub: read from 8 built polygons, 8.75 ha, 1913 trees.
+    _BL + "FG_Brushland_Sparse.et": ForestRecipe(
+        objects_per_ha=219,
+        species=(
+            TreeKind("5D1A7A4A41161E8A",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_rubus_idaeus_0s.et",
+                     37.7, 0.82, 1.18),
+            TreeKind("2A1012C2B5B4F1FA",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_rubus_idaeus_1s.et",
+                     28.5, 0.82, 1.17),
+            TreeKind("A35E15EBC6033C07",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_1.et",
+                     5.8, 0.42, 0.85),
+            TreeKind("DA7492F3E6B63251",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_1l.et",
+                     4.9, 0.52, 0.92),
+            TreeKind("1F1980176A5052DC",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_rosa_canina_0s.et",
+                     4.7, 0.81, 1.18),
+            TreeKind("9C6CE0F73E3AED80",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_pinus_sylvestris_1f.et",
+                     4.5, 0.43, 0.96),
+            TreeKind("6813E89F9EF2BDAC",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_rosa_canina_1s.et",
+                     3.5, 0.84, 1.32),
+            TreeKind("531BB93086610CA1",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_0.et",
+                     2.6, 0.59, 0.99),
+            TreeKind("960EA50FD57CD7D5",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_1sw.et",
+                     2.2, 0.64, 0.99),
+            TreeKind("425761285F36BF16",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_1s.et",
+                     2.1, 0.61, 0.88),
+            TreeKind("CF0A210B7AC7B329",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_2.et",
+                     1.5, 0.52, 0.75),
+            TreeKind("C8E68C4C6AF159DA",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_2sw.et",
+                     1.3, 0.55, 0.94),
+        ),
+    ),
+    # heath: read from 8 built polygons, 1.59 ha, 302 trees (a small sample).
+    _FG + "FG_Brushland_JuniperusPinusWeathered_2.et": ForestRecipe(
+        objects_per_ha=190,
+        species=(
+            TreeKind("B1062DFA6850D829",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_juniperus_communis_2w.et",
+                     29.8, 0.83, 1.17),
+            TreeKind("531BB93086610CA1",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_0.et",
+                     17.9, 0.82, 1.19),
+            TreeKind("3B137DBFF3AF57C6",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_juniperus_communis_0.et",
+                     11.3, 0.81, 0.99),
+            TreeKind("D174C13435C394FF",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_pinus_sylvestris_0s.et",
+                     10.6, 0.82, 1.15),
+            TreeKind("797885BBBC1FEFA0",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_juniperus_communis_1s.et",
+                     8.9, 0.55, 1.54),
+            TreeKind("9C6CE0F73E3AED80",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_pinus_sylvestris_1f.et",
+                     7.0, 0.70, 1.21),
+            TreeKind("A35E15EBC6033C07",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_1.et",
+                     7.0, 0.87, 1.18),
+            TreeKind("6813E89F9EF2BDAC",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_rosa_canina_1s.et",
+                     5.0, 0.91, 1.20),
+            TreeKind("C8E68C4C6AF159DA",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_2sw.et",
+                     2.3, 0.87, 1.06),
+        ),
+    ),
 }
 
 # --- Trees that are not a forest (#316) ------------------------------------
@@ -252,17 +331,138 @@ FOREST_RECIPES: dict[str, ForestRecipe] = {
 # measurement; an OSM kind with no entry is not planted).
 LINE_GENERATOR_CLASS = "PrefabGeneratorEntity"
 
-# OSM kind ("tree_row", "hedge") -> vanilla line generator path.
-TREE_LINE_PREFABS: dict[str, str] = {}
+# OSM kind ("tree_row", "hedge") -> vanilla line generator path. Chosen by
+# the owner 2026-12-08.
+_PG = "Prefabs/WEGenerators/Bushline/"
+TREE_LINE_PREFABS: dict[str, str] = {
+    "hedge": _PG + "PG_Bushline_Corylus_01.et",
+    "tree_row": _PG + "PG_Treeline_Birch_02.et",
+}
 
-# line generator path -> its own resource GUID.
-TREE_LINE_PREFAB_GUIDS: dict[str, str] = {}
+# line generator path -> its own resource GUID (game 1.9.0.42).
+TREE_LINE_PREFAB_GUIDS: dict[str, str] = {
+    _PG + "PG_Bushline_Corylus_01.et": "59B839313DD31D8C",
+    _PG + "PG_Treeline_Birch_02.et": "5622EEF89F020410",
+}
 
-# line generator path -> what it plants along a line.
-TREE_LINE_RECIPES: dict[str, LineRecipe] = {}
+# line generator path -> what it plants along a line. Built twice headless
+# on 2 km Lillehammer (about 20 lines per bake, pooled, Tree objects only).
+# The engine sets its objects on fixed slots (2.0 m for the hedge, 3.0 m
+# for the row) and leaves some empty; written here as an even spacing at
+# the measured density, each gap within 25 %, with the measured sideways
+# spread (95th percentile).
+TREE_LINE_RECIPES: dict[str, LineRecipe] = {
+    # 21 lines, 3167 m, 1231 objects: 38.9 per 100 m, offset p95 1.18 m.
+    _PG + "PG_Bushline_Corylus_01.et": LineRecipe(
+        gap_m=2.57,
+        gap_jitter=0.25,
+        offset_m=1.18,
+        species=(
+            TreeKind("DA7492F3E6B63251",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_1l.et",
+                     14.8, 0.70, 1.15),
+            TreeKind("0A56ED2CC73ABB23",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_sambucus_nigra_2.et",
+                     14.7, 0.75, 1.25),
+            TreeKind("5D51E831072581F3",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_carpinus_betulus_0s.et",
+                     14.5, 0.75, 1.20),
+            TreeKind("79BC4FC331405E37",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_carpinus_betulus_0.et",
+                     14.1, 0.75, 1.20),
+            TreeKind("6602D9CC7BFE340D",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_sambucus_nigra_1.et",
+                     14.1, 0.80, 1.15),
+            TreeKind("A35E15EBC6033C07",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_1.et",
+                     14.1, 0.70, 1.20),
+            TreeKind("CF0A210B7AC7B329",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_2.et",
+                     13.8, 0.79, 1.00),
+        ),
+    ),
+    # 20 lines, 2806 m, 708 objects: 25.2 per 100 m, offset p95 0.96 m.
+    _PG + "PG_Treeline_Birch_02.et": LineRecipe(
+        gap_m=3.97,
+        gap_jitter=0.25,
+        offset_m=0.96,
+        species=(
+            TreeKind("DA7492F3E6B63251",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_1l.et",
+                     15.1, 0.70, 1.15),
+            TreeKind("B48B7DD4E1C5FE40",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_0.et",
+                     12.1, 0.46, 0.70),
+            TreeKind("CF0A210B7AC7B329",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_2.et",
+                     11.7, 0.65, 1.00),
+            TreeKind("0A56ED2CC73ABB23",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_sambucus_nigra_2.et",
+                     11.3, 0.75, 1.25),
+            TreeKind("A35E15EBC6033C07",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_1.et",
+                     10.9, 0.70, 1.20),
+            TreeKind("6602D9CC7BFE340D",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_sambucus_nigra_1.et",
+                     10.5, 0.80, 1.15),
+            TreeKind("AC43B039B67361F6",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_3s.et",
+                     6.6, 0.83, 1.20),
+            TreeKind("425761285F36BF16",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_1s.et",
+                     5.1, 0.79, 1.20),
+            TreeKind("960EA50FD57CD7D5",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_1sw.et",
+                     4.0, 0.80, 1.25),
+            TreeKind("DB49D8B142D18E86",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_2s.et",
+                     3.4, 0.92, 1.20),
+            TreeKind("C8E68C4C6AF159DA",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_2sw.et",
+                     3.2, 1.03, 1.20),
+            TreeKind("F1DB9A8115310093",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_1f.et",
+                     3.2, 0.75, 1.20),
+            TreeKind("531BB93086610CA1",
+                     "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_0.et",
+                     2.8, 1.19, 1.30),
+        ),
+    ),
+}
 
-# What a mapped single tree (natural=tree) is planted as; empty: nothing.
-SINGLE_TREE_SPECIES: tuple[TreeKind, ...] = ()
+# What a mapped single tree (natural=tree) is planted as (owner 2026-12-08):
+# the trees, not the bushes, of the measured deciduous forest recipe; the
+# spruce and pine of the coniferous one when OSM says the tree is
+# needle-leaved (leaf_type=needleleaved, or genus Picea or Pinus).
+SINGLE_TREE_SPECIES: tuple[TreeKind, ...] = tuple(
+    k for k in FOREST_RECIPES[_FG + "FG_Forest_Birch.et"].species
+    if "/Trees/" in k.path
+)
+SINGLE_TREE_SPECIES_NEEDLELEAVED: tuple[TreeKind, ...] = tuple(
+    k for k in FOREST_RECIPES[
+        _FG + "FG_Forest_Spruce_1/FG_Forest_Spruce_Pine_Mix_50.et"].species
+    if ("picea" in k.path or "pinus" in k.path) and "stump" not in k.path
+)
+NEEDLELEAVED_GENERA = ("picea", "pinus", "abies", "larix", "juniperus")
+
+# Orchards (landuse=orchard), owner 2026-12-08: apple and plum in rows along
+# the orchard's long side. Species, shares and scale are what Arland stands
+# in its 9 orchards (157 fruit trees, 1.20 ha, 131/ha, nearest neighbour
+# about 6.5 m; 587 apple and plum trees on the whole map). One reference
+# map only: Everon's world shows no vegetation when opened headless.
+ORCHARD_SPECIES: tuple[TreeKind, ...] = (
+    TreeKind("1C6F9AD2669C17F9",
+             "Prefabs/Vegetation/Tree/t_malus_domestica/t_malus_domestica_2s.et",
+             90.0, 0.81, 1.24),
+    TreeKind("CEFEBF266E7040A9",
+             "Prefabs/Vegetation/Tree/t_prunus_domestica/t_prunus_domestica_2s.et",
+             10.0, 0.81, 1.24),
+)
+ORCHARD_TREE_GAP_M = 6.5      # between trees in a row
+ORCHARD_ROW_GAP_M = 11.7      # between rows: 6.5 x 11.7 m = 131 per hectare
+# Each tree moved up to this far in x and z (uniform, sd 0.58 m). The six
+# most regular Arland orchards stand 0.3 to 0.9 m (sd) off their row line.
+ORCHARD_JITTER_M = 1.0
 
 
 # --- Placement rules -------------------------------------------------------
@@ -283,9 +483,11 @@ TREE_WATER_CLEARANCE_M = 1.0
 
 # Mapped wetland whose OSM ``wetland=*`` subtag is listed here is kept free
 # of trees (#316): an open mire, where the data says so. OSM's own wooded
-# wetland is ``swamp``. Empty: every wetland is planted like the forest
-# around it (the #308 behaviour).
-WETLAND_KEPT_OPEN: tuple[str, ...] = ()
+# wetland is ``swamp``; it, and wetland with no subtag, are planted like
+# the forest around them. Decided by the owner 2026-12-08.
+WETLAND_KEPT_OPEN: tuple[str, ...] = (
+    "bog", "fen", "marsh", "reedbed", "wet_meadow", "saltmarsh",
+)
 
 # Nothing is planted closer than this to the terrain's edge. The engine's
 # build put 46 objects at x = -1, y = -256: outside the terrain, where there
