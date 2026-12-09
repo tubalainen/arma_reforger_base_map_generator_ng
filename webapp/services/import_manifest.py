@@ -394,6 +394,10 @@ def build_import_manifest(
         # bed and its ballast, no rails). Always present, so
         # `{"detected": false}` positively states a map without rail.
         "railways": metadata.get("railways") or {"detected": False},
+        # #361: the power lines placed (base game). Always present, like
+        # `railways`: `{"detected": false}` states a map without lines, and
+        # `fetched: false` that OSM was never had for them.
+        "powerlines": metadata.get("powerlines") or {"detected": False},
     }
 
 

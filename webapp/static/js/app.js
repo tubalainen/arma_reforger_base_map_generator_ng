@@ -666,6 +666,8 @@ async function startGeneration() {
             road_flatten: document.getElementById('opt-road-flatten').checked,
             // #355: Rail Enfusion Redux track on main lines; off = bed only.
             rail_track: document.getElementById('opt-rail-track').checked,
+            // #361: base-game power lines along the OSM lines.
+            power_lines: document.getElementById('opt-power-lines').checked,
         },
         // #309: "auto" = the country's default object pack (SFP Objects on
         // Swedish, Norwegian and Danish maps), "none" = base game only.

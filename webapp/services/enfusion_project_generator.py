@@ -236,6 +236,8 @@ class EnfusionProjectGenerator:
         rail_features: Optional[dict] = None,
         rail_track: bool = False,
         rail_crossings: Optional[list] = None,
+        power_features: Optional[dict] = None,
+        power_lines: bool = False,
     ):
         """
         Initialize the project generator.
@@ -295,6 +297,12 @@ class EnfusionProjectGenerator:
         self.rail_crossings = list(rail_crossings or [])
         self.rail_track_result: Optional[dict] = None
         self.rail_piece_count = 0
+        # #361: the overhead power lines (WGS84, osm_service "power"), and
+        # whether to build them ("Power lines (base game)"). The plan of the
+        # last powerlines.layer written, or None.
+        self.power_features = power_features
+        self.power_lines = bool(power_lines)
+        self.power_result: Optional[dict] = None
         # Everything railways.layer holds from RER: pieces, portals, masts
         # and wires (#357). The dependency follows this, not the pieces.
         self.rer_entity_count = 0
@@ -384,6 +392,13 @@ class EnfusionProjectGenerator:
         # planting (_keep_clear_mapped_water), because the water layer
         # does not hold all of it.
         self._clear_ground: list = []
+        # #361: the mapped water and the railways are added to the clear
+        # ground once, by whichever of the power lines and the forests
+        # needs them first.
+        self._water_kept: bool = False
+        self._railways_kept: bool = False
+        self._water_ground: list = []
+        self._wetland_ids: set = set()
         # Forests rendered with a generator, waiting to be planted.
         self._pending_forests: list[dict] = []
         # #316: what was planted outside the forests, and its layer text.
@@ -447,6 +462,9 @@ class EnfusionProjectGenerator:
         ``RAIL_CLEARANCE_LINE_M`` from a running line's centre,
         ``RAIL_CLEARANCE_YARD_M`` from yard track; none on a bridge, in a
         tunnel or on an old bed."""
+        if self._railways_kept:
+            return
+        self._railways_kept = True
         if not (self.rail_features or {}).get("features") or self.transformer is None:
             return
         try:
@@ -473,8 +491,19 @@ class EnfusionProjectGenerator:
         not replace it: a river's spline is simplified and a lake's ring
         is grown, so neither is the source's geometry.
         """
+        if self._water_kept:
+            return
+        self._water_kept = True
         if not self.transformer or not self.water_features:
             return
+        before = len(self._clear_ground)
+        try:
+            self._keep_clear_source_water()
+        finally:
+            # #361: the water alone, for the power lines' gap count.
+            self._water_ground = self._clear_ground[before:]
+
+    def _keep_clear_source_water(self) -> None:
         from services.heightmap_generator import STANDING_WATER_TAGS
         from services.utils.rasterize import feature_matches_tags
 
@@ -499,12 +528,14 @@ class EnfusionProjectGenerator:
                         self._keep_clear_line(local(line), reach)
                 elif kind in ("Polygon", "MultiPolygon"):
                     margin = TREE_WATER_CLEARANCE_M
-                    if _is_open_wetland(feature):
+                    wetland = _is_open_wetland(feature)
+                    if wetland:
                         # #316: an open mire grows no forest; a wooded
                         # wetland (swamp, or no subtag) stays planted.
                         margin = 0.0
                     elif not feature_matches_tags(feature, STANDING_WATER_TAGS):
                         continue
+                    first = len(self._clear_ground)
                     for rings in ([coords] if kind == "Polygon" else coords):
                         if not rings:
                             continue
@@ -516,6 +547,9 @@ class EnfusionProjectGenerator:
                                 for hole in rings[1:]
                             ],
                         )
+                    if wetland:
+                        # #361: a pole may stand in a bog.
+                        self._wetland_ids.update(id(g) for g in self._clear_ground[first:])
             except Exception:  # noqa: BLE001 - one bad feature must not cost the forests
                 logger.warning("Could not record clear ground for a water feature", exc_info=True)
 
@@ -706,6 +740,14 @@ class EnfusionProjectGenerator:
         if railways_layer is not None:
             files["railways.layer"] = self._write_file(
                 layers_dir / "railways.layer", railways_layer,
+            )
+
+        # #361: powerlines.layer exists only when a pole is written, and it
+        # is planned before the forests: the trees keep off its corridors.
+        powerlines_layer = self._generate_powerlines_layer()
+        if powerlines_layer is not None:
+            files["powerlines.layer"] = self._write_file(
+                layers_dir / "powerlines.layer", powerlines_layer,
             )
 
         files["vegetation.layer"] = self._write_file(
@@ -2450,6 +2492,118 @@ class EnfusionProjectGenerator:
         self.rail_piece_count = len(entities)
         self.rer_entity_count = len(entities) + len(portals) + len(masts) + len(wires)
         return header + "\n".join(lines) + "\n"
+
+    def _generate_powerlines_layer(self) -> Optional[str]:
+        """Base-game poles and wires along the OSM power lines (#361,
+        ``services.power_lines``), or ``None`` when nothing is placed (power
+        lines off, none on the map, no ground). A pole is a RELATIVE_Y
+        ``SCR_PowerPole`` written at y 0 with ``angleY``; a wire is the
+        vanilla ``Powerline.et`` at its first pole, cables relative to it.
+        Nothing here is a generator, so nothing rebuilds or moves them. The
+        lines' corridors are added to the clear ground, so no tree is
+        planted under the wires."""
+        from config.power_lines import CABLE_ID_BASE, WIRE_CLASS, WIRE_PREFAB
+        from services.power_lines import plan_power
+
+        self.power_result = None
+        if not self.power_lines or not (self.power_features or {}).get("features"):
+            return None
+        if self.transformer is None:
+            return None
+        heights = self._built_ground()[0]
+        if heights is None:
+            return None
+        # What a pole must not stand on: roads, buildings and lakes as their
+        # layers were written, the railways' beds, and the mapped water.
+        self._keep_clear_mapped_water()
+        self._keep_clear_railways()
+        water_ids = {id(g) for g in self._water_ground}
+        try:
+            result = plan_power(
+                self.power_features, self.transformer, heights,
+                (self.terrain_width, self.terrain_depth),
+                keep_out=[g for g in self._clear_ground if id(g) not in water_ids],
+                water=[g for g in self._water_ground if id(g) not in self._wetland_ids],
+            )
+        except Exception:  # noqa: BLE001 - power lines must never cost the map
+            logger.warning("Planning the power lines failed", exc_info=True)
+            self.power_result = {"failed": True, "poles": [], "wires": [], "corridors": [], "stats": {}}
+            return None
+        self.power_result = result
+        corridor_area = 0.0
+        if result["corridors"]:
+            try:
+                from shapely.ops import unary_union
+
+                cuts = [line.buffer(half) for line, half in result["corridors"]]
+                for cut in cuts:
+                    self._keep_clear(cut)
+                corridor_area = unary_union(cuts).area
+            except Exception:  # noqa: BLE001
+                logger.warning("Could not record the power line corridors", exc_info=True)
+        result["stats"]["corridor_ha"] = round(corridor_area / 1e4, 2)
+        poles, wires = result["poles"], result["wires"]
+        if not poles:
+            return None
+        header = (
+            "// Power lines layer: base-game poles and wires along the OpenStreetMap\n"
+            "// power lines (services/power_lines.py, config/power_lines.py, issue #361).\n"
+            "// Poles are RELATIVE_Y (y = height above the ground) and turned with\n"
+            "// angleY; each wire is the vanilla Powerline.et at its first pole, its\n"
+            "// cables running slot to slot. No generator: nothing rebuilds them.\n"
+        )
+        lines = []
+        for n, pole in enumerate(poles):
+            prefab = pole["prefab"]
+            x, _, z = pole["coords"]
+            lines.append(self._render_prefab_instance(
+                cls=prefab.cls, guid=prefab.guid, path=prefab.path, coords=(x, 0.0, z),
+                inline_comment=f"Pole_{n + 1:05d} | {pole['family']}"
+                + (" | OSM support" if pole["mapped"] else ""),
+                extra_lines=[f" angleY {pole['yaw']:.3f}"],
+            ).rstrip("\n"))
+        for n, w in enumerate(wires):
+            x, y, z = w["coords"]
+            body = [f'{WIRE_CLASS} : "{WIRE_PREFAB}" {{ // Wire_{n + 1:05d} | {w["family"]} | {w["span_m"]:.0f} m',
+                    f" coords {x:.3f} {y:.3f} {z:.3f}",
+                    f' Material "{w["material"]}"',
+                    " Cables {"]
+            for k, (a, b) in enumerate(w["cables"]):
+                cid = f"{CABLE_ID_BASE + (n << 4) + k:016X}"
+                body += [f'  Cable "{{{cid}}}" {{',
+                         f"   StartPoint {a[0]:.3f} {a[1]:.3f} {a[2]:.3f}",
+                         f"   EndPoint {b[0]:.3f} {b[1]:.3f} {b[2]:.3f}",
+                         "  }"]
+            body += [" }", "}"]
+            lines.append("\n".join(body))
+        return header + "\n".join(lines) + "\n"
+
+    def power_lines_block(self) -> dict:
+        """The numbers of the power lines written (#361): the ``poles``,
+        ``wires``, ``lines`` and ``gaps`` of the ``powerlines`` block."""
+        result = self.power_result or {}
+        stats = dict(result.get("stats") or {})
+        if result.get("failed"):
+            return {"failed": True}
+        return {
+            "lines": {
+                "count": stats.get("lines", 0),
+                "transmission_km": (stats.get("km") or {}).get("transmission", 0.0),
+                "distribution_km": (stats.get("km") or {}).get("distribution", 0.0),
+                "lv_km": (stats.get("km") or {}).get("lv", 0.0),
+                "by_family": stats.get("by_family", {}),
+            },
+            "poles": {k: stats.get(k, 0) for k in (
+                "placed", "from_osm", "filled", "moved", "dropped", "blocked_kept",
+                "clearance_poles", "shared")},
+            "wires": {
+                "spans": stats.get("spans", 0),
+                "cables": stats.get("cables", 0),
+                "longest_span_m": stats.get("longest_span_m", 0.0),
+            },
+            "corridor_ha": stats.get("corridor_ha", 0.0),
+            "gaps": stats.get("gaps", {"water": 0, "ground_clearance": 0, "too_long": 0}),
+        }
 
     def rail_track_block(self) -> dict:
         """The ``track`` part of the ``railways`` block (#355 step 2): the

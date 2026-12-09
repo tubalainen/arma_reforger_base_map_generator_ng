@@ -334,6 +334,60 @@
       },
       "additionalProperties": false
     },
+    "powerlines": {
+      "description": "Power lines (#361, step 1): base-game poles and wires along the OpenStreetMap power lines, in powerlines.layer. detected is false on a map without lines; fetched is false when the OSM query for them failed (no data, which is not the same as none). option off: the lines were fetched but Power lines (base game) was switched off, so nothing was placed. Otherwise: the lines placed by class; the poles placed, on an OSM support, filled in between supports, moved off blocked ground, dropped, left on blocked ground, added for ground clearance and shared between lines; the wire spans and cables; the forest corridor cut; and the gaps (breaks over water, spans low over the ground, spans too long for one wire). failed: planning raised and nothing was placed.",
+      "type": "object",
+      "required": ["detected"],
+      "properties": {
+        "detected": { "type": "boolean" },
+        "fetched": { "type": "boolean" },
+        "source": { "type": "string", "enum": ["osm"] },
+        "ways": { "type": "integer", "minimum": 0 },
+        "option": { "type": "string", "enum": ["on", "off"] },
+        "failed": { "type": "boolean" },
+        "lines": {
+          "type": "object",
+          "properties": {
+            "count": { "type": "integer", "minimum": 0 },
+            "transmission_km": { "type": "number", "minimum": 0 },
+            "distribution_km": { "type": "number", "minimum": 0 },
+            "lv_km": { "type": "number", "minimum": 0 },
+            "by_family": { "type": "object" }
+          }
+        },
+        "poles": {
+          "type": "object",
+          "properties": {
+            "placed": { "type": "integer", "minimum": 0 },
+            "from_osm": { "type": "integer", "minimum": 0 },
+            "filled": { "type": "integer", "minimum": 0 },
+            "moved": { "type": "integer", "minimum": 0 },
+            "dropped": { "type": "integer", "minimum": 0 },
+            "blocked_kept": { "type": "integer", "minimum": 0 },
+            "clearance_poles": { "type": "integer", "minimum": 0 },
+            "shared": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "wires": {
+          "type": "object",
+          "properties": {
+            "spans": { "type": "integer", "minimum": 0 },
+            "cables": { "type": "integer", "minimum": 0 },
+            "longest_span_m": { "type": "number", "minimum": 0 }
+          }
+        },
+        "corridor_ha": { "type": "number", "minimum": 0 },
+        "gaps": {
+          "type": "object",
+          "properties": {
+            "water": { "type": "integer", "minimum": 0 },
+            "ground_clearance": { "type": "integer", "minimum": 0 },
+            "too_long": { "type": "integer", "minimum": 0 }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "navmesh": {
       "description": "The AI world is in the scenario; its navmesh is built in Workbench. map_max_y is the navmesh ceiling the scenario's SCR_AIWorld already carries: the prefab's 1000 m, raised when the ground needs it.",
       "type": "object",
