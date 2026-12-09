@@ -181,6 +181,7 @@ def organize_export_structure(output_dir: Path, map_name: str, job=None):
         "roads_reference.csv",
         "features.json",
         "metadata.json",
+        "national_power.geojson",
     ]
 
     # Also move any osm_*.geojson files to Reference/

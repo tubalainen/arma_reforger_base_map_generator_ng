@@ -213,6 +213,27 @@ class FeederRules:
 
 FEEDERS = FeederRules()
 
+# --- Step 3 (#370): national line data fills OSM's gaps ---------------------
+# OSM wins: a national line within this of an OSM power line is dropped
+# there; what is left must be at least NATIONAL_MIN_M long. A cut end within
+# NATIONAL_JOIN_M of an OSM line's end is joined to it.
+NATIONAL_GAP_BUFFER_M = 30.0
+NATIONAL_MIN_M = 40.0
+NATIONAL_JOIN_M = 45.0
+# Inside the buffer, a national line more than this off the kept line's
+# direction crosses it rather than running along it, and is not cut.
+NATIONAL_CROSS_DEG = 30.0
+
+# Norway: NVE Nettanlegg4 (open ArcGIS service, no key).
+NVE_QUERY_URL = "https://kart.nve.no/enterprise/rest/services/Nettanlegg4/MapServer/{layer}/query"
+# Overhead-line layers: id -> name. Sea cables (3) are not overhead.
+NVE_LAYERS = {0: "Transmisjonsnett luftledning", 1: "Regionalnett luftledning", 2: "Distribusjonsnett"}
+NVE_MAST_LAYER = 4          # "Master og stolper"
+# A line with no spenning_kv takes its grid level's usual voltage.
+NVE_DEFAULT_V = {0: 300000, 1: 66000, 2: 22000}
+# A line vertex this close to an NVE mast is a support.
+NVE_MAST_SNAP_M = 3.0
+
 _WIRE = "Assets/Structures/Infrastructure/Power/Powerlines/data"
 EHV_WIRE = f"{{AA7D53B131495BB1}}{_WIRE}/EHV_powerline_wire.emat"
 HV_02_WIRE = f"{{65F9E303C0BAB226}}{_WIRE}/HV_02_powerline_wire.emat"

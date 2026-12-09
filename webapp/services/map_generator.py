@@ -137,10 +137,16 @@ def powerlines_block(osm_data: dict, job, enfusion_gen=None) -> dict:
     power = osm_data.get("power") or {}
     # The category also holds substations and transformers (#369): only the
     # lines say whether the map has power lines.
-    ways = sum(1 for f in power.get("features") or []
-               if (f.get("geometry") or {}).get("type") == "LineString")
-    block = {"detected": bool(ways), "fetched": fetched, "source": "osm"}
-    if not ways:
+    lines = [f for f in power.get("features") or []
+             if (f.get("geometry") or {}).get("type") == "LineString"]
+    # ``ways`` counts OSM's; a national line (#370) makes the map detected too.
+    ways = sum(1 for f in lines if not (f.get("properties") or {}).get("national_source"))
+    block = {"detected": bool(lines), "fetched": fetched, "source": "osm"}
+    # #370: per source, whether it was had (OSM, and each national one).
+    sources = {"osm": {"fetched": fetched}}
+    sources.update(getattr(job, "power_sources", None) or {})
+    block["sources"] = sources
+    if not lines:
         return block
     requested = power_lines_requested(getattr(job, "options", None))
     block["ways"] = ways
@@ -487,6 +493,29 @@ def _drop_empty_railways(osm_data: dict) -> dict:
     if railways is not None and not railways.get("features"):
         osm_data.pop("railways")
     return osm_data
+
+
+async def step_fetch_national_power(osm_data: dict, bbox: dict, countries, output_dir: Path, job=None) -> None:
+    """#370: national power lines (NVE in Norway) added to ``osm_data["power"]``
+    to fill OSM's gaps; the planner cuts them where OSM has a line. What each
+    source gave is ``job.power_sources`` (the manifest's ``sources``). Never
+    raises: a failed source is a warning and a degraded-run note."""
+    from services.national_power import fetch_national_power
+
+    feats, sources = await fetch_national_power(bbox, countries, job)
+    if job is not None:
+        job.power_sources = sources
+    if not feats:
+        return
+    if job is not None and isinstance(getattr(job, "feature_sources", None), dict):
+        job.feature_sources["power_national"] = "NVE Nettanlegg (power lines)"
+    power = osm_data.setdefault("power", {"type": "FeatureCollection", "features": []})
+    power["features"] = list(power.get("features") or []) + feats
+    try:
+        with open(output_dir / "national_power.geojson", "w") as f:
+            json.dump({"type": "FeatureCollection", "features": feats}, f)
+    except OSError:
+        logger.warning("Could not write national_power.geojson", exc_info=True)
 
 
 def _drop_empty_power(osm_data: dict) -> dict:
@@ -1772,6 +1801,9 @@ async def _run_pipeline(job: MapGenerationJob):
                 "Geographic feature fetch returned no result. All upstream "
                 "providers failed; aborting map generation."
             )
+        if power_lines_requested(job.options):
+            await step_fetch_national_power(
+                osm_data, bbox, country_info.get("countries") or [primary_country], output_dir, job)
 
         job.progress = 40
         feature_counts = {k: len(v.get("features", [])) for k, v in osm_data.items()}

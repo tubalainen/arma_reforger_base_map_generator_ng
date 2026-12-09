@@ -131,6 +131,11 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "entrance across the ditches, and under each road over a stream, "
         "failed, so they have none. Regenerate to try again.",
     ),
+    "power_nve_unavailable": (
+        "Power lines are from OpenStreetMap only — regenerate",
+        "The NVE power-line download failed, so lines OpenStreetMap does not "
+        "map are missing from this map. Regenerate to try again.",
+    ),
     "elevation_fallback": (
         "Heightmap is 30 m data, not the national model",
         "{source} did not return data, so the heightmap was built from 30 m "

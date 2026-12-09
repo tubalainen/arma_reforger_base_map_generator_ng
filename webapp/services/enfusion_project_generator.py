@@ -2655,6 +2655,8 @@ class EnfusionProjectGenerator:
             "junctions": stats.get("junctions", {}),
             "step_downs": stats.get("step_downs", {}),
             "feeders": stats.get("feeders") or {"option": "off"},
+            # Step 3 (#370): per national source, km it had and filled.
+            "national": stats.get("national", {}),
         }
 
     def rail_track_block(self) -> dict:

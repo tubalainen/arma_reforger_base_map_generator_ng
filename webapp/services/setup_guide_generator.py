@@ -1630,6 +1630,16 @@ OpenStreetMap maps power lines near this area, but none lies on the terrain.
                 f"at: {int(steps.get('end_pole') or 0)} from a step-down end pole, "
                 f"{int(steps.get('kiosk') or 0)} from a kiosk the line passes through, "
                 f"{int(steps.get('substation') or 0)} from a substation's kiosk.")
+        names = {"nve": "NVE (the Norwegian grid register)"}
+        for src, nat in sorted((power.get("national") or {}).items()):
+            if float(nat.get("km_filled") or 0) > 0:
+                extra.append(
+                    f"* {float(nat['km_filled']):g} km of line OpenStreetMap does not map came from "
+                    f"{names.get(src, src)}; where both have a line, OpenStreetMap's was used.")
+        for src, st in sorted((power.get("sources") or {}).items()):
+            if src != "osm" and not st.get("fetched") and st.get("reason") == "request failed":
+                extra.append(f"* {names.get(src, src)} could not be reached, so only "
+                             "OpenStreetMap's lines are here.")
         feeders = power.get("feeders") or {}
         if feeders.get("option") == "on":
             fed = int(feeders.get("fed") or 0)
@@ -1651,7 +1661,8 @@ spans along the power lines OpenStreetMap maps here
 {float(lines.get('lv_km') or 0):g} km of low voltage). Everything is base game: no mod
 is needed.
 
-* {int(poles.get('from_osm') or 0)} poles stand on a tower or pole OpenStreetMap maps;
+* {int(poles.get('from_osm') or 0)} poles stand on a mapped tower or pole (OpenStreetMap's, or a national
+  register's mast);
   {int(poles.get('filled') or 0)} were added between them. No span is longer than
   {SPAN_CAP_FACTOR:g} times what Bohemia's own lines use ({caps}).
 * {int(poles.get('moved') or 0)} poles were moved a few metres along their line to get
@@ -2606,6 +2617,12 @@ about any file it does not recognise. You can safely ignore these warnings.
         if _matches("Kartverket"):
             attribution_lines.append(
                 "- **Kartverket** (Norway): open data under "
+                "[NLOD 2.0](https://data.norge.no/nlod/en/2.0/)."
+            )
+        if _matches("NVE"):
+            attribution_lines.append(
+                "- **NVE** (Norwegian Water Resources and Energy Directorate, "
+                "power lines): open data under "
                 "[NLOD 2.0](https://data.norge.no/nlod/en/2.0/)."
             )
         if _matches("Maa-amet"):
