@@ -19,8 +19,8 @@ from config.power_lines import (
     HV_03_POLE,
     HV_03_POLE_END,
     LV_01_POLE,
-    WIRE_PREFAB,
 )
+from config.powerline import POWERLINE_WIRE_GUID, POWERLINE_WIRE_PATH
 from services import power_lines as pl
 from services.coordinate_transformer import CoordinateTransformer
 from services.forest_planter import TerrainHeights
@@ -401,7 +401,7 @@ class TestLayer:
         assert layer
         stats = gen.power_result["stats"]
         assert layer.count(f'SCR_PowerPole : "{{{HV_02_POLE.guid}}}{HV_02_POLE.path}"') == stats["placed"] == 5
-        assert layer.count(f'PowerlineEntity : "{WIRE_PREFAB}"') == stats["spans"] == 4
+        assert layer.count(f'PowerlineEntity : "{{{POWERLINE_WIRE_GUID}}}{POWERLINE_WIRE_PATH}"') == stats["spans"] == 4
         assert layer.count("angleY ") == 5
         assert f'Cable "{{{CABLE_ID_BASE:016X}}}"' in layer
         # RELATIVE_Y: the poles are written at 0, the wires at the ground.

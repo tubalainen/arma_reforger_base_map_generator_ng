@@ -2502,8 +2502,9 @@ class EnfusionProjectGenerator:
         Nothing here is a generator, so nothing rebuilds or moves them. The
         lines' corridors are added to the clear ground, so no tree is
         planted under the wires."""
-        from config.power_lines import CABLE_ID_BASE, WIRE_CLASS, WIRE_PREFAB
+        from config.power_lines import CABLE_ID_BASE
         from services.power_lines import plan_power
+        from services.powerline_writer import wire_entity_text
 
         self.power_result = None
         if not self.power_lines or not (self.power_features or {}).get("features"):
@@ -2563,19 +2564,9 @@ class EnfusionProjectGenerator:
                 extra_lines=[f" angleY {pole['yaw']:.3f}"],
             ).rstrip("\n"))
         for n, w in enumerate(wires):
-            x, y, z = w["coords"]
-            body = [f'{WIRE_CLASS} : "{WIRE_PREFAB}" {{ // Wire_{n + 1:05d} | {w["family"]} | {w["span_m"]:.0f} m',
-                    f" coords {x:.3f} {y:.3f} {z:.3f}",
-                    f' Material "{w["material"]}"',
-                    " Cables {"]
-            for k, (a, b) in enumerate(w["cables"]):
-                cid = f"{CABLE_ID_BASE + (n << 4) + k:016X}"
-                body += [f'  Cable "{{{cid}}}" {{',
-                         f"   StartPoint {a[0]:.3f} {a[1]:.3f} {a[2]:.3f}",
-                         f"   EndPoint {b[0]:.3f} {b[1]:.3f} {b[2]:.3f}",
-                         "  }"]
-            body += [" }", "}"]
-            lines.append("\n".join(body))
+            lines.append(wire_entity_text(
+                f"Wire_{n + 1:05d} | {w['family']} | {w['span_m']:.0f} m",
+                w["coords"], w["cables"], span=n, id_base=CABLE_ID_BASE, material=w["material"]))
         return header + "\n".join(lines) + "\n"
 
     def power_lines_block(self) -> dict:

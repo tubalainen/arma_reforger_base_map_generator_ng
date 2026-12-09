@@ -123,11 +123,8 @@ HV_02_WIRE = f"{{65F9E303C0BAB226}}{_WIRE}/HV_02_powerline_wire.emat"
 HV_03_WIRE = f"{{DBCB509A5CEE0488}}{_WIRE}/HV_03_powerline_wire.emat"
 LV_WIRE = f"{{DEA1487EB64DB0C9}}{_WIRE}/WoodenSmall_01_powerline.emat"
 
-# The wire entity every vanilla world uses (census: all 2 257 wires on
-# Everon): Powerline.et -> Powerline_Base.et, which adds the wire's
-# destruction phases. A bare PowerlineEntity has none.
-WIRE_CLASS = "PowerlineEntity"
-WIRE_PREFAB = "{613763D114E7CD1C}Prefabs/WEGenerators/Powerline/Powerline.et"
+# The wire prefab is shared with the rail catenary: config/powerline.py and
+# services/powerline_writer.py (#365).
 # Cable ids of the power layer; the rail catenary uses 0x5A1E....
 CABLE_ID_BASE = 0x50E1000000000000
 
