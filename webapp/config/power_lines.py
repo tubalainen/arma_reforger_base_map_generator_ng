@@ -239,6 +239,12 @@ NVE_MAST_SNAP_M = 3.0
 # A source's own buffer where its lines sit farther from OSM's than NVE's
 # do (Topografi 50 is generalised for 1:50 000).
 NATIONAL_GAP_BUFFER_BY_SOURCE = {"lantmateriet": 50.0}
+# A pole on a national line that stands on a road, railway, building or
+# water, and cannot slide off it within the family's nudge, may move up to
+# that source's buffer along or across the line: the source places its
+# lines tens of metres off anyway. Searched on a grid of this step, the
+# smallest move first, never past the family's span cap.
+NATIONAL_POLE_STEP_M = 2.0
 
 # Sweden: Lantmäteriet Topografi 50, layer ledningslinje, by objekttypnr.
 # No voltage figure in the product: each type gets a nominal one, and the

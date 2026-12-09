@@ -351,6 +351,56 @@ class TestKeepOff:
         assert wet["stats"]["spans"] == 2
         assert not any(lake.intersects(Point(p["coords"][0], p["coords"][2])) for p in wet["poles"])
 
+    # #370: a pole on a national line may move as far as its source's buffer.
+    _BAR = box(370, 960, 430, 1040)    # 60 m along, 80 m across: free 41 m to the side
+
+    def _bar(self, transformer, flat, towers=None, **tags):
+        towers = towers or _towers(200, 600, 100)
+        return _plan(transformer, flat, _line(transformer, towers, **tags), keep_out=[self._BAR])
+
+    def test_a_national_pole_moves_off_within_its_buffer(self, transformer, flat):
+        r = self._bar(transformer, flat, national_source="lantmateriet")
+        assert r["stats"]["blocked_kept"] == 0 and r["stats"]["moved"] == 1
+        poles = sorted((p["coords"][0], p["coords"][2]) for p in r["poles"])
+        assert not any(self._BAR.intersects(Point(x, z)) for x, z in poles)
+        off = [pt for pt in poles if abs(pt[1] - 1000.0) > 1.0]
+        assert len(off) == 1 and 40.0 < abs(off[0][1] - 1000.0) <= 50.0
+        cap = FAMILIES["hv"].max_span_m
+        assert all(math.dist(a, b) <= cap + 1e-6 for a, b in zip(poles, poles[1:]))
+        # The trees are cleared under the wires, through the moved pole.
+        assert any(g.distance(Point(off[0])) < 0.01 for g, _ in r["corridors"])
+
+    def test_an_osm_pole_does_not_move_further(self, transformer, flat):
+        r = self._bar(transformer, flat)
+        assert r["stats"]["blocked_kept"] == 1
+        assert all(abs(p["coords"][2] - 1000.0) < 0.01 for p in r["poles"])
+
+    def test_the_search_stops_at_the_sources_buffer(self, transformer, flat):
+        r = self._bar(transformer, flat, national_source="nve")      # 30 m: not far enough
+        assert r["stats"]["blocked_kept"] == 1
+
+    def test_the_search_is_a_disc_not_a_square(self, transformer, flat):
+        # The end pole is ringed 51 m round: nothing within the 50 m buffer
+        # is free, only the corners of the square around it.
+        ring = Point(400.0, 1000.0).buffer(51.0)
+        r = _plan(transformer, flat, _line(transformer, [(400.0, 1000.0), (500.0, 1000.0)],
+                                            national_source="lantmateriet"), keep_out=[ring])
+        assert r["stats"]["blocked_kept"] == 1
+        assert all(abs(p["coords"][2] - 1000.0) < 0.01 for p in r["poles"])
+
+    def test_a_move_keeps_the_span_cap(self, transformer, flat):
+        towers = [(285.0, 1000.0), (400.0, 1000.0), (515.0, 1000.0)]    # hypot(115, 41) > 120
+        r = self._bar(transformer, flat, towers, national_source="lantmateriet")
+        assert r["stats"]["blocked_kept"] == 1
+
+    def test_a_pole_where_an_osm_line_runs_gets_no_radius(self):
+        nat = ({"power": "line", "national_source": "lantmateriet"}, [(0.0, 0.0), (100.0, 0.0)], [])
+        osm = ({"power": "line"}, [(50.0, -50.0), (50.0, 50.0)], [])
+        idx = pl._National([nat, osm])
+        assert idx.radius(20.0, 0.0) == 50.0
+        assert idx.radius(50.0, 0.0) == 0.0
+        assert idx.radius(20.0, 5.0) == 0.0
+
     def test_an_edge_pole_is_not_moved(self, transformer, flat):
         pts = [(-100.0, 1000.0), (200.0, 1000.0)]
         r = _plan(transformer, flat, _line(transformer, pts, supports=[False, True]),
