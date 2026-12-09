@@ -312,8 +312,8 @@ def _line_feature(coords: list[list[float]]) -> dict:
 class TestLinesAreClippedNotClampedToTheMapEdge:
     """A road that leaves the map must not be drawn *along* the map border.
 
-    `_coords_to_pixels` clamps out-of-range vertices onto the raster edge.
-    That is harmless for a filled polygon but wrong for a line: every vertex
+    Clamping out-of-range vertices onto the raster edge is wrong for a
+    line: every vertex
     of the outside portion collapses onto the border and ImageDraw joins them
     into a solid road running along it. Found while verifying the #202 fix —
     a generated Swedish map had a single contiguous 1147 px (2.3 km) run of
@@ -321,8 +321,8 @@ class TestLinesAreClippedNotClampedToTheMapEdge:
     rings on the other three edges and on a second map in another country.
 
     Lines are now clipped (Liang-Barsky) so only the real inside portion is
-    painted. Polygon rings still use the clamping path, which is correct for
-    them.
+    painted. Polygon rings are no longer clamped either; see
+    TestPolygonsLeavingTheMapDoNotPaintTheBorder.
     """
 
     def test_road_running_outside_the_map_does_not_paint_the_border(self):
@@ -385,7 +385,7 @@ class TestLinesAreClippedNotClampedToTheMapEdge:
         for run in runs:
             assert all(0 <= x < W and 0 <= y < H for x, y in run)
 
-    def test_polygon_rings_still_use_the_clamping_path(self):
+    def test_a_polygon_overlapping_the_edge_still_fills_to_the_border(self):
         """Regression guard: a landuse polygon overlapping the edge must still
         fill to the border. Clipping lines must not change polygon fills."""
         geo = _polygon_feature([[
@@ -398,3 +398,47 @@ class TestLinesAreClippedNotClampedToTheMapEdge:
         assert mask[H - 1, 0] > 0
         assert mask[H - 2, 2] > 0
         assert mask[0, W - 1] == 0
+
+
+class TestPolygonsLeavingTheMapDoNotPaintTheBorder:
+    """A lake whose outline runs outside the map must not fill the edge row.
+
+    Polygon vertices used to be clamped onto the raster border. A lake that
+    is assembled whole (#318) runs far past the map: its outline leaves the
+    map, follows the shore outside it and comes back. Clamped, that outside
+    stretch folds onto the border row, and ImageDraw paints the folded sliver.
+    On a Hedmarken map (Mjøsa) 99.7% of the land part of the bottom row and
+    87% of the top row came out as lake, one row in 20% and 0%, and the lake
+    pass carved those rows down to the lake bed: a step of up to 34 m along
+    the map edge.
+    """
+
+    # Lake in the left 30% of the map, with an arm that runs east *below*
+    # the map, outside it, under the land.
+    LAKE_WITH_OUTSIDE_ARM = [
+        [-1.0, 1.5], [0.3, 1.5], [0.3, -0.2], [1.5, -0.2],
+        [1.5, -0.5], [-1.0, -0.5], [-1.0, 1.5],
+    ]
+
+    def _mask(self, ring):
+        geo = {"type": "FeatureCollection", "features": [{
+            "type": "Feature", "properties": {},
+            "geometry": {"type": "Polygon", "coordinates": [ring]},
+        }]}
+        return rasterize_features_to_mask(geo, W, H, BBOX)
+
+    def test_the_lake_inside_the_map_is_still_filled(self):
+        mask = self._mask(self.LAKE_WITH_OUTSIDE_ARM)
+        # Presence first: the strip of lake that is on the map, border included.
+        assert mask[50, 10] > 0
+        assert mask[H - 1, 10] > 0 and mask[0, 10] > 0
+        assert mask[50, 40] == 0
+
+    def test_the_arm_outside_the_map_does_not_fill_the_bottom_row(self):
+        mask = self._mask(self.LAKE_WITH_OUTSIDE_ARM)
+        land_part = mask[H - 1, 35:]
+        assert int((land_part > 0).sum()) == 0, (
+            f"{int((land_part > 0).sum())}/{land_part.size} land pixels of the "
+            f"bottom row were painted as lake: the outside arm was folded onto "
+            f"the border"
+        )
