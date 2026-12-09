@@ -159,8 +159,10 @@ RAIL_MAST = RailProp(
     "Prefabs/Structures/Infrastructure/Rail/Other/Catenary/Catenary_01_SingleNew.et",
     "173EC5AC86761994", "SCR_PowerPole", True)
 RAIL_MAST_SLOTS: tuple[tuple[float, float, float], ...] = ((-2.95, 7.62, -0.01), (-2.95, 5.91, -0.01))
-# The wire, as RER's own catenary generator (PG_Catenary_base.et) writes it.
-RAIL_WIRE_CLASS = "PowerlineEntity"
+# The wire: the base-game Powerline.et prefab like every vanilla wire (#365,
+# written by services/powerline_writer.py), with the catenary material RER's
+# own generator (PG_Catenary_base.et) uses. Cable ids start at this base.
+RAIL_WIRE_CABLE_ID_BASE = 0x5A1E000000000000
 RAIL_WIRE_MATERIAL = "{E04805CCCB109E42}Assets/Structures/Infrastructure/Power/Powerlines/data/Catenary_01_wire.emat"
 # Masts at most this far apart (RER's generator: ``m_fDistance 60``), and
 # closer on a curve: a straight wire between two masts may pass at most

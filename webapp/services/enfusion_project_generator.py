@@ -2424,7 +2424,8 @@ class EnfusionProjectGenerator:
                 inline_comment=f"Rail_{ent['line'] + 1:02d}_{n + 1:04d} | {label} | station {ent['s']:.0f} m",
                 extra_lines=[f" angles {ent['pitch']:.3f} {ent['yaw']:.3f} 0"],
             ).rstrip("\n"))
-        from config.rail_track import RAIL_MAST, RAIL_PORTAL, RAIL_WIRE_CLASS, RAIL_WIRE_MATERIAL
+        from config.rail_track import RAIL_MAST, RAIL_PORTAL, RAIL_WIRE_CABLE_ID_BASE, RAIL_WIRE_MATERIAL
+        from services.powerline_writer import wire_entity_text
 
         for prop, items, label in ((RAIL_PORTAL, portals, "Portal"), (RAIL_MAST, masts, "Mast")):
             for n, ent in enumerate(items):
@@ -2443,19 +2444,9 @@ class EnfusionProjectGenerator:
                 extra_lines=[f" angles {ent['pitch']:.3f} {ent['yaw']:.3f} 0"],
             ).rstrip("\n"))
         for n, w in enumerate(wires):
-            x, y, z = w["coords"]
-            body = [f"{RAIL_WIRE_CLASS} {{ // Wire_{w['line'] + 1:02d}_{n + 1:04d}",
-                    f" coords {x:.3f} {y:.3f} {z:.3f}",
-                    f' Material "{RAIL_WIRE_MATERIAL}"',
-                    " Cables {"]
-            for k, (a, b) in enumerate(w["cables"]):
-                cid = f"{0x5A1E000000000000 + (n << 4) + k:016X}"
-                body += [f'  Cable "{{{cid}}}" {{',
-                         f"   StartPoint {a[0]:.3f} {a[1]:.3f} {a[2]:.3f}",
-                         f"   EndPoint {b[0]:.3f} {b[1]:.3f} {b[2]:.3f}",
-                         "  }"]
-            body += [" }", "}"]
-            lines.append("\n".join(body))
+            lines.append(wire_entity_text(
+                f"Wire_{w['line'] + 1:02d}_{n + 1:04d}", w["coords"], w["cables"],
+                span=n, id_base=RAIL_WIRE_CABLE_ID_BASE, material=RAIL_WIRE_MATERIAL))
         self.rail_piece_count = len(entities)
         self.rer_entity_count = len(entities) + len(portals) + len(masts) + len(wires)
         return header + "\n".join(lines) + "\n"

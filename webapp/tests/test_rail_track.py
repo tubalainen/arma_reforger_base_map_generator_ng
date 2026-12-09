@@ -717,7 +717,11 @@ class TestPhase3Layer:
                            'Rail/Other/RailwayTunnelPortal/RailwayTunnelPortal.et"') == len(res["portals"])
         assert layer.count('SCR_PowerPole : "{173EC5AC86761994}Prefabs/Structures/Infrastructure/Rail/Other/'
                            'Catenary/Catenary_01_SingleNew.et"') == len(res["masts"])
-        assert layer.count("PowerlineEntity {") == len(res["wires"])
+        # Wires are instances of the base-game Powerline.et prefab, like every
+        # vanilla wire, never a bare entity (#365).
+        assert layer.count('PowerlineEntity : "{613763D114E7CD1C}Prefabs/WEGenerators/Powerline/'
+                           'Powerline.et" {') == len(res["wires"])
+        assert "PowerlineEntity {" not in layer
         assert layer.count("{E04805CCCB109E42}Assets/Structures/Infrastructure/Power/Powerlines/data/"
                            "Catenary_01_wire.emat") == len(res["wires"])
         # Portals and masts carry RELATIVE_Y: written at their height above the ground.
