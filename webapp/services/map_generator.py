@@ -105,6 +105,68 @@ def rail_track_requested(options) -> bool:
     return features.get("rail_track", True) is not False
 
 
+def power_lines_requested(options) -> bool:
+    """Does the run build the power lines (#361, "Power lines (base
+    game)")? Sent as ``options["features"]["power_lines"]``; missing counts
+    as yes, only an explicit ``False`` turns it off. Off, the lines are
+    still fetched (one merged query whatever the toggles say) but nothing
+    is placed and no forest is cut."""
+    features = options.get("features") if isinstance(options, dict) else None
+    if not isinstance(features, dict):
+        return True
+    return features.get("power_lines", True) is not False
+
+
+def powerlines_block(osm_data: dict, job, enfusion_gen=None) -> dict:
+    """The ``powerlines`` block of the metadata and the import manifest
+    (#361). ``{"detected": false, "fetched": true}`` states a map without
+    lines; ``fetched: false`` that the data was never had (the query
+    failed), which is not the same as none."""
+    fetched = "power" not in (getattr(job, "osm_unfetched", None) or set())
+    power = osm_data.get("power") or {}
+    ways = len(power.get("features") or [])
+    block = {"detected": bool(ways), "fetched": fetched, "source": "osm"}
+    if not ways:
+        return block
+    requested = power_lines_requested(getattr(job, "options", None))
+    block["ways"] = ways
+    block["option"] = "on" if requested else "off"
+    if requested and enfusion_gen is not None:
+        block.update(enfusion_gen.power_lines_block())
+    return block
+
+
+def power_lines_log(block: dict) -> tuple[Optional[str], Optional[str]]:
+    """``(success line, warning line)`` for the job log (#361)."""
+    if not block.get("detected") or block.get("option") != "on":
+        return None, None
+    if block.get("failed"):
+        return None, "Power lines: planning failed; no pole was placed (see the server log)"
+    poles = (block.get("poles") or {}).get("placed", 0)
+    if not poles:
+        return None, ("Power lines: OpenStreetMap has lines here, but none lies on the "
+                      "terrain, so none was placed")
+    lines = block.get("lines") or {}
+    km = sum(float(lines.get(k) or 0) for k in ("transmission_km", "distribution_km", "lv_km"))
+    wires = block.get("wires") or {}
+    ok = (f"Power lines: {poles} poles (base game), {km:.1f} km of line, "
+          f"{wires.get('spans', 0)} wire spans; {block.get('corridor_ha', 0)} ha "
+          "of forest corridor kept clear")
+    gaps = block.get("gaps") or {}
+    parts = []
+    if gaps.get("water"):
+        parts.append(f"{gaps['water']} break(s) over water")
+    if gaps.get("ground_clearance"):
+        parts.append(f"{gaps['ground_clearance']} span(s) low over the ground")
+    if gaps.get("too_long"):
+        parts.append(f"{gaps['too_long']} span(s) too long for one wire")
+    kept = (block.get("poles") or {}).get("blocked_kept", 0)
+    if kept:
+        parts.append(f"{kept} pole(s) left on a road, railway or building")
+    warn = ("Power lines: " + "; ".join(parts) + " (see import_manifest.json)") if parts else None
+    return ok, warn
+
+
 class MapGenerationJob:
     """Represents a map generation job with progress tracking."""
 
@@ -143,6 +205,8 @@ class MapGenerationJob:
         # category that could not be downloaded at all (services.degraded_run).
         # The job still completes, but must not look like a clean success.
         self.degradations: list[dict] = []
+        # #361: OSM categories whose query failed (not: came back empty).
+        self.osm_unfetched: set[str] = set()
 
     @property
     def current_step(self) -> str:
@@ -387,7 +451,7 @@ async def step_fetch_osm(
     """Step 3 (fallback): Fetch all features from OSM and save raw GeoJSON."""
     from services.osm_service import fetch_all_features
 
-    osm_data = _drop_empty_railways(await fetch_all_features(bbox, job, country))
+    osm_data = _drop_empty_power(_drop_empty_railways(await fetch_all_features(bbox, job, country)))
 
     for name, data in osm_data.items():
         with open(output_dir / f"osm_{name}.geojson", "w") as f:
@@ -408,6 +472,15 @@ def _drop_empty_railways(osm_data: dict) -> dict:
     railways = osm_data.get("railways")
     if railways is not None and not railways.get("features"):
         osm_data.pop("railways")
+    return osm_data
+
+
+def _drop_empty_power(osm_data: dict) -> dict:
+    """#361: the same rule for power lines: none fetched, no
+    ``osm_power.geojson`` and nothing downstream."""
+    power = osm_data.get("power")
+    if power is not None and not power.get("features"):
+        osm_data.pop("power")
     return osm_data
 
 
@@ -517,9 +590,9 @@ async def _fetch_features_sweden(
     # this costs one query slot rather than two competing ones (issue #168).
     # Single trees, tree rows and hedges (#316) are OSM everywhere: Marktäcke
     # maps areas only.
-    # Railways (#355) are OSM everywhere too.
+    # Railways (#355) and power lines (#361) are OSM everywhere too.
     osm_task = fetch_categories(
-        bbox, ["roads", "buildings", "trees", "railways"], job, overpass_endpoints
+        bbox, ["roads", "buildings", "trees", "railways", "power"], job, overpass_endpoints
     )
 
     lm_water, lm_land_cover, osm_features = await asyncio.gather(
@@ -534,6 +607,9 @@ async def _fetch_features_sweden(
         from services.degraded_run import mark_category_unavailable
         for _category in ("roads", "buildings"):
             mark_category_unavailable(job, _category)
+        from services.osm_service import note_unfetched
+        for _category in ("trees", "railways", "power"):
+            note_unfetched(job, _category)
         osm_features = {}
     osm_roads = osm_features.get("roads")
     osm_buildings = osm_features.get("buildings")
@@ -560,6 +636,12 @@ async def _fetch_features_sweden(
     if osm_rail and osm_rail.get("features"):
         result["railways"] = osm_rail
         sources["railways"] = osm_label
+
+    # --- Power lines (#361): OSM, and only when there are any ---
+    osm_power = osm_features.get("power")
+    if osm_power and osm_power.get("features"):
+        result["power"] = osm_power
+        sources["power"] = osm_label
 
     # --- Water: Lantmäteriet Hydrografi primary, OSM fallback ---
     if isinstance(lm_water, Exception) or lm_water is None:
@@ -2256,6 +2338,8 @@ async def _run_pipeline(job: MapGenerationJob):
             rail_features=road_osm_data.get("railways"),
             rail_track=rail_track,
             rail_crossings=_rail_crossings(road_osm_data) if rail_track else None,
+            power_features=osm_data.get("power"),
+            power_lines=power_lines_requested(job.options),
         )
         # generate_all is pure CPU + file IO (shapely unions, RDP, layer
         # writing) and used to run inline on the event loop. On a large map
@@ -2311,6 +2395,13 @@ async def _run_pipeline(job: MapGenerationJob):
                     "Enfusion Redux",
                     "warning",
                 )
+        # #361: the power lines written, or why none were.
+        metadata["powerlines"] = powerlines_block(osm_data, job, enfusion_gen)
+        power_ok, power_warn = power_lines_log(metadata["powerlines"])
+        if power_ok:
+            job.add_log(power_ok, "success")
+        if power_warn:
+            job.add_log(power_warn, "warning")
         with open(output_dir / "metadata.json", "w") as f:
             json.dump(metadata, f, indent=2)
 

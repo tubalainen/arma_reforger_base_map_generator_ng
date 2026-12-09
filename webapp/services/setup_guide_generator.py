@@ -1151,7 +1151,7 @@ Bohemia moved the files and kept the GUIDs, so both spellings resolve.)
    Bridges, tunnels, roads at the water's edge and the ground under
    buildings are left as they are. A wider prefab than the suggested
    one reaches past the levelled strip.
-{self._ditch_note()}{self._stream_crossing_note()}{self._railways_section()}
+{self._ditch_note()}{self._stream_crossing_note()}{self._railways_section()}{self._powerlines_section()}
 ### Step 5.2: {step}
 
 {self._road_build_steps()}
@@ -1548,6 +1548,84 @@ hedges keep {RAIL_CLEARANCE_LINE_M:g} m from a running line and
 bed.{ruin_line}{structure_line}{dropped_line}
 
 {self._rail_track_note(track, ruins)}
+"""
+
+    def _powerlines_section(self) -> str:
+        """#361, step 1: the power lines placed from OpenStreetMap, base game.
+        Empty on a map without lines, which gets the guide it always got."""
+        power = self.metadata.get("powerlines") or {}
+        if not power.get("detected"):
+            return ""
+        if power.get("option") == "off":
+            return f"""
+### Step 5.1c: Power lines (switched off)
+
+OpenStreetMap maps {power.get('ways', 0)} power line way(s) here, but **Power lines
+(base game)** was switched off for this run: no pole or wire was placed and the
+forests were not cut for them. Generate again with the option on to have them.
+"""
+        if power.get("failed"):
+            return """
+### Step 5.1c: Power lines (not placed)
+
+OpenStreetMap maps power lines here, but planning them failed, so none was placed.
+The server log has the reason.
+"""
+        poles = power.get("poles") or {}
+        placed = int(poles.get("placed") or 0)
+        if not placed:
+            return """
+### Step 5.1c: Power lines (none on the terrain)
+
+OpenStreetMap maps power lines near this area, but none lies on the terrain.
+"""
+        lines = power.get("lines") or {}
+        wires = power.get("wires") or {}
+        gaps = power.get("gaps") or {}
+        from config.power_lines import FAMILIES, SPAN_CAP_FACTOR
+
+        caps = ", ".join(
+            f"{name} {FAMILIES[key].max_span_m:g} m" for key, name in (
+                ("ehv", "pylons over 220 kV"), ("hv", "metal poles"),
+                ("distribution", "wooden poles"), ("lv", "low-voltage poles"))
+        )
+        gap_lines = []
+        if gaps.get("water"):
+            gap_lines.append(
+                f"* {gaps['water']} line(s) stop at the water's edge: a crossing too long for "
+                "one wire and no dry ground for a pole.")
+        if gaps.get("ground_clearance"):
+            gap_lines.append(
+                f"* {gaps['ground_clearance']} span(s) pass lower over the ground than a real "
+                "line would; look at them from street level.")
+        if poles.get("blocked_kept"):
+            gap_lines.append(
+                f"* {poles['blocked_kept']} pole(s) could not be moved off a road, railway or "
+                "building and stand on it: move them by hand.")
+        gaps_text = ("\n" + "\n".join(gap_lines) + "\n") if gap_lines else ""
+        return f"""
+### Step 5.1c: Power lines (base game)
+
+`powerlines.layer` holds **{placed}** poles and **{wires.get('spans', 0)}** wire
+spans along the power lines OpenStreetMap maps here
+({float(lines.get('transmission_km') or 0):g} km of transmission line,
+{float(lines.get('distribution_km') or 0):g} km of distribution and
+{float(lines.get('lv_km') or 0):g} km of low voltage). Everything is base game: no mod
+is needed.
+
+* {int(poles.get('from_osm') or 0)} poles stand on a tower or pole OpenStreetMap maps;
+  {int(poles.get('filled') or 0)} were added between them. No span is longer than
+  {SPAN_CAP_FACTOR:g} times what Bohemia's own lines use ({caps}).
+* {int(poles.get('moved') or 0)} poles were moved a few metres along their line to get
+  off a road, a railway, a building or water.
+* A cut {float(power.get('corridor_ha') or 0):g} ha in all runs through the forests under
+  the transmission and distribution lines.
+{gaps_text}
+The poles and wires are plain entities, not a generator: nothing rebuilds them.
+A pole can be moved, but its wires stay where they were: after moving one,
+delete the wires on either side of it and draw them again, or replace the line
+with one of Bohemia's `PG_PowerLine_*` generators
+(`Prefabs/WEGenerators/Powerline/`).
 """
 
     def _rail_track_note(self, track: dict, ruins: int = 0) -> str:

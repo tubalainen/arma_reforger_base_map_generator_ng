@@ -15,6 +15,7 @@ The generated ZIP package is organized into an Enfusion-ready project structure:
 | `*_vegetation.layer` | Enfusion layer | One closed `SplineShapeEntity` per forest polygon — drag a Forest Generator (`FG_*`) prefab onto each |
 | `*_water.layer` | Enfusion layer | One closed `SplineShapeEntity` per lake/pond/reservoir — drag a Lake Generator (`LG_*`) prefab onto each |
 | `*_railways.layer` | Enfusion layer | Rail Enfusion Redux track pieces chained along the main lines (#355 step 2), seated on the track bed, plus tunnel portals, catenary masts and wires on electrified lines, and ruined base-game track on disused lines (#357); only when something is written. The project depends on Rail Enfusion Redux only when a Rail Enfusion Redux object is written |
+| `*_powerlines.layer` | Enfusion layer | Base-game power poles (`SCR_PowerPole`, RELATIVE_Y, written at y 0 with `angleY`) and one vanilla `Powerline.et` wire per span, its cables running slot to slot, along the OpenStreetMap power lines (#361); only when a pole is written. No generator: nothing rebuilds them. No mod needed |
 | `*_buildings.layer` | Enfusion layer | One positioned `Building_*.et` prefab instance per OSM building (rotation-aligned to longest wall) — no spline wiring needed |
 | `*.conf` | Enfusion config | Mission configuration |
 | `*.meta` | Enfusion metadata | Resource metadata for each asset |
@@ -55,6 +56,7 @@ The generated ZIP package is organized into an Enfusion-ready project structure:
 | `osm_buildings.geojson` | GeoJSON | Raw OSM building footprints |
 | `osm_land_use.geojson` | GeoJSON | Raw OSM land use polygons |
 | `osm_railways.geojson` | GeoJSON | Raw OSM railway ways (only on a map with rail, #355) |
+| `osm_power.geojson` | GeoJSON | Raw OSM power lines (`power=line|minor_line`, overhead only), with `supports`: per vertex, whether OSM maps a tower or pole there (only on a map with lines, #361) |
 | `features.json` | JSON | Processed feature data (water, forests, buildings with metadata) |
 | `metadata.json` | JSON | Complete generation metadata + Enfusion import settings |
 
@@ -107,6 +109,17 @@ already knows. Notes for anyone writing such a tool:
   (one piece can carry a road and the cycleways beside it; `plates` counts the pieces), and
   `bridges` adds `max_joint_deg` and `max_error_m`: a run of bridge spans bends at its span
   joints to follow a curve, and a curve too tight for that is a `bridge_missed` gap.
+- **`powerlines` is always present** (#361). `{"detected": false}` on a map without power lines;
+  `fetched: false` when the OpenStreetMap query for them failed, so "none" was never known. On a
+  map with lines: `ways`, `option` (`off` when the sidebar's *Power lines (base game)* switch,
+  `features.power_lines`, was off: nothing placed, no forest cut), `lines` (km of transmission,
+  distribution and low voltage, and by pole family), `poles` (`placed`, `from_osm` on a mapped
+  tower or pole, `filled` between them, `moved` off a road, railway, building or water,
+  `dropped`, `blocked_kept`, `clearance_poles` added where a wire came too close to the ground,
+  `shared` where lines meet), `wires` (`spans`, `cables`, `longest_span_m`), `corridor_ha` (the
+  forest cut under the lines) and `gaps` (`water`: lines broken over water too wide for one
+  span; `ground_clearance`; `too_long`). No span is longer than 1.5 times the vanilla span of its
+  pole family.
 - `verification` holds plain post-import facts (face counts, tile counts, expected mask and spline
   counts) to compare against the imported world.
 

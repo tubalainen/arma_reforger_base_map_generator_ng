@@ -35,6 +35,8 @@ from config import (
     OVERPASS_REGIONAL_ENDPOINTS,
     overpass_planet_endpoints, overpass_status_url,
 )
+from config.power_lines import LINE_VALUES as POWER_LINE_VALUES
+from config.power_lines import SUPPORT_VALUES as POWER_SUPPORT_VALUES
 from config.railways import RAILWAY_VALUES
 from config.overpass_local import (
     LocalOverpassConfigError, local_countries, local_enabled, local_only,
@@ -113,6 +115,9 @@ _NATURAL_LANDUSE_VALUES = "beach|sand|bare_rock|scree|grassland|fell"
 # #355: the railways that get a bed. Razed, proposed and construction lines
 # are left out by the selector itself.
 _RAILWAY_VALUES = "|".join(RAILWAY_VALUES)
+# #361: overhead power lines, and the towers and poles that carry them.
+_POWER_LINE_VALUES = "|".join(POWER_LINE_VALUES)
+_POWER_SUPPORT_VALUES = "|".join(POWER_SUPPORT_VALUES)
 
 CATEGORY_SELECTORS: dict[str, list[str]] = {
     "roads": [
@@ -159,6 +164,12 @@ CATEGORY_SELECTORS: dict[str, list[str]] = {
     "railways": [
         f'way["railway"~"^({_RAILWAY_VALUES})$"];',
     ],
+    # #361: power lines with their supports. The nodes say which vertex of a
+    # line is a real tower or pole. Dropped like the railways when empty.
+    "power": [
+        f'way["power"~"^({_POWER_LINE_VALUES})$"];',
+        f'node["power"~"^({_POWER_SUPPORT_VALUES})$"];',
+    ],
 }
 
 ALL_CATEGORIES = tuple(CATEGORY_SELECTORS)
@@ -169,6 +180,8 @@ _LANDUSE_SET = set(_LANDUSE_VALUES.split("|"))
 _LEISURE_SET = set(_LEISURE_VALUES.split("|"))
 _NATURAL_LANDUSE_SET = set(_NATURAL_LANDUSE_VALUES.split("|"))
 _RAILWAY_SET = set(RAILWAY_VALUES)
+_POWER_LINE_SET = set(POWER_LINE_VALUES)
+_POWER_SUPPORT_SET = set(POWER_SUPPORT_VALUES)
 
 
 def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
@@ -229,6 +242,13 @@ def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
             and tags.get("railway", "") in _RAILWAY_SET
             and tags.get("highway", "") not in _ROAD_SET
         )
+
+    if category == "power":
+        if elem_type == "way":
+            return tags.get("power", "") in _POWER_LINE_SET
+        if elem_type == "node":
+            return tags.get("power", "") in _POWER_SUPPORT_SET
+        return False
 
     return False
 
@@ -1120,6 +1140,57 @@ def _process_rail_elements(elements: list) -> list:
     return features
 
 
+def _process_power_elements(elements: list) -> list:
+    """Overhead power lines (#361) as GeoJSON lines. ``supports`` holds, for
+    each vertex, whether OSM maps a tower, pole, portal or terminal there
+    (a node of the same response). Substation internals (``line=bay`` or
+    ``busbar``) and buried or submarine lines are left out here."""
+    from config.power_lines import EXCLUDED_LINE_TAGS, EXCLUDED_LOCATIONS
+
+    support_ids = {
+        elem["id"] for elem in elements
+        if elem.get("type") == "node"
+        and (elem.get("tags") or {}).get("power", "") in _POWER_SUPPORT_SET
+    }
+    features = []
+    for elem in elements:
+        if elem.get("type") != "way" or "geometry" not in elem:
+            continue
+        tags = elem.get("tags", {}) or {}
+        if tags.get("power", "") not in _POWER_LINE_SET:
+            continue
+        if tags.get("line", "") in EXCLUDED_LINE_TAGS:
+            continue
+        if tags.get("location", "") in EXCLUDED_LOCATIONS:
+            continue
+        geometry = elem["geometry"]
+        node_ids = elem.get("nodes") or []
+        coords = []
+        supports = []
+        for k, point in enumerate(geometry):
+            if not point or "lon" not in point or "lat" not in point:
+                continue
+            coords.append([point["lon"], point["lat"]])
+            supports.append(k < len(node_ids) and node_ids[k] in support_ids)
+        if len(coords) < 2:
+            continue
+        features.append({
+            "type": "Feature",
+            "geometry": {"type": "LineString", "coordinates": coords},
+            "properties": {
+                "osm_id": elem["id"],
+                "power": tags.get("power", ""),
+                "voltage": tags.get("voltage", ""),
+                "cables": tags.get("cables", ""),
+                "circuits": tags.get("circuits", ""),
+                "name": tags.get("name", ""),
+                "operator": tags.get("operator", ""),
+                "supports": supports,
+            },
+        })
+    return features
+
+
 # ---------------------------------------------------------------------------
 # Category plumbing
 # ---------------------------------------------------------------------------
@@ -1139,6 +1210,7 @@ def _processor(category: str, dropped: Optional[list] = None):
         "land_use": lambda els: _process_area_elements(els, "land_use", dropped),
         "trees": lambda els: _process_tree_elements(els),
         "railways": lambda els: _process_rail_elements(els),
+        "power": lambda els: _process_power_elements(els),
     }[category]
 
 
@@ -1151,6 +1223,7 @@ _CATEGORY_LOG = {
     "land_use": ("type", "land use features", "Land use", "areas"),
     "trees": ("type", "single trees, tree rows and hedges", "Trees", "features"),
     "railways": ("railway", "railway ways", "Railways", "ways"),
+    "power": ("power", "power line ways", "Power lines", "ways"),
 }
 
 
@@ -1322,8 +1395,22 @@ async def fetch_categories(
             if job:
                 job.add_log(f"Warning: Failed to fetch {category}: {e}", "warning")
             mark_category_unavailable(job, category)
+            note_unfetched(job, category)
             results[category] = _empty_fc()
     return results
+
+
+def note_unfetched(job, category: str) -> None:
+    """Record that ``category`` was never fetched (the query failed), as
+    against fetched and empty. The power-line block of the manifest says
+    ``fetched: false`` from this (#361)."""
+    if job is None:
+        return
+    unfetched = getattr(job, "osm_unfetched", None)
+    if not isinstance(unfetched, set):
+        unfetched = set()
+        setattr(job, "osm_unfetched", unfetched)
+    unfetched.add(category)
 
 
 async def fetch_all_features(bbox: dict, job=None, country: Optional[str] = None) -> dict:
@@ -1340,6 +1427,9 @@ async def fetch_all_features(bbox: dict, job=None, country: Optional[str] = None
     endpoints = await probe_overpass_mirrors(job, country)
 
     result = await fetch_categories(bbox, ALL_CATEGORIES, job, endpoints)
+    for category in ALL_CATEGORIES:
+        if result.get(category) is None:
+            note_unfetched(job, category)
     result = {category: result.get(category) or _empty_fc() for category in ALL_CATEGORIES}
 
     if job:
@@ -1350,7 +1440,8 @@ async def fetch_all_features(bbox: dict, job=None, country: Optional[str] = None
             f"{counts['forests']} forests, {counts['buildings']} buildings, "
             f"{counts['land_use']} land use areas, "
             f"{counts['trees']} single trees, tree rows and hedges"
-            + (f", {counts['railways']} railway ways" if counts.get("railways") else ""),
+            + (f", {counts['railways']} railway ways" if counts.get("railways") else "")
+            + (f", {counts['power']} power line ways" if counts.get("power") else ""),
             "success"
         )
 
