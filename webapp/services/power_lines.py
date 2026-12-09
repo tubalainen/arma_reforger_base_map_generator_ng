@@ -63,6 +63,10 @@ from config.power_lines import (
     KIOSK_LV,
     LV_01_POLE_JUNCTION,
     MINOR_LINE_SPAN_SPLIT_M,
+    NATIONAL_CROSS_DEG,
+    NATIONAL_GAP_BUFFER_M,
+    NATIONAL_JOIN_M,
+    NATIONAL_MIN_M,
     SHARED_POLE_M,
     STATION_110KV,
     STATION_CLEAR_M,
@@ -829,6 +833,135 @@ def _junctions(placed: list, removed: set, family_of: dict, conn: dict, groups: 
             groups[(pid, n)] = HV_03_JUNCTION_RIGHT if local_x >= 0 else HV_03_JUNCTION_LEFT
 
 
+def _is_national(props: dict) -> bool:
+    return bool(props.get("national_source"))
+
+
+def _crossing(piece, near_lines) -> bool:
+    """A piece of a national line inside the buffer that crosses the kept
+    line instead of running along it: it differs from the kept line's
+    direction there by more than ``NATIONAL_CROSS_DEG``."""
+    from shapely.geometry import Point
+
+    (x0, z0), (x1, z1) = piece.coords[0], piece.coords[-1]
+    if math.hypot(x1 - x0, z1 - z0) < 1e-6:
+        return False
+    mid = piece.interpolate(0.5, normalized=True)
+    best = min(near_lines, key=lambda g: g.distance(mid))
+    s = best.project(mid)
+    a = best.interpolate(max(0.0, s - 5.0))
+    c = best.interpolate(min(best.length, s + 5.0))
+    if Point(a.x, a.y).distance(Point(c.x, c.y)) < 1e-6:
+        return False
+    d1 = math.atan2(z1 - z0, x1 - x0)
+    d2 = math.atan2(c.y - a.y, c.x - a.x)
+    diff = abs((d1 - d2 + math.pi / 2) % math.pi - math.pi / 2)
+    return math.degrees(diff) > NATIONAL_CROSS_DEG
+
+
+def _gap_fill(ways: list, stats: dict, bounds=None) -> list:
+    """OSM wins (#370). A national way (``national_source`` set) is cut away
+    where it runs within ``NATIONAL_GAP_BUFFER_M`` of an OSM power line, or of
+    a national line already kept (NVE stores some lines twice, once per
+    circuit); longest line first. Where it only crosses a kept line it is
+    left whole. Pieces shorter than ``NATIONAL_MIN_M`` are dropped. A cut end
+    within ``NATIONAL_JOIN_M`` of a kept line's end is carried on to that end,
+    so the piece continues the line it was cut from; any other cut end stays
+    where it is."""
+    from shapely.geometry import LineString, Point
+    from shapely.ops import substring, unary_union
+
+    osm = [w for w in ways if not _is_national(w[0])]
+    national = [w for w in ways if _is_national(w[0]) and len(w[1]) >= 2]
+    if not national:
+        return ways
+    if bounds is not None:
+        # A national source answers with whole lines: only the map counts.
+        from shapely.geometry import box
+
+        area = box(0.0, 0.0, float(bounds[0]), float(bounds[1]))
+        clipped = []
+        for props, pts, sups in national:
+            sup_at = {(round(x, 2), round(z, 2)): bool(sp) for (x, z), sp in zip(pts, sups)}
+            inside = LineString(pts).intersection(area)
+            for g in getattr(inside, "geoms", [inside]):
+                if g.geom_type == "LineString" and not g.is_empty and g.length > 0:
+                    c = [tuple(v) for v in g.coords]
+                    clipped.append((props, c, [sup_at.get((round(x, 2), round(z, 2)), False) for x, z in c]))
+        national = clipped
+        if not national:
+            return osm
+    nat = stats["national"]
+    kept = [(LineString(pts), True) for _, pts, _ in osm if len(pts) >= 2]   # (line, is_osm)
+    out = list(osm)
+    for props, pts, sups in sorted(national, key=lambda w: -LineString(w[1]).length):
+        src = props.get("national_source")
+        by = nat.setdefault(src, {"ways": 0, "km": 0.0, "km_filled": 0.0,
+                                  "km_osm_has": 0.0, "km_duplicate": 0.0})
+        line = LineString(pts)
+        by["ways"] += 1
+        by["km"] += line.length / 1000.0
+        x0, z0, x1, z1 = line.bounds
+        m = NATIONAL_GAP_BUFFER_M
+        near = [(g, o) for g, o in kept
+                if g.bounds[0] <= x1 + m and g.bounds[2] >= x0 - m
+                and g.bounds[1] <= z1 + m and g.bounds[3] >= z0 - m]
+        cuts = []            # (s0, s1, is_osm) along the line
+        if near:
+            zone = unary_union([g for g, _ in near]).buffer(m)
+            inside = line.intersection(zone)
+            for piece in getattr(inside, "geoms", [inside]):
+                if piece.is_empty or piece.geom_type != "LineString" or piece.length < 1e-6:
+                    continue
+                if _crossing(piece, [g for g, _ in near]):
+                    continue
+                mid = piece.interpolate(0.5, normalized=True)
+                by_osm = min(near, key=lambda go: go[0].distance(mid))[1]
+                s0 = line.project(Point(piece.coords[0]))
+                s1 = line.project(Point(piece.coords[-1]))
+                cuts.append((min(s0, s1), max(s0, s1), by_osm))
+        cuts.sort()
+        spans, at = [], 0.0
+        for s0, s1, _ in cuts:
+            if s0 > at:
+                spans.append((at, s0))
+            at = max(at, s1)
+        if at < line.length:
+            spans.append((at, line.length))
+        sup_at = {(round(x, 2), round(z, 2)): bool(sp) for (x, z), sp in zip(pts, sups)}
+        ends = [pt for g, _ in kept for pt in (g.coords[0], g.coords[-1])]
+        filled = 0.0
+        for s0, s1 in spans:
+            g = substring(line, s0, s1)
+            if g.geom_type != "LineString" or g.length < NATIONAL_MIN_M:
+                continue
+            coords = [tuple(c) for c in g.coords]
+            psups = [sup_at.get((round(x, 2), round(z, 2)), False) for x, z in coords]
+            for first, cut_end in ((True, s0 > 1e-6), (False, s1 < line.length - 1e-6)):
+                if not cut_end:
+                    continue  # the line's own end
+                end = coords[0] if first else coords[-1]
+                to = min(ends, key=lambda e: math.dist(e, end), default=None)
+                if to is not None and math.dist(to, end) <= NATIONAL_JOIN_M:
+                    if first:
+                        coords.insert(0, tuple(to))
+                        psups.insert(0, False)
+                    else:
+                        coords.append(tuple(to))
+                        psups.append(False)
+            piece = LineString(coords)
+            filled += piece.length
+            kept.append((piece, False))
+            out.append((dict(props), coords, psups))
+        by["km_filled"] += filled / 1000.0
+        by["km_osm_has"] += sum(s1 - s0 for s0, s1, o in cuts if o) / 1000.0
+        by["km_duplicate"] += sum(s1 - s0 for s0, s1, o in cuts if not o) / 1000.0
+    for by in nat.values():
+        for k in ("km", "km_filled", "km_osm_has", "km_duplicate"):
+            by[k] = round(by[k], 2)
+    return out
+
+
 def _empty_stats() -> dict:
     return {
         "lines": 0,
@@ -843,6 +976,8 @@ def _empty_stats() -> dict:
         "transformers_mapped": 0,
         "junctions": {"distribution": 0, "lv": 0},
         "step_downs": {"end_pole": 0, "kiosk": 0, "substation": 0, "skipped": 0},
+        # Step 3 (#370): per national source, what it had and what it filled.
+        "national": {},
     }
 
 
@@ -863,6 +998,7 @@ def plan_power(features, transformer, heights, bounds, keep_out=None, water=None
     ways = _local_ways(features, transformer)
     # Invented feeders (#369, ``services.power_feeders``), already in metres.
     ways += [(dict(p), list(c), list(s)) for p, c, s in (extra_ways or [])]
+    ways = _gap_fill(ways, stats, bounds)
     subs, trafos = _local_stations(features, transformer)
     stats["substations"]["mapped"] = len(subs)
     stats["transformers_mapped"] = len(trafos)

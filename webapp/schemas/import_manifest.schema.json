@@ -342,6 +342,34 @@
         "detected": { "type": "boolean" },
         "fetched": { "type": "boolean" },
         "source": { "type": "string", "enum": ["osm"] },
+        "sources": {
+          "description": "#370: per source of line data, whether it was had. osm is always present; a national source (nve for Norway) appears on a map in its country. fetched false with a reason: the source failed and the map uses OSM alone.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["fetched"],
+            "properties": {
+              "fetched": { "type": "boolean" },
+              "reason": { "type": "string" },
+              "ways": { "type": "integer", "minimum": 0 },
+              "masts": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        "national": {
+          "description": "#370: per national source, the ways it had here and the km of them: in all, filled where OSM has no line within 30 m, dropped because OSM has the line, and dropped as the source's own duplicate (NVE stores some lines once per circuit).",
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "ways": { "type": "integer", "minimum": 0 },
+              "km": { "type": "number", "minimum": 0 },
+              "km_filled": { "type": "number", "minimum": 0 },
+              "km_osm_has": { "type": "number", "minimum": 0 },
+              "km_duplicate": { "type": "number", "minimum": 0 }
+            }
+          }
+        },
         "ways": { "type": "integer", "minimum": 0 },
         "option": { "type": "string", "enum": ["on", "off"] },
         "failed": { "type": "boolean" },

@@ -471,7 +471,8 @@ class TestBlock:
     def test_block_without_lines_and_unfetched(self):
         from services.map_generator import powerlines_block
 
-        assert powerlines_block({}, self._job()) == {"detected": False, "fetched": True, "source": "osm"}
+        assert powerlines_block({}, self._job()) == {"detected": False, "fetched": True, "source": "osm",
+                                                     "sources": {"osm": {"fetched": True}}}
         assert powerlines_block({}, self._job(unfetched=["power"]))["fetched"] is False
 
     def test_block_switched_off(self, transformer):
@@ -482,7 +483,8 @@ class TestBlock:
         assert power_lines_requested(job.options) is False
         assert power_lines_requested({}) is True
         block = powerlines_block({"power": fc}, job, _generator(transformer, fc, on=False))
-        assert block == {"detected": True, "fetched": True, "source": "osm", "ways": 1, "option": "off"}
+        assert block == {"detected": True, "fetched": True, "source": "osm", "ways": 1, "option": "off",
+                         "sources": {"osm": {"fetched": True}}}
         assert power_lines_log(block) == (None, None)
 
     def test_gaps_make_a_warning(self):
