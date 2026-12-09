@@ -2591,7 +2591,9 @@ class EnfusionProjectGenerator:
         w, d = self.terrain_width, self.terrain_depth
         for road in (self.road_data or {}).get("roads") or []:
             pts = road.get("spline_points") or []
-            if len(pts) < 2:
+            # No feeder follows a bridge (its poles would stand in the water)
+            # or a tunnel (over the hill instead).
+            if len(pts) < 2 or road.get("is_bridge") or road.get("is_tunnel"):
                 continue
             local = [self.transformer.wgs84_to_local(p["x"], p["y"]) for p in pts]
             half = float(road.get("built_width_m") or road.get("width_m") or 4.0) / 2.0

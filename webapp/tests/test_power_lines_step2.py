@@ -519,6 +519,13 @@ class TestFeederOption:
         block = off.power_lines_block()
         assert block["feeders"] == {"option": "off"} and block["lines"]["lv_km"] == 0
 
+    @pytest.mark.parametrize("flag", ["is_bridge", "is_tunnel"])
+    def test_no_feeder_follows_a_bridge_or_tunnel(self, transformer, flag):
+        gen = self._gen(transformer, True)
+        gen.road_data["roads"][0][flag] = True
+        gen._generate_powerlines_layer()
+        assert gen.power_lines_block()["feeders"]["fed"] == 0
+
     def test_the_guide_says_the_feeders_are_invented(self):
         text = TestLayerAndGuide()._guide({"feeders": {"option": "on", "fed": 3, "km": 2.4, "too_far": 1}})
         assert "3 village(s) got a low-voltage line" in text and "made up" in text
