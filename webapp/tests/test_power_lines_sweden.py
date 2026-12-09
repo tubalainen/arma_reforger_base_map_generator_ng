@@ -1,6 +1,6 @@
 """Power lines step 3, Sweden (#370): Lantmäteriet Topografi 50, bundled.
 
-``tools/build_topografi50_power.py`` reduces the Geotorget GeoPackage to
+``webapp/scripts/build_topografi50_power.py`` reduces the Geotorget GeoPackage to
 ``webapp/data/topografi50_power_lines.json.gz``; the runtime reads a map's
 box from that file. The build tests run on a GeoPackage made here to the
 documented schema (layer ledningslinje, objekttypnr, the standard geometry
@@ -19,8 +19,8 @@ import pytest
 from services import national_power as npw
 from services.lantmateriet import topografi_power as tp
 
-ROOT = Path(__file__).resolve().parents[2]
-_spec = importlib.util.spec_from_file_location("build_t50", ROOT / "tools" / "build_topografi50_power.py")
+WEBAPP = Path(__file__).resolve().parents[1]
+_spec = importlib.util.spec_from_file_location("build_t50", WEBAPP / "scripts" / "build_topografi50_power.py")
 build_t50 = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(build_t50)
 

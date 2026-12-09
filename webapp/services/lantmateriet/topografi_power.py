@@ -3,7 +3,7 @@
 Topografi 50 Nedladdning, vektor is CC0, but it is delivered only as a
 Geotorget order, which a free API account cannot read through an API. The
 theme file is therefore downloaded once by hand and reduced by
-``tools/build_topografi50_power.py`` to
+``webapp/scripts/build_topografi50_power.py`` to
 ``webapp/data/topografi50_power_lines.json.gz`` (provenance inside the file
 and in ``webapp/data/README.md``). No credentials, no network: a map reads
 its own box from that file.

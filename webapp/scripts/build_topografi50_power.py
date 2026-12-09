@@ -2,7 +2,7 @@
 
 Not part of the app. Run by hand when the source file is refreshed:
 
-    python tools/build_topografi50_power.py path/to/ledningar_sverige.gpkg \
+    python webapp/scripts/build_topografi50_power.py path/to/ledningar_sverige.gpkg \
         --version 2026.05 --downloaded 2026-12-09
 
 Input: ``ledningar_sverige.gpkg`` from "Topografi 50 Nedladdning, vektor"
@@ -33,7 +33,7 @@ from pathlib import Path
 
 KEEP = {1702: "Kraftledning stam", 1703: "Kraftledning region", 1704: "Kraftledning fördelning"}
 LAYER = "ledningslinje"
-OUT = Path(__file__).resolve().parent.parent / "webapp" / "data" / "topografi50_power_lines.json.gz"
+OUT = Path(__file__).resolve().parent.parent / "data" / "topografi50_power_lines.json.gz"
 _ENVELOPE = {0: 0, 1: 32, 2: 48, 3: 48, 4: 64}
 
 
@@ -111,7 +111,7 @@ def build(src: Path, version: str, downloaded: str) -> dict:
             "source_file": src.name, "source_srs": f"EPSG:{srs}",
             "kept": {str(k): v for k, v in KEEP.items()},
             "lines": counts, "skipped_objekttypnr": {str(k): v for k, v in sorted(skipped.items())},
-            "built_by": "tools/build_topografi50_power.py",
+            "built_by": "webapp/scripts/build_topografi50_power.py",
         },
         "crs": "EPSG:3006",
         "lines": lines,

@@ -21,5 +21,5 @@ Country features are matched on the `ISO_A2_EH` property (the "Egypt/Hala'ib"-co
 - **Used by:** `webapp/services/lantmateriet/topografi_power.py` — Swedish power lines where OpenStreetMap has none (#370).
 
 To refresh it, download `ledningar_sverige.gpkg` again from Geotorget and run
-`python tools/build_topografi50_power.py ledningar_sverige.gpkg --version <product version> --downloaded <YYYY-MM-DD>`.
+`python webapp/scripts/build_topografi50_power.py ledningar_sverige.gpkg --version <product version> --downloaded <YYYY-MM-DD>`.
 The script is deterministic: the same input gives the same bytes.
