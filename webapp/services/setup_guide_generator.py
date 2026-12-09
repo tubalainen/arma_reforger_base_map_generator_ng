@@ -1577,9 +1577,12 @@ bed.{ruin_line}{structure_line}{dropped_line}
             "Each piece sits on the bed, its far end raised or lowered with the grade."
         ]
         if crossings.get("laid"):
+            plates = int(crossings.get("plates") or 0)
             parts.append(
                 f"At {crossings['laid']} level crossing(s) the track drops to the piece with road "
-                "plates and rises again after it."
+                "plates and rises again after it"
+                + (f" ({plates} piece(s): a road and the cycleways beside it share one)."
+                   if plates and plates < int(crossings["laid"]) else ".")
             )
         missed = int(crossings.get("on_main_lines") or 0) - int(crossings.get("laid") or 0)
         if missed > 0:
@@ -1590,6 +1593,8 @@ bed.{ruin_line}{structure_line}{dropped_line}
                 f"{bridges.get('on_main_lines', 0)} bridge(s) OpenStreetMap marks on it"
                 + (f" and over {bridges['underpasses']} road(s) or stream(s) that pass under "
                    "the line without one." if bridges.get("underpasses") else ".")
+                + (f" On a curve the spans turn at their joints, by up to "
+                   f"{bridges['max_joint_deg']:g} degrees." if (bridges.get("max_joint_deg") or 0) >= 0.5 else "")
             )
         if track.get("tunnels"):
             placed = int((track.get("portals") or {}).get("placed") or 0)

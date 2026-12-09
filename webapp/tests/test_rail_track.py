@@ -20,7 +20,9 @@ import numpy as np
 import pytest
 
 from config.rail_track import (
+    RAIL_BRIDGE_MAX_JOINT_DEG,
     RAIL_CHAIN_MAX_ERROR_M,
+    RAIL_MAST_DECK_BELOW_RAIL_M,
     RAIL_PIECES,
     RAIL_TRACK_BED_WIDTH_M,
     RER_ADDON_GUID,
@@ -194,7 +196,7 @@ class TestChain:
         a = rt._local_to_world(piece, plate["yaw"], 0.0, plate["coords"], piece.start)[0]
         b = rt._local_to_world(piece, plate["yaw"], 0.0, plate["coords"], piece.end)[0]
         assert min(a, b) <= 1003.0 - 3.0 and max(a, b) >= 1003.0 + 3.0
-        assert out["summary"]["level_crossings"] == {"on_main_lines": 1, "laid": 1}
+        assert out["summary"]["level_crossings"] == {"on_main_lines": 1, "laid": 1, "plates": 1}
 
     def test_no_crossing_no_plates(self, transformer):
         out = _plan(transformer, _straight(transformer))
@@ -670,20 +672,33 @@ class TestCatenary:
             assert abs(math.dist(mid, centre) - radius) < 1.5 + 0.4 + 0.1
             assert math.dist((a[0], a[2]), (b[0], b[2])) <= 60.0 + 1e-6
 
-    def test_no_mast_inside_a_bridge_or_beside_the_plates(self, transformer):
-        west = _straight(transformer, x0=100.0, x1=900.0, electrified="contact_line")
-        bridge = _straight(transformer, x0=900.0, x1=1000.0, bridge="yes", electrified="contact_line")
-        east = _straight(transformer, x0=1000.0, x1=1900.0, electrified="contact_line")
+    def test_masts_on_the_deck_and_none_beside_the_plates(self, transformer):
+        """SE_60N_13E (v1.30.0) hung one 240 m wire over a run of six bridge
+        spans and a 75 m one over a crossing: no mast stood inside either.
+        Now a mast stands on the deck at every span joint, and in the middle
+        of each crossing ramp (#357)."""
+        west = _straight(transformer, x0=100.0, x1=700.0, electrified="contact_line")
+        bridge = _straight(transformer, x0=700.0, x1=900.0, bridge="yes", electrified="contact_line")
+        east = _straight(transformer, x0=900.0, x1=1900.0, electrified="contact_line")
         crossing = list(transformer.local_to_wgs84(1503.0, 1000.0))
-        out = _plan(transformer, west, bridge, east, crossings=[crossing])
+        valley = _ground(lambda x, z: np.where((x > 690.0) & (x < 910.0), 20.0, 40.0))
+        out = _plan(transformer, west, bridge, east, crossings=[crossing], ground=valley)
         spans = [e for e in out["entities"] if e["anchor"] == "bridge"]
+        assert len(spans) >= 5
         lo = min(min(e["start3"][0], e["end3"][0]) for e in spans)
         hi = max(max(e["start3"][0], e["end3"][0]) for e in spans)
+        on_deck = [m for m in out["masts"] if lo + 0.5 < m["coords"][0] < hi - 0.5]
+        assert len(on_deck) >= len(spans) - 1
+        for m in on_deck:
+            # On the deck, 20 m over the valley floor: not down in it.
+            assert m["coords"][1] - m["ground"] > 15.0
+            rail = next(e for e in spans if abs(e["start3"][0] - m["coords"][0]) < 0.5)
+            assert m["coords"][1] == pytest.approx(rail["start3"][1] - RAIL_MAST_DECK_BELOW_RAIL_M, abs=0.01)
         plate = next(e for e in out["entities"] if e["key"] == "crossing_25")
         p0, p1 = sorted((plate["start3"][0], plate["end3"][0]))
         for m in out["masts"]:
-            assert not lo + 0.5 < m["coords"][0] < hi - 0.5
             assert not p0 - 0.5 < m["coords"][0] < p1 + 0.5
+        assert out["summary"]["catenary"]["longest_span_m"] <= 60.0 + 1e-6
 
     def test_only_the_electrified_part_is_wired(self, transformer):
         wired = _straight(transformer, x0=100.0, x1=1000.0, electrified="contact_line")
@@ -844,5 +859,157 @@ class TestBeam:
         same pieces in another order) and none reached the plates' window."""
         crossing = list(transformer.local_to_wgs84(x, 1000.0))
         out = _plan(transformer, _straight(transformer), crossings=[crossing])
-        assert out["summary"]["level_crossings"] == {"on_main_lines": 1, "laid": 1}
+        assert out["summary"]["level_crossings"] == {"on_main_lines": 1, "laid": 1, "plates": 1}
         assert "crossing_missed" not in out["summary"]["gaps"]
+
+
+# ---------------------------------------------------------------------------
+# The owner's SE_60N_13E map (v1.30.0): a missed bridge, a crossing 12 m off
+# ---------------------------------------------------------------------------
+
+def _fixture_line(name):
+    data = json.loads((Path(__file__).parent / "fixtures" / name).read_text())
+    tl = rt.TrackLine(line=rt._Line(data["coords"]))
+    tl.bridges = [tuple(b) for b in data["bridges"]]
+    tl.tunnels = [tuple(b) for b in data.get("tunnels", [])]
+    tl.crossings = list(data["crossings"])
+    tl.electrified = [tuple(e) for e in data["electrified"]]
+    return tl
+
+
+def _se60_line():
+    return _fixture_line("rail_se60_line.json")
+
+
+class TestSE60:
+    """Varmlandsbanan on SE_60N_13E. v1.30.0 laid the Arvikavagen crossing at
+    a 7 degree wrong heading (4.8 / 8.3 / 11.9 m off the line), could lay
+    nothing after it, and dropped 487 m of track with the bridge over
+    Inlandsvagen: the beam had filled with states that had driven past the
+    crossing's window and could never lay it, and evicted those that had."""
+
+    def test_the_bridge_and_the_track_before_it_are_laid(self):
+        tl = _se60_line()
+        track = rt.chain_line(tl)
+        reasons = [r for _, _, r in track.gaps]
+        assert "bridge_missed" not in reasons and "crossing_missed" not in reasons
+        for s0, s1 in tl.bridges:
+            spans = [p for p in track.pieces if p.anchor == "bridge" and p.s1 > s0 and p.s0 < s1]
+            assert spans and min(p.s0 for p in spans) <= s0 and max(p.s1 for p in spans) >= s1
+        assert sum(p.s1 - p.s0 for p in track.pieces) > 5200.0        # v1.30.0: 4800
+
+    def test_the_crossing_is_on_the_line_and_carries_all_three_roads(self):
+        """Arvikavagen with a cycleway either side: three nodes in 14 m, one
+        plate. v1.30.0 kept only the first node as the anchor."""
+        tl = _se60_line()
+        track = rt.chain_line(tl)
+        plates = [p for p in track.pieces if p.key == "crossing_25"]
+        assert len(plates) == 1
+        assert all(plates[0].s0 <= c <= plates[0].s1 for c in tl.crossings)
+        for p in track.pieces:
+            if p.anchor:
+                assert p.error_m <= 2 * RAIL_CHAIN_MAX_ERROR_M
+
+
+class TestCrossingGroups:
+    def test_nodes_that_fit_on_one_plate_are_one_group(self):
+        assert rt.crossing_groups([100.0, 106.6, 113.8]) == [[100.0, 106.6, 113.8]]
+        assert rt.crossing_groups([100.0, 120.0]) == [[100.0], [120.0]]
+        assert rt.crossing_groups([300.0, 100.0]) == [[100.0], [300.0]]
+
+    def test_one_plate_for_a_road_and_its_cycleways(self, transformer):
+        nodes = [1000.0, 1006.6, 1013.8]
+        crossings = [list(transformer.local_to_wgs84(x, 1000.0)) for x in nodes]
+        out = _plan(transformer, _straight(transformer), crossings=crossings)
+        assert out["summary"]["level_crossings"] == {"on_main_lines": 3, "laid": 3, "plates": 1}
+        plate = next(e for e in out["entities"] if e["key"] == "crossing_25")
+        piece = RAIL_PIECES["crossing_25"]
+        xs = sorted(rt._local_to_world(piece, plate["yaw"], 0.0, plate["coords"], p)[0]
+                    for p in (piece.start, piece.end))
+        assert xs[0] <= nodes[0] and xs[1] >= nodes[-1]
+
+
+class TestBentBridges:
+    """The owner's choice for a bridge on a curve: the spans bend at their
+    joints (the piers) and follow the line. v1.30.0 laid them straight, and
+    Lillehammer had five spans up to 9.95 m off the line."""
+
+    def _curve(self, transformer, radius, a_bridge):
+        centre = (1000.0, 1000.0 + radius)
+        def pts(a0, a1):
+            return [(centre[0] + radius * math.sin(math.radians(a)), centre[1] - radius * math.cos(math.radians(a)))
+                    for a in np.linspace(a0, a1, max(2, int(abs(a1 - a0) / 0.5) + 1))]
+        span = min(math.degrees(900.0 / radius), 150.0)
+        return (_rail(transformer, pts(-span, -a_bridge)),
+                _rail(transformer, pts(-a_bridge, a_bridge), bridge="yes"),
+                _rail(transformer, pts(a_bridge, span)))
+
+    def test_a_bridge_on_a_curve_bends_and_stays_on_the_line(self, transformer):
+        radius = 900.0
+        half = math.degrees(100.0 / radius)                 # a 200 m bridge
+        out = _plan(transformer, *self._curve(transformer, radius, half))
+        spans = [e for e in out["entities"] if e["key"] == "bridge_40"]
+        assert len(spans) >= 5
+        assert max(e["error_m"] for e in spans) <= RAIL_CHAIN_MAX_ERROR_M
+        kinks = [abs(e["kink_deg"]) for e in spans]
+        assert max(kinks) <= RAIL_BRIDGE_MAX_JOINT_DEG + 1e-6 and sum(kinks) > 5.0
+        bridges = out["summary"]["bridges"]
+        assert bridges["max_joint_deg"] == pytest.approx(max(kinks), abs=0.01)
+        assert bridges["max_error_m"] == pytest.approx(max(e["error_m"] for e in spans), abs=0.01)
+        assert "bridge_missed" not in out["summary"]["gaps"]
+
+    def test_a_curve_too_tight_for_the_spans_is_a_gap(self, transformer):
+        """Fallback: 40 m spans on a 200 m radius need 11 degrees at each
+        pier. The run is not laid rather than laid metres off the line."""
+        radius = 200.0
+        half = math.degrees(60.0 / radius)
+        out = _plan(transformer, *self._curve(transformer, radius, half))
+        assert not [e for e in out["entities"] if e["key"] == "bridge_40"]
+        assert out["summary"]["gaps"].get("bridge_missed", 0) >= 1
+        for e in out["entities"]:
+            assert e["error_m"] <= 2 * RAIL_CHAIN_MAX_ERROR_M
+
+
+class TestDeadBeamBeforeAnAnchor:
+    def test_a_dead_end_far_before_a_bridge_does_not_skip_to_it(self, transformer):
+        """A corner no piece can turn, 600 m before a bridge. v1.30.0 called
+        it a missed bridge and dropped everything up to the bridge's far end;
+        it is a dead end, and the track carries on to the bridge."""
+        pts = [(float(x), 1000.0) for x in np.arange(100.0, 1001.0, 20.0)]
+        leg = [(1000.0, float(z)) for z in np.arange(980.0, 199.0, -20.0)]
+        before = _rail(transformer, pts + [p for p in leg if p[1] >= 400.0])
+        bridge = _rail(transformer, [(1000.0, 400.0), (1000.0, 340.0)], bridge="yes")
+        after = _rail(transformer, [(1000.0, 340.0), (1000.0, 200.0)])
+        out = _plan(transformer, before, bridge, after)
+        spans = [e for e in out["entities"] if e["key"] == "bridge_40"]
+        assert spans
+        assert "bridge_missed" not in out["summary"]["gaps"]
+        zs = [e["coords"][2] for e in out["entities"] if e["key"] != "bridge_40"]
+        assert any(450.0 < z < 900.0 for z in zs)            # the leg before the bridge
+
+
+class TestReferenceLines:
+    """The two Norwegian reference lines (#355, #357), chained without the
+    built ground (no underpasses). Lillehammer's Dovrebanen had five bridge
+    spans up to 9.95 m off the line in v1.30.0, and without the beam keeping
+    states for each anchor it still gets an off_line gap and a 1.8 m anchor."""
+
+    @pytest.mark.parametrize("name, km", [("rail_lillehammer_line.json", 7.9),
+                                          ("rail_raundalen_line.json", 3.85)])
+    def test_no_gap_but_the_tunnels_and_every_anchor_on_the_line(self, name, km):
+        tl = _fixture_line(name)
+        track = rt.chain_line(tl)
+        assert {r for _, _, r in track.gaps} <= {"tunnel"}
+        assert sum(p.s1 - p.s0 for p in track.pieces) / 1000.0 > km
+        for p in track.pieces:
+            assert p.error_m <= RAIL_CHAIN_MAX_ERROR_M
+            assert abs(p.kink_deg) <= RAIL_BRIDGE_MAX_JOINT_DEG + 1e-6
+        assert sum(p.key == "bridge_40" for p in track.pieces) >= (14 if "lille" in name else 2)
+
+    def test_the_beam_arrives_at_a_bridge_turned_along_it(self):
+        """A pier kink costs the beam like error, so it lays the track up to
+        a bridge already turned along it: on Lillehammer's 14 spans the mean
+        kink is 0.63 degrees (1.22 when kinks cost nothing)."""
+        track = rt.chain_line(_fixture_line("rail_lillehammer_line.json"))
+        kinks = [abs(p.kink_deg) for p in track.pieces if p.anchor == "bridge"]
+        assert len(kinks) >= 14 and sum(kinks) / len(kinks) < 0.9
