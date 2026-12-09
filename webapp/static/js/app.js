@@ -668,6 +668,8 @@ async function startGeneration() {
             rail_track: document.getElementById('opt-rail-track').checked,
             // #361: base-game power lines along the OSM lines.
             power_lines: document.getElementById('opt-power-lines').checked,
+            // #369: invented LV feeders to villages; off by default (D5).
+            power_feeders: document.getElementById('opt-power-feeders').checked,
         },
         // #309: "auto" = the country's default object pack (SFP Objects on
         // Swedish, Norwegian and Danish maps), "none" = base game only.

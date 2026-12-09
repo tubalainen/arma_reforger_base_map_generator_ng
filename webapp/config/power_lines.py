@@ -117,6 +117,102 @@ LV_01_POLE_END = PolePrefab(
     (-0.205, -1.645, -0.206), (0.352, 8.071, 0.31),
 )
 
+# --- Step 2 (#369): junction, step-down and substation prefabs -------------
+# Paths and GUIDs from the game rdb; slot groups from each .et
+# (m_aCableSlotGroups, with the cable type and connectivity); bounds measured
+# on Workbench 1.9.0.42 (plan §2.3). All are RELATIVE_Y: the pole classes
+# inherit 0x80403, and the kiosk and the 110 kV station came back at
+# 10 m + terrain when created at y 10.
+
+# Where three or more distribution lines meet. The SAME_LINE group is the
+# normal pole's (the line passes along local Z); the two OTHER_LINE groups
+# take branches leaving to local -X and +X.
+HV_03_POLE_JUNCTION = PolePrefab(
+    "HV_03_pole_junction", f"{_POWER}/PowerLine_HV_03/PowerLine_HV_03_pole_junction.et",
+    "616CB4661FC446AE", "SCR_JunctionPowerPole",
+    ((-1.387, 9.036, 0.0), (-0.002, 10.891, 0.0), (1.353, 9.081, 0.054)),
+    (-1.462, -1.66, -1.169), (1.429, 11.02, 1.269),
+)
+HV_03_JUNCTION_LEFT: tuple[Slot, ...] = ((-0.825, 7.317, -1.079), (-0.825, 7.357, 0.0), (-0.795, 7.397, 1.122))
+HV_03_JUNCTION_RIGHT: tuple[Slot, ...] = ((1.135, 7.21, 1.171), (1.135, 7.322, -0.018), (1.135, 7.297, -1.005))
+# A distribution line ending where a low-voltage line starts: the end pole's
+# three HV slots (to its +Z, so it faces its line) and one LV slot behind.
+HV_03_POLE_END_STEP_DOWN = PolePrefab(
+    "HV_03_pole_end_step_down", f"{_POWER}/PowerLine_HV_03/PowerLine_HV_03_pole_end_step_down.et",
+    "B21943E3EF11015C", "SCR_JunctionPowerPole",
+    ((-1.409, 8.808, 1.108), (0.0, 8.808, 1.108), (1.379, 8.808, 1.108)),
+    (-1.514, -0.683, -1.568), (1.488, 9.032, 1.44),
+)
+HV_03_STEP_DOWN_LV: tuple[Slot, ...] = ((-0.488, 8.98, -1.515),)
+# Where three or more low-voltage lines meet: one slot takes them all.
+LV_01_POLE_JUNCTION = PolePrefab(
+    "PowerLine_01_pole_small_hook_junction",
+    f"{_POWER}/PowerLine_01/PowerLine_01_pole_small_hook_junction.et",
+    "69E72A5198467474", "SCR_JunctionPowerPole",
+    ((0.0, 7.8, 0.0),),
+    (-0.205, -1.645, -0.206), (0.352, 8.071, 0.203),
+)
+
+_STATIONS = "Prefabs/Structures/Infrastructure/Power"
+# The kiosk transformer: a distribution line in on its +Z face (the upper row
+# of its six HV slots), out again on its -Z face (OTHER_LINE), and one LV
+# slot on the -Z face. A substation at a distribution line's end, and the
+# step-down where a low-voltage line leaves a distribution line that goes on.
+KIOSK = PolePrefab(
+    "TransformerSubstation_01", f"{_STATIONS}/TransformerSubstation_01/TransformerSubstation_01.et",
+    "A54F6416C3A6A4D7", "SCR_DestructibleBuildingEntity",
+    ((-0.352, 6.661, 2.25), (0.293, 6.66, 2.25), (0.78, 6.682, 2.264)),
+    (-1.931, -3.0, -2.292), (2.161, 8.211, 2.328),
+)
+KIOSK_HV_OUT: tuple[Slot, ...] = ((-0.618, 6.029, -2.21), (-0.26, 6.01, -2.21), (0.276, 5.979, -2.221))
+KIOSK_LV: tuple[Slot, ...] = ((0.27, 5.999, -2.22),)
+# The 110 kV yard: three EHV slots on its gantry at the -Z edge, 10.15 m up.
+# Where a transmission line ends at a substation.
+STATION_110KV = PolePrefab(
+    "TransformerStation110kV_E_01_simple_v1",
+    f"{_STATIONS}/TransformerStation110kV_E_01/TransformerStation110kV_E_01_simple_v1.et",
+    "BE3D31D8919CA073", "SCR_DestructibleBuildingEntity",
+    ((-3.5, 10.15, -11.65), (0.1, 10.15, -11.65), (3.52, 10.15, -11.65)),
+    (-6.444, -1.33, -11.734), (6.558, 16.262, 9.736),
+)
+
+# A line end this close to a substation's fence (or to a substation node)
+# ends at the substation.
+SUBSTATION_SNAP_M = 15.0
+SUBSTATION_NODE_SNAP_M = 30.0
+# A second transmission line into a substation that already has its 110 kV
+# yard reaches the same gantry only if it comes in within this angle of the
+# gantry's facing; otherwise it ends on its own pole outside the yard.
+STATION_SHARED_MAX_DEG = 60.0
+# Poles of a line ending at a station are dropped inside the station's
+# footprint grown by this.
+STATION_CLEAR_M = 2.0
+# A low-voltage line end this close to a distribution pole steps down there.
+STEP_DOWN_SNAP_M = 5.0
+
+# --- Step 2 (#369): invented low-voltage feeders, owner decision D5 = A ----
+# Off by default (``features.power_feeders``). Villages only: a cluster of
+# buildings no mapped line serves gets one low-voltage line along the roads
+# from the nearest distribution pole or kiosk. Nothing at high voltage is
+# ever invented, and no wire goes to a house.
+
+@dataclass(frozen=True)
+class FeederRules:
+    min_buildings: int = 5          # a village has this many buildings or more
+    link_m: float = 60.0            # ...each within this of another in it
+    served_m: float = 150.0         # a wire this close to any of them serves it
+    max_road_m: float = 2000.0      # the feed point at most this far by road
+    reach_m: float = 40.0           # a road point this close to a source is fed from it
+    road_offset_m: float = 4.0      # poles this far beyond the road's edge
+    densify_m: float = 20.0         # road graph step (sources near a long edge)
+    voltage: str = "400"            # what the invented line is tagged
+    skip_highways: tuple[str, ...] = (
+        "footway", "path", "cycleway", "steps", "pedestrian", "bridleway", "corridor",
+    )
+
+
+FEEDERS = FeederRules()
+
 _WIRE = "Assets/Structures/Infrastructure/Power/Powerlines/data"
 EHV_WIRE = f"{{AA7D53B131495BB1}}{_WIRE}/EHV_powerline_wire.emat"
 HV_02_WIRE = f"{{65F9E303C0BAB226}}{_WIRE}/HV_02_powerline_wire.emat"
@@ -185,6 +281,10 @@ CLEARANCE_MAX_EXTRA = 3
 # OSM values.
 LINE_VALUES = ("line", "minor_line")
 SUPPORT_VALUES = ("tower", "pole", "portal", "terminal")
+# Step 2 (#369): where lines end or step down. A substation is a closed way
+# (its fence) or a node; a transformer is a node, usually on a pole.
+SUBSTATION_VALUE = "substation"
+TRANSFORMER_VALUE = "transformer"
 # `line=*` sub-tags that are substation internals, not a line.
 EXCLUDED_LINE_TAGS = ("bay", "busbar")
 EXCLUDED_LOCATIONS = ("underground", "underwater")

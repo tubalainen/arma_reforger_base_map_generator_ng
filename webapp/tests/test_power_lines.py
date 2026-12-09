@@ -18,6 +18,7 @@ from config.power_lines import (
     HV_02_POLE,
     HV_03_POLE,
     HV_03_POLE_END,
+    HV_03_POLE_JUNCTION,
     LV_01_POLE,
 )
 from config.powerline import POWERLINE_WIRE_GUID, POWERLINE_WIRE_PATH
@@ -96,9 +97,13 @@ class TestOsm:
             {"type": "node", "id": 2, "tags": {"power": "tower"}},
             {"type": "node", "id": 3, "tags": {"power": "substation"}},
             {"type": "way", "id": 4, "tags": {"power": "cable"}},
+            {"type": "way", "id": 5, "tags": {"power": "substation"}},
+            {"type": "node", "id": 6, "tags": {"power": "transformer"}},
+            {"type": "node", "id": 7, "tags": {"power": "switch"}},
         ]
         got = split_elements_by_category(els, ["power"])["power"]
-        assert [e["id"] for e in got] == [1, 2]
+        # #369: substations (nodes and fences) and transformers come along.
+        assert [e["id"] for e in got] == [1, 2, 3, 5, 6]
 
     def test_supports_follow_the_node_ids(self):
         from services.osm_service import _process_power_elements
@@ -258,8 +263,11 @@ class TestEnds:
         r = _plan(transformer, flat, a, b)
         at = [p for p in r["poles"] if _close((p["coords"][0], p["coords"][2]), (600.0, 1000.0), 3.0)]
         assert len(at) == 1 and r["stats"]["shared"] == 1
-        # The line passing through keeps its normal pole there.
-        assert at[0]["prefab"] is HV_03_POLE
+        # Three directions meet there: a junction pole (#369), the passing
+        # line along its local Z.
+        assert at[0]["prefab"] is HV_03_POLE_JUNCTION
+        assert r["stats"]["junctions"]["distribution"] == 1
+        assert min(abs(at[0]["yaw"] - 90.0), abs(at[0]["yaw"] - 270.0)) < 1.0
 
 
 class TestWires:

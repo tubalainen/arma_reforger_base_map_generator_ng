@@ -1603,6 +1603,44 @@ OpenStreetMap maps power lines near this area, but none lies on the terrain.
                 f"* {poles['blocked_kept']} pole(s) could not be moved off a road, railway or "
                 "building and stand on it: move them by hand.")
         gaps_text = ("\n" + "\n".join(gap_lines) + "\n") if gap_lines else ""
+        # Step 2 (#369): stations, junctions and step-downs.
+        subs = power.get("substations") or {}
+        junctions = power.get("junctions") or {}
+        steps = power.get("step_downs") or {}
+        extra = []
+        n_yard, n_kiosk = int(subs.get("stations_110kv") or 0), int(subs.get("kiosks") or 0)
+        if n_yard or n_kiosk:
+            extra.append(
+                f"* {n_yard + n_kiosk} substation(s) got a station: {n_yard} 110 kV yard(s) "
+                f"where a transmission line ends and {n_kiosk} transformer kiosk(s) where a "
+                f"distribution line ends; {int(subs.get('lines_connected') or 0)} line end(s) "
+                "are wired to them. A yard on a slope may show a gap under one side: level "
+                "the ground under it, or move it.")
+        if subs.get("blocked"):
+            extra.append(
+                f"* {subs['blocked']} substation(s) got no station because one would stand "
+                "on a road or building; their lines end on a pole.")
+        n_junction = int(junctions.get("distribution") or 0) + int(junctions.get("lv") or 0)
+        if n_junction:
+            extra.append(f"* {n_junction} junction pole(s) stand where three or more lines meet.")
+        n_step = sum(int(steps.get(k) or 0) for k in ("end_pole", "kiosk", "substation"))
+        if n_step:
+            extra.append(
+                f"* {n_step} low-voltage line(s) are fed from the distribution line they start "
+                f"at: {int(steps.get('end_pole') or 0)} from a step-down end pole, "
+                f"{int(steps.get('kiosk') or 0)} from a kiosk the line passes through, "
+                f"{int(steps.get('substation') or 0)} from a substation's kiosk.")
+        feeders = power.get("feeders") or {}
+        if feeders.get("option") == "on":
+            fed = int(feeders.get("fed") or 0)
+            extra.append(
+                f"* **Invented feeders:** {fed} village(s) got a low-voltage line "
+                f"({float(feeders.get('km') or 0):g} km in all) along the roads from the nearest "
+                "distribution line. OpenStreetMap maps no line there: they were made up because "
+                "the option was on. "
+                f"{int(feeders.get('too_far') or 0)} village(s) had no distribution line within "
+                "2 km by road and got none.")
+        extra_text = ("\n".join(extra) + "\n") if extra else ""
         return f"""
 ### Step 5.1c: Power lines (base game)
 
@@ -1620,7 +1658,7 @@ is needed.
   off a road, a railway, a building or water.
 * A cut {float(power.get('corridor_ha') or 0):g} ha in all runs through the forests under
   the transmission and distribution lines.
-{gaps_text}
+{extra_text}{gaps_text}
 The poles and wires are plain entities, not a generator: nothing rebuilds them.
 A pole can be moved, but its wires stay where they were: after moving one,
 delete the wires on either side of it and draw them again, or replace the line
