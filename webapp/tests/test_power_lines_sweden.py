@@ -128,6 +128,37 @@ class TestBuild:
         with pytest.raises(SystemExit):
             _built(tmp_path / "b", table="vaglinje")
 
+    def _uttag(self, tmp_path, count):
+        u = tmp_path / "uttag.json"
+        u.write_text(json.dumps({"type": "FeatureCollection", "features": [
+            {"type": "Feature", "properties": {"orderidentitet": "SECRET-ORDER-ID", "filnamn": "hojd.zip",
+                                               "statistik": [{"tabellnamn": "x", "antalObjekt": 1}]}},
+            {"type": "Feature", "properties": {"orderidentitet": "SECRET-ORDER-ID", "filnamn": "ledningar_sverige.zip",
+                                               "statistik": [{"tabellnamn": "ledningslinje", "antalObjekt": count},
+                                                             {"tabellnamn": "transformatoromrade", "antalObjekt": 7}]}},
+        ]}), encoding="utf-8")
+        return u
+
+    def test_the_extract_counts_are_recorded_without_the_order(self, tmp_path):
+        src = tmp_path / "l.gpkg"
+        _gpkg(src, ROWS)
+        out = tmp_path / "t50.json.gz"
+        build_t50.main([str(src), "--version", "2026.05", "--downloaded", "2026-12-09", "--file-date",
+                        "2026-10-16", "--uttag", str(self._uttag(tmp_path, len(ROWS))), "--out", str(out)])
+        raw = gzip.decompress(out.read_bytes()).decode("utf-8")
+        p = json.loads(raw)["provenance"]
+        assert p["extract"] == {"file": "ledningar_sverige.zip",
+                                "tables": {"ledningslinje": 5, "transformatoromrade": 7}}
+        assert p["file_date"] == "2026-10-16" and p["source_rows"] == 5
+        assert "SECRET-ORDER-ID" not in raw and "orderidentitet" not in raw
+
+    def test_a_count_that_does_not_match_the_extract_fails(self, tmp_path):
+        src = tmp_path / "l.gpkg"
+        _gpkg(src, ROWS)
+        with pytest.raises(SystemExit):
+            build_t50.main([str(src), "--version", "2026.05", "--downloaded", "2026-12-09",
+                            "--uttag", str(self._uttag(tmp_path, 99)), "--out", str(tmp_path / "o.json.gz")])
+
     def test_header_envelopes(self):
         from shapely.geometry import LineString
         g = LineString([(0, 0), (10, 5)])
@@ -322,6 +353,7 @@ class TestBundle:
         assert tp.DATA.is_file()
         p = tp.load()["provenance"]
         assert p["version"] == "2026.05" and p["licence"] == "CC0 1.0" and p["downloaded"]
+        assert p["file_date"] and p["extract"]["tables"]["ledningslinje"] == p["source_rows"]
         assert set(p["lines"]) == {"Kraftledning stam", "Kraftledning region", "Kraftledning fördelning"}
         assert tp.DATA.stat().st_size < 10 * 1024 * 1024
 

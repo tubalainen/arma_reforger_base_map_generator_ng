@@ -3,7 +3,7 @@
 Not part of the app. Run by hand when the source file is refreshed:
 
     python webapp/scripts/build_topografi50_power.py path/to/ledningar_sverige.gpkg \
-        --version 2026.05 --downloaded 2026-12-09
+        --version 2026.05 --downloaded 2026-12-09 --file-date 2026-10-16         --uttag path/to/uttag.json
 
 Input: ``ledningar_sverige.gpkg`` from "Topografi 50 Nedladdning, vektor"
 (Geotorget, CC0), whole of Sweden, any SWEREF 99 CRS. The script reads the
@@ -64,7 +64,21 @@ def find_layer(con) -> tuple[str, str, int]:
     raise SystemExit(f"no {LAYER} layer; layers: {[r[0] for r in rows]}")
 
 
-def build(src: Path, version: str, downloaded: str) -> dict:
+def extract_counts(uttag: Path) -> dict:
+    """``{"file": ..., "tables": {name: count}}`` for the ledningar file from
+    the order's ``uttag.json``. Only the file name and the counts are read:
+    never the order identity."""
+    data = json.loads(Path(uttag).read_text(encoding="utf-8"))
+    for f in data.get("features") or []:
+        p = f.get("properties") or {}
+        name = str(p.get("filnamn", ""))
+        if name.lower().startswith("ledningar"):
+            return {"file": name,
+                    "tables": {str(t["tabellnamn"]): int(t["antalObjekt"]) for t in p.get("statistik") or []}}
+    raise SystemExit("uttag.json has no ledningar file")
+
+
+def build(src: Path, version: str, downloaded: str, file_date: str = "", uttag: Path = None) -> dict:
     from pyproj import Transformer
 
     con = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
@@ -74,6 +88,7 @@ def build(src: Path, version: str, downloaded: str) -> dict:
         cols = {r[1].lower(): r[1] for r in con.execute(f'PRAGMA table_info("{table}")')}
         if "objekttypnr" not in cols:
             raise SystemExit(f"{table} has no objekttypnr column; columns: {sorted(cols)}")
+        rows = con.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0]
         lines, skipped = [], {}
         for blob, nr in con.execute(
                 f'SELECT "{col}", "{cols["objekttypnr"]}" FROM "{table}" ORDER BY rowid'):
@@ -99,6 +114,12 @@ def build(src: Path, version: str, downloaded: str) -> dict:
                 lines.append(row)
     finally:
         con.close()
+    extract = None
+    if uttag is not None:
+        extract = extract_counts(uttag)
+        want = extract["tables"].get(LAYER)
+        if want != rows:
+            raise SystemExit(f"uttag.json says {LAYER} has {want} rows, the GeoPackage has {rows}")
     counts = {}
     for row in lines:
         counts[KEEP[row[0]]] = counts.get(KEEP[row[0]], 0) + 1
@@ -106,7 +127,8 @@ def build(src: Path, version: str, downloaded: str) -> dict:
         "provenance": {
             "product": "Topografi 50 Nedladdning, vektor (Lantmäteriet)",
             "theme": "Ledningar", "layer": LAYER,
-            "version": version, "downloaded": downloaded,
+            "version": version, "downloaded": downloaded, "file_date": file_date,
+            "source_rows": rows, "extract": extract,
             "licence": "CC0 1.0",
             "source_file": src.name, "source_srs": f"EPSG:{srs}",
             "kept": {str(k): v for k, v in KEEP.items()},
@@ -123,9 +145,12 @@ def main(argv=None) -> int:
     ap.add_argument("gpkg", type=Path)
     ap.add_argument("--version", required=True, help="product version, e.g. 2026.05")
     ap.add_argument("--downloaded", required=True, help="download date, YYYY-MM-DD")
+    ap.add_argument("--file-date", default="", help="the delivered file's own date, YYYY-MM-DD")
+    ap.add_argument("--uttag", type=Path, help="the order's uttag.json: checks the row count and "
+                    "records the extract's table counts (never its order identity)")
     ap.add_argument("--out", type=Path, default=OUT)
     a = ap.parse_args(argv)
-    data = build(a.gpkg, a.version, a.downloaded)
+    data = build(a.gpkg, a.version, a.downloaded, a.file_date, a.uttag)
     raw = json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     a.out.parent.mkdir(parents=True, exist_ok=True)
     with open(a.out, "wb") as f:

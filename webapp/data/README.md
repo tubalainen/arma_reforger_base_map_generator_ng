@@ -14,12 +14,13 @@ Country features are matched on the `ISO_A2_EH` property (the "Egypt/Hala'ib"-co
 ## `topografi50_power_lines.json.gz`
 
 - **Dataset:** Lantmäteriet — Topografi 50 Nedladdning, vektor, theme Ledningar, layer `ledningslinje`
-- **Version:** 2026.05 (download date recorded inside the file, `provenance.downloaded`)
+- **Version:** 2026.05. The file `ledningar_sverige.gpkg` is dated 2026-10-16 and was downloaded 2026-12-09. The extract's `uttag.json` lists `ledningslinje` 13,220 rows (it matches the GeoPackage), `transformatoromrade` 563 and `transformatoromradespunkt` 2,581, whole Sweden, EPSG:3006. All of this is also inside the file (`provenance`).
 - **Source:** https://geotorget.lantmateriet.se/geodataprodukter/topografi-50-nedladdning-vektor (a free Geotorget order, Sverige, GeoPackage, downloaded by hand from the web)
 - **Licence:** CC0 1.0
 - **Kept:** objekttypnr 1702 Kraftledning stam, 1703 Kraftledning region, 1704 Kraftledning fördelning (mountain area only); everything else, and every other attribute, is dropped. Coordinates are whole metres in EPSG:3006.
 - **Used by:** `webapp/services/lantmateriet/topografi_power.py` — Swedish power lines where OpenStreetMap has none (#370).
 
 To refresh it, download `ledningar_sverige.gpkg` again from Geotorget and run
-`python webapp/scripts/build_topografi50_power.py ledningar_sverige.gpkg --version <product version> --downloaded <YYYY-MM-DD>`.
+`python webapp/scripts/build_topografi50_power.py ledningar_sverige.gpkg --version <product version> --downloaded <YYYY-MM-DD> --file-date <the gpkg's date> --uttag uttag.json`.
+`--uttag` checks the row count and copies only the file name and table counts. The order's identity is never read into the output.
 The script is deterministic: the same input gives the same bytes.
