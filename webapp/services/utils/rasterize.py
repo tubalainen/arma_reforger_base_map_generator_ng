@@ -21,6 +21,8 @@ from __future__ import annotations
 
 from typing import Callable
 
+import math
+
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw
 from scipy import ndimage
@@ -296,8 +298,8 @@ def _clip_polyline(
 ) -> list[list[tuple[int, int]]]:
     """Split a polyline into the pieces that lie inside the raster.
 
-    ``_coords_to_pixels`` **clamps** out-of-range vertices onto the raster
-    edge. For a filled polygon that is harmless, but for a line it is not: a
+    Clamping out-of-range vertices onto the raster edge is wrong for a
+    line (and, it turned out, for a polygon too; see ``_coords_to_pixels``): a
     road that leaves the map and runs two kilometres past it has every outside
     vertex collapsed onto the border, and ImageDraw then joins them into a
     solid road drawn *along* the map edge. On a generated Swedish map that
@@ -368,14 +370,23 @@ def _coords_to_pixels(
     width: int,
     height: int,
 ) -> list[tuple[int, int]]:
-    """Convert geographic coordinates to pixel coordinates."""
+    """Convert geographic coordinates to pixel coordinates, *not* clamped.
+
+    A vertex outside the raster keeps its real (floored) position, and
+    ImageDraw clips the fill at the image edge. Clamping it onto the border
+    instead folded every stretch of outline that runs outside the map onto
+    the edge row, and ImageDraw painted that folded sliver: a lake assembled
+    whole (#318) whose shore runs on past the map filled the land part of the
+    edge row, and the lake pass carved that row down to the lake bed. On a
+    Hedmarken map (Mjøsa) that was a step of up to 34 m along two map edges.
+    Inside the raster ``floor`` equals the ``int`` truncation used before, so
+    every in-range vertex lands on the same pixel as it always did.
+    """
     pixels = []
     for coord in coords:
         if isinstance(coord, (list, tuple)) and len(coord) >= 2:
             lng, lat = float(coord[0]), float(coord[1])
-            px = int((lng - west) / lng_range * width)
-            py = int((north - lat) / lat_range * height)
-            px = max(0, min(width - 1, px))
-            py = max(0, min(height - 1, py))
+            px = math.floor((lng - west) / lng_range * width)
+            py = math.floor((north - lat) / lat_range * height)
             pixels.append((px, py))
     return pixels
