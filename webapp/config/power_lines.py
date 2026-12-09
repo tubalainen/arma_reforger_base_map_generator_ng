@@ -250,6 +250,9 @@ TOPOGRAFI_TYPES = {
 # The ledningar GeoPackage of a whole-Sweden order is a few MB; refuse a
 # delivery file far beyond that.
 TOPOGRAFI_MAX_BYTES = 500 * 1024 * 1024
+# The whole fetch (delivery check, download once per delivery, read) may
+# take this long before the map goes on with OSM alone.
+TOPOGRAFI_TIMEOUT_S = 600.0
 
 _WIRE = "Assets/Structures/Infrastructure/Power/Powerlines/data"
 EHV_WIRE = f"{{AA7D53B131495BB1}}{_WIRE}/EHV_powerline_wire.emat"

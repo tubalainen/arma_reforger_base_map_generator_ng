@@ -37,7 +37,7 @@ import zipfile
 from pathlib import Path
 from typing import Optional
 
-from config.power_lines import TOPOGRAFI_MAX_BYTES, TOPOGRAFI_TYPES
+from config.power_lines import TOPOGRAFI_MAX_BYTES, TOPOGRAFI_TIMEOUT_S, TOPOGRAFI_TYPES
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +63,36 @@ class NotConfigured(Exception):
     """No order id or no credentials: Sweden has no national source."""
 
 
+class NotSetUp(Exception):
+    """An order id is set, but this Lantmäteriet account cannot read it
+    (HTTP 401/403/404: the order is not on this account, or the API user has
+    no access to Geotorget Nedladdning). A missing setup, not a failure:
+    every user of the image orders Topografi 50 on their own account."""
+
+
+class DeliveryGone(Exception):
+    """The order's latest delivery cannot be downloaded any more (Geotorget
+    keeps a delivery 14 days) or was cancelled or failed. The user starts a
+    new delivery in Geotorget; see ``DELIVERY_GONE_HELP``."""
+
+
+DELIVERY_GONE_HELP = (
+    "Topografi 50: the order's latest delivery can no longer be downloaded (Geotorget keeps a "
+    "delivery for 14 days) and none is cached. In Geotorget, log in as the API user, open "
+    "Mitt konto -> Ärenden, find the Topografi 50 Nedladdning, vektor order and start a new "
+    "delivery (or order the product again and put the new OrderID in "
+    "LANTMATERIET_TOPOGRAFI50_ORDER_ID), then regenerate. Swedish power lines are "
+    "OpenStreetMap's until then.")
+
+
+def _check(r, gone_on_404: bool = False) -> None:
+    if gone_on_404 and r.status_code in (404, 410):
+        raise DeliveryGone()
+    if r.status_code in (401, 403, 404):
+        raise NotSetUp()
+    r.raise_for_status()
+
+
 # ---------------------------------------------------------------------------
 # Transport
 # ---------------------------------------------------------------------------
@@ -80,7 +110,7 @@ def _find_theme(client, base: str, entries: list, depth: int = 0) -> Optional[di
     for e in entries:
         if e.get("type") == "application/json" and e.get("path"):
             r = client.get(base + e["path"])
-            r.raise_for_status()
+            _check(r, gone_on_404=True)
             sub = r.json()
             if isinstance(sub, list):
                 found = _find_theme(client, base, sub, depth + 1)
@@ -89,7 +119,7 @@ def _find_theme(client, base: str, entries: list, depth: int = 0) -> Optional[di
     return None
 
 
-def _download(client, url: str, length: Optional[int], dest: Path) -> None:
+def _download(client, url: str, length: Optional[int], dest: Path, progress=None) -> None:
     """Stream ``url`` into ``dest`` (via a temp file), unzipping the one
     ``ledningar`` GeoPackage from a zip."""
     if length is not None and length > TOPOGRAFI_MAX_BYTES:
@@ -100,14 +130,17 @@ def _download(client, url: str, length: Optional[int], dest: Path) -> None:
     tmp = Path(tmp)
     try:
         got = 0
+        step = 25 * 1024 * 1024
         with client.stream("GET", url) as r:
-            r.raise_for_status()
+            _check(r, gone_on_404=True)
             with open(tmp, "wb") as f:
                 for chunk in r.iter_bytes():
                     got += len(chunk)
                     if got > TOPOGRAFI_MAX_BYTES:
                         raise RuntimeError("Topografi delivery file is larger than allowed")
                     f.write(chunk)
+                    if progress and got // step != (got - len(chunk)) // step:
+                        progress(f"Topografi 50: {got // (1024 * 1024)} MB downloaded")
         if zipfile.is_zipfile(tmp):
             with zipfile.ZipFile(tmp) as z:
                 names = [n for n in z.namelist()
@@ -133,7 +166,7 @@ def _download(client, url: str, length: Optional[int], dest: Path) -> None:
             tmp.unlink()
 
 
-def ensure_file(client=None) -> tuple[Path, dict]:
+def ensure_file(client=None, progress=None) -> tuple[Path, dict]:
     """The cached ``ledningar`` GeoPackage of the order's latest delivery,
     downloaded if the delivery changed. ``(path, info)``; ``info`` says
     whether a stale cached file was used. Raises ``NotConfigured`` without an
@@ -161,27 +194,32 @@ def ensure_file(client=None) -> tuple[Path, dict]:
     base = f"{API}/{oid}"
     try:
         r = client.get(f"{base}/leverans/latest")
-        r.raise_for_status()
+        _check(r)
         lev = r.json()
+        if lev.get("status") in ("MAKULERAD", "MISSLYCKAD"):
+            raise DeliveryGone()
         if lev.get("status") != "LYCKAD":
             raise RuntimeError("Topografi delivery is not ready")
         stamp = {"delivery": lev.get("objektidentitet"), "created": lev.get("skapad")}
         if dest.is_file() and {k: meta.get(k) for k in stamp} == stamp:
             return dest, {"stale": False, "delivered": stamp["created"]}
         r = client.get(f"{base}/leverans/latest/files")
-        r.raise_for_status()
+        _check(r, gone_on_404=True)
         entries = r.json()
         entry = _find_theme(client, base, entries if isinstance(entries, list) else [])
         if entry is None:
             raise RuntimeError("Topografi delivery has no ledningar file")
-        _download(client, base + entry["path"], entry.get("length"), dest)
-        meta = dict(stamp, file=str(entry.get("title")))
+        if progress:
+            size = entry.get("displaySize") or "unknown size"
+            progress(f"Topografi 50: downloading the power-line file ({size}), once per delivery")
+        _download(client, base + entry["path"], entry.get("length"), dest, progress)
+        meta = dict(stamp, file=str(entry.get("title")), bytes=dest.stat().st_size)
         meta_path.write_text(json.dumps(meta), encoding="utf-8")
         return dest, {"stale": False, "delivered": stamp["created"]}
     except NotConfigured:
         raise
     except Exception as e:  # noqa: BLE001 - fall back on the cached file
-        if dest.is_file():
+        if dest.is_file() and meta.get("delivery"):
             logger.warning(f"Topografi delivery could not be read ({type(e).__name__}); "
                            "using the cached file")
             return dest, {"stale": True, "delivered": meta.get("created")}
@@ -292,17 +330,19 @@ def read_lines(path: Path, bbox: dict) -> tuple[list, dict]:
         con.close()
 
 
-async def fetch_topografi(bbox: dict) -> tuple[list, dict]:
+async def fetch_topografi(bbox: dict, progress=None) -> tuple[list, dict]:
     """``(features, status)``. Raises ``NotConfigured`` when Sweden has no
-    source, and anything else when the configured source failed."""
+    source, ``NotSetUp`` when the account cannot read the order, and anything
+    else when the configured source failed. The download and the read run
+    off the event loop, within ``TOPOGRAFI_TIMEOUT_S``."""
     import asyncio
 
     def work():
-        path, info = ensure_file()
+        path, info = ensure_file(progress=progress)
         feats, cov = read_lines(path, bbox)
         return feats, info, cov
 
-    feats, info, cov = await asyncio.to_thread(work)
+    feats, info, cov = await asyncio.wait_for(asyncio.to_thread(work), TOPOGRAFI_TIMEOUT_S)
     if not cov["covered"]:
         return [], {"fetched": False, "reason": "outside the order's area"}
     status = {"fetched": True, "ways": len(feats)}

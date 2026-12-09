@@ -159,10 +159,12 @@ async def fetch_national_power(bbox: dict, countries, job=None) -> tuple[list, d
             sources["nve"] = {"fetched": False, "reason": "request failed"}
             mark(job, "power_nve_unavailable")
     if "SE" in countries:
-        from services.lantmateriet.topografi_power import NotConfigured, fetch_topografi
+        from services.lantmateriet.topografi_power import (
+            DELIVERY_GONE_HELP, DeliveryGone, NotConfigured, NotSetUp, fetch_topografi)
 
+        progress = (lambda msg: job.add_log(msg)) if job is not None else None
         try:
-            got, status = await fetch_topografi(bbox)
+            got, status = await fetch_topografi(bbox, progress)
             feats += got
             sources["lantmateriet"] = status
             if job is not None and status.get("fetched"):
@@ -174,8 +176,23 @@ async def fetch_national_power(bbox: dict, countries, job=None) -> tuple[list, d
             # No order configured: Sweden has no source, which is not a
             # degraded run (#370).
             logger.info("No Topografi 50 order configured; Swedish power lines are OpenStreetMap's")
-        except Exception:  # noqa: BLE001 - a national source must never cost the map
-            logger.warning(f"Topografi 50 power lines could not be read; OSM only", exc_info=False)
+        except NotSetUp:
+            # A missing setup, not a failure: each user orders Topografi 50
+            # on their own Lantmäteriet account.
+            msg = ("Topografi 50 is not ordered on this Lantmäteriet account, or the API user has "
+                   "no access to Geotorget Nedladdning; Swedish power lines are OpenStreetMap's")
+            logger.warning(msg)
+            if job is not None:
+                job.add_log(msg, "warning")
+            sources["lantmateriet"] = {"fetched": False, "reason": "not ordered on this account"}
+        except DeliveryGone:
+            # The user has to start a new delivery: a setup step, not a failure.
+            logger.warning(DELIVERY_GONE_HELP)
+            if job is not None:
+                job.add_log(DELIVERY_GONE_HELP, "warning")
+            sources["lantmateriet"] = {"fetched": False, "reason": "delivery expired"}
+        except Exception as e:  # noqa: BLE001 - a national source must never cost the map
+            logger.warning(f"Topografi 50 power lines could not be read ({type(e).__name__}); OSM only")
             sources["lantmateriet"] = {"fetched": False, "reason": "request failed"}
             mark(job, "power_topografi_unavailable")
     return feats, sources
