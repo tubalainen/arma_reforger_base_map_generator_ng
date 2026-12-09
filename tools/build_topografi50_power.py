@@ -17,7 +17,7 @@ GeoPackage with sqlite3 (no GDAL vector driver needed), keeps layer
 
 Coordinates are whole metres in SWEREF 99 TM, the first vertex absolute and
 the rest as differences (smaller numbers, smaller file). The output is
-deterministic for one input: rows in fid order, no timestamps but the ones
+deterministic for one input: rows in rowid order, no timestamps but the ones
 given on the command line.
 """
 
@@ -71,8 +71,12 @@ def build(src: Path, version: str, downloaded: str) -> dict:
     try:
         table, col, srs = find_layer(con)
         to_tm = None if srs == 3006 else Transformer.from_crs(f"EPSG:{srs}", "EPSG:3006", always_xy=True)
+        cols = {r[1].lower(): r[1] for r in con.execute(f'PRAGMA table_info("{table}")')}
+        if "objekttypnr" not in cols:
+            raise SystemExit(f"{table} has no objekttypnr column; columns: {sorted(cols)}")
         lines, skipped = [], {}
-        for blob, nr in con.execute(f'SELECT "{col}", objekttypnr FROM "{table}" ORDER BY fid'):
+        for blob, nr in con.execute(
+                f'SELECT "{col}", "{cols["objekttypnr"]}" FROM "{table}" ORDER BY rowid'):
             nr = int(nr) if nr is not None else -1
             if nr not in KEEP:
                 skipped[nr] = skipped.get(nr, 0) + 1
