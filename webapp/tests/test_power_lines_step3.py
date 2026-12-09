@@ -330,14 +330,6 @@ class TestFetch:
         assert len(feats) == 36 and sources["nve"]["fetched"] is True
         assert job.degradations == []
 
-    def test_sweden_has_no_source_and_is_not_degraded(self, monkeypatch):
-        async def boom(bbox):
-            raise AssertionError("must not be called")
-        monkeypatch.setattr(npw, "fetch_nve", boom)
-        job = self._job()
-        assert asyncio.run(npw.fetch_national_power(BBOX, ["SE"], job)) == ([], {})
-        assert job.degradations == []
-
     def test_other_countries_ask_nothing(self, monkeypatch):
         async def boom(bbox):
             raise AssertionError("must not be called")
@@ -345,15 +337,6 @@ class TestFetch:
         job = self._job()
         assert asyncio.run(npw.fetch_national_power(BBOX, ["DK"], job)) == ([], {})
         assert job.degradations == []
-
-    def test_a_border_map_asks_only_norway(self, monkeypatch):
-        async def boom(bbox):
-            raise RuntimeError("down")
-        monkeypatch.setattr(npw, "fetch_nve", boom)
-        job = self._job()
-        _, sources = asyncio.run(npw.fetch_national_power(BBOX, ["NO", "SE"], job))
-        assert list(sources) == ["nve"]
-        assert [d["key"] for d in job.degradations] == ["power_nve_unavailable"]
 
 
 # ---------------------------------------------------------------------------

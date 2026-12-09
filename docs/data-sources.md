@@ -71,10 +71,12 @@ fills the gap:
 | Country | Source | Licence | Setup |
 |---------|--------|---------|-------|
 | Norway | NVE Nettanlegg (overhead lines with voltage, and masts) | NLOD 2.0 | None |
-| Sweden | Lantmäteriet Topografi 50 Nedladdning, vektor (layer `ledningslinje`: stam, region, and fördelning in the mountains) | CC0 | Free order on [Geotorget](https://geotorget.lantmateriet.se/geodataprodukter/topografi-50-nedladdning-vektor), placed as the API user (Sverige, GeoPackage, SWEREF 99 TM). Copy its OrderID (Mitt konto → Ärenden) into `LANTMATERIET_TOPOGRAFI50_ORDER_ID` |
+| Sweden | Lantmäteriet Topografi 50 Nedladdning, vektor (layer `ledningslinje`: stam, region, and fördelning in the mountains only) | CC0 | None: bundled in the image (`webapp/data/topografi50_power_lines.json.gz`) |
 
-The Swedish theme file is downloaded once per delivery into `output/.topografi_cache`. Without
-an OrderID, Swedish maps use OpenStreetMap's lines only. That is not a degraded run.
+The Swedish file is built from the Geotorget download by `tools/build_topografi50_power.py`.
+Its provenance (product version, download date) is in `webapp/data/README.md` and inside the
+file. Outside the mountains Topografi 50 has no distribution lines, so those still come from
+OpenStreetMap alone (and the opt-in village feeders).
 
 ---
 

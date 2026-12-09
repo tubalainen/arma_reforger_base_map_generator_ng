@@ -11,9 +11,8 @@ Sources:
   transmission, regional and distribution grids, with their voltage, and the
   masts and poles. A line vertex on a mast is a support, so the planner
   stands its poles there as it does on OSM's.
-* Sweden, Lantmäteriet Topografi 50 (CC0), from the project's Geotorget
-  order (``services.lantmateriet.topografi_power``). Without an order id
-  Swedish maps use OSM alone, which is not a degraded run (#370).
+* Sweden, Lantmäteriet Topografi 50 (CC0), bundled in the image
+  (``services.lantmateriet.topografi_power``): no key, no network.
 
 Each feature comes out as an OSM-like power line (``power=line``, a
 ``voltage`` in volts, ``supports``), with ``national_source`` naming where it is from (OSM's own tags never
@@ -159,40 +158,19 @@ async def fetch_national_power(bbox: dict, countries, job=None) -> tuple[list, d
             sources["nve"] = {"fetched": False, "reason": "request failed"}
             mark(job, "power_nve_unavailable")
     if "SE" in countries:
-        from services.lantmateriet.topografi_power import (
-            DELIVERY_GONE_HELP, DeliveryGone, NotConfigured, NotSetUp, fetch_topografi)
+        from services.lantmateriet.topografi_power import fetch_topografi
 
-        progress = (lambda msg: job.add_log(msg)) if job is not None else None
         try:
-            got, status = await fetch_topografi(bbox, progress)
+            got, status = await fetch_topografi(bbox)
             feats += got
             sources["lantmateriet"] = status
-            if job is not None and status.get("fetched"):
+            if job is not None:
                 job.add_log(f"Lantmäteriet Topografi 50: {status['ways']} power line(s) "
                             "to fill OpenStreetMap's gaps")
-            elif not status.get("fetched"):
-                logger.warning("Topografi 50 order does not cover this map; OSM only")
-        except NotConfigured:
-            # No order configured: Sweden has no source, which is not a
-            # degraded run (#370).
-            logger.info("No Topografi 50 order configured; Swedish power lines are OpenStreetMap's")
-        except NotSetUp:
-            # A missing setup, not a failure: each user orders Topografi 50
-            # on their own Lantmäteriet account.
-            msg = ("Topografi 50 is not ordered on this Lantmäteriet account, or the API user has "
-                   "no access to Geotorget Nedladdning; Swedish power lines are OpenStreetMap's")
-            logger.warning(msg)
-            if job is not None:
-                job.add_log(msg, "warning")
-            sources["lantmateriet"] = {"fetched": False, "reason": "not ordered on this account"}
-        except DeliveryGone:
-            # The user has to start a new delivery: a setup step, not a failure.
-            logger.warning(DELIVERY_GONE_HELP)
-            if job is not None:
-                job.add_log(DELIVERY_GONE_HELP, "warning")
-            sources["lantmateriet"] = {"fetched": False, "reason": "delivery expired"}
         except Exception as e:  # noqa: BLE001 - a national source must never cost the map
+            # The file ships in the image: failing to read it is a broken
+            # build, and a degraded run.
             logger.warning(f"Topografi 50 power lines could not be read ({type(e).__name__}); OSM only")
-            sources["lantmateriet"] = {"fetched": False, "reason": "request failed"}
+            sources["lantmateriet"] = {"fetched": False, "reason": "bundled file unreadable"}
             mark(job, "power_topografi_unavailable")
     return feats, sources

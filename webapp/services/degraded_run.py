@@ -138,9 +138,9 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
     ),
     "power_topografi_unavailable": (
         "Power lines are from OpenStreetMap only — regenerate",
-        "The Lantmäteriet Topografi 50 power-line download failed, so lines "
-        "OpenStreetMap does not map are missing from this map. Regenerate to "
-        "try again.",
+        "The bundled Lantmäteriet Topografi 50 power-line file could not be "
+        "read, so lines OpenStreetMap does not map are missing from this map. "
+        "The image is incomplete: pull it again.",
     ),
     "elevation_fallback": (
         "Heightmap is 30 m data, not the national model",
