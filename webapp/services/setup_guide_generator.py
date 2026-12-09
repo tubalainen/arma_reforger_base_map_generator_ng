@@ -1655,7 +1655,8 @@ OpenStreetMap maps power lines near this area, but none lies on the terrain.
 ### Step 5.1c: Power lines (base game)
 
 `powerlines.layer` holds **{placed}** poles and **{wires.get('spans', 0)}** wire
-spans along the power lines OpenStreetMap maps here
+spans along the power lines mapped here (OpenStreetMap, and a national
+register where OpenStreetMap has none)
 ({float(lines.get('transmission_km') or 0):g} km of transmission line,
 {float(lines.get('distribution_km') or 0):g} km of distribution and
 {float(lines.get('lv_km') or 0):g} km of low voltage). Everything is base game: no mod
