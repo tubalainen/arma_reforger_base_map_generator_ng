@@ -239,3 +239,58 @@ class TestClass:
         nve = (dict(nat[0], national_source="nve"), nat[1], nat[2])
         out = pl._gap_fill([osm, nve], pl._empty_stats())
         assert len([w for w in out if w[0].get("national_source")]) == 1
+
+
+# ---------------------------------------------------------------------------
+# Real data: a cut of the delivered GeoPackage (original blobs and metadata
+# tables, rows around Hallsberg and Funäsdalen plus two telephone lines), and
+# the bundled file that ships in the image.
+# ---------------------------------------------------------------------------
+
+REAL_CUT = Path(__file__).parent / "fixtures" / "topografi50_ledningar_cut.gpkg"
+FUNASDALEN = {"west": 12.50, "south": 62.53, "east": 12.58, "north": 62.57}
+
+
+class TestRealDelivery:
+    def test_the_real_cut_builds(self, tmp_path):
+        out = tmp_path / "t50.json.gz"
+        build_t50.main([str(REAL_CUT), "--version", "2026.05", "--downloaded", "2026-12-09", "--out", str(out)])
+        data = json.loads(gzip.decompress(out.read_bytes()))
+        kinds = {r[0] for r in data["lines"]}
+        assert kinds == {1702, 1703, 1704}
+        assert data["provenance"]["skipped_objekttypnr"] == {"1707": 2}
+        assert data["provenance"]["source_srs"] == "EPSG:3006"
+        hall = tp.read_lines(HALLSBERG, out)
+        assert {f["properties"]["lm_objekttypnr"] for f in hall} == {1703}
+        fun = tp.read_lines(FUNASDALEN, out)
+        assert 1704 in {f["properties"]["lm_objekttypnr"] for f in fun}
+
+    def test_the_real_cut_reads_like_the_bundle(self, tmp_path):
+        out = tmp_path / "t50.json.gz"
+        build_t50.main([str(REAL_CUT), "--version", "2026.05", "--downloaded", "2026-12-09", "--out", str(out)])
+        key = lambda f: (f["properties"]["lm_objekttypnr"], tuple(map(tuple, f["geometry"]["coordinates"])))
+        cut = {key(f) for f in tp.read_lines(FUNASDALEN, out)}
+        bundle = {key(f) for f in tp.read_lines(FUNASDALEN)}
+        assert len(cut) >= 5 and cut <= bundle
+
+
+class TestBundle:
+    """The file in the image. Not skipped when missing: a missing file is a
+    broken build."""
+
+    def test_it_ships_with_its_provenance(self):
+        assert tp.DATA.is_file()
+        p = tp.load()["provenance"]
+        assert p["version"] == "2026.05" and p["licence"] == "CC0 1.0" and p["downloaded"]
+        assert set(p["lines"]) == {"Kraftledning stam", "Kraftledning region", "Kraftledning fördelning"}
+        assert tp.DATA.stat().st_size < 10 * 1024 * 1024
+
+    def test_hallsberg_has_lines(self):
+        assert {f["properties"]["lm_objekttypnr"] for f in tp.read_lines(HALLSBERG)} == {1703}
+
+    def test_the_mountains_have_distribution_lines(self):
+        kinds = [f["properties"]["lm_objekttypnr"] for f in tp.read_lines(FUNASDALEN)]
+        assert kinds.count(1704) >= 5
+
+    def test_the_sea_has_none(self):
+        assert tp.read_lines({"west": 19.5, "south": 57.0, "east": 19.6, "north": 57.05}) == []
