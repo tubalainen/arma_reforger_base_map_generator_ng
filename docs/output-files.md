@@ -57,7 +57,7 @@ The generated ZIP package is organized into an Enfusion-ready project structure:
 | `osm_land_use.geojson` | GeoJSON | Raw OSM land use polygons |
 | `osm_railways.geojson` | GeoJSON | Raw OSM railway ways (only on a map with rail, #355) |
 | `osm_power.geojson` | GeoJSON | Raw OSM power lines (`power=line|minor_line`, overhead only), with `supports`: per vertex, whether OSM maps a tower or pole there (only on a map with lines, #361); also substations (fence polygons or points) and transformers (points, #369) |
-| `national_power.geojson` | GeoJSON | National power lines that fill OSM's gaps (#370): in Norway NVE's overhead lines (open data, NLOD), with `voltage` in volts, `national_source` and `supports` (a vertex on an NVE mast). The planner drops them where OSM has a line within 30 m. Only on a Norwegian map with lines |
+| `national_power.geojson` | GeoJSON | National power lines that fill OSM's gaps (#370): in Norway NVE's overhead lines (open data, NLOD), with `voltage` in volts, `national_source` and `supports` (a vertex on an NVE mast); in Sweden Lantmäteriet's Topografi 50 lines (CC0, bundled), with a class voltage from the line type and `lm_objekttypnr`. The planner drops them where OSM has a line within 30 m (50 m for Topografi 50). Only on a Norwegian or Swedish map with lines |
 | `features.json` | JSON | Processed feature data (water, forests, buildings with metadata) |
 | `metadata.json` | JSON | Complete generation metadata + Enfusion import settings |
 
@@ -115,7 +115,9 @@ already knows. Notes for anyone writing such a tool:
   map with lines: `ways`, `option` (`off` when the sidebar's *Power lines (base game)* switch,
   `features.power_lines`, was off: nothing placed, no forest cut), `lines` (km of transmission,
   distribution and low voltage, and by pole family), `poles` (`placed`, `from_osm` on a mapped
-  tower or pole, `filled` between them, `moved` off a road, railway, building or water,
+  tower or pole, `filled` between them, `moved` off a road, railway, building or water (a
+  pole on a national line may move as far as its source's buffer, along or across the line,
+  within the span cap; the forest is then cut under its wires),
   `dropped`, `blocked_kept`, `clearance_poles` added where a wire came too close to the ground,
   `shared` where lines meet), `wires` (`spans`, `cables`, `longest_span_m`), `corridor_ha` (the
   forest cut under the lines) and `gaps` (`water`: lines broken over water too wide for one
@@ -131,10 +133,12 @@ already knows. Notes for anyone writing such a tool:
   60 m of another), `served` (a wire within 150 m), `fed`, `branched` (off another village's
   feeder), `too_far` (no distribution pole or kiosk within 2 km by road), `no_road` and `km`.
   Feeders are invented: OpenStreetMap maps no line there. Step 3 (#370) adds national line data
-  where OpenStreetMap has none. `sources` holds per source `{fetched, reason?, ways?, masts?}`:
-  `osm` always; `nve` on a Norwegian map (NVE's open grid register). No other country has a
-  national source yet. `national` holds per source `ways`, `km`, `km_filled` (placed where
-  OSM has no line within 30 m), `km_osm_has` (dropped: OSM maps it) and `km_duplicate` (dropped:
+  where OpenStreetMap has none. `sources` holds per source `{fetched, reason?, ways?, masts?, version?}`:
+  `osm` always; `nve` on a Norwegian map (NVE's open grid register); `lantmateriet` on a Swedish
+  map (Topografi 50, bundled in the image, with its product `version`; Kraftledning stam, region,
+  and fördelning in the mountains only, so Swedish distribution lines elsewhere are OpenStreetMap's).
+  `national` holds per source `ways`, `km`, `km_filled` (placed where
+  OSM has no line within 30 m, 50 m for Topografi 50), `km_osm_has` (dropped: OSM maps it) and `km_duplicate` (dropped:
   the source stores it twice). OSM wins wherever both have a line. A failed source is a warning
   and a degraded-run note, and the map keeps OSM's lines alone. `detected` is true when either
   source has a line, and `ways` counts OSM's.

@@ -508,7 +508,9 @@ async def step_fetch_national_power(osm_data: dict, bbox: dict, countries, outpu
     if not feats:
         return
     if job is not None and isinstance(getattr(job, "feature_sources", None), dict):
-        job.feature_sources["power_national"] = "NVE Nettanlegg (power lines)"
+        names = {"nve": "NVE Nettanlegg (power lines)", "lantmateriet": "Lantmäteriet Topografi 50 (power lines)"}
+        used = sorted({(f.get("properties") or {}).get("national_source") for f in feats} - {None})
+        job.feature_sources["power_national"] = ", ".join(names.get(s, s) for s in used)
     power = osm_data.setdefault("power", {"type": "FeatureCollection", "features": []})
     power["features"] = list(power.get("features") or []) + feats
     try:

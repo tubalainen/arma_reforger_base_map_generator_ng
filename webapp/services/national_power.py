@@ -11,8 +11,8 @@ Sources:
   transmission, regional and distribution grids, with their voltage, and the
   masts and poles. A line vertex on a mast is a support, so the planner
   stands its poles there as it does on OSM's.
-* Sweden: none yet. The project's Lantmäteriet account has no Topografi
-  product; Swedish maps use OSM alone, which is not a degraded run (#370).
+* Sweden, Lantmäteriet Topografi 50 (CC0), bundled in the image
+  (``services.lantmateriet.topografi_power``): no key, no network.
 
 Each feature comes out as an OSM-like power line (``power=line``, a
 ``voltage`` in volts, ``supports``), with ``national_source`` naming where it is from (OSM's own tags never
@@ -158,6 +158,19 @@ async def fetch_national_power(bbox: dict, countries, job=None) -> tuple[list, d
             sources["nve"] = {"fetched": False, "reason": "request failed"}
             mark(job, "power_nve_unavailable")
     if "SE" in countries:
-        # No Swedish source is configured yet (#370): not a degraded run.
-        logger.info("No national power-line source for Sweden yet; OpenStreetMap only")
+        from services.lantmateriet.topografi_power import fetch_topografi
+
+        try:
+            got, status = await fetch_topografi(bbox)
+            feats += got
+            sources["lantmateriet"] = status
+            if job is not None:
+                job.add_log(f"Lantmäteriet Topografi 50: {status['ways']} power line(s) "
+                            "to fill OpenStreetMap's gaps")
+        except Exception as e:  # noqa: BLE001 - a national source must never cost the map
+            # The file ships in the image: failing to read it is a broken
+            # build, and a degraded run.
+            logger.warning(f"Topografi 50 power lines could not be read ({type(e).__name__}); OSM only")
+            sources["lantmateriet"] = {"fetched": False, "reason": "bundled file unreadable"}
+            mark(job, "power_topografi_unavailable")
     return feats, sources

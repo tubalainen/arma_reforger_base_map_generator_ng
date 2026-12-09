@@ -63,6 +63,21 @@ elevation data:
 > (STAC Bild, 0.16 m/px, 2007–2025) and OGC API Features for vector
 > water and landcover (Hydrografi, Marktäcke).
 
+### Power lines from national registers
+
+OpenStreetMap's power lines come first. Where OpenStreetMap has no line, a national register
+fills the gap:
+
+| Country | Source | Licence | Setup |
+|---------|--------|---------|-------|
+| Norway | NVE Nettanlegg (overhead lines with voltage, and masts) | NLOD 2.0 | None |
+| Sweden | Lantmäteriet Topografi 50 Nedladdning, vektor (layer `ledningslinje`: stam, region, and fördelning in the mountains only) | CC0 | None: bundled in the image (`webapp/data/topografi50_power_lines.json.gz`) |
+
+The Swedish file is built from the Geotorget download by `webapp/scripts/build_topografi50_power.py`.
+Its provenance (product version, download date) is in `webapp/data/README.md` and inside the
+file. Outside the mountains Topografi 50 has no distribution lines, so those still come from
+OpenStreetMap alone (and the opt-in village feeders).
+
 ---
 
 [← Back to the README](../README.md)

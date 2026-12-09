@@ -216,7 +216,9 @@ FEEDERS = FeederRules()
 # --- Step 3 (#370): national line data fills OSM's gaps ---------------------
 # OSM wins: a national line within this of an OSM power line is dropped
 # there; what is left must be at least NATIONAL_MIN_M long. A cut end within
-# NATIONAL_JOIN_M of an OSM line's end is joined to it.
+# NATIONAL_JOIN_M of a kept line's end is joined to it; a source with a
+# wider buffer (NATIONAL_GAP_BUFFER_BY_SOURCE) joins as much further, since
+# its cut ends lie that much further out.
 NATIONAL_GAP_BUFFER_M = 30.0
 NATIONAL_MIN_M = 40.0
 NATIONAL_JOIN_M = 45.0
@@ -233,6 +235,26 @@ NVE_MAST_LAYER = 4          # "Master og stolper"
 NVE_DEFAULT_V = {0: 300000, 1: 66000, 2: 22000}
 # A line vertex this close to an NVE mast is a support.
 NVE_MAST_SNAP_M = 3.0
+
+# A source's own buffer where its lines sit farther from OSM's than NVE's
+# do (Topografi 50 is generalised for 1:50 000).
+NATIONAL_GAP_BUFFER_BY_SOURCE = {"lantmateriet": 50.0}
+# A pole on a national line that stands on a road, railway, building or
+# water, and cannot slide off it within the family's nudge, may move up to
+# that source's buffer along or across the line: the source places its
+# lines tens of metres off anyway. Searched on a grid of this step, the
+# smallest move first, never past the family's span cap.
+NATIONAL_POLE_STEP_M = 2.0
+
+# Sweden: Lantmäteriet Topografi 50, layer ledningslinje, by objekttypnr.
+# No voltage figure in the product: each type gets a nominal one, and the
+# class follows from it as for an OSM line (family_for). Telefonledning
+# (1707) is not a power line and is skipped.
+TOPOGRAFI_TYPES = {
+    1702: {"name": "Kraftledning stam", "voltage": 400000, "cables": 3},     # > 200 kV
+    1703: {"name": "Kraftledning region", "voltage": 130000, "cables": 3},   # 25-200 kV
+    1704: {"name": "Kraftledning fördelning", "voltage": 20000, "cables": 3},  # 6-24 kV, mountains only
+}
 
 _WIRE = "Assets/Structures/Infrastructure/Power/Powerlines/data"
 EHV_WIRE = f"{{AA7D53B131495BB1}}{_WIRE}/EHV_powerline_wire.emat"

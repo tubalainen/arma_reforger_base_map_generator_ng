@@ -69,6 +69,10 @@ Full walkthrough, upgrades and image tags: **[docs/setup.md](docs/setup.md)**.
   depends on that addon and **does not open without it**; the setup guide says so first. Untick
   *Regional buildings* (or send `"object_pack": "none"`) for base-game buildings only.
 - **Satellite imagery** — Sentinel-2 worldwide, Lantmäteriet orthophotos at 0.16 m/px in Sweden.
+- **National power lines** — where OpenStreetMap maps no line, Norway's come from NVE (NLOD 2.0,
+  fetched live) and Sweden's from Lantmäteriet Topografi 50, version 2026.05 (CC0), bundled in
+  the image: no key or order needed. Provenance in
+  [webapp/data/README.md](webapp/data/README.md).
 - **Multi-user ready** — per-session job isolation, rate limiting, and a live activity log.
 
 ## Supported countries

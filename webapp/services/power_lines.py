@@ -64,8 +64,10 @@ from config.power_lines import (
     LV_01_POLE_JUNCTION,
     MINOR_LINE_SPAN_SPLIT_M,
     NATIONAL_CROSS_DEG,
+    NATIONAL_GAP_BUFFER_BY_SOURCE,
     NATIONAL_GAP_BUFFER_M,
     NATIONAL_JOIN_M,
+    NATIONAL_POLE_STEP_M,
     NATIONAL_MIN_M,
     SHARED_POLE_M,
     STATION_110KV,
@@ -214,6 +216,7 @@ class _Piece:
     supports: list           # per vertex: a mapped support
     poles: list = field(default_factory=list)
     breaks: set = field(default_factory=set)   # id() of the poles after which no wire runs
+    shifted: bool = False    # a pole was moved off the line (#370): clear along the poles
 
 
 class _Line:
@@ -399,7 +402,84 @@ class _Blocked:
         return self._hit(self._k, x, z) or self.in_water(x, z)
 
 
-def _keep_off(piece: _Piece, poles: list[_Pole], blocked: _Blocked, stats: dict) -> list[_Pole]:
+class _National:
+    """Where the national lines are (#370): a pole standing on one, and on
+    no OSM line, may move as far as its source's buffer to get off blocked
+    ground."""
+
+    def __init__(self, ways):
+        from shapely.geometry import LineString
+        from shapely.strtree import STRtree
+
+        nat, osm = [], []
+        for props, pts, _ in ways:
+            if len(pts) < 2:
+                continue
+            g = LineString(pts)
+            if _is_national(props):
+                src = props.get("national_source")
+                nat.append((g, NATIONAL_GAP_BUFFER_BY_SOURCE.get(src, NATIONAL_GAP_BUFFER_M)))
+            else:
+                osm.append(g)
+        self.nat = nat
+        self._n = STRtree([g for g, _ in nat]) if nat else None
+        self._o = STRtree(osm) if osm else None
+
+    def radius(self, x: float, z: float) -> float:
+        if self._n is None:
+            return 0.0
+        from shapely.geometry import Point
+
+        pt = Point(x, z)
+        if self._o is not None and len(self._o.query(pt, predicate="dwithin", distance=0.5)):
+            return 0.0
+        hits = self._n.query(pt, predicate="dwithin", distance=0.5)
+        return max((self.nat[int(k)][1] for k in hits), default=0.0)
+
+
+def _move_far(piece: _Piece, line: "_Line", out: list, i: int, lo: float, hi: float,
+              radius: float, blocked: _Blocked) -> bool:
+    """Move pole ``out[i]`` of a national line to the nearest free point
+    within ``radius`` along or across the line, keeping both its spans
+    within the family's cap."""
+    p = out[i]
+    fam = piece.family
+    prev = out[i - 1] if i > 0 else None
+    nxt = out[i + 1] if i + 1 < len(out) else None
+    step = NATIONAL_POLE_STEP_M
+    n = int(radius // step)
+    cands = []
+    for a in range(-n, n + 1):
+        s = p.s + a * step
+        if not lo <= s <= hi:
+            continue
+        x0, z0 = line.at(s)
+        (ax, az), (bx, bz) = line.at(s - 1.0), line.at(s + 1.0)
+        t = math.hypot(bx - ax, bz - az)
+        if t <= 0:
+            continue
+        nx, nz = -(bz - az) / t, (bx - ax) / t
+        for b in range(-n, n + 1):
+            d = math.hypot(a, b) * step
+            if d <= radius:
+                cands.append((d, b, s, x0 + nx * b * step, z0 + nz * b * step))
+    cands.sort(key=lambda c: c[0])
+    for _, b, s, x, z in cands:
+        if blocked.blocked(x, z):
+            continue
+        if prev is not None and math.dist((prev.x, prev.z), (x, z)) > fam.max_span_m:
+            continue
+        if nxt is not None and math.dist((nxt.x, nxt.z), (x, z)) > fam.max_span_m:
+            continue
+        p.x, p.z, p.s = x, z, s
+        if b:
+            piece.shifted = True
+        return True
+    return False
+
+
+def _keep_off(piece: _Piece, poles: list[_Pole], blocked: _Blocked, stats: dict,
+              national: Optional[_National] = None) -> list[_Pole]:
     """Slide, drop or keep each pole that stands on blocked ground."""
     fam = piece.family
     line = _Line(piece.coords)
@@ -431,6 +511,11 @@ def _keep_off(piece: _Piece, poles: list[_Pole], blocked: _Blocked, stats: dict)
         if inner and out[i + 1].s - out[i - 1].s <= fam.max_span_m:
             stats["dropped"] += 1
             out.pop(i)
+            continue
+        radius = national.radius(p.x, p.z) if national is not None else 0.0
+        if radius > 0 and _move_far(piece, line, out, i, lo, hi, radius, blocked):
+            stats["moved"] += 1
+            i += 1
             continue
         if blocked.in_water(p.x, p.z) and inner:
             # No pole may stand here and its neighbours are too far apart:
@@ -865,7 +950,8 @@ def _gap_fill(ways: list, stats: dict, bounds=None) -> list:
     a national line already kept (NVE stores some lines twice, once per
     circuit); longest line first. Where it only crosses a kept line it is
     left whole. Pieces shorter than ``NATIONAL_MIN_M`` are dropped. A cut end
-    within ``NATIONAL_JOIN_M`` of a kept line's end is carried on to that end,
+    within ``NATIONAL_JOIN_M`` (plus however much the source's buffer exceeds
+    the default) of a kept line's end is carried on to that end,
     so the piece continues the line it was cut from; any other cut end stays
     where it is."""
     from shapely.geometry import LineString, Point
@@ -902,7 +988,10 @@ def _gap_fill(ways: list, stats: dict, bounds=None) -> list:
         by["ways"] += 1
         by["km"] += line.length / 1000.0
         x0, z0, x1, z1 = line.bounds
-        m = NATIONAL_GAP_BUFFER_M
+        m = NATIONAL_GAP_BUFFER_BY_SOURCE.get(src, NATIONAL_GAP_BUFFER_M)
+        # A cut end lies m from the kept line, so the join reaches as much
+        # further as this source's buffer is wider than the default.
+        join = NATIONAL_JOIN_M + (m - NATIONAL_GAP_BUFFER_M)
         near = [(g, o) for g, o in kept
                 if g.bounds[0] <= x1 + m and g.bounds[2] >= x0 - m
                 and g.bounds[1] <= z1 + m and g.bounds[3] >= z0 - m]
@@ -942,7 +1031,7 @@ def _gap_fill(ways: list, stats: dict, bounds=None) -> list:
                     continue  # the line's own end
                 end = coords[0] if first else coords[-1]
                 to = min(ends, key=lambda e: math.dist(e, end), default=None)
-                if to is not None and math.dist(to, end) <= NATIONAL_JOIN_M:
+                if to is not None and math.dist(to, end) <= join:
                     if first:
                         coords.insert(0, tuple(to))
                         psups.insert(0, False)
@@ -1017,6 +1106,7 @@ def plan_power(features, transformer, heights, bounds, keep_out=None, water=None
         groups[(key, cables)].append((props, pts, sups))
 
     blocked = _Blocked(keep_out, water)
+    national = _National(ways) if any(_is_national(w[0]) for w in ways) else None
     pieces: list[_Piece] = []
     for (key, cables), members in sorted(groups.items()):
         fam = FAMILIES[key]
@@ -1028,7 +1118,7 @@ def plan_power(features, transformer, heights, bounds, keep_out=None, water=None
                     continue
                 piece = _Piece(fam, cables, pts, sp)
                 poles = _fill(piece, _anchors(piece, cut0, cut1))
-                poles = _keep_off(piece, poles, blocked, stats)
+                poles = _keep_off(piece, poles, blocked, stats, national)
                 if len(poles) < 2:
                     continue
                 poles = _clear_spans(piece, poles, heights, blocked, stats)
@@ -1131,7 +1221,10 @@ def plan_power(features, transformer, heights, bounds, keep_out=None, water=None
         if fam.corridor_half_width_m > 0:
             from shapely.geometry import LineString
 
-            corridors.append((LineString(piece.coords), fam.corridor_half_width_m))
+            # Wires run pole to pole: where a pole left the line, the trees
+            # are cleared under the wires.
+            path = [(q.x, q.z) for q in piece.poles] if piece.shifted else piece.coords
+            corridors.append((LineString(path), fam.corridor_half_width_m))
     # A station's ground is kept clear of trees too (#369): its footprint,
     # grown by ``STATION_CLEAR_M`` (a cut is a geometry and a buffer).
     for p in placed:
