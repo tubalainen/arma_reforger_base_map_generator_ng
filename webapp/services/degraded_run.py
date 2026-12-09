@@ -137,7 +137,7 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "map are missing from this map. Regenerate to try again.",
     ),
     "power_topografi_unavailable": (
-        "Power lines are from OpenStreetMap only — regenerate",
+        "Power lines are from OpenStreetMap only — update the image",
         "The bundled Lantmäteriet Topografi 50 power-line file could not be "
         "read, so lines OpenStreetMap does not map are missing from this map. "
         "The image is incomplete: pull it again.",
