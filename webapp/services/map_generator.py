@@ -117,6 +117,17 @@ def power_lines_requested(options) -> bool:
     return features.get("power_lines", True) is not False
 
 
+def power_feeders_requested(options) -> bool:
+    """Did the user tick "Low-voltage feeders to villages" (#369)? Sent as
+    ``options["features"]["power_feeders"]``; off unless sent as true (owner
+    decision D5: the feeders are invented, so never by default), and only
+    with the power lines on."""
+    features = (options or {}).get("features") if isinstance(options, dict) else None
+    if not isinstance(features, dict):
+        return False
+    return features.get("power_feeders") is True and power_lines_requested(options)
+
+
 def powerlines_block(osm_data: dict, job, enfusion_gen=None) -> dict:
     """The ``powerlines`` block of the metadata and the import manifest
     (#361). ``{"detected": false, "fetched": true}`` states a map without
@@ -124,7 +135,10 @@ def powerlines_block(osm_data: dict, job, enfusion_gen=None) -> dict:
     failed), which is not the same as none."""
     fetched = "power" not in (getattr(job, "osm_unfetched", None) or set())
     power = osm_data.get("power") or {}
-    ways = len(power.get("features") or [])
+    # The category also holds substations and transformers (#369): only the
+    # lines say whether the map has power lines.
+    ways = sum(1 for f in power.get("features") or []
+               if (f.get("geometry") or {}).get("type") == "LineString")
     block = {"detected": bool(ways), "fetched": fetched, "source": "osm"}
     if not ways:
         return block
@@ -2340,6 +2354,7 @@ async def _run_pipeline(job: MapGenerationJob):
             rail_crossings=_rail_crossings(road_osm_data) if rail_track else None,
             power_features=osm_data.get("power"),
             power_lines=power_lines_requested(job.options),
+            power_feeders=power_feeders_requested(job.options),
         )
         # generate_all is pure CPU + file IO (shapely unions, RDP, layer
         # writing) and used to run inline on the event loop. On a large map

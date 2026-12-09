@@ -238,6 +238,7 @@ class EnfusionProjectGenerator:
         rail_crossings: Optional[list] = None,
         power_features: Optional[dict] = None,
         power_lines: bool = False,
+        power_feeders: bool = False,
     ):
         """
         Initialize the project generator.
@@ -302,6 +303,9 @@ class EnfusionProjectGenerator:
         # last powerlines.layer written, or None.
         self.power_features = power_features
         self.power_lines = bool(power_lines)
+        # #369: invent low-voltage feeders to villages no line serves
+        # (off by default, owner decision D5 = A).
+        self.power_feeders = bool(power_feeders)
         self.power_result: Optional[dict] = None
         # Everything railways.layer holds from RER: pieces, portals, masts
         # and wires (#357). The dependency follows this, not the pieces.
@@ -2519,13 +2523,15 @@ class EnfusionProjectGenerator:
         self._keep_clear_mapped_water()
         self._keep_clear_railways()
         water_ids = {id(g) for g in self._water_ground}
+        keep_out = [g for g in self._clear_ground if id(g) not in water_ids]
+        water = [g for g in self._water_ground if id(g) not in self._wetland_ids]
         try:
             result = plan_power(
                 self.power_features, self.transformer, heights,
-                (self.terrain_width, self.terrain_depth),
-                keep_out=[g for g in self._clear_ground if id(g) not in water_ids],
-                water=[g for g in self._water_ground if id(g) not in self._wetland_ids],
+                (self.terrain_width, self.terrain_depth), keep_out=keep_out, water=water,
             )
+            if self.power_feeders:
+                result = self._plan_with_feeders(result, heights, keep_out, water)
         except Exception:  # noqa: BLE001 - power lines must never cost the map
             logger.warning("Planning the power lines failed", exc_info=True)
             self.power_result = {"failed": True, "poles": [], "wires": [], "corridors": [], "stats": {}}
@@ -2554,13 +2560,22 @@ class EnfusionProjectGenerator:
             "// cables running slot to slot. No generator: nothing rebuilds them.\n"
         )
         lines = []
-        for n, pole in enumerate(poles):
+        n_pole = n_station = 0
+        for pole in poles:
             prefab = pole["prefab"]
             x, _, z = pole["coords"]
+            if pole.get("station"):
+                # A substation's kiosk or 110 kV yard (#369), also RELATIVE_Y.
+                n_station += 1
+                label = f"Substation_{n_station:03d} | {prefab.key} | {pole['family']}"
+            else:
+                n_pole += 1
+                label = (f"Pole_{n_pole:05d} | {pole['family']}"
+                         + (f" | {prefab.key}" if prefab.cls == "SCR_JunctionPowerPole" or prefab.key == "TransformerSubstation_01" else "")
+                         + (" | OSM support" if pole["mapped"] else ""))
             lines.append(self._render_prefab_instance(
                 cls=prefab.cls, guid=prefab.guid, path=prefab.path, coords=(x, 0.0, z),
-                inline_comment=f"Pole_{n + 1:05d} | {pole['family']}"
-                + (" | OSM support" if pole["mapped"] else ""),
+                inline_comment=label,
                 extra_lines=[f" angleY {pole['yaw']:.3f}"],
             ).rstrip("\n"))
         for n, w in enumerate(wires):
@@ -2568,6 +2583,46 @@ class EnfusionProjectGenerator:
                 f"Wire_{n + 1:05d} | {w['family']} | {w['span_m']:.0f} m",
                 w["coords"], w["cables"], span=n, id_base=CABLE_ID_BASE, material=w["material"]))
         return header + "\n".join(lines) + "\n"
+
+    def _feeder_inputs(self) -> tuple[list, list]:
+        """Roads ``(coords, highway type, half built width)`` and building
+        centres, in terrain metres, for the feeders (#369)."""
+        roads, buildings = [], []
+        w, d = self.terrain_width, self.terrain_depth
+        for road in (self.road_data or {}).get("roads") or []:
+            pts = road.get("spline_points") or []
+            # No feeder follows a bridge (its poles would stand in the water)
+            # or a tunnel (over the hill instead).
+            if len(pts) < 2 or road.get("is_bridge") or road.get("is_tunnel"):
+                continue
+            local = [self.transformer.wgs84_to_local(p["x"], p["y"]) for p in pts]
+            half = float(road.get("built_width_m") or road.get("width_m") or 4.0) / 2.0
+            roads.append(([(float(x), float(z)) for x, z in local], road.get("highway_type", ""), half))
+        for b in (self.building_data or {}).get("buildings") or []:
+            c = b.get("center")
+            if not c or len(c) < 2:
+                continue
+            x, z = self.transformer.wgs84_to_local(float(c[0]), float(c[1]))
+            if 0.0 <= x <= w and 0.0 <= z <= d:
+                buildings.append((float(x), float(z)))
+        return roads, buildings
+
+    def _plan_with_feeders(self, result: dict, heights, keep_out, water) -> dict:
+        """Plan again with the invented feeders (#369) when any village
+        gets one; ``stats.feeders`` says what was done either way."""
+        from services.power_feeders import plan_feeders
+        from services.power_lines import plan_power
+
+        roads, buildings = self._feeder_inputs()
+        ways, fstats = plan_feeders(result, roads, buildings)
+        if ways:
+            result = plan_power(
+                self.power_features, self.transformer, heights,
+                (self.terrain_width, self.terrain_depth), keep_out=keep_out, water=water,
+                extra_ways=ways,
+            )
+        result["stats"]["feeders"] = fstats
+        return result
 
     def power_lines_block(self) -> dict:
         """The numbers of the power lines written (#361): the ``poles``,
@@ -2594,6 +2649,12 @@ class EnfusionProjectGenerator:
             },
             "corridor_ha": stats.get("corridor_ha", 0.0),
             "gaps": stats.get("gaps", {"water": 0, "ground_clearance": 0, "too_long": 0}),
+            # Step 2 (#369).
+            "substations": stats.get("substations", {}),
+            "transformers_mapped": stats.get("transformers_mapped", 0),
+            "junctions": stats.get("junctions", {}),
+            "step_downs": stats.get("step_downs", {}),
+            "feeders": stats.get("feeders") or {"option": "off"},
         }
 
     def rail_track_block(self) -> dict:

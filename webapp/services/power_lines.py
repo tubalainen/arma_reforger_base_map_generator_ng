@@ -53,8 +53,25 @@ from config.power_lines import (
     HV_MIN_V,
     MAX_CABLE_LENGTH_M,
     MERGE_GAP_M,
+    HV_03_JUNCTION_LEFT,
+    HV_03_JUNCTION_RIGHT,
+    HV_03_POLE_END_STEP_DOWN,
+    HV_03_POLE_JUNCTION,
+    HV_03_STEP_DOWN_LV,
+    KIOSK,
+    KIOSK_HV_OUT,
+    KIOSK_LV,
+    LV_01_POLE_JUNCTION,
     MINOR_LINE_SPAN_SPLIT_M,
     SHARED_POLE_M,
+    STATION_110KV,
+    STATION_CLEAR_M,
+    STATION_SHARED_MAX_DEG,
+    STEP_DOWN_SNAP_M,
+    SUBSTATION_NODE_SNAP_M,
+    SUBSTATION_SNAP_M,
+    SUBSTATION_VALUE,
+    TRANSFORMER_VALUE,
     PolePrefab,
     PowerFamily,
 )
@@ -178,6 +195,11 @@ class _Pole:
     yaw: float = 0.0
     prefab: Optional[PolePrefab] = None
     id: int = -1
+    # A substation's kiosk or 110 kV yard (#369): its prefab and yaw are set
+    # where it is placed, and the lines' last poles turn toward ``aim``
+    # (the point the wires come to) rather than toward its origin.
+    station: bool = False
+    aim: Optional[tuple] = None
 
 
 @dataclass
@@ -250,9 +272,10 @@ def _snap_ends(ways: list) -> None:
                 ways[wj][1][vj] = p
 
 
-def _merge(ways: list) -> list:
+def _merge(ways: list, stop=None) -> list:
     """Chains of ways meeting end to end (only where exactly two ends meet,
-    so a junction stays a junction): ``[(coords, supports)]``."""
+    so a junction stays a junction, and not where ``stop(x, z)`` holds: two
+    lines ending at a substation end there): ``[(coords, supports)]``."""
     from collections import defaultdict
 
     at = defaultdict(list)
@@ -265,7 +288,7 @@ def _merge(ways: list) -> list:
     def extend(coords, sups, end_key, came_from):
         while True:
             nxt = [(w, e) for w, e in at[end_key] if w != came_from and not used[w]]
-            if len(at[end_key]) != 2 or not nxt:
+            if len(at[end_key]) != 2 or not nxt or (stop is not None and stop(*coords[-1])):
                 return coords, sups
             w, e = nxt[0]
             used[w] = True
@@ -482,10 +505,16 @@ def _orient(piece: _Piece, poles: list[_Pole]) -> None:
     """Prefab and yaw of every pole of a piece (the generator's bisector)."""
     fam = piece.family
     n = len(poles)
+
+    def at(q: _Pole):
+        return q.aim if q.aim is not None else (q.x, q.z)
+
     for i, p in enumerate(poles):
+        if p.station:
+            continue
         here = (p.x, p.z)
-        prev = (poles[i - 1].x, poles[i - 1].z) if i > 0 else None
-        nxt = (poles[i + 1].x, poles[i + 1].z) if i + 1 < n else None
+        prev = at(poles[i - 1]) if i > 0 else None
+        nxt = at(poles[i + 1]) if i + 1 < n else None
         real_end = (i in (0, n - 1)) and not p.edge
         if prev is not None and nxt is not None:
             u1, u2 = _unit(here, nxt), _unit(here, prev)
@@ -499,19 +528,21 @@ def _orient(piece: _Piece, poles: list[_Pole]) -> None:
         p.prefab = fam.end_pole if (real_end and fam.end_pole) else fam.pole
 
 
-def _slots(p: _Pole, count: int) -> list[tuple[float, float, float]]:
-    """World positions (x, absolute y, z) of the first ``count`` slots."""
+def _slots(p: _Pole, count: int, group=None) -> list[tuple[float, float, float]]:
+    """World positions (x, absolute y, z) of the first ``count`` slots of
+    ``group`` (local slots; default: the prefab's main group)."""
     out = []
-    for sx, sy, sz in p.prefab.slots[:count]:
+    for sx, sy, sz in (group if group is not None else p.prefab.slots)[:count]:
         wx, wz = _rot(p.yaw, sx, sz)
         out.append((p.x + wx, p.ground + sy, p.z + wz))
     return out
 
 
-def _wire(a: _Pole, b: _Pole, count: int) -> Optional[dict]:
-    """One span: slot i to slot i, or reversed when that is shorter."""
-    sa = _slots(a, count)
-    sb = _slots(b, count)
+def _wire(a: _Pole, b: _Pole, count: int, group_a=None, group_b=None) -> Optional[dict]:
+    """One span: slot i to slot i, or reversed when that is shorter. A
+    junction, step-down or kiosk gives the slot group facing this span."""
+    sa = _slots(a, count, group_a)
+    sb = _slots(b, count, group_b)
     k = min(len(sa), len(sb))
     if k == 0:
         return None
@@ -531,6 +562,273 @@ def _wire(a: _Pole, b: _Pole, count: int) -> Optional[dict]:
     }
 
 
+# ---------------------------------------------------------------------------
+# Step 2 (#369): substations, step-downs and junctions
+# ---------------------------------------------------------------------------
+
+def _local_stations(features, transformer):
+    """``(substations, transformers)`` in terrain metres: shapely geometries
+    (a fence polygon or a point) and transformer points."""
+    import numpy as np
+    from shapely.geometry import Point, Polygon
+
+    subs, trafos = [], []
+    for f in (features or {}).get("features") or []:
+        props = f.get("properties") or {}
+        power = props.get("power", "")
+        if power not in (SUBSTATION_VALUE, TRANSFORMER_VALUE):
+            continue
+        geom = f.get("geometry") or {}
+        if geom.get("type") == "Point":
+            lon, lat = geom.get("coordinates")[:2]
+            x, z = transformer.wgs84_to_local_arrays(np.array([lon]), np.array([lat]))
+            g = Point(float(np.asarray(x)[0]), float(np.asarray(z)[0]))
+        elif geom.get("type") == "Polygon" and power == SUBSTATION_VALUE:
+            ring = np.asarray([p[:2] for p in geom["coordinates"][0]], dtype=np.float64)
+            x, z = transformer.wgs84_to_local_arrays(ring[:, 0], ring[:, 1])
+            g = Polygon(list(zip(np.asarray(x, dtype=float).tolist(), np.asarray(z, dtype=float).tolist())))
+            if not g.is_valid:
+                g = g.buffer(0)
+            if g.is_empty:
+                continue
+        else:
+            continue
+        (subs if power == SUBSTATION_VALUE else trafos).append(g)
+    return subs, trafos
+
+
+def _substation_at(x: float, z: float, subs) -> Optional[int]:
+    """The substation a line end at (x, z) ends at, or ``None``."""
+    from shapely.geometry import Point
+
+    pt = Point(x, z)
+    best, best_d = None, float("inf")
+    for i, g in enumerate(subs):
+        d = g.distance(pt)
+        limit = SUBSTATION_NODE_SNAP_M if g.geom_type == "Point" else SUBSTATION_SNAP_M
+        if d <= limit and d < best_d:
+            best, best_d = i, d
+    return best
+
+
+def _footprint(prefab: PolePrefab, x: float, z: float, yaw: float, grow: float = 0.0):
+    """A prefab's measured ground rectangle, turned and placed (shapely)."""
+    from shapely.geometry import Polygon
+
+    (x0, _, z0), (x1, _, z1) = prefab.bounds_min, prefab.bounds_max
+    corners = [(x0 - grow, z0 - grow), (x1 + grow, z0 - grow), (x1 + grow, z1 + grow), (x0 - grow, z1 + grow)]
+    return Polygon([(x + dx, z + dz) for dx, dz in (_rot(yaw, cx, cz) for cx, cz in corners)])
+
+
+def _face_point(prefab: PolePrefab, group) -> tuple[float, float]:
+    """The local (x, z) middle of a slot group: where its wires arrive."""
+    return (sum(s[0] for s in group) / len(group), sum(s[2] for s in group) / len(group))
+
+
+def _new_station(prefab: PolePrefab, end: tuple, back: tuple, heights) -> _Pole:
+    """A kiosk or 110 kV yard placed so that its in-face is on the line's end
+    point and faces the line. The kiosk's in-face is its +Z, the yard's
+    gantry its -Z."""
+    fx, fz = _face_point(prefab, prefab.slots)
+    yaw = _heading(end, back) if fz > 0 else _heading(back, end)
+    dx, dz = _rot(yaw, fx, fz)
+    p = _Pole(end[0] - dx, end[1] - dz, 0.0, mapped=False, station=True, aim=end)
+    p.prefab, p.yaw = prefab, yaw
+    p.ground = _ground(heights, p.x, p.z)
+    return p
+
+
+def _approach_ok(st: _Pole, back: tuple) -> bool:
+    """Does a line coming from ``back`` reach the station's in-face within
+    ``STATION_SHARED_MAX_DEG`` of the way it faces?"""
+    fx, fz = _face_point(st.prefab, st.prefab.slots)
+    out = _rot(st.yaw, 0.0, 1.0 if fz > 0 else -1.0)
+    come = _unit(st.aim, back)
+    cos = max(-1.0, min(1.0, out[0] * come[0] + out[1] * come[1]))
+    return math.degrees(math.acos(cos)) <= STATION_SHARED_MAX_DEG
+
+
+def _fit_station(prefab: PolePrefab, fence, toward: tuple, heights) -> Optional[_Pole]:
+    """The station laid inside a substation's fence: its depth along the
+    fence's long axis, centred on it, the in-face at the end toward
+    ``toward`` (the line's end)."""
+    rect = fence.minimum_rotated_rectangle
+    if rect.geom_type != "Polygon":
+        return None
+    c = list(rect.exterior.coords)
+    e1 = (c[1][0] - c[0][0], c[1][1] - c[0][1])
+    e2 = (c[2][0] - c[1][0], c[2][1] - c[1][1])
+    ax = e1 if math.hypot(*e1) >= math.hypot(*e2) else e2
+    n = math.hypot(*ax)
+    if n < 1e-6:
+        return None
+    u = (ax[0] / n, ax[1] / n)
+    mid = fence.centroid
+    if u[0] * (toward[0] - mid.x) + u[1] * (toward[1] - mid.y) < 0:
+        u = (-u[0], -u[1])
+    fx, fz = _face_point(prefab, prefab.slots)
+    # The in-face's local Z (+ for the kiosk, - for the yard) points along u.
+    yaw = math.degrees(math.atan2(u[0], u[1])) % 360.0
+    if fz < 0:
+        yaw = (yaw + 180.0) % 360.0
+    (x0, _, z0), (x1, _, z1) = prefab.bounds_min, prefab.bounds_max
+    cx, cz = _rot(yaw, (x0 + x1) / 2.0, (z0 + z1) / 2.0)
+    p = _Pole(mid.x - cx, mid.y - cz, 0.0, mapped=False, station=True)
+    p.prefab, p.yaw = prefab, yaw
+    ax_, az_ = _rot(yaw, fx, fz)
+    p.aim = (p.x + ax_, p.z + az_)
+    p.ground = _ground(heights, p.x, p.z)
+    return p
+
+
+def _end_at_station(piece: _Piece, first: bool, sub: int, stations: dict, heights,
+                    blocked: "_Blocked", stats: dict, fence=None) -> None:
+    """End a line at its substation: the first line of a class there places
+    the station (the 110 kV yard for a transmission line, the kiosk for a
+    distribution line); a later one reaches the same in-face when it comes in
+    from that side. Poles inside the station are dropped either way."""
+    poles = piece.poles
+    end = poles[0] if first else poles[-1]
+    line = _Line(piece.coords)
+    s_back = end.s + 30.0 if first else end.s - 30.0
+    back = line.at(s_back)
+    if math.dist(back, (end.x, end.z)) < 1.0:
+        return
+    fam = piece.family
+    kind = STATION_110KV if fam.key in TRANSMISSION else KIOSK if fam.key == "distribution" else None
+    if kind is None:
+        return
+    st = stations.get(sub)
+    joined = False
+    if st is None:
+        # Inside the fence first (the line comes in within the shared angle),
+        # else with its in-face on the line's end.
+        tries = []
+        if fence is not None and fence.geom_type == "Polygon":
+            fit = _fit_station(kind, fence, (end.x, end.z), heights)
+            if fit is not None and _approach_ok(fit, back):
+                tries.append(fit)
+        tries.append(_new_station(kind, (end.x, end.z), back, heights))
+        st = next((t for t in tries
+                   if blocked._k is None
+                   or not len(blocked._k.query(_footprint(kind, t.x, t.z, t.yaw), predicate="intersects"))),
+                  None)
+        if st is None:
+            stats["substations"]["blocked"] += 1
+            return
+        stations[sub] = st
+        stats["substations"]["stations_110kv" if kind is STATION_110KV else "kiosks"] += 1
+        joined = True
+    elif st.prefab is kind and _approach_ok(st, back):
+        joined = True
+    # Drop this line's poles inside the station (an OSM portal in the yard).
+    fp = _footprint(st.prefab, st.x, st.z, st.yaw, STATION_CLEAR_M)
+    from shapely.geometry import Point
+
+    inner = poles[1:] if first else poles[:-1]
+    keep = [q for q in inner if not fp.contains(Point(q.x, q.z))]
+    if joined:
+        piece.poles = ([st] + keep) if first else (keep + [st])
+        stats["substations"]["lines_connected"] += 1
+    else:
+        # The line ends on its own pole outside the station.
+        piece.poles = keep if len(keep) >= 2 else poles
+
+
+def _step_downs(placed: list, removed: set, family_of: dict, conn: dict, groups: dict,
+                pieces: list, blocked: "_Blocked", stats: dict) -> None:
+    """Where a low-voltage line ends at a distribution pole (or at a
+    substation's kiosk), the LV wire leaves from that pole's LV slot: a
+    distribution end pole becomes ``HV_03_pole_end_step_down``, a pole the
+    distribution line passes becomes the kiosk; elsewhere the LV line keeps its
+    own end pole (``step_downs.skipped``)."""
+    def dist_nbrs(pid):
+        return [n for n, f in conn[pid] if f == "distribution"]
+
+    for qi, q in enumerate(placed):
+        if qi in removed or q.station or family_of.get(qi) != "lv":
+            continue
+        lv_nbrs = [n for n, f in conn[qi] if f == "lv"]
+        if len(set(lv_nbrs)) != 1:
+            continue
+        near = [di for di, d in enumerate(placed)
+                if di not in removed and di != qi
+                and (family_of.get(di) == "distribution" or (d.station and d.prefab is KIOSK))
+                and math.dist((d.x, d.z), (q.x, q.z)) <= STEP_DOWN_SNAP_M
+                + (math.dist((0, 0), _face_point(KIOSK, KIOSK_LV)) if d.station else 0.0)]
+        if not near:
+            continue
+        di = min(near, key=lambda k: math.dist((placed[k].x, placed[k].z), (q.x, q.z)))
+        d = placed[di]
+        nd = list(dict.fromkeys(dist_nbrs(di)))
+        if d.station:
+            lv_group, kind = KIOSK_LV, "substation"
+        elif len(nd) == 1:
+            d.prefab = HV_03_POLE_END_STEP_DOWN
+            lv_group, kind = HV_03_STEP_DOWN_LV, "end_pole"
+        elif len(nd) == 2:
+            a, b = nd
+            # The kiosk's +Z (HV in) faces one neighbour, its -Z (HV out) the other.
+            yaw = _heading((d.x, d.z), (placed[a].x, placed[a].z))
+            if blocked._k is not None and len(blocked._k.query(_footprint(KIOSK, d.x, d.z, yaw),
+                                                               predicate="intersects")):
+                stats["step_downs"]["skipped"] += 1
+                continue
+            d.prefab, d.yaw = KIOSK, yaw
+            groups[(di, b)] = KIOSK_HV_OUT
+            lv_group, kind = KIOSK_LV, "kiosk"
+        else:
+            stats["step_downs"]["skipped"] += 1
+            continue
+        # The LV line's end pole goes; its wire leaves from d's LV slot.
+        removed.add(qi)
+        for piece in pieces:
+            for p in piece.poles:
+                if p.id == qi:
+                    p.id = di
+        for n in lv_nbrs:
+            groups[(di, n)] = lv_group
+            conn[n] = [(di if m == qi else m, f) for m, f in conn[n]]
+            conn[di].append((n, "lv"))
+        stats["step_downs"][kind] += 1
+
+
+def _junctions(placed: list, removed: set, family_of: dict, conn: dict, groups: dict,
+               stats: dict) -> None:
+    """Where three or more lines of a family meet at one pole, that pole is
+    the family's junction pole. For distribution the two most opposite
+    directions pass through (local Z), the others leave from the side groups;
+    a low-voltage junction takes every wire on its one slot. Transmission
+    keeps its normal pole, as Bohemia's generators do."""
+    for pid, p in enumerate(placed):
+        fam = family_of.get(pid)
+        if pid in removed or p.station or fam not in ("distribution", "lv"):
+            continue
+        if p.prefab in (KIOSK, HV_03_POLE_END_STEP_DOWN):
+            continue
+        nbrs = list(dict.fromkeys(n for n, f in conn[pid] if f == fam))
+        if len(nbrs) < 3:
+            continue
+        stats["junctions"][fam] += 1
+        if fam == "lv":
+            p.prefab = LV_01_POLE_JUNCTION
+            continue
+        here = (p.x, p.z)
+        dirs = {n: _unit(here, (placed[n].x, placed[n].z)) for n in nbrs}
+        i, j = min(((a, b) for k, a in enumerate(nbrs) for b in nbrs[k + 1:]),
+                   key=lambda ab: dirs[ab[0]][0] * dirs[ab[1]][0] + dirs[ab[0]][1] * dirs[ab[1]][1])
+        bx, bz = dirs[j][0] - dirs[i][0], dirs[j][1] - dirs[i][1]
+        p.prefab = HV_03_POLE_JUNCTION
+        p.yaw = math.degrees(math.atan2(bx, bz)) % 360.0
+        c, s = math.cos(math.radians(p.yaw)), math.sin(math.radians(p.yaw))
+        for n in nbrs:
+            if n in (i, j):
+                continue
+            dx, dz = dirs[n]
+            local_x = dx * c - dz * s
+            groups[(pid, n)] = HV_03_JUNCTION_RIGHT if local_x >= 0 else HV_03_JUNCTION_LEFT
+
+
 def _empty_stats() -> dict:
     return {
         "lines": 0,
@@ -540,10 +838,16 @@ def _empty_stats() -> dict:
         "blocked_kept": 0, "clearance_poles": 0, "shared": 0,
         "spans": 0, "cables": 0, "longest_span_m": 0.0,
         "gaps": {"water": 0, "ground_clearance": 0, "too_long": 0},
+        "substations": {"mapped": 0, "stations_110kv": 0, "kiosks": 0,
+                        "lines_connected": 0, "blocked": 0},
+        "transformers_mapped": 0,
+        "junctions": {"distribution": 0, "lv": 0},
+        "step_downs": {"end_pole": 0, "kiosk": 0, "substation": 0, "skipped": 0},
     }
 
 
-def plan_power(features, transformer, heights, bounds, keep_out=None, water=None) -> dict:
+def plan_power(features, transformer, heights, bounds, keep_out=None, water=None,
+               extra_ways=None) -> dict:
     """Poles and wires for the map's power lines.
 
     ``features``: the ``power`` category (WGS84); ``heights``: the built
@@ -552,11 +856,16 @@ def plan_power(features, transformer, heights, bounds, keep_out=None, water=None
     stand on. Returns ``{"poles", "wires", "corridors", "stats"}``; poles
     carry ``prefab``, ``coords`` (x, ground, z), ``yaw`` and ``family``;
     wires ``coords`` (absolute), ``cables`` (relative), ``material``;
-    corridors ``(LineString, half_width_m)``."""
+    corridors ``(geometry, half_width_m)`` (a line, or a station's footprint)."""
     from collections import defaultdict
 
     stats = _empty_stats()
     ways = _local_ways(features, transformer)
+    # Invented feeders (#369, ``services.power_feeders``), already in metres.
+    ways += [(dict(p), list(c), list(s)) for p, c, s in (extra_ways or [])]
+    subs, trafos = _local_stations(features, transformer)
+    stats["substations"]["mapped"] = len(subs)
+    stats["transformers_mapped"] = len(trafos)
     if not ways:
         return {"poles": [], "wires": [], "corridors": [], "stats": stats}
     groups = defaultdict(list)
@@ -576,7 +885,8 @@ def plan_power(features, transformer, heights, bounds, keep_out=None, water=None
     for (key, cables), members in sorted(groups.items()):
         fam = FAMILIES[key]
         _snap_ends(members)
-        for coords, sups in _merge(members):
+        stop = (lambda x, z: _substation_at(x, z, subs) is not None) if subs else None
+        for coords, sups in _merge(members, stop):
             for pts, sp, cut0, cut1 in _clip(coords, sups, bounds):
                 if _Line(pts).length < 1.0:
                     continue
@@ -586,7 +896,6 @@ def plan_power(features, transformer, heights, bounds, keep_out=None, water=None
                 if len(poles) < 2:
                     continue
                 poles = _clear_spans(piece, poles, heights, blocked, stats)
-                _orient(piece, poles)
                 piece.poles = poles
                 pieces.append(piece)
                 stats["lines"] += 1
@@ -596,12 +905,33 @@ def plan_power(features, transformer, heights, bounds, keep_out=None, water=None
                 fb = stats["by_family"].setdefault(key, {"km": 0.0, "poles": 0, "spans": 0})
                 fb["km"] += km
 
+    # Lines that end at a substation end at its station (#369): the
+    # transmission lines first, so a substation with both gets the yard.
+    stations: dict = {}
+    if subs:
+        rank = {"ehv": 0, "ehv_half": 1, "hv": 2, "distribution": 3, "lv": 4}
+        for piece in sorted(pieces, key=lambda pc: rank.get(pc.family.key, 9)):
+            for first in (True, False):
+                end = piece.poles[0] if first else piece.poles[-1]
+                if end.edge or end.station:
+                    continue
+                sub = _substation_at(end.x, end.z, subs)
+                if sub is not None:
+                    _end_at_station(piece, first, sub, stations, heights, blocked, stats, subs[sub])
+    for piece in pieces:
+        _orient(piece, piece.poles)
+
     # One pole where lines of a family meet (a line ending on another's
     # pole): the first one placed stands, the others' wires reach it.
     placed: list[_Pole] = []
     by_family = defaultdict(list)
     for piece in pieces:
         for p in piece.poles:
+            if p.station:
+                if p.id < 0:
+                    p.id = len(placed)
+                    placed.append(p)
+                continue
             twin = next((q for q in by_family[piece.family.key]
                          if math.dist((q.x, q.z), (p.x, p.z)) <= SHARED_POLE_M), None)
             if twin is not None and not p.edge:
@@ -617,23 +947,46 @@ def plan_power(features, transformer, heights, bounds, keep_out=None, water=None
             placed.append(p)
             by_family[piece.family.key].append(p)
 
-    poles_out = []
     family_of = {}
     for piece in pieces:
         for p in piece.poles:
             if p.id in family_of:
                 continue
             family_of[p.id] = piece.family.key
-    for p in placed:
+
+    # Who is wired to whom, then the step-downs and junctions (#369). A
+    # junction, step-down or kiosk takes a span on the slot group facing it
+    # (``groups[(pole, neighbour)]``).
+    conn = defaultdict(list)
+    for piece in pieces:
+        for a, b in zip(piece.poles, piece.poles[1:]):
+            if id(a) in piece.breaks or a.id == b.id:
+                continue
+            conn[a.id].append((b.id, piece.family.key))
+            conn[b.id].append((a.id, piece.family.key))
+    groups: dict = {}
+    removed: set = set()
+    _step_downs(placed, removed, family_of, conn, groups, pieces, blocked, stats)
+    _junctions(placed, removed, family_of, conn, groups, stats)
+
+    poles_out = []
+    # A pole's index in ``placed`` is its identity: a step-down re-points the
+    # LV end pole's ``id`` at the pole that feeds it.
+    for idx, p in enumerate(placed):
+        if idx in removed:
+            continue
         poles_out.append({
             "prefab": p.prefab, "coords": (p.x, p.ground, p.z), "ground": p.ground,
-            "yaw": round(p.yaw % 360.0, 3), "family": family_of[p.id],
-            "mapped": p.mapped, "filled": p.filled,
+            "yaw": round(p.yaw % 360.0, 3), "family": family_of[idx],
+            "mapped": p.mapped, "filled": p.filled, "station": p.station,
         })
+        if p.station:
+            # A substation's kiosk or yard: counted under ``substations``.
+            continue
         stats["placed"] += 1
         stats["from_osm"] += int(p.mapped)
         stats["filled"] += int(p.filled)
-        stats["by_family"][family_of[p.id]]["poles"] += 1
+        stats["by_family"][family_of[idx]]["poles"] += 1
 
     wires = []
     corridors = []
@@ -643,6 +996,13 @@ def plan_power(features, transformer, heights, bounds, keep_out=None, water=None
             from shapely.geometry import LineString
 
             corridors.append((LineString(piece.coords), fam.corridor_half_width_m))
+    # A station's ground is kept clear of trees too (#369): its footprint,
+    # grown by ``STATION_CLEAR_M`` (a cut is a geometry and a buffer).
+    for p in placed:
+        if p.station:
+            corridors.append((_footprint(p.prefab, p.x, p.z, p.yaw), STATION_CLEAR_M))
+    for piece in pieces:
+        fam = piece.family
         for i, (a, b) in enumerate(zip(piece.poles, piece.poles[1:])):
             if id(a) in piece.breaks or a.id == b.id:
                 continue
@@ -650,7 +1010,8 @@ def plan_power(features, transformer, heights, bounds, keep_out=None, water=None
             if math.dist((a_pole.x, a_pole.z), (b_pole.x, b_pole.z)) > MAX_CABLE_LENGTH_M:
                 stats["gaps"]["too_long"] += 1
                 continue
-            w = _wire(a_pole, b_pole, piece.cables)
+            w = _wire(a_pole, b_pole, piece.cables,
+                      groups.get((a.id, b.id)), groups.get((b.id, a.id)))
             if w is None:
                 continue
             w["material"] = fam.wire_material

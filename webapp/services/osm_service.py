@@ -37,6 +37,8 @@ from config import (
 )
 from config.power_lines import LINE_VALUES as POWER_LINE_VALUES
 from config.power_lines import SUPPORT_VALUES as POWER_SUPPORT_VALUES
+from config.power_lines import SUBSTATION_VALUE as POWER_SUBSTATION
+from config.power_lines import TRANSFORMER_VALUE as POWER_TRANSFORMER
 from config.railways import RAILWAY_VALUES
 from config.overpass_local import (
     LocalOverpassConfigError, local_countries, local_enabled, local_only,
@@ -169,6 +171,10 @@ CATEGORY_SELECTORS: dict[str, list[str]] = {
     "power": [
         f'way["power"~"^({_POWER_LINE_VALUES})$"];',
         f'node["power"~"^({_POWER_SUPPORT_VALUES})$"];',
+        # #369: substations (fence ways and nodes) and transformers, where
+        # lines end or step down.
+        f'way["power"="{POWER_SUBSTATION}"];',
+        f'node["power"~"^({POWER_SUBSTATION}|{POWER_TRANSFORMER})$"];',
     ],
 }
 
@@ -182,6 +188,7 @@ _NATURAL_LANDUSE_SET = set(_NATURAL_LANDUSE_VALUES.split("|"))
 _RAILWAY_SET = set(RAILWAY_VALUES)
 _POWER_LINE_SET = set(POWER_LINE_VALUES)
 _POWER_SUPPORT_SET = set(POWER_SUPPORT_VALUES)
+_POWER_STATION_NODE_SET = {POWER_SUBSTATION, POWER_TRANSFORMER}
 
 
 def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
@@ -245,9 +252,9 @@ def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
 
     if category == "power":
         if elem_type == "way":
-            return tags.get("power", "") in _POWER_LINE_SET
+            return tags.get("power", "") in _POWER_LINE_SET or tags.get("power", "") == POWER_SUBSTATION
         if elem_type == "node":
-            return tags.get("power", "") in _POWER_SUPPORT_SET
+            return tags.get("power", "") in _POWER_SUPPORT_SET | _POWER_STATION_NODE_SET
         return False
 
     return False
@@ -1140,6 +1147,27 @@ def _process_rail_elements(elements: list) -> list:
     return features
 
 
+def _power_station_feature(elem: dict) -> Optional[dict]:
+    """A substation (#369) as a Polygon (its closed fence way) or a Point, or
+    a transformer node as a Point; ``None`` for anything else."""
+    tags = elem.get("tags", {}) or {}
+    power = tags.get("power", "")
+    props = {"osm_id": elem.get("id"), "power": power, "voltage": tags.get("voltage", ""),
+             "name": tags.get("name", "")}
+    if elem.get("type") == "node" and power in _POWER_STATION_NODE_SET:
+        if "lon" not in elem or "lat" not in elem:
+            return None
+        return {"type": "Feature", "properties": props,
+                "geometry": {"type": "Point", "coordinates": [elem["lon"], elem["lat"]]}}
+    if elem.get("type") == "way" and power == POWER_SUBSTATION:
+        ring = [[p["lon"], p["lat"]] for p in elem.get("geometry") or [] if p and "lon" in p and "lat" in p]
+        if len(ring) < 4 or ring[0] != ring[-1]:
+            return None
+        return {"type": "Feature", "properties": props,
+                "geometry": {"type": "Polygon", "coordinates": [ring]}}
+    return None
+
+
 def _process_power_elements(elements: list) -> list:
     """Overhead power lines (#361) as GeoJSON lines. ``supports`` holds, for
     each vertex, whether OSM maps a tower, pole, portal or terminal there
@@ -1154,6 +1182,10 @@ def _process_power_elements(elements: list) -> list:
     }
     features = []
     for elem in elements:
+        station = _power_station_feature(elem)
+        if station is not None:
+            features.append(station)
+            continue
         if elem.get("type") != "way" or "geometry" not in elem:
             continue
         tags = elem.get("tags", {}) or {}
@@ -1435,6 +1467,9 @@ async def fetch_all_features(bbox: dict, job=None, country: Optional[str] = None
     if job:
         job.progress = 35
         counts = {k: len(v.get("features", [])) for k, v in result.items()}
+        # Power also holds substations and transformers (#369): count lines.
+        counts["power"] = sum(1 for f in result["power"].get("features", [])
+                              if (f.get("geometry") or {}).get("type") == "LineString")
         job.add_log(
             f"Fetched {counts['roads']} roads, {counts['water']} water features, "
             f"{counts['forests']} forests, {counts['buildings']} buildings, "

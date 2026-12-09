@@ -384,6 +384,50 @@
             "ground_clearance": { "type": "integer", "minimum": 0 },
             "too_long": { "type": "integer", "minimum": 0 }
           }
+        },
+        "substations": {
+          "description": "#369: OSM substations, the stations placed at them (a 110 kV yard where a transmission line ends, a kiosk for a distribution line), the line ends wired to them, and the stations not placed because their footprint hit a road or building.",
+          "type": "object",
+          "properties": {
+            "mapped": { "type": "integer", "minimum": 0 },
+            "stations_110kv": { "type": "integer", "minimum": 0 },
+            "kiosks": { "type": "integer", "minimum": 0 },
+            "lines_connected": { "type": "integer", "minimum": 0 },
+            "blocked": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "transformers_mapped": { "type": "integer", "minimum": 0 },
+        "junctions": {
+          "description": "#369: junction poles where three or more lines of a family meet.",
+          "type": "object",
+          "properties": {
+            "distribution": { "type": "integer", "minimum": 0 },
+            "lv": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "step_downs": {
+          "description": "#369: low-voltage lines fed from a distribution end pole, a kiosk on a passing distribution line, or a substation's kiosk; skipped ones keep their own end pole.",
+          "type": "object",
+          "properties": {
+            "end_pole": { "type": "integer", "minimum": 0 },
+            "kiosk": { "type": "integer", "minimum": 0 },
+            "substation": { "type": "integer", "minimum": 0 },
+            "skipped": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "feeders": {
+          "description": "#369, off by default (owner decision D5 = A): invented low-voltage lines along the roads to villages (5+ buildings) no planned wire passes within 150 m of, from the nearest distribution pole or kiosk within 2 km by road. Not in OpenStreetMap.",
+          "type": "object",
+          "properties": {
+            "option": { "type": "string", "enum": ["on", "off"] },
+            "villages": { "type": "integer", "minimum": 0 },
+            "served": { "type": "integer", "minimum": 0 },
+            "fed": { "type": "integer", "minimum": 0 },
+            "branched": { "type": "integer", "minimum": 0 },
+            "too_far": { "type": "integer", "minimum": 0 },
+            "no_road": { "type": "integer", "minimum": 0 },
+            "km": { "type": "number", "minimum": 0 }
+          }
         }
       },
       "additionalProperties": false

@@ -15,7 +15,7 @@ The generated ZIP package is organized into an Enfusion-ready project structure:
 | `*_vegetation.layer` | Enfusion layer | One closed `SplineShapeEntity` per forest polygon — drag a Forest Generator (`FG_*`) prefab onto each |
 | `*_water.layer` | Enfusion layer | One closed `SplineShapeEntity` per lake/pond/reservoir — drag a Lake Generator (`LG_*`) prefab onto each |
 | `*_railways.layer` | Enfusion layer | Rail Enfusion Redux track pieces chained along the main lines (#355 step 2), seated on the track bed, plus tunnel portals, catenary masts and wires on electrified lines, and ruined base-game track on disused lines (#357); only when something is written. The project depends on Rail Enfusion Redux only when a Rail Enfusion Redux object is written |
-| `*_powerlines.layer` | Enfusion layer | Base-game power poles (`SCR_PowerPole`, RELATIVE_Y, written at y 0 with `angleY`) and one vanilla `Powerline.et` wire per span, its cables running slot to slot, along the OpenStreetMap power lines (#361); only when a pole is written. No generator: nothing rebuilds them. No mod needed |
+| `*_powerlines.layer` | Enfusion layer | Base-game power poles (`SCR_PowerPole`, RELATIVE_Y, written at y 0 with `angleY`) and one vanilla `Powerline.et` wire per span, its cables running slot to slot, along the OpenStreetMap power lines (#361); junction and step-down poles, transformer kiosks and 110 kV yards where lines meet, step down or end at a substation (#369); only when a pole is written. No generator: nothing rebuilds them. No mod needed |
 | `*_buildings.layer` | Enfusion layer | One positioned `Building_*.et` prefab instance per OSM building (rotation-aligned to longest wall) — no spline wiring needed |
 | `*.conf` | Enfusion config | Mission configuration |
 | `*.meta` | Enfusion metadata | Resource metadata for each asset |
@@ -56,7 +56,7 @@ The generated ZIP package is organized into an Enfusion-ready project structure:
 | `osm_buildings.geojson` | GeoJSON | Raw OSM building footprints |
 | `osm_land_use.geojson` | GeoJSON | Raw OSM land use polygons |
 | `osm_railways.geojson` | GeoJSON | Raw OSM railway ways (only on a map with rail, #355) |
-| `osm_power.geojson` | GeoJSON | Raw OSM power lines (`power=line|minor_line`, overhead only), with `supports`: per vertex, whether OSM maps a tower or pole there (only on a map with lines, #361) |
+| `osm_power.geojson` | GeoJSON | Raw OSM power lines (`power=line|minor_line`, overhead only), with `supports`: per vertex, whether OSM maps a tower or pole there (only on a map with lines, #361); also substations (fence polygons or points) and transformers (points, #369) |
 | `features.json` | JSON | Processed feature data (water, forests, buildings with metadata) |
 | `metadata.json` | JSON | Complete generation metadata + Enfusion import settings |
 
@@ -119,7 +119,17 @@ already knows. Notes for anyone writing such a tool:
   `shared` where lines meet), `wires` (`spans`, `cables`, `longest_span_m`), `corridor_ha` (the
   forest cut under the lines) and `gaps` (`water`: lines broken over water too wide for one
   span; `ground_clearance`; `too_long`). No span is longer than 1.5 times the vanilla span of its
-  pole family.
+  pole family. Step 2 (#369) adds `substations` (`mapped` in OSM; `stations_110kv` and `kiosks`
+  placed where a transmission or distribution line ends at one; `lines_connected`; `blocked`,
+  not placed because the station would stand on a road or building), `transformers_mapped`,
+  `junctions` (`distribution`, `lv`: junction poles where three or more lines meet) and
+  `step_downs` (`end_pole`, `kiosk`, `substation`: low-voltage lines fed from a distribution
+  line's end pole, a kiosk on a line passing by, or a substation's kiosk; `skipped`). `feeders`
+  is `{"option": "off"}` unless the sidebar's *Low-voltage feeders to villages* switch
+  (`features.power_feeders`, off by default) was on: then `villages` (5+ buildings, each within
+  60 m of another), `served` (a wire within 150 m), `fed`, `branched` (off another village's
+  feeder), `too_far` (no distribution pole or kiosk within 2 km by road), `no_road` and `km`.
+  Feeders are invented: OpenStreetMap maps no line there.
 - `verification` holds plain post-import facts (face counts, tile counts, expected mask and spline
   counts) to compare against the imported world.
 
