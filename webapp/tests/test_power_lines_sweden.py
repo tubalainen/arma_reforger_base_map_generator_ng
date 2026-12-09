@@ -120,6 +120,7 @@ class TestBuild:
         a = _built(tmp_path).read_bytes()
         (tmp_path / "b").mkdir()
         assert _built(tmp_path / "b").read_bytes() == a
+        assert a[4:8] == bytes(4)    # no build time in the gzip header
 
     def test_a_prefixed_layer_is_found_and_a_missing_one_fails(self, tmp_path):
         _built(tmp_path, table="ledningar_sverige_ledningslinje")
@@ -158,6 +159,32 @@ class TestRead:
         p.write_bytes(gzip.compress(json.dumps({"crs": "EPSG:4326", "lines": []}).encode()))
         with pytest.raises(RuntimeError):
             tp.load(p)
+
+
+def _bundle(tmp_path, rows):
+    p = tmp_path / "rows.json.gz"
+    p.write_bytes(gzip.compress(json.dumps({"crs": "EPSG:3006", "provenance": {}, "lines": rows}).encode()))
+    return p
+
+
+class TestReadGuards:
+    def test_a_line_whose_box_covers_the_map_but_misses_it_is_not_read(self, tmp_path):
+        x0, y0 = _proj(15.06, 59.04, 3006)
+        x1, y1 = _proj(15.16, 59.08, 3006)
+        # A diagonal far past the map's south-east corner: its bounding box
+        # holds the map, the line itself does not touch it.
+        a = (round(x0 - 20000), round(y0 + 30000))
+        b = (round(x1 + 30000), round(y1 - 20000))
+        hit = (round((x0 + x1) / 2), round((y0 + y1) / 2))
+        rows = [[1703, a[0], a[1], b[0] - a[0], b[1] - a[1]],
+                [1703, hit[0] - 500, hit[1], 1000, 0]]
+        assert len(tp.read_lines(HALLSBERG, _bundle(tmp_path, rows))) == 1
+
+    def test_a_non_power_type_in_the_file_is_ignored(self, tmp_path):
+        x, y = _proj(15.1, 59.06, 3006)
+        rows = [[1707, round(x), round(y), 1000, 0], [1704, round(x), round(y) + 100, 1000, 0]]
+        feats = tp.read_lines(HALLSBERG, _bundle(tmp_path, rows))
+        assert [f["properties"]["lm_objekttypnr"] for f in feats] == [1704]
 
 
 class _Job:
@@ -225,6 +252,19 @@ class TestClass:
 
         assert 1707 not in TOPOGRAFI_TYPES and 1703 in TOPOGRAFI_TYPES
         assert 1707 not in build_t50.KEEP and 1703 in build_t50.KEEP
+
+    def test_a_wider_buffer_still_joins_its_cut_end(self):
+        # One Topografi line stored as two segments meeting at (1000, 0): the
+        # second is cut where it runs within 50 m of the first, and its cut end
+        # is carried back to the first's end, 50 m away.
+        from services import power_lines as pl
+
+        props = {"power": "line", "voltage": "130000", "national_source": "lantmateriet"}
+        a = (props, [(0.0, 0.0), (1000.0, 0.0)], [False, False])
+        b = (dict(props), [(1000.0, 0.0), (1600.0, 0.0)], [False, False])
+        out = pl._gap_fill([a, b], pl._empty_stats())
+        firsts = sorted(tuple(c[0]) for _, c, _ in out)
+        assert len(out) == 2 and firsts == [(0.0, 0.0), (1000.0, 0.0)]
 
     def test_topografi_has_its_own_buffer(self):
         from config.power_lines import NATIONAL_GAP_BUFFER_BY_SOURCE, NATIONAL_GAP_BUFFER_M

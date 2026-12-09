@@ -866,7 +866,8 @@ def _gap_fill(ways: list, stats: dict, bounds=None) -> list:
     a national line already kept (NVE stores some lines twice, once per
     circuit); longest line first. Where it only crosses a kept line it is
     left whole. Pieces shorter than ``NATIONAL_MIN_M`` are dropped. A cut end
-    within ``NATIONAL_JOIN_M`` of a kept line's end is carried on to that end,
+    within ``NATIONAL_JOIN_M`` (plus however much the source's buffer exceeds
+    the default) of a kept line's end is carried on to that end,
     so the piece continues the line it was cut from; any other cut end stays
     where it is."""
     from shapely.geometry import LineString, Point
@@ -904,6 +905,9 @@ def _gap_fill(ways: list, stats: dict, bounds=None) -> list:
         by["km"] += line.length / 1000.0
         x0, z0, x1, z1 = line.bounds
         m = NATIONAL_GAP_BUFFER_BY_SOURCE.get(src, NATIONAL_GAP_BUFFER_M)
+        # A cut end lies m from the kept line, so the join reaches as much
+        # further as this source's buffer is wider than the default.
+        join = NATIONAL_JOIN_M + (m - NATIONAL_GAP_BUFFER_M)
         near = [(g, o) for g, o in kept
                 if g.bounds[0] <= x1 + m and g.bounds[2] >= x0 - m
                 and g.bounds[1] <= z1 + m and g.bounds[3] >= z0 - m]
@@ -943,7 +947,7 @@ def _gap_fill(ways: list, stats: dict, bounds=None) -> list:
                     continue  # the line's own end
                 end = coords[0] if first else coords[-1]
                 to = min(ends, key=lambda e: math.dist(e, end), default=None)
-                if to is not None and math.dist(to, end) <= NATIONAL_JOIN_M:
+                if to is not None and math.dist(to, end) <= join:
                     if first:
                         coords.insert(0, tuple(to))
                         psups.insert(0, False)

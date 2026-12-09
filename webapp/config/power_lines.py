@@ -216,7 +216,9 @@ FEEDERS = FeederRules()
 # --- Step 3 (#370): national line data fills OSM's gaps ---------------------
 # OSM wins: a national line within this of an OSM power line is dropped
 # there; what is left must be at least NATIONAL_MIN_M long. A cut end within
-# NATIONAL_JOIN_M of an OSM line's end is joined to it.
+# NATIONAL_JOIN_M of a kept line's end is joined to it; a source with a
+# wider buffer (NATIONAL_GAP_BUFFER_BY_SOURCE) joins as much further, since
+# its cut ends lie that much further out.
 NATIONAL_GAP_BUFFER_M = 30.0
 NATIONAL_MIN_M = 40.0
 NATIONAL_JOIN_M = 45.0
