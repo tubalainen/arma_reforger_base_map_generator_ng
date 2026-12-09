@@ -64,6 +64,7 @@ from config.power_lines import (
     LV_01_POLE_JUNCTION,
     MINOR_LINE_SPAN_SPLIT_M,
     NATIONAL_CROSS_DEG,
+    NATIONAL_GAP_BUFFER_BY_SOURCE,
     NATIONAL_GAP_BUFFER_M,
     NATIONAL_JOIN_M,
     NATIONAL_MIN_M,
@@ -902,7 +903,7 @@ def _gap_fill(ways: list, stats: dict, bounds=None) -> list:
         by["ways"] += 1
         by["km"] += line.length / 1000.0
         x0, z0, x1, z1 = line.bounds
-        m = NATIONAL_GAP_BUFFER_M
+        m = NATIONAL_GAP_BUFFER_BY_SOURCE.get(src, NATIONAL_GAP_BUFFER_M)
         near = [(g, o) for g, o in kept
                 if g.bounds[0] <= x1 + m and g.bounds[2] >= x0 - m
                 and g.bounds[1] <= z1 + m and g.bounds[3] >= z0 - m]

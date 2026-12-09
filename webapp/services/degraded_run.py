@@ -136,6 +136,12 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "The NVE power-line download failed, so lines OpenStreetMap does not "
         "map are missing from this map. Regenerate to try again.",
     ),
+    "power_topografi_unavailable": (
+        "Power lines are from OpenStreetMap only — regenerate",
+        "The Lantmäteriet Topografi 50 power-line download failed, so lines "
+        "OpenStreetMap does not map are missing from this map. Regenerate to "
+        "try again.",
+    ),
     "elevation_fallback": (
         "Heightmap is 30 m data, not the national model",
         "{source} did not return data, so the heightmap was built from 30 m "

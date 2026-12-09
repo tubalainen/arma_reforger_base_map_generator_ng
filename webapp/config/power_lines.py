@@ -234,6 +234,23 @@ NVE_DEFAULT_V = {0: 300000, 1: 66000, 2: 22000}
 # A line vertex this close to an NVE mast is a support.
 NVE_MAST_SNAP_M = 3.0
 
+# A source's own buffer where its lines sit farther from OSM's than NVE's
+# do (Topografi 50 is generalised for 1:50 000).
+NATIONAL_GAP_BUFFER_BY_SOURCE = {"lantmateriet": 50.0}
+
+# Sweden: Lantmäteriet Topografi 50, layer ledningslinje, by objekttypnr.
+# No voltage figure in the product: each type gets a nominal one, and the
+# class follows from it as for an OSM line (family_for). Telefonledning
+# (1707) is not a power line and is skipped.
+TOPOGRAFI_TYPES = {
+    1702: {"name": "Kraftledning stam", "voltage": 400000, "cables": 3},     # > 200 kV
+    1703: {"name": "Kraftledning region", "voltage": 130000, "cables": 3},   # 25-200 kV
+    1704: {"name": "Kraftledning fördelning", "voltage": 20000, "cables": 3},  # 6-24 kV, mountains only
+}
+# The ledningar GeoPackage of a whole-Sweden order is a few MB; refuse a
+# delivery file far beyond that.
+TOPOGRAFI_MAX_BYTES = 500 * 1024 * 1024
+
 _WIRE = "Assets/Structures/Infrastructure/Power/Powerlines/data"
 EHV_WIRE = f"{{AA7D53B131495BB1}}{_WIRE}/EHV_powerline_wire.emat"
 HV_02_WIRE = f"{{65F9E303C0BAB226}}{_WIRE}/HV_02_powerline_wire.emat"

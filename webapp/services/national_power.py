@@ -11,8 +11,9 @@ Sources:
   transmission, regional and distribution grids, with their voltage, and the
   masts and poles. A line vertex on a mast is a support, so the planner
   stands its poles there as it does on OSM's.
-* Sweden: none yet. The project's Lantmäteriet account has no Topografi
-  product; Swedish maps use OSM alone, which is not a degraded run (#370).
+* Sweden, Lantmäteriet Topografi 50 (CC0), from the project's Geotorget
+  order (``services.lantmateriet.topografi_power``). Without an order id
+  Swedish maps use OSM alone, which is not a degraded run (#370).
 
 Each feature comes out as an OSM-like power line (``power=line``, a
 ``voltage`` in volts, ``supports``), with ``national_source`` naming where it is from (OSM's own tags never
@@ -158,6 +159,23 @@ async def fetch_national_power(bbox: dict, countries, job=None) -> tuple[list, d
             sources["nve"] = {"fetched": False, "reason": "request failed"}
             mark(job, "power_nve_unavailable")
     if "SE" in countries:
-        # No Swedish source is configured yet (#370): not a degraded run.
-        logger.info("No national power-line source for Sweden yet; OpenStreetMap only")
+        from services.lantmateriet.topografi_power import NotConfigured, fetch_topografi
+
+        try:
+            got, status = await fetch_topografi(bbox)
+            feats += got
+            sources["lantmateriet"] = status
+            if job is not None and status.get("fetched"):
+                job.add_log(f"Lantmäteriet Topografi 50: {status['ways']} power line(s) "
+                            "to fill OpenStreetMap's gaps")
+            elif not status.get("fetched"):
+                logger.warning("Topografi 50 order does not cover this map; OSM only")
+        except NotConfigured:
+            # No order configured: Sweden has no source, which is not a
+            # degraded run (#370).
+            logger.info("No Topografi 50 order configured; Swedish power lines are OpenStreetMap's")
+        except Exception:  # noqa: BLE001 - a national source must never cost the map
+            logger.warning(f"Topografi 50 power lines could not be read; OSM only", exc_info=False)
+            sources["lantmateriet"] = {"fetched": False, "reason": "request failed"}
+            mark(job, "power_topografi_unavailable")
     return feats, sources

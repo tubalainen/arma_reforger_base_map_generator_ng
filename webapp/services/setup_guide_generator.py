@@ -1630,7 +1630,8 @@ OpenStreetMap maps power lines near this area, but none lies on the terrain.
                 f"at: {int(steps.get('end_pole') or 0)} from a step-down end pole, "
                 f"{int(steps.get('kiosk') or 0)} from a kiosk the line passes through, "
                 f"{int(steps.get('substation') or 0)} from a substation's kiosk.")
-        names = {"nve": "NVE (the Norwegian grid register)"}
+        names = {"nve": "NVE (the Norwegian grid register)",
+                 "lantmateriet": "Lantmäteriet Topografi 50"}
         for src, nat in sorted((power.get("national") or {}).items()):
             if float(nat.get("km_filled") or 0) > 0:
                 extra.append(
@@ -2619,6 +2620,11 @@ about any file it does not recognise. You can safely ignore these warnings.
             attribution_lines.append(
                 "- **Kartverket** (Norway): open data under "
                 "[NLOD 2.0](https://data.norge.no/nlod/en/2.0/)."
+            )
+        if _matches("Topografi 50"):
+            attribution_lines.append(
+                "- **Lantmäteriet Topografi 50** (Sweden, power lines): open data under "
+                "[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)."
             )
         if _matches("NVE"):
             attribution_lines.append(
