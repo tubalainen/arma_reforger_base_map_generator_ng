@@ -14,7 +14,11 @@ greedily and lands metres off the line (RAILWAY_PLAN §3.1).
 * **Chaining.** The main-line ways are joined into continuous lines and cut
   to the terrain. A beam search over the High set keeps the pieces on the
   line (strict joints: every piece starts exactly where the last one
-  ended, with the same heading).
+  ended, with the same heading). Straight where the line is straight
+  (#376): a curve costs extra where the line does not bend its way, a
+  curve the other way from the last costs more, and on a straight stretch
+  a straight piece may be trimmed at its start joint by at most 2.5
+  degrees instead of a left-right pair of 5 degree curves.
 * **Anchors.** Fixed runs the search must place:
 
   * a **level crossing** is a down ramp, the 25 m piece with road plates
@@ -96,6 +100,27 @@ _BEAM_PER_ANCHOR = 10        # beam states kept for each anchor index, whatever 
 # arrives at a bridge already turned along it: the kinks stay small.
 _KINK_COST_M = 1.0
 _MISSED_FAR_M = 60.0         # a beam that dies further than this before an anchor did not miss it
+# Straight where the line is straight (#376). RER's curves turn in whole
+# 5 degree steps, so after a curve the track's heading is up to 2.5 degrees
+# off a straight line that follows it, and a beam that only scores the
+# distance to the line corrected that with left/right/left curves: on
+# SE_60N_13E 19 reversals per km. Three terms stop it:
+# * a curve piece where the line under it does not bend its way (by
+#   ``_BEND_MIN_DEG``, headings taken over ``_TURN_SPAN_M`` so OSM's
+#   digitising noise is no bend) costs the square of its turn;
+# * a curve that turns the other way from the last one costs extra;
+# * on a straight stretch a straight piece may be trimmed at its start
+#   joint by at most ``_TRIM_MAX_DEG`` (half the smallest curve) towards
+#   the line, like a bridge pier kink, instead of a pair of curves.
+_TURN_SPAN_M = 30.0
+_TURN_COST = 2.0             # per degree squared of curve where the line does not bend
+_BEND_MIN_DEG = 0.25         # the line bends under a piece (~R 3 km on 25 m)
+_REVERSAL_COST = 40.0        # a curve the other way from the last
+_TRIM_MAX_DEG = 2.5
+_TRIM_COST = 1.0             # per degree squared of trim
+_TRIM_REACH_M = 100.0        # a trim aims at the line this far ahead
+_STRAIGHT_DEG = 1.0          # the line turns less than this over the reach: straight
+_OFF_LINE_COST = 1000.0      # a plain piece further off the line than the limit
 # Underpasses. A road or stream that crosses under a main line without a
 # bridge tag on the rail keeps its own level bed, so the built bed has a
 # notch there (Lillehammer: Moavegen 3.3 m, a cycleway in a tunnel). A
@@ -462,16 +487,29 @@ def _aim(line: _Line, pos, s: float, reach: float) -> float:
     return math.degrees(math.atan2(q[0] - pos[0], q[1] - pos[1]))
 
 
-def _lay(line: _Line, pos, heading, s, keys, anchor=None):
+def _wrap(a: float) -> float:
+    return (a + 180.0) % 360.0 - 180.0
+
+
+def _line_turn(line: _Line, s0: float, s1: float) -> float:
+    """How far the line turns between two stations, measured on headings
+    taken over ``_TURN_SPAN_M`` (noise is not a turn)."""
+    return _wrap(line.heading(s1, _TURN_SPAN_M) - line.heading(s0, _TURN_SPAN_M))
+
+
+def _lay(line: _Line, pos, heading, s, keys, anchor=None, trim: float = 0.0):
     """Lay ``keys`` in order from ``pos``. Returns ``(placed list, pos,
     heading, s, sum of squared errors, worst error)``.
 
     A bridge run bends: each span turns at its start joint (a pier) towards
-    the line 40 m on, by at most ``RAIL_BRIDGE_MAX_JOINT_DEG``."""
+    the line 40 m on, by at most ``RAIL_BRIDGE_MAX_JOINT_DEG``. ``trim``
+    turns the first piece at its start joint by that many degrees (#376)."""
     placed, sse, worst = [], 0.0, 0.0
     for key in keys:
         piece = RAIL_PIECES[key]
-        kink = 0.0
+        kink = trim
+        heading = heading + trim
+        trim = 0.0
         if anchor == "bridge":
             want = _aim(line, pos, s, piece.length_m)
             kink = (want - heading + 180.0) % 360.0 - 180.0
@@ -482,7 +520,11 @@ def _lay(line: _Line, pos, heading, s, keys, anchor=None):
         d, st = line.nearest(pts, s)
         e = float(d.max())
         placed.append(Placed(key, origin, yaw, heading, pos, end, s, float(st[-1]), e, anchor, round(kink, 2)))
-        sse += float((d * d).sum()) + len(d) * (kink * _KINK_COST_M) ** 2
+        if anchor == "bridge":
+            sse += len(d) * (kink * _KINK_COST_M) ** 2
+        else:
+            sse += kink * kink * _TRIM_COST
+        sse += float((d * d).sum())
         worst = max(worst, e)
         pos, heading, s = end, h2, float(st[-1])
     return placed, pos, heading, s, sse, worst
@@ -496,21 +538,31 @@ def _chain_segment(line: _Line, s_from: float, s_to: float, anchors: list[_Ancho
     pos = line.at(s_from)
     heading = line.heading(s_from + 5.0, 5.0)
     W = RAIL_CHAIN_BEAM_WIDTH
-    # state: (cost, pos, heading, s, placed tuple, next anchor index)
-    states = [(0.0, pos, heading, s_from, (), 0)]
+    # state: (cost, pos, heading, s, placed tuple, next anchor index,
+    # the sign of the last curve's turn)
+    states = [(0.0, pos, heading, s_from, (), 0, 0)]
     finished = []
     best_dead = None
     while states:
         nxt = []
-        for cost, pos, heading, s, placed, ai in states:
+        for cost, pos, heading, s, placed, ai, last_turn in states:
             anchor = anchors[ai] if ai < len(anchors) else None
             options = []
             if anchor is not None and anchor.lo <= s <= anchor.hi:
-                options.append((anchor.keys, anchor.kind))
+                options.append((anchor.keys, anchor.kind, 0.0))
             for key in RAIL_CHAIN_KEYS:
-                options.append(((key,), None))
-            for keys, kind in options:
-                run, p2, h2, s2, sse, worst = _lay(line, pos, heading, s, keys, kind)
+                options.append(((key,), None, 0.0))
+            # On a straight stretch a straight piece may be trimmed towards
+            # the line instead of a left-right pair of curves (#376).
+            if abs(_line_turn(line, s, s + _TRIM_REACH_M)) < _STRAIGHT_DEG:
+                trim = _wrap(_aim(line, pos, s, _TRIM_REACH_M) - heading)
+                trim = max(-_TRIM_MAX_DEG, min(_TRIM_MAX_DEG, trim))
+                if abs(trim) > 0.05:
+                    for key in RAIL_CHAIN_KEYS:
+                        if not key.startswith("curve_"):
+                            options.append(((key,), None, trim))
+            for keys, kind, trim in options:
+                run, p2, h2, s2, sse, worst = _lay(line, pos, heading, s, keys, kind, trim)
                 if s2 <= s + 1.0:
                     continue
                 # Nothing runs on past the end of the line: a piece that
@@ -523,12 +575,28 @@ def _chain_segment(line: _Line, s_from: float, s_to: float, anchors: list[_Ancho
                 if kind is None and anchor is not None and s2 > anchor.cover[0]:
                     continue  # a plain piece may not run onto an anchor
                 ai2 = ai + 1 if kind is not None else ai
+                turn2 = last_turn
+                if kind is None and keys[0].startswith("curve_"):
+                    # A curve where the line does not turn, or the other
+                    # way from the last curve, is a snake (#376).
+                    turned = _wrap(h2 - heading)
+                    sign = 1 if turned > 0 else -1
+                    bend = _line_turn(line, s, s2)
+                    if bend * sign < _BEND_MIN_DEG:
+                        sse += _TURN_COST * turned * turned
+                    if last_turn and sign != last_turn:
+                        sse += _REVERSAL_COST
+                    turn2 = sign
                 # Plain pieces and anchor runs alike: a crossing or bridge
                 # further off than this is not laid (#357: SE_60N_13E had a
                 # crossing 12 m off its bed, Lillehammer a bridge 10 m off).
                 if worst > RAIL_CHAIN_MAX_ERROR_M * 2:
                     continue
-                st = (cost + sse, p2, h2, s2, placed + tuple(run), ai2)
+                if kind is None and worst > RAIL_CHAIN_MAX_ERROR_M:
+                    # Passed so the search can carry on, but it is a gap:
+                    # never cheaper than a curve (#376).
+                    sse += _OFF_LINE_COST
+                st = (cost + sse, p2, h2, s2, placed + tuple(run), ai2, turn2)
                 done = s2 >= s_to - _DONE_SLACK_M
                 # Mid-line the search may pass a piece up to twice the
                 # limit so it can carry on (the piece becomes an off_line
@@ -569,7 +637,7 @@ def _chain_segment(line: _Line, s_from: float, s_to: float, anchors: list[_Ancho
         return list(best[4]), best[3], None
     if best_dead is None:
         return [], s_from, None
-    _, _, _, s, placed, ai = best_dead
+    _, _, _, s, placed, ai, _ = best_dead
     return list(placed), s, (anchors[ai] if ai < len(anchors) else None)
 
 
