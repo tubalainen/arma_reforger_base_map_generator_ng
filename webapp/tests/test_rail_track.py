@@ -170,6 +170,38 @@ class TestChain:
         assert out["summary"]["error_m"]["max"] < 0.05
         assert out["summary"]["track_km"] > 1.7
 
+    def test_a_noisy_straight_line_gets_no_curve(self, transformer):
+        """#376: OSM digitising noise on a straight line at an odd bearing
+        made the beam snake left/right/left with 5 degree curves."""
+        rng = np.random.default_rng(376)
+        bearing = math.radians(73.3)
+        pts = [(150.0 + t * math.sin(bearing) + n * math.cos(bearing),
+                500.0 + t * math.cos(bearing) - n * math.sin(bearing))
+               for t, n in zip(np.arange(0.0, 1700.0, 15.0), rng.normal(0.0, 0.4, 114))]
+        out = _plan(transformer, _rail(transformer, pts))
+        keys = [e["key"] for e in out["entities"]]
+        assert keys, "nothing laid"
+        assert not [k for k in keys if k.startswith("curve_")]
+        assert out["summary"]["track_km"] > 1.6
+        assert out["summary"]["error_m"]["max"] <= RAIL_CHAIN_MAX_ERROR_M
+
+    def test_a_curve_then_a_straight_does_not_snake(self, transformer):
+        """#376: after a curve the heading is a whole number of 5 degree
+        steps off the straight that follows; it is trimmed, not corrected
+        with a left and a right curve."""
+        pts = [(400.0 + 400.0 * math.cos(math.radians(a)), 400.0 + 400.0 * math.sin(math.radians(a)))
+               for a in np.arange(180.0, 107.0, -2.0)]
+        end = pts[-1]
+        h = math.radians(180.0 - 108.0)  # the arc's tangent at its end, as a bearing from +Z
+        pts += [(end[0] + t * math.sin(h), end[1] + t * math.cos(h)) for t in np.arange(20.0, 1100.0, 20.0)]
+        lines = rt.track_lines(_fc(_rail(transformer, pts)), transformer)
+        pieces = rt.chain_line(lines[0]).pieces
+        turns = ["L" if "_L" in p.key else "R" for p in pieces if p.key.startswith("curve_")]
+        assert turns, "the curve got no curve pieces"
+        assert len(set(turns)) == 1, turns
+        straight = [p for p in pieces if p.s0 > lines[0].line.length - 1000.0]
+        assert straight and not [p for p in straight if p.key.startswith("curve_")]
+
     def test_a_curve_stays_on_the_line(self, transformer):
         out = _plan(transformer, _arc(transformer))
         assert out["entities"]
