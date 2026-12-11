@@ -34,7 +34,7 @@ pytest-asyncio==1.5.0
 # and makes the build reproducible.
 anyio==4.16.0          # via starlette, httpx
 certifi==2026.11.20    # via httpx
-idna==3.20             # via httpx, anyio
+idna==3.21             # via httpx, anyio
 pygments==2.21.0       # via pytest
 
 # opentelemetry-api is required by fastapi 0.165 itself (not an extra), and
