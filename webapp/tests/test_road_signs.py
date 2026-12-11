@@ -153,9 +153,74 @@ def test_a_stop_short_of_the_junction_faces_the_nearer_end():
     assert len(spots) == 1 and spots[0].travel_bearing_deg == pytest.approx(0.0)
 
 
-def test_give_way_is_not_signed():
-    way = _way(1, [10, 11, 12], [(0, 500), (500, 500), (1000, 500)])
-    assert _plan([_node(11, 500, 500, highway="give_way")], [way]) == []
+def test_an_osm_give_way_is_signed():
+    """#377: highway=give_way gets the base game's triangle."""
+    major = _way(1, [10, 11, 12], [(0, 500), (500, 500), (1000, 500)], highway="primary")
+    minor = _way(2, [20, 11], [(500, 100), (500, 500)])
+    spots = _plan([_node(11, 500, 500, highway="give_way")], [major, minor])
+    assert [s.kind for s in spots] == ["give_way"]
+    assert spots[0].way_id == 2 and spots[0].travel_bearing_deg == pytest.approx(0.0)
+
+
+def _tee(minor_highway="residential", major_highway="secondary", **minor_tags):
+    major = _way(1, [10, 11, 12], [(0, 500), (500, 500), (1000, 500)], highway=major_highway)
+    minor = _way(2, [20, 11], [(500, 100), (500, 500)], highway=minor_highway, **minor_tags)
+    return major, minor
+
+
+def test_a_minor_road_meeting_a_major_one_gives_way():
+    """#377: derived from road rank, not only from OSM nodes."""
+    spots = _plan([], list(_tee()))
+    assert [s.kind for s in spots] == ["give_way"]                     # presence first
+    s = spots[0]
+    assert s.way_id == 2 and s.node_id == 11
+    assert s.travel_bearing_deg == pytest.approx(0.0)                  # northbound, towards the major road
+    setback = road_signs.JUNCTION_SIGN_SETBACK_M + road_signs.road_half_width_m("secondary")
+    assert s.z == pytest.approx(500.0 - setback)
+
+
+def test_a_crossroads_gives_way_on_both_minor_approaches():
+    major = _way(1, [10, 11, 12], [(0, 500), (500, 500), (1000, 500)], highway="primary")
+    minor = _way(2, [20, 11, 22], [(500, 100), (500, 500), (500, 900)], highway="unclassified")
+    spots = _plan([], [major, minor])
+    assert sorted(round(s.travel_bearing_deg) for s in spots) == [0, 180]
+    assert {s.kind for s in spots} == {"give_way"}
+
+
+@pytest.mark.parametrize("minor,major", [
+    ("residential", "residential"),     # right-hand rule
+    ("residential", "unclassified"),    # major road too small
+    ("service", "primary"),             # a driveway
+    ("residential", "motorway"),        # no such junction
+])
+def test_no_junction_sign(minor, major):
+    assert _plan([], list(_tee(minor, major))) == []
+
+
+def test_a_controlled_junction_gets_no_derived_sign():
+    for tags in ({"highway": "traffic_signals"}, {"railway": "level_crossing"}):
+        spots = _plan([_node(11, 500, 500, **tags)], list(_tee()))
+        assert not [s for s in spots if s.kind == "give_way"], tags
+
+
+def test_an_osm_stop_before_the_junction_is_the_sign():
+    major, minor = _tee()
+    minor = _way(2, [20, 21, 11], [(500, 100), (500, 490), (500, 500)])
+    spots = _plan([_node(21, 500, 490, highway="stop")], [major, minor])
+    assert [s.kind for s in spots] == ["stop"]
+
+
+def test_entering_a_roundabout_gives_way():
+    ring = _way(1, [10, 11, 12, 10], [(450, 500), (500, 550), (550, 500), (450, 500)],
+                highway="residential", junction="roundabout")
+    arm = _way(2, [20, 11], [(500, 900), (500, 550)], highway="residential")
+    spots = _plan([], [ring, arm])
+    assert [s.kind for s in spots] == ["give_way"]
+    assert spots[0].travel_bearing_deg == pytest.approx(180.0)        # southbound, into the ring
+
+
+def test_a_oneway_minor_road_leaving_the_junction_gets_none():
+    assert _plan([], list(_tee(oneway="-1"))) == []
 
 
 def test_bridges_and_tunnels_are_not_signed():
@@ -234,8 +299,11 @@ def test_the_guids_are_the_packs_own(request):
 
     entries = parse_rdb_entries(Path(folder) / "resourceDatabase.rdb")
     truth = {(k if "/" in k else v): (v if "/" in k else k) for k, v in entries.items()}
+    from config.road_signs import SIGN_BASE_GAME
+
     for path, guid in SIGN_PREFAB_GUIDS.items():
-        assert truth.get(path) == guid, path
+        if path not in SIGN_BASE_GAME:  # the game's own, checked by test_vanilla_resources
+            assert truth.get(path) == guid, path
 
 
 # --- the layer and the project ---------------------------------------------
@@ -263,6 +331,20 @@ def _generator(spots, monkeypatch):
     )
     monkeypatch.setattr(gen, "_built_ground", lambda: (_Heights(), None))
     return gen
+
+
+def test_a_give_way_alone_is_base_game_and_no_dependency(monkeypatch, tmp_path):
+    """#377: the triangle is the game's own, so it adds no pack dependency."""
+    gen = _generator([_spot("give_way", None, 0.0)], monkeypatch)
+    files = gen.generate_all(tmp_path)
+    text = Path(files["props.layer"]).read_text(encoding="utf-8")
+    blocks = list(_BLOCK.finditer(text))
+    assert [m.group("path") for m in blocks] == [SIGN_FOR_KIND["give_way"]]   # presence first
+    assert blocks[0].group("guid") == "55F1B5546EFC9D08"
+    assert gen.object_pack_dependencies() == []
+    gen = _generator([_spot("give_way", None, 0.0), _spot()], monkeypatch)
+    gen.generate_all(tmp_path / "both")
+    assert [(d["key"], d["signs"]) for d in gen.object_pack_dependencies()] == [("sfp_objects", 1)]
 
 
 def test_props_layer_holds_the_signs_and_the_pack_becomes_a_dependency(monkeypatch, tmp_path):
@@ -328,7 +410,9 @@ def test_the_fetch_returns_nodes_and_ways_with_their_node_ids(monkeypatch):
     from services import osm_service
 
     async def fake_query(query, **kwargs):
-        assert 'node["highway"="stop"]' in query and '["maxspeed"]' in query
+        assert 'node["highway"="stop"]' in query and 'node["highway"="give_way"]' in query
+        # #377: every road way, not only those through a sign node or with maxspeed
+        assert "way(bn.signs)" not in query and "out body geom" in query
         return {"elements": [
             {"type": "node", "id": 1, "lat": 59.5, "lon": 15.0, "tags": {"highway": "stop"}},
             {"type": "way", "id": 9, "nodes": [1, 2], "tags": {"highway": "residential"},
@@ -351,5 +435,6 @@ def test_the_guide_counts_the_signs_and_names_what_the_pack_lacks():
     gen.metadata = {"road_signs": {"pedestrian": 40, "rail": 8, "speed 30": 2}}
     note = gen._road_signs_note()
     assert "**50**" in note and "give-way" in note and "place-name" in note
+    assert "highway=give_way` are not" not in note        # #377: they are now
     gen.metadata = {"road_signs": {}}
     assert gen._road_signs_note() == ""

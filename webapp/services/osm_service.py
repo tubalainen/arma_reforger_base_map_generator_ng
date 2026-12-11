@@ -1506,21 +1506,22 @@ def build_sign_query(bbox: dict, timeout: int = None) -> str:
     [out:json][timeout:{budget}][bbox:{_bbox_to_overpass(bbox)}];
     (
       node["highway"="stop"];
+      node["highway"="give_way"];
+      node["highway"="traffic_signals"];
       node["railway"="level_crossing"];
       node["highway"="crossing"];
     )->.signs;
     .signs out body;
-    (
-      way(bn.signs){roads};
-      way{roads}["maxspeed"];
-    );
+    way{roads};
     out body geom;
     """
 
 
 async def fetch_road_sign_points(bbox: dict, job=None, endpoints=None) -> Optional[dict]:
-    """Stops, level crossings, pedestrian crossings and the roads through
-    them, plus every road way that carries ``maxspeed``.
+    """Stops, give-ways, traffic signals, level crossings, pedestrian
+    crossings, and every road way of the signed classes (the junction
+    give-way of #377 needs the whole network, not only the ways through a
+    sign node).
 
     Returns ``{"nodes": [...], "ways": [...]}``: a node is
     ``{"id", "lon", "lat", "tags"}``, a way ``{"id", "tags", "nodes",

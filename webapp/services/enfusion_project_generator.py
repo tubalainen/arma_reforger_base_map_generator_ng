@@ -2380,7 +2380,9 @@ class EnfusionProjectGenerator:
             "// Props layer: road signs from the SFP Objects pack, placed where\n"
             "// OpenStreetMap has highway=stop, railway=level_crossing, a marked\n"
             "// highway=crossing, or two road ways meeting with a different maxspeed\n"
-            "// (services/road_signs.py, config/road_signs.py, issue #311). Each is\n"
+            "// (services/road_signs.py, config/road_signs.py, issue #311), and the\n"
+            "// base game's give-way triangle where a minor road meets a major one\n"
+            "// or OSM has highway=give_way (#377). Each is\n"
             "// an absolute-Y GenericEntity: coords Y is the terrain altitude.\n"
         )
         self.object_pack_sign_usage = {}
@@ -2403,8 +2405,11 @@ class EnfusionProjectGenerator:
                 extra_lines=[f" angles 0 {yaw:.2f} 0"] if yaw else None,
             ).rstrip("\n"))
             self.sign_counts[label] = self.sign_counts.get(label, 0) + 1
-        if entities:
-            self.object_pack_sign_usage[SIGN_PACK_KEY] = len(entities)
+        # A base-game sign (the give-way triangle, #377) needs no addon.
+        from config.road_signs import SIGN_BASE_GAME
+        from_pack = sum(1 for ent in entities if ent["path"] not in SIGN_BASE_GAME)
+        if from_pack:
+            self.object_pack_sign_usage[SIGN_PACK_KEY] = from_pack
         return header + "\n".join(lines) + ("\n" if lines else "")
 
     def _generate_railways_layer(self) -> Optional[str]:
