@@ -1,0 +1,1042 @@
+"""
+Roads on bridges (issue #375): a concrete deck spans each OSM bridge way,
+seated on the roads that meet it, lifted over what passes under it, and the
+road's spline is held just under the deck's drive surface.
+
+The ways are real: four windows of the owner's SE_60N_13E map
+(``fixtures/bridges_se60.json``): the gravel road over the electrified
+Värmlandsbanan (986128071, the bug's own picture), a secondary road over a
+river (42214777), a secondary road with a cycleway beside it (158305034,
+1190026294), and a path over a stream (1190066185). The ground is
+synthetic: a plain with a cutting under the railway, the river carved into
+it.
+
+Every guard first shows what it guards against: the way is found and is a
+bridge, the deck would hit the train's wire without the lift, the road
+dips into the cutting without the hold, the stream would get pipes without
+the bridge, so no test passes because nothing was ever placed.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from pathlib import Path
+
+import numpy as np
+import pytest
+import shapely
+from shapely.geometry import shape
+
+from config.bridges import (
+    BRIDGE_DECK_DEPTH_M,
+    BRIDGE_DECK_NARROW_13,
+    BRIDGE_DECK_NARROW_26,
+    BRIDGE_DECK_WIDE_26,
+    BRIDGE_DECKS,
+    BRIDGE_PILLAR_NARROW,
+    BRIDGE_PILLAR_WIDE,
+    BRIDGE_RAIL_CLEARANCE_M,
+    BRIDGE_RAMP_GRADE,
+    BRIDGE_ROAD_BELOW_DECK_M,
+)
+from services.forest_planter import TerrainHeights
+from services.railways import bed_features
+from services.road_bed import build_road_bed
+from services.road_bridges import (
+    BridgePlan,
+    _end_height,
+    _layer_meeting_decks,
+    _hold_approach,
+    _span_keys,
+    drop_crossings_under,
+    hold_on_decks,
+    is_deck_bridge,
+    place_bridges,
+    plan_bridges,
+    plan_for_road,
+)
+from services.road_processor import classify_road_features
+from services.stream_crossings import find_stream_crossings
+from services.utils.terrain_surface import sample_surface_local
+
+FIXTURE = json.loads(
+    (Path(__file__).parent / "fixtures" / "bridges_se60.json").read_text(encoding="utf-8")
+)
+CELL = 2.0
+N = 513
+SIZE = (1024.0, 1024.0)
+BBOX = {"west": 16.00, "south": 59.00, "east": 16.02, "north": 59.01}
+CENTRE = 512.0
+PLAIN_M = 60.0
+CUTTING_M = 6.0          # how deep the railway runs below the plain
+RIVER_M = 2.0            # how deep the river is carved
+_LENGTHS = {d.key: d.length_m for d in BRIDGE_DECKS}
+
+
+@pytest.fixture(scope="module")
+def transformer():
+    from services.coordinate_transformer import CoordinateTransformer
+
+    return CoordinateTransformer(bbox=BBOX, crs="EPSG:3006", terrain_size_m=SIZE)
+
+
+def _grid():
+    rows, cols = np.mgrid[0:N, 0:N].astype(np.float64)
+    return cols * CELL, (N - 1 - rows) * CELL
+
+
+def _local(coords):
+    return [(CENTRE + x, CENTRE + z) for x, z in coords]
+
+
+def _wgs(transformer, coords):
+    return [list(transformer.local_to_wgs84(x, z)) for x, z in _local(coords)]
+
+
+def _features(transformer, window, kind, override=None):
+    """The window's ``kind`` features in WGS84. ``override`` maps an OSM id
+    to properties replaced on that way."""
+    out = []
+    for f in FIXTURE["windows"][window][kind]:
+        props = dict(f["properties"])
+        props.update((override or {}).get(props.get("osm_id"), {}))
+        geom = f["geometry"]
+        if geom["type"] == "LineString":
+            g = {"type": "LineString", "coordinates": _wgs(transformer, geom["coordinates"])}
+        else:
+            g = {"type": "Polygon", "coordinates": [_wgs(transformer, r) for r in geom["coordinates"]]}
+        out.append({"type": "Feature", "properties": props, "geometry": g})
+    return {"type": "FeatureCollection", "features": out}
+
+
+def _shapes(window, kind, pred=lambda p: True):
+    out = []
+    for f in FIXTURE["windows"][window][kind]:
+        if not pred(f["properties"]):
+            continue
+        geom = dict(f["geometry"])
+        if geom["type"] == "LineString":
+            geom["coordinates"] = _local(geom["coordinates"])
+        else:
+            geom["coordinates"] = [_local(r) for r in geom["coordinates"]]
+        out.append(shape(geom))
+    return out
+
+
+def _roads(transformer, window, override=None):
+    return classify_road_features(_features(transformer, window, "roads", override), None, "")
+
+
+def _rail_bed(transformer, window):
+    return bed_features(_features(transformer, window, "railways"))
+
+
+def _with(*collections):
+    feats = []
+    for c in collections:
+        feats.extend(c.get("features") or [])
+    return {"type": "FeatureCollection", "features": feats}
+
+
+def _ground(window):
+    """The plain, with a cutting under the railway and the river carved."""
+    x, z = _grid()
+    ground = np.full(x.shape, PLAIN_M) + 0.004 * x - 0.003 * z
+    rails = _shapes(window, "railways")
+    if rails:
+        d = shapely.distance(shapely.union_all(rails), shapely.points(x.ravel(), z.ravel()))
+        d = d.reshape(x.shape)
+        # Six metres down within 4 m of the track, the sides at 1:1.5.
+        ground -= np.clip(CUTTING_M - np.maximum(d - 4.0, 0.0) / 1.5, 0.0, CUTTING_M)
+    water = _water_mask(window)
+    ground[water] -= RIVER_M
+    return ground
+
+
+def _water_mask(window):
+    x, z = _grid()
+    polys = _shapes(window, "water", lambda p: True)
+    polys = [p for p in polys if p.geom_type == "Polygon"]
+    if not polys:
+        return np.zeros(x.shape, dtype=bool)
+    return shapely.contains_xy(shapely.union_all(polys), x, z)
+
+
+def _seated(transformer, window, override=None):
+    """``(plans, plan stats, bedded ground, bed stats)`` as the pipeline lays
+    them: the plan, then the bed with the decks seated in it."""
+    roads = _roads(transformer, window, override)
+    plans, plan_stats = plan_bridges(roads, transformer)
+    ground = _ground(window)
+    water = _water_mask(window)
+    bedded, stats = build_road_bed(
+        ground, _with(roads, _rail_bed(transformer, window)), transformer, CELL,
+        protect_mask=water if water.any() else None, bridges=plans,
+    )
+    return plans, plan_stats, bedded, stats
+
+
+def _plan(plans, osm_id):
+    plan = plan_for_road(plans, [osm_id])
+    assert plan is not None, f"no deck for {osm_id}"
+    return plan
+
+
+# ---------------------------------------------------------------------------
+# Which ways get a deck
+# ---------------------------------------------------------------------------
+
+class TestWhichWays:
+    def test_the_fixture_holds_the_real_bridge_ways(self):
+        for window in FIXTURE["windows"].values():
+            ids = {f["properties"]["osm_id"]: f["properties"] for f in window["roads"]}
+            assert ids[window["bridge"]]["bridge"] == "yes"
+
+    @pytest.mark.parametrize("value, deck", [
+        ("yes", True), ("viaduct", True), ("aqueduct", True), ("movable", True),
+        ("boardwalk", False), ("low_water_crossing", False), ("no", False), ("", False),
+        (None, False),
+    ])
+    def test_the_predicate(self, value, deck):
+        assert is_deck_bridge({"bridge": value}) is deck
+
+    def test_a_bridge_in_a_tunnel_is_not_a_deck(self):
+        assert is_deck_bridge({"bridge": "yes"})
+        assert not is_deck_bridge({"bridge": "yes", "tunnel": "yes"})
+
+    def test_a_boardwalk_gets_no_deck(self, transformer):
+        plans, _ = plan_bridges(_roads(transformer, "rail"), transformer)
+        assert plan_for_road(plans, [986128071]) is not None            # presence
+        plans, stats = plan_bridges(
+            _roads(transformer, "rail", {986128071: {"bridge": "boardwalk"}}), transformer,
+        )
+        assert plan_for_road(plans, [986128071]) is None and stats["ways"] == 0
+
+    @pytest.mark.parametrize("value", ["yes", "viaduct"])
+    def test_the_road_processor_reads_the_same_predicate(self, transformer, value):
+        from services.road_processor import process_roads
+
+        roads = _features(transformer, "rail", "roads", {986128071: {"bridge": value}})
+        out = process_roads(roads, "SE")["roads"]
+        mine = [r for r in out if 986128071 in (r.get("osm_ids") or [r.get("osm_id")])]
+        assert mine and all(r["is_bridge"] for r in mine)
+        assert not any(r["is_bridge"] for r in out if r not in mine)
+
+    @staticmethod
+    def _twin(transformer, offset_m, **props):
+        """The river window with a second carriageway ``offset_m`` to the
+        side of 42214777, as two-carriageway roads are mapped."""
+        roads = _roads(transformer, "river")
+        way = next(f for f in roads["features"] if f["properties"]["osm_id"] == 42214777)
+        local = np.array([transformer.wgs84_to_local(*c) for c in way["geometry"]["coordinates"]])
+        d = local[-1] - local[0]
+        n = np.array([-d[1], d[0]]) / np.hypot(*d)
+        twin = {**way, "properties": {**way["properties"], "osm_id": 7, **props},
+                "geometry": {"type": "LineString", "coordinates": [
+                    list(transformer.local_to_wgs84(*(p + n * offset_m))) for p in local]}}
+        return {**roads, "features": roads["features"] + [twin]}, local, n
+
+    def test_twin_carriageways_get_two_decks_pushed_apart(self, transformer):
+        roads, local, n = self._twin(transformer, 4.3)
+        plans, stats = plan_bridges(roads, transformer)
+        a, b = _plan(plans, 42214777), _plan(plans, 7)
+        assert a is not b and stats["twins_parted"] == 1
+        la, lb = shapely.LineString(a.joints), shapely.LineString(b.joints)
+        gap = la.distance(lb) - a.half_width_m - b.half_width_m
+        assert gap == pytest.approx(0.3, abs=0.15)
+        # Each road still runs on its own deck.
+        for plan, offset in ((a, 0.0), (b, 4.3)):
+            for p in local:
+                q = p + n * offset
+                s, dist = _closest_s(plan, {"x": q[0], "z": q[1]})
+                assert dist < plan.half_width_m - 0.5
+
+    @pytest.mark.parametrize("dy, moved", [(0.0, True), (0.06, True), (-0.04, True), (0.4, False)])
+    def test_decks_meeting_at_an_angle_do_not_share_a_surface(self, dy, moved):
+        """A slip road joining a bridge: the lesser road's deck goes under."""
+        def deck(highway, a, b, y):
+            line = np.array([a, b], dtype=float)
+            return BridgePlan(osm_ids=[highway], highway=highway, built_width_m=6.0, wide=False,
+                              node_a=tuple(a), node_b=tuple(b), line=line, length_m=26.0,
+                              spans=["narrow_26"], joints=line.copy(), joint_s=np.array([0.0, 26.0]),
+                              height_a=y, height_b=y)
+        main = deck("trunk", (0.0, 0.0), (26.0, 0.0), 50.0)
+        d = np.array([np.cos(np.radians(60)), np.sin(np.radians(60))]) * 26.0
+        slip = deck("trunk_link", (10.0, -5.0), tuple(np.array([10.0, -5.0]) + d), 50.0 + dy)
+        assert _layer_meeting_decks([slip, main]) == int(moved)
+        assert main.height_a == 50.0                                    # the major road stays
+        if moved:
+            assert slip.height_a == pytest.approx(50.0 - 0.1)
+        else:
+            assert slip.height_a == 50.0 + dy
+
+    def test_the_same_bridge_mapped_twice_shares_one_deck(self, transformer):
+        roads, _, _ = self._twin(transformer, 1.2)
+        plans, stats = plan_bridges(roads, transformer)
+        assert _plan(plans, 42214777) is _plan(plans, 7) and stats["twins_parted"] == 0
+
+    def test_a_cycleway_beside_a_road_bridge_shares_its_deck(self, transformer):
+        plans, stats = plan_bridges(_roads(transformer, "alongside"), transformer)
+        host = _plan(plans, 158305034)
+        assert 1190026294 in host.shared_ids and stats["shared"] >= 1
+        assert all(1190026294 not in p.osm_ids for p in plans)
+        assert plan_for_road(plans, [1190026294]) is host
+
+
+# ---------------------------------------------------------------------------
+# The spans
+# ---------------------------------------------------------------------------
+
+class TestSpans:
+    @pytest.mark.parametrize("length, wide, keys", [
+        (3.9, False, ["narrow_13"]),
+        (13.0, False, ["narrow_13"]),
+        (24.5, False, ["narrow_26"]),
+        (30.0, False, ["narrow_26", "narrow_13"]),
+        (45.0, False, ["narrow_26", "narrow_26"]),
+        (97.3, True, ["wide_26"] * 4),
+    ])
+    def test_the_span_rule(self, length, wide, keys):
+        assert _span_keys(length, wide) == keys
+
+    @pytest.mark.parametrize("window, osm_id", [
+        ("rail", 986128071), ("river", 42214777), ("alongside", 158305034),
+        ("stream", 1190066185),
+    ])
+    def test_the_deck_spans_the_way(self, transformer, window, osm_id):
+        plans, _ = plan_bridges(_roads(transformer, window), transformer)
+        plan = _plan(plans, osm_id)
+        covered = sum(_LENGTHS[k] for k in plan.spans)
+        assert plan.length_m <= covered < plan.length_m + 26.0
+        # It starts before the way's first node and ends after its last.
+        assert plan.joint_s[0] <= 0.0 and plan.joint_s[-1] >= plan.length_m
+        # The joints are a span's length apart.
+        for k, key in enumerate(plan.spans):
+            chord = float(np.hypot(*(plan.joints[k + 1] - plan.joints[k])))
+            assert chord == pytest.approx(_LENGTHS[key], abs=0.05)
+
+    def test_a_wide_road_gets_the_wide_deck(self, transformer):
+        plans, _ = plan_bridges(_roads(transformer, "river"), transformer)
+        plan = _plan(plans, 42214777)
+        expected = {BRIDGE_DECK_WIDE_26.key} if plan.wide else {
+            BRIDGE_DECK_NARROW_26.key, BRIDGE_DECK_NARROW_13.key}
+        assert set(plan.spans) <= expected
+        assert plan.half_width_m >= plan.built_width_m / 2.0
+
+    def test_a_way_bending_too_sharply_gets_no_deck(self, transformer):
+        roads = _roads(transformer, "river")
+        plans, _ = plan_bridges(roads, transformer)
+        assert _plan(plans, 42214777)                                    # presence
+        way = next(f for f in roads["features"] if f["properties"]["osm_id"] == 42214777)
+        a = np.array(transformer.wgs84_to_local(*way["geometry"]["coordinates"][0]))
+        b = np.array(transformer.wgs84_to_local(*way["geometry"]["coordinates"][-1]))
+        d = (b - a) / np.hypot(*(b - a))
+        n = np.array([-d[1], d[0]])
+        # Out 60 m and straight back, 12 m to the side: a hairpin.
+        pts = [a, a + d * 60, a + d * 66 + n * 6, a + d * 60 + n * 12, a + n * 12]
+        way["geometry"]["coordinates"] = [list(transformer.local_to_wgs84(*p)) for p in pts]
+        plans, stats = plan_bridges(roads, transformer)
+        assert plan_for_road(plans, [42214777]) is None and stats["too_curved"] == 1
+
+    def test_a_deck_half_off_the_map_is_not_laid(self, transformer):
+        roads = _roads(transformer, "rail")
+        plans, _ = plan_bridges(roads, transformer)
+        assert plan_for_road(plans, [986128071]) is not None             # presence
+        far = classify_road_features(
+            _features(transformer, "rail", "roads"), None, "",
+        )
+        for f in far["features"]:
+            if f["properties"].get("osm_id") == 986128071:
+                lon, lat = f["geometry"]["coordinates"][-1]
+                f["geometry"]["coordinates"][-1] = [lon + 0.05, lat]
+        plans, stats = plan_bridges(far, transformer)
+        assert plan_for_road(plans, [986128071]) is None and stats["off_terrain"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Seated on the approaches, clear of the railway, the water kept
+# ---------------------------------------------------------------------------
+
+class TestSeating:
+    @pytest.mark.parametrize("window, osm_id", [
+        ("rail", 986128071), ("stream", 1190066185), ("river", 42214777),
+    ])
+    def test_the_deck_meets_its_approaches(self, transformer, window, osm_id):
+        plans, _, bedded, stats = _seated(transformer, window)
+        plan = _plan(plans, osm_id)
+        assert plan.seated_a and plan.seated_b
+        assert stats["bridges"]["unseated_ends"] == 0
+        # The built ground at each end of the deck is the deck's drive
+        # surface: no step up onto it.
+        heights = TerrainHeights(bedded, CELL)
+        for end, y in ((plan.joints[0], plan.joint_heights()[0]),
+                       (plan.joints[-1], plan.joint_heights()[-1])):
+            ground = float(heights.at(np.array([end[0]]), np.array([end[1]]))[0])
+            assert abs(ground - float(y)) < 0.35, (ground, y)
+        _, place_stats = place_bridges(plans, heights)
+        assert place_stats["max_end_step_m"] < 0.35
+
+    @pytest.mark.parametrize("short_m", [3.0, 0.5])
+    @pytest.mark.parametrize("highway", ["secondary", "footway"])
+    def test_the_deck_meets_its_approaches_on_a_steep_bank(self, transformer, short_m, highway):
+        """Lillehammer: the water reaches the bank at the deck's end and the
+        ground falls away into it. The bed fades out round water, so the
+        approach's bed must still be laid in full up to the deck. A
+        footway's bed is smoothed over less, so near the water it has no
+        height at all."""
+        own = (42214777, 100321030, 557144671)                  # the bridge, its approaches
+        roads = _roads(transformer, "river", {i: {"highway": highway} for i in own})
+        roads = {**roads, "features": [f for f in roads["features"] if f["properties"]["osm_id"] in own]}
+        plans, _ = plan_bridges(roads, transformer)
+        plan = _plan(plans, 42214777)
+        x, z = _grid()
+        mid = np.array(shapely.LineString(plan.line).interpolate(0.5, normalized=True).coords[0])
+        r = np.hypot(x - mid[0], z - mid[1])
+        # The water reaches to ``short_m`` short of the nearer end.
+        radius = min(np.hypot(*(plan.line[0] - mid)), np.hypot(*(plan.line[-1] - mid))) - short_m
+        water = r < radius
+        ground = np.full(x.shape, PLAIN_M) - 8.0 * np.clip((radius + 15.0 - r) / 15.0, 0.0, 1.0)
+        bedded, stats = build_road_bed(ground, roads, transformer, CELL, protect_mask=water, bridges=plans)
+        assert plan.seated_a and plan.seated_b
+        heights = TerrainHeights(bedded, CELL)
+        for end, y in ((plan.line[0], plan.deck_y(0.0)), (plan.line[-1], plan.deck_y(plan.length_m)),
+                       (plan.joints[0], plan.joint_heights()[0]), (plan.joints[-1], plan.joint_heights()[-1])):
+            got = float(heights.at(np.array([end[0]]), np.array([end[1]]))[0])
+            assert abs(got - float(y)) < 0.35, (got, float(y))
+        # The water under the deck is left as it was.
+        assert np.array_equal(bedded[water], ground[water])
+
+    def test_an_approach_with_no_height_on_the_bank_is_seated_and_laid_to_the_deck(self, transformer):
+        """Near the water a narrow road's bed has no height for its last few
+        metres: the deck is seated on its level short of the bank, not on the
+        bank, and those stations are given the bed back."""
+        from types import SimpleNamespace
+
+        plans, _ = plan_bridges(_roads(transformer, "river"), transformer)
+        plan = _plan(plans, 42214777)
+        s = np.arange(0.0, 41.0, 1.0)                         # arriving at the bridge's start
+        piece = SimpleNamespace(
+            s=s, profile=np.full(s.size, 60.0), natural=np.full(s.size, 60.0),
+            valid=s < 33.0, abutment=None,                     # the last 8 m on the bank
+        )
+        assert _end_height(piece, at_start=False) == 60.0       # not the ground on the bank
+        plan.height_a = plan.height_b = 60.0
+        _hold_approach(plan, piece, at_start=False, side="a", over=-float(plan.joint_s[0]))
+        assert piece.valid.all()
+        assert piece.abutment[-1] and piece.abutment[s.size - 1 - 10]
+        far = SimpleNamespace(**{**vars(piece), "valid": s < 25.0})   # 16 m short: not this road's
+        assert _end_height(far, at_start=False) is None
+
+    def test_an_end_with_no_road_gets_no_overhang(self, transformer):
+        """With no approach to hold on it, an overhang is deck over the bank."""
+        roads = _roads(transformer, "river")
+        full, _, _, _ = _seated(transformer, "river")
+        assert _plan(full, 42214777).joint_s[0] < -0.5                   # presence: overhangs both ends
+        roads = {**roads, "features": [f for f in roads["features"] if f["properties"]["osm_id"] != 557144671]}
+        plans, _ = plan_bridges(roads, transformer)
+        build_road_bed(_ground("river"), roads, transformer, CELL,
+                       protect_mask=_water_mask("river"), bridges=plans)
+        plan = _plan(plans, 42214777)
+        assert plan.seated_a and not plan.seated_b or plan.seated_b and not plan.seated_a
+        bare = 0 if not plan.seated_a else -1
+        assert np.hypot(*(plan.joints[bare] - plan.line[bare])) < 0.05
+        held = -1 - bare
+        assert np.hypot(*(plan.joints[held] - plan.line[held])) > 0.5
+
+    def _cut_plan(self, transformer):
+        roads = _roads(transformer, "river")
+        plans, _ = plan_bridges(roads, transformer)
+        return roads, plans, _plan(plans, 42214777)
+
+    def test_no_ground_stands_up_through_a_deck(self, transformer, monkeypatch):
+        """Owner, 2026-12-11: the ground under and round a deck is cut."""
+        import services.road_bridges as rb
+
+        roads, plans, plan = self._cut_plan(transformer)
+        x, z = _grid()
+        mid = np.array(shapely.LineString(plan.line).interpolate(0.5, normalized=True).coords[0])
+        r = np.hypot(x - mid[0], z - mid[1])
+        water = _water_mask("river")
+        # The bank rises through the deck; the river itself is left low.
+        ground = _ground("river") + np.where(water, 0.0, 6.0 * np.exp(-(r / 15.0) ** 2))
+        bedded, stats = build_road_bed(ground, roads, transformer, CELL, protect_mask=water, bridges=plans)
+        cut = stats["bridges"]
+        assert cut["cut_cells"] > 0 and cut["max_cut_m"] > 4.0                 # presence
+        heights = TerrainHeights(bedded, CELL)
+        run = shapely.LineString(plan.joints)
+        ends = np.cumsum(np.hypot(*np.diff(plan.joints, axis=0).T))
+        worst, where = -np.inf, None
+        for t in np.linspace(CELL, run.length - CELL, 60):             # the ends meet the road
+            k = min(int(np.searchsorted(ends, t)), len(plan.joints) - 2)
+            d = plan.joints[k + 1] - plan.joints[k]
+            n = np.array([-d[1], d[0]]) / np.hypot(*d)
+            q = np.array(run.interpolate(t).coords[0])
+            y = float(plan.deck_y(t + float(plan.joint_s[0])))
+            for o in np.linspace(-plan.half_width_m, plan.half_width_m, 9):
+                p = q + n * o
+                v = float(heights.at(np.array([p[0]]), np.array([p[1]]))[0]) - y
+                if v > worst:
+                    worst, where = v, (round(t, 1), round(o, 1))
+        assert worst <= -0.05, (worst, where)
+        # The deck still meets its approaches.
+        for end, y in ((plan.joints[0], plan.joint_heights()[0]), (plan.joints[-1], plan.joint_heights()[-1])):
+            got = float(heights.at(np.array([end[0]]), np.array([end[1]]))[0])
+            assert abs(got - float(y)) < 0.35, (got, float(y))
+        # Against the same bed with no cut: the water and the far ground as
+        # they were, and nothing raised.
+        monkeypatch.setattr(rb, "cut_under_decks", lambda *a, **k: {})
+        uncut, _ = build_road_bed(ground, roads, transformer, CELL, protect_mask=water, bridges=plans)
+        assert not np.array_equal(bedded, uncut)
+        assert (bedded <= uncut + 1e-6).all()
+        diff = (uncut - bedded)[water]
+        assert np.array_equal(bedded[water], uncut[water]), (int((diff > 0).sum()), float(diff.max()))
+        far = r > 60.0
+        assert np.array_equal(bedded[far], uncut[far])
+
+    def test_a_bank_road_by_a_deck_keeps_its_ground(self, transformer, monkeypatch):
+        """A road along the river bank, under the deck, on high ground: its
+        bed fades out by the water, but it is a road all the same, and the
+        cut round the deck leaves it at its height."""
+        import services.road_bridges as rb
+
+        roads, plans, plan = self._cut_plan(transformer)
+        water = _water_mask("river")
+        x, z = _grid()
+        # A point on the deck's axis on land, 3 m from the water.
+        run = shapely.LineString(plan.joints)
+        bank = None
+        for t in np.arange(0.0, run.length, 0.5):
+            q = np.array(run.interpolate(t).coords[0])
+            r0, c0 = int(round((N - 1) - q[1] / CELL)), int(round(q[0] / CELL))
+            if water[r0, c0]:
+                bank = np.array(run.interpolate(max(t - 3.0, 0.0)).coords[0])
+                break
+        assert bank is not None
+        u = plan.joints[-1] - plan.joints[0]
+        u = u / np.hypot(*u)
+        n = np.array([-u[1], u[0]])
+        way = next(f for f in roads["features"] if f["properties"]["osm_id"] == 100321030)
+        road = {**way, "properties": {**way["properties"], "osm_id": 8, "highway": "unclassified"},
+                "geometry": {"type": "LineString", "coordinates": [
+                    list(transformer.local_to_wgs84(*(bank + n * o))) for o in (-60.0, -30.0, 0.0, 30.0, 60.0)]}}
+        roads = {**roads, "features": roads["features"] + [road]}
+        plans, _ = plan_bridges(roads, transformer)
+        r = np.hypot(x - bank[0], z - bank[1])
+        ground = _ground("river") + np.where(water, 0.0, 9.0 * np.exp(-(r / 16.0) ** 2))
+        bedded, stats = build_road_bed(ground, roads, transformer, CELL, protect_mask=water, bridges=plans)
+        assert stats["bridges"]["cut_cells"] > 0                                # presence
+        monkeypatch.setattr(rb, "cut_under_decks", lambda *a, **k: {})
+        uncut, _ = build_road_bed(ground, roads, transformer, CELL, protect_mask=water, bridges=plans)
+        decks = shapely.union_all([shapely.LineString(p.joints).buffer(p.half_width_m + 2.0 * CELL, cap_style=2)
+                                   for p in plans if p.height_a is not None])
+        cut, kept = TerrainHeights(bedded, CELL), TerrainHeights(uncut, CELL)
+        checked, worst = 0, 0.0
+        for o in np.arange(-25.0, 25.0, 1.0):
+            q = bank + n * o
+            if decks.contains(shapely.Point(*q)):
+                continue
+            checked += 1
+            a = float(cut.at(np.array([q[0]]), np.array([q[1]]))[0])
+            b = float(kept.at(np.array([q[0]]), np.array([q[1]]))[0])
+            worst = max(worst, b - a)
+        assert checked > 10 and worst < 0.15, (checked, worst)
+        # And round the road the cut did reach (the test is not idle).
+        side = bank + n * 10.0 - u * 6.0
+        assert float(cut.at(np.array([side[0]]), np.array([side[1]]))[0]) < \
+            float(kept.at(np.array([side[0]]), np.array([side[1]]))[0]) - 0.3
+
+    def test_the_cut_slopes_out_and_leaves_beds_and_far_ground(self, transformer):
+        """The cut itself: 0.1 m under the drive surface under the deck, a
+        1:1.5 slope up round it, nothing past the reach, no bed touched."""
+        from config.bridges import BRIDGE_CUT_REACH_M, BRIDGE_CUT_SIDE_SLOPE, BRIDGE_GROUND_UNDER_DECK_M
+        from services.road_bridges import cut_under_decks
+
+        roads, plans, plan = self._cut_plan(transformer)
+        build_road_bed(_ground("river"), roads, transformer, CELL, protect_mask=_water_mask("river"), bridges=plans)
+        top = float(np.max(plan.joint_heights()))
+        ground = np.full((N, N), top + 30.0, dtype=np.float32)
+        beds = np.zeros((N, N), dtype=bool)
+        x, z = _grid()
+        pts = shapely.points(x.ravel(), z.ravel())
+        d = shapely.distance(shapely.LineString(plan.joints), pts).reshape(x.shape) - plan.half_width_m
+        u0 = plan.joints[-1] - plan.joints[0]
+        left = (u0[0] * (z - plan.joints[0][1]) - u0[1] * (x - plan.joints[0][0])) > 0.0
+        beside = (d > 6.0) & (d < 8.0) & left                  # a road on one side
+        beds[beside] = True
+        out = ground.copy()
+        got = cut_under_decks(out, [plan], beds, SIZE)
+        assert got["cut_cells"] > 0                                            # presence
+        under = shapely.contains_xy(shapely.LineString(plan.joints).buffer(plan.half_width_m - 0.5, cap_style=2),
+                                    x, z)
+        s_at = shapely.line_locate_point(shapely.LineString(plan.joints), pts).reshape(x.shape)
+        surface = plan.deck_y(s_at + float(plan.joint_s[0]))
+        assert under.any() and (out[under] <= surface[under] - BRIDGE_GROUND_UNDER_DECK_M + 0.02).all()
+        assert np.array_equal(out[beside], ground[beside])                     # beds kept
+        past = d > BRIDGE_CUT_REACH_M + 4.0
+        assert np.array_equal(out[past], ground[past])                         # reach
+        ring = (d > 11.0) & (d < 13.0) & ~left
+        assert ring.any()
+        rise = out[ring] - (np.min(out[under]))
+        # 1:1.5 from the footprint's edge, 1.5 cells out: the ring is at
+        # least 10.5-ish m from the footprint, so well under its full height
+        # but well above the deck.
+        assert (rise > 9.0 / BRIDGE_CUT_SIDE_SLOPE - 1.0).all()
+        assert (out[ring] < ground[ring]).all()
+        assert (out <= ground).all()
+        # Past the deck's end, along the road, the cut stops sooner than
+        # beside it: an approach is not left on a ridge.
+        end, before = plan.joints[-1], plan.joints[-2]
+        u = (end - before) / np.hypot(*(end - before))
+        nrm = np.array([-u[1], u[0]])
+        if left[int(round((N - 1) - (end + nrm)[1] / CELL)), int(round((end + nrm)[0] / CELL))]:
+            nrm = -nrm                                          # the side with no road
+        edge = plan.half_width_m + 1.5 * CELL
+        ahead = end + u * 6.0 + nrm * 2.0
+        aside = end - u * 3.0 + nrm * (edge + 6.0)
+
+        bare = ground.copy()
+        cut_under_decks(bare, [plan], np.zeros_like(beds), SIZE)              # no road round it
+
+        def at(p):
+            return bare[int(round((N - 1) - p[1] / CELL)), int(round(p[0] / CELL))]
+
+        assert at(ahead) > at(aside) + 3.0, (at(ahead), at(aside))
+        # Beside the road the cut keeps, an embankment down from its edge,
+        # not a cliff: 2-4 m out from it, no more than 1:1.5 below it.
+        outer = (d > 9.5) & (d < 12.0) & left & (d < BRIDGE_CUT_REACH_M)
+        assert outer.any()
+        from scipy import ndimage
+
+        to_bed = ndimage.distance_transform_edt(~beds) * CELL
+        below = top + 30.0 - out[outer]
+        assert (below <= to_bed[outer] / BRIDGE_CUT_SIDE_SLOPE + 0.01).all(), float(below.max())
+        inner = (d > 2.0) & (d < 4.5) & left
+        assert (out[inner] < ground[inner] - 1.0).all()                       # still cut there
+
+    def test_the_plots_keep_off_the_decks(self, transformer):
+        """The building plots levelled after the bed leave the cut alone."""
+        import inspect
+
+        import services.heightmap_generator as hg
+        from services.road_bridges import deck_footprints
+
+        roads, plans, plan = self._cut_plan(transformer)
+        build_road_bed(_ground("river"), roads, transformer, CELL, protect_mask=_water_mask("river"), bridges=plans)
+        mask = deck_footprints(plans, (N, N), SIZE)
+        x, z = _grid()
+        inside = shapely.contains_xy(shapely.LineString(plan.joints).buffer(plan.half_width_m, cap_style=2), x, z)
+        assert inside.any() and mask[inside].all()                              # presence
+        assert not mask[~shapely.contains_xy(
+            shapely.LineString(plan.joints).buffer(plan.half_width_m + 2.0 * CELL), x, z)].any()
+        src = inspect.getsource(hg)
+        assert "deck_footprints(bridges, elevation.shape" in src
+        assert "street_bed = decks if street_bed is None else (street_bed | decks)" in src
+
+    def test_a_road_passing_through_the_end_seats_it_and_is_not_under_it(self, transformer):
+        """The network snaps a side road's end onto the middle of the road
+        it meets: the bridge way then ends on a road that runs on."""
+        roads = _roads(transformer, "rail")
+        bridge = next(f for f in roads["features"] if f["properties"]["osm_id"] == 986128071)
+        b = bridge["geometry"]["coordinates"][-1]
+        bx, bz = transformer.wgs84_to_local(*b)
+        feats = [f for f in roads["features"] if f["properties"]["osm_id"] != 828544515]
+        assert len(feats) == len(roads["features"]) - 1                 # the approach is gone
+        through = dict(next(f for f in feats if f["properties"]["osm_id"] == 828544514))
+        through = {**through, "properties": {**through["properties"], "osm_id": 1},
+                   "geometry": {"type": "LineString", "coordinates": [
+                       list(transformer.local_to_wgs84(bx - 60.0, bz + 30.0)), list(b),
+                       list(transformer.local_to_wgs84(bx + 60.0, bz - 30.0))]}}
+        roads = {**roads, "features": feats + [through]}
+        plans, _ = plan_bridges(roads, transformer)
+        bedded, _ = build_road_bed(_ground("rail"), _with(roads, _rail_bed(transformer, "rail")),
+                                   transformer, CELL, bridges=plans)
+        plan = _plan(plans, 986128071)
+        assert plan.seated_a and plan.seated_b
+        assert [u["kind"] for u in plan.under] == ["rail"]
+        # The deck stops on the road running through its end (no overhang
+        # out over that road's verge), and meets the ground there.
+        assert math.hypot(*(plan.joints[-1] - np.array([bx, bz]))) < 1.0
+        assert math.hypot(*(plan.joints[0] - plan.line[0])) > 2.0
+        _, place_stats = place_bridges(plans, TerrainHeights(bedded, CELL))
+        assert place_stats["max_end_step_m"] < 0.35
+
+    def test_a_short_way_does_not_tilt_its_span(self, transformer):
+        # 1190066185 is 3.9 m long under a 13 m span: the heights its roads
+        # arrive at are the span's ends, not its nodes'.
+        plans, _, _, _ = _seated(transformer, "stream")
+        plan = _plan(plans, 1190066185)
+        ys = plan.joint_heights()
+        assert plan.length_m < 5.0 and plan.spans == [BRIDGE_DECK_NARROW_13.key]
+        assert ys[0] == pytest.approx(plan.height_a) and ys[-1] == pytest.approx(plan.height_b)
+
+    def test_the_approaches_climb_at_most_six_percent(self, transformer):
+        plans, _, bedded, _ = _seated(transformer, "rail")
+        plan = _plan(plans, 986128071)
+        assert plan.lift_m > 1.0                                        # presence
+        roads = _roads(transformer, "rail")
+        plain, _ = build_road_bed(
+            _ground("rail"), _with(roads, _rail_bed(transformer, "rail")), transformer, CELL,
+        )
+        ends = {tuple(np.round(plan.line[0], 1)), tuple(np.round(plan.line[-1], 1))}
+        checked = 0
+        for line in _shapes("rail", "roads", lambda p: p["bridge"] != "yes"):
+            coords = np.asarray(line.coords)
+            for end, step in ((coords[0], 1), (coords[-1], -1)):
+                if tuple(np.round(end, 1)) not in ends:
+                    continue
+                path = line if step == 1 else shapely.LineString(coords[::-1])
+                t = np.arange(0.0, min(path.length, 160.0), 2.0)
+                pts = np.array([path.interpolate(v).coords[0] for v in t])
+                held = np.abs(np.diff(sample_surface_local(bedded, pts[:, 0], pts[:, 1], SIZE))) / 2.0
+                own = np.abs(np.diff(sample_surface_local(plain, pts[:, 0], pts[:, 1], SIZE))) / 2.0
+                # Beyond the deck's overhang the road climbs to it at no
+                # more than the ramp's grade, or its own where that is steeper.
+                beyond = t[1:] > 10.0
+                assert (held[beyond] <= np.maximum(own[beyond], BRIDGE_RAMP_GRADE) + 0.02).all(), (
+                    held[beyond].max())
+                checked += 1
+        assert checked == 2
+
+    def test_the_deck_clears_the_wire_over_the_railway(self, transformer):
+        plans, _, bedded, stats = _seated(transformer, "rail")
+        plan = _plan(plans, 986128071)
+        assert stats["bridges"]["over_rail"] == 1
+        under = [u for u in plan.under if u["kind"] == "rail"]
+        assert len(under) == 1
+        s = under[0]["s"]
+        # Where the track is under the deck.
+        run = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(plan.joints, axis=0).T))])
+        at = s - plan.joint_s[0]
+        x = float(np.interp(at, run, plan.joints[:, 0]))
+        z = float(np.interp(at, run, plan.joints[:, 1]))
+        track = float(sample_surface_local(bedded, [x], [z], SIZE)[0])
+        underside = float(plan.deck_y(s)) - BRIDGE_DECK_DEPTH_M
+        assert underside - track >= BRIDGE_RAIL_CLEARANCE_M - 0.25, (underside, track)
+        # Without the lift the deck would be in the wire: the guard has
+        # something to guard.
+        assert underside - plan.lift_m - track < BRIDGE_RAIL_CLEARANCE_M
+
+    def test_a_bridge_over_water_keeps_the_water_carved(self, transformer):
+        plans, _, bedded, _ = _seated(transformer, "river")
+        plan = _plan(plans, 42214777)
+        water = _water_mask("river")
+        assert water.any()                                              # presence
+        # The deck crosses the water.
+        x, z = _grid()
+        line = shapely.LineString(plan.joints)
+        near = shapely.distance(line, shapely.points(x.ravel(), z.ravel())).reshape(x.shape) < 6.0
+        assert (near & water).any()
+        assert np.array_equal(bedded[water], _ground("river")[water])
+        # And the deck is above it.
+        assert min(plan.height_a, plan.height_b) > float(bedded[near & water].max())
+
+    def test_pillars_stand_under_the_joints_of_a_long_bridge(self, transformer):
+        plans, _, bedded, _ = _seated(transformer, "river")
+        plan = _plan(plans, 42214777)
+        assert len(plan.spans) >= 3
+        pieces, stats = place_bridges(plans, TerrainHeights(bedded, CELL))
+        pillars = [p for p in pieces if p["role"] == "pillar"]
+        assert stats["pillar_joints"] >= 1 and pillars
+        guid = (BRIDGE_PILLAR_WIDE if plan.wide else BRIDGE_PILLAR_NARROW).guid
+        assert {p["guid"] for p in pillars if math.hypot(
+            p["x"] - plan.joints[1][0], p["z"] - plan.joints[1][1]) < 3.0} <= {guid}
+        # None under the joints at the ends.
+        for end in (plan.joints[0], plan.joints[-1]):
+            assert all(math.hypot(p["x"] - end[0], p["z"] - end[1]) > 3.0 for p in pillars)
+
+
+# ---------------------------------------------------------------------------
+# No pipes under a deck
+# ---------------------------------------------------------------------------
+
+class TestNoCulvertUnderADeck:
+    def test_the_path_over_the_stream_gets_no_pipes(self, transformer):
+        water = _features(transformer, "stream", "water")
+        # Without its bridge tag the path crosses the stream on the ground,
+        # and gets a pipe chain there.
+        plain = _roads(transformer, "stream", {1190066185: {"bridge": "no"}})
+        before = find_stream_crossings(plain, water, transformer)
+        bridged = _roads(transformer, "stream")
+        after = find_stream_crossings(bridged, water, transformer)
+        assert len(before) == len(after) + 1
+        plans, _ = plan_bridges(bridged, transformer)
+        lost = [c for c in before if not any(
+            math.hypot(c["x"] - a["x"], c["z"] - a["z"]) < 0.5 for a in after)]
+        assert len(lost) == 1
+        # And the deck lies over that very spot.
+        kept, dropped = drop_crossings_under(lost, plans)
+        assert dropped == 1 and kept == []
+
+    def test_a_crossing_under_a_deck_is_dropped(self, transformer):
+        plans, _ = plan_bridges(_roads(transformer, "river"), transformer)
+        plan = _plan(plans, 42214777)
+        mid = plan.joints[len(plan.joints) // 2]
+        under = {"x": float(mid[0]), "z": float(mid[1])}
+        away = {"x": float(mid[0]) + 100.0, "z": float(mid[1]) + 100.0}
+        kept, dropped = drop_crossings_under([under, away], plans)
+        assert dropped == 1 and kept == [away]
+
+
+    def test_no_pipe_is_written_under_a_deck(self, transformer, monkeypatch):
+        import services.culverts as culverts
+
+        plans, _, bedded, _ = _seated(transformer, "river")
+        plan = _plan(plans, 42214777)
+        mid = plan.joints[len(plan.joints) // 2]
+        end = plan.joints[0] - (plan.joints[1] - plan.joints[0]) / 26.0 * 3.0   # 3 m past the end
+        pipe = lambda x, z: {"x": float(x), "y": 0.0, "z": float(z), "yaw": 0.0}
+        monkeypatch.setattr(culverts, "place_culverts", lambda e, h: (
+            [pipe(*mid), pipe(*end)], {"with_pipes": 1, "entrances": 1, "no_ditch": 0, "off_terrain": 0}))
+        monkeypatch.setattr(culverts, "place_stream_culverts", lambda c, h: (
+            [pipe(*mid)], {"stream_pipes": 1, "crossings": 1}))
+        gen = TestRoadsLayer()._generator(transformer, plans, bedded)
+        gen.ditch_entrances = [{"x": 0.0, "z": 0.0}]
+        lines = gen._generate_culverts()
+        assert len(lines) == 1 and f"coords {end[0]:.3f}" in lines[0]
+
+
+# ---------------------------------------------------------------------------
+# The road's spline on the deck
+# ---------------------------------------------------------------------------
+
+class TestSplineOnTheDeck:
+    def _points(self, plans, bedded, osm_id):
+        """The bridge way's centre line with the built ground's heights, as
+        the roads layer samples it before the hold."""
+        plan = _plan(plans, osm_id)
+        xs = np.linspace(plan.line[0][0], plan.line[-1][0], 12)
+        zs = np.linspace(plan.line[0][1], plan.line[-1][1], 12)
+        ys = sample_surface_local(bedded, xs, zs, SIZE)
+        return plan, [{"x": float(x), "y": float(y), "z": float(z)} for x, y, z in zip(xs, ys, zs)]
+
+    def test_the_road_is_held_just_under_the_deck(self, transformer):
+        plans, _, bedded, _ = _seated(transformer, "rail")
+        plan, points = self._points(plans, bedded, 986128071)
+        # Draped, the road dives into the cutting.
+        mid = points[len(points) // 2]
+        assert float(plan.deck_y(plan.length_m / 2)) - mid["y"] > 3.0  # presence
+        held, n = hold_on_decks(points, plans, plan)
+        assert n >= len(points)
+        for p in held:
+            s, dist = _closest_s(plan, p)
+            assert dist <= plan.half_width_m
+            assert p["y"] == pytest.approx(float(plan.deck_y(s)) - BRIDGE_ROAD_BELOW_DECK_M, abs=0.05)
+
+    def test_a_road_under_the_deck_is_not_lifted_onto_it(self, transformer):
+        plans, _, bedded, _ = _seated(transformer, "rail")
+        plan = _plan(plans, 986128071)
+        # A line under the deck, along the cutting, at the ground's height.
+        mid = plan.joints.mean(axis=0)
+        normal = np.array([-(plan.joints[-1] - plan.joints[0])[1], (plan.joints[-1] - plan.joints[0])[0]])
+        normal /= np.hypot(*normal)
+        pts = []
+        for t in np.linspace(-20, 20, 9):
+            x, z = mid + normal * t
+            pts.append({"x": float(x), "y": float(sample_surface_local(bedded, [x], [z], SIZE)[0]), "z": float(z)})
+        held, n = hold_on_decks(pts, plans, None)
+        assert n == 0 and [p["y"] for p in held] == [p["y"] for p in pts]
+
+
+def _closest_s(plan, p):
+    from services.road_bridges import _run_projection
+
+    return _run_projection(plan, p["x"], p["z"])
+
+
+# ---------------------------------------------------------------------------
+# The roads layer
+# ---------------------------------------------------------------------------
+
+class TestRoadsLayer:
+    def _generator(self, transformer, plans, bedded, road_data=None):
+        from services.enfusion_project_generator import EnfusionProjectGenerator
+
+        gen = EnfusionProjectGenerator(
+            map_name="BridgeTest",
+            metadata={
+                "heightmap": {"dimensions": f"{N}x{N}", "grid_cell_size_m": CELL},
+                "elevation": {"min_elevation_m": float(bedded.min()), "max_elevation_m": float(bedded.max())},
+            },
+            road_data=road_data or {"roads": []},
+            transformer=transformer,
+            elevation_array=bedded,
+            road_bridges=plans,
+            road_bridge_plan_stats={"ways": len(plans), "shared": 0, "off_terrain": 0},
+            road_bridge_seat_stats={},
+        )
+        gen._reset_naming_state()
+        return gen
+
+    def test_the_spans_are_written_with_their_guids(self, transformer):
+        plans, _, bedded, _ = _seated(transformer, "river")
+        gen = self._generator(transformer, plans, bedded)
+        lines = gen._generate_bridges()
+        assert lines and not gen.bridges_failed
+        spans = sum(len(p.spans) for p in plans)
+        decks = [ln for ln in lines if "| bridge span" in ln]
+        assert len(decks) == spans
+        for deck in BRIDGE_DECKS:
+            for ln in lines:
+                if deck.path in ln:
+                    assert ln.startswith(f'SCR_DestructibleBuildingEntity : "{{{deck.guid}}}{deck.path}"')
+        assert all("\n angles " in ln for ln in lines)
+        summary = gen.bridge_summary()
+        assert summary["spans"] == spans and summary["decks"] == len(plans)
+
+    def test_the_roads_layer_carries_the_decks_and_holds_the_road(self, transformer):
+        from services.road_processor import process_roads
+
+        plans, _, bedded, _ = _seated(transformer, "rail")
+        plan = _plan(plans, 986128071)
+        road_data = process_roads(_features(transformer, "rail", "roads"), "SE")
+        gen = self._generator(transformer, plans, bedded, road_data)
+        layer = gen._generate_roads_layer()
+        deck = BRIDGE_DECK_NARROW_26
+        assert f'"{{{deck.guid}}}{deck.path}"' in layer
+        assert gen.road_points_on_decks > 0
+        # Every point written on the deck, of the spline and of the built
+        # RoadEntity alike, is just under its drive surface, not down in
+        # the cutting.
+        on = 0
+        for block in layer.split("SplineShapeEntity ")[1:]:
+            ox, oy, oz = (float(v) for v in re.search(r"\n coords (\S+) (\S+) (\S+)", block).groups())
+            for px, py, pz in re.findall(r"Position (\S+) (\S+) (\S+)", block):
+                p = {"x": ox + float(px), "y": oy + float(py), "z": oz + float(pz)}
+                s, dist = _closest_s(plan, p)
+                if dist <= plan.half_width_m - 0.5 and plan.joint_s[0] + 0.5 <= s <= plan.joint_s[-1] - 0.5:
+                    assert p["y"] == pytest.approx(
+                        float(plan.deck_y(s)) - BRIDGE_ROAD_BELOW_DECK_M, abs=0.05), p
+                    on += 1
+        assert on >= 4
+
+    def test_trees_keep_off_the_decks(self, transformer):
+        from shapely.geometry import Point
+
+        plans, _, bedded, _ = _seated(transformer, "river")
+        plan = _plan(plans, 42214777)
+        gen = self._generator(transformer, plans, bedded)
+        gen._reset_tree_state()
+        assert gen._generate_bridges()                                   # presence
+        k = len(plan.joints) // 2
+        a, b = plan.joints[k - 1], plan.joints[k]
+        d = (b - a) / np.hypot(*(b - a))
+        edge = (a + b) / 2 + np.array([-d[1], d[0]]) * (plan.half_width_m + 1.0)
+        assert any(g.contains(Point(*edge)) for g in gen._clear_ground)
+
+    def test_an_unseated_deck_is_not_written(self, transformer):
+        plans, _ = plan_bridges(_roads(transformer, "rail"), transformer)
+        assert plans and plans[0].height_a is None                      # never seated
+        gen = self._generator(transformer, plans, _ground("rail"))
+        assert gen._generate_bridges() == []
+        assert gen.bridge_summary()["unseated"] == len(plans)
+
+    def test_a_failure_costs_the_decks_only(self, transformer, monkeypatch):
+        import services.road_bridges as rb
+
+        plans, _, bedded, _ = _seated(transformer, "rail")
+        gen = self._generator(transformer, plans, bedded)
+        assert gen._generate_bridges()                                  # presence
+
+        def boom(*_a, **_k):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(rb, "place_bridges", boom)
+        assert gen._generate_bridges() == [] and gen.bridges_failed
+
+    def test_the_run_is_flagged_when_they_fail(self):
+        from services.map_generator import note_bridges
+
+        class Job:
+            def __init__(self):
+                self.degradations = []
+                self.logs = []
+
+            def add_log(self, text, level="info"):
+                self.logs.append(text)
+
+        job, metadata = Job(), {}
+        note_bridges(job, metadata, {"bridge_ways": 0, "failed": False})
+        assert metadata == {} and job.logs == []
+        note_bridges(job, metadata, {
+            "bridge_ways": 2, "decks": 1, "spans": 2, "pillars": 1, "shared_ways": 1,
+            "lifted": 1, "max_lift_m": 3.2, "off_terrain": 0, "unseated": 0, "failed": False,
+        })
+        assert metadata["bridges"]["spans"] == 2 and job.degradations == []
+        assert "2 span(s)" in job.logs[-1]
+        note_bridges(job, metadata, {"bridge_ways": 2, "failed": True})
+        assert [d["key"] for d in job.degradations] == ["road_bridges_unavailable"]
+
+    def test_deck_ends_off_the_ground_are_told(self):
+        from services.map_generator import note_bridges
+        from services.setup_guide_generator import SetupGuideGenerator
+
+        summary = {"bridge_ways": 3, "decks": 3, "spans": 4, "pillars": 1, "shared_ways": 0,
+                   "lifted": 0, "off_terrain": 0, "unseated": 0, "ends_off": 2, "failed": False}
+
+        class Job:
+            degradations: list = []
+            logs: list = []
+
+            def add_log(self, text, level="info"):
+                self.logs.append(text)
+
+        job = Job()
+        note_bridges(job, {}, summary)
+        assert "2 deck end(s) more than 0.35 m off the ground" in job.logs[-1]
+        guide = SetupGuideGenerator.__new__(SetupGuideGenerator)
+        guide.bridges = summary
+        guide._ditch_note = guide._stream_crossing_note = lambda: ""
+        assert "2 deck end(s) lie more than 0.35 m off the ground" in guide._bridge_note()
+        guide.bridges = {**summary, "ends_off": 0}
+        assert "off the ground" not in guide._bridge_note()
+
+    def test_the_ground_cut_is_told(self):
+        from services.import_manifest import _road_bridges
+        from services.map_generator import note_bridges
+        from services.setup_guide_generator import SetupGuideGenerator
+
+        summary = {"bridge_ways": 3, "decks": 3, "spans": 4, "pillars": 1, "shared_ways": 0,
+                   "lifted": 0, "off_terrain": 0, "unseated": 0, "ends_off": 0,
+                   "ground_cut_cells": 120, "max_ground_cut_m": 4.5, "failed": False}
+
+        class Job:
+            degradations: list = []
+            logs: list = []
+
+            def add_log(self, text, level="info"):
+                self.logs.append(text)
+
+        job = Job()
+        note_bridges(job, {}, summary)
+        assert "ground cut under the decks on 120 vertices, up to 4.5 m" in job.logs[-1]
+        guide = SetupGuideGenerator.__new__(SetupGuideGenerator)
+        guide.bridges = summary
+        guide._ditch_note = guide._stream_crossing_note = lambda: ""
+        assert "120 heightmap vertices, up to 4.5 m" in guide._bridge_note()
+        block = _road_bridges(summary)
+        assert block["detected"] and block["ground_cut_cells"] == 120
+        assert _road_bridges(None) == {"detected": False}
+        assert _road_bridges({"bridge_ways": 0}) == {"detected": False}
+
+
+# ---------------------------------------------------------------------------
+# The paint
+# ---------------------------------------------------------------------------
+
+class TestNoRoadPaintUnderADeck:
+    def test_the_ground_under_a_bridge_is_not_painted(self, tmp_path):
+        from tests.test_railways import _fc, _lat, _lng, _masks
+
+        def way(r0, r1, **tags):
+            props = {"highway": "residential", "surface": "asphalt"}
+            props.update(tags)
+            return {"type": "Feature", "properties": props, "geometry": {
+                "type": "LineString", "coordinates": [[_lng(256), _lat(r0)], [_lng(256), _lat(r1)]]}}
+
+        osm = {"roads": _fc(way(60, 200), way(200, 340, bridge="yes")), "forests": _fc(),
+               "water": _fc(), "land_use": _fc(), "buildings": _fc()}
+        masks = _masks(tmp_path, osm)
+        assert masks["asphalt"][120, 256] == 255                         # presence
+        assert masks["asphalt"][280, 256] == 0

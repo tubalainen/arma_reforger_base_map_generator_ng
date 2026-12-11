@@ -107,6 +107,7 @@ from config.railways import (
     RAIL_BED_SIDE_SLOPE,
     RAIL_BED_SLOPE_REACH_M,
     RAIL_BED_WIDTH_PROP,
+    RAIL_KIND_BED,
     RAIL_KIND_LINE,
 )
 from services.road_topology import road_rank
@@ -245,7 +246,7 @@ class _Piece:
 
     __slots__ = (
         "feature", "level", "width", "street", "ditch", "s", "x", "z", "natural",
-        "weight", "profile", "valid", "vertex_s", "rail",
+        "weight", "profile", "valid", "vertex_s", "rail", "abutment",
     )
 
 
@@ -338,6 +339,7 @@ def _pieces(
         piece.street = props.get("highway") in ROAD_STREET_CLASSES
         piece.ditch = bool(props.get(ROAD_DITCH_PROP))
         piece.vertex_s = vertex_s
+        piece.abutment = None
         piece.s = np.linspace(0.0, length, max(2, int(math.ceil(length / step)) + 1))
         piece.x = np.interp(piece.s, vertex_s, vx)
         piece.z = np.interp(piece.s, vertex_s, vz)
@@ -884,6 +886,37 @@ def _keep_off(protect_mask, cell_size_m) -> Optional[np.ndarray]:
     return keep
 
 
+def _open_abutments(lay, protect_mask, pieces, shape, size, cell_size_m):
+    """``lay`` with the bed at full strength round the stations a bridge's
+    approach is held on (#375): a bridge's end is on the bank, where the bed
+    otherwise fades out, and the road would dip to the water's edge just
+    short of the deck. The water itself stays as it is."""
+    if lay is None:
+        return lay
+    held = [p for p in pieces if p.abutment is not None and p.abutment.any()]
+    if not held:
+        return lay
+    rows, cols = shape
+    width_m, depth_m = size
+    seeds: dict[int, np.ndarray] = {}
+    for piece in held:
+        reach = piece.width / 2.0 + ROAD_BED_MARGIN_M + ROAD_BED_SHOULDER_M
+        r_px = int(math.ceil(reach / cell_size_m))
+        col = np.rint(piece.x[piece.abutment] / width_m * (cols - 1)).astype(np.intp)
+        row = np.rint((rows - 1) - piece.z[piece.abutment] / depth_m * (rows - 1)).astype(np.intp)
+        ok = (col >= 0) & (col < cols) & (row >= 0) & (row < rows)
+        seed = seeds.setdefault(r_px, np.zeros(shape, dtype=bool))
+        seed[row[ok], col[ok]] = True
+    mark = np.zeros(shape, dtype=bool)
+    for r_px, seed in seeds.items():
+        mark |= ndimage.binary_dilation(seed, iterations=r_px) if r_px else seed
+    if protect_mask is not None:
+        mark &= ~protect_mask.astype(bool)
+    opened = lay.copy()
+    opened[mark] = 1.0
+    return opened
+
+
 def _lay_rail_tier(
     work, members, lines, built, shape, size, cell_size_m, lay, apron, flat, rail,
 ):
@@ -1026,6 +1059,7 @@ def build_road_bed(
     building_masks: Optional[tuple[np.ndarray, np.ndarray]] = None,
     no_ditch_mask: Optional[np.ndarray] = None,
     open_mask: Optional[np.ndarray] = None,
+    bridges: Optional[list] = None,
 ) -> tuple[np.ndarray, Optional[dict]]:
     """Level the ground under the roads of ``road_features``.
 
@@ -1057,6 +1091,11 @@ def build_road_bed(
             and a pipe takes the water. The road's height along itself is
             still read from the dry ground either side (``protect_mask``),
             so it bridges the stream instead of dipping into it.
+        bridges: ``road_bridges.plan_bridges`` plans (#375). Their heights
+            are set here (``road_bridges.seat_bridges``) from the roads that
+            arrive at them, after the junctions are joined, and those roads
+            are held on the deck's line under its overhang, so the bed meets
+            the deck. ``stats["bridges"]`` holds the numbers.
 
     Returns ``(elevation, stats)``. ``stats`` is ``None`` when there was
     nothing to do, and then ``elevation`` is the array that was passed in.
@@ -1105,6 +1144,12 @@ def build_road_bed(
     if any(piece.rail for piece in pieces):
         _pin_rails_at_crossings(pieces)
     junctions = _join_at_junctions(pieces)
+    bridge_stats = None
+    if bridges:
+        from services.road_bridges import seat_bridges
+
+        bridge_stats = seat_bridges(bridges, pieces, elevation, size, RAIL_KIND_BED)
+        lay = _open_abutments(lay, protect_mask, pieces, shape, size, cell_size_m)
 
     # --- 2 and 3. the ground beside it ------------------------------------
     # One class and built width at a time, the least important first, so the
@@ -1113,6 +1158,9 @@ def build_road_bed(
     work = elevation.astype(np.float32)
     flat = np.zeros(shape, dtype=bool)
     street_flat = np.zeros(shape, dtype=bool)
+    # Every road's driven width, laid or not (#375: the cut round a bridge
+    # deck keeps off a road where the bed fades out by the water too).
+    core = np.zeros(shape, dtype=bool) if bridges else None
     touched = np.zeros(shape, dtype=bool)
     lines_of = {
         id(feature): runs
@@ -1198,6 +1246,8 @@ def build_road_bed(
                 (flat_half + shoulder - dist) / shoulder, 0.0, 1.0,
             ).astype(np.float32)
             level = strength >= 1.0
+            if core is not None:
+                core[rr[dist <= flat_half], cc[dist <= flat_half]] = True
             if lay is not None:
                 held = lay[rr, cc]
                 strength *= held
@@ -1233,6 +1283,16 @@ def build_road_bed(
     change = work[touched] - elevation[touched].astype(np.float32)
     moved = np.abs(change)
     del work
+    if bridges and bridge_stats is not None:
+        # #375: no ground stands up through a deck. After every bed, so
+        # nothing raises it again; the roads' and railways' own beds and the
+        # buildings' plots beside a deck are left as they are.
+        from services.road_bridges import cut_under_decks
+
+        beds = flat | core | (rail_cells["flat"] if rail_cells is not None else False)
+        if apron is not None:
+            beds = beds | apron
+        bridge_stats.update(cut_under_decks(result, bridges, beds, size))
 
     # How far the road itself was moved, as opposed to the ground beside it:
     # on a road that follows the terrain this stays small whatever the slope.
@@ -1248,6 +1308,7 @@ def build_road_bed(
         # their tags, on the way here.
         "junctions_joined": junctions,
         "structures_skipped": counts.get("structures", 0),
+        **({"bridges": bridge_stats} if bridge_stats is not None else {}),
         "cells_levelled": int(flat.sum()),
         "cells_changed": int((moved > 0.005).sum()),
         "share_of_terrain": float(touched.mean()),

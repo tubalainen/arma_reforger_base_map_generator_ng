@@ -239,6 +239,9 @@ class EnfusionProjectGenerator:
         power_features: Optional[dict] = None,
         power_lines: bool = False,
         power_feeders: bool = False,
+        road_bridges: Optional[list] = None,
+        road_bridge_plan_stats: Optional[dict] = None,
+        road_bridge_seat_stats: Optional[dict] = None,
     ):
         """
         Initialize the project generator.
@@ -313,6 +316,17 @@ class EnfusionProjectGenerator:
         self.culvert_count = 0
         self.culvert_counts: dict = {}
         self.culverts_failed = False
+        # #375: the decks over the bridge ways (road_bridges.BridgePlan,
+        # seated by the road bed), and the numbers of the steps before.
+        self.road_bridges = [
+            b for b in (road_bridges or []) if getattr(b, "height_a", None) is not None
+        ]
+        self.road_bridge_unseated = len(road_bridges or []) - len(self.road_bridges)
+        self.road_bridge_plan_stats = dict(road_bridge_plan_stats or {})
+        self.road_bridge_seat_stats = dict(road_bridge_seat_stats or {})
+        self.bridge_place_stats: dict = {}
+        self.bridges_failed = False
+        self.road_points_on_decks = 0
         # Pick the AmbientSounds_*.et variant from the detected country list,
         # falling back to the metadata's input.countries if not passed directly.
         if country_codes is None:
@@ -1377,6 +1391,17 @@ class EnfusionProjectGenerator:
             simplified = self._simplify_road_polyline(
                 in_bounds, max_pts=MAX_SPLINE_POINTS
             )
+            if self.road_bridges:
+                # #375: on a deck the road runs just under its drive
+                # surface: a bridge way's own road all the way, an approach
+                # under the deck's overhang.
+                from services.road_bridges import hold_on_decks, plan_for_road
+
+                own = plan_for_road(
+                    self.road_bridges, road.get("osm_ids") or [road.get("osm_id")],
+                ) if road.get("is_bridge") else None
+                simplified, held = hold_on_decks(simplified, self.road_bridges, own)
+                self.road_points_on_decks += held
             chunks = self._chunk_polyline(simplified, max_pts=MAX_SPLINE_POINTS)
             if len(chunks) > 1:
                 chunked += 1
@@ -1586,7 +1611,80 @@ class EnfusionProjectGenerator:
                 "// no known resource GUID. Attach one by hand (Reference/roads_reference.csv).\n"
             )
         entities.extend(self._generate_culverts())
+        entities.extend(self._generate_bridges())
         return header + "\n".join(entities) + "\n"
+
+    def _generate_bridges(self) -> list[str]:
+        """The concrete spans over each bridge way and the pillars under
+        their joints (#375), as prefab instances for the roads layer. A
+        failure costs the bridges only: logged and flagged."""
+        self.bridge_place_stats = {}
+        self.bridges_failed = False
+        if not self.road_bridges:
+            return []
+        try:
+            from config.bridges import BRIDGE_DECK_CLASS, BRIDGE_END_STEP_OK_M
+            from services.road_bridges import place_bridges
+
+            heights, reason = self._built_ground()
+            if heights is None:
+                raise ValueError(f"no terrain heights ({reason})")
+            pieces, stats = place_bridges(self.road_bridges, heights)
+            out = []
+            for piece in pieces:
+                name = self._namer.make_name(
+                    "Bridge", properties={}, x_local=piece["x"], z_local=piece["z"],
+                )
+                what = "bridge span" if piece["role"] == "span" else "pillar under a bridge joint"
+                out.append(
+                    self._render_prefab_instance(
+                        cls=BRIDGE_DECK_CLASS, guid=piece["guid"], path=piece["path"],
+                        coords=(piece["x"], piece["y"], piece["z"]),
+                        inline_comment=f"{name} | {what}",
+                        extra_lines=[
+                            f" angles {piece['pitch']:.3f} {piece['yaw']:.3f} {piece['roll']:.3f}"
+                        ],
+                    ).rstrip("\n")
+                )
+        except Exception:  # noqa: BLE001 - the bridges must not cost the roads
+            logger.warning("Placing the bridge decks failed", exc_info=True)
+            self.bridges_failed = True
+            return []
+        self.bridge_place_stats = stats
+        # Trees and poles keep off the decks, which are wider than the
+        # road's own clear line and may stand off it (twins pushed apart).
+        try:
+            from shapely.geometry import LineString
+
+            from config.bridges import BRIDGE_TREE_CLEAR_M
+
+            for plan in self.road_bridges:
+                if plan.height_a is not None:
+                    self._keep_clear(LineString(plan.joints).buffer(
+                        plan.half_width_m + BRIDGE_TREE_CLEAR_M, cap_style=2))
+        except Exception:  # noqa: BLE001 - the decks stay all the same
+            logger.warning("Could not keep the trees off the bridge decks", exc_info=True)
+        logger.info(
+            f"Bridges: {stats['spans']} span(s) on {stats['decks']} deck(s), "
+            f"{stats['pillars']} pillar(s) under {stats['pillar_joints']} joint(s); "
+            f"deck ends at most {stats['max_end_step_m']:.2f} m off the ground, "
+            f"{stats['ends_off']} of {2 * stats['decks']} more than {BRIDGE_END_STEP_OK_M} m; "
+            f"{self.road_points_on_decks} road point(s) held under a deck"
+        )
+        return out
+
+    def bridge_summary(self) -> dict:
+        """What ``_generate_bridges`` wrote, for the metadata (#375)."""
+        from services.road_bridges import bridge_summary
+
+        summary = bridge_summary(
+            self.road_bridges, self.road_bridge_plan_stats,
+            self.road_bridge_seat_stats, self.bridge_place_stats,
+        )
+        summary["unseated"] = self.road_bridge_unseated
+        summary["failed"] = self.bridges_failed
+        summary["road_points_on_decks"] = self.road_points_on_decks
+        return summary
 
     def _generate_culverts(self) -> list[str]:
         """A concrete pipe under each end of every ditch entrance (#334), as
@@ -1609,6 +1707,15 @@ class EnfusionProjectGenerator:
                 self.stream_crossings, heights,
             )
             counts.update(stream_counts)
+            if self.road_bridges:
+                # #375: no pipe under a bridge deck (a ditch beside an
+                # approach under the deck's overhang, a chain running in).
+                from services.road_bridges import under_a_deck
+
+                pipes = [p for p in pipes if not under_a_deck(self.road_bridges, p["x"], p["z"])]
+                kept = [p for p in stream_pipes if not under_a_deck(self.road_bridges, p["x"], p["z"])]
+                counts["stream_pipes"] -= len(stream_pipes) - len(kept)
+                stream_pipes = kept
             out = []
             for pipe, what in [(p, "a ditch entrance") for p in pipes] + [
                 (p, "a road over a stream") for p in stream_pipes

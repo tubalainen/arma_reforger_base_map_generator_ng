@@ -153,6 +153,8 @@ class SetupGuideGenerator:
         # #308: what the project generator planted, from the count it
         # wrote. Absent (older metadata, tests) means no trees.
         self.forest_trees = metadata.get("forest_trees") or {}
+        # #375: the decks over the bridge ways (map_generator.note_bridges).
+        self.bridges = metadata.get("bridges") or {}
         # #334: the pipes under the ditch entrances (map_generator.note_culverts).
         self.culverts = metadata.get("culverts") or {}
         self.tree_count = int(self.forest_trees.get("tree_count") or 0)
@@ -1151,7 +1153,7 @@ Bohemia moved the files and kept the GUIDs, so both spellings resolve.)
    Bridges, tunnels, roads at the water's edge and the ground under
    buildings are left as they are. A wider prefab than the suggested
    one reaches past the levelled strip.
-{self._ditch_note()}{self._stream_crossing_note()}{self._railways_section()}{self._powerlines_section()}
+{self._ditch_note()}{self._stream_crossing_note()}{self._bridge_note()}{self._railways_section()}{self._powerlines_section()}
 ### Step 5.2: {step}
 
 {self._road_build_steps()}
@@ -1433,7 +1435,8 @@ generated maps (2 494 and 280 roads):
         return """
 > **Flatten terrain along roads was off for this map.** The heightmap is
 > the ground as measured, not levelled under the roads, and there are no
-> ditches and no pipes beside them. Where this guide says the ground is
+> ditches and no pipes beside them, and no bridge decks: a road on a bridge
+> lies on the ground under it. Where this guide says the ground is
 > level under a road, it is not on this map: enable **Adjust Height Map**
 > on a road's generator to level it in Workbench.
 """
@@ -1808,8 +1811,51 @@ with one of Bohemia's `PG_PowerLine_*` generators
         return f"""{number}. Where a road crosses a ditch, a drain or a stream ({crossings} on this
    map), the heightmap carries the road on over it on a low embankment
    instead of dipping into the stream's bed. {pipes}
-   A river or a canal is still crossed at the ground's own height: it
-   needs a bridge or a ford.
+   A river or a canal that OSM does not put the road on a bridge over is
+   still crossed at the ground's own height: it needs a bridge or a ford.
+"""
+
+    def _bridge_note(self) -> str:
+        """Step 5.1's note on the decks over the bridge ways (#375); empty
+        on a map without one."""
+        ways = int(self.bridges.get("bridge_ways") or 0)
+        if not ways and not self.bridges.get("failed"):
+            return ""
+        number = 5 + bool(self._ditch_note()) + bool(self._stream_crossing_note())
+        if self.bridges.get("failed"):
+            return f"""{number}. Laying the concrete decks over the {ways} bridge way(s) failed on
+   this run: those roads have no bridge. Regenerate the map.
+"""
+        lifted = int(self.bridges.get("lifted") or 0)
+        lift = (
+            f" {lifted} deck(s) stand higher than the roads meeting them, up to "
+            f"{float(self.bridges.get('max_lift_m') or 0):g} m, to clear the road or the "
+            "railway (and its wires) under them; the approaches climb to them."
+            if lifted else ""
+        )
+        not_laid = sum(int(self.bridges.get(k) or 0) for k in ("off_terrain", "unseated", "too_curved"))
+        skipped = f" {not_laid} bridge way(s) got no deck." if not_laid else ""
+        cut_cells = int(self.bridges.get("ground_cut_cells") or 0)
+        if cut_cells:
+            skipped += (
+                f" Where the ground stood up through a deck it was cut down under it,"
+                f" with a 1:1.5 slope round it: {cut_cells} heightmap vertices, up to"
+                f" {float(self.bridges.get('max_ground_cut_m') or 0):g} m. Raise it"
+                " again under a deck only if you move or remove the deck."
+            )
+        ends_off = int(self.bridges.get("ends_off") or 0)
+        if ends_off:
+            skipped += (
+                f" {ends_off} deck end(s) lie more than 0.35 m off the ground under them"
+                " (usually short footway and cycleway bridges): the metadata's"
+                " bridges entry counts them; smooth the step with the terrain tool."
+            )
+        return f"""{number}. Each road on a bridge ({ways} way(s) on this map) is carried by a
+   chain of concrete spans (`ConcreteBridge_01`, in the roads layer):
+   {int(self.bridges.get('spans') or 0)} span(s) on {int(self.bridges.get('decks') or 0)} deck(s), with
+   {int(self.bridges.get('pillars') or 0)} pillar(s) under the joints. The road spline runs on
+   over the deck, just under its surface; the deck's own asphalt is what
+   you see.{lift}{skipped}
 """
 
     def _forest_trees_section(self) -> str:

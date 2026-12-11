@@ -1,0 +1,182 @@
+"""Road bridges (#375): the base-game concrete decks laid over OSM bridge ways.
+
+Every number here was measured, never recalled:
+
+* Vanilla use, from the Everon and Arland census (``workbench/crossing``,
+  Workbench 1.9.0.42): road bridges are ``ConcreteBridge_01`` spans chained
+  end to end, each pitched to meet both of its ends. The Narrow decks carry
+  8 m and dirt roads, the Wide decks carry 12 m roads. A road spline ends at
+  each deck end at the deck's origin height. Pillars stand 7.65 m (median of
+  the census rows: 7.60 to 7.75 on level spans) below the deck origin, centred
+  under the deck, turned with it.
+* The prefabs themselves, from the #375 probe (``workbench/bridge375``,
+  1.9.0.42, headless, nothing saved): class, bounds (whole child tree),
+  and the drive surface by downward traces every 0.25 m across the deck. The
+  origin is the deck's start: the span runs along local +X from x = 0 to its
+  length, centred on local Z. The drive surface is level with the origin
+  (y = 0.00) between the kerbs, which stand 0.11 m higher. The deck's
+  underside is 1.325 m below the origin.
+* Angles: a layer's ``angles X Y Z`` turn about X, then Y (yaw), then Z. A
+  positive Y turns local +X from east toward south (``yaw = bearing - 90``,
+  as the culverts use); a positive Z tilts local +X down.
+
+Owner decisions, 2026-12-11 (issue #375):
+
+* (Q1) A deck over a railway is lifted until its underside clears the
+  catenary's messenger wire, with approaches no steeper than 6 %.
+* (Q2) Footways, paths, cycleways, tracks and bridleways get the same Narrow
+  deck. A way running alongside a bridge that already has a deck gets none.
+* (Q3) The road stays on the deck, its spline held just under the deck's
+  drive surface (the deck shows its own asphalt; a road mesh on it would
+  z-fight).
+* (Q4) Long bridges are chains of 26 m spans with a pillar at every joint,
+  stacked down to the ground.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from config.rail_track import RAIL_MAST_SLOTS
+
+BRIDGE_DECK_CLASS = "SCR_DestructibleBuildingEntity"
+# ABSOLUTE Y, measured (Workbench 1.9.0.42, 2026-12-11): every
+# ConcreteBridge_01 deck and pillar created at terrain + 40 came back at
+# terrain + 40, while the control BridgeConcrete_E_01_small (RELATIVE_Y) came
+# back at 2 x terrain + 40. Their .et writes ``Flags 0x403 0x80000``: the
+# 0x80000 (RELATIVE_Y) bit cleared. So the layer gets the absolute height.
+BRIDGE_PREFABS_RELATIVE_Y = False
+
+
+@dataclass(frozen=True)
+class BridgeDeck:
+    key: str
+    path: str
+    guid: str
+    length_m: float
+    half_width_m: float       # half the deck's width (bounds, local Z)
+    carriageway_m: float      # level drive surface between the kerbs
+
+
+_DIR = "Prefabs/Structures/Infrastructure/Bridges/ConcreteBridge_01"
+
+# The _PillarSmall variants: the deck with its railing of small poles
+# (``_Base`` has no railing; ``_PillarBig`` has balustrade poles). None of
+# them includes a pillar: those are separate prefabs below.
+BRIDGE_DECK_NARROW_13 = BridgeDeck(
+    "narrow_13", f"{_DIR}/ConcreteBridge_01_Narrow_PillarSmall.et", "9B69E8736502C4B2",
+    13.0, 5.0, 7.5)
+BRIDGE_DECK_NARROW_26 = BridgeDeck(
+    "narrow_26", f"{_DIR}/ConcreteBridge_01_Narrow_Long_PillarSmall.et", "D97095FEEDBD5613",
+    26.0, 5.0, 7.5)
+BRIDGE_DECK_WIDE_26 = BridgeDeck(
+    "wide_26", f"{_DIR}/ConcreteBridge_01_Wide_PillarSmall.et", "C0EF16C9118ECB28",
+    26.0, 6.52, 10.5)
+BRIDGE_DECKS: tuple[BridgeDeck, ...] = (
+    BRIDGE_DECK_NARROW_13, BRIDGE_DECK_NARROW_26, BRIDGE_DECK_WIDE_26,
+)
+
+# Below the drive surface (= the origin): the deck's underside.
+BRIDGE_DECK_DEPTH_M = 1.325
+
+
+@dataclass(frozen=True)
+class BridgePillar:
+    key: str
+    path: str
+    guid: str
+
+
+BRIDGE_PILLAR_NARROW = BridgePillar(
+    "pillar_narrow", f"{_DIR}/ConcreteBridge_01_Pillar_narrow.et", "93575223CBE0E68D")
+BRIDGE_PILLAR_WIDE = BridgePillar(
+    "pillar_wide", f"{_DIR}/ConcreteBridge_01_Pillar.et", "FF4D386515F942C0")
+BRIDGE_PILLARS: tuple[BridgePillar, ...] = (BRIDGE_PILLAR_NARROW, BRIDGE_PILLAR_WIDE)
+# A pillar's box, local: x -3.825..1.858 (its centre 0.98 m behind the
+# origin), y -4.300..7.045, z centred. It stands this far below the deck it
+# carries (vanilla), and one pillar is this tall, so a deeper valley takes
+# them stacked.
+BRIDGE_PILLAR_BELOW_DECK_M = 7.65
+BRIDGE_PILLAR_CENTRE_X_M = -0.98
+BRIDGE_PILLAR_BOTTOM_M = -4.300
+BRIDGE_PILLAR_HEIGHT_M = 11.345
+# At most this many pillars stacked under one joint (90 m).
+BRIDGE_PILLAR_MAX_STACK = 8
+# No pillar where the ground under the joint is within this of the pillar's
+# top: it would be buried whole.
+BRIDGE_PILLAR_MIN_DROP_M = 1.0
+# No pillar on a road or track that passes under the bridge: kept this far
+# beyond the half width of what passes under, from the pillar's centre.
+BRIDGE_PILLAR_CLEAR_M = 3.5
+
+# A road built at least this wide takes the Wide deck (only a 26 m span
+# exists); every narrower way, paths included (Q2), the Narrow ones.
+BRIDGE_WIDE_MIN_BUILT_M = 10.0
+
+# The spans reach this far past each end of the OSM bridge, onto the land.
+BRIDGE_END_MARGIN_M = 2.0
+
+# The road's spline and its built road run this far under the deck's drive
+# surface (Q3): hidden in the deck, the road network unbroken.
+BRIDGE_ROAD_BELOW_DECK_M = 0.10
+
+# Clearance under the deck's underside (Q1): over a railway, the catenary's
+# messenger wire (``RAIL_MAST_SLOTS``: 7.62 m above the mast's foot, which
+# stands on the bed) plus a margin; over a road, a lorry.
+BRIDGE_RAIL_CLEARANCE_M = max(slot[1] for slot in RAIL_MAST_SLOTS) + 0.3
+BRIDGE_ROAD_CLEARANCE_M = 4.5
+# The bed under an approach is laid in full this far beyond the deck's end
+# (#375), over the bank too, where it otherwise fades out: the road meets
+# the deck instead of dipping to the water's edge just short of it. Covers
+# the water feather (ROAD_BED_WATER_FEATHER_M, 6 m) and its 2-cell fade.
+BRIDGE_ABUTMENT_M = 10.0
+# A lifted deck's approaches climb at most this grade.
+BRIDGE_RAMP_GRADE = 0.06
+
+# A way that lies at least this share of its length on a deck already laid
+# (within the deck's half width plus the margin) shares that deck.
+BRIDGE_SHARED_SHARE = 0.7
+BRIDGE_SHARED_MARGIN_M = 1.0
+
+# ``bridge=*`` values that are not a structure over a gap: a boardwalk lies
+# on the ground, a low-water crossing is a ford.
+# Ways that ride on a road bridge's deck when they lie along it (Q2); any
+# other way shares a deck only as the same structure mapped twice, within
+# this of its centre line.
+BRIDGE_SHARED_PATH_CLASSES = frozenset({
+    "footway", "path", "cycleway", "track", "bridleway", "pedestrian", "steps",
+})
+BRIDGE_DUPLICATE_M = 2.5
+# A way bending more than this between two spans gets no deck: straight
+# 26 m spans would gape at the joint. On Lillehammer 5 of 163 decks
+# (footway and cycleway bridges, one a 423 m hairpin) bend more.
+BRIDGE_MAX_JOINT_TURN_DEG = 30.0
+# A deck end further than this from the built ground under it is counted
+# (the metadata's ``ends_off``): a step a vehicle notices.
+BRIDGE_END_STEP_OK_M = 0.35
+# Two decks meeting at an angle (a slip road joining a bridge) and lying at
+# about one height: the lesser road's is set this far under the other's
+# where they overlap, so the two surfaces do not fight for the same pixels.
+BRIDGE_LAYER_M = 0.1
+# Trees (and pole lines) keep this far beyond a deck's edge: a tree on the
+# ground under a deck grows up through it.
+BRIDGE_TREE_CLEAR_M = 3.0
+# The ground under a deck (owner, 2026-12-11, "Schakta marken under
+# däck"): at most this far under its drive surface, the road spline's own
+# depth (BRIDGE_ROAD_BELOW_DECK_M), so the end of a deck is never more than
+# this above the approach under it; round the deck, a side slope of 1 in
+# BRIDGE_CUT_SIDE_SLOPE up from there, out to BRIDGE_CUT_REACH_M.
+BRIDGE_GROUND_UNDER_DECK_M = 0.1
+BRIDGE_CUT_SIDE_SLOPE = 1.5
+BRIDGE_CUT_REACH_M = 20.0
+# Past a deck's end the cut's slope rises this much more per metre along the
+# road (m/m): a deck end lower than its approach (an end off the ground)
+# does not get a trench either side of the approach, which is a bed and
+# keeps its height.
+BRIDGE_CUT_END_RISE = 1.0
+# Twin decks (the two carriageways of a road, mapped closer than two decks
+# are wide) are pushed apart sideways until this gap is left; decks at more
+# than this angle to each other are not twins (owner decision, 2026-12-11).
+BRIDGE_TWIN_GAP_M = 0.3
+BRIDGE_TWIN_MAX_ANGLE_DEG = 20.0
+BRIDGE_NOT_A_DECK = frozenset({"no", "boardwalk", "low_water_crossing"})
