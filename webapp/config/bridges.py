@@ -158,6 +158,9 @@ BRIDGE_END_STEP_OK_M = 0.35
 # about one height: the lesser road's is set this far under the other's
 # where they overlap, so the two surfaces do not fight for the same pixels.
 BRIDGE_LAYER_M = 0.1
+# Trees (and pole lines) keep this far beyond a deck's edge: a tree on the
+# ground under a deck grows up through it.
+BRIDGE_TREE_CLEAR_M = 3.0
 # Twin decks (the two carriageways of a road, mapped closer than two decks
 # are wide) are pushed apart sideways until this gap is left; decks at more
 # than this angle to each other are not twins (owner decision, 2026-12-11).

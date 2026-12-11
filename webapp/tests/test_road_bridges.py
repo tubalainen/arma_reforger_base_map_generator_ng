@@ -722,6 +722,20 @@ class TestRoadsLayer:
                     on += 1
         assert on >= 4
 
+    def test_trees_keep_off_the_decks(self, transformer):
+        from shapely.geometry import Point
+
+        plans, _, bedded, _ = _seated(transformer, "river")
+        plan = _plan(plans, 42214777)
+        gen = self._generator(transformer, plans, bedded)
+        gen._reset_tree_state()
+        assert gen._generate_bridges()                                   # presence
+        k = len(plan.joints) // 2
+        a, b = plan.joints[k - 1], plan.joints[k]
+        d = (b - a) / np.hypot(*(b - a))
+        edge = (a + b) / 2 + np.array([-d[1], d[0]]) * (plan.half_width_m + 1.0)
+        assert any(g.contains(Point(*edge)) for g in gen._clear_ground)
+
     def test_an_unseated_deck_is_not_written(self, transformer):
         plans, _ = plan_bridges(_roads(transformer, "rail"), transformer)
         assert plans and plans[0].height_a is None                      # never seated

@@ -1651,6 +1651,19 @@ class EnfusionProjectGenerator:
             self.bridges_failed = True
             return []
         self.bridge_place_stats = stats
+        # Trees and poles keep off the decks, which are wider than the
+        # road's own clear line and may stand off it (twins pushed apart).
+        try:
+            from shapely.geometry import LineString
+
+            from config.bridges import BRIDGE_TREE_CLEAR_M
+
+            for plan in self.road_bridges:
+                if plan.height_a is not None:
+                    self._keep_clear(LineString(plan.joints).buffer(
+                        plan.half_width_m + BRIDGE_TREE_CLEAR_M, cap_style=2))
+        except Exception:  # noqa: BLE001 - the decks stay all the same
+            logger.warning("Could not keep the trees off the bridge decks", exc_info=True)
         logger.info(
             f"Bridges: {stats['spans']} span(s) on {stats['decks']} deck(s), "
             f"{stats['pillars']} pillar(s) under {stats['pillar_joints']} joint(s); "
