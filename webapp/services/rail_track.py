@@ -359,6 +359,11 @@ class Placed:
     error_m: float           # largest distance of the piece's rail from the line
     anchor: Optional[str] = None
     kink_deg: float = 0.0    # turn at the start joint (a bridge span on a curve)
+    # A 25 m straight that becomes a turnout once seated (#360): its hand
+    # ("L"/"R", seen along the turnout) and whether it faces against the
+    # chain (its switch point is then the piece's end joint).
+    switch: Optional[str] = None
+    switch_reversed: bool = False
 
 
 @dataclass
@@ -759,10 +764,15 @@ def _longest_run(mask) -> int:
     return best
 
 
-def seat(tracks: list[LineTrack], heights, bounds) -> tuple[list[dict], dict]:
+def seat(tracks: list[LineTrack], heights, bounds, line0: int = 0,
+         start3: Optional[dict] = None) -> tuple[list[dict], dict]:
     """3D poses for every piece, on the built ground ``heights``
     (``TerrainHeights``). A piece with any part off the terrain ``bounds``
-    is left out. Returns ``(entities, stats)``."""
+    is left out. Returns ``(entities, stats)``.
+
+    ``line0`` numbers the tracks from there (sidings follow the main lines,
+    #360); ``start3`` gives a track's first rail joint as a fixed (x, y, z)
+    (a siding starts on its turnout's diverging leg, not on its own ground)."""
     import numpy as np
 
     entities: list[dict] = []
@@ -770,11 +780,13 @@ def seat(tracks: list[LineTrack], heights, bounds) -> tuple[list[dict], dict]:
     too_steep = 0
     float_err = []
     off_ground = 0
-    for li, track in enumerate(tracks):
+    for li, track in enumerate(tracks, start=line0):
         runs = _runs(track.pieces)
-        for run in runs:
+        for ri, run in enumerate(runs):
             ground = _joint_ground(run, heights)
             prev_end = None
+            if ri == 0 and start3 and li in start3:
+                prev_end = tuple(start3[li])
             for i, p in enumerate(run):
                 piece = RAIL_PIECES[p.key]
                 g0, g1 = ground[i], ground[i + 1]
@@ -813,6 +825,7 @@ def seat(tracks: list[LineTrack], heights, bounds) -> tuple[list[dict], dict]:
                     "start3": start3, "end3": end3, "s1": p.s1,
                     "heading0": p.heading, "heading1": p.yaw + piece.end_rot,
                     "kink_deg": p.kink_deg,
+                    **({"switch": p.switch, "switch_reversed": p.switch_reversed} if p.switch else {}),
                 })
     fe = np.abs(np.asarray(float_err)) if float_err else np.zeros(1)
     stats = {
@@ -961,9 +974,13 @@ def _joints(run: list[dict]) -> list[dict]:
         else:
             pt, h, st = before["end3"], before["heading1"], before["s1"]
         keys = {e["key"] for e in (before, after) if e is not None}
+        # The mast stands right of the chain: not where a turnout's diverging
+        # leg ends on that side, 3.46 m out (#360).
+        diverge_here = ((before is not None and before.get("diverge_right") and not before.get("switch_reversed"))
+                        or (after is not None and after.get("diverge_right") and after.get("switch_reversed")))
         deck = before is not None and after is not None and before["anchor"] == after["anchor"] == "bridge"
         out.append({"pt": pt, "h": h, "s": st, "deck": deck,
-                    "mast_ok": RAIL_CROSSING_KEYS[1] not in keys})
+                    "mast_ok": RAIL_CROSSING_KEYS[1] not in keys and not diverge_here})
         if after is not None and after["key"] in _RAMP_KEYS:
             a, b = after["start3"], after["end3"]
             out.append({"pt": tuple((p + q) / 2.0 for p, q in zip(a, b)), "h": after["heading0"],
@@ -1121,6 +1138,463 @@ def disused_ruins(railways: Optional[dict], transformer, heights, bounds) -> lis
 
 
 # ---------------------------------------------------------------------------
+# Turnouts and sidings (#360)
+# ---------------------------------------------------------------------------
+#
+# OWNER DECISION 2026-12-11, "Approximate sidings". RER's only turnout leaves
+# the main track at 20 degrees (3.46 m off after 25 m); OSM yard tracks leave
+# at about 5 degrees and run 4-5 m from the main track, closer than two
+# pieces can lie (``RAIL_TRACK_MIN_SPACING_M``). So the turnout is laid on
+# the main line where the OSM branch leaves it, the diverging leg is brought
+# back parallel with the tightest return the set has (10.37 m out), and the
+# siding then follows its OSM line pushed out to a legal spacing. How far
+# each siding lies from its OSM line is measured and reported; a branch that
+# cannot be laid is counted with its reason, never dropped silently.
+
+_STRAIGHT_KEYS = ("straight_25", "straight_40")
+_SIDING_TARGET_LEAD_M = 10.0   # the target runs straight on from the lead-out this far
+_SIDING_TARGET_STEP_M = 5.0
+_SIDING_PROBE_M = 30.0         # how far along a branch its direction is read
+_LOOP_END_M = 2.0              # a branch whose far end lies this close to main track is a loop
+_SIDING_LEAD_WINDOW_M = 200.0  # the lead-out ends this far along the branch at most (switch slide + 64 m)
+
+
+@dataclass
+class SidingTrack(LineTrack):
+    """A siding: its own chain, starting on a turnout's diverging leg."""
+    parent: int = 0                     # the main track it leaves
+    switch_piece: object = None         # the Placed that becomes the turnout
+    osm: object = None                  # the raw OSM branch (LineString, from the junction)
+    record: dict = field(default_factory=dict)
+
+
+def _is_siding_way(props: dict) -> bool:
+    from config.rail_track import RAIL_SIDING_SERVICES
+
+    if props.get("railway") != "rail" or props.get("service") not in RAIL_SIDING_SERVICES:
+        return False
+    gauge = str(props.get("gauge") or "").split(";")[0].strip()
+    return gauge in ("", str(RAIL_TRACK_GAUGE_MM))
+
+
+def _branch_lines(railways, transformer, size) -> tuple[list, dict]:
+    """The yard, siding and spur ways as merged lines in terrain metres,
+    clipped like the main lines; and counts of what is left out."""
+    import numpy as np
+    from shapely.geometry import LineString, MultiLineString, box
+    from shapely.ops import linemerge
+
+    local, skipped = [], {"crossover": 0, "structure": 0}
+    for f in (railways or {}).get("features") or []:
+        props = f.get("properties") or {}
+        if (f.get("geometry") or {}).get("type") != "LineString":
+            continue
+        if props.get("railway") == "rail" and props.get("service") == "crossover":
+            skipped["crossover"] += 1
+            continue
+        if not _is_siding_way(props):
+            continue
+        if _structure(props):
+            skipped["structure"] += 1
+            continue
+        c = np.asarray([p[:2] for p in f["geometry"]["coordinates"]], dtype=np.float64)
+        x, z = transformer.wgs84_to_local_arrays(c[:, 0], c[:, 1])
+        ls = LineString(list(zip(x.tolist(), z.tolist())))
+        if ls.length > 0:
+            local.append(ls)
+    if not local:
+        return [], skipped
+    merged = linemerge(MultiLineString(local)) if len(local) > 1 else local[0]
+    terrain = box(_EDGE_M, _EDGE_M, float(size[0]) - _EDGE_M, float(size[1]) - _EDGE_M) if size else None
+    out = []
+    for part in getattr(merged, "geoms", [merged]):
+        pieces = [part]
+        if terrain is not None:
+            clipped = part.intersection(terrain)
+            pieces = [g for g in getattr(clipped, "geoms", [clipped]) if g.geom_type == "LineString"]
+        out.extend(g for g in pieces if g.length > 0)
+    out.sort(key=lambda g: -g.length)
+    return out, skipped
+
+
+def _piece_points(p: Placed, k: int = 8) -> list:
+    """Points on a placed piece's rail centre, its start joint first."""
+    return [p.start] + arc_points(p.start, p.heading, p.end, p.heading + RAIL_PIECES[p.key].turn_deg, k=k)
+
+
+def _geom(pieces) -> object:
+    from shapely.geometry import LineString, MultiLineString
+
+    return MultiLineString([LineString(_piece_points(p)) for p in pieces]) if pieces else None
+
+
+def _straight_runs(pieces: list) -> list[tuple[int, int]]:
+    """``(first, last + 1)`` index ranges of joined plain straights."""
+    out, i = [], 0
+    while i < len(pieces):
+        if pieces[i].key not in _STRAIGHT_KEYS or pieces[i].anchor or pieces[i].switch:
+            i += 1
+            continue
+        j = i + 1
+        while (j < len(pieces) and pieces[j].key in _STRAIGHT_KEYS and not pieces[j].anchor
+               and not pieces[j].switch and math.dist(pieces[j - 1].end, pieces[j].start) < 1e-6
+               # one heading: a straight trimmed at its joint (#376) starts a new run
+               and abs(pieces[j].heading - pieces[j - 1].heading) < 1e-9):
+            j += 1
+        out.append((i, j))
+        i = j
+    return out
+
+
+def _switch_slots(pieces: list, run: tuple[int, int], reversed_: bool):
+    """Every place a 25 m piece can take in a straight run once its pieces
+    are put in another order (5 x 40 m may be cut as 8 x 25 m): ``(switch
+    point, order)``. The run's ends do not move."""
+    a, b = run
+    first = pieces[a]
+    n25 = sum(1 for p in pieces[a:b] if p.key == "straight_25")
+    n40 = (b - a) - n25
+    dx, dz = math.sin(math.radians(first.heading)), math.cos(math.radians(first.heading))
+    for k in range(n40 // 5 + 1):
+        m25, m40 = n25 + 8 * k, n40 - 5 * k
+        if m25 < 1:
+            continue
+        for i in range(m25):
+            for j in range(m40 + 1):
+                o = 25.0 * i + 40.0 * j + (25.0 if reversed_ else 0.0)
+                order = (["straight_25"] * i + ["straight_40"] * j + ["switch"]
+                         + ["straight_25"] * (m25 - 1 - i) + ["straight_40"] * (m40 - j))
+                yield (first.start[0] + dx * o, first.start[1] + dz * o), order
+
+
+def _place(keys, pos, heading, s=0.0) -> tuple[list, tuple, float]:
+    """Pieces laid one after the other with RER's step, no line to follow."""
+    out = []
+    for key in keys:
+        end, h2, origin, yaw = step(pos, heading, RAIL_PIECES[key])
+        out.append(Placed(key, origin, yaw, heading, pos, end, s, s, 0.0))
+        pos, heading = end, h2
+    return out, pos, heading
+
+
+def _target(osm, start, heading, laid, side_normal) -> Optional[_Line]:
+    """The line a siding chain follows: straight on from the lead-out end
+    ``start`` for ``_SIDING_TARGET_LEAD_M``, then the OSM branch, every point
+    pushed out to ``RAIL_SIDING_SPACING_M`` from the laid track."""
+    from shapely.geometry import Point
+    from shapely.ops import nearest_points
+
+    from config.rail_track import RAIL_SIDING_SPACING_M
+
+    hx, hz = math.sin(math.radians(heading)), math.cos(math.radians(heading))
+    lead = (start[0] + hx * _SIDING_TARGET_LEAD_M, start[1] + hz * _SIDING_TARGET_LEAD_M)
+    # The lead-out ends within the branch's first stretch (a looped branch
+    # comes back to its own start, and projecting on all of it finds the
+    # wrong end).
+    from shapely.ops import substring
+
+    s_from = substring(osm, 0.0, min(osm.length, _SIDING_LEAD_WINDOW_M)).project(Point(lead))
+    pts = [start, lead]
+    s = s_from + _SIDING_TARGET_STEP_M
+    while s <= osm.length + 1e-6:
+        q = osm.interpolate(min(s, osm.length))
+        p = (q.x, q.y)
+        if laid is not None:
+            d = laid.distance(q)
+            if d < RAIL_SIDING_SPACING_M:
+                if d > 0.5:
+                    near = nearest_points(laid, q)[0]
+                    ux, uz = (p[0] - near.x) / d, (p[1] - near.y) / d
+                    p = (near.x + ux * RAIL_SIDING_SPACING_M, near.y + uz * RAIL_SIDING_SPACING_M)
+                else:
+                    p = (p[0] + side_normal[0] * RAIL_SIDING_SPACING_M, p[1] + side_normal[1] * RAIL_SIDING_SPACING_M)
+        # Only points ahead of the last: a push can fold the line back.
+        ahead = (p[0] - pts[-1][0]) * hx + (p[1] - pts[-1][1]) * hz
+        if ahead > 1.0:
+            d = math.dist(p, pts[-1])
+            hx, hz = (p[0] - pts[-1][0]) / d, (p[1] - pts[-1][1]) / d
+            pts.append(p)
+        s += _SIDING_TARGET_STEP_M
+    return _Line(pts) if len(pts) >= 2 else None
+
+
+def _offsets(pieces, osm) -> list[float]:
+    from shapely.geometry import Point
+
+    return [osm.distance(Point(q)) for p in pieces for q in _piece_points(p)[1:]]
+
+
+def lay_sidings(railways, transformer, lines: list[TrackLine], tracks: list[LineTrack],
+                size) -> tuple[list[SidingTrack], dict]:
+    """Turnouts on the laid main lines and a siding from each, for every OSM
+    yard, siding or spur way that leaves a main line (#360). The main
+    tracks' straight runs are put in a new order where a turnout goes (their
+    ends do not move). Returns ``(sidings, stats)``; ``stats["not_laid"]``
+    counts every branch left without track, by reason."""
+    import numpy as np
+    from shapely.geometry import Point
+    from shapely.ops import unary_union
+
+    from config.rail_track import (
+        RAIL_SIDING_JUNCTION_M,
+        RAIL_SIDING_MAX_OFFSET_M,
+        RAIL_SIDING_MIN_M,
+        RAIL_SIDING_SPACING_M,
+        RAIL_SWITCH_SLIDE_MAX_M,
+        RAIL_TURNOUT_DIVERGE,
+        RAIL_TURNOUT_RETURN,
+    )
+
+    branches, skipped = _branch_lines(railways, transformer, size)
+    stats: dict = {"branches": 0, "not_laid": {}, "skipped": skipped, "yard_lines": len(branches)}
+    sidings: list[SidingTrack] = []
+    if not branches or not any(t.pieces for t in tracks):
+        if branches:
+            stats["not_laid"] = {"no_main_track": len(branches)}
+        return sidings, stats
+
+    def fail(reason):
+        stats["not_laid"][reason] = stats["not_laid"].get(reason, 0) + 1
+
+    main_geoms = [_geom(t.pieces) for t in tracks]
+    for osm in branches:
+        laid_all = unary_union([g for g in main_geoms if g is not None] + [_geom(sd.pieces) for sd in sidings
+                                                                           if sd.pieces])
+        # Which end leaves a main line, and which line.
+        best = None
+        for end in (0, 1):
+            q = Point(osm.coords[0] if end == 0 else osm.coords[-1])
+            for ti, g in enumerate(main_geoms):
+                if g is None:
+                    continue
+                d = g.distance(q)
+                if d <= RAIL_SIDING_JUNCTION_M and (best is None or d < best[0]):
+                    best = (d, end, ti)
+        if best is None:
+            fail("not_off_main_line")
+            continue
+        stats["branches"] += 1
+        _, end, ti = best
+        if end == 1:
+            from shapely.geometry import LineString
+
+            osm = LineString(list(osm.coords)[::-1])
+        if osm.length < RAIL_SIDING_MIN_M:
+            fail("too_short")
+            continue
+        track, tl = tracks[ti], lines[ti]
+        junction = Point(osm.coords[0])
+        # The main track's piece at the junction, and the branch's direction.
+        k_near = min(range(len(track.pieces)),
+                     key=lambda k: main_geoms[ti].geoms[k].distance(junction))
+        near = track.pieces[k_near]
+        jpt = main_geoms[ti].geoms[k_near].interpolate(main_geoms[ti].geoms[k_near].project(junction))
+        probe = osm.interpolate(min(_SIDING_PROBE_M, osm.length))
+        h = near.heading + RAIL_PIECES[near.key].turn_deg / 2.0
+        fx, fz = math.sin(math.radians(h)), math.cos(math.radians(h))
+        vx, vz = probe.x - jpt.x, probe.y - jpt.y
+        reversed_ = vx * fx + vz * fz < 0.0
+        # Seen along the turnout (against the chain when reversed), which side.
+        tx, tz = (-fx, -fz) if reversed_ else (fx, fz)
+        side = "R" if vx * tz - vz * tx > 0.0 else "L"
+        # The nearest straight slot.
+        slot = None
+        for run in _straight_runs(track.pieces):
+            for pt, order in _switch_slots(track.pieces, run, reversed_):
+                d = math.dist(pt, (jpt.x, jpt.y))
+                if d <= RAIL_SWITCH_SLIDE_MAX_M and (slot is None or d < slot[0]):
+                    slot = (d, run, order, pt)
+        if slot is None:
+            fail("no_straight_track")
+            continue
+        slide, run, order, spt = slot
+        run_heading = track.pieces[run[0]].heading
+        h_t = run_heading + (180.0 if reversed_ else 0.0)
+        # The lead-out: the diverging leg, then two, one or no return curves
+        # (two bring it back parallel, 10.37 m out; a spur that leaves at a
+        # wide angle keeps more of the turnout's 20 degrees). Each must end
+        # at a legal spacing; the one whose siding lies closest to its OSM
+        # line is laid.
+        from shapely.geometry import LineString
+
+        dend, h_d, _, _ = step(spt, h_t, RAIL_TURNOUT_DIVERGE[side])
+        others = unary_union([g for i, g in enumerate(main_geoms) if g is not None and i != ti]
+                             + [_geom(sd.pieces) for sd in sidings if sd.pieces])
+        nx, nz = (tz, -tx) if side == "R" else (-tz, tx)
+        leg = LineString([spt, dend])
+        best_try = None
+        blocked_all = True
+        for n_ret in (2, 1, 0):
+            lead, lend, h_e = _place(RAIL_TURNOUT_RETURN[side][:n_ret], dend, h_d)
+            lead_geom = unary_union([leg] + ([_geom(lead)] if lead else []))
+            if main_geoms[ti].distance(Point(lend)) < RAIL_TRACK_MIN_SPACING_M:
+                continue
+            if not others.is_empty and others.distance(lead_geom) < RAIL_TRACK_MIN_SPACING_M:
+                continue
+            blocked_all = False
+            # The siding beyond: the OSM branch pushed out to a legal spacing.
+            target = _target(osm, lend, h_e, laid_all, (nx, nz))
+            chain: list = []
+            if target is not None and target.length > 1.0:
+                chain, _, _ = _chain_segment(target, 0.0, target.length, [])
+            # Cut the chain at the first piece that comes too close to other
+            # track or lies too far from its OSM line. (Off its target by
+            # more than twice the chain limit it was never laid.)
+            kept = []
+            for p in chain:
+                if laid_all.distance(_geom([p])) < RAIL_TRACK_MIN_SPACING_M - 1e-6:
+                    break
+                if max(_offsets([p], osm)) > RAIL_SIDING_MAX_OFFSET_M:
+                    break
+                kept.append(p)
+            if not lead and not kept:
+                continue
+            offs = _offsets(lead + kept, osm)
+            if max(offs) > RAIL_SIDING_MAX_OFFSET_M:
+                continue        # the lead-out itself runs off (a spur leaving at a wide angle)
+            score = (float(np.median(offs)), -n_ret)
+            if best_try is None or score < best_try[0]:
+                best_try = (score, lead, kept)
+            if max(offs) <= RAIL_SIDING_SPACING_M:
+                break           # close enough: a sharper lead-out cannot do much better
+        if best_try is None:
+            fail("blocked" if blocked_all else "cannot_follow")
+            continue
+        _, lead, kept = best_try
+        # Commit: the main run in its new order, the turnout in it.
+        a, b = run
+        new, pos, heading = [], track.pieces[a].start, run_heading
+        s = track.pieces[a].s0
+        for key in order:
+            piece_key = "straight_25" if key == "switch" else key
+            placed, pos, heading, s, _, _ = _lay(tl.line, pos, heading, s, (piece_key,))
+            if key == "switch":
+                placed[0].switch, placed[0].switch_reversed = side, reversed_
+                switch_piece = placed[0]
+            new.extend(placed)
+        assert math.dist(pos, track.pieces[b - 1].end) < 1e-6
+        new[0].kink_deg = track.pieces[a].kink_deg
+        track.pieces[a:b] = new
+        main_geoms[ti] = _geom(track.pieces)
+        pieces = lead + kept
+        offs = _offsets(pieces, osm)
+        laid_m = sum(RAIL_PIECES[p.key].length_m for p in pieces) + RAIL_PIECES["straight_25"].length_m
+        far = Point(osm.coords[-1])
+        record = {
+            "osm_length_m": round(osm.length, 1),
+            "laid_m": round(laid_m, 1),
+            "pieces": len(pieces) + 1,
+            "side": side,
+            "switch_slide_m": round(slide, 1),
+            "offset_median_m": round(float(np.median(offs)), 2),
+            "offset_max_m": round(float(np.max(offs)), 2),
+            "x": round(spt[0], 1), "z": round(spt[1], 1),
+            # A passing loop: the far end joins a main line too. Only the near
+            # end gets a turnout; the far end stops short of the main track.
+            "far_end_open": any(g is not None and g.distance(far) <= _LOOP_END_M for g in main_geoms),
+        }
+        sidings.append(SidingTrack(pieces, [], osm.length, parent=ti, switch_piece=switch_piece,
+                                   osm=osm, record=record))
+    return sidings, stats
+
+
+def _turnout_pose(e: dict) -> tuple:
+    """Turn a seated placeholder straight into its turnout, in place, and
+    return the diverging leg's end ``(x, y, z)`` and heading."""
+    from config.rail_track import RAIL_TURNOUT_DIVERGE, RAIL_TURNOUT_KEYS
+
+    side, rev = e["switch"], e["switch_reversed"]
+    piece = RAIL_PIECES[RAIL_TURNOUT_KEYS[side]]
+    yaw = e["yaw"] + (180.0 if rev else 0.0)
+    pitch = -e["pitch"] if rev else e["pitch"]
+    at = e["end3"] if rev else e["start3"]
+    origin = _local_to_world(piece, yaw, pitch, at, piece.start, inverse=True)
+    div = RAIL_TURNOUT_DIVERGE[side]
+    dend = _local_to_world(div, yaw, pitch, origin, div.end)
+    # Which side of the chain the diverging leg lies on (the masts stand right).
+    e["diverge_right"] = (side == "R") != rev
+    e.update({"key": piece.key, "path": piece.path, "guid": piece.guid, "coords": origin,
+              "yaw": round(yaw % 360.0, 3), "pitch": round(pitch, 3)})
+    return dend, yaw + div.end_rot
+
+
+def _seat_sidings(sidings: list[SidingTrack], entities: list[dict], heights, bounds, line0: int,
+                  stats: dict) -> tuple[list[dict], dict]:
+    """Make the seated placeholder straights turnouts, and seat each siding
+    from its turnout's diverging leg. A siding whose turnout was not written
+    is not written either; a siding ends at its first piece not written."""
+    out: list[dict] = []
+    seat_stats: dict = {}
+    records = []
+    for k, sd in enumerate(sidings):
+        li = line0 + k
+        e = next((x for x in entities if x.get("switch") and x["line"] == sd.parent
+                  and x["s1"] == sd.switch_piece.s1 and x["s"] == round(sd.switch_piece.s0, 1)), None)
+        if e is None:
+            stats["not_laid"]["switch_not_written"] = stats["not_laid"].get("switch_not_written", 0) + 1
+            continue
+        dend, _ = _turnout_pose(e)
+        ents, st = seat([sd], heights, bounds, line0=li, start3={li: dend})
+        for key, v in st.items():
+            seat_stats[key] = max(seat_stats.get(key, 0), v) if key.endswith("_m") else seat_stats.get(key, 0) + v
+        # Only the part joined to the turnout.
+        kept, at = [], dend
+        for x in ents:
+            if math.dist(at, x["start3"]) > 0.05:
+                break
+            x["siding"] = k
+            kept.append(x)
+            at = x["end3"]
+        out.extend(kept)
+        rec = dict(sd.record)
+        rec["pieces"] = len(kept) + 1
+        # Pieces the ground took off (too steep, off the ground or terrain):
+        # the siding ends before the first of them.
+        rec["pieces_dropped"] = len(sd.pieces) - len(kept)
+        rec["laid_m"] = round(RAIL_PIECES["straight_25"].length_m
+                              + sum(RAIL_PIECES[x["key"]].length_m for x in kept), 1)
+        rec["line"] = li
+        records.append(rec)
+    stats["records"] = records
+    stats["seat"] = seat_stats
+    return out, stats
+
+
+def _siding_summary(stats: dict) -> dict:
+    """The ``sidings`` block of the track summary: how many turnouts and
+    sidings, how far the sidings lie from their OSM lines, and every branch
+    left without track by reason."""
+    import numpy as np
+
+    recs = stats.get("records") or []
+    med = [r["offset_median_m"] for r in recs]
+    mx = [r["offset_max_m"] for r in recs]
+    slide = [r["switch_slide_m"] for r in recs]
+    return {
+        "yard_lines": int(stats.get("yard_lines") or 0),
+        "branches": int(stats.get("branches") or 0),
+        "turnouts": len(recs),
+        "laid": len(recs),
+        "track_km": round(sum(r["laid_m"] for r in recs) / 1000.0, 2),
+        "osm_km": round(sum(r["osm_length_m"] for r in recs) / 1000.0, 2),
+        "offset_m": {
+            "median": round(float(np.median(med)), 2) if med else None,
+            "max": round(float(max(mx)), 2) if mx else None,
+        },
+        "switch_slide_m": {
+            "median": round(float(np.median(slide)), 1) if slide else None,
+            "max": round(float(max(slide)), 1) if slide else None,
+        },
+        "far_ends_open": sum(1 for r in recs if r.get("far_end_open")),
+        "pieces_dropped": sum(int(r.get("pieces_dropped") or 0) for r in recs),
+        "not_laid": dict(sorted((stats.get("not_laid") or {}).items())),
+        "crossovers": int((stats.get("skipped") or {}).get("crossover") or 0),
+        "on_structures": int((stats.get("skipped") or {}).get("structure") or 0),
+        "records": recs,
+    }
+
+
+# ---------------------------------------------------------------------------
 # All of it
 # ---------------------------------------------------------------------------
 
@@ -1135,7 +1609,13 @@ def plan_track(railways, transformer, crossings_wgs84, heights, bounds) -> dict:
     underpasses = sum(add_underpasses(tl, heights) for tl in lines) if heights is not None else 0
     tracks = [chain_line(tl) for tl in lines]
     doubled = drop_double_track(tracks)
+    sidings, siding_stats = lay_sidings(railways, transformer, lines, tracks, bounds)
     entities, seat_stats = seat(tracks, heights, bounds) if heights is not None else ([], {})
+    if heights is not None and sidings:
+        siding_entities, siding_stats = _seat_sidings(sidings, entities, heights, bounds, len(tracks), siding_stats)
+        for k, v in siding_stats.pop("seat", {}).items():
+            seat_stats[k] = (max if k.endswith("_m") else (lambda x, y: x + y))(seat_stats.get(k, 0), v)
+        entities = entities + siding_entities
     portals, portal_stats = tunnel_portals(lines, entities, heights, bounds) if heights is not None else ([], {})
     if not entities and portals:
         # A portal alone would make the project depend on the mod for no track:
@@ -1145,7 +1625,8 @@ def plan_track(railways, transformer, crossings_wgs84, heights, bounds) -> dict:
     masts, wires, wire_stats = catenary(lines, entities, heights, bounds) if heights is not None else ([], [], {})
     from config import rail_track as cfg
 
-    errs = np.asarray([e["error_m"] for e in entities if e["anchor"] is None]) if entities else np.zeros(0)
+    errs = (np.asarray([e["error_m"] for e in entities if e["anchor"] is None and e["line"] < len(tracks)])
+            if entities else np.zeros(0))
     by_key: dict[str, int] = {}
     for e in entities:
         by_key[e["key"]] = by_key.get(e["key"], 0) + 1
@@ -1157,6 +1638,9 @@ def plan_track(railways, transformer, crossings_wgs84, heights, bounds) -> dict:
             gaps[reason] = gaps.get(reason, 0) + 1
     if seat_stats.get("pieces_off_ground"):
         gaps["off_ground"] = seat_stats["pieces_off_ground"]
+    # A yard branch that got no track is a gap like any other (#360).
+    for reason, n in (siding_stats.get("not_laid") or {}).items():
+        gaps[f"siding_{reason}"] = n
     summary = {
         "lines": len(lines),
         "line_km": round(sum(t.length_m for t in tracks) / 1000.0, 2),
@@ -1183,6 +1667,7 @@ def plan_track(railways, transformer, crossings_wgs84, heights, bounds) -> dict:
         "portals": portal_stats,
         "catenary": {"electrified_lines": sum(1 for tl in lines if tl.electrified), **wire_stats},
         "double_track_pieces_dropped": doubled,
+        "sidings": _siding_summary(siding_stats),
         "gaps": dict(sorted(gaps.items())),
         "error_m": {
             "p50": round(float(np.percentile(errs, 50)), 2) if errs.size else None,

@@ -1751,9 +1751,33 @@ with one of Bohemia's `PG_PowerLine_*` generators
         if (gaps.get("off_line") or gaps.get("bridge_missed") or gaps.get("crossing_missed")
                 or gaps.get("off_ground")):
             parts.append("A few short stretches where the pieces could not follow the line have no track.")
+        sidings = track.get("sidings") or {}
+        if sidings.get("laid"):
+            offset = sidings.get("offset_m") or {}
+            parts.append(
+                f"{sidings['laid']} siding(s) ({sidings.get('track_km', 0):g} km) leave the main "
+                "lines on Rail Enfusion Redux turnouts. The mod's turnout branches at 20 degrees, "
+                "much more sharply than real yard track, so each siding is brought back beside "
+                "the main line at the nearest spacing the pieces allow and then follows its "
+                "OpenStreetMap line as closely as they can: the sidings lie "
+                f"{offset.get('median')} m (median) and at most {offset.get('max')} m from where "
+                "OpenStreetMap draws them. The import manifest lists each one "
+                "(`railways.track.sidings`)."
+            )
+            if sidings.get("far_ends_open"):
+                parts.append(
+                    f"{sidings['far_ends_open']} passing loop(s) get a turnout at one end only; the "
+                    "other end stops short of the main line."
+                )
+        not_laid = sum((sidings.get("not_laid") or {}).values())
+        rest = "Abandoned lines keep the bed only. " if ruins else "Disused and abandoned lines keep the bed only. "
+        if not_laid:
+            rest = (f"{not_laid} yard track(s) keep the bed only: they do not leave a main line, "
+                    "or a turnout has no straight main track or no room there. ") + rest
+        elif not sidings.get("laid"):
+            rest = "Yards and sidings keep the bed only. " + rest
         parts.append(
-            ("Yards, sidings and abandoned lines keep the bed only. " if ruins
-             else "Yards, sidings, disused and abandoned lines keep the bed only. ") + "**The project "
+            rest + "**The project "
             "needs Rail Enfusion Redux**: see the note at the top of this guide."
         )
         import textwrap

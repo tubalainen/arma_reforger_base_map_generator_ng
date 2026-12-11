@@ -2453,6 +2453,7 @@ class EnfusionProjectGenerator:
                 result = {"failed": True, "entities": [], "summary": {}}
             self.rail_track_result = result
         entities = result["entities"]
+        self._keep_clear_sidings(entities)
         portals = result.get("portals") or []
         masts = result.get("masts") or []
         wires = result.get("wires") or []
@@ -2469,6 +2470,8 @@ class EnfusionProjectGenerator:
         for n, ent in enumerate(entities):
             x, y, z = ent["coords"]
             label = ent["key"] + (f" ({ent['anchor']})" if ent["anchor"] else "")
+            if "siding" in ent:
+                label += f" (siding {ent['siding'] + 1})"
             lines.append(self._render_prefab_instance(
                 cls=RAIL_PIECE_CLASS, guid=ent["guid"], path=ent["path"],
                 coords=(x, y, z),
@@ -2501,6 +2504,27 @@ class EnfusionProjectGenerator:
         self.rail_piece_count = len(entities)
         self.rer_entity_count = len(entities) + len(portals) + len(masts) + len(wires)
         return header + "\n".join(lines) + "\n"
+
+    def _keep_clear_sidings(self, entities: list[dict]) -> None:
+        """Trees and poles keep off the sidings as laid (#360): a siding may
+        lie metres off its OSM line, which is all ``_keep_clear_railways``
+        knows of."""
+        from config.railways import RAIL_CLEARANCE_YARD_M
+
+        runs: dict = {}
+        for e in entities:
+            if "siding" in e:
+                runs.setdefault(e["siding"], []).append(e)
+        if not runs:
+            return
+        try:
+            from shapely.geometry import LineString
+
+            for run in runs.values():
+                pts = [(run[0]["start3"][0], run[0]["start3"][2])] + [(e["end3"][0], e["end3"][2]) for e in run]
+                self._keep_clear(LineString(pts).buffer(RAIL_CLEARANCE_YARD_M))
+        except Exception:  # noqa: BLE001 - the trees are planted all the same
+            logger.warning("Could not keep the trees off the sidings", exc_info=True)
 
     def _generate_powerlines_layer(self) -> Optional[str]:
         """Base-game poles and wires along the OSM power lines (#361,
@@ -2688,7 +2712,7 @@ class EnfusionProjectGenerator:
         block["rer_objects"] = int(getattr(self, "rer_entity_count", 0) or 0)
         for key in ("line_km", "by_piece", "tunnels", "double_track_pieces_dropped", "gaps",
                     "error_m", "pieces_off_terrain", "pieces_too_steep", "pieces_off_ground",
-                    "base_vs_ground_p95_m", "base_vs_ground_max_m", "portals", "catenary"):
+                    "base_vs_ground_p95_m", "base_vs_ground_max_m", "portals", "catenary", "sidings"):
             if key in summary:
                 block[key] = summary[key]
         block["chain"] = [
@@ -2697,6 +2721,7 @@ class EnfusionProjectGenerator:
                 "x": round(e["coords"][0], 3), "y": round(e["coords"][1], 3),
                 "z": round(e["coords"][2], 3), "yaw": e["yaw"], "pitch": e["pitch"],
                 "error_m": e["error_m"], **({"anchor": e["anchor"]} if e["anchor"] else {}),
+                **({"siding": e["siding"]} if "siding" in e else {}),
             }
             for e in result.get("entities") or []
         ]

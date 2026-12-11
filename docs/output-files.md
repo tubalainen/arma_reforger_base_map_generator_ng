@@ -104,7 +104,13 @@ already knows. Notes for anyone writing such a tool:
   map gets the bed only and no dependency. `required_addons` lists the mod with `rail_pieces`
   and `rail_objects`. #357 adds to `railways.track`: `portals` (tunnel ends, portals placed),
   `catenary` (electrified lines, masts, wire spans, longest span) and `rer_objects`, the count
-  the dependency hangs on. `railways.disused_ruins` counts the ruined base-game track pieces
+  the dependency hangs on. #360 adds `sidings`: yard, siding and spur ways that leave a main
+  line get Rail Enfusion Redux's 20° turnout on the main track and a siding chained along their
+  OSM line, moved sideways where the pieces cannot follow it (the owner's "approximate sidings").
+  It gives turnouts and sidings laid, their km, `offset_m` (median and largest distance of the
+  sidings from their OSM lines), `switch_slide_m` (how far a turnout moved along the main line),
+  `not_laid` (each branch left without track, by reason) and `records`, one per siding. `chain`
+  entries of siding pieces carry `siding`. `railways.disused_ruins` counts the ruined base-game track pieces
   (`RailwayTrackRuin_01_20m`) laid on disused lines, with or without the track switch: they need
   no mod. #357: `level_crossings.laid` counts the road crossings that lie on a crossing piece
   (one piece can carry a road and the cycleways beside it; `plates` counts the pieces), and
