@@ -30,6 +30,7 @@ import shapely
 from shapely.geometry import shape
 
 from config.bridges import (
+    BRIDGE_DECK_BASE,
     BRIDGE_DECK_DEPTH_M,
     BRIDGE_DECK_NARROW_13,
     BRIDGE_DECK_NARROW_26,
@@ -37,7 +38,12 @@ from config.bridges import (
     BRIDGE_DECKS,
     BRIDGE_PILLAR_NARROW,
     BRIDGE_PILLAR_WIDE,
+    BRIDGE_KERB_M,
     BRIDGE_RAIL_CLEARANCE_M,
+    BRIDGE_RAILING_BOTTOM_M,
+    BRIDGE_RAILING_CLASS,
+    BRIDGE_RAILING_GUID,
+    BRIDGE_RAILING_OFFSET_M,
     BRIDGE_RAMP_GRADE,
     BRIDGE_ROAD_BELOW_DECK_M,
 )
@@ -283,6 +289,101 @@ class TestWhichWays:
         assert 1190026294 in host.shared_ids and stats["shared"] >= 1
         assert all(1190026294 not in p.osm_ids for p in plans)
         assert plan_for_road(plans, [1190026294]) is host
+
+
+# ---------------------------------------------------------------------------
+# Railings where two decks meet (#385)
+# ---------------------------------------------------------------------------
+
+class _FlatGround:
+    def __init__(self, y):
+        self.y = y
+
+    def at(self, x, z):
+        return np.full(np.shape(x), self.y, dtype=np.float64)
+
+
+def _straight_deck(highway, a, b, y, spans=("narrow_26",)):
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    length = 26.0 * len(spans)
+    u = (b - a) / np.hypot(*(b - a))
+    joints = np.array([a + u * 26.0 * i for i in range(len(spans) + 1)])
+    return BridgePlan(osm_ids=[highway], highway=highway, built_width_m=6.0, wide=False,
+                      node_a=tuple(a), node_b=tuple(joints[-1]), line=joints.copy(),
+                      length_m=length, spans=list(spans), joints=joints,
+                      joint_s=np.arange(len(spans) + 1) * 26.0, height_a=y, height_b=y)
+
+
+class TestJunctionRailings:
+    """#385: each span's built-in railing ran across the road joining it,
+    so a car turning from one deck onto the other drove into it."""
+
+    def _meeting(self, dy=-0.1, angle=60.0):
+        main = _straight_deck("trunk", (0.0, 0.0), (52.0, 0.0), 50.0, ("narrow_26", "narrow_26"))
+        d = np.array([np.cos(np.radians(angle)), np.sin(np.radians(angle))]) * 26.0
+        start = np.array([5.0, -24.0])
+        slip = _straight_deck("trunk_link", start, start + d, 50.0 + dy)
+        return main, slip
+
+    def test_the_spans_that_meet_lose_their_railing(self):
+        main, slip = self._meeting()
+        assert shapely.LineString(main.joints).buffer(5, cap_style=2).intersects(
+            shapely.LineString(slip.joints).buffer(5, cap_style=2))          # presence
+        pieces, stats = place_bridges([main, slip], _FlatGround(0.0))
+        spans = [p for p in pieces if p["role"] == "span"]
+        base = {p["path"] for p in spans if p["path"].endswith("_Base.et")}
+        assert stats["junction_spans"] == 2 and len(base) == 1
+        assert BRIDGE_DECK_BASE["narrow_26"].path in base
+        # The main deck's far span, which the slip road never reaches,
+        # keeps its own railing.
+        assert sum(p["path"] == BRIDGE_DECK_NARROW_26.path for p in spans) == 1
+
+    def test_the_railing_is_laid_again_except_across_the_joining_road(self):
+        main, slip = self._meeting()
+        pieces, stats = place_bridges([main, slip], _FlatGround(0.0))
+        rails = [p for p in pieces if p["role"] == "railing"]
+        assert rails and stats["railings"] == len(rails)                  # presence
+        assert stats["railings_left_out"] > 0
+        assert all(p["cls"] == BRIDGE_RAILING_CLASS and p["guid"] == BRIDGE_RAILING_GUID
+                   for p in rails)
+        # None stands on either road where it runs onto the other deck: the
+        # carriageway of each, past the other's edge, is clear.
+        for road, other in ((slip, main), (main, slip)):
+            lane = shapely.LineString(road.joints).buffer(3.75, cap_style=2).intersection(
+                shapely.LineString(other.joints).buffer(other.half_width_m + 1.0, cap_style=2))
+            assert lane.area > 1.0
+            for p in rails:
+                assert not lane.contains(shapely.Point(p["x"], p["z"])), p
+        # Each piece stands on the kerb, at the railing's measured offset.
+        off = BRIDGE_RAILING_OFFSET_M["narrow"]
+        for p in rails:
+            at = shapely.Point(p["x"], p["z"])
+            owner = [q for q in (main, slip)
+                     if abs(shapely.LineString(q.joints).distance(at) - off) < 0.05]
+            assert owner, p
+            assert any(p["y"] - q.height_a == pytest.approx(
+                BRIDGE_KERB_M - BRIDGE_RAILING_BOTTOM_M, abs=0.01) for q in owner)
+
+    def test_a_deck_passing_over_another_keeps_its_railings(self):
+        main, slip = self._meeting(dy=-6.0)
+        pieces, stats = place_bridges([main, slip], _FlatGround(0.0))
+        assert stats["spans"] == 3                                         # presence
+        assert stats["junction_spans"] == 0 and stats["railings"] == 0
+        assert not any(p["path"].endswith("_Base.et") for p in pieces)
+
+    def test_decks_apart_keep_their_railings(self):
+        main = _straight_deck("trunk", (0.0, 0.0), (26.0, 0.0), 50.0)
+        other = _straight_deck("trunk", (0.0, 40.0), (26.0, 40.0), 50.0)
+        pieces, stats = place_bridges([main, other], _FlatGround(0.0))
+        assert stats["spans"] == 2 and stats["junction_spans"] == 0
+        assert {p["path"] for p in pieces if p["role"] == "span"} == {BRIDGE_DECK_NARROW_26.path}
+
+    def test_the_base_decks_match_the_railed_ones(self):
+        for key, base in BRIDGE_DECK_BASE.items():
+            railed = next(d for d in BRIDGE_DECKS if d.key == key)
+            assert (base.length_m, base.half_width_m, base.carriageway_m) == (
+                railed.length_m, railed.half_width_m, railed.carriageway_m)
+            assert base.path.endswith("_Base.et")
 
 
 # ---------------------------------------------------------------------------
@@ -910,6 +1011,56 @@ class TestRoadsLayer:
                         float(plan.deck_y(s)) - BRIDGE_ROAD_BELOW_DECK_M, abs=0.05), p
                     on += 1
         assert on >= 4
+
+    def test_a_bridge_road_never_levels_the_ground_to_its_deck(self, transformer):
+        """#386: Workbench's road flatter would fill the cut under the deck
+        back up to the road whenever it is rebuilt. The bridge way's own
+        road carries AdjustHeightMap 0; every other road keeps the
+        prefab's own setting."""
+        from services.road_processor import process_roads
+
+        plans, _, bedded, _ = _seated(transformer, "rail")
+        road_data = process_roads(_features(transformer, "rail", "roads"), "SE")
+        bridge_ids = {
+            int(i) for r in road_data["roads"] if r["is_bridge"]
+            for i in (r.get("osm_ids") or [r["osm_id"]])
+        }
+        assert 986128071 in bridge_ids                                   # presence
+        gen = self._generator(transformer, plans, bedded, road_data)
+        layer = gen._generate_roads_layer()
+        blocks = {
+            b.split(" ", 1)[0]: b for b in layer.split("SplineShapeEntity ")[1:]
+        }
+        off = [s for s in gen.road_splines if not s["adjust_height_map"]]
+        assert off and gen.roads_on_decks_unflattened == len(off)
+        for spline in gen.road_splines:
+            block = blocks[spline["entity"]]
+            ids = {int(i) for i in str(spline["osm_id"]).replace("[", "").replace("]", "").split(",") if i.strip()}
+            if spline["adjust_height_map"]:
+                assert "AdjustHeightMap" not in block
+                assert not (ids & {986128071})
+            else:
+                assert ids & bridge_ids
+                # Inside the generator, before RoadWidth and the built road,
+                # the order Workbench saves them in.
+                gen_block = block.split("RoadGeneratorEntity", 1)[1]
+                assert re.search(r"\n   AdjustHeightMap 0\n", gen_block)
+                ahm = gen_block.index("AdjustHeightMap")
+                for later in ("RoadWidth", "RoadEntity"):
+                    if later in gen_block:
+                        assert ahm < gen_block.index(later)
+        assert gen.bridge_summary()["roads_unflattened"] == len(off)
+
+    def test_without_decks_no_road_is_unflattened(self, transformer):
+        from services.road_processor import process_roads
+
+        _, _, bedded, _ = _seated(transformer, "rail")
+        road_data = process_roads(_features(transformer, "rail", "roads"), "SE")
+        gen = self._generator(transformer, [], bedded, road_data)
+        layer = gen._generate_roads_layer()
+        assert gen.road_splines                                          # presence
+        assert "AdjustHeightMap" not in layer
+        assert all(s["adjust_height_map"] for s in gen.road_splines)
 
     def test_trees_keep_off_the_decks(self, transformer):
         from shapely.geometry import Point

@@ -327,6 +327,8 @@ class EnfusionProjectGenerator:
         self.bridge_place_stats: dict = {}
         self.bridges_failed = False
         self.road_points_on_decks = 0
+        # #386: bridge roads written with AdjustHeightMap 0.
+        self.roads_on_decks_unflattened = 0
         # Pick the AmbientSounds_*.et variant from the detected country list,
         # falling back to the metadata's input.countries if not passed directly.
         if country_codes is None:
@@ -1391,6 +1393,7 @@ class EnfusionProjectGenerator:
             simplified = self._simplify_road_polyline(
                 in_bounds, max_pts=MAX_SPLINE_POINTS
             )
+            on_own_deck = False
             if self.road_bridges:
                 # #375: on a deck the road runs just under its drive
                 # surface: a bridge way's own road all the way, an approach
@@ -1402,6 +1405,15 @@ class EnfusionProjectGenerator:
                 ) if road.get("is_bridge") else None
                 simplified, held = hold_on_decks(simplified, self.road_bridges, own)
                 self.road_points_on_decks += held
+                # #386: a bridge way's own road lies on its deck, metres
+                # over the ground cut under it. Its generator must never
+                # level the terrain to it: Workbench's road flatter
+                # (AdjustHeightMap, 1 on every RG_ prefab) would fill the
+                # cut back up to the deck whenever the road is rebuilt in
+                # the editor, burying the pillars (up to 12.6 m on
+                # Lillehammer). Vanilla roads over ConcreteBridge_01 decks
+                # mostly carry 0 as well (contract §11.50).
+                on_own_deck = own is not None and held > 0
             chunks = self._chunk_polyline(simplified, max_pts=MAX_SPLINE_POINTS)
             if len(chunks) > 1:
                 chunked += 1
@@ -1505,10 +1517,11 @@ class EnfusionProjectGenerator:
                         road_width = road_width_override_m(
                             prefab_name, road["built_width_m"],
                         )
-                    extra = (
-                        [f" RoadWidth {road_width:g}"]
-                        if road_width is not None else []
-                    )
+                    # Workbench saves a generator's properties in their
+                    # declaration order: AdjustHeightMap before RoadWidth.
+                    extra = [" AdjustHeightMap 0"] if on_own_deck else []
+                    if road_width is not None:
+                        extra.append(f" RoadWidth {road_width:g}")
                     built_width = road.get("built_width_m")
                     if built_width is None:
                         built_width = road_built_width_m(prefab_name)
@@ -1531,6 +1544,8 @@ class EnfusionProjectGenerator:
                     self.generator_children[cls] = (
                         self.generator_children.get(cls, 0) + 1
                     )
+                    if on_own_deck:
+                        self.roads_on_decks_unflattened += 1
 
                 entities.append(
                     f'SplineShapeEntity {entity_name} {{{comment}\n'
@@ -1570,6 +1585,11 @@ class EnfusionProjectGenerator:
                     # #323: the RoadWidth written on this spline's generator,
                     # null when the prefab's own width is the one built.
                     "road_width_m": road_width,
+                    # #386: false on a bridge way's own road. Its generator
+                    # carries AdjustHeightMap 0 so a rebuild in Workbench
+                    # cannot refill the ground cut under the deck; an
+                    # importer must not switch it back on.
+                    "adjust_height_map": not (on_own_deck and bool(generator)),
                     "expected_paint_surface": paints or None,
                     "point_count": len(local_points),
                     "part": part_idx + 1 if len(chunks) > 1 else None,
@@ -1635,10 +1655,15 @@ class EnfusionProjectGenerator:
                 name = self._namer.make_name(
                     "Bridge", properties={}, x_local=piece["x"], z_local=piece["z"],
                 )
-                what = "bridge span" if piece["role"] == "span" else "pillar under a bridge joint"
+                what = {
+                    "span": "bridge span",
+                    "pillar": "pillar under a bridge joint",
+                    "railing": "railing where two bridges meet",
+                }[piece["role"]]
                 out.append(
                     self._render_prefab_instance(
-                        cls=BRIDGE_DECK_CLASS, guid=piece["guid"], path=piece["path"],
+                        cls=piece.get("cls", BRIDGE_DECK_CLASS),
+                        guid=piece["guid"], path=piece["path"],
                         coords=(piece["x"], piece["y"], piece["z"]),
                         inline_comment=f"{name} | {what}",
                         extra_lines=[
@@ -1669,7 +1694,12 @@ class EnfusionProjectGenerator:
             f"{stats['pillars']} pillar(s) under {stats['pillar_joints']} joint(s); "
             f"deck ends at most {stats['max_end_step_m']:.2f} m off the ground, "
             f"{stats['ends_off']} of {2 * stats['decks']} more than {BRIDGE_END_STEP_OK_M} m; "
-            f"{self.road_points_on_decks} road point(s) held under a deck"
+            f"{stats.get('junction_spans', 0)} span(s) where two decks meet laid "
+            f"without their railing, {stats.get('railings', 0)} railing piece(s) "
+            f"laid beside them ({stats.get('railings_left_out', 0)} left open); "
+            f"{self.road_points_on_decks} road point(s) held under a deck; "
+            f"{self.roads_on_decks_unflattened} bridge road(s) written with "
+            f"AdjustHeightMap 0"
         )
         return out
 
@@ -1684,6 +1714,7 @@ class EnfusionProjectGenerator:
         summary["unseated"] = self.road_bridge_unseated
         summary["failed"] = self.bridges_failed
         summary["road_points_on_decks"] = self.road_points_on_decks
+        summary["roads_unflattened"] = self.roads_on_decks_unflattened
         return summary
 
     def _generate_culverts(self) -> list[str]:

@@ -51,7 +51,18 @@ from config.bridges import (
     BRIDGE_CUT_END_RISE,
     BRIDGE_CUT_REACH_M,
     BRIDGE_CUT_SIDE_SLOPE,
+    BRIDGE_DECK_BASE,
+    BridgeDeck,
     BRIDGE_DECK_DEPTH_M,
+    BRIDGE_JUNCTION_GAP_M,
+    BRIDGE_KERB_M,
+    BRIDGE_RAILING_BOTTOM_M,
+    BRIDGE_RAILING_CLASS,
+    BRIDGE_RAILING_GAP_CLEAR_M,
+    BRIDGE_RAILING_GUID,
+    BRIDGE_RAILING_LENGTH_M,
+    BRIDGE_RAILING_OFFSET_M,
+    BRIDGE_RAILING_PATH,
     BRIDGE_GROUND_UNDER_DECK_M,
     BRIDGE_LAYER_M,
     BRIDGE_DECK_NARROW_13,
@@ -942,24 +953,116 @@ def _lerp(a: dict, b: dict, t: float) -> dict:
     }
 
 
+def _footprint(plan: BridgePlan):
+    from shapely.geometry import LineString
+
+    return LineString(plan.joints).buffer(plan.half_width_m, cap_style=2)
+
+
+def _deck_junctions(plans: list[BridgePlan]) -> dict[int, list]:
+    """Two bridge ways meeting on a bridge (#385): for each deck, the
+    footprints of the decks overlapping it at about its height
+    (``BRIDGE_JUNCTION_GAP_M``). Further apart, one passes over the other
+    and neither railing is in the way."""
+    from shapely.geometry import LineString
+
+    seated = [p for p in plans if p.height_a is not None]
+    prints = {id(p): _footprint(p) for p in seated}
+    out: dict[int, list] = {}
+    for i, a in enumerate(seated):
+        for b in seated[i + 1:]:
+            fa, fb = prints[id(a)], prints[id(b)]
+            if not fa.intersects(fb):
+                continue
+            meet = fa.intersection(fb)
+            if meet.area < 0.5:
+                continue
+            c = meet.centroid
+
+            def surface(plan):
+                return float(plan.deck_y(LineString(plan.joints).project(c) + float(plan.joint_s[0])))
+
+            if abs(surface(a) - surface(b)) > BRIDGE_JUNCTION_GAP_M:
+                continue
+            out.setdefault(id(a), []).append(fb)
+            out.setdefault(id(b), []).append(fa)
+    return out
+
+
+def _railings(plan: BridgePlan, k: int, deck: BridgeDeck, ys, others: list) -> tuple[list[dict], int]:
+    """BridgeRailingMetal_01 pieces along both edges of span ``k``, laid
+    where its own railing stood (a ``_Base`` span has none), except the
+    pieces that come within ``BRIDGE_RAILING_GAP_CLEAR_M`` of a deck
+    joining it: the road drives through there. Returns (pieces, left out)."""
+    from shapely.geometry import LineString
+
+    (x0, z0), (x1, z1) = plan.joints[k], plan.joints[k + 1]
+    dx, dz, dy = x1 - x0, z1 - z0, float(ys[k + 1] - ys[k])
+    horizontal = math.hypot(dx, dz) or 1.0
+    ux, uz = dx / horizontal, dz / horizontal
+    off = BRIDGE_RAILING_OFFSET_M["wide" if plan.wide else "narrow"]
+    yaw = math.degrees(math.atan2(-dz, dx))
+    roll = -math.degrees(math.atan2(dy, horizontal))
+    n = int((deck.length_m - 1.0) // BRIDGE_RAILING_LENGTH_M)
+    start = (deck.length_m - n * BRIDGE_RAILING_LENGTH_M) / 2.0
+    out, dropped = [], 0
+    for side in (-1.0, 1.0):
+        nx, nz = -uz * side * off, ux * side * off
+        for i in range(n):
+            t0 = (start + i * BRIDGE_RAILING_LENGTH_M) / deck.length_m
+            t1 = t0 + BRIDGE_RAILING_LENGTH_M / deck.length_m
+            tc = (t0 + t1) / 2.0
+            a = (x0 + dx * t0 + nx, z0 + dz * t0 + nz)
+            b = (x0 + dx * t1 + nx, z0 + dz * t1 + nz)
+            piece = LineString([a, b])
+            if any(piece.distance(o) < BRIDGE_RAILING_GAP_CLEAR_M for o in others):
+                dropped += 1
+                continue
+            out.append({
+                "path": BRIDGE_RAILING_PATH, "guid": BRIDGE_RAILING_GUID,
+                "cls": BRIDGE_RAILING_CLASS, "role": "railing",
+                "x": float(x0 + dx * tc + nx),
+                "y": float(ys[k]) + dy * tc + BRIDGE_KERB_M - BRIDGE_RAILING_BOTTOM_M,
+                "z": float(z0 + dz * tc + nz),
+                "pitch": 0.0, "yaw": yaw, "roll": roll,
+            })
+    return out, dropped
+
+
 def place_bridges(plans: list[BridgePlan], ground) -> tuple[list[dict], dict]:
     """The spans and the pillars under their joints, as prefab instances:
-    ``{"path", "guid", "role", "x", "y", "z", "pitch", "yaw", "roll"}``.
-    ``ground``: ``forest_planter.TerrainHeights`` of the built terrain."""
+    ``{"path", "guid", "role", "x", "y", "z", "pitch", "yaw", "roll"}``
+    (``"cls"`` too where it is not ``BRIDGE_DECK_CLASS``).
+    ``ground``: ``forest_planter.TerrainHeights`` of the built terrain.
+
+    #385: a span another deck joins at about its height is the ``_Base``
+    deck, with no railing, and its railing is laid again in pieces except
+    across the joining road."""
+    from shapely.geometry import LineString
+
     out: list[dict] = []
     stats = {"decks": 0, "spans": 0, "pillars": 0, "pillar_joints": 0,
-             "max_end_step_m": 0.0, "ends_off": 0}
+             "max_end_step_m": 0.0, "ends_off": 0,
+             "junction_spans": 0, "railings": 0, "railings_left_out": 0}
+    junctions = _deck_junctions(plans)
     for plan in plans:
         if plan.height_a is None:
             continue
         ys = plan.joint_heights()
         stats["decks"] += 1
         pillar = BRIDGE_PILLAR_WIDE if plan.wide else BRIDGE_PILLAR_NARROW
+        meeting = junctions.get(id(plan), [])
         for k, key in enumerate(plan.spans):
             deck = _DECKS[key]
             (x0, z0), (x1, z1) = plan.joints[k], plan.joints[k + 1]
             dx, dz, dy = x1 - x0, z1 - z0, float(ys[k + 1] - ys[k])
             horizontal = math.hypot(dx, dz)
+            span_print = LineString([plan.joints[k], plan.joints[k + 1]]).buffer(
+                plan.half_width_m, cap_style=2)
+            others = [o for o in meeting if span_print.intersection(o).area >= 0.5]
+            if others:
+                deck = BRIDGE_DECK_BASE[key]
+                stats["junction_spans"] += 1
             out.append({
                 "path": deck.path, "guid": deck.guid, "role": "span",
                 "x": float(x0), "y": float(ys[k]), "z": float(z0),
@@ -968,6 +1071,11 @@ def place_bridges(plans: list[BridgePlan], ground) -> tuple[list[dict], dict]:
                 "roll": -math.degrees(math.atan2(dy, horizontal)),
             })
             stats["spans"] += 1
+            if others:
+                rails, dropped = _railings(plan, k, deck, ys, others)
+                out.extend(rails)
+                stats["railings"] += len(rails)
+                stats["railings_left_out"] += dropped
         for end, y in ((plan.joints[0], ys[0]), (plan.joints[-1], ys[-1])):
             g = float(np.asarray(ground.at(np.array([end[0]]), np.array([end[1]])))[0])
             if math.isfinite(g):
@@ -1032,6 +1140,8 @@ def bridge_summary(plans: list[BridgePlan], plan_stats: dict, seat_stats: dict, 
         "ends_off": place_stats.get("ends_off", 0),
         "max_end_drift_m": round(float(seat_stats.get("max_end_drift_m", 0.0)), 2),
         "decks_layered": seat_stats.get("decks_layered", 0),
+        "junction_spans": place_stats.get("junction_spans", 0),
+        "railings": place_stats.get("railings", 0),
         "ground_cut_cells": seat_stats.get("cut_cells", 0),
         "max_ground_cut_m": round(float(seat_stats.get("max_cut_m", 0.0)), 2),
         "longest_m": round(max((p.length_m for p in plans), default=0.0), 1),

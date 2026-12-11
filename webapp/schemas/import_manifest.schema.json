@@ -216,6 +216,10 @@
                 "description": "True when this spline's generator is written with its built road, a RoadEntity child (#353). An importer rebuilds only generators where this is false.",
                 "type": "boolean"
               },
+              "adjust_height_map": {
+                "description": "False on a bridge way's own road (#386): its RoadGeneratorEntity is written with AdjustHeightMap 0, so rebuilding it in Workbench does not level the terrain to the deck and fill the ground cut under it (#375). An importer that attaches or rebuilds a generator must keep AdjustHeightMap 0 where this is false. True everywhere else: the prefab's own setting.",
+                "type": "boolean"
+              },
               "osm_id": { "type": ["integer", "string", "null"] },
               "road_name": { "type": ["string", "null"] },
               "highway_type": { "type": ["string", "null"] },
@@ -379,7 +383,7 @@
       "additionalProperties": false
     },
     "road_bridges": {
-      "description": "Road bridges (#375): base-game ConcreteBridge_01 decks over the OpenStreetMap ways tagged as bridges, in roads.layer. detected is false on a map without one (or with road flattening off, when none is built). Otherwise the numbers of the bridges entry of the metadata: the ways, decks, spans by kind and pillars; the decks lifted to clear a road or railway under them; the ends seated on no road; the deck ends more than 0.35 m off the ground (ends_off); and the ground cut so none stands up through a deck (ground_cut_cells, max_ground_cut_m).",
+      "description": "Road bridges (#375): base-game ConcreteBridge_01 decks over the OpenStreetMap ways tagged as bridges, in roads.layer. detected is false on a map without one (or with road flattening off, when none is built). Otherwise the numbers of the bridges entry of the metadata: the ways, decks, spans by kind and pillars; the decks lifted to clear a road or railway under them; the ends seated on no road; the deck ends more than 0.35 m off the ground (ends_off); and the ground cut so none stands up through a deck (ground_cut_cells, max_ground_cut_m); and the bridge roads written with AdjustHeightMap 0 so a rebuild cannot refill that cut (roads_unflattened, #386).",
       "type": "object",
       "required": ["detected"],
       "properties": {
@@ -388,7 +392,10 @@
         "spans": {"type": "integer", "minimum": 0},
         "ends_off": {"type": "integer", "minimum": 0},
         "ground_cut_cells": {"type": "integer", "minimum": 0},
-        "max_ground_cut_m": {"type": "number", "minimum": 0}
+        "max_ground_cut_m": {"type": "number", "minimum": 0},
+        "junction_spans": {"description": "#385: spans where another deck joins at about the same height, written as the railless ConcreteBridge_01_*_Base deck.", "type": "integer", "minimum": 0},
+        "railings": {"description": "#385: BridgeRailingMetal_01 pieces laid along those spans' edges, open where the joining road drives through.", "type": "integer", "minimum": 0},
+        "roads_unflattened": {"description": "#386: bridge roads whose RoadGeneratorEntity is written with AdjustHeightMap 0 (their splines carry adjust_height_map false).", "type": "integer", "minimum": 0}
       }
     },
     "powerlines": {

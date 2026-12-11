@@ -79,6 +79,49 @@ BRIDGE_DECKS: tuple[BridgeDeck, ...] = (
 # Below the drive surface (= the origin): the deck's underside.
 BRIDGE_DECK_DEPTH_M = 1.325
 
+# #385: the same decks with no railing, for the spans where two decks meet.
+# Measured with the _PillarSmall ones (Workbench 1.9.0.42, 2026-12-11,
+# workbench/bridge375/bridge_measured.jsonl): the same class, the same
+# bounds to the millimetre, the same kerbs (0.11 m) and drive surface, and
+# ABSOLUTE Y (created at terrain + 40, back at terrain + 40). Only the
+# railing is missing. GUIDs from the game's resourceDatabase.rdb.
+BRIDGE_DECK_BASE: dict[str, BridgeDeck] = {
+    "narrow_13": BridgeDeck(
+        "narrow_13_base", f"{_DIR}/ConcreteBridge_01_Narrow_Base.et", "12981279D4DB92D3",
+        13.0, 5.0, 7.5),
+    "narrow_26": BridgeDeck(
+        "narrow_26_base", f"{_DIR}/ConcreteBridge_01_Narrow_Long_Base.et", "CF86E4F10D9173E9",
+        26.0, 5.0, 7.5),
+    "wide_26": BridgeDeck(
+        "wide_26_base", f"{_DIR}/ConcreteBridge_01_Wide_Base.et", "CEF152812C79C4F2",
+        26.0, 6.52, 10.5),
+}
+
+# #385: where a _Base span lost its railing, the railing is laid again in
+# pieces, except across the road joining there. BridgeRailingMetal_01, the
+# base game's 2.2 m metal bridge railing (Everon has 10). Measured with the
+# decks: GenericEntity; box x -1.104..1.104 (it runs along its local X),
+# y 0.056..1.315, z -0.029..0.029; ABSOLUTE Y (created at terrain + 40,
+# back at terrain + 40).
+BRIDGE_RAILING_PATH = "Prefabs/Structures/BuildingParts/Bridges/BridgeRailingMetal_01.et"
+BRIDGE_RAILING_GUID = "B57FC418BD5B7C63"
+BRIDGE_RAILING_CLASS = "GenericEntity"
+BRIDGE_RAILING_LENGTH_M = 2.208
+BRIDGE_RAILING_BOTTOM_M = 0.056
+# Where the _PillarSmall railing stands, read from the same measurement's
+# height traces (a 0.25 m grid across the deck, 1.57 m hits at one cell):
+# 4.5 m off the centre line on the Narrow decks, 6.0 m on the Wide one, on
+# the kerb, which is 0.11 m above the drive surface.
+BRIDGE_RAILING_OFFSET_M = {"narrow": 4.5, "wide": 6.0}
+BRIDGE_KERB_M = 0.11
+# Two decks overlapping at an angle are a junction when their surfaces lie
+# within this of each other where they meet (layered BRIDGE_LAYER_M apart,
+# or seated on one road); further apart one passes over the other.
+BRIDGE_JUNCTION_GAP_M = 1.0
+# A railing piece is left out where it comes nearer than this to the other
+# deck's footprint: the road joining there drives through the gap.
+BRIDGE_RAILING_GAP_CLEAR_M = 0.5
+
 
 @dataclass(frozen=True)
 class BridgePillar:
