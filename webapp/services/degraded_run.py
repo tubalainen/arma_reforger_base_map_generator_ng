@@ -125,6 +125,12 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "the road dips into each stream instead of running on over a pipe, "
         "and no culvert was laid. Regenerate to try again.",
     ),
+    "road_bridges_unavailable": (
+        "Roads on bridges have no deck — regenerate",
+        "The step that lays concrete bridge decks over the ways OpenStreetMap "
+        "tags as a bridge failed, so those roads dip into the valley, the "
+        "water or the cutting under them. Regenerate to try again.",
+    ),
     "culverts_unavailable": (
         "Ditch entrances and stream crossings have no pipes — regenerate",
         "The step that lays a concrete pipe under each field and forest "

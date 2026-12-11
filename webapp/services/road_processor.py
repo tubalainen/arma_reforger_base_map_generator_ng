@@ -36,6 +36,7 @@ from config.roads import (
     ROAD_WIDTH_PROP,
     URBAN_LAND_USE_TYPES,
 )
+from services.road_bridges import is_deck_bridge
 from services.road_topology import build_road_network
 
 logger = logging.getLogger(__name__)
@@ -507,7 +508,8 @@ def process_roads(
             continue
 
         highway_type = props["highway"]
-        is_bridge = props.get("bridge", "no") == "yes"
+        # #375: the one predicate the deck planner and the masks read too.
+        is_bridge = is_deck_bridge(props)
         is_tunnel = props.get("tunnel", "no") == "yes"
 
         # Surface and width come from the one classifier the masks also read

@@ -39,6 +39,7 @@ from config.enfusion import (
 )
 from services.heightmap_generator import rasterize_features_to_mask
 from config.roads import ROAD_PAINT_FADE_PX, ROAD_SURFACE_PROP
+from services.road_bridges import is_deck_bridge
 from services.road_bed import half_width_px
 from services.road_processor import classify_road_features, feature_built_width_m
 from services.utils.parallel import parallel_gaussian_filter, parallel_edt
@@ -704,7 +705,13 @@ def generate_surface_masks(
     )
 
     def _road_surface(feature: dict) -> str | None:
-        return (feature.get("properties") or {}).get(ROAD_SURFACE_PROP)
+        # #375: a road on a bridge is carried by a concrete deck with its own
+        # asphalt; the ground under it (water, a cutting, a track) is not
+        # painted as road.
+        props = feature.get("properties") or {}
+        if is_deck_bridge(props):
+            return None
+        return props.get(ROAD_SURFACE_PROP)
 
     def _feature_buffer_px(feature: dict) -> int:
         # The width of the road that is built along this line, not the OSM

@@ -1524,7 +1524,7 @@ def _no_ditch_land_mask(road_features_wgs84, land_use_features, transformer, met
 
 def _lay_road_bed(
     elevation, roads, transformer, cell_size_m, water_mask_union, buildings, no_ditch,
-    open_mask=None,
+    open_mask=None, bridges=None,
 ):
     """The bed, laid again around the buildings it would harm. Returns
     ``(bedded, stats)`` as ``build_road_bed`` does. ``open_mask``: the water
@@ -1534,7 +1534,7 @@ def _lay_road_bed(
     bedded, stats = build_road_bed(
         elevation, roads, transformer, cell_size_m,
         protect_mask=water_mask_union, no_ditch_mask=no_ditch,
-        open_mask=open_mask,
+        open_mask=open_mask, bridges=bridges,
     )
     # A building keeps the ground it stands on (#309's promise). Most have
     # foundation to spare and are left to the bed; the ones it would
@@ -1571,7 +1571,7 @@ def _lay_road_bed(
             bedded, stats = build_road_bed(
                 elevation, roads, transformer, cell_size_m,
                 protect_mask=water_mask_union, building_masks=masks,
-                no_ditch_mask=no_ditch, open_mask=open_mask,
+                no_ditch_mask=no_ditch, open_mask=open_mask, bridges=bridges,
             )
             kept_buildings = len(theirs)
             if stats is None:
@@ -1606,7 +1606,7 @@ def _crossing_blocked(
 
 def _stream_crossings_step(
     road_features_wgs84, water_features_wgs84, transformer, shape, cell_size_m,
-    water_mask_union, blocked, job, rail_features=None,
+    water_mask_union, blocked, job, rail_features=None, bridges=None,
 ):
     """Find where roads cross small streams (#336) and the water the road
     bed is laid over there. Returns ``(crossings, open_mask)``; on a failure
@@ -1632,6 +1632,13 @@ def _stream_crossings_step(
             roads, water_features_wgs84, transformer, blocked=blocked,
             cell_size_m=cell_size_m,
         )
+        if bridges:
+            # #375: no pipe chain under a deck; the deck passes over.
+            from services.road_bridges import drop_crossings_under
+
+            crossings, under = drop_crossings_under(crossings, bridges)
+            if under:
+                logger.info(f"Stream crossings: {under} under a bridge deck get no culvert")
         open_mask = crossing_open_mask(
             crossings, shape, transformer, water_mask_union, blocked=blocked,
         )
@@ -1656,9 +1663,43 @@ def _stream_crossings_step(
     return crossings, open_mask
 
 
+def _plan_bridges_step(road_features_wgs84, transformer, job):
+    """Where the decks over the bridge ways go (#375,
+    ``road_bridges.plan_bridges``). ``([], {})`` on a failure, which is
+    flagged: the bridge roads then dip into what they cross, as before."""
+    if transformer is None or not road_features_wgs84:
+        return [], {}
+    try:
+        from services.road_bridges import plan_bridges
+        from services.road_processor import classify_road_features
+
+        roads = classify_road_features(road_features_wgs84, None, "")
+        plans, stats = plan_bridges(roads, transformer)
+    except Exception:  # noqa: BLE001 - a failed step must not fail the job
+        logger.warning("Planning the bridge decks failed", exc_info=True)
+        from services.degraded_run import mark as _mark_degraded
+
+        _mark_degraded(job, "road_bridges_unavailable")
+        if job:
+            job.add_log(
+                "The bridge decks could not be planned; roads on bridges dip "
+                "into what they cross",
+                "warning",
+            )
+        return [], {}
+    if stats.get("ways"):
+        logger.info(
+            f"Bridges: {stats['ways']} bridge way(s) -> {stats['decks']} deck(s) of "
+            f"{stats['spans']} span(s), {stats['shared']} way(s) sharing a deck, "
+            f"{stats['off_terrain']} off the terrain, {stats['too_curved']} bending too sharply "
+            f"for straight spans, {stats.get('twins_parted', 0)} twin pair(s) pushed apart"
+        )
+    return plans, stats
+
+
 def _road_bed_step(
     elevation, road_features_wgs84, transformer, cell_size_m, water_mask_union, job,
-    buildings=None, no_ditch_land=None, open_mask=None, rail_features=None,
+    buildings=None, no_ditch_land=None, open_mask=None, rail_features=None, bridges=None,
 ):
     """Step 5a of ``generate_heightmap``: the road bed (#317), with ditches
     beside rural roads on Nordic maps (#332).
@@ -1705,7 +1746,7 @@ def _road_bed_step(
             )
             bedded, stats = _lay_road_bed(
                 elevation, _with_rails(roads), transformer, cell_size_m, water_mask_union,
-                buildings, no_ditch, open_mask,
+                buildings, no_ditch, open_mask, bridges,
             )
         except Exception:  # noqa: BLE001 - the ditches must not cost the bed
             if not _has_ditches(roads):
@@ -1716,7 +1757,7 @@ def _road_bed_step(
             _mark_degraded(job, "road_ditches_unavailable")
             bedded, stats = _lay_road_bed(
                 elevation, _with_rails(_without_ditches(roads)), transformer, cell_size_m,
-                water_mask_union, buildings, None, open_mask,
+                water_mask_union, buildings, None, open_mask, bridges,
             )
     except Exception:  # noqa: BLE001 - a failed step must not fail the job
         logger.warning("Levelling the ground under roads failed", exc_info=True)
@@ -2219,6 +2260,12 @@ def generate_heightmap(
     buildings = (building_features or {}).get("buildings")
     stream_crossings: list = []
     rail_bed: dict | None = None
+    # #375: the decks over the bridge ways, in plan; their heights are set
+    # by the bed, from the roads that arrive at them.
+    bridges: list = []
+    bridge_plan_stats: dict = {}
+    if bed_roads:
+        bridges, bridge_plan_stats = _plan_bridges_step(road_features_wgs84, transformer, job)
     if bed_roads or bed_rails:
         open_mask = None
         if bed_roads or bed_rails:
@@ -2227,6 +2274,7 @@ def generate_heightmap(
                 transformer, elevation.shape, target_resolution_m, water_mask_union,
                 crossing_blocked, job,
                 rail_features=rail_features if bed_rails else None,
+                bridges=bridges,
             )
         before_bed = elevation
         elevation, bed_stats, road_mask, street_bed, ditch_mask, ditch_entrances = _road_bed_step(
@@ -2238,6 +2286,7 @@ def generate_heightmap(
             ) if bed_roads else None,
             open_mask=open_mask,
             rail_features=rail_features if bed_rails else None,
+            bridges=bridges,
         )
         del open_mask
         if bed_stats is None:
@@ -2294,6 +2343,10 @@ def generate_heightmap(
         land_datum = compute_land_datum(elevation, water_mask_union)
     if land_datum:
         elevation = elevation - land_datum
+    if bridges:
+        from services.road_bridges import shift_datum
+
+        shift_datum(bridges, land_datum)
     logger.info(
         f"Land datum: lowest land {land_datum:.1f} m becomes world Y=0 "
         f"(absolute terrain span {absolute_min:.1f}–{absolute_max:.1f} m → "
@@ -2365,5 +2418,9 @@ def generate_heightmap(
         # #336: the road/stream crossings the bed was laid over, where the
         # culverts go (``stream_crossings.find_stream_crossings``).
         "_stream_crossings": stream_crossings,
+        # #375: the bridge decks, seated by the bed (heights on the final
+        # datum), for the roads layer, and the planning numbers.
+        "_road_bridges": bridges,
+        "_road_bridge_plan_stats": bridge_plan_stats,
         **height_info,
     }

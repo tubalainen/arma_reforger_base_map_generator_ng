@@ -234,6 +234,12 @@ def collect_config_references() -> dict[str, str | None]:
     for path in road_signs.SIGN_BASE_GAME:
         add(path, road_signs.SIGN_PREFAB_GUIDS[path])
 
+    # #375: the bridge decks and the pillars under their joints.
+    from config import bridges
+
+    for piece in (*bridges.BRIDGE_DECKS, *bridges.BRIDGE_PILLARS):
+        add(piece.path, piece.guid)
+
     # Forest generators (#308): every catalogued file with its GUID, and
     # every path a forest type maps to, which must be one of them.
     for path, guid in forests.FOREST_PREFAB_GUIDS.items():

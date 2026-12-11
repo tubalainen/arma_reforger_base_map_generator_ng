@@ -442,6 +442,35 @@ def note_culverts(job, metadata: dict, summary: dict) -> None:
         metadata["degraded_run"] = list(entries)
 
 
+def note_bridges(job, metadata: dict, summary: dict) -> None:
+    """Record the concrete decks laid over the bridge ways (#375), log
+    them, and flag the job when placing them failed. A map without a bridge
+    way records nothing."""
+    from services.degraded_run import mark
+
+    if not summary.get("bridge_ways") and not summary.get("failed"):
+        return
+    metadata["bridges"] = dict(summary)
+    if summary.get("failed"):
+        mark(job, "road_bridges_unavailable")
+    elif job is not None:
+        not_laid = (summary.get("off_terrain", 0) + summary.get("unseated", 0)
+                    + summary.get("too_curved", 0))
+        job.add_log(
+            f"Bridges: {summary['decks']} concrete deck(s), {summary['spans']} span(s) "
+            f"and {summary['pillars']} pillar(s) over {summary['bridge_ways']} bridge "
+            f"way(s) ({summary['shared_ways']} sharing a deck"
+            + (f", {summary['lifted']} lifted up to {summary['max_lift_m']:g} m to clear "
+               "what passes under" if summary.get("lifted") else "")
+            + (f", {not_laid} not laid" if not_laid else "")
+            + ")",
+            "success",
+        )
+    entries = getattr(job, "degradations", None)
+    if isinstance(entries, list):
+        metadata["degraded_run"] = list(entries)
+
+
 def note_elevation_fallback(job, elevation_result: dict) -> None:
     """Flag the job when the country's national elevation model did not serve it.
 
@@ -2408,6 +2437,9 @@ async def _run_pipeline(job: MapGenerationJob):
             power_features=osm_data.get("power"),
             power_lines=power_lines_requested(job.options),
             power_feeders=power_feeders_requested(job.options),
+            road_bridges=heightmap_result.get("_road_bridges"),
+            road_bridge_plan_stats=heightmap_result.get("_road_bridge_plan_stats"),
+            road_bridge_seat_stats=(heightmap_result.get("road_bed") or {}).get("bridges"),
         )
         # generate_all is pure CPU + file IO (shapely unions, RDP, layer
         # writing) and used to run inline on the event loop. On a large map
@@ -2423,6 +2455,8 @@ async def _run_pipeline(job: MapGenerationJob):
         note_forest_trees(job, metadata, enfusion_gen.tree_summary())
         # #334: the pipes under the ditch entrances.
         note_culverts(job, metadata, enfusion_gen.culvert_summary())
+        # #375: the bridge decks.
+        note_bridges(job, metadata, enfusion_gen.bridge_summary())
         # #314: the road generators written under the road splines.
         metadata["road_generators"] = enfusion_gen.road_generator_summary()
         # #357: ruined base-game track on disused lines, laid with or without
