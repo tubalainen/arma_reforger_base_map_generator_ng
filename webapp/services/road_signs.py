@@ -1,10 +1,15 @@
 """
-Road signs where OpenStreetMap says there is one (issue #311).
+Road signs where OpenStreetMap says there is one (issue #311), and the
+give-way triangle where a minor road meets a major one (#377).
 
-Only what the data states is placed; nothing is inferred from the road
-network. Decided by the user on 2026-12-08:
+Decided by the user on 2026-12-08, and widened on 2026-12-09 (#377: "give
+way or stop where a smaller road meets a larger one"):
 
 * a stop sign at ``highway=stop``;
+* a give-way triangle at ``highway=give_way``, and on every approach of a
+  minor road to a junction with a major one (road rank, ``_ROAD_RANK``),
+  unless OSM puts a stop, give-way or traffic signals there; entering a
+  roundabout is always give-way;
 * a railway-crossing warning on each road approach to a
   ``railway=level_crossing`` (with or without barriers);
 * a pedestrian-crossing sign, one per direction, at a marked
@@ -13,9 +18,8 @@ network. Decided by the user on 2026-12-08:
   ``maxspeed`` differs, for the limits the object pack has a sign for.
 
 Sweden only, from the SFP Objects pack, behind the same switch as its
-buildings. The pack has no place-name sign and no give-way triangle, so
-``highway=give_way`` (the most common of these in Swedish OSM) and town
-names are not signed.
+buildings. The pack has no give-way triangle; that one is the base game's.
+Town names are not signed (no prefab).
 
 This module turns the points into *where a sign stands and which way the
 traffic it is for travels*. Which prefab that is, and how it is turned to
@@ -44,6 +48,16 @@ SPEED_SIGN_SETBACK_M = 6.0
 STOP_SIGN_SETBACK_M = 1.0
 # Signs of one kind closer than this to each other are one sign.
 SIGN_MERGE_M = 4.0
+# A junction give-way stands this far before the major road's edge (#377).
+JUNCTION_SIGN_SETBACK_M = 3.0
+# A junction gets a give-way only where the major road is at least this
+# rank (tertiary): two residential streets meet under the right-hand rule.
+JUNCTION_MAJOR_MAX_RANK = 4
+# Minor roads that never get a junction sign: driveways, yards, parking.
+JUNCTION_MINOR_SKIP = frozenset({"service", "living_street"})
+# An OSM stop or give-way this close along the same approach is the sign;
+# no derived give-way beside it.
+JUNCTION_OSM_SIGN_M = 40.0
 
 # Speed limits the pack has a sign for (SignMaxSpeed<N>).
 SIGNED_SPEEDS = (30, 50, 70, 90, 110)
@@ -61,8 +75,8 @@ _ROAD_RANK = {
 
 @dataclass(frozen=True)
 class SignSpot:
-    """A sign to place: ``kind`` (``stop``, ``rail_barrier``, ``rail``,
-    ``pedestrian``, ``speed``), ``value`` (the limit for ``speed``), the
+    """A sign to place: ``kind`` (``stop``, ``give_way``, ``rail_barrier``,
+    ``rail``, ``pedestrian``, ``speed``), ``value`` (the limit for ``speed``), the
     point on the road's centre line it stands beside (terrain x east,
     z north), the compass bearing the traffic it is for travels in, and the
     OSM way and node it was read from."""
@@ -180,19 +194,24 @@ def plan_sign_spots(sign_data: Optional[dict], transformer) -> list[SignSpot]:
             by_node.setdefault(node, []).append((way, i))
 
     spots: list[SignSpot] = []
+    controlled: set[int] = set()
     for node in sign_data.get("nodes") or []:
         tags = node.get("tags") or {}
+        if tags.get("highway") in ("stop", "give_way", "traffic_signals") or tags.get("railway"):
+            controlled.add(node["id"])
         on = by_node.get(node["id"], [])
         if not on:
             continue
-        if tags.get("highway") == "stop":
-            spots.extend(_stop(node, tags, on))
+        if tags.get("highway") in ("stop", "give_way"):
+            spots.extend(_stop(node, tags, on, kind=tags["highway"]))
         elif tags.get("railway") == "level_crossing":
             kind = "rail_barrier" if has_barrier(tags) else "rail"
             spots.extend(_approaches(node, on, kind, RAIL_SIGN_DISTANCE_M, RAIL_SIGN_MIN_M))
         elif tags.get("highway") == "crossing" and is_marked_crossing(tags):
             spots.extend(_approaches(node, on, "pedestrian", 0.0, 0.0))
     spots.extend(_speed_changes(by_node))
+    osm_signs = [s for s in spots if s.kind in ("stop", "give_way")]
+    spots.extend(j for j in _junctions(by_node, controlled) if not _beside(j, osm_signs))
     return _merge(spots)
 
 
@@ -225,14 +244,14 @@ def _approaches(node, on, kind, distance, minimum) -> list[SignSpot]:
     return out
 
 
-def _stop(node, tags, on) -> list[SignSpot]:
-    """A stop sign for the traffic that stops at ``node``."""
+def _stop(node, tags, on, kind: str = "stop") -> list[SignSpot]:
+    """A stop (or give-way) sign for the traffic that stops at ``node``."""
     direction = tags.get("direction")
     if direction in ("forward", "backward") and len(on) == 1:
         way, i = on[0]
         step = -1 if direction == "forward" else 1
         at = way.walk(i, step, STOP_SIGN_SETBACK_M)
-        return [_spot("stop", None, way, node["id"], at)] if at else []
+        return [_spot(kind, None, way, node["id"], at)] if at else []
     if len(on) >= 2:
         # At the junction itself: the minor way(s) stop.
         worst = max(_ROAD_RANK.get(w.highway, 10) for w, _ in on)
@@ -244,7 +263,7 @@ def _stop(node, tags, on) -> list[SignSpot]:
                 continue
             at = way.walk(i, step, STOP_SIGN_SETBACK_M)
             if at:
-                out.append(_spot("stop", None, way, node["id"], at))
+                out.append(_spot(kind, None, way, node["id"], at))
         return out
     # On one way, short of the junction: traffic runs towards the nearer end.
     way, i = on[0]
@@ -254,7 +273,52 @@ def _stop(node, tags, on) -> list[SignSpot]:
     if not way.allows(forward=(step == -1)):
         return []
     at = way.walk(i, step, STOP_SIGN_SETBACK_M)
-    return [_spot("stop", None, way, node["id"], at)] if at else []
+    return [_spot(kind, None, way, node["id"], at)] if at else []
+
+
+def _rank(way: _Way) -> int:
+    return _ROAD_RANK.get(way.highway, 10)
+
+
+def _junctions(by_node, controlled: set) -> list[SignSpot]:
+    """A give-way on every approach of a minor road to a junction with a
+    major one (#377). Entering a roundabout is always one."""
+    out = []
+    for node_id, on in by_node.items():
+        if len({w.id for w, _ in on}) < 2 or node_id in controlled:
+            continue
+        ring = {w.id for w, _ in on if w.tags.get("junction") in ("roundabout", "circular")}
+        if ring:
+            major = None
+            minors = [(w, i) for w, i in on if w.id not in ring]
+        else:
+            major = min((w for w, _ in on), key=_rank)
+            if _rank(major) > JUNCTION_MAJOR_MAX_RANK or major.highway == "motorway":
+                continue
+            minors = [(w, i) for w, i in on if _rank(w) > _rank(major)]
+        for way, i in minors:
+            if way.highway in JUNCTION_MINOR_SKIP or way.highway.endswith("_link") and not ring:
+                continue
+            setback = JUNCTION_SIGN_SETBACK_M + (
+                road_half_width_m(major.highway) if major is not None else 4.0)
+            for step in (-1, 1):
+                # Travelling towards the node means moving with -step.
+                if not (0 <= i + step < len(way.pts)) or not way.allows(forward=(step == -1)):
+                    continue
+                at = way.walk(i, step, setback)
+                if at is not None:
+                    out.append(_spot("give_way", None, way, node_id, at))
+    return out
+
+
+def _beside(spot: SignSpot, signs: list[SignSpot]) -> bool:
+    """An OSM stop or give-way already stands on this approach."""
+    return any(
+        s.way_id == spot.way_id
+        and math.hypot(s.x - spot.x, s.z - spot.z) < JUNCTION_OSM_SIGN_M
+        and abs((s.travel_bearing_deg - spot.travel_bearing_deg + 180) % 360 - 180) < 60
+        for s in signs
+    )
 
 
 def _speed_changes(by_node) -> list[SignSpot]:

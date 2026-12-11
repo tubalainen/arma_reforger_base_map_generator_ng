@@ -574,7 +574,7 @@ Import order is in `surface_assignments.json` (`surface_import_order`). Per Atla
 {self._vegetation_quick_line()}
 - `water.layer` — closed splines for lakes (`Lake_<name|quadrant>_NNN`), open splines for rivers. Drag a `LG_*.et` (lakes) / `R_RiverMedium_01.et` (rivers) per spline, or populate `webapp/config/lakes.py::KNOWN_LAKE_PREFABS`.
 - `buildings.layer` — every OSM building footprint is **already placed** as a stock Reforger prefab (`House_Village_E_1I01`, `ChurchSmall_E_01`, etc.). Buildings whose centroid landed on an asphalt road have been dropped (L12 de-conflict). Override per-category in `webapp/config/buildings.py::KNOWN_BUILDING_PREFABS`.
-- `props.layer` — road signs from the SFP Objects pack on Swedish maps, where OSM marks a stop, a level crossing, a marked pedestrian crossing or a change of speed limit. Empty on other maps.{self._road_signs_note()}
+- `props.layer` — road signs from the SFP Objects pack on Swedish maps, where OSM marks a stop, a level crossing, a marked pedestrian crossing or a change of speed limit, and give-way triangles where a minor road meets a major one. Empty on other maps.{self._road_signs_note()}
 
 ### Files you'll actually touch
 
@@ -2108,9 +2108,13 @@ prefab by hand where you want a gap filled.
             return ""
         parts = ", ".join(f"{n} {kind}" for kind, n in sorted(counts.items()))
         return (
-            f" This map has **{total}** ({parts}). Only what OpenStreetMap "
-            "marks is signed: the pack has no place-name sign and no give-way "
-            "triangle, so town names and `highway=give_way` are not."
+            f" This map has **{total}** ({parts}). Stops, crossings and speed "
+            "limits are signed where OpenStreetMap marks them. A give-way "
+            "triangle (the base game's own, no addon) stands where OSM has "
+            "`highway=give_way` and on each approach of a minor road to a "
+            "junction with a tertiary or larger road, or into a roundabout, "
+            "unless OSM puts a stop or traffic signals there. The pack has no "
+            "place-name sign, so town names are not signed."
         )
 
     def _building_pads_note(self) -> str:

@@ -27,6 +27,16 @@ What the measurement said, and what follows from it:
   ``Sign_railroad_uncont_pole`` the A36 (a steam train: without barriers),
   ``SignCross_Ped_pole`` the blue square B11 that stands at a marked
   crossing, and ``Sign_pedcross_pole`` the A20 triangle warning of one ahead.
+
+The give-way triangle (#377) is the base game's ``SignGiveWay_01_pole``: the
+pack has none. GUID from the game's own ``resourceDatabase.rdb`` (1.9.0.37),
+class, RELATIVE_Y and bounds from the same probe (2026-12-11,
+``workbench/sfp/signs377``): ``GenericEntity``, RELATIVE_Y off, pole and
+plate together -0.453 .. 0.451 m across. Its face looks along local +Z like
+the pack's (pictures from +Z and -Z, same folder). It is base game, so it
+counts for no pack dependency. The pack's ``Sign_crossing_pole`` is the A5
+crossroads warning, not a railway cross, and neither the pack nor the base
+game has a St Andrew's cross: a level crossing keeps its A35/A36 warnings.
 """
 
 from __future__ import annotations
@@ -60,9 +70,19 @@ SIGN_PREFAB_WIDTH_M: dict[str, float] = {
     **{_P + f"Speed/SignMaxSpeed{v}_pole.et": 0.60 for v in (30, 50, 70, 90, 110)},
 }
 
+# The give-way triangle, from the base game (#377).
+_V = "Prefabs/Structures/Signs/Warnings/"
+SIGN_PREFAB_GUIDS[_V + "SignGiveWay_01_pole.et"] = "55F1B5546EFC9D08"
+SIGN_PREFAB_WIDTH_M[_V + "SignGiveWay_01_pole.et"] = 0.90
+# Signs that are the base game's, not the pack's: no addon dependency.
+SIGN_BASE_GAME: frozenset = frozenset({_V + "SignGiveWay_01_pole.et"})
+SIGN_PREFAB_CLASS[_V + "SignGiveWay_01_pole.et"] = "GenericEntity"
+SIGN_PREFAB_RELATIVE_Y[_V + "SignGiveWay_01_pole.et"] = False
+
 # Which sign each kind of spot (services.road_signs.SignSpot.kind) gets.
 SIGN_FOR_KIND: dict[str, str] = {
     "stop": _P + "Sign_stop_pole.et",
+    "give_way": _V + "SignGiveWay_01_pole.et",
     "rail_barrier": _P + "Sign_railroad_cont_pole.et",
     "rail": _P + "Sign_railroad_uncont_pole.et",
     # The blue square B11 that stands at a Swedish marked crossing; the pack's

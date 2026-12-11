@@ -229,6 +229,11 @@ def collect_config_references() -> dict[str, str | None]:
     # #334: the pipe under a ditch entrance.
     add(roads.ROAD_CULVERT_PREFAB, roads.ROAD_CULVERT_PREFAB_GUID)
 
+    # #377: the base game's give-way triangle among the pack's road signs.
+    from config import road_signs
+    for path in road_signs.SIGN_BASE_GAME:
+        add(path, road_signs.SIGN_PREFAB_GUIDS[path])
+
     # Forest generators (#308): every catalogued file with its GUID, and
     # every path a forest type maps to, which must be one of them.
     for path, guid in forests.FOREST_PREFAB_GUIDS.items():

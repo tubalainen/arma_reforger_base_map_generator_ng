@@ -1239,8 +1239,10 @@ async def step_plan_road_signs(
         logger.warning("Planning road signs failed; none are placed", exc_info=True)
         return []
     if job and spots:
+        give_way = sum(1 for s in spots if s.kind == "give_way")
         job.add_log(f"Road signs: {len(spots)} from OpenStreetMap stops, level "
-                    f"crossings, marked crossings and speed-limit changes")
+                    f"crossings, marked crossings and speed-limit changes, "
+                    f"{give_way} of them give-way triangles at junctions (#377)")
     return spots
 
 
