@@ -463,6 +463,8 @@ def note_bridges(job, metadata: dict, summary: dict) -> None:
             + (f", {summary['lifted']} lifted up to {summary['max_lift_m']:g} m to clear "
                "what passes under" if summary.get("lifted") else "")
             + (f", {not_laid} not laid" if not_laid else "")
+            + (f"; {summary['ends_off']} deck end(s) more than 0.35 m off the ground"
+               if summary.get("ends_off") else "")
             + ")",
             "success",
         )

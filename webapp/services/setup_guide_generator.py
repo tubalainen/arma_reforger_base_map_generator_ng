@@ -1835,6 +1835,13 @@ with one of Bohemia's `PG_PowerLine_*` generators
         )
         not_laid = sum(int(self.bridges.get(k) or 0) for k in ("off_terrain", "unseated", "too_curved"))
         skipped = f" {not_laid} bridge way(s) got no deck." if not_laid else ""
+        ends_off = int(self.bridges.get("ends_off") or 0)
+        if ends_off:
+            skipped += (
+                f" {ends_off} deck end(s) lie more than 0.35 m off the ground under them"
+                " (usually short footway and cycleway bridges): the metadata's"
+                " bridges entry counts them; smooth the step with the terrain tool."
+            )
         return f"""{number}. Each road on a bridge ({ways} way(s) on this map) is carried by a
    chain of concrete spans (`ConcreteBridge_01`, in the roads layer):
    {int(self.bridges.get('spans') or 0)} span(s) on {int(self.bridges.get('decks') or 0)} deck(s), with

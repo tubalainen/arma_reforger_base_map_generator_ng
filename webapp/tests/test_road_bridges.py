@@ -765,6 +765,30 @@ class TestRoadsLayer:
         note_bridges(job, metadata, {"bridge_ways": 2, "failed": True})
         assert [d["key"] for d in job.degradations] == ["road_bridges_unavailable"]
 
+    def test_deck_ends_off_the_ground_are_told(self):
+        from services.map_generator import note_bridges
+        from services.setup_guide_generator import SetupGuideGenerator
+
+        summary = {"bridge_ways": 3, "decks": 3, "spans": 4, "pillars": 1, "shared_ways": 0,
+                   "lifted": 0, "off_terrain": 0, "unseated": 0, "ends_off": 2, "failed": False}
+
+        class Job:
+            degradations: list = []
+            logs: list = []
+
+            def add_log(self, text, level="info"):
+                self.logs.append(text)
+
+        job = Job()
+        note_bridges(job, {}, summary)
+        assert "2 deck end(s) more than 0.35 m off the ground" in job.logs[-1]
+        guide = SetupGuideGenerator.__new__(SetupGuideGenerator)
+        guide.bridges = summary
+        guide._ditch_note = guide._stream_crossing_note = lambda: ""
+        assert "2 deck end(s) lie more than 0.35 m off the ground" in guide._bridge_note()
+        guide.bridges = {**summary, "ends_off": 0}
+        assert "off the ground" not in guide._bridge_note()
+
 
 # ---------------------------------------------------------------------------
 # The paint
