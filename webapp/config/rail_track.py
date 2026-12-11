@@ -205,3 +205,54 @@ RAIL_CHAIN_MAX_ERROR_M = 1.5
 RAIL_BRIDGE_MAX_JOINT_DEG = 3.0
 # Lines shorter than this get no track (a stub between two switches).
 RAIL_TRACK_MIN_LINE_M = 100.0
+
+# ---------------------------------------------------------------------------
+# Turnouts and sidings (#360). OWNER DECISION 2026-12-11, "Approximate
+# sidings": RER's 20 degree turnout is used as it is; a siding that cannot
+# follow its OSM line is moved sideways to fit, and the offset is reported.
+# ---------------------------------------------------------------------------
+
+# The turnouts, from RER 1.0.12's rdb (path, GUID) and the parent prefabs'
+# two ``RER_PointsComponent``s (``Old/railsN_turnout_L.et`` / ``_R.et``).
+# The first is the straight (main) leg, which is what ``RailPiece`` holds,
+# so a turnout chains and seats like a 25 m straight; the second is the
+# diverging leg: same start, its end 3.456 m to the side, 20 degrees off.
+# Measured in Workbench 1.9.0.42 (CreateEntity + GetBounds, 2026-12-11):
+# GenericEntity, absolute Y (no RELATIVE_Y), origin at the base; bounds
+# L x -8.005..4.747, R x -4.747..7.995, y -1.194..1.446, z -2.448..22.84
+# (L) / 22.88 (R). The diverging side reaches 8.0 m out (the sleepers).
+RAIL_TURNOUT_KEYS = {"L": "turnout_L", "R": "turnout_R"}
+RAIL_PIECES["turnout_L"] = _piece(
+    "turnout_L", "railsN_turnout_L_new.et", "1BA87B43288CD0FC",
+    (0.0, 0.752, -2.446), (0.0, 0.752, 22.552))
+RAIL_PIECES["turnout_R"] = _piece(
+    "turnout_R", "railsN_turnout_R_new.et", "A18F8F8A649BC7D3",
+    (0.0, 0.752, -2.446), (0.0, 0.752, 22.553))
+RAIL_TURNOUT_DIVERGE: dict[str, RailPiece] = {
+    "L": RailPiece("turnout_L_div", RAIL_PIECES["turnout_L"].path, "1BA87B43288CD0FC",
+                   (0.0, 0.752, -2.446), (-3.456, 0.752, 22.149), 0.0, -20.0),
+    "R": RailPiece("turnout_R_div", RAIL_PIECES["turnout_R"].path, "A18F8F8A649BC7D3",
+                   (0.0, 0.752, -2.446), (3.456, 0.752, 22.149), 0.0, 20.0),
+}
+# The pieces that bring the diverging leg back parallel to the main line:
+# the tightest return the set has (2 x 10 degrees over 20 m), which leaves
+# the siding 10.37 m from the main track, 64 m past the switch.
+RAIL_TURNOUT_RETURN = {"L": ("curve_R30_20", "curve_R30_20"), "R": ("curve_L30_20", "curve_L30_20")}
+# Which OSM ways are sidings (``railway=rail`` + ``service``). A crossover
+# joins the two tracks of a double line, of which only one is laid.
+RAIL_SIDING_SERVICES = ("yard", "siding", "spur")
+# An OSM branch counts as leaving a main line when its end lies this close
+# to laid main-line track (the junction may be on the unlaid second track
+# of a double line, 4.3-4.4 m away).
+RAIL_SIDING_JUNCTION_M = 6.0
+# The switch may move this far along the main line from the OSM junction
+# to a straight stretch that can take it (reported as ``switch_slide_m``).
+RAIL_SWITCH_SLIDE_MAX_M = 75.0
+# After the lead-out the siding follows its OSM line, pushed out to at least
+# this far from every other laid track (the legal minimum plus the chain's
+# error), and stops where it would come closer than the minimum.
+RAIL_SIDING_SPACING_M = RAIL_TRACK_MIN_SPACING_M + RAIL_CHAIN_MAX_ERROR_M
+# Branches shorter than this get no turnout (the lead-out alone is 64 m).
+RAIL_SIDING_MIN_M = 60.0
+# A siding piece further than this from its OSM line ends the siding.
+RAIL_SIDING_MAX_OFFSET_M = 15.0

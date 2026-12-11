@@ -45,9 +45,9 @@ _ROT = {
 
 def config_pieces() -> dict:
     """What config/rail_track.py holds, in the snapshot's form."""
-    from config.rail_track import RAIL_PIECES
+    from config.rail_track import RAIL_PIECES, RAIL_TURNOUT_DIVERGE
 
-    return {
+    out = {
         key: {
             "path": p.path, "guid": p.guid,
             "start": list(p.start), "end": list(p.end),
@@ -55,6 +55,14 @@ def config_pieces() -> dict:
         }
         for key, p in sorted(RAIL_PIECES.items())
     }
+    # A turnout's second RER_PointsComponent: the diverging leg (#360).
+    for p in RAIL_TURNOUT_DIVERGE.values():
+        out[p.key] = {
+            "path": p.path, "guid": p.guid, "leg": 1,
+            "start": list(p.start), "end": list(p.end),
+            "start_rot": p.start_rot, "end_rot": p.end_rot,
+        }
+    return dict(sorted(out.items()))
 
 
 def _find(unpacked: Path, rel: str) -> Path | None:
@@ -71,28 +79,31 @@ def _find(unpacked: Path, rel: str) -> Path | None:
     return here
 
 
-def _points(unpacked: Path, rel: str, depth: int = 0) -> dict:
+def _points(unpacked: Path, rel: str, depth: int = 0, leg: int = 0) -> dict:
     """The connection points of the prefab at ``rel``, from it or its
-    parents."""
+    parents: those of its ``leg``-th ``RER_PointsComponent`` (a turnout has
+    two: the straight leg, then the diverging one)."""
     path = _find(unpacked, rel)
     if path is None or depth > 5:
         return {}
     text = path.read_text(encoding="utf-8", errors="replace")
     out: dict = {}
-    if "RER_PointsComponent" in text:
+    blocks = text.split("RER_PointsComponent")[1:]
+    if len(blocks) > leg:
+        block = blocks[leg]
         for key, rx in _VEC.items():
-            m = rx.search(text)
+            m = rx.search(block)
             if m:
                 out[key] = [float(v) for v in m.groups()]
         for key, rx in _ROT.items():
-            m = rx.search(text)
+            m = rx.search(block)
             out[key] = float(m.group(1)) if m else 0.0
     if "start" in out and "end" in out:
         return out
     parent = _PARENT.search(text)
     if parent is None:
         return out
-    inherited = _points(unpacked, parent.group(2), depth + 1)
+    inherited = _points(unpacked, parent.group(2), depth + 1, leg)
     inherited.update({k: v for k, v in out.items() if k in ("start", "end")})
     return inherited
 
@@ -104,8 +115,9 @@ def addon_pieces(rer_dir: Path, unpacked: Path) -> dict:
     database = parse_rdb_entries(Path(rer_dir) / "resourceDatabase.rdb")
     out = {}
     for key, piece in config_pieces().items():
-        pts = _points(Path(unpacked), piece["path"])
+        pts = _points(Path(unpacked), piece["path"], leg=piece.get("leg", 0))
         out[key] = {
+            **({"leg": piece["leg"]} if "leg" in piece else {}),
             "path": piece["path"],
             "guid": database.get(piece["path"]),
             "start": pts.get("start"), "end": pts.get("end"),

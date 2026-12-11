@@ -308,6 +308,49 @@
               },
               "additionalProperties": false
             },
+            "sidings": {
+              "description": "Turnouts and sidings (#360, owner decision 2026-12-11, approximate sidings). Every OSM yard, siding or spur way that leaves a main line gets Rail Enfusion Redux's 20 degree turnout on the main track and a siding chained along its OSM line, moved sideways where the pieces cannot follow it. offset_m is how far the laid sidings lie from their OSM lines (median of the sidings' medians, largest of their maxima); not_laid counts every branch left without track, by reason.",
+              "type": "object",
+              "properties": {
+                "yard_lines": { "type": "integer", "minimum": 0 },
+                "branches": { "type": "integer", "minimum": 0 },
+                "turnouts": { "type": "integer", "minimum": 0 },
+                "laid": { "type": "integer", "minimum": 0 },
+                "track_km": { "type": "number" },
+                "osm_km": { "type": "number" },
+                "offset_m": { "type": "object", "properties": { "median": { "type": ["number", "null"] }, "max": { "type": ["number", "null"] } }, "additionalProperties": false },
+                "switch_slide_m": { "type": "object", "properties": { "median": { "type": ["number", "null"] }, "max": { "type": ["number", "null"] } }, "additionalProperties": false },
+                "far_ends_open": { "type": "integer", "minimum": 0 },
+                "ends_at_road": { "type": "integer", "minimum": 0 },
+                "pieces_dropped": { "type": "integer", "minimum": 0 },
+                "not_laid": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+                "crossovers": { "type": "integer", "minimum": 0 },
+                "on_structures": { "type": "integer", "minimum": 0 },
+                "records": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "osm_length_m": { "type": "number" },
+                      "laid_m": { "type": "number" },
+                      "pieces": { "type": "integer", "minimum": 0 },
+                      "pieces_dropped": { "type": "integer", "minimum": 0 },
+                      "side": { "type": "string", "enum": ["L", "R"] },
+                      "switch_slide_m": { "type": "number" },
+                      "offset_median_m": { "type": "number" },
+                      "offset_max_m": { "type": "number" },
+                      "x": { "type": "number" },
+                      "z": { "type": "number" },
+                      "far_end_open": { "type": "boolean" },
+                      "ends_at_road": { "type": "boolean" },
+                      "line": { "type": "integer", "minimum": 0 }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
             "chain": {
               "type": "array",
               "items": {
@@ -323,7 +366,8 @@
                   "yaw": { "type": "number" },
                   "pitch": { "type": "number" },
                   "error_m": { "type": "number" },
-                  "anchor": { "type": "string", "enum": ["crossing", "bridge"] }
+                  "anchor": { "type": "string", "enum": ["crossing", "bridge"] },
+                  "siding": { "description": "The siding this piece belongs to (#360); absent on main-line pieces.", "type": "integer", "minimum": 0 }
                 },
                 "additionalProperties": false
               }

@@ -842,6 +842,15 @@ def rail_track_gap_log(track: dict) -> str:
         "crossing_missed": "level crossing(s) the crossing piece could not take",
         "tunnel": "tunnel(s): the track stops at the portal",
         "double_track": "piece(s) of a second track dropped beside the first",
+        # #360: every yard branch left without track, by why.
+        "siding_not_off_main_line": "yard track(s) not leaving a main line (a yard ladder or loose track)",
+        "siding_too_short": "yard branch(es) too short for a turnout",
+        "siding_no_straight_track": "yard branch(es) with no straight main track near the junction for a turnout",
+        "siding_blocked": "yard branch(es) with no room beside other track",
+        "siding_cannot_follow": "yard branch(es) leaving at an angle the turnout cannot follow",
+        "siding_switch_not_written": "yard branch(es) whose turnout piece was dropped",
+        "siding_off_ground": "yard branch(es) whose siding pieces the ground took off",
+        "siding_no_main_track": "yard branch(es) on a map with no main-line track",
     }
     parts = [f"{n} {reasons.get(k, k)}" for k, n in sorted((track.get("gaps") or {}).items()) if n]
     if track.get("pieces_too_steep"):
@@ -867,6 +876,14 @@ def rail_phase3_log(track: dict) -> str:
         parts.append(
             f"{catenary['masts']} catenary mast(s) and {catenary.get('wire_spans', 0)} "
             f"wire span(s) on {catenary.get('electrified_lines', 0)} electrified line(s)"
+        )
+    sidings = track.get("sidings") or {}
+    if sidings.get("laid"):
+        offset = sidings.get("offset_m") or {}
+        parts.append(
+            f"{sidings['laid']} siding(s) on turnouts ({sidings.get('track_km', 0):g} km), "
+            f"off their OpenStreetMap lines by {offset.get('median')} m median, "
+            f"{offset.get('max')} m at most"
         )
     return ("; " + ", ".join(parts)) if parts else ""
 

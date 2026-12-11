@@ -190,5 +190,71 @@
    -2.447
   ],
   "start_rot": 0.0
+ },
+ "turnout_L": {
+  "end": [
+   0.0,
+   0.752,
+   22.552
+  ],
+  "end_rot": 0.0,
+  "guid": "1BA87B43288CD0FC",
+  "path": "Prefabs/Structures/Infrastructure/Rail/New/railsN_turnout_L_new.et",
+  "start": [
+   0.0,
+   0.752,
+   -2.446
+  ],
+  "start_rot": 0.0
+ },
+ "turnout_L_div": {
+  "end": [
+   -3.456,
+   0.752,
+   22.149
+  ],
+  "end_rot": -20.0,
+  "guid": "1BA87B43288CD0FC",
+  "leg": 1,
+  "path": "Prefabs/Structures/Infrastructure/Rail/New/railsN_turnout_L_new.et",
+  "start": [
+   0.0,
+   0.752,
+   -2.446
+  ],
+  "start_rot": 0.0
+ },
+ "turnout_R": {
+  "end": [
+   0.0,
+   0.752,
+   22.553
+  ],
+  "end_rot": 0.0,
+  "guid": "A18F8F8A649BC7D3",
+  "path": "Prefabs/Structures/Infrastructure/Rail/New/railsN_turnout_R_new.et",
+  "start": [
+   0.0,
+   0.752,
+   -2.446
+  ],
+  "start_rot": 0.0
+ },
+ "turnout_R_div": {
+  "end": [
+   3.456,
+   0.752,
+   22.149
+  ],
+  "end_rot": 20.0,
+  "guid": "A18F8F8A649BC7D3",
+  "leg": 1,
+  "path": "Prefabs/Structures/Infrastructure/Rail/New/railsN_turnout_R_new.et",
+  "start": [
+   0.0,
+   0.752,
+   -2.446
+  ],
+  "start_rot": 0.0
  }
 }
