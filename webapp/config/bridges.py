@@ -161,6 +161,19 @@ BRIDGE_LAYER_M = 0.1
 # Trees (and pole lines) keep this far beyond a deck's edge: a tree on the
 # ground under a deck grows up through it.
 BRIDGE_TREE_CLEAR_M = 3.0
+# The ground under a deck (owner, 2026-12-11, "Schakta marken under
+# däck"): at most this far under its drive surface, the road spline's own
+# depth (BRIDGE_ROAD_BELOW_DECK_M), so the end of a deck is never more than
+# this above the approach under it; round the deck, a side slope of 1 in
+# BRIDGE_CUT_SIDE_SLOPE up from there, out to BRIDGE_CUT_REACH_M.
+BRIDGE_GROUND_UNDER_DECK_M = 0.1
+BRIDGE_CUT_SIDE_SLOPE = 1.5
+BRIDGE_CUT_REACH_M = 20.0
+# Past a deck's end the cut's slope rises this much more per metre along the
+# road (m/m): a deck end lower than its approach (an end off the ground)
+# does not get a trench either side of the approach, which is a bed and
+# keeps its height.
+BRIDGE_CUT_END_RISE = 1.0
 # Twin decks (the two carriageways of a road, mapped closer than two decks
 # are wide) are pushed apart sideways until this gap is left; decks at more
 # than this angle to each other are not twins (owner decision, 2026-12-11).

@@ -2301,6 +2301,16 @@ def generate_heightmap(
             rail_top = rail_bed.pop("flat")
             rail_bed.pop("touched", None)
             street_bed = rail_top if street_bed is None else (street_bed | rail_top)
+        if bridges and bed_stats is not None:
+            # #375: the ground the bed cut under a deck is not put back by
+            # a plot levelled beside it.
+            try:
+                from services.road_bridges import deck_footprints
+
+                decks = deck_footprints(bridges, elevation.shape, transformer.terrain_size_m)
+                street_bed = decks if street_bed is None else (street_bed | decks)
+            except Exception:  # noqa: BLE001 - the plots are levelled all the same
+                logger.warning("Could not keep the plots off the bridge decks", exc_info=True)
 
     # 5b. Level the ground under buildings with a shallow foundation (#309).
     # After the roads, the water and the final smoothing pass: each of those

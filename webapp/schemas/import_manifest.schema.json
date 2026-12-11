@@ -378,6 +378,19 @@
       },
       "additionalProperties": false
     },
+    "road_bridges": {
+      "description": "Road bridges (#375): base-game ConcreteBridge_01 decks over the OpenStreetMap ways tagged as bridges, in roads.layer. detected is false on a map without one (or with road flattening off, when none is built). Otherwise the numbers of the bridges entry of the metadata: the ways, decks, spans by kind and pillars; the decks lifted to clear a road or railway under them; the ends seated on no road; the deck ends more than 0.35 m off the ground (ends_off); and the ground cut so none stands up through a deck (ground_cut_cells, max_ground_cut_m).",
+      "type": "object",
+      "required": ["detected"],
+      "properties": {
+        "detected": {"type": "boolean"},
+        "decks": {"type": "integer", "minimum": 0},
+        "spans": {"type": "integer", "minimum": 0},
+        "ends_off": {"type": "integer", "minimum": 0},
+        "ground_cut_cells": {"type": "integer", "minimum": 0},
+        "max_ground_cut_m": {"type": "number", "minimum": 0}
+      }
+    },
     "powerlines": {
       "description": "Power lines (#361, step 1): base-game poles and wires along the OpenStreetMap power lines, in powerlines.layer. detected is false on a map without lines; fetched is false when the OSM query for them failed (no data, which is not the same as none). option off: the lines were fetched but Power lines (base game) was switched off, so nothing was placed. Otherwise: the lines placed by class; the poles placed, on an OSM support, filled in between supports, moved off blocked ground, dropped, left on blocked ground, added for ground clearance and shared between lines; the wire spans and cables; the forest corridor cut; and the gaps (breaks over water, spans low over the ground, spans too long for one wire). failed: planning raised and nothing was placed.",
       "type": "object",

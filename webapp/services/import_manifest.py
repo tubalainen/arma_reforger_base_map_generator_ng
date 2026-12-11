@@ -398,7 +398,15 @@ def build_import_manifest(
         # `railways`: `{"detected": false}` states a map without lines, and
         # `fetched: false` that OSM was never had for them.
         "powerlines": metadata.get("powerlines") or {"detected": False},
+        # #375: the road bridges' decks, and the ground cut under them.
+        "road_bridges": _road_bridges(metadata.get("bridges")),
     }
+
+
+def _road_bridges(bridges: Optional[dict]) -> dict:
+    if not bridges or not (bridges.get("bridge_ways") or bridges.get("failed")):
+        return {"detected": False}
+    return {"detected": True, **bridges}
 
 
 def write_import_manifest(

@@ -465,6 +465,8 @@ def note_bridges(job, metadata: dict, summary: dict) -> None:
             + (f", {not_laid} not laid" if not_laid else "")
             + (f"; {summary['ends_off']} deck end(s) more than 0.35 m off the ground"
                if summary.get("ends_off") else "")
+            + (f"; ground cut under the decks on {summary['ground_cut_cells']} vertices, "
+               f"up to {summary['max_ground_cut_m']:g} m" if summary.get("ground_cut_cells") else "")
             + ")",
             "success",
         )

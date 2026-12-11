@@ -445,6 +445,125 @@ class TestSeating:
         held = -1 - bare
         assert np.hypot(*(plan.joints[held] - plan.line[held])) > 0.5
 
+    def _cut_plan(self, transformer):
+        roads = _roads(transformer, "river")
+        plans, _ = plan_bridges(roads, transformer)
+        return roads, plans, _plan(plans, 42214777)
+
+    def test_no_ground_stands_up_through_a_deck(self, transformer, monkeypatch):
+        """Owner, 2026-12-11: the ground under and round a deck is cut."""
+        import services.road_bridges as rb
+
+        roads, plans, plan = self._cut_plan(transformer)
+        x, z = _grid()
+        mid = np.array(shapely.LineString(plan.line).interpolate(0.5, normalized=True).coords[0])
+        r = np.hypot(x - mid[0], z - mid[1])
+        water = _water_mask("river")
+        # The bank rises through the deck; the river itself is left low.
+        ground = _ground("river") + np.where(water, 0.0, 6.0 * np.exp(-(r / 15.0) ** 2))
+        bedded, stats = build_road_bed(ground, roads, transformer, CELL, protect_mask=water, bridges=plans)
+        cut = stats["bridges"]
+        assert cut["cut_cells"] > 0 and cut["max_cut_m"] > 4.0                 # presence
+        heights = TerrainHeights(bedded, CELL)
+        run = shapely.LineString(plan.joints)
+        ends = np.cumsum(np.hypot(*np.diff(plan.joints, axis=0).T))
+        worst, where = -np.inf, None
+        for t in np.linspace(CELL, run.length - CELL, 60):             # the ends meet the road
+            k = min(int(np.searchsorted(ends, t)), len(plan.joints) - 2)
+            d = plan.joints[k + 1] - plan.joints[k]
+            n = np.array([-d[1], d[0]]) / np.hypot(*d)
+            q = np.array(run.interpolate(t).coords[0])
+            y = float(plan.deck_y(t + float(plan.joint_s[0])))
+            for o in np.linspace(-plan.half_width_m, plan.half_width_m, 9):
+                p = q + n * o
+                v = float(heights.at(np.array([p[0]]), np.array([p[1]]))[0]) - y
+                if v > worst:
+                    worst, where = v, (round(t, 1), round(o, 1))
+        assert worst <= -0.05, (worst, where)
+        # The deck still meets its approaches.
+        for end, y in ((plan.joints[0], plan.joint_heights()[0]), (plan.joints[-1], plan.joint_heights()[-1])):
+            got = float(heights.at(np.array([end[0]]), np.array([end[1]]))[0])
+            assert abs(got - float(y)) < 0.35, (got, float(y))
+        # Against the same bed with no cut: the water and the far ground as
+        # they were, and nothing raised.
+        monkeypatch.setattr(rb, "cut_under_decks", lambda *a, **k: {})
+        uncut, _ = build_road_bed(ground, roads, transformer, CELL, protect_mask=water, bridges=plans)
+        assert not np.array_equal(bedded, uncut)
+        assert (bedded <= uncut + 1e-6).all()
+        diff = (uncut - bedded)[water]
+        assert np.array_equal(bedded[water], uncut[water]), (int((diff > 0).sum()), float(diff.max()))
+        far = r > 60.0
+        assert np.array_equal(bedded[far], uncut[far])
+
+    def test_the_cut_slopes_out_and_leaves_beds_and_far_ground(self, transformer):
+        """The cut itself: 0.1 m under the drive surface under the deck, a
+        1:1.5 slope up round it, nothing past the reach, no bed touched."""
+        from config.bridges import BRIDGE_CUT_REACH_M, BRIDGE_CUT_SIDE_SLOPE, BRIDGE_GROUND_UNDER_DECK_M
+        from services.road_bridges import cut_under_decks
+
+        roads, plans, plan = self._cut_plan(transformer)
+        build_road_bed(_ground("river"), roads, transformer, CELL, protect_mask=_water_mask("river"), bridges=plans)
+        top = float(np.max(plan.joint_heights()))
+        ground = np.full((N, N), top + 30.0, dtype=np.float32)
+        beds = np.zeros((N, N), dtype=bool)
+        x, z = _grid()
+        pts = shapely.points(x.ravel(), z.ravel())
+        d = shapely.distance(shapely.LineString(plan.joints), pts).reshape(x.shape) - plan.half_width_m
+        beside = (d > 6.0) & (d < 8.0)
+        beds[beside] = True
+        out = ground.copy()
+        got = cut_under_decks(out, [plan], beds, SIZE)
+        assert got["cut_cells"] > 0                                            # presence
+        under = shapely.contains_xy(shapely.LineString(plan.joints).buffer(plan.half_width_m - 0.5, cap_style=2),
+                                    x, z)
+        s_at = shapely.line_locate_point(shapely.LineString(plan.joints), pts).reshape(x.shape)
+        surface = plan.deck_y(s_at + float(plan.joint_s[0]))
+        assert under.any() and (out[under] <= surface[under] - BRIDGE_GROUND_UNDER_DECK_M + 0.02).all()
+        assert np.array_equal(out[beside], ground[beside])                     # beds kept
+        past = d > BRIDGE_CUT_REACH_M + 4.0
+        assert np.array_equal(out[past], ground[past])                         # reach
+        ring = (d > 11.0) & (d < 13.0) & ~beds
+        assert ring.any()
+        rise = out[ring] - (np.min(out[under]))
+        # 1:1.5 from the footprint's edge, 1.5 cells out: the ring is at
+        # least 10.5-ish m from the footprint, so well under its full height
+        # but well above the deck.
+        assert (rise > 9.0 / BRIDGE_CUT_SIDE_SLOPE - 1.0).all()
+        assert (out[ring] < ground[ring]).all()
+        assert (out <= ground).all()
+        # Past the deck's end, along the road, the cut stops sooner than
+        # beside it: an approach is not left on a ridge.
+        end, before = plan.joints[-1], plan.joints[-2]
+        u = (end - before) / np.hypot(*(end - before))
+        nrm = np.array([-u[1], u[0]])
+        edge = plan.half_width_m + 1.5 * CELL
+        ahead = end + u * 6.0
+        aside = end - u * 3.0 + nrm * (edge + 6.0)
+
+        def at(p):
+            return out[int(round((N - 1) - p[1] / CELL)), int(round(p[0] / CELL))]
+
+        assert at(ahead) > at(aside) + 3.0, (at(ahead), at(aside))
+
+    def test_the_plots_keep_off_the_decks(self, transformer):
+        """The building plots levelled after the bed leave the cut alone."""
+        import inspect
+
+        import services.heightmap_generator as hg
+        from services.road_bridges import deck_footprints
+
+        roads, plans, plan = self._cut_plan(transformer)
+        build_road_bed(_ground("river"), roads, transformer, CELL, protect_mask=_water_mask("river"), bridges=plans)
+        mask = deck_footprints(plans, (N, N), SIZE)
+        x, z = _grid()
+        inside = shapely.contains_xy(shapely.LineString(plan.joints).buffer(plan.half_width_m, cap_style=2), x, z)
+        assert inside.any() and mask[inside].all()                              # presence
+        assert not mask[~shapely.contains_xy(
+            shapely.LineString(plan.joints).buffer(plan.half_width_m + 2.0 * CELL), x, z)].any()
+        src = inspect.getsource(hg)
+        assert "deck_footprints(bridges, elevation.shape" in src
+        assert "street_bed = decks if street_bed is None else (street_bed | decks)" in src
+
     def test_a_road_passing_through_the_end_seats_it_and_is_not_under_it(self, transformer):
         """The network snaps a side road's end onto the middle of the road
         it meets: the bridge way then ends on a road that runs on."""
@@ -802,6 +921,34 @@ class TestRoadsLayer:
         assert "2 deck end(s) lie more than 0.35 m off the ground" in guide._bridge_note()
         guide.bridges = {**summary, "ends_off": 0}
         assert "off the ground" not in guide._bridge_note()
+
+    def test_the_ground_cut_is_told(self):
+        from services.import_manifest import _road_bridges
+        from services.map_generator import note_bridges
+        from services.setup_guide_generator import SetupGuideGenerator
+
+        summary = {"bridge_ways": 3, "decks": 3, "spans": 4, "pillars": 1, "shared_ways": 0,
+                   "lifted": 0, "off_terrain": 0, "unseated": 0, "ends_off": 0,
+                   "ground_cut_cells": 120, "max_ground_cut_m": 4.5, "failed": False}
+
+        class Job:
+            degradations: list = []
+            logs: list = []
+
+            def add_log(self, text, level="info"):
+                self.logs.append(text)
+
+        job = Job()
+        note_bridges(job, {}, summary)
+        assert "ground cut under the decks on 120 vertices, up to 4.5 m" in job.logs[-1]
+        guide = SetupGuideGenerator.__new__(SetupGuideGenerator)
+        guide.bridges = summary
+        guide._ditch_note = guide._stream_crossing_note = lambda: ""
+        assert "120 heightmap vertices, up to 4.5 m" in guide._bridge_note()
+        block = _road_bridges(summary)
+        assert block["detected"] and block["ground_cut_cells"] == 120
+        assert _road_bridges(None) == {"detected": False}
+        assert _road_bridges({"bridge_ways": 0}) == {"detected": False}
 
 
 # ---------------------------------------------------------------------------

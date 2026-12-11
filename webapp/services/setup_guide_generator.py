@@ -1835,6 +1835,14 @@ with one of Bohemia's `PG_PowerLine_*` generators
         )
         not_laid = sum(int(self.bridges.get(k) or 0) for k in ("off_terrain", "unseated", "too_curved"))
         skipped = f" {not_laid} bridge way(s) got no deck." if not_laid else ""
+        cut_cells = int(self.bridges.get("ground_cut_cells") or 0)
+        if cut_cells:
+            skipped += (
+                f" Where the ground stood up through a deck it was cut down under it,"
+                f" with a 1:1.5 slope round it: {cut_cells} heightmap vertices, up to"
+                f" {float(self.bridges.get('max_ground_cut_m') or 0):g} m. Raise it"
+                " again under a deck only if you move or remove the deck."
+            )
         ends_off = int(self.bridges.get("ends_off") or 0)
         if ends_off:
             skipped += (

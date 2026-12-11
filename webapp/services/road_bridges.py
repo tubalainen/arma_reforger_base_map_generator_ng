@@ -48,7 +48,11 @@ import numpy as np
 
 from config.bridges import (
     BRIDGE_ABUTMENT_M,
+    BRIDGE_CUT_END_RISE,
+    BRIDGE_CUT_REACH_M,
+    BRIDGE_CUT_SIDE_SLOPE,
     BRIDGE_DECK_DEPTH_M,
+    BRIDGE_GROUND_UNDER_DECK_M,
     BRIDGE_LAYER_M,
     BRIDGE_DECK_NARROW_13,
     BRIDGE_DECK_NARROW_26,
@@ -616,6 +620,102 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
     return stats
 
 
+def _deck_cells(plans: list[BridgePlan], shape, size, reach_m: float):
+    """Per span of every seated deck, the raster window round it: yields
+    ``(plan, window, s, d, past)``, with ``window`` the ``(rows, cols)``
+    slices; per cell in it ``s``, the way's length coordinate of its
+    nearest point on the span; ``d``, its distance from the span's
+    footprint (``<= 0`` inside), the deck 1.5 cells wider than it is, the
+    diagonal of the cells a point on its edge is read from; and ``past``,
+    how far it lies on beyond the deck's own end, along the road, less
+    the 1.5 cells."""
+    import shapely
+    from shapely.geometry import LineString
+
+    rows, cols = shape
+    width_m, depth_m = size
+    cell = width_m / (cols - 1)
+    for plan in plans:
+        if plan.height_a is None:
+            continue
+        # Span by span: at a joint each span's corner is on its own
+        # surface, not on the one the whole chain's nearest point gives.
+        last = len(plan.joints) - 2
+        for k in range(last + 1):
+            a, b = plan.joints[k], plan.joints[k + 1]
+            length = max(float(np.hypot(*(b - a))), 1e-9)
+            u = (b - a) / length
+            # One cell on past an inner joint covers the wedge on its
+            # outer side; never past the deck's own ends.
+            pre = cell if k > 0 else 0.0
+            post = cell if k < last else 0.0
+            span = LineString([a - u * pre, b + u * post])
+            foot = span.buffer(plan.half_width_m + 1.5 * cell, cap_style=2)
+            x0, z0, x1, z1 = foot.buffer(reach_m).bounds if reach_m > 0 else foot.bounds
+            c0 = max(int(math.floor(x0 / width_m * (cols - 1))), 0)
+            c1 = min(int(math.ceil(x1 / width_m * (cols - 1))), cols - 1)
+            r0 = max(int(math.floor((rows - 1) - z1 / depth_m * (rows - 1))), 0)
+            r1 = min(int(math.ceil((rows - 1) - z0 / depth_m * (rows - 1))), rows - 1)
+            if c1 < c0 or r1 < r0:
+                continue
+            rr, cc = np.mgrid[r0:r1 + 1, c0:c1 + 1]
+            x = cc * (width_m / (cols - 1))
+            z = ((rows - 1) - rr) * (depth_m / (rows - 1))
+            points = shapely.points(x.ravel(), z.ravel())
+            s = (shapely.line_locate_point(span, points) - pre + float(plan.joint_s[k])).reshape(x.shape)
+            d = shapely.distance(foot, points).reshape(x.shape)
+            along = (x - a[0]) * u[0] + (z - a[1]) * u[1]
+            past = np.zeros(x.shape)
+            if k == 0:
+                past = np.maximum(past, -along)
+            if k == last:
+                past = np.maximum(past, along - length)
+            # From 1.5 cells on: the ground the deck's end is read from is
+            # cut as beside it.
+            past = np.maximum(past - 1.5 * cell, 0.0)
+            yield plan, (slice(r0, r1 + 1), slice(c0, c1 + 1)), s, d, past
+
+
+def deck_footprints(plans: list[BridgePlan], shape, size) -> np.ndarray:
+    """The cells under the seated decks (1.5 cells wider than them), as
+    :func:`cut_under_decks` keeps them: the building plots levelled after
+    the bed leave them as they are (#375)."""
+    mask = np.zeros(shape, dtype=bool)
+    for _plan, window, _s, d, _past in _deck_cells(plans, shape, size, 0.0):
+        mask[window] |= d <= 0.0
+    return mask
+
+
+def cut_under_decks(ground: np.ndarray, plans: list[BridgePlan], beds: np.ndarray, size) -> dict:
+    """Lower ``ground`` (in place) so none stands up through a deck (owner,
+    2026-12-11): under each seated deck (:func:`deck_footprints`) at most
+    ``BRIDGE_GROUND_UNDER_DECK_M`` under its drive surface; round it, a
+    side slope of 1 in ``BRIDGE_CUT_SIDE_SLOPE`` up from there, out to
+    ``BRIDGE_CUT_REACH_M``, except on a road's or railway's bed and a
+    building's plot (``beds``), which keep their height. Past a deck's end
+    the slope rises ``BRIDGE_CUT_END_RISE`` m more per metre along the
+    road: an approach higher than the deck's end (an end off the ground)
+    is not left on a ridge between cut ground. Only lowers. The approaches
+    meet the deck at its drive surface, so at a seated end the ground under
+    it is never more than ``BRIDGE_GROUND_UNDER_DECK_M`` below the road it
+    runs on to.
+
+    Returns ``{"cut_cells", "max_cut_m"}``."""
+    limit = np.full(ground.shape, np.inf, dtype=np.float32)
+    for plan, window, s, d, past in _deck_cells(plans, ground.shape, size, BRIDGE_CUT_REACH_M):
+        cap = (plan.deck_y(s) - BRIDGE_GROUND_UNDER_DECK_M + d / BRIDGE_CUT_SIDE_SLOPE
+               + past * BRIDGE_CUT_END_RISE)
+        apply = (d <= 0.0) | ((d <= BRIDGE_CUT_REACH_M) & ~beds[window])
+        part = limit[window]
+        part[apply] = np.minimum(part[apply], cap[apply])
+    over = ground > limit
+    if not over.any():
+        return {"cut_cells": 0, "max_cut_m": 0.0}
+    cut = float(np.max(ground[over] - limit[over]))
+    ground[over] = limit[over].astype(ground.dtype)
+    return {"cut_cells": int(over.sum()), "max_cut_m": cut}
+
+
 def _layer_meeting_decks(plans: list[BridgePlan]) -> int:
     """Two bridge ways meeting on a bridge (a slip road joining it, a path
     leaving its end) give two decks overlapping at an angle. Where they lie
@@ -907,5 +1007,7 @@ def bridge_summary(plans: list[BridgePlan], plan_stats: dict, seat_stats: dict, 
         "ends_off": place_stats.get("ends_off", 0),
         "max_end_drift_m": round(float(seat_stats.get("max_end_drift_m", 0.0)), 2),
         "decks_layered": seat_stats.get("decks_layered", 0),
+        "ground_cut_cells": seat_stats.get("cut_cells", 0),
+        "max_ground_cut_m": round(float(seat_stats.get("max_cut_m", 0.0)), 2),
         "longest_m": round(max((p.length_m for p in plans), default=0.0), 1),
     }
