@@ -1158,6 +1158,9 @@ def build_road_bed(
     work = elevation.astype(np.float32)
     flat = np.zeros(shape, dtype=bool)
     street_flat = np.zeros(shape, dtype=bool)
+    # Every road's driven width, laid or not (#375: the cut round a bridge
+    # deck keeps off a road where the bed fades out by the water too).
+    core = np.zeros(shape, dtype=bool) if bridges else None
     touched = np.zeros(shape, dtype=bool)
     lines_of = {
         id(feature): runs
@@ -1243,6 +1246,8 @@ def build_road_bed(
                 (flat_half + shoulder - dist) / shoulder, 0.0, 1.0,
             ).astype(np.float32)
             level = strength >= 1.0
+            if core is not None:
+                core[rr[dist <= flat_half], cc[dist <= flat_half]] = True
             if lay is not None:
                 held = lay[rr, cc]
                 strength *= held
@@ -1284,7 +1289,7 @@ def build_road_bed(
         # buildings' plots beside a deck are left as they are.
         from services.road_bridges import cut_under_decks
 
-        beds = flat | (rail_cells["flat"] if rail_cells is not None else False)
+        beds = flat | core | (rail_cells["flat"] if rail_cells is not None else False)
         if apron is not None:
             beds = beds | apron
         bridge_stats.update(cut_under_decks(result, bridges, beds, size))

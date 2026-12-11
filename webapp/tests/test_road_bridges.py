@@ -495,6 +495,58 @@ class TestSeating:
         far = r > 60.0
         assert np.array_equal(bedded[far], uncut[far])
 
+    def test_a_bank_road_by_a_deck_keeps_its_ground(self, transformer, monkeypatch):
+        """A road along the river bank, under the deck, on high ground: its
+        bed fades out by the water, but it is a road all the same, and the
+        cut round the deck leaves it at its height."""
+        import services.road_bridges as rb
+
+        roads, plans, plan = self._cut_plan(transformer)
+        water = _water_mask("river")
+        x, z = _grid()
+        # A point on the deck's axis on land, 3 m from the water.
+        run = shapely.LineString(plan.joints)
+        bank = None
+        for t in np.arange(0.0, run.length, 0.5):
+            q = np.array(run.interpolate(t).coords[0])
+            r0, c0 = int(round((N - 1) - q[1] / CELL)), int(round(q[0] / CELL))
+            if water[r0, c0]:
+                bank = np.array(run.interpolate(max(t - 3.0, 0.0)).coords[0])
+                break
+        assert bank is not None
+        u = plan.joints[-1] - plan.joints[0]
+        u = u / np.hypot(*u)
+        n = np.array([-u[1], u[0]])
+        way = next(f for f in roads["features"] if f["properties"]["osm_id"] == 100321030)
+        road = {**way, "properties": {**way["properties"], "osm_id": 8, "highway": "unclassified"},
+                "geometry": {"type": "LineString", "coordinates": [
+                    list(transformer.local_to_wgs84(*(bank + n * o))) for o in (-60.0, -30.0, 0.0, 30.0, 60.0)]}}
+        roads = {**roads, "features": roads["features"] + [road]}
+        plans, _ = plan_bridges(roads, transformer)
+        r = np.hypot(x - bank[0], z - bank[1])
+        ground = _ground("river") + np.where(water, 0.0, 9.0 * np.exp(-(r / 16.0) ** 2))
+        bedded, stats = build_road_bed(ground, roads, transformer, CELL, protect_mask=water, bridges=plans)
+        assert stats["bridges"]["cut_cells"] > 0                                # presence
+        monkeypatch.setattr(rb, "cut_under_decks", lambda *a, **k: {})
+        uncut, _ = build_road_bed(ground, roads, transformer, CELL, protect_mask=water, bridges=plans)
+        decks = shapely.union_all([shapely.LineString(p.joints).buffer(p.half_width_m + 2.0 * CELL, cap_style=2)
+                                   for p in plans if p.height_a is not None])
+        cut, kept = TerrainHeights(bedded, CELL), TerrainHeights(uncut, CELL)
+        checked, worst = 0, 0.0
+        for o in np.arange(-25.0, 25.0, 1.0):
+            q = bank + n * o
+            if decks.contains(shapely.Point(*q)):
+                continue
+            checked += 1
+            a = float(cut.at(np.array([q[0]]), np.array([q[1]]))[0])
+            b = float(kept.at(np.array([q[0]]), np.array([q[1]]))[0])
+            worst = max(worst, b - a)
+        assert checked > 10 and worst < 0.15, (checked, worst)
+        # And round the road the cut did reach (the test is not idle).
+        side = bank + n * 10.0 - u * 6.0
+        assert float(cut.at(np.array([side[0]]), np.array([side[1]]))[0]) < \
+            float(kept.at(np.array([side[0]]), np.array([side[1]]))[0]) - 0.3
+
     def test_the_cut_slopes_out_and_leaves_beds_and_far_ground(self, transformer):
         """The cut itself: 0.1 m under the drive surface under the deck, a
         1:1.5 slope up round it, nothing past the reach, no bed touched."""
@@ -509,7 +561,9 @@ class TestSeating:
         x, z = _grid()
         pts = shapely.points(x.ravel(), z.ravel())
         d = shapely.distance(shapely.LineString(plan.joints), pts).reshape(x.shape) - plan.half_width_m
-        beside = (d > 6.0) & (d < 8.0)
+        u0 = plan.joints[-1] - plan.joints[0]
+        left = (u0[0] * (z - plan.joints[0][1]) - u0[1] * (x - plan.joints[0][0])) > 0.0
+        beside = (d > 6.0) & (d < 8.0) & left                  # a road on one side
         beds[beside] = True
         out = ground.copy()
         got = cut_under_decks(out, [plan], beds, SIZE)
@@ -522,7 +576,7 @@ class TestSeating:
         assert np.array_equal(out[beside], ground[beside])                     # beds kept
         past = d > BRIDGE_CUT_REACH_M + 4.0
         assert np.array_equal(out[past], ground[past])                         # reach
-        ring = (d > 11.0) & (d < 13.0) & ~beds
+        ring = (d > 11.0) & (d < 13.0) & ~left
         assert ring.any()
         rise = out[ring] - (np.min(out[under]))
         # 1:1.5 from the footprint's edge, 1.5 cells out: the ring is at
@@ -536,14 +590,30 @@ class TestSeating:
         end, before = plan.joints[-1], plan.joints[-2]
         u = (end - before) / np.hypot(*(end - before))
         nrm = np.array([-u[1], u[0]])
+        if left[int(round((N - 1) - (end + nrm)[1] / CELL)), int(round((end + nrm)[0] / CELL))]:
+            nrm = -nrm                                          # the side with no road
         edge = plan.half_width_m + 1.5 * CELL
-        ahead = end + u * 6.0
+        ahead = end + u * 6.0 + nrm * 2.0
         aside = end - u * 3.0 + nrm * (edge + 6.0)
 
+        bare = ground.copy()
+        cut_under_decks(bare, [plan], np.zeros_like(beds), SIZE)              # no road round it
+
         def at(p):
-            return out[int(round((N - 1) - p[1] / CELL)), int(round(p[0] / CELL))]
+            return bare[int(round((N - 1) - p[1] / CELL)), int(round(p[0] / CELL))]
 
         assert at(ahead) > at(aside) + 3.0, (at(ahead), at(aside))
+        # Beside the road the cut keeps, an embankment down from its edge,
+        # not a cliff: 2-4 m out from it, no more than 1:1.5 below it.
+        outer = (d > 9.5) & (d < 12.0) & left & (d < BRIDGE_CUT_REACH_M)
+        assert outer.any()
+        from scipy import ndimage
+
+        to_bed = ndimage.distance_transform_edt(~beds) * CELL
+        below = top + 30.0 - out[outer]
+        assert (below <= to_bed[outer] / BRIDGE_CUT_SIDE_SLOPE + 0.01).all(), float(below.max())
+        inner = (d > 2.0) & (d < 4.5) & left
+        assert (out[inner] < ground[inner] - 1.0).all()                       # still cut there
 
     def test_the_plots_keep_off_the_decks(self, transformer):
         """The building plots levelled after the bed leave the cut alone."""

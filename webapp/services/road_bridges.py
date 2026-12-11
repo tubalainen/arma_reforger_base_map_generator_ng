@@ -695,20 +695,45 @@ def cut_under_decks(ground: np.ndarray, plans: list[BridgePlan], beds: np.ndarra
     building's plot (``beds``), which keep their height. Past a deck's end
     the slope rises ``BRIDGE_CUT_END_RISE`` m more per metre along the
     road: an approach higher than the deck's end (an end off the ground)
-    is not left on a ridge between cut ground. Only lowers. The approaches
+    is not left on a ridge between cut ground, and outside the decks the
+    cut stays above a 1 in ``BRIDGE_CUT_SIDE_SLOPE`` embankment down from
+    every kept bed and plot. Only lowers. The approaches
     meet the deck at its drive surface, so at a seated end the ground under
     it is never more than ``BRIDGE_GROUND_UNDER_DECK_M`` below the road it
     runs on to.
 
     Returns ``{"cut_cells", "max_cut_m"}``."""
+    from scipy import ndimage
+
     limit = np.full(ground.shape, np.inf, dtype=np.float32)
+    foot = np.zeros(ground.shape, dtype=bool)
     for plan, window, s, d, past in _deck_cells(plans, ground.shape, size, BRIDGE_CUT_REACH_M):
         cap = (plan.deck_y(s) - BRIDGE_GROUND_UNDER_DECK_M + d / BRIDGE_CUT_SIDE_SLOPE
                + past * BRIDGE_CUT_END_RISE)
-        apply = (d <= 0.0) | ((d <= BRIDGE_CUT_REACH_M) & ~beds[window])
+        apply = d <= BRIDGE_CUT_REACH_M
         part = limit[window]
         part[apply] = np.minimum(part[apply], cap[apply])
+        foot[window] |= d <= 0.0
     over = ground > limit
+    if over.any():
+        # Outside the decks a bed or a plot keeps its height, and is not
+        # left standing on a ridge: the cut stays above a 1 in
+        # BRIDGE_CUT_SIDE_SLOPE embankment down from its edge.
+        cell = size[0] / (ground.shape[1] - 1)
+        r = int(math.ceil(BRIDGE_CUT_REACH_M / cell))
+        rows, cols = np.nonzero(over)
+        r0, r1 = max(rows.min() - r, 0), min(rows.max() + r + 1, ground.shape[0])
+        c0, c1 = max(cols.min() - r, 0), min(cols.max() + r + 1, ground.shape[1])
+        box = (slice(r0, r1), slice(c0, c1))
+        src = np.where(beds[box], ground[box], -np.inf).astype(np.float32)
+        yy, xx = np.mgrid[-r:r + 1, -r:r + 1]
+        drop = (np.hypot(yy, xx) * cell / BRIDGE_CUT_SIDE_SLOPE).astype(np.float32)
+        drop[np.hypot(yy, xx) > r] = np.inf
+        floor = ndimage.grey_dilation(src, structure=-drop, mode="constant", cval=-np.inf)
+        sub = limit[box]
+        keep = ~foot[box]
+        sub[keep] = np.maximum(sub[keep], floor[keep])
+        over = ground > limit
     if not over.any():
         return {"cut_cells": 0, "max_cut_m": 0.0}
     cut = float(np.max(ground[over] - limit[over]))
