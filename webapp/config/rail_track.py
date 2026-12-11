@@ -217,6 +217,10 @@ RAIL_TRACK_MIN_LINE_M = 100.0
 # The first is the straight (main) leg, which is what ``RailPiece`` holds,
 # so a turnout chains and seats like a 25 m straight; the second is the
 # diverging leg: same start, its end 3.456 m to the side, 20 degrees off.
+# Measured in Workbench 1.9.0.42 (CreateEntity + GetBounds, 2026-12-11):
+# GenericEntity, absolute Y (no RELATIVE_Y), origin at the base; bounds
+# L x -8.005..4.747, R x -4.747..7.995, y -1.194..1.446, z -2.448..22.84
+# (L) / 22.88 (R). The diverging side reaches 8.0 m out (the sleepers).
 RAIL_TURNOUT_KEYS = {"L": "turnout_L", "R": "turnout_R"}
 RAIL_PIECES["turnout_L"] = _piece(
     "turnout_L", "railsN_turnout_L_new.et", "1BA87B43288CD0FC",

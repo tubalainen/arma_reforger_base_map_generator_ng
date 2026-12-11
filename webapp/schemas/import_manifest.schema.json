@@ -321,6 +321,7 @@
                 "offset_m": { "type": "object", "properties": { "median": { "type": ["number", "null"] }, "max": { "type": ["number", "null"] } }, "additionalProperties": false },
                 "switch_slide_m": { "type": "object", "properties": { "median": { "type": ["number", "null"] }, "max": { "type": ["number", "null"] } }, "additionalProperties": false },
                 "far_ends_open": { "type": "integer", "minimum": 0 },
+                "ends_at_road": { "type": "integer", "minimum": 0 },
                 "pieces_dropped": { "type": "integer", "minimum": 0 },
                 "not_laid": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
                 "crossovers": { "type": "integer", "minimum": 0 },
@@ -341,6 +342,7 @@
                       "x": { "type": "number" },
                       "z": { "type": "number" },
                       "far_end_open": { "type": "boolean" },
+                      "ends_at_road": { "type": "boolean" },
                       "line": { "type": "integer", "minimum": 0 }
                     },
                     "additionalProperties": false

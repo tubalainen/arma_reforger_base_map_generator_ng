@@ -9,8 +9,10 @@ on that bed. The mod's own generator is not used: it rebuilds its children
 greedily and lands metres off the line (RAILWAY_PLAN §3.1).
 
 * **Which lines.** ``railway=rail`` without ``service`` (rail_kind
-  ``line``), standard gauge. Yards, sidings, disused and abandoned lines,
-  light rail and narrow gauge keep the bed only.
+  ``line``), standard gauge. Disused and abandoned lines, light rail and
+  narrow gauge keep the bed only. A yard, siding or spur way that leaves a
+  main line gets a turnout there and a siding approximately on its line
+  (#360, "Turnouts and sidings" below); other yard track keeps the bed only.
 * **Chaining.** The main-line ways are joined into continuous lines and cut
   to the terrain. A beam search over the High set keeps the pieces on the
   line (strict joints: every piece starts exactly where the last one
@@ -1156,6 +1158,9 @@ _SIDING_TARGET_LEAD_M = 10.0   # the target runs straight on from the lead-out t
 _SIDING_TARGET_STEP_M = 5.0
 _SIDING_PROBE_M = 30.0         # how far along a branch its direction is read
 _LOOP_END_M = 2.0              # a branch whose far end lies this close to main track is a loop
+# A siding ends this far before a level crossing on its line (half a wide
+# road and a margin): a plain piece across a road would stand on it.
+_SIDING_ROAD_CLEAR_M = 6.0
 _SIDING_LEAD_WINDOW_M = 200.0  # the lead-out ends this far along the branch at most (switch slide + 64 m)
 
 
@@ -1325,12 +1330,13 @@ def _offsets(pieces, osm) -> list[float]:
 
 
 def lay_sidings(railways, transformer, lines: list[TrackLine], tracks: list[LineTrack],
-                size) -> tuple[list[SidingTrack], dict]:
+                size, crossings_wgs84=()) -> tuple[list[SidingTrack], dict]:
     """Turnouts on the laid main lines and a siding from each, for every OSM
     yard, siding or spur way that leaves a main line (#360). The main
     tracks' straight runs are put in a new order where a turnout goes (their
     ends do not move). Returns ``(sidings, stats)``; ``stats["not_laid"]``
-    counts every branch left without track, by reason."""
+    counts every branch left without track, by reason. A siding ends before
+    its first level crossing: a plain piece must not lie across a road."""
     import numpy as np
     from shapely.geometry import Point
     from shapely.ops import unary_union
@@ -1357,6 +1363,7 @@ def lay_sidings(railways, transformer, lines: list[TrackLine], tracks: list[Line
         stats["not_laid"][reason] = stats["not_laid"].get(reason, 0) + 1
 
     main_geoms = [_geom(t.pieces) for t in tracks]
+    roads = unary_union([Point(transformer.wgs84_to_local(lon, lat)) for lon, lat in crossings_wgs84 or ()])
     for osm in branches:
         laid_all = unary_union([g for g in main_geoms if g is not None] + [_geom(sd.pieces) for sd in sidings
                                                                            if sd.pieces])
@@ -1431,6 +1438,8 @@ def lay_sidings(railways, transformer, lines: list[TrackLine], tracks: list[Line
                 continue
             if not others.is_empty and others.distance(lead_geom) < RAIL_TRACK_MIN_SPACING_M:
                 continue
+            if not roads.is_empty and roads.distance(lead_geom) < _SIDING_ROAD_CLEAR_M:
+                continue
             blocked_all = False
             # The siding beyond: the OSM branch pushed out to a legal spacing.
             target = _target(osm, lend, h_e, laid_all, (nx, nz))
@@ -1440,10 +1449,13 @@ def lay_sidings(railways, transformer, lines: list[TrackLine], tracks: list[Line
             # Cut the chain at the first piece that comes too close to other
             # track or lies too far from its OSM line. (Off its target by
             # more than twice the chain limit it was never laid.)
-            kept = []
+            kept, at_road = [], False
             for p in chain:
                 if laid_all.distance(_geom([p])) < RAIL_TRACK_MIN_SPACING_M - 1e-6:
                     break
+                if not roads.is_empty and roads.distance(_geom([p])) < _SIDING_ROAD_CLEAR_M:
+                    at_road = True
+                    break       # a road crosses here: the siding ends before it
                 if max(_offsets([p], osm)) > RAIL_SIDING_MAX_OFFSET_M:
                     break
                 kept.append(p)
@@ -1454,13 +1466,13 @@ def lay_sidings(railways, transformer, lines: list[TrackLine], tracks: list[Line
                 continue        # the lead-out itself runs off (a spur leaving at a wide angle)
             score = (float(np.median(offs)), -n_ret)
             if best_try is None or score < best_try[0]:
-                best_try = (score, lead, kept)
+                best_try = (score, lead, kept, at_road)
             if max(offs) <= RAIL_SIDING_SPACING_M:
                 break           # close enough: a sharper lead-out cannot do much better
         if best_try is None:
             fail("blocked" if blocked_all else "cannot_follow")
             continue
-        _, lead, kept = best_try
+        _, lead, kept, at_road = best_try
         # Commit: the main run in its new order, the turnout in it.
         a, b = run
         new, pos, heading = [], track.pieces[a].start, run_heading
@@ -1492,6 +1504,7 @@ def lay_sidings(railways, transformer, lines: list[TrackLine], tracks: list[Line
             # A passing loop: the far end joins a main line too. Only the near
             # end gets a turnout; the far end stops short of the main track.
             "far_end_open": any(g is not None and g.distance(far) <= _LOOP_END_M for g in main_geoms),
+            "ends_at_road": at_road,
         }
         sidings.append(SidingTrack(pieces, [], osm.length, parent=ti, switch_piece=switch_piece,
                                    osm=osm, record=record))
@@ -1523,6 +1536,8 @@ def _seat_sidings(sidings: list[SidingTrack], entities: list[dict], heights, bou
     """Make the seated placeholder straights turnouts, and seat each siding
     from its turnout's diverging leg. A siding whose turnout was not written
     is not written either; a siding ends at its first piece not written."""
+    import numpy as np
+
     out: list[dict] = []
     seat_stats: dict = {}
     records = []
@@ -1533,7 +1548,8 @@ def _seat_sidings(sidings: list[SidingTrack], entities: list[dict], heights, bou
         if e is None:
             stats["not_laid"]["switch_not_written"] = stats["not_laid"].get("switch_not_written", 0) + 1
             continue
-        dend, _ = _turnout_pose(e)
+        turnout = dict(e)
+        dend, _ = _turnout_pose(turnout)
         ents, st = seat([sd], heights, bounds, line0=li, start3={li: dend})
         for key, v in st.items():
             seat_stats[key] = max(seat_stats.get(key, 0), v) if key.endswith("_m") else seat_stats.get(key, 0) + v
@@ -1545,8 +1561,21 @@ def _seat_sidings(sidings: list[SidingTrack], entities: list[dict], heights, bou
             x["siding"] = k
             kept.append(x)
             at = x["end3"]
+        if not kept:
+            # Nothing of the siding stands: the placeholder stays a plain
+            # straight on the main line, and the branch is a gap.
+            stats["not_laid"]["off_ground"] = stats["not_laid"].get("off_ground", 0) + 1
+            e.pop("switch", None)
+            e.pop("switch_reversed", None)
+            continue
+        e.update(turnout)
         out.extend(kept)
         rec = dict(sd.record)
+        # How far the pieces written lie from the OSM line (the ground may
+        # have ended the siding early): they are the planned ones, in order.
+        offs = _offsets(sd.pieces[:len(kept)], sd.osm)
+        rec["offset_median_m"] = round(float(np.median(offs)), 2)
+        rec["offset_max_m"] = round(float(np.max(offs)), 2)
         rec["pieces"] = len(kept) + 1
         # Pieces the ground took off (too steep, off the ground or terrain):
         # the siding ends before the first of them.
@@ -1586,6 +1615,7 @@ def _siding_summary(stats: dict) -> dict:
             "max": round(float(max(slide)), 1) if slide else None,
         },
         "far_ends_open": sum(1 for r in recs if r.get("far_end_open")),
+        "ends_at_road": sum(1 for r in recs if r.get("ends_at_road")),
         "pieces_dropped": sum(int(r.get("pieces_dropped") or 0) for r in recs),
         "not_laid": dict(sorted((stats.get("not_laid") or {}).items())),
         "crossovers": int((stats.get("skipped") or {}).get("crossover") or 0),
@@ -1609,12 +1639,13 @@ def plan_track(railways, transformer, crossings_wgs84, heights, bounds) -> dict:
     underpasses = sum(add_underpasses(tl, heights) for tl in lines) if heights is not None else 0
     tracks = [chain_line(tl) for tl in lines]
     doubled = drop_double_track(tracks)
-    sidings, siding_stats = lay_sidings(railways, transformer, lines, tracks, bounds)
+    sidings, siding_stats = lay_sidings(railways, transformer, lines, tracks, bounds, crossings_wgs84)
     entities, seat_stats = seat(tracks, heights, bounds) if heights is not None else ([], {})
     if heights is not None and sidings:
         siding_entities, siding_stats = _seat_sidings(sidings, entities, heights, bounds, len(tracks), siding_stats)
-        for k, v in siding_stats.pop("seat", {}).items():
-            seat_stats[k] = (max if k.endswith("_m") else (lambda x, y: x + y))(seat_stats.get(k, 0), v)
+        # The main-line seat figures stay the main lines' own: what the
+        # ground took off a siding is its record's ``pieces_dropped``.
+        siding_stats.pop("seat", None)
         entities = entities + siding_entities
     portals, portal_stats = tunnel_portals(lines, entities, heights, bounds) if heights is not None else ([], {})
     if not entities and portals:

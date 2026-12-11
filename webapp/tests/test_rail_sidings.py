@@ -178,6 +178,100 @@ def _local(transformer, feature):
     return [transformer.wgs84_to_local(lon, lat) for lon, lat in feature["geometry"]["coordinates"]]
 
 
+class TestTheGroundAndRoads:
+    def test_a_siding_ends_before_a_road_across_it(self, transformer):
+        """A road crosses the yard track 300 m past the junction: the plain
+        pieces carry no road plates, so the siding stops short of it."""
+        from shapely.geometry import LineString, Point
+
+        crossing = list(transformer.local_to_wgs84(900.0, MAIN_Z + 4.5))
+        free = _plan(transformer, _straight(transformer), _branch(transformer))
+        out = _plan(transformer, _straight(transformer), _branch(transformer), crossings=[crossing])
+        # Presence first: without the road the siding runs past x 900.
+        assert max(max(e["start3"][0], e["end3"][0]) for e in _sidings(free)) > 950.0
+        assert free["summary"]["sidings"]["ends_at_road"] == 0
+        siding = _sidings(out)
+        assert siding and len(_turnouts(out)) == 1
+        road = Point(900.0, MAIN_Z + 4.5)
+        for e in siding:
+            seg = LineString([(e["start3"][0], e["start3"][2]), (e["end3"][0], e["end3"][2])])
+            assert seg.distance(road) >= rt._SIDING_ROAD_CLEAR_M - 1e-6
+        assert max(max(e["start3"][0], e["end3"][0]) for e in siding) < 900.0
+        s = out["summary"]["sidings"]
+        assert s["ends_at_road"] == 1 and s["records"][0]["ends_at_road"] is True
+
+    def test_a_road_on_the_lead_out_lays_no_turnout_there(self, transformer):
+        crossing = list(transformer.local_to_wgs84(640.0, MAIN_Z + 6.0))
+        out = _plan(transformer, _straight(transformer), _branch(transformer), crossings=[crossing])
+        assert not _turnouts(out) and not _sidings(out)
+        assert sum(out["summary"]["sidings"]["not_laid"].values()) == 1
+
+    def test_a_siding_the_ground_takes_whole_is_a_gap(self, transformer, monkeypatch):
+        """When seating drops every siding piece, no turnout is written (the
+        placeholder stays a plain straight) and the branch counts as not laid."""
+        real = rt.seat
+
+        def no_siding(tracks, heights, bounds, line0=0, start3=None):
+            if line0:
+                return [], {}
+            return real(tracks, heights, bounds, line0=line0, start3=start3)
+
+        monkeypatch.setattr(rt, "seat", no_siding)
+        out = _plan(transformer, _straight(transformer), _branch(transformer))
+        assert out["entities"]
+        assert not _turnouts(out) and not _sidings(out)
+        assert not any("switch" in e for e in out["entities"])
+        s = out["summary"]["sidings"]
+        assert s["laid"] == 0 and s["turnouts"] == 0
+        assert s["not_laid"] == {"off_ground": 1}
+        assert out["summary"]["gaps"]["siding_off_ground"] == 1
+
+    def test_offsets_are_of_the_pieces_written(self, transformer, monkeypatch):
+        """The ground ends a siding early: its offsets are re-measured over
+        the pieces that stand, not the planned ones."""
+        real = rt.seat
+
+        def short(tracks, heights, bounds, line0=0, start3=None):
+            ents, st = real(tracks, heights, bounds, line0=line0, start3=start3)
+            return (ents[:3] if line0 else ents), st
+
+        whole = _plan(transformer, _straight(transformer), _branch(transformer))
+        monkeypatch.setattr(rt, "seat", short)
+        out = _plan(transformer, _straight(transformer), _branch(transformer))
+        rec = out["summary"]["sidings"]["records"][0]
+        assert rec["pieces"] == 4 and rec["pieces_dropped"] > 0
+        from shapely.geometry import LineString, Point
+
+        osm = LineString(_local(transformer, _branch(transformer)))
+        ends = [osm.distance(Point(e["end3"][0], e["end3"][2])) for e in _sidings(out)]
+        # The lead-out lies further out than the siding beyond it: measured
+        # over the written pieces only, the median is the lead-out's.
+        assert rec["offset_median_m"] > whole["summary"]["sidings"]["records"][0]["offset_median_m"] + 0.5
+        assert min(ends) - 0.05 <= rec["offset_median_m"] <= max(ends) + 0.05
+
+
+class TestOtherTrack:
+    def test_a_siding_stops_short_of_another_line(self, transformer):
+        """A second line starts 10 m north of the main line, across the
+        yard track: the siding ends before it comes within the spacing."""
+        from shapely.geometry import LineString
+        from shapely.ops import unary_union
+
+        other = _rail(transformer, [(1000.0, 1010.0), (1000.0, 1610.0)])
+        out = _plan(transformer, _straight(transformer), other, _branch(transformer))
+        siding, turnouts = _sidings(out), _turnouts(out)
+        assert len(turnouts) == 1 and len(siding) >= 5
+
+        def seg(e):
+            return LineString([(e["start3"][0], e["start3"][2]), (e["end3"][0], e["end3"][2])])
+
+        parent = turnouts[0]["line"]
+        others = [e for e in out["entities"] if "siding" not in e and e["line"] != parent]
+        assert others
+        far = unary_union([seg(e) for e in others])
+        assert min(far.distance(seg(e)) for e in siding) >= RAIL_TRACK_MIN_SPACING_M - 1e-6
+
+
 class TestNotLaidIsCounted:
     def test_a_short_branch_is_a_gap(self, transformer):
         out = _plan(transformer, _straight(transformer), _branch(transformer, length=40.0))

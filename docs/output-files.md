@@ -109,7 +109,8 @@ already knows. Notes for anyone writing such a tool:
   OSM line, moved sideways where the pieces cannot follow it (the owner's "approximate sidings").
   It gives turnouts and sidings laid, their km, `offset_m` (median and largest distance of the
   sidings from their OSM lines), `switch_slide_m` (how far a turnout moved along the main line),
-  `not_laid` (each branch left without track, by reason) and `records`, one per siding. `chain`
+  `not_laid` (each branch left without track, by reason), `ends_at_road` (sidings that stop
+  before a level crossing: plain pieces carry no road plates) and `records`, one per siding. `chain`
   entries of siding pieces carry `siding`. `railways.disused_ruins` counts the ruined base-game track pieces
   (`RailwayTrackRuin_01_20m`) laid on disused lines, with or without the track switch: they need
   no mod. #357: `level_crossings.laid` counts the road crossings that lie on a crossing piece

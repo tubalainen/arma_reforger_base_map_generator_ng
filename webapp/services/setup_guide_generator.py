@@ -1769,6 +1769,11 @@ with one of Bohemia's `PG_PowerLine_*` generators
                     f"{sidings['far_ends_open']} passing loop(s) get a turnout at one end only; the "
                     "other end stops short of the main line."
                 )
+            if sidings.get("ends_at_road"):
+                parts.append(
+                    f"{sidings['ends_at_road']} siding(s) end before a road that crosses them: "
+                    "the plain pieces have no road plates."
+                )
         not_laid = sum((sidings.get("not_laid") or {}).values())
         rest = "Abandoned lines keep the bed only. " if ruins else "Disused and abandoned lines keep the bed only. "
         if not_laid:

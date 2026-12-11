@@ -849,6 +849,7 @@ def rail_track_gap_log(track: dict) -> str:
         "siding_blocked": "yard branch(es) with no room beside other track",
         "siding_cannot_follow": "yard branch(es) leaving at an angle the turnout cannot follow",
         "siding_switch_not_written": "yard branch(es) whose turnout piece was dropped",
+        "siding_off_ground": "yard branch(es) whose siding pieces the ground took off",
         "siding_no_main_track": "yard branch(es) on a map with no main-line track",
     }
     parts = [f"{n} {reasons.get(k, k)}" for k, n in sorted((track.get("gaps") or {}).items()) if n]
