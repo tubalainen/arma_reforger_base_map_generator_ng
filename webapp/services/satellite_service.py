@@ -477,7 +477,8 @@ async def fetch_satellite_imagery(
     For Swedish maps, tries Lantmäteriet STAC Bild first (2007–2025 COG
     orthophotos at 0.16 m/px via HTTP range requests), then falls back to the
     legacy WMS 2005 colour layer, and finally to Sentinel-2 Cloudless (10 m).
-    All other countries use Sentinel-2 directly.
+    Finnish maps use the Maanmittauslaitos orthophoto WMTS (0.5–1 m, #394), its gaps
+    filled from Sentinel-2. All other countries use Sentinel-2 directly.
 
     A STAC Bild mosaic with catalogue gaps (open water, outside Sweden) is
     kept and its gaps filled from the WMS 2005 layer or Sentinel-2; the
@@ -582,6 +583,32 @@ async def fetch_satellite_imagery(
             logger.warning("Falling back to Sentinel-2 Cloudless")
             if job:
                 job.add_log("Lantmäteriet orthophoto error, falling back to Sentinel-2...", "warning")
+
+    if country_codes and "FI" in country_codes and "SE" not in country_codes:
+        # Finland: the Maanmittauslaitos orthophoto (#394, G4a), gaps from Sentinel-2.
+        from services.mml_orthophoto import fetch_mml_orthophoto
+
+        mml_outcome: dict = {}
+
+        async def sentinel_fill(box, w, h):
+            return await fetch_sentinel2_cloudless(box, w, h)
+
+        mml_img = await fetch_mml_orthophoto(
+            bbox_wgs84, width, height, job, fill_source=sentinel_fill, outcome=mml_outcome,
+        )
+        if mml_img:
+            # "NLS" makes the setup guide add the NLS open-data attribution.
+            source = "NLS Finland (Maanmittauslaitos) orthophoto"
+            if mml_outcome.get("filled"):
+                source += ", gaps filled from Sentinel-2 Cloudless (EOX)"
+            return mml_img, source
+        if mml_outcome.get("failed"):
+            data = await fetch_sentinel2_cloudless(bbox_wgs84, width, height)
+            if data:
+                from services.degraded_run import mark
+
+                mark(job, "satellite_fallback_mml", source="Sentinel-2 Cloudless (EOX)")
+            return data, "Sentinel-2 Cloudless (EOX)"
 
     if job:
         job.add_log(f"Downloading Sentinel-2 Cloudless imagery ({width}×{height})...")
