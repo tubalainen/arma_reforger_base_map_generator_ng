@@ -488,7 +488,7 @@ class SetupGuideGenerator:
             material = SURFACE_MATERIAL_MAP.get(surface_name, "Unknown.emat")
             material_short = material.split("/")[-1]
             pct = self.coverage_per_surface.get(surface_name, {}).get("percentage", "?")
-            mark = " *(default — Fill surface layer)*" if surface_name == self.recommended_default else ""
+            mark = " *(base layer — Fill Surface Layer (clear others))*" if surface_name == self.recommended_default else ""
             mat_rows.append(
                 f"| `Sourcefiles/surface_{surface_name}.png` | `{material_short}` | {pct}%{mark} |"
             )
@@ -564,7 +564,7 @@ Skipping either has been the documented root cause of NVTT crashes on reopen / f
 |-------------|-----------------------|----------|
 {mat_table}
 
-Import order is in `surface_assignments.json` (`surface_import_order`). Per Atlas 2, dirt-type surfaces are imported **before** grass-type surfaces. Apply masks via right-click on the material in the Paint panel → *Priority Surface Mask Import…*. For the default layer use *Fill surface layer* on the `.emat` in the Resource Browser — never *Change layer's material…* on the default layer (NVTT crash trigger, issue #151).
+Import order is in `surface_assignments.json` (`surface_import_order`). Per Atlas 2, dirt-type surfaces are imported **before** grass-type surfaces. Add each material by dragging its `.emat` from the Resource Browser into the Paint tab's surface layer list, then apply its mask via right-click on that layer → *Priority Surface Mask Import from...*. For the base surface, right-click its layer → *Fill Surface Layer (clear others)* — never *Change Layer's Material...* on the default layer (NVTT crash trigger, issue #151).
 
 ### Roads
 
@@ -600,7 +600,7 @@ Import order is in `surface_assignments.json` (`surface_import_order`). Per Atla
 ### Gotchas worth re-reading
 
 - **Do not put the project inside OneDrive** — it fails to load.
-- **Do not use *Change layer's material…* on the default surface layer** — NVTT crash on save/reopen (issue #151). Use *Fill surface layer* on the `.emat` in the Resource Browser.
+- **Do not use *Change Layer's Material...* on the default surface layer** — NVTT crash on save/reopen (issue #151). Drag the `.emat` into the surface layer list and use *Fill Surface Layer (clear others)* on that layer.
 - **Do not enable *Resample heights*** on `.asc` import — the default Lowest/Highest fields rescale the map to a 0–1 m strip and have crashed Workbench on reopen (issue #120).
 - **`File > Save World`, not the Terrain Tool's Save button** — the latter only writes `.terr` and leaves the world unpersisted.
 - **Block saturation**: if any block exceeds 5 surfaces, *Info & Diags* → Ctrl+X in the viewport shows red 3×3 indicators. Use *Merge* to reduce. Current violations: **{block_violations} / {total_blocks}**.
@@ -659,7 +659,7 @@ If anything in this section is unclear, the step-by-step phases below have the l
 2. **Add project** in Workbench launcher → `{self.map_name}\\addon.gproj` → open `{self.map_name}.ent`
 3. **Create terrain** (right-click **Terrain** in hierarchy): grid `{self.face_x}×{self.face_z}`{'' if self.is_square else ' (turn off the width/height sync button first — this terrain is rectangular)'}, cell `{cell_size}m`, height scale `{height_scale:.6g}` (default)
 4. **Import heightmap**: `Sourcefiles/heightmap.asc` — ✓ Invert Z axis, ✗ Resample heights, leave Disable blocks under height → **OK** → **Nonundoable action** (if asked): **Yes** → **Generate Normal/Vegetation Map** opens by itself: **OK** → **File > Save World** → reopen
-5. **Paint surfaces** (Terrain Tool → Paint tab): for each surface, right-click the `.emat` in the Resource Browser → **Fill surface layer** → right-click surface in panel → **Priority Surface Mask Import** → pick `Sourcefiles/surface_<name>.png`
+5. **Paint surfaces** (Terrain Tool → Paint tab): drag each surface's `.emat` from the Resource Browser into the surface layer list; right-click the base surface's layer → **Fill Surface Layer (clear others)**; for every other surface right-click its layer → **Priority Surface Mask Import from...** → pick `Sourcefiles/surface_<name>.png`
 6. **Import satellite**: `Sourcefiles/satellite_map.png` — turn **off** Linear Color Space → **File > Save World** → reopen
 7. **Roads**: {self._roads_overview_line()}
 8. **Play**: save, open `Worlds/{SCENARIO_WORLD_PREFIX}{self.map_name}.ent` (the Game Master scenario), press F5
@@ -919,13 +919,14 @@ We'll import pre-generated surface masks to paint it with realistic materials.
 
 The default surface covers 100% of your terrain as the base layer.
 
-> ⚠️ **Do NOT use "Change layer's material..." on the first (default) layer.** That action
-> has triggered Workbench NVTT crashes on multiple reports. Use **Fill surface layer** instead:
+> ⚠️ **Do NOT use "Change Layer's Material..." on the first (default) layer.** That action
+> has triggered Workbench NVTT crashes on multiple reports. Add the material as its own layer and fill it instead:
 
 1. In the **Resource Browser**, navigate to `ArmaReforger/Terrains/Common/Surfaces/`
 2. Find **`{self.default_material.split("/")[-1]}`** (search by name if needed)
-3. Right-click it → **Fill surface layer**
-4. The default layer now shows the correct material — no dialog interaction needed
+3. Drag it into the Paint tab's surface layer list: it appears as a new layer below **default**
+4. Right-click that new layer → **Fill Surface Layer (clear others)**
+5. If Workbench first asks to **Init Surface Map** (a terrain that was never painted), confirm it
 
 > **Why {self.recommended_default}?** Your terrain is {self.coverage_per_surface.get(self.recommended_default, {}).get('percentage', 'N/A')}% {self.recommended_default},
 > making it the optimal default surface."""]
@@ -1006,7 +1007,7 @@ Import masks in this specific order (most specific surfaces first).
 #### Step 3.4.{i}: Import {surface_name.replace('_', ' ').title()} ({self._coverage_label(surface_name)})
 
 1. In the Paint tab, right-click **{material_short}** in the surface list
-2. Select **Priority Surface Mask Import...**
+2. Select **Priority Surface Mask Import from...**
 3. Navigate to: `{self.map_name}/Sourcefiles/surface_{surface_name}.png`
 4. Click **Open** — the mask will be applied
 5. Verify: {verification}""")
@@ -2625,8 +2626,8 @@ Fix:
 2. In the Resource Browser, confirm every material listed in your Paint panel exists under
    `ArmaReforger/Terrains/Common/Surfaces/`
 3. Remove any unrecognised materials from the Paint panel before saving
-4. Use **Fill surface layer** (right-click `.emat` in Resource Browser) rather than
-   "Change layer's material..." on the default layer — the latter has been a crash trigger
+4. Use **Fill Surface Layer (clear others)** on a layer you dragged in, rather than
+   "Change Layer's Material..." on the default layer — the latter has been a crash trigger
 
 If the world will not open at all, restore from a backup before the surface painting
 step, or regenerate the map and follow the updated Step 3.2 instructions.
@@ -2696,7 +2697,7 @@ changes, which is a separate hazard documented in Step 2.2.
 - Did you import in the correct order? (rock -> forest -> asphalt -> sand/dirt)
 - Did you **Save** after importing all masks?
 - Check the **Info & Diags** tab for block saturation issues
-- Try re-importing: right-click surface > Priority Surface Mask Import
+- Try re-importing: right-click surface > Priority Surface Mask Import from...
 
 ### Blocky artifacts on terrain
 - Check block saturation: Info & Diags > Ctrl+X in viewport
