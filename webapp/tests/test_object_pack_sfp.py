@@ -208,7 +208,8 @@ def test_the_pack_changes_houses_and_barns_and_nothing_else():
                 assert packed in PACK_PATHS
     assert changed == {"Building_House", "Building_Residential",
                        "Building_Generic", "Building_Barn",
-                       "Building_Farmhouse"}                 # #388
+                       "Building_Farmhouse",                 # #388
+                       "Building_Outbuilding"}               # #397: red barn on top
     # A church, a shop, an office, a garage, a shed, an apartment block:
     # Everon's on every map, with or without the pack.
     assert same - changed == set(CATEGORIES) - changed

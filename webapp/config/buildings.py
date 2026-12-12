@@ -699,6 +699,54 @@ def small_public_fallback(category: str, footprint_bbox_m2: float) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Outbuildings (issue #397)
+# ---------------------------------------------------------------------------
+# Lantmäteriet's register says which Swedish buildings are outbuildings
+# (Komplementbyggnad: 76 622 of Uppsala's 129 568, median 30 m², p90 119 m²),
+# farm buildings (Ekonomibyggnad, median 243 m²) and other small structures
+# (Övrig byggnad, median 19 m²). On the generic ladder a 60 m² outbuilding is
+# a cottage; the owner chose 2026-12-12 that an outbuilding never becomes a
+# house: shed | garage | barn, then the large stock, by size. All rows below
+# were already measured (#214); nothing new is catalogued.
+#   cuts: sqrt(9.6 * 57.4) = 23 m² | sqrt(57.4 * 129.8) = 86 m² |
+#         sqrt(129.8 * 912.6) = 344 m² up to the large stock.
+_GARAGE = KNOWN_BUILDING_PREFABS["Building_Garage"]
+_BARN = KNOWN_BUILDING_PREFABS["Building_Barn"]
+KNOWN_BUILDING_PREFABS["Building_Outbuilding"] = _GARAGE
+# Lantmäteriet's Komplementbyggnad, Ekonomibyggnad and Övrig byggnad map to
+# this value (config.lm_buildings); OSM itself has building=outbuilding too.
+BUILDING_TYPE_CATEGORY["outbuilding"] = "Building_Outbuilding"
+
+# Lantmäteriet's Verksamhet (business) and Industri buildings have one prefab
+# each, the shop (483 m² box) and the office (255 m²), but range from sheds to
+# warehouses: in Uppsala ~40 % are under half the prefab's box and ~25 % over
+# 1 000 m². The owner chose 2026-12-12: under half the box the generic ladder,
+# over twice the box the large stock (hall or cowshed by shape, via the
+# generic ladder's top rung), the shop or office between. Swedish (LM)
+# buildings only: an OSM-tagged shop elsewhere keeps the old rule.
+LM_SIZE_FALLBACK_CATEGORIES = frozenset({"Building_Commercial", "Building_Industrial"})
+LM_SIZE_FALLBACK_SMALL_SHARE = 0.5
+LM_SIZE_FALLBACK_LARGE_SHARE = 2.0
+
+
+def lm_size_fallback(category: str, footprint_bbox_m2: float) -> str:
+    """``category``, or ``Building_Generic`` for an LM business/industrial
+    building under half or over twice its prefab's box (#397). Generic's
+    ladder then picks a small building, or the large stock for a big one.
+    An unknown size (0) keeps the category."""
+    if category not in LM_SIZE_FALLBACK_CATEGORIES or not footprint_bbox_m2:
+        return category
+    width, depth = BUILDING_PREFAB_FOOTPRINT_M[KNOWN_BUILDING_PREFABS[category]]
+    box = width * depth
+    if (footprint_bbox_m2 < LM_SIZE_FALLBACK_SMALL_SHARE * box
+            or footprint_bbox_m2 > LM_SIZE_FALLBACK_LARGE_SHARE * box):
+        return "Building_Generic"
+    return category
+BUILDING_SIZE_CLASSES["Building_Outbuilding"] = (_SHED, _GARAGE, _BARN)
+BUILDING_LARGE_STOCK["Building_Outbuilding"] = BUILDING_LARGE_STOCK["Building_Generic"]
+
+
+# ---------------------------------------------------------------------------
 # Object pack: SFP Objects (issue #309)
 # ---------------------------------------------------------------------------
 # Swedish houses and a barn from the Workshop addon SFP Objects
@@ -817,6 +865,10 @@ PACK_BUILDING_SIZE_CLASSES: dict[str, dict[str, tuple[str, ...]]] = {
 PACK_BUILDING_LARGE_STOCK: dict[str, dict[str, tuple[str, ...]]] = {
     "sfp_objects": {
         "Building_Generic": (
+            _SFP_BARN, _COWSHED_SHORT, _FACTORY_HALL, _COWSHED_LONG,
+        ),
+        # #397: a large outbuilding on a pack map is led by the red barn too.
+        "Building_Outbuilding": (
             _SFP_BARN, _COWSHED_SHORT, _FACTORY_HALL, _COWSHED_LONG,
         ),
     },

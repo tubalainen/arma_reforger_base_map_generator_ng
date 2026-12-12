@@ -165,7 +165,9 @@ class TestOnlyGenericBuildings:
         assert got[293020]["enfusion_prefab"] == expected
 
     def test_large_stock_tops_only_the_generic_ladder(self):
-        assert set(BUILDING_LARGE_STOCK) == {"Building_Generic"}
+        # #397: Lantmäteriet's outbuildings top their ladder with the same
+        # large stock; a tagged house, barn or church still does not get it.
+        assert set(BUILDING_LARGE_STOCK) == {"Building_Generic", "Building_Outbuilding"}
 
 
 class TestLargeStockCatalogue:

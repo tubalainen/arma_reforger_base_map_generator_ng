@@ -39,17 +39,21 @@ logger = logging.getLogger(__name__)
 # `building=*` values that say nothing about the building. A building with a
 # real type or a name is kept before one of these.
 _UNTYPED = frozenset({"yes", "roof", "service", "construction", ""})
+# Outbuildings (#397: every Swedish shed and garage is typed by Lantmäteriet)
+# come after every other typed building: a garage must not push the house it
+# stands next to off the map because its footprint is larger.
+_SECONDARY = frozenset({"outbuilding", "shed", "garage", "garages", "farm_auxiliary"})
 
 
 def _precedence(building: dict) -> tuple:
-    """Sort key: tagged or named first, then the larger OSM footprint, then
-    the OSM id, so a map is the same every run."""
-    untyped = (
-        str(building.get("building_type") or "") in _UNTYPED
-        and not building.get("name")
-    )
+    """Sort key: tagged or named first (outbuildings last among them), then
+    the larger OSM footprint, then the OSM id, so a map is the same every
+    run."""
+    kind = str(building.get("building_type") or "")
+    untyped = kind in _UNTYPED and not building.get("name")
+    secondary = kind in _SECONDARY
     area = building.get("footprint_area_m2") or 0.0
-    return (untyped, -float(area), str(building.get("osm_id") or ""))
+    return (untyped, secondary, -float(area), str(building.get("osm_id") or ""))
 
 
 def resolve_building_overlaps(

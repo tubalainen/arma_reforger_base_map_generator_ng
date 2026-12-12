@@ -57,6 +57,9 @@ BUILDING_SIZE_CLASS_TAGS = {
     "Building_House": "`house` / `detached`",
     "Building_Residential": "`residential`",
     "Building_Generic": "`yes` (no detail)",
+    # #397: Lantmäteriet's outbuildings, farm buildings and other small
+    # structures on Swedish maps.
+    "Building_Outbuilding": "`outbuilding` (Sweden: Lantmäteriet outbuildings)",
 }
 
 
@@ -575,7 +578,7 @@ Import order is in `surface_assignments.json` (`surface_import_order`). Per Atla
 
 {self._vegetation_quick_line()}
 - `water.layer` — closed splines for lakes (`Lake_<name|quadrant>_NNN`), open splines for rivers. Drag a `LG_*.et` (lakes) / `R_RiverMedium_01.et` (rivers) per spline, or populate `webapp/config/lakes.py::KNOWN_LAKE_PREFABS`.
-- `buildings.layer` — every OSM building footprint is **already placed** as a stock Reforger prefab (`House_Village_E_1I01`, `ChurchSmall_E_01`, etc.). Buildings whose centroid landed on an asphalt road have been dropped (L12 de-conflict). Override per-category in `webapp/config/buildings.py::KNOWN_BUILDING_PREFABS`.
+- `buildings.layer` — every building footprint (OpenStreetMap; in Sweden Lantmäteriet Byggnader) is **already placed** as a stock Reforger prefab (`House_Village_E_1I01`, `ChurchSmall_E_01`, etc.). Buildings whose centroid landed on an asphalt road have been dropped (L12 de-conflict). Override per-category in `webapp/config/buildings.py::KNOWN_BUILDING_PREFABS`.
 - `props.layer` — road signs from the SFP Objects pack on Swedish maps, where OSM marks a stop, a level crossing, a marked pedestrian crossing or a change of speed limit, and give-way triangles where a minor road meets a major one. Empty on other maps.{self._road_signs_note()}
 
 ### Files you'll actually touch
@@ -2101,8 +2104,12 @@ OSM `building=<type>` tags are mapped to verified stock Reforger prefabs:
 | `farm` (the farmhouse)   | {self._farmhouse_cell()} |
 | `barn`                   | {self._barn_cell()} |
 | `farm_auxiliary` / `shed` | `Shed_01` |
+| {BUILDING_SIZE_CLASS_TAGS["Building_Outbuilding"]} | by size: {building_size_class_cell("Building_Outbuilding", self.object_pack_key)} |
 | {BUILDING_SIZE_CLASS_TAGS["Building_Generic"]} | by size: {building_size_class_cell("Building_Generic", self.object_pack_key)} |
 
+In Sweden the type comes from the building's purpose in Lantmäteriet's register
+(issue #397): a house, flats, a school, a shop, or an `outbuilding`; a business or
+industrial building far from the shop's or office's size takes the `yes` ladder.
 Sizes are the building's oriented bounding box, matched against each prefab's
 measured footprint (issue #214). Only an untagged `building=yes` can become a
 shed: a small `house` or `residential` is far more often a cottage. A
@@ -2750,6 +2757,12 @@ about any file it does not recognise. You can safely ignore these warnings.
             attribution_lines.append(
                 "- **Lantmäteriet Topografi 50** (Sweden, power lines): open data under "
                 "[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)."
+            )
+        if _matches("Byggnader") and not _matches("Byggnader unavailable"):
+            attribution_lines.append(
+                "- **Lantmäteriet Byggnader** (Sweden, building footprints and "
+                "purpose): © Lantmäteriet, licensed under "
+                "[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)."
             )
         if _matches("NVE"):
             attribution_lines.append(

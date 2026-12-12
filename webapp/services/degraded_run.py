@@ -77,6 +77,20 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "land use or wetlands may be missing from this map. Regenerate to try "
         "again.",
     ),
+    "buildings_lm_unavailable": (
+        "Buildings are from OpenStreetMap, not Lantmäteriet — regenerate",
+        "The Lantmäteriet Byggnader download failed, so building footprints "
+        "came from OpenStreetMap instead, which misses many Swedish buildings "
+        "and rarely says what a building is for. Regenerate to try "
+        "Lantmäteriet again.",
+    ),
+    "buildings_lm_refused": (
+        "Buildings are from OpenStreetMap: Lantmäteriet Byggnader is not ordered",
+        "Lantmäteriet refused the building download for this account, so "
+        "building footprints came from OpenStreetMap instead. Order the free "
+        "product \"Byggnad Nedladdning, vektor\" for your API user on Geotorget, "
+        "then regenerate.",
+    ),
     "satellite_fallback": (
         "Satellite image is not the Lantmäteriet orthophoto — regenerate",
         "The Lantmäteriet STAC Bild orthophoto (0.16 m) failed, so the "
@@ -248,6 +262,19 @@ def mark_if_requested(job, key: str, *categories: str) -> Optional[dict]:
     if any(category_requested(job, c) for c in categories):
         return mark(job, key)
     return None
+
+
+def unmark(job, key: str) -> bool:
+    """Withdraw ``key`` from ``job`` when another source covered the loss
+    (#397: Lantmäteriet's buildings after a failed OSM building query).
+    Returns whether an entry was removed. Never raises."""
+    entries = getattr(job, "degradations", None)
+    if not isinstance(entries, list):
+        return False
+    kept = [e for e in entries if e.get("key") != key]
+    removed = len(kept) != len(entries)
+    entries[:] = kept
+    return removed
 
 
 def mark_category_unavailable(job, category: str) -> None:

@@ -626,6 +626,55 @@ async def step_fetch_features(
         return await step_fetch_osm(bbox, output_dir, job, primary_country)
 
 
+def _sweden_buildings(lm_buildings, osm_buildings, osm_label: str, job,
+                      bbox: Optional[dict] = None) -> tuple[dict, str]:
+    """``(buildings FeatureCollection, source label)`` for a Swedish map (#397).
+
+    Lantmäteriet's buildings, with the OSM ones outside Sweden; when the LM
+    fetch failed, OSM's, and the run is flagged.
+    """
+    from services.degraded_run import mark_if_requested
+
+    if isinstance(lm_buildings, BaseException) or lm_buildings is None:
+        from services.lantmateriet.byggnader_service import LantmaterietRefused
+        refused = isinstance(lm_buildings, LantmaterietRefused)
+        mark_if_requested(
+            job, "buildings_lm_refused" if refused else "buildings_lm_unavailable", "buildings",
+        )
+        return (_safe_result(osm_buildings, "buildings", job),
+                f"{osm_label} (Lantmäteriet Byggnader unavailable)")
+    from services.country_detector import _detect_countries_polygon, country_geometry
+    from services.lantmateriet.byggnader_service import merge_with_osm
+
+    osm_fc = osm_buildings if isinstance(osm_buildings, dict) else None
+    merged, stats = merge_with_osm(lm_buildings, osm_fc, country_geometry("SE"))
+    # A failed OSM building query lost nothing on a map that is all Sweden:
+    # its buildings came from Lantmäteriet. On a border map it still did.
+    if bbox is not None and _detect_countries_polygon([
+        [bbox["west"], bbox["south"]], [bbox["east"], bbox["south"]],
+        [bbox["east"], bbox["north"]], [bbox["west"], bbox["north"]],
+    ]) == ["SE"]:
+        from services.degraded_run import unmark
+        unmark(job, "buildings_unavailable")
+    merged["lm_stats"] = stats
+    if job is not None:
+        job.add_log(
+            f"Buildings: {stats['lm_buildings']} from Lantmäteriet Byggnader, "
+            f"{stats['osm_replaced']} OSM building(s) replaced, "
+            f"{stats['osm_kept_outside_sweden']} kept outside Sweden"
+        )
+        if stats["unknown_purposes"]:
+            job.add_log(
+                f"Buildings: {sum(stats['unknown_purposes'].values())} with a purpose "
+                "this version does not know got the generic prefab",
+                "warning",
+            )
+    label = "Lantmäteriet Byggnader"
+    if stats["osm_kept_outside_sweden"]:
+        label += f" + {osm_label} outside Sweden"
+    return merged, label
+
+
 async def _fetch_features_sweden(
     bbox: dict,
     output_dir: Path,
@@ -636,7 +685,8 @@ async def _fetch_features_sweden(
 
     Data source strategy:
     - Roads:     OSM (always — Lantmäteriet has no road data in these APIs)
-    - Buildings: OSM (always — Marktäcke only has area-level urban, not individual footprints)
+    - Buildings: Lantmäteriet Byggnader (footprints + purpose, #397), OSM outside
+                 Sweden on a border map → OSM fallback if it fails
     - Water:     Lantmäteriet Hydrografi (primary) + Marktäcke water (supplement)
                  → OSM fallback if both fail
     - Forests:   Lantmäteriet Marktäcke (primary) → OSM fallback if fails
@@ -644,14 +694,15 @@ async def _fetch_features_sweden(
     """
     from services.lantmateriet.hydrografi_service import fetch_lantmateriet_water
     from services.lantmateriet.marktacke_service import fetch_lantmateriet_land_cover
+    from services.lantmateriet.byggnader_service import fetch_lm_buildings
     from services.osm_service import fetch_categories, probe_overpass_mirrors
 
     bbox_tuple = (bbox["west"], bbox["south"], bbox["east"], bbox["north"])
 
     if job:
         job.add_log(
-            "Sweden detected — using Lantmäteriet official data for water and "
-            "land cover (OSM for roads and buildings)..."
+            "Sweden detected — using Lantmäteriet official data for water, "
+            "land cover and buildings (OSM for roads)..."
         )
         job.progress = 27
 
@@ -664,6 +715,9 @@ async def _fetch_features_sweden(
     # OSM: roads + buildings (always needed)
     lm_water_task = fetch_lantmateriet_water(bbox_tuple, job)
     lm_land_cover_task = fetch_lantmateriet_land_cover(bbox_tuple, job)
+    # Buildings (#397): Lantmäteriet Byggnader is the footprint source in
+    # Sweden, with each building's registered purpose; OSM is the fallback.
+    lm_buildings_task = fetch_lm_buildings(bbox_tuple, job)
     # Roads and buildings come back from a single merged Overpass query, so
     # this costs one query slot rather than two competing ones (issue #168).
     # Single trees, tree rows and hedges (#316) are OSM everywhere: Marktäcke
@@ -673,9 +727,10 @@ async def _fetch_features_sweden(
         bbox, ["roads", "buildings", "trees", "railways", "power"], job, overpass_endpoints
     )
 
-    lm_water, lm_land_cover, osm_features = await asyncio.gather(
+    lm_water, lm_land_cover, lm_buildings, osm_features = await asyncio.gather(
         lm_water_task,
         lm_land_cover_task,
+        lm_buildings_task,
         osm_task,
         return_exceptions=True,
     )
@@ -683,8 +738,10 @@ async def _fetch_features_sweden(
     if isinstance(osm_features, Exception):
         logger.error(f"OSM roads/buildings fetch failed: {osm_features}")
         from services.degraded_run import mark_category_unavailable
-        for _category in ("roads", "buildings"):
-            mark_category_unavailable(job, _category)
+        mark_category_unavailable(job, "roads")
+        # Buildings are only missing if Lantmäteriet failed too (below).
+        if isinstance(lm_buildings, BaseException) or lm_buildings is None:
+            mark_category_unavailable(job, "buildings")
         from services.osm_service import note_unfetched
         for _category in ("trees", "railways", "power"):
             note_unfetched(job, _category)
@@ -701,9 +758,10 @@ async def _fetch_features_sweden(
     result["roads"] = _safe_result(osm_roads, "roads", job)
     sources["roads"] = osm_label
 
-    # --- Buildings: always OSM ---
-    result["buildings"] = _safe_result(osm_buildings, "buildings", job)
-    sources["buildings"] = osm_label
+    # --- Buildings: Lantmäteriet Byggnader primary, OSM fallback (#397) ---
+    result["buildings"], sources["buildings"] = _sweden_buildings(
+        lm_buildings, osm_buildings, osm_label, job, bbox,
+    )
 
     # --- Single trees, tree rows, hedges: always OSM ---
     result["trees"] = _safe_result(osm_trees, "trees", job)

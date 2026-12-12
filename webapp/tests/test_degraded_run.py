@@ -167,8 +167,22 @@ class TestOverpassFailure:
         )
 
 
+def _lm_buildings(monkeypatch, ok: bool):
+    """Stub Lantmäteriet Byggnader (#397): an empty area, or a failure."""
+    import services.lantmateriet.byggnader_service as byggnader
+    from services.lantmateriet.ogc_features_client import LantmaterietUnavailable
+
+    async def fetch(bbox, job=None):
+        if not ok:
+            raise LantmaterietUnavailable("Lantmäteriet Byggnader download failed")
+        return {"type": "FeatureCollection", "features": [], "lm_unknown_purposes": {}}
+
+    monkeypatch.setattr(byggnader, "fetch_lm_buildings", fetch)
+
+
 class TestSwedishPath:
-    """Swedish jobs fetch roads/buildings from OSM and the rest from Lantmäteriet."""
+    """Swedish jobs fetch roads from OSM, buildings from Lantmäteriet Byggnader
+    (#397, OSM as fallback) and the rest from Lantmäteriet."""
 
     @pytest.fixture
     def lantmateriet_ok(self, monkeypatch):
@@ -190,6 +204,7 @@ class TestSwedishPath:
 
         monkeypatch.setattr(hydro, "fetch_lantmateriet_water", water)
         monkeypatch.setattr(markt, "fetch_lantmateriet_land_cover", land_cover)
+        _lm_buildings(monkeypatch, ok=True)
 
     @pytest.mark.asyncio
     async def test_dead_overpass_flags_only_the_osm_categories(
@@ -204,7 +219,41 @@ class TestSwedishPath:
 
         assert result["roads"]["features"] == [] and result["buildings"]["features"] == []
         assert result["water"]["features"], "Lantmäteriet water must have been served"
-        assert _keys(job) == {"roads_unavailable", "buildings_unavailable"}
+        # Buildings come from Lantmäteriet (#397): a dead Overpass costs roads only.
+        assert _keys(job) == {"roads_unavailable"}
+        assert job.feature_sources["buildings"] == "Lantmäteriet Byggnader"
+
+    @pytest.mark.asyncio
+    async def test_dead_overpass_and_dead_byggnader_flag_both(
+        self, overpass, lantmateriet_ok, tmp_path, monkeypatch
+    ):
+        from services.map_generator import _fetch_features_sweden
+
+        _lm_buildings(monkeypatch, ok=False)
+        overpass["answer"] = lambda qt: None
+        job = _job()
+
+        result = await _fetch_features_sweden(BBOX, tmp_path, job)
+
+        assert result["buildings"]["features"] == []
+        assert _keys(job) == {"roads_unavailable", "buildings_unavailable",
+                              "buildings_lm_unavailable"}
+
+    @pytest.mark.asyncio
+    async def test_dead_byggnader_falls_back_to_osm_buildings(
+        self, overpass, lantmateriet_ok, tmp_path, monkeypatch
+    ):
+        from services.map_generator import _fetch_features_sweden
+
+        _lm_buildings(monkeypatch, ok=False)
+        overpass["answer"] = lambda qt: {"elements": [ROAD_WAY, BUILDING_WAY]}
+        job = _job()
+
+        result = await _fetch_features_sweden(BBOX, tmp_path, job)
+
+        assert len(result["buildings"]["features"]) == 1
+        assert _keys(job) == {"buildings_lm_unavailable"}
+        assert "Byggnader unavailable" in job.feature_sources["buildings"]
 
     @pytest.mark.asyncio
     async def test_osm_fetch_raising_is_flagged(self, overpass, lantmateriet_ok, tmp_path, monkeypatch):
@@ -219,7 +268,7 @@ class TestSwedishPath:
         result = await _fetch_features_sweden(BBOX, tmp_path, job)
 
         assert result["roads"]["features"] == []
-        assert _keys(job) == {"roads_unavailable", "buildings_unavailable"}
+        assert _keys(job) == {"roads_unavailable"}   # buildings: Lantmäteriet (#397)
 
     @pytest.mark.asyncio
     async def test_clean_swedish_job_has_no_flag(self, overpass, lantmateriet_ok, tmp_path):

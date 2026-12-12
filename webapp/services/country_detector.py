@@ -68,6 +68,20 @@ for _i, _c in enumerate(_CODES):
     _CODE_TO_GEOM.setdefault(_c, []).append(_GEOMS[_i])
 
 
+def country_geometry(code: str):
+    """The union of ``code``'s Natural Earth 10m polygons (WGS84), or None.
+
+    Simplified: borders are good to a few hundred metres and sub-kilometre
+    islands are missing, so use it for "which side of the border", not for
+    clipping.
+    """
+    parts = _CODE_TO_GEOM.get(code.upper())
+    if not parts:
+        return None
+    from shapely.ops import unary_union
+    return unary_union(parts)
+
+
 # Tolerance (in degrees) for the nearest-country fallback. NE 10m simplifies
 # coastlines and drops sub-kilometre islands, so points right on a coast or on
 # small archipelago islands (e.g. Björköby in the Kvarken — issue #38) can

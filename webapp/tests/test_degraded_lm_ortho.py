@@ -258,6 +258,14 @@ def overpass(monkeypatch):
     monkeypatch.setattr(osm_service, "probe_overpass_mirrors", fake_probe)
     monkeypatch.setattr(osm_service, "_run_overpass_query", fake_query)
 
+    # Lantmäteriet Byggnader (#397): an empty area, so it raises no flag here.
+    import services.lantmateriet.byggnader_service as byggnader
+
+    async def no_buildings(bbox, job=None):
+        return {"type": "FeatureCollection", "features": [], "lm_unknown_purposes": {}}
+
+    monkeypatch.setattr(byggnader, "fetch_lm_buildings", no_buildings)
+
 
 class TestSwedishPath:
     @pytest.mark.asyncio

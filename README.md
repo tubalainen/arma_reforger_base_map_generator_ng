@@ -64,6 +64,11 @@ Full walkthrough, upgrades and image tags: **[docs/setup.md](docs/setup.md)**.
 - **Buildings** — one positioned prefab per OSM footprint, chosen by footprint size and
   rotation-aligned to the longest wall. Where a building's foundation is shallower than the
   slope under it, the heightmap is levelled under it so no wall hangs in the air.
+- **Swedish buildings from the national register** — in Sweden the footprints and each
+  building's registered purpose (house, flats, school, shop, outbuilding …) come from
+  Lantmäteriet **Byggnad Nedladdning, vektor** (CC BY 4.0), which picks the prefab. The product
+  must be ordered for your API user on Geotorget; without it the map uses OpenStreetMap buildings
+  and the results panel says so.
 - **Scandinavian houses** — maps of Sweden, Norway and Denmark use the red cottages, villas and
   barns of the Workshop addon **SFP Objects** (`5D54C511D0AF8D9B`) by default. The project then
   depends on that addon and **does not open without it**; the setup guide says so first. Untick
