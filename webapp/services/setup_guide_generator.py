@@ -434,9 +434,9 @@ class SetupGuideGenerator:
             for d in self.degraded_run
         )
         return f"""> **⚠ This map was generated with missing or substitute data.** A
-> configured data source failed during generation and the map was finished
-> without it. Everything below still works, but the map is not what this area
-> should produce:
+> data source failed, fell back to a substitute, or could only be used in part,
+> and the map was finished as it stood. Everything below still works, but the
+> map is not what this area should produce:
 >
 {items}"""
 

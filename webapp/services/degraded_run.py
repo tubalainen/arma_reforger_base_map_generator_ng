@@ -296,7 +296,7 @@ def category_requested(job, category: str) -> bool:
 
     The pipeline fetches every category whatever the toggles say, so a failed
     query for one the user switched off must not turn a clean run into
-    "Generated with missing data" over data they never asked for.
+    "Completed with warnings" over data they never asked for.
     """
     options = getattr(job, "options", None)
     features = options.get("features") if isinstance(options, dict) else None
