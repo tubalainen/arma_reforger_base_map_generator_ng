@@ -407,10 +407,19 @@ def build_import_manifest(
         # line with its wall generator and its pieces built.
         "barriers": metadata.get("barriers") or {"detected": False},
         # #390: runways and taxiways built, masts, towers and boulders placed.
-        "landmarks": metadata.get("landmarks") or {"detected": False},
+        "landmarks": _landmarks(metadata.get("landmarks")),
         # #375: the road bridges' decks, and the ground cut under them.
         "road_bridges": _road_bridges(metadata.get("bridges")),
     }
+
+
+def _landmarks(block: Optional[dict]) -> dict:
+    """#390: ``detected`` is true when a runway or taxiway was built or a
+    mast, tower or boulder placed."""
+    block = dict(block or {})
+    air = block.get("aeroways") or {}
+    built = int(air.get("runway") or 0) + int(air.get("taxiway") or 0)
+    return {"detected": bool(built or block.get("placed")), **block}
 
 
 def _road_bridges(bridges: Optional[dict]) -> dict:

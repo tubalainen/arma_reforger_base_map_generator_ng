@@ -590,6 +590,18 @@
       },
       "additionalProperties": false
     },
+    "landmarks": {
+      "description": "Point objects and airfields (#390): runway and taxiway ways built as RG_Runway_* road generators in roads.layer (aeroways: counts by aeroway value, plus unpaved and area=yes ways left out), and masts, communication towers and boulders placed in landmarks.layer (placed: count by prefab; left_out: count by reason). detected is false when none was built or placed.",
+      "type": "object",
+      "required": ["detected"],
+      "additionalProperties": false,
+      "properties": {
+        "detected": { "type": "boolean" },
+        "aeroways": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+        "placed": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+        "left_out": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } }
+      }
+    },
     "navmesh": {
       "description": "The AI world is in the scenario; its navmesh is built in Workbench. map_max_y is the navmesh ceiling the scenario's SCR_AIWorld already carries: the prefab's 1000 m, raised when the ground needs it.",
       "type": "object",

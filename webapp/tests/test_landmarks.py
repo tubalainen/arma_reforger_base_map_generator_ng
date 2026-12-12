@@ -344,3 +344,11 @@ class TestReported:
         assert landmarks_log(block) == (
             "Masts, towers and boulders: 2 placed (Granite_Boulder_01: 2); 1 left out")
         assert landmarks_log({"placed": {}}) is None
+
+    def test_manifest_block(self):
+        from services.import_manifest import _landmarks
+
+        assert _landmarks(None) == {"detected": False}
+        assert _landmarks({"aeroways": {"runway": 0, "taxiway": 2}})["detected"] is True
+        assert _landmarks({"placed": {"Granite_Boulder_01": 1}})["detected"] is True
+        assert _landmarks({"aeroways": {"unpaved": 3}, "placed": {}})["detected"] is False
