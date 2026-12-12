@@ -91,6 +91,37 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "product \"Byggnad Nedladdning, vektor\" for your API user on Geotorget, "
         "then regenerate.",
     ),
+    "trees_unavailable": (
+        "Single trees and hedges could not be downloaded — regenerate",
+        "The OpenStreetMap query for single trees, tree rows and hedges "
+        "failed, so none were planted outside the forests. Regenerate to try "
+        "again.",
+    ),
+    "railways_unavailable": (
+        "Railways could not be downloaded — regenerate",
+        "The OpenStreetMap railway query failed, so this map has no track "
+        "bed and no track. The area itself may well have railways. "
+        "Regenerate to try again.",
+    ),
+    "power_unavailable": (
+        "Power lines could not be downloaded — regenerate",
+        "The OpenStreetMap power-line query failed, so no power lines from "
+        "OpenStreetMap were placed. Regenerate to try again.",
+    ),
+    "satellite_not_reprojected": (
+        "Satellite image may be offset from the terrain — regenerate",
+        "The satellite image could not be warped onto the terrain grid, so it "
+        "was kept in latitude and longitude and can sit tens of metres off "
+        "the roads and the heightmap. Regenerate to try again.",
+    ),
+    "surface_blocks_saturated": (
+        "Some terrain blocks have more than 5 surfaces",
+        "{count} of {total} terrain blocks still hold more than the 5 "
+        "surfaces Enfusion allows in one block after the automatic merge. "
+        "Workbench warns about them when the surface masks are imported; "
+        "merge surfaces there as SETUP_GUIDE.md describes. Regenerating "
+        "gives the same result.",
+    ),
     "satellite_fallback": (
         "Satellite image is not the Lantmäteriet orthophoto — regenerate",
         "The Lantmäteriet STAC Bild orthophoto (0.16 m) failed, so the "
@@ -201,7 +232,12 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
 }
 
 # Feature categories osm_service fetches; each has a `<category>_unavailable`.
-FEATURE_CATEGORIES = ("roads", "buildings", "water", "forests", "land_use")
+# Trees, railways and power joined the merged query later (#316, #355, #361)
+# and went without one until #395 (audit L8).
+FEATURE_CATEGORIES = (
+    "roads", "buildings", "water", "forests", "land_use",
+    "trees", "railways", "power",
+)
 
 
 def entry(key: str, **fields: str) -> dict:
@@ -247,6 +283,11 @@ CATEGORY_TOGGLE = {
     "forests": "forests",
     "buildings": "buildings",
     "land_use": "surface_masks",
+    # Single trees and hedges are planted with the vegetation (#316).
+    "trees": "forests",
+    # Railways have no toggle: the bed is always laid (#355).
+    "railways": "railways",
+    "power": "power_lines",
 }
 
 
