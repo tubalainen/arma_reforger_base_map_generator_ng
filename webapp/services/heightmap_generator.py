@@ -510,6 +510,33 @@ def project_features_to_terrain(features: dict, transformer):
     return out
 
 
+# Share of the terrain rectangle the DEM's own footprint must cover before
+# the warp is trusted (#395, audit L13). Since #274 the DEM is fetched over
+# the terrain's whole WGS84 envelope, so a healthy run covers ~100%; a DEM
+# georeferenced in the wrong CRS, or served for the wrong place, covers ~0%.
+# Half leaves room for a source that clips at its own edge.
+MIN_DEM_TERRAIN_OVERLAP = 0.5
+
+
+def dem_terrain_overlap(src_bounds, src_crs: str, terrain_bounds, dst_crs: str) -> float:
+    """Fraction (0..1) of the terrain rectangle that the DEM's bounds cover,
+    both compared in the terrain CRS."""
+    from rasterio.crs import CRS
+    from rasterio.warp import transform_bounds
+
+    left, bottom, right, top = transform_bounds(
+        CRS.from_string(src_crs), CRS.from_string(dst_crs),
+        *src_bounds, densify_pts=21,
+    )
+    min_x, min_y, max_x, max_y = terrain_bounds
+    area = (max_x - min_x) * (max_y - min_y)
+    if area <= 0:
+        return 0.0
+    ix = max(0.0, min(right, max_x) - max(left, min_x))
+    iy = max(0.0, min(top, max_y) - max(bottom, min_y))
+    return ix * iy / area
+
+
 def warp_dem_to_terrain(
     elevation, metadata: dict, transformer, target_size: tuple[int, int],
 ):
@@ -532,13 +559,29 @@ def warp_dem_to_terrain(
     from rasterio.warp import Resampling, reproject
 
     size_x, size_z = target_size
-    src_crs = str(metadata.get("crs") or "").strip() or "EPSG:4326"
+    # ``str(dataset.crs)`` of a GeoTIFF without a CRS is the string "None".
+    src_crs = str(metadata.get("crs") or "").strip()
+    if src_crs in ("", "None"):
+        src_crs = "EPSG:4326"
     src_bounds = metadata.get("bounds")
     if src_bounds is None:
         raise ValueError("DEM metadata has no bounds; cannot warp to terrain")
 
     min_x, min_y, max_x, max_y = transformer.terrain_bounds_projected
     dst_crs = transformer.crs or "EPSG:4326"
+
+    # #395 (audit L13): a DEM that does not lie under the terrain warps to
+    # zeros, which _fill_edge_nodata then leaves (or smears) — a flat or
+    # meaningless heightmap with no error. Raised as truncation, so the
+    # caller falls back to Copernicus and flags the run.
+    overlap = dem_terrain_overlap(src_bounds, src_crs, (min_x, min_y, max_x, max_y), dst_crs)
+    if overlap < MIN_DEM_TERRAIN_OVERLAP:
+        msg = (
+            f"DEM footprint covers {overlap * 100:.0f}% of the terrain rectangle "
+            f"({src_crs} -> {dst_crs}); the elevation data is not for this area"
+        )
+        logger.error(msg)
+        raise ElevationTruncatedError(msg)
 
     src_transform = metadata.get("transform") or from_bounds(
         src_bounds[0], src_bounds[1], src_bounds[2], src_bounds[3],

@@ -862,7 +862,9 @@ async def _fetch_features_sweden(
         if isinstance(lm_buildings, BaseException) or lm_buildings is None:
             mark_category_unavailable(job, "buildings")
         from services.osm_service import note_unfetched
+        note_unfetched(job, "roads")
         for _category in ("trees", "railways", "power", "barriers", "aeroways", "landmarks"):
+            mark_category_unavailable(job, _category)
             note_unfetched(job, _category)
         osm_features = {}
     osm_roads = osm_features.get("roads")
@@ -1591,6 +1593,7 @@ def build_metadata(
     degradations: list = None,
     railways: dict = None,
     fields: dict = None,
+    osm_unfetched=None,
 ) -> dict:
     """Assemble the output metadata.json content.
 
@@ -1739,6 +1742,9 @@ def build_metadata(
     # Always present, so "[]" positively states a clean run; SETUP_GUIDE.md
     # and the results panel both read it from here.
     metadata["degraded_run"] = list(degradations or [])
+    # OSM categories whose query failed on every mirror (#395, audit L8), as
+    # against fetched and empty. Always present: "[]" says every query landed.
+    metadata["osm_unfetched"] = sorted(osm_unfetched or [])
 
     return metadata
 
@@ -1755,6 +1761,65 @@ PRECOMPRESSED_SUFFIXES = frozenset({
     ".png", ".jpg", ".jpeg", ".webp", ".gif",
     ".edds", ".dds", ".zip", ".gz", ".xz", ".7z",
 })
+
+
+def note_block_saturation(job, surface_result: dict) -> None:
+    """Terrain blocks still over Enfusion's 5-surface limit after the
+    auto-merge (#395, audit L3) become a degraded-run entry, so the results
+    panel and the SETUP_GUIDE banner say so, not only the job log."""
+    sat = (surface_result or {}).get("block_saturation") or {}
+    count = int(sat.get("violations") or 0)
+    if count > 0:
+        from services.degraded_run import mark
+        mark(job, "surface_blocks_saturated",
+             count=str(count), total=str(int(sat.get("total_blocks") or 0)),
+             merge=_merge_summary(sat))
+
+
+def _merge_summary(sat: dict) -> str:
+    """What the automatic merge already did (#394 C2 fields), as one
+    sentence for the degraded-run detail; empty when the fields are absent."""
+    before = sat.get("violations_before_merge")
+    if before is None:
+        return ""
+    merged = sat.get("merged_by_surface") or {}
+    taken = ", ".join(f"{name} from {n}" for name, n in
+                      sorted(merged.items(), key=lambda kv: (-kv[1], kv[0])))
+    return (f" Before the merge {int(before)} blocks were over the limit"
+            + (f"; it took out {taken} block(s)." if taken else "."))
+
+
+def note_satellite_not_reprojected(job) -> None:
+    """The satellite warp onto the terrain grid failed, so the image stays
+    in WGS84 and can sit tens of metres off the roads. #395 (audit L4): a
+    degraded-run entry for the results panel and the SETUP_GUIDE banner, not
+    only a log line."""
+    job.add_log(
+        "Satellite reprojection failed — road/satellite alignment may be off",
+        "warning",
+    )
+    from services.degraded_run import mark
+    mark(job, "satellite_not_reprojected")
+
+
+def verify_zip_archive(zip_file: Path, expected_members: int) -> None:
+    """Read the written ZIP back (#395, audit L9): every member's CRC
+    (``testzip``) and the member count. Raises ``RuntimeError`` on a corrupt
+    or short archive: the ZIP is the only deliverable and the SETUP_GUIDE
+    inside it cannot warn about the ZIP itself, so the job fails loudly
+    instead of handing out a download that will not unpack."""
+    try:
+        with zipfile.ZipFile(str(zip_file)) as zf:
+            bad = zf.testzip()
+            members = len(zf.infolist())
+    except (zipfile.BadZipFile, OSError) as exc:
+        raise RuntimeError(f"ZIP archive is unreadable: {type(exc).__name__}") from exc
+    if bad is not None:
+        raise RuntimeError(f"ZIP archive is corrupt: member {bad!r} fails its CRC check")
+    if members != expected_members:
+        raise RuntimeError(
+            f"ZIP archive holds {members} file(s), expected {expected_members}"
+        )
 
 
 def _write_zip_archive(
@@ -1800,6 +1865,12 @@ def _write_zip_archive(
                 logger.info(f"  + {arcname} ({size / (1024 * 1024):.1f} MB)")
             if done % 25 == 0:
                 logger.info(f"  … zipped {done}/{len(files_to_zip)} files")
+    try:
+        verify_zip_archive(zip_file, len(files_to_zip))
+    except RuntimeError:
+        # Never leave a broken archive where /download would serve it.
+        zip_file.unlink(missing_ok=True)
+        raise
     return raw_bytes
 
 
@@ -2290,6 +2361,7 @@ async def _run_pipeline(job: MapGenerationJob):
         # computed: "Created 1 surface masks: grass, forest_floor, ..." was
         # one more list disagreeing with the files (#267).
         written_surfaces = surface_result.get("surfaces_present", surface_result["surfaces"])
+        note_block_saturation(job, surface_result)
         job.steps_completed.append({
             "step": "surface_masks",
             "mask_count": surface_result["mask_count"],
@@ -2457,10 +2529,7 @@ async def _run_pipeline(job: MapGenerationJob):
                         "success",
                     )
                 else:
-                    job.add_log(
-                        "Satellite reprojection failed — road/satellite alignment may be off",
-                        "warning",
-                    )
+                    note_satellite_not_reprojected(job)
 
             # Record what actually shipped. step_fetch_satellite_imagery
             # reports the *fetch* size, which is the WGS84 envelope of the
@@ -2568,6 +2637,7 @@ async def _run_pipeline(job: MapGenerationJob):
             map_name=map_name,
             feature_sources=job.feature_sources,
             degradations=job.degradations,
+            osm_unfetched=getattr(job, "osm_unfetched", None),
             railways=_railways_block(
                 road_osm_data, transformer, rail_prep, heightmap_result,
             ),

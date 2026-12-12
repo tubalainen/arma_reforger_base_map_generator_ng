@@ -1008,7 +1008,7 @@ function renderDegradedRun(job) {
     icon.className = problems.length ? 'bi bi-exclamation-triangle' : 'bi bi-check-circle';
     title.appendChild(icon);
     title.appendChild(document.createTextNode(
-        problems.length ? ' Generated with missing data' : ' Generation Complete'
+        problems.length ? ' Completed with warnings' : ' Generation Complete'
     ));
     title.classList.toggle('results-degraded', problems.length > 0);
 
@@ -1019,7 +1019,7 @@ function renderDegradedRun(job) {
 
     const heading = document.createElement('div');
     heading.className = 'degraded-heading';
-    heading.textContent = 'A data source failed — this map is incomplete:';
+    heading.textContent = 'Some data was missing, fell back or was cut back — check these before using the map:';
     box.appendChild(heading);
 
     const list = document.createElement('ul');

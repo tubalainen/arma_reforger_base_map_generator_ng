@@ -1540,8 +1540,13 @@ async def _fetch_category(
     # Every mirror failed (or answered with no usable payload) for the last
     # query this category gets. The callers turn None into an empty
     # collection, which is indistinguishable from "no roads here" — so record
-    # it now, while it is still known (#281).
+    # it now, while it is still known (#281). The per-category fallback of
+    # fetch_categories turns this None into an empty collection too, so the
+    # "never fetched" note has to be made here as well (#395, audit L8):
+    # without it the power-line block said `fetched: true` for a query that
+    # failed on every mirror.
     mark_category_unavailable(job, category)
+    note_unfetched(job, category)
     return None
 
 
