@@ -218,11 +218,16 @@ class TestSelectBuildingPrefab:
     def test_tagged_shed_and_church_through_the_extractor(self):
         got = _extract(
             _square(7, 642.0, building_type="shed"),
-            _square(8, 12.0, building_type="church"),
+            _square(8, 400.0, building_type="church"),
+            _square(9, 12.0, building_type="church"),
         )
-        assert set(got) == {214007, 214008}
+        assert set(got) == {214007, 214008, 214009}
         assert got[214007]["enfusion_prefab"] == SHED
         assert got[214008]["enfusion_prefab"] == KNOWN_BUILDING_PREFABS["Building_Church"]
+        # #388, owner's decision 2026-12-12: a church under half its
+        # prefab's box is sized like building=yes (a 12 m² box: the shed).
+        # The selector itself still keeps the tag's prefab (test above).
+        assert got[214009]["enfusion_prefab"] == SHED
 
 
 # ---------------------------------------------------------------------------
