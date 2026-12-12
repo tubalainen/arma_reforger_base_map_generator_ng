@@ -441,6 +441,20 @@ class TestLayer:
             for a, b in _piece_ends(run):
                 assert LineString([a, b]).distance(LineString([(400, 520), (700, 520)])) >= 2.5 + 0.3
 
+    def test_keeps_off_the_placed_building_box(self, transformer):
+        # The prefab's measured box reaches past its OSM footprint; there is
+        # no OSM building here at all, only the box buildings.layer placed.
+        gen = _generator(transformer, _fc(_feature(transformer, [(500, 500), (560, 500)])))
+        gen._building_boxes = [[(525.0, 495.0), (535.0, 495.0), (535.0, 505.0), (525.0, 505.0)]]
+        gen._generate_barriers_layer()
+        runs = gen.barrier_result["runs"]
+        assert len(runs) == 2
+        house = box(525, 495, 535, 505)
+        for run in runs:
+            for a, b in _piece_ends(run):
+                # the 0.3 m margin less the family's negative pre-padding
+                assert LineString([a, b]).distance(house) >= 0.2
+
     def test_trees_keep_off_the_line(self, transformer):
         gen = _generator(transformer, _fc(_feature(transformer, [(500, 500), (560, 500)])))
         gen._reset_tree_state()

@@ -367,6 +367,9 @@ class EnfusionProjectGenerator:
         # held on decks), with the OSM road it came from: what Workbench
         # builds, which the barriers keep off as well as the OSM line.
         self._road_lines_written: list[tuple[dict, list[tuple[float, float]]]] = []
+        # #389: each placed building prefab's measured box, as a ring in
+        # terrain metres (buildings.layer).
+        self._building_boxes: list[list[tuple[float, float]]] = []
         # One entry per forest spline written to vegetation.layer, with the
         # generator it carries (#308). Same reason as road_splines: only the
         # generator knows what reached the layer after merging and clipping.
@@ -422,6 +425,7 @@ class EnfusionProjectGenerator:
         self.surface_assignments = {}
         self.road_splines = []
         self._road_lines_written = []
+        self._building_boxes = []
         self.forest_splines = []
         self._reset_tree_state()
 
@@ -2913,7 +2917,7 @@ class EnfusionProjectGenerator:
         """What a barrier never stands on (#389): the placed buildings'
         footprints, standing water (not wetland), the railway beds and the
         bridge decks, each grown by ``BARRIER_KEEP_OFF_M``."""
-        from shapely.geometry import shape
+        from shapely.geometry import Polygon, shape
 
         from config.barriers import BARRIER_KEEP_OFF_M
 
@@ -2927,6 +2931,10 @@ class EnfusionProjectGenerator:
                 local = None
             if local is not None and not local.is_empty:
                 out.append(local.buffer(BARRIER_KEEP_OFF_M))
+        # The prefab as placed is not the OSM footprint: its measured box,
+        # turned as written (Hamar: a stone wall ran into a barn's base).
+        for ring in self._building_boxes:
+            out.append(Polygon(ring).buffer(BARRIER_KEEP_OFF_M))
         self._keep_clear_mapped_water()
         out.extend(g for g in self._water_ground if id(g) not in self._wetland_ids)
         if (self.rail_features or {}).get("features"):
@@ -3403,19 +3411,20 @@ class EnfusionProjectGenerator:
                 # #308: no tree inside the house. The measured box, turned
                 # as the building is, plus a strip of clear ground.
                 box_w, box_d = BUILDING_PREFAB_FOOTPRINT_M.get(prefab_path, (12.0, 12.0))
-                self._keep_clear_ring(
-                    [
-                        (
-                            placed.centre_x + east,
-                            placed.centre_z + north,
-                        )
-                        for east, north in (
-                            local_to_world(sx * box_w / 2.0, sz * box_d / 2.0, placed.yaw_deg)
-                            for sx, sz in ((-1, -1), (1, -1), (1, 1), (-1, 1))
-                        )
-                    ],
-                    TREE_BUILDING_CLEARANCE_M,
-                )
+                box_ring = [
+                    (
+                        placed.centre_x + east,
+                        placed.centre_z + north,
+                    )
+                    for east, north in (
+                        local_to_world(sx * box_w / 2.0, sz * box_d / 2.0, placed.yaw_deg)
+                        for sx, sz in ((-1, -1), (1, -1), (1, 1), (-1, 1))
+                    )
+                ]
+                self._keep_clear_ring(box_ring, TREE_BUILDING_CLEARANCE_M)
+                # #389: the prefab's own box, which can reach past the OSM
+                # footprint: no fence or wall runs into the house.
+                self._building_boxes.append(box_ring)
                 pack_key = BUILDING_PREFAB_ADDON.get(prefab_path)
                 if pack_key:
                     self.object_pack_usage[pack_key] = (

@@ -273,6 +273,16 @@ def collect_config_references() -> dict[str, str | None]:
     ):
         add(kind.path, kind.guid)
 
+    # #389: the wall generators and every piece they lay.
+    from config import barriers
+
+    for family in barriers.FAMILIES.values():
+        add(family.generator_path, family.generator_guid)
+        pieces = [p for g in family.groups for p in g.pieces]
+        pieces += [p for p in (family.first, family.last) if p is not None]
+        for piece in pieces:
+            add(piece.path, piece.guid)
+
     # #305: the mapped materials carry a GUID; the alternatives are paths only.
     for material in surface_material_paths():
         add(material, enfusion.SURFACE_MATERIAL_GUIDS.get(material))
