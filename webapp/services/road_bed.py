@@ -93,6 +93,7 @@ from config.roads import (
     ROAD_DITCH_WOBBLE_M,
     ROAD_DITCH_WOBBLE_WAVE_M,
     AEROWAY_BED_PROFILE_SIGMA_M,
+    AEROWAY_JUNCTION_BLEND_M,
     AEROWAY_ROAD_CLASSES,
     ROAD_BED_MARGIN_M,
     ROAD_BED_PROFILE_SIGMA_M,
@@ -474,8 +475,16 @@ def _join_at_junctions(pieces: list[_Piece]) -> int:
     blend = ROAD_BED_JUNCTION_BLEND_M
     # Twice: the height a road gives a junction can itself have been moved by
     # the junction next to it.
+    airside = [
+        (p.feature.get("properties") or {}).get("highway") in AEROWAY_ROAD_CLASSES
+        for p in pieces
+    ]
+    # #390: (level, station, height, hold) per airside piece, from the last
+    # pass; level is the most important strip's at that junction.
+    held: dict[int, list[tuple[int, float, float, float]]] = {}
     for _ in range(2):
         anchors: dict[int, dict[float, list[float]]] = {}
+        held = {}
         for members in shared:
             here = []
             for index, at in members:
@@ -489,12 +498,34 @@ def _join_at_junctions(pieces: list[_Piece]) -> int:
             height = float(np.mean([h for index, _, h in here if pieces[index].level == top]))
             for index, at, own in here:
                 anchors.setdefault(index, {}).setdefault(at, []).append(height - own)
+            # An airside strip is held at the junction's height as far as
+            # the widest other airside strip there reaches, then eased: the
+            # strips are 20-60 m wide, and a taxiway leaving a runway on its
+            # own grade met the runway's flat bed at the bed's edge in a
+            # step (a 27 % ramp on the Hamar test map).
+            for index, at, _ in here:
+                if not airside[index]:
+                    continue
+                reach = max(
+                    (pieces[o].width / 2.0 + ROAD_BED_MARGIN_M + ROAD_BED_SHOULDER_M
+                     for o, _, _ in here if o != index and airside[o]),
+                    default=0.0,
+                )
+                if reach > 0.0:
+                    held.setdefault(index, []).append((top, at, height, reach))
         for index, at_delta in anchors.items():
             piece = pieces[index]
             # A railway is eased over a railway's distance (#355): over a
             # road's 15 m a step of a metre between two tracks at a switch
             # would be a 7 % grade.
-            blend = RAIL_CROSSING_BLEND_M if piece.rail else ROAD_BED_JUNCTION_BLEND_M
+            if piece.rail:
+                blend = RAIL_CROSSING_BLEND_M
+            elif (piece.feature.get("properties") or {}).get("highway") in AEROWAY_ROAD_CLASSES:
+                # #390: two runway strips 20-60 m wide meet over a runway's
+                # distance, or the step between them is a ramp.
+                blend = AEROWAY_JUNCTION_BLEND_M
+            else:
+                blend = ROAD_BED_JUNCTION_BLEND_M
             length = float(piece.s[-1])
             ats = sorted(at_delta)
             deltas = [float(np.mean(at_delta[at])) for at in ats]
@@ -515,6 +546,15 @@ def _join_at_junctions(pieces: list[_Piece]) -> int:
                     xs.extend((at + blend, following - blend))
                     ys.extend((0.0, 0.0))
             piece.profile = piece.profile + np.interp(piece.s, xs, ys)
+    for index, holds in held.items():
+        piece = pieces[index]
+        # The junction with the more important strip is applied last: where
+        # a taxiway meets another taxiway beside the runway, the runway's
+        # height is the one that stands.
+        for _, at, height, reach in sorted(holds, key=lambda h: h[0]):
+            away = np.abs(piece.s - at)
+            weight = np.clip((away - reach) / AEROWAY_JUNCTION_BLEND_M, 0.0, 1.0)
+            piece.profile = height * (1.0 - weight) + piece.profile * weight
     return len(shared)
 
 

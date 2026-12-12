@@ -286,3 +286,58 @@ class TestPaint:
         column = asphalt[:, asphalt.shape[1] // 2]
         # 10 cells each side of the centre cell: the paint's own rounding.
         assert int((column == 255).sum()) == 21
+
+
+class TestTaxiwayMeetsRunway:
+    """On the Hamar test map a taxiway met the runway with a 1 m step eased
+    over a road's 15 m: a 27 % ramp. Airside strips meet over 100 m."""
+
+    @staticmethod
+    def _ground():
+        rows, cols = np.mgrid[0:N, 0:N].astype(np.float64)
+        x, z = cols * CELL, (N - 1 - rows) * CELL
+        # A bowl along the taxiway: the ground under its far end is 6 m
+        # lower than at the runway, under the runway it is level.
+        return 100.0 - 6.0 * np.clip((z - 1000.0) / 300.0, 0.0, 1.0)
+
+    def _taxiway_centre(self, transformer):
+        runway = _runway_feature(transformer, [(x, 1000.0) for x in range(200, 1850, 25)],
+                                 width="45")
+        taxi = _runway_feature(transformer, [(1000.0, z) for z in range(1000, 1700, 25)],
+                               aeroway="taxiway")
+        taxi["properties"]["osm_id"] = 2
+        feats, _ = aeroway_road_features(_fc(runway, taxi))
+        network = build_network(_fc(*feats), None, "SE")
+        after, stats = build_road_bed(self._ground(), network, transformer, CELL)
+        assert stats is not None and stats["roads"] == 2 and stats["junctions_joined"] >= 1
+        zs = np.arange(1025.0, 1650.0, 1.0)
+        return sample_surface_local(after, np.full_like(zs, 1000.0), zs, SIZE)
+
+    def test_no_ramp_where_the_taxiway_leaves_the_runway(self, transformer):
+        centre = self._taxiway_centre(transformer)
+        assert centre.max() - centre.min() > 1.0     # it does climb
+        assert np.abs(np.diff(centre)).max() < 0.05  # but never steeper than 5 %
+
+    def test_taxiways_meeting_beside_the_runway_take_its_height(self, transformer):
+        """Hamar: two taxiways met 15 m off the runway's centre, on ground a
+        metre above the runway's bed; their own junction set the height
+        there and left a step at the runway's edge."""
+        rows, cols = np.mgrid[0:N, 0:N].astype(np.float64)
+        z = (N - 1 - rows) * CELL
+        ground = 100.0 + 1.5 * np.exp(-((z - 1020.0) / 15.0) ** 2)  # a ridge
+        runway = _runway_feature(transformer, [(x, 1000.0) for x in range(200, 1850, 25)],
+                                 width="45")
+        taxi_a = _runway_feature(transformer, [(1000.0, 1000.0), (1000.0, 1015.0),
+                                               (1000.0, 1200.0)], aeroway="taxiway")
+        taxi_b = _runway_feature(transformer, [(1000.0, 1015.0), (1100.0, 1015.0),
+                                               (1100.0, 1200.0)], aeroway="taxiway")
+        taxi_a["properties"]["osm_id"], taxi_b["properties"]["osm_id"] = 2, 3
+        feats, _ = aeroway_road_features(_fc(runway, taxi_a, taxi_b))
+        network = build_network(_fc(*feats), None, "SE")
+        after, stats = build_road_bed(ground, network, transformer, CELL)
+        assert stats["junctions_joined"] >= 2
+        zs = np.arange(990.0, 1060.0, 1.0)
+        line = sample_surface_local(after, np.full_like(zs, 1000.0), zs, SIZE)
+        natural = sample_surface_local(ground, np.full_like(zs, 1000.0), zs, SIZE)
+        assert natural.max() - natural.min() > 1.2          # the ridge is there
+        assert np.abs(np.diff(line)).max() < 0.05

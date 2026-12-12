@@ -845,6 +845,10 @@ AEROWAY_PAVED_SURFACES: tuple[str, ...] = (
 # sigma: a runway's grade is about 1 %, where a road follows the ground
 # (ROAD_BED_PROFILE_SIGMA_M is 5 m, a railway's 100 m).
 AEROWAY_BED_PROFILE_SIGMA_M = 150.0
+# Where a taxiway meets a runway (or another taxiway) it is brought to the
+# other's height and eased back to its own over this distance: over a road's
+# 15 m, a metre between two strips was a 27 % ramp on the Hamar test map.
+AEROWAY_JUNCTION_BLEND_M = 100.0
 
 
 def aeroway_prefab(width_m: float) -> str:
