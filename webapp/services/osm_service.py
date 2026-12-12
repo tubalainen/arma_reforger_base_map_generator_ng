@@ -945,59 +945,106 @@ def _process_water_elements(elements: list, dropped: Optional[list] = None) -> l
     return features
 
 
-def _process_building_elements(elements: list) -> list:
-    """Convert Overpass building elements to GeoJSON features."""
+# ``building=yes`` refined by the amenity drawn on the same outline: the
+# building that IS the church, the school, the fire station. Each value has
+# its own prefab choice in services.feature_extractor (#388).
+_BUILDING_FROM_AMENITY = {
+    "place_of_worship": "church",
+    "school": "school",
+    "kindergarten": "kindergarten",
+    "college": "college",
+    "university": "university",
+    "hospital": "hospital",
+    "townhall": "townhall",
+    "fire_station": "fire_station",
+}
+
+
+def _building_properties(tags: dict, osm_id, osm_type: str) -> dict:
+    height = 0
+    if "height" in tags:
+        try:
+            height = float(tags["height"].replace("m", "").strip())
+        except ValueError:
+            pass
+    elif "building:levels" in tags:
+        try:
+            height = int(tags["building:levels"]) * 3
+        except ValueError:
+            pass
+
+    building_type = tags.get("building", "yes")
+    if building_type == "yes":
+        if tags.get("amenity") in _BUILDING_FROM_AMENITY:
+            building_type = _BUILDING_FROM_AMENITY[tags["amenity"]]
+        elif tags.get("shop"):
+            building_type = "commercial"
+        elif tags.get("office"):
+            building_type = "office"
+
+    return {
+        "osm_id": osm_id,
+        # Way and relation ids are separate number series in OSM: a
+        # relation's id can equal some way's (#388).
+        "osm_type": osm_type,
+        "building_type": building_type,
+        "height": height,
+        "levels": tags.get("building:levels", ""),
+        "name": tags.get("name", ""),
+        "material": tags.get("building:material", ""),
+        "roof_shape": tags.get("roof:shape", ""),
+    }
+
+
+def _process_building_elements(elements: list, dropped: Optional[list] = None) -> list:
+    """Convert Overpass building elements to GeoJSON features.
+
+    Ways become Polygons. Multipolygon relations (#388) are assembled whole,
+    holes included, by the same code as water and land use (#318), and become
+    a Polygon or a MultiPolygon. Not taken from relations:
+      - ``type=building`` relations, which group ``building:part`` ways and an
+        ``outline`` member rather than outer and inner rings;
+      - a relation whose outer ways are all building ways themselves (old
+        style tagging, the tags on both): those are on the map already.
+    """
     features = []
+    building_way_ids = {
+        elem.get("id") for elem in elements
+        if elem.get("type") == "way" and "building" in (elem.get("tags") or {})
+    }
     for elem in elements:
-        if elem.get("type") != "way" or "geometry" not in elem:
-            continue
+        tags = elem.get("tags", {}) or {}
 
-        tags = elem.get("tags", {})
-        coords = extract_coords_from_geometry(elem["geometry"])
+        if elem.get("type") == "way" and "geometry" in elem:
+            coords = extract_coords_from_geometry(elem["geometry"])
+            if len(coords) < 4:
+                continue
+            close_ring(coords)
+            features.append({
+                "type": "Feature",
+                "geometry": {"type": "Polygon", "coordinates": [coords]},
+                "properties": _building_properties(tags, elem["id"], "way"),
+            })
 
-        if len(coords) < 4:
-            continue
-
-        close_ring(coords)
-
-        height = 0
-        if "height" in tags:
-            try:
-                height = float(tags["height"].replace("m", "").strip())
-            except ValueError:
-                pass
-        elif "building:levels" in tags:
-            try:
-                height = int(tags["building:levels"]) * 3
-            except ValueError:
-                pass
-
-        building_type = tags.get("building", "yes")
-        if building_type == "yes":
-            if tags.get("amenity") == "place_of_worship":
-                building_type = "church"
-            elif tags.get("shop"):
-                building_type = "commercial"
-            elif tags.get("office"):
-                building_type = "office"
-
-        feature = {
-            "type": "Feature",
-            "geometry": {
-                "type": "Polygon",
-                "coordinates": [coords],
-            },
-            "properties": {
-                "osm_id": elem["id"],
-                "building_type": building_type,
-                "height": height,
-                "levels": tags.get("building:levels", ""),
-                "name": tags.get("name", ""),
-                "material": tags.get("building:material", ""),
-                "roof_shape": tags.get("roof:shape", ""),
-            },
-        }
-        features.append(feature)
+        elif elem.get("type") == "relation" and "members" in elem:
+            if tags.get("type", "multipolygon") != "multipolygon":
+                continue
+            outer_refs = [
+                m.get("ref") for m in elem["members"]
+                if m.get("type", "way") == "way" and m.get("role", "") in ("outer", "")
+            ]
+            if outer_refs and all(ref in building_way_ids for ref in outer_refs):
+                continue
+            polygons, open_chains = polygons_from_relation(elem)
+            if open_chains and dropped is not None:
+                dropped.append((elem["id"], tags.get("name", ""), open_chains))
+            if not polygons:
+                continue
+            features.append({
+                "type": "Feature",
+                "geometry": make_polygon_or_multi(polygons),
+                "properties": _building_properties(tags, elem["id"], "relation"),
+            })
 
     return features
 
@@ -1238,7 +1285,7 @@ def _processor(category: str, dropped: Optional[list] = None):
         "roads": lambda els: _process_road_elements(els),
         "water": lambda els: _process_water_elements(els, dropped),
         "forests": lambda els: _process_area_elements(els, "forest", dropped),
-        "buildings": lambda els: _process_building_elements(els),
+        "buildings": lambda els: _process_building_elements(els, dropped),
         "land_use": lambda els: _process_area_elements(els, "land_use", dropped),
         "trees": lambda els: _process_tree_elements(els),
         "railways": lambda els: _process_rail_elements(els),

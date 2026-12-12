@@ -300,6 +300,25 @@ def _get_species_for_type(forest_type: str, country_code: str) -> list:
     return defaults.get(forest_type, ["generic_tree"])
 
 
+def _building_outlines(features: list):
+    """``(properties, Polygon geometry)`` per building outline.
+
+    A building drawn as a multipolygon relation (#388) can have several
+    outer rings, each a building of its own on the ground (the wings of one
+    institution, say): each becomes its own Polygon, with its holes. Other
+    geometry types are not buildings and are skipped.
+    """
+    for feature in features:
+        props = feature.get("properties", {}) or {}
+        geom = feature.get("geometry", {}) or {}
+        if geom.get("type") == "Polygon":
+            yield props, geom
+        elif geom.get("type") == "MultiPolygon":
+            for rings in geom.get("coordinates") or []:
+                if rings:
+                    yield props, {"type": "Polygon", "coordinates": rings}
+
+
 def extract_building_features(
     building_data: dict,
     country_code: str = "UNKNOWN",
@@ -327,36 +346,11 @@ def extract_building_features(
 
     buildings = []
 
-    # Building type to Enfusion prefab category mapping
-    prefab_categories = {
-        "residential": "Building_Residential",
-        "house": "Building_House",
-        "apartments": "Building_Apartments",
-        "detached": "Building_House",
-        "church": "Building_Church",
-        "chapel": "Building_Church",
-        "commercial": "Building_Commercial",
-        "industrial": "Building_Industrial",
-        "warehouse": "Building_Industrial",
-        "garage": "Building_Garage",
-        "garages": "Building_Garage",
-        "barn": "Building_Barn",
-        "farm": "Building_Barn",
-        "farm_auxiliary": "Building_Shed",
-        "shed": "Building_Shed",
-        "school": "Building_Commercial",
-        "hospital": "Building_Commercial",
-        "office": "Building_Commercial",
-        "retail": "Building_Commercial",
-        "yes": "Building_Generic",
-    }
+    # Building type -> prefab category: config.buildings.BUILDING_TYPE_CATEGORY,
+    # the one table every source of a building's use extends (#388).
+    from config.buildings import BUILDING_TYPE_CATEGORY as prefab_categories
 
-    for feature in building_data["features"]:
-        props = feature.get("properties", {})
-        geom = feature.get("geometry", {})
-
-        if geom.get("type") != "Polygon":
-            continue
+    for props, geom in _building_outlines(building_data["features"]):
 
         building_type = props.get("building_type", "yes")
         height = props.get("height", 0)
@@ -415,7 +409,10 @@ def extract_building_features(
             footprint_area = 0
             footprint_bbox, box_long, box_short, bearing = 0.0, 0.0, 0.0, 0.0
 
-        prefab_category = prefab_categories.get(building_type, "Building_Generic")
+        from config.buildings import small_public_fallback
+        prefab_category = small_public_fallback(
+            prefab_categories.get(building_type, "Building_Generic"), footprint_bbox,
+        )
 
         # Look up the verified Enfusion prefab path, by category and size
         # (#214): within a category that has a size class, the prefab whose
@@ -436,6 +433,7 @@ def extract_building_features(
 
         buildings.append({
             "osm_id": props.get("osm_id"),
+            "osm_type": props.get("osm_type", "way"),
             "name": props.get("name", ""),
             "building_type": building_type,
             "height_m": height,

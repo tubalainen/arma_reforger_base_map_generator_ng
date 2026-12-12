@@ -2092,16 +2092,26 @@ OSM `building=<type>` tags are mapped to verified stock Reforger prefabs:
 | {BUILDING_SIZE_CLASS_TAGS["Building_Residential"]} | by size: {building_size_class_cell("Building_Residential", self.object_pack_key)} |
 | `apartments`             | `Villa_E_2I01` |
 | `church` / `chapel`      | `ChurchSmall_E_01` |
-| `commercial` / `retail` / `school` / `hospital` / `office` | `ShopModern_E_01` |
+| `commercial` / `retail` / `office` | `ShopModern_E_01` |
+| `school` / `kindergarten` / `college` / `university` | `MunicipalOffice_E_01_school` (or `_school_v2`) |
+| `hospital` / `civic` / `public` / `government` / `townhall` | `MunicipalOffice_E_01` (or `_beige`) |
+| `fire_station`           | `FireStation_E_01` (or `_white`) |
 | `industrial` / `warehouse` | `Office_E_01` |
 | `garage` / `garages`     | `HouseAddon_Garage_E_01` |
-| `barn` / `farm`          | {self._barn_cell()} |
+| `farm` (the farmhouse)   | {self._farmhouse_cell()} |
+| `barn`                   | {self._barn_cell()} |
 | `farm_auxiliary` / `shed` | `Shed_01` |
 | {BUILDING_SIZE_CLASS_TAGS["Building_Generic"]} | by size: {building_size_class_cell("Building_Generic", self.object_pack_key)} |
 
 Sizes are the building's oriented bounding box, matched against each prefab's
 measured footprint (issue #214). Only an untagged `building=yes` can become a
-shed: a small `house` or `residential` is far more often a cottage.
+shed: a small `house` or `residential` is far more often a cottage. A
+`building=yes` takes the use of an amenity drawn on the same outline (a school,
+a hospital, a fire station). A school, civic building, fire station, church or
+shop under half its prefab's size is a kiosk, a chapel or a shelter, not the
+building, and is sized like `building=yes` instead. Buildings drawn in OpenStreetMap as multipolygon
+relations (a block round a courtyard, a building of several wings) are placed
+too, one prefab per outline (issue #388).
 {self._object_pack_note()}{self._building_pads_note()}
 Every path **and its resource GUID** was read off a Workbench-saved
 `.layer` file in public Reforger mod source on GitHub — see the docstring at
@@ -2143,6 +2153,12 @@ of one building — and are version-specific.
 
 > Source data: `Reference/osm_buildings.geojson` and `features.json`
 > (look for the `buildings` array)."""
+
+    def _farmhouse_cell(self) -> str:
+        """The farmhouse row: the base game's farmhouse, or the pack's house
+        ladder where a pack is used (#388)."""
+        cell = building_size_class_cell("Building_Farmhouse", self.object_pack_key)
+        return f"by size: {cell}" if cell else "`FarmHouse_E_1L01`"
 
     def _barn_cell(self) -> str:
         """The barn row: one prefab in the base catalogue, a size class in a
