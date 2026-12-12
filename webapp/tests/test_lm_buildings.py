@@ -596,7 +596,7 @@ def _one(fc_props, side_m):
     return extract_building_features(fc, "SE")["buildings"][0]
 
 
-def test_small_and_large_lm_business_leave_the_shop_but_osm_keeps_it():
+def test_small_and_large_lm_business_leave_the_shop_but_a_large_osm_shop_stays():
     lm = {"osm_id": "a", "building_type": "commercial", "source": "lantmateriet",
           "lm_purpose": "Verksamhet;"}
     assert _one(lm, 6)["prefab_category"] == "Building_Generic"
@@ -605,7 +605,9 @@ def test_small_and_large_lm_business_leave_the_shop_but_osm_keeps_it():
     assert big["prefab_category"] == "Building_Generic"
     assert big["enfusion_prefab"] in cb.BUILDING_LARGE_STOCK["Building_Generic"]
     osm = {"osm_id": 1, "building_type": "commercial"}
-    assert _one(osm, 6)["prefab_category"] == "Building_Commercial"
+    # #388: a small OSM shop takes the ladder too; only the large-hall rule is LM's own.
+    assert _one(osm, 6)["prefab_category"] == "Building_Generic"
+    assert _one(osm, 45)["prefab_category"] == "Building_Commercial"
 
 
 def test_purpose_is_carried_into_the_building():
