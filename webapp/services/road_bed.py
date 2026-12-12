@@ -599,17 +599,28 @@ def _join_at_junctions(pieces: list[_Piece]) -> int:
         # a taxiway meets another taxiway beside the runway, the runway's
         # height is the one that stands.
         length = float(piece.s[-1])
-        for _, at, height, reach in sorted(holds, key=lambda h: h[0]):
+        for top, at, height, reach in sorted(holds, key=lambda h: h[0]):
             away = np.abs(piece.s - at)
             weight = np.empty_like(away)
-            for side, room, free in (
-                (piece.s < at, at, _free(piece, 0)),
-                (piece.s >= at, length - at, _free(piece, -1)),
-            ):
+            for side, toward in ((piece.s < at, -1), (piece.s >= at, 1)):
+                # The ease ends where the next junction's held stretch
+                # begins, or at a free end, never past it: a 76 m taxiway
+                # between two junctions was otherwise pulled off one
+                # junction's height by the other's 100 m ease.
+                room = np.inf
+                # A runway's hold stands over a less important junction
+                # inside its own held stretch (a taxiway junction beside the
+                # runway); its ease stops at any junction beyond.
+                for other_top, other, _, other_reach in holds:
+                    gap = (other - at) * toward
+                    if gap <= 0.0 or (other_top < top and gap <= reach):
+                        continue
+                    room = min(room, gap - other_reach)
+                if _free(piece, 0 if toward < 0 else -1):
+                    room = min(room, at if toward < 0 else length - at)
                 hold, ease = reach, AEROWAY_JUNCTION_BLEND_M
-                if free and room < reach + ease:
-                    # Released by the free end, not past it.
-                    hold = min(reach, room / 2.0)
+                if room < reach + ease:
+                    hold = reach if room > 2.0 * reach else max(room, 0.0) / 2.0
                     ease = max(room - hold, 1e-6)
                 weight[side] = np.clip((away[side] - hold) / ease, 0.0, 1.0)
             piece.profile = height * (1.0 - weight) + piece.profile * weight

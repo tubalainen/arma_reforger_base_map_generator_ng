@@ -374,3 +374,36 @@ class TestTaxiwayMeetsRunway:
         # and ends on its own ground (it ended a metre under it); past the
         # end the bed's cap meets the mound like a road's.
         assert abs(line[-1] - natural[-1]) < 0.1
+
+    @pytest.mark.parametrize("low_kind", ["taxiway", "runway"])
+    def test_a_short_taxiway_between_two_junctions_meets_both(self, transformer, low_kind):
+        """Visby: 76 m taxiways ran between two taxiway junctions. Each
+        junction's hold was eased over 100 m, through the other junction, so
+        the strip stood 20-30 cm off the junction's height there: a seam
+        where the beds meet."""
+        rows, cols = np.mgrid[0:N, 0:N].astype(np.float64)
+        z = (N - 1 - rows) * CELL
+        ground = 100.0 + 3.0 * np.clip((z - 1000.0) / 76.0, 0.0, 1.0)
+        # Visby's 77 m one left the runway: the runway's hold, applied last,
+        # was eased through the taxiway junction at its other end.
+        low = _runway_feature(transformer, [(x, 1000.0) for x in range(700, 1325, 25)],
+                              aeroway=low_kind, width="45" if low_kind == "runway" else "")
+        high = _runway_feature(transformer, [(x, 1076.0) for x in range(700, 1325, 25)],
+                               aeroway="taxiway")
+        link = _runway_feature(transformer, [(1000.0, 1000.0), (1000.0, 1076.0)],
+                               aeroway="taxiway")
+        for f, i in ((low, 1), (high, 2), (link, 3)):
+            f["properties"]["osm_id"] = i
+        feats, _ = aeroway_road_features(_fc(low, high, link))
+        network = build_network(_fc(*feats), None, "SE")
+        after, stats = build_road_bed(ground, network, transformer, CELL)
+        assert stats["junctions_joined"] >= 2
+        for zc in (1000.0, 1076.0):
+            # Across the junction, along the cross strip: no seam.
+            xs = np.arange(975.0, 1026.0, 1.0)
+            line = sample_surface_local(after, xs, np.full_like(xs, zc + 4.0), SIZE)
+            assert np.abs(np.diff(line)).max() < 0.05, zc
+            # Up the link: no seam where it leaves either strip.
+            zs = np.arange(zc - 15.0, zc + 16.0, 1.0)
+            along = sample_surface_local(after, np.full_like(zs, 1000.0), zs, SIZE)
+            assert np.abs(np.diff(along)).max() < 0.1, zc
