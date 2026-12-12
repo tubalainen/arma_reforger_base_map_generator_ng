@@ -524,9 +524,11 @@ class TestRoadEntityLines:
     def test_every_catalogued_prefab_has_its_road_child(self):
         """A prefab the emitter can write but whose child is unknown would
         load empty again: the two tables must cover the same prefabs."""
-        from config.roads import PREFAB_GUIDS, ROAD_ENTITY_CHILD
+        from config.roads import PREFAB_GUIDS, ROAD_ENTITY_CHILD, ROAD_GENERATOR_ONLY
 
-        assert set(ROAD_ENTITY_CHILD) == set(PREFAB_GUIDS)
+        # The runways (#390) are written as generators only, on purpose.
+        assert ROAD_GENERATOR_ONLY <= set(PREFAB_GUIDS)
+        assert set(ROAD_ENTITY_CHILD) == set(PREFAB_GUIDS) - ROAD_GENERATOR_ONLY
         assert all(
             len(cid) == 16 and len(names) == 2
             for cid, names in ROAD_ENTITY_CHILD.values()

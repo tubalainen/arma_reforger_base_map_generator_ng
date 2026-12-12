@@ -532,9 +532,9 @@ async def step_fetch_osm(
     """Step 3 (fallback): Fetch all features from OSM and save raw GeoJSON."""
     from services.osm_service import fetch_all_features
 
-    osm_data = _drop_empty_barriers(_drop_empty_power(_drop_empty_railways(
+    osm_data = _drop_empty_landmarks(_drop_empty_barriers(_drop_empty_power(_drop_empty_railways(
         await fetch_all_features(bbox, job, country)
-    )))
+    ))))
 
     for name, data in osm_data.items():
         with open(output_dir / f"osm_{name}.geojson", "w") as f:
@@ -545,6 +545,42 @@ async def step_fetch_osm(
         for category in osm_data:
             job.feature_sources[category] = osm_label
 
+    return osm_data
+
+
+def landmarks_block(job, enfusion_gen) -> dict:
+    """The ``landmarks`` block of the metadata (#390): runway and taxiway
+    ways built (and left out), and the masts, towers and boulders placed by
+    prefab, with what was left out and why."""
+    return {
+        "aeroways": dict(getattr(job, "aeroway_stats", None) or {}),
+        "placed": dict(getattr(enfusion_gen, "landmark_counts", None) or {}),
+        "left_out": dict(getattr(enfusion_gen, "landmark_stats", None) or {}),
+    }
+
+
+def landmarks_log(block: dict) -> Optional[str]:
+    """One activity-log line for the placed landmarks, or None."""
+    placed = block.get("placed") or {}
+    if not placed:
+        return None
+    total = sum(placed.values())
+    detail = ", ".join(f"{name}: {n}" for name, n in sorted(placed.items()))
+    left = sum((block.get("left_out") or {}).values())
+    return (
+        f"Masts, towers and boulders: {total} placed ({detail})"
+        + (f"; {left} left out" if left else "")
+    )
+
+
+def _drop_empty_landmarks(osm_data: dict) -> dict:
+    """#390: a map without runways, masts, towers or boulders is left
+    exactly as it was: the empty ``aeroways`` and ``landmarks`` categories
+    are dropped as soon as they are fetched."""
+    for category in ("aeroways", "landmarks"):
+        collection = osm_data.get(category)
+        if collection is not None and not collection.get("features"):
+            osm_data.pop(category)
     return osm_data
 
 
@@ -763,7 +799,8 @@ async def _fetch_features_sweden(
     # Railways (#355), power lines (#361) and barriers (#389) are OSM
     # everywhere too.
     osm_task = fetch_categories(
-        bbox, ["roads", "buildings", "trees", "railways", "power", "barriers"],
+        bbox, ["roads", "buildings", "trees", "railways", "power", "barriers", "aeroways",
+               "landmarks"],
         job, overpass_endpoints,
     )
 
@@ -783,7 +820,7 @@ async def _fetch_features_sweden(
         if isinstance(lm_buildings, BaseException) or lm_buildings is None:
             mark_category_unavailable(job, "buildings")
         from services.osm_service import note_unfetched
-        for _category in ("trees", "railways", "power", "barriers"):
+        for _category in ("trees", "railways", "power", "barriers", "aeroways", "landmarks"):
             note_unfetched(job, _category)
         osm_features = {}
     osm_roads = osm_features.get("roads")
@@ -824,6 +861,12 @@ async def _fetch_features_sweden(
     if osm_barriers and osm_barriers.get("features"):
         result["barriers"] = osm_barriers
         sources["barriers"] = osm_label
+    # --- Runways, masts, towers, boulders (#390): OSM, only when any ---
+    for _category in ("aeroways", "landmarks"):
+        _collection = osm_features.get(_category)
+        if _collection and _collection.get("features"):
+            result[_category] = _collection
+            sources[_category] = osm_label
 
     # --- Water: Lantmäteriet Hydrografi primary, OSM fallback ---
     if isinstance(lm_water, Exception) or lm_water is None:
@@ -1968,6 +2011,10 @@ async def _run_pipeline(job: MapGenerationJob):
         if power_lines_requested(job.options):
             await step_fetch_national_power(
                 osm_data, bbox, country_info.get("countries") or [primary_country], output_dir, job)
+        # #390: paved runways and taxiways join the roads before anything
+        # reads them (the bed, the masks, the splines).
+        from services.aeroways import merge_aeroways_into_roads
+        merge_aeroways_into_roads(osm_data, job)
 
         job.progress = 40
         feature_counts = {k: len(v.get("features", [])) for k, v in osm_data.items()}
@@ -2559,6 +2606,7 @@ async def _run_pipeline(job: MapGenerationJob):
             road_bridges=heightmap_result.get("_road_bridges"),
             road_bridge_plan_stats=heightmap_result.get("_road_bridge_plan_stats"),
             road_bridge_seat_stats=(heightmap_result.get("road_bed") or {}).get("bridges"),
+            landmark_features=osm_data.get("landmarks"),
         )
         # generate_all is pure CPU + file IO (shapely unions, RDP, layer
         # writing) and used to run inline on the event loop. On a large map
@@ -2616,6 +2664,11 @@ async def _run_pipeline(job: MapGenerationJob):
                     "Enfusion Redux",
                     "warning",
                 )
+        # #390: runways and taxiways built, masts, towers and boulders placed.
+        metadata["landmarks"] = landmarks_block(job, enfusion_gen)
+        landmarks_message = landmarks_log(metadata["landmarks"])
+        if landmarks_message:
+            job.add_log(landmarks_message, "success")
         # #361: the power lines written, or why none were.
         metadata["powerlines"] = powerlines_block(osm_data, job, enfusion_gen)
         power_ok, power_warn = power_lines_log(metadata["powerlines"])

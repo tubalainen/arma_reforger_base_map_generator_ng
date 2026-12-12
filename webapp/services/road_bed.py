@@ -92,6 +92,8 @@ from config.roads import (
     ROAD_DITCH_SLOPE_NONE,
     ROAD_DITCH_WOBBLE_M,
     ROAD_DITCH_WOBBLE_WAVE_M,
+    AEROWAY_BED_PROFILE_SIGMA_M,
+    AEROWAY_ROAD_CLASSES,
     ROAD_BED_MARGIN_M,
     ROAD_BED_PROFILE_SIGMA_M,
     ROAD_CLASS_RANK,
@@ -312,7 +314,13 @@ def _pieces(
         rail_width = _rail_width_m(feature)
         rail = rail_width is not None
         built = rail_width if rail else _built_width_m(feature)
-        sigma_m = RAIL_BED_PROFILE_SIGMA_M if rail else ROAD_BED_PROFILE_SIGMA_M
+        if rail:
+            sigma_m = RAIL_BED_PROFILE_SIGMA_M
+        elif props.get("highway") in AEROWAY_ROAD_CLASSES:
+            # #390: a runway keeps a grade of about 1 %, not the ground's.
+            sigma_m = AEROWAY_BED_PROFILE_SIGMA_M
+        else:
+            sigma_m = ROAD_BED_PROFILE_SIGMA_M
         reach = sigma_m * 4.0
         coords = geom.get("coordinates") or []
         if built is None or len(coords) < 2:

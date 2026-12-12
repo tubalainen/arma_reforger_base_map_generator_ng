@@ -36,6 +36,7 @@ import math
 from typing import Iterable, Optional
 
 from config.roads import (
+    AEROWAY_ROAD_CLASSES,
     ROAD_CLASS_RANK,
     ROAD_JUNCTION_SNAP_M,
     ROAD_MAX_DENSIFIED_POINTS,
@@ -224,6 +225,12 @@ def snap_junctions(
         return 0
 
     ranks = rank_roads(lines)
+    # #390: a runway or taxiway and a road meet only where OSM joins them; a
+    # road ending beside a runway is not snapped onto it, nor the other way.
+    airside = [
+        (f.get("properties") or {}).get("highway") in AEROWAY_ROAD_CLASSES
+        for f in lines
+    ]
 
     # Spatial hash of every vertex, bucketed at roughly the snap tolerance.
     # Degrees-per-metre varies with latitude; use the dataset's mean latitude.
@@ -257,6 +264,8 @@ def snap_junctions(
                     for (oli, oci) in grid.get((gx + dx, gy + dy), ()):
                         if oli == li or ranks[oli] >= ranks[li]:
                             continue  # only snap onto a more important road
+                        if airside[oli] != airside[li]:
+                            continue
                         cand = lines[oli]["geometry"]["coordinates"][oci]
                         d = metres_between(point, cand)
                         if d <= tolerance_m and (best is None or d < best[0]):

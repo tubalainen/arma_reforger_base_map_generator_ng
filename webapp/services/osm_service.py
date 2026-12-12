@@ -41,6 +41,9 @@ from config.power_lines import SUBSTATION_VALUE as POWER_SUBSTATION
 from config.power_lines import TRANSFORMER_VALUE as POWER_TRANSFORMER
 from config.barriers import BARRIER_OPENING_VALUES, BARRIER_WAY_VALUES
 from config.railways import RAILWAY_VALUES
+from config.landmarks import (
+    AEROWAY_WAY_VALUES, LANDMARK_MAN_MADE_VALUES, LANDMARK_NATURAL_VALUES,
+)
 from config.overpass_local import (
     LocalOverpassConfigError, local_countries, local_enabled, local_only,
     local_region,
@@ -124,6 +127,9 @@ _POWER_SUPPORT_VALUES = "|".join(POWER_SUPPORT_VALUES)
 # #389: fences, walls, retaining walls and guard rails, and the openings in them.
 _BARRIER_WAY_VALUES = "|".join(BARRIER_WAY_VALUES)
 _BARRIER_OPENING_VALUES = "|".join(BARRIER_OPENING_VALUES)
+_AEROWAY_VALUES = "|".join(AEROWAY_WAY_VALUES)
+_LANDMARK_MAN_MADE_VALUES = "|".join(LANDMARK_MAN_MADE_VALUES)
+_LANDMARK_NATURAL_VALUES = "|".join(LANDMARK_NATURAL_VALUES)
 
 CATEGORY_SELECTORS: dict[str, list[str]] = {
     "roads": [
@@ -186,6 +192,19 @@ CATEGORY_SELECTORS: dict[str, list[str]] = {
         f'way["barrier"~"^({_BARRIER_WAY_VALUES})$"];',
         f'node["barrier"~"^({_BARRIER_OPENING_VALUES})$"];',
     ],
+    # #390: runways and taxiways. They join the road network
+    # (services.aeroways); dropped like the railways when empty.
+    "aeroways": [
+        f'way["aeroway"~"^({_AEROWAY_VALUES})$"];',
+    ],
+    # #390: masts and towers, and single boulders: points placed as base-game
+    # prefabs (services.landmarks). A way is placed at its middle.
+    "landmarks": [
+        f'node["man_made"~"^({_LANDMARK_MAN_MADE_VALUES})$"];',
+        f'way["man_made"~"^({_LANDMARK_MAN_MADE_VALUES})$"];',
+        f'node["natural"~"^({_LANDMARK_NATURAL_VALUES})$"];',
+        f'way["natural"~"^({_LANDMARK_NATURAL_VALUES})$"];',
+    ],
 }
 
 ALL_CATEGORIES = tuple(CATEGORY_SELECTORS)
@@ -201,6 +220,9 @@ _POWER_SUPPORT_SET = set(POWER_SUPPORT_VALUES)
 _POWER_STATION_NODE_SET = {POWER_SUBSTATION, POWER_TRANSFORMER}
 _BARRIER_WAY_SET = set(BARRIER_WAY_VALUES)
 _BARRIER_OPENING_SET = set(BARRIER_OPENING_VALUES)
+_AEROWAY_SET = set(AEROWAY_WAY_VALUES)
+_LANDMARK_MAN_MADE_SET = set(LANDMARK_MAN_MADE_VALUES)
+_LANDMARK_NATURAL_SET = set(LANDMARK_NATURAL_VALUES)
 
 
 def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
@@ -275,6 +297,14 @@ def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
         if elem_type == "node":
             return tags.get("barrier", "") in _BARRIER_OPENING_SET
         return False
+    if category == "aeroways":
+        return elem_type == "way" and tags.get("aeroway", "") in _AEROWAY_SET
+
+    if category == "landmarks":
+        return elem_type in ("node", "way") and (
+            tags.get("man_made", "") in _LANDMARK_MAN_MADE_SET
+            or natural in _LANDMARK_NATURAL_SET
+        )
 
     return False
 
@@ -1257,6 +1287,74 @@ def _process_rail_elements(elements: list) -> list:
     return features
 
 
+def _process_aeroway_elements(elements: list) -> list:
+    """Runways and taxiways (#390) as lines, with the tags that decide
+    whether and how they are built (``services.aeroways``)."""
+    features = []
+    for elem in elements:
+        tags = elem.get("tags", {}) or {}
+        if elem.get("type") != "way" or "geometry" not in elem:
+            continue
+        coords = extract_coords_from_geometry(elem["geometry"])
+        if len(coords) < 2:
+            continue
+        features.append({
+            "type": "Feature",
+            "geometry": {"type": "LineString", "coordinates": coords},
+            "properties": {
+                "osm_id": elem["id"],
+                "aeroway": tags.get("aeroway", ""),
+                "surface": tags.get("surface", ""),
+                "width": tags.get("width", ""),
+                "area": tags.get("area", ""),
+                "ref": tags.get("ref", ""),
+                "name": tags.get("name", ""),
+                "bridge": tags.get("bridge", ""),
+                "tunnel": tags.get("tunnel", ""),
+                "layer": tags.get("layer", ""),
+            },
+        })
+    return features
+
+
+def _process_landmark_elements(elements: list) -> list:
+    """Masts, towers and boulders (#390) as points; a way is put at the
+    middle of its outline. Which ones are placed, and as what, is
+    ``services.landmarks``'s business: every tag it reads is kept."""
+    features = []
+    for elem in elements:
+        tags = elem.get("tags", {}) or {}
+        if elem.get("type") == "node":
+            if "lat" not in elem or "lon" not in elem:
+                continue
+            lon, lat = elem["lon"], elem["lat"]
+        elif elem.get("type") == "way" and "geometry" in elem:
+            coords = extract_coords_from_geometry(elem["geometry"])
+            if not coords:
+                continue
+            ring = coords[:-1] if len(coords) > 2 and coords[0] == coords[-1] else coords
+            lon = sum(c[0] for c in ring) / len(ring)
+            lat = sum(c[1] for c in ring) / len(ring)
+        else:
+            continue
+        features.append({
+            "type": "Feature",
+            "geometry": {"type": "Point", "coordinates": [lon, lat]},
+            "properties": {
+                "osm_id": elem["id"],
+                "osm_type": elem.get("type"),
+                "man_made": tags.get("man_made", ""),
+                "natural": tags.get("natural", ""),
+                "tower_type": tags.get("tower:type", ""),
+                "height": tags.get("height", ""),
+                "building": tags.get("building", ""),
+                "name": tags.get("name", ""),
+                "kind": tags.get("man_made") or tags.get("natural", ""),
+            },
+        })
+    return features
+
+
 def _power_station_feature(elem: dict) -> Optional[dict]:
     """A substation (#369) as a Polygon (its closed fence way) or a Point, or
     a transformer node as a Point; ``None`` for anything else."""
@@ -1354,6 +1452,8 @@ def _processor(category: str, dropped: Optional[list] = None):
         "railways": lambda els: _process_rail_elements(els),
         "power": lambda els: _process_power_elements(els),
         "barriers": lambda els: _process_barrier_elements(els),
+        "aeroways": lambda els: _process_aeroway_elements(els),
+        "landmarks": lambda els: _process_landmark_elements(els),
     }[category]
 
 
@@ -1368,6 +1468,8 @@ _CATEGORY_LOG = {
     "railways": ("railway", "railway ways", "Railways", "ways"),
     "power": ("power", "power line ways", "Power lines", "ways"),
     "barriers": ("type", "fences, walls and guard rails", "Barriers", "features"),
+    "aeroways": ("aeroway", "runway and taxiway ways", "Runways and taxiways", "ways"),
+    "landmarks": ("kind", "masts, towers and boulders", "Masts, towers, boulders", "objects"),
 }
 
 

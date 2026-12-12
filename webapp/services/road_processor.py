@@ -20,6 +20,9 @@ from config import (
     validate_road_prefab,
 )
 from config.roads import (
+    AEROWAY_DEFAULT_WIDTH_M,
+    AEROWAY_ROAD_CLASSES,
+    aeroway_prefab,
     ROAD_SIDEWALK_BUILT_UP_BUILDING_M,
     PREFAB_SURFACE,
     ROAD_ASPHALT_MAIN_MIN_WIDTH_M,
@@ -63,7 +66,12 @@ def infer_road_surface(
     1. Explicit OSM surface tag
     2. Country-specific rules based on highway type and context
     3. Default rules
+
+    A runway or taxiway (#390) is concrete whatever its tag says: only
+    paved ones reach the network (``services.aeroways``).
     """
+    if highway_type in AEROWAY_ROAD_CLASSES:
+        return "concrete"
     # If OSM has explicit surface tag, use it
     if osm_surface:
         surface_map = {
@@ -147,6 +155,8 @@ def infer_road_width(
             pass
 
     # Default widths from config
+    if highway_type in AEROWAY_ROAD_CLASSES:
+        return AEROWAY_DEFAULT_WIDTH_M[highway_type]
     road_info = ROAD_DEFAULT_WIDTH.get(highway_type)
     if road_info:
         return road_info["width"]
@@ -178,7 +188,11 @@ def select_road_prefab(highway_type: str, surface: str, width: float) -> str:
     for a road at least ``ROAD_ASPHALT_MAIN_MIN_WIDTH_M`` wide, an 8 m one for
     anything narrower. That holds for a ``width`` or ``lanes`` tag too, not
     only for the highway type's default.
+
+    A runway or taxiway (#390) gets the concrete runway nearest its width.
     """
+    if highway_type in AEROWAY_ROAD_CLASSES:
+        return aeroway_prefab(width)
     prefab = ROAD_ENFUSION_PREFAB.get(highway_type)
     if PREFAB_SURFACE.get(prefab) != surface:
         prefab = ROAD_PREFAB_BY_CLASS.get((surface, get_width_class(width)))

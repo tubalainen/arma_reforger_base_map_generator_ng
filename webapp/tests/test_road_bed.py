@@ -758,7 +758,16 @@ class TestBuiltWidth:
         assert KNOWN_ROAD_PREFABS
         assert set(ROAD_PREFAB_GEOMETRY) >= set(KNOWN_ROAD_PREFABS)
         for name in KNOWN_ROAD_PREFABS:
+            if name.startswith("RG_Runway_"):
+                continue
             assert 1.0 < road_built_width_m(name) <= 12.0
+
+    def test_runways_read_from_the_game(self):
+        # #390: RoadWidth of Prefabs/WEGenerators/Roads/Concrete/RG_Runway_*.et.
+        runways = {n for n in KNOWN_ROAD_PREFABS if n.startswith("RG_Runway_")}
+        assert runways == {"RG_Runway_20m", "RG_Runway_40m", "RG_Runway_60m"}
+        for name in runways:
+            assert road_built_width_m(name) == float(name[len("RG_Runway_"):-1])
 
     def test_values_read_from_the_game(self):
         # RoadWidth in data007.pak, game 1.9.0.37.
