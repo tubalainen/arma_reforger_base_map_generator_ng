@@ -126,16 +126,17 @@ class TestOsmCategoryFailure:
         assert powerlines_block(result, job)["fetched"] is False
 
     @pytest.mark.asyncio
-    async def test_every_query_failing_flags_all_eight(self, overpass):
+    async def test_every_query_failing_flags_every_category(self, overpass):
         overpass["answer"] = lambda qt: None
         job = _job()
 
         await osm_service.fetch_all_features(BBOX, job, "SE")
 
-        expected = {"roads", "buildings", "water", "forests", "land_use",
-                    "trees", "railways", "power"}
-        assert job.osm_unfetched == expected
-        assert _keys(job) == {f"{c}_unavailable" for c in expected}
+        flagged = {"roads", "buildings", "water", "forests", "land_use",
+                   "trees", "railways", "power"}
+        # Barriers (#389) are recorded as unfetched but have no warning entry yet.
+        assert job.osm_unfetched == flagged | {"barriers"}
+        assert _keys(job) == {f"{c}_unavailable" for c in flagged}
 
     @pytest.mark.asyncio
     async def test_power_switched_off_is_not_flagged_but_still_unfetched(self, overpass):
