@@ -677,3 +677,42 @@ class TestClipBeforeUnionEquivalence:
 
         gen.transformer = _BrokenTransformer()
         assert gen._wgs84_bounds() == (0.0, 0.0, 4.0, 4.0)
+
+
+class TestClearGroundCutToTheTerrain:
+    """#408: Vänern arrived whole (1.2 M vertices, 12 764 rings) and the
+    tree clearance validated and buffered all of it: the export hung. The
+    clear ground is now cut to the terrain grown by its margin and a pad,
+    and must be the same ground inside the terrain as the uncut buffer."""
+
+    def test_a_lake_larger_than_the_map_is_cut_and_keeps_its_ground(self, generator_factory):
+        from shapely.geometry import Point, Polygon, box
+
+        gen = generator_factory()
+        w, d = gen.terrain_width, gen.terrain_depth
+        outer = [(-20000.0, -20000.0), (20000.0, -20000.0), (20000.0, 20000.0), (-20000.0, 20000.0)]
+        island = [(1000.0, 1000.0), (1200.0, 1000.0), (1200.0, 1200.0), (1000.0, 1200.0), (1000.0, 1000.0)]
+        far_island = [(15000.0, 15000.0), (15200.0, 15000.0), (15200.0, 15200.0), (15000.0, 15200.0), (15000.0, 15000.0)]
+        gen._keep_clear_ring(outer, 10.0, holes=[island, far_island])
+
+        assert len(gen._clear_ground) == 1
+        clear = gen._clear_ground[0]
+        assert clear.contains(Point(500.0, 500.0))               # presence: the water
+        assert clear.contains(Point(1005.0, 1100.0))             # the island's margin
+        assert not clear.contains(Point(1100.0, 1100.0))         # the island itself
+        x0, z0, x1, z1 = clear.bounds
+        assert x0 >= -200.0 and z0 >= -200.0 and x1 <= w + 200.0 and z1 <= d + 200.0
+
+        uncut = Polygon(outer, [island, far_island]).buffer(10.0)
+        terrain = box(0.0, 0.0, w, d)
+        assert clear.intersection(terrain).symmetric_difference(
+            uncut.intersection(terrain)).area < 1e-6
+
+    def test_water_wholly_off_the_map_adds_no_clear_ground(self, generator_factory):
+        gen = generator_factory()
+        far = [(50000.0, 50000.0), (50100.0, 50000.0), (50100.0, 50100.0), (50000.0, 50100.0)]
+        gen._keep_clear_ring(far, 10.0)
+        assert gen._clear_ground == []
+        near = [(-50.0, -50.0), (50.0, -50.0), (50.0, 50.0), (-50.0, 50.0)]
+        gen._keep_clear_ring(near, 10.0)
+        assert len(gen._clear_ground) == 1                       # presence

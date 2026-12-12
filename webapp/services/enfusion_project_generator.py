@@ -134,6 +134,10 @@ _RIVER_WIDTH_M = {
     "drain": 2.0,
 }
 
+# #408: clear ground is cut to the terrain grown by its margin plus this, so
+# the cut lies well outside anything the trees or the power lines look at.
+_CLEAR_RING_PAD_M = 100.0
+
 
 # ---------------------------------------------------------------------------
 # Utilities
@@ -501,13 +505,39 @@ class EnfusionProjectGenerator:
             return
         try:
             import shapely
-            from shapely.geometry import Polygon
-            polygon = Polygon(ring, [h for h in (holes or []) if len(h) >= 4])
+            from shapely.geometry import Polygon, box
+
+            # #408: the source's water arrives unclipped: Vänern is 1.2 M
+            # vertices in 12 764 rings, and validating and buffering all of
+            # it hung the export. Only the ground within the margin of the
+            # terrain can matter (a point that close to the water has its
+            # nearest water point inside terrain + margin), so the polygon
+            # is cut to the terrain grown by more than that: islands wholly
+            # outside are dropped before validating, the rest is clipped.
+            pad = margin_m + _CLEAR_RING_PAD_M
+            x0, z0 = -pad, -pad
+            x1, z1 = self.terrain_width + pad, self.terrain_depth + pad
+
+            def outside(points) -> bool:
+                xs = [p[0] for p in points]
+                zs = [p[1] for p in points]
+                return max(xs) < x0 or min(xs) > x1 or max(zs) < z0 or min(zs) > z1
+
+            if outside(ring):
+                return
+            polygon = Polygon(ring, [
+                h for h in (holes or []) if len(h) >= 4 and not outside(h)
+            ])
             if not polygon.is_valid:
                 # Not buffer(0): of a ring that crosses itself it keeps one
                 # lobe and drops the rest. Half the river areas of a test
                 # map were invalid, and 5.6 ha of them went that way.
                 polygon = shapely.make_valid(polygon)
+            bx0, bz0, bx1, bz1 = polygon.bounds
+            if bx0 < x0 or bz0 < z0 or bx1 > x1 or bz1 > z1:
+                polygon = polygon.intersection(box(x0, z0, x1, z1))
+                if polygon.is_empty:
+                    return
             self._keep_clear(polygon.buffer(margin_m))
         except Exception:  # noqa: BLE001
             logger.warning("Could not record clear ground for a ring", exc_info=True)
