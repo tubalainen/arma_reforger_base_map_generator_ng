@@ -565,6 +565,16 @@
           "exclusiveMinimum": 0,
           "maximum": 1
         },
+        "edge_shrub_count": {
+          "description": "Shrubs in front of the forests where they meet open ground (#392), written as top-level Tree entities in vegetation.layer. Included in tree_count.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "edge_length_m": {
+          "description": "Length of forest outline that faces open ground and has a shrub band in front of it, metres.",
+          "type": "number",
+          "minimum": 0
+        },
         "splines": {
           "description": "One entry per forest SplineShapeEntity written to vegetation.layer, named exactly as it appears there.",
           "type": "array",

@@ -336,6 +336,155 @@ def plant_points(
     return _stand(x, z, species, heights, rng)
 
 
+def patch_field(x, z, grain_m: float, seed: int) -> np.ndarray:
+    """A smooth random field in [0, 1] at ``(x, z)``: one random value per
+    point of a ``grain_m`` lattice, blended between them. The same seed
+    gives the same field; it is defined everywhere, so two calls over
+    neighbouring ground agree."""
+    x = np.asarray(x, dtype=np.float64) / grain_m
+    z = np.asarray(z, dtype=np.float64) / grain_m
+    i0, j0 = np.floor(x).astype(np.int64), np.floor(z).astype(np.int64)
+    u, v = x - i0, z - j0
+    u, v = u * u * (3 - 2 * u), v * v * (3 - 2 * v)      # smoothstep
+
+    def value(i, j) -> np.ndarray:
+        # A lattice point's value is a hash of its indices and the seed
+        # (splitmix64), so it does not depend on which points are asked for.
+        with np.errstate(over="ignore"):
+            h = (i.astype(np.uint64) * np.uint64(0x9E3779B97F4A7C15)
+                 ^ j.astype(np.uint64) * np.uint64(0xC2B2AE3D27D4EB4F)
+                 ^ np.uint64(seed & 0xFFFFFFFFFFFFFFFF))
+            h = (h ^ (h >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+            h = (h ^ (h >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+            h = h ^ (h >> np.uint64(31))
+        return (h >> np.uint64(11)).astype(np.float64) / float(1 << 53)
+
+    top = value(i0, j0) * (1 - u) + value(i0 + 1, j0) * u
+    bottom = value(i0, j0 + 1) * (1 - u) + value(i0 + 1, j0 + 1) * u
+    return top * (1 - v) + bottom * v
+
+
+@dataclass(frozen=True)
+class EdgeBand:
+    """What one forest's edge was planted with, and how long that edge is
+    (the part of the outline that faces open ground)."""
+    shrubs: PlantedForest
+    edge_m: float
+
+
+def plant_edge_band(
+    forest,
+    species,
+    heights: Optional[TerrainHeights],
+    seed: int,
+    *,
+    width_m: float,
+    per_100m: float,
+    grain_m: float,
+    gap_share: float,
+    closed=None,
+    blocked=None,
+    rivals=None,
+    terrain=None,
+    keep_off: Optional[GroundMask] = None,
+) -> EdgeBand:
+    """Plant the shrubs in front of ``forest`` (a shapely polygon in
+    terrain-local metres, its outline the trunk line) where it meets open
+    ground (#392).
+
+    The band is the ground up to ``width_m`` outside the outline, less
+    ``closed`` (other vegetation, built-up land: no band there), less
+    ``blocked`` (the clear ground of roads, water, buildings, railways),
+    within ``terrain``. A piece of it that no longer touches the outline
+    is dropped: past a road along the edge is the road's far verge, not
+    the forest's edge. Ground nearer to ``rivals`` (the other planted
+    forests) than to this one is theirs.
+
+    ``per_100m`` shrubs per 100 m of the outline that still has band in
+    front of it, fewer with distance from the outline (to none at
+    ``width_m``), in clumps: a smooth random field of grain ``grain_m``
+    leaves ``gap_share`` of the band empty.
+    """
+    import shapely
+
+    empty = EdgeBand(_EMPTY, 0.0)
+    if forest is None or forest.is_empty or not species or width_m <= 0 or per_100m <= 0:
+        return empty
+    if not forest.is_valid:
+        forest = shapely.make_valid(forest)
+    band = forest.buffer(width_m).difference(forest)
+    for cut in (closed, blocked):
+        if cut is not None and not cut.is_empty:
+            band = band.difference(cut)
+    if terrain is not None:
+        band = band.intersection(terrain)
+    pieces = [
+        g for g in getattr(band, "geoms", [band])
+        if g.geom_type == "Polygon" and g.area > 0 and g.distance(forest) < 0.05
+    ]
+    if not pieces:
+        return empty
+    band = shapely.union_all(pieces)
+    edge_m = float(forest.boundary.intersection(band.buffer(0.05)).length)
+    wanted = per_100m / 100.0 * edge_m
+    if wanted <= 0 or band.area <= 0:
+        return empty
+
+    rng = np.random.default_rng(seed)
+    shapely.prepare(band)
+    minx, minz, maxx, maxz = band.bounds
+    box_area = max((maxx - minx) * (maxz - minz), 1e-9)
+    # Candidates evenly over the band, many more than wanted; each is kept
+    # with a chance that falls off with distance and is zero in the gaps.
+    need = int(max(wanted * 12, band.area / 4.0)) + 64
+    xs, zs, have = [], [], 0
+    fill = max(band.area / box_area, 1e-4)
+    for _ in range(24):
+        batch = int(min(max((need - have) / fill * 1.2 + 64, 256), 4_000_000))
+        cx = rng.uniform(minx, maxx, batch)
+        cz = rng.uniform(minz, maxz, batch)
+        inside = shapely.contains_xy(band, cx, cz)
+        xs.append(cx[inside])
+        zs.append(cz[inside])
+        have += int(inside.sum())
+        if have >= need:
+            break
+    x = np.concatenate(xs)[:need]
+    z = np.concatenate(zs)[:need]
+    if not x.size:
+        return empty
+    points = shapely.points(x, z)
+    d = shapely.distance(forest, points)
+    weight = np.clip(1.0 - d / width_m, 0.0, 1.0)
+    field = patch_field(x, z, grain_m, seed)
+    if 0.0 < gap_share < 1.0:
+        floor = float(np.quantile(field, gap_share))
+        weight *= np.clip((field - floor) / max(1.0 - floor, 1e-9), 0.0, 1.0)
+    if rivals is not None and not rivals.is_empty:
+        weight[shapely.distance(rivals, points) < d] = 0.0
+    total = float(weight.sum())
+    if total <= 0:
+        return EdgeBand(_EMPTY, edge_m)
+    chance = np.minimum(weight * (wanted / total), 1.0)
+    keep = rng.uniform(0.0, 1.0, x.size) < chance
+    x, z = x[keep], z[keep]
+
+    if x.size > 1 and TREE_MIN_SPACING_M > 0:
+        from scipy.spatial import cKDTree
+
+        pairs = cKDTree(np.column_stack([x, z])).query_pairs(
+            TREE_MIN_SPACING_M, output_type="ndarray"
+        )
+        if pairs.size:
+            ok = np.ones(x.size, dtype=bool)
+            ok[np.max(pairs, axis=1)] = False
+            x, z = x[ok], z[ok]
+    if keep_off is not None:
+        dry = ~keep_off.touches(x, z)
+        x, z = x[dry], z[dry]
+    return EdgeBand(_stand(x, z, species, heights, rng), edge_m)
+
+
 def render_trees(
     forest: PlantedForest,
     recipe: ForestRecipe,

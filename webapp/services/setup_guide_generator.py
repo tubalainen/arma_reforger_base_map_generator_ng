@@ -1394,6 +1394,19 @@ generated maps (2 494 and 280 roads):
             )
         return "Forest outlines with their generators (no trees until built)"
 
+    def _forest_edge_sentence(self) -> str:
+        """#392: said only when the layer holds edge shrubs."""
+        count = int(self.forest_trees.get("edge_shrub_count") or 0)
+        if not count:
+            return ""
+        km = float(self.forest_trees.get("edge_length_m") or 0.0) / 1000.0
+        return (
+            f"\n\nWhere a forest meets open ground, {count} shrubs (hazel, grey willow,\n"
+            f"raspberry, dog rose, elder) stand in a loose band up to 8 m in front of\n"
+            f"the trees, in clumps with gaps, along {km:.1f} km of edge. They are\n"
+            "top-level trees in `vegetation.layer`; no generator rebuilds them."
+        )
+
     def _vegetation_next_step(self) -> str:
         if self.tree_count:
             return (
@@ -2028,7 +2041,7 @@ Mapped tree rows and hedges are lines with a vanilla line generator
 (`PrefabGeneratorEntity`) and their plants inside it. Mapped single trees
 and orchard trees stand on their own; orchards are planted in rows and the
 ground under them stays painted as farmland. Bogs, fens, marshes, reed
-beds, wet meadows and salt marshes are kept free of trees.
+beds, wet meadows and salt marshes are kept free of trees.{self._forest_edge_sentence()}
 
 > The table lives in `webapp/config/forests.py`: `KNOWN_FOREST_PREFABS`
 > maps a forest type to a generator, and `FOREST_PREFAB_GUIDS` holds each

@@ -287,11 +287,14 @@ def build_import_manifest(
     tree_lines = list(forest_trees.get("tree_lines") or [])
     single_trees = int(forest_trees.get("single_tree_count") or 0)
     orchards = list(forest_trees.get("orchards") or [])
+    # #392: the shrubs in front of the forests' open-facing edges.
+    edge_shrubs = int(forest_trees.get("edge_shrub_count") or 0)
     tree_count = (
         sum(int(f.get("tree_count") or 0) for f in forest_list)
         + sum(int(r.get("tree_count") or 0) for r in tree_lines)
         + single_trees
         + sum(int(r.get("tree_count") or 0) for r in orchards)
+        + edge_shrubs
     )
     forests = {
         "generator_entity_class": "ForestGeneratorEntity",
@@ -306,6 +309,8 @@ def build_import_manifest(
         "tree_lines": tree_lines,
         "single_tree_count": single_trees,
         "orchards": orchards,
+        "edge_shrub_count": edge_shrubs,
+        "edge_length_m": forest_trees.get("edge_length_m", 0.0),
     }
 
     # --- Workshop addons the project needs (#309) --------------------------

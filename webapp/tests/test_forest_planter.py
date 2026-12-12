@@ -540,11 +540,13 @@ class TestTheLayerHoldsTheForest:
     def test_the_forest_is_planted_and_counted(self, planted):
         gen, trees = planted["gen"], planted["trees"]
         assert len(trees) > 4000
-        assert gen.tree_count == len(trees)
+        # #392: the shrubs in front of the forest are counted with it.
+        assert gen.edge_shrub_count > 0
+        assert gen.tree_count == len(trees) + gen.edge_shrub_count
         record = [f for f in gen.forest_splines if f["generator_fq"]]
         assert len(record) == 1 and record[0]["tree_count"] == len(trees)
         summary = gen.tree_summary()
-        assert summary["tree_count"] == len(trees)
+        assert summary["tree_count"] == len(trees) + summary["edge_shrub_count"]
         assert summary["forests_planted"] == 1
         assert summary["density_factor"] == 1.0
         assert summary["not_planted_reason"] is None
@@ -560,7 +562,9 @@ class TestTheLayerHoldsTheForest:
         assert lines[2] == "   {"
         assert lines[3].startswith('    $grp Tree : "{') or lines[3].startswith('    Tree : "{')
         # Every tree is one of the recipe's prefabs, GUID and all.
-        refs = set(re.findall(r'Tree : "(\{[0-9A-F]{16}\}[^"]+)"', veg))
+        # (#392: the edge shrubs after the forests are top-level trees.)
+        forest_part = veg.split("// Forest edges (#392)")[0]
+        refs = set(re.findall(r'Tree : "(\{[0-9A-F]{16}\}[^"]+)"', forest_part))
         assert refs and refs <= {k.reference for k in FOREST_RECIPES[path].species}
         assert veg.count("{") == veg.count("}")
         assert "@@" not in veg
@@ -577,7 +581,10 @@ class TestTheLayerHoldsTheForest:
 
     def test_the_header_states_the_count(self, planted):
         veg = planted["layers"]["vegetation"]
-        assert f"// {len(planted['trees'])} trees and bushes are planted in 1 forest(s)" in veg
+        gen = planted["gen"]
+        total = len(planted['trees']) + gen.edge_shrub_count
+        assert f"// {total} trees and bushes are planted in 1 forest(s)" in veg
+        assert f"// {gen.edge_shrub_count} shrubs stand in front of 1 forest(s)," in veg
         assert "THE TREES ARE NOT IN THIS FILE" not in veg
 
 
@@ -1134,7 +1141,7 @@ class TestTreeBudget:
         ]
         gen, layers = _generate(tmp_path, obstacles=False, forest=forests)
         by_forest = {k: len(v) for k, v in _trees(layers["vegetation"]).items()}
-        total = sum(by_forest.values())
+        total = sum(by_forest.values()) + gen.edge_shrub_count
         assert 850 <= total <= 1000
         summary = gen.tree_summary()
         assert 0.0 < summary["density_factor"] < 0.2
@@ -1206,7 +1213,9 @@ class TestManifestSaysWhatWasWritten:
         forests = manifest["forests"]
         in_layer = {k: len(v) for k, v in _trees(planted["layers"]["vegetation"]).items()}
         assert forests["trees_in_layer"] is True
-        assert forests["tree_count"] == sum(in_layer.values()) > 4000
+        assert forests["edge_shrub_count"] == planted["gen"].edge_shrub_count > 0
+        assert forests["tree_count"] == sum(in_layer.values()) + forests["edge_shrub_count"]
+        assert sum(in_layer.values()) > 4000
         assert forests["tree_entity_class"] == "Tree"
         assert forests["tree_density_factor"] == 1.0
         assert manifest["verification"]["expected_tree_count"] == forests["tree_count"]
@@ -1472,7 +1481,9 @@ class TestTreesOutsideForests:
         assert single and re.match(r"^ coords \S+ 0\.000 \S+$", single[1]), single
         # Counted in the map's total with the forest.
         forest_only = sum(f["tree_count"] for f in gen.forest_splines)
-        assert gen.tree_count == forest_only + gen.tree_lines[0]["tree_count"] + 1
+        assert gen.tree_count == (
+            forest_only + gen.tree_lines[0]["tree_count"] + 1 + gen.edge_shrub_count
+        )
 
     def test_hedge_keeps_off_the_road(self, tmp_path, tree_tables):
         gen, layers = _generate(tmp_path, trees=_tree_features())
