@@ -341,3 +341,36 @@ class TestTaxiwayMeetsRunway:
         natural = sample_surface_local(ground, np.full_like(zs, 1000.0), zs, SIZE)
         assert natural.max() - natural.min() > 1.2          # the ridge is there
         assert np.abs(np.diff(line)).max() < 0.05
+
+    @pytest.mark.parametrize("bump", [0.0, 1.5])
+    def test_a_short_taxiway_ends_on_its_own_ground(self, transformer, bump):
+        """Visby: a 69 m taxiway ran from the runway up onto a mound and
+        ended there. The runway's hold and its 100 m ease ran past the
+        taxiway's free end, which stayed a metre under the mound beside it:
+        a 1 m step where the strip stops."""
+        rows, cols = np.mgrid[0:N, 0:N].astype(np.float64)
+        z = (N - 1 - rows) * CELL
+        x = np.mgrid[0:N, 0:N][1].astype(np.float64) * CELL
+        ground = 100.0 + 5.0 * np.clip((z - 1010.0) / 70.0, 0.0, 1.0)   # the mound
+        # A knoll under the junction the runway smooths away and the taxiway
+        # does not: the taxiway is moved by its height there.
+        ground = ground + bump * np.exp(-((x - 1000.0) / 25.0) ** 2) * (z < 1030.0)
+        runway = _runway_feature(transformer, [(x, 1000.0) for x in range(200, 1850, 25)],
+                                 width="45")
+        taxi = _runway_feature(transformer, [(1000.0, 1000.0), (1000.0, 1070.0)],
+                               aeroway="taxiway")
+        taxi["properties"]["osm_id"] = 2
+        feats, _ = aeroway_road_features(_fc(runway, taxi))
+        network = build_network(_fc(*feats), None, "SE")
+        after, stats = build_road_bed(ground, network, transformer, CELL)
+        assert stats["junctions_joined"] >= 1
+        zs = np.arange(1020.0, 1071.0, 1.0)          # up the taxiway to its end
+        line = sample_surface_local(after, np.full_like(zs, 1000.0), zs, SIZE)
+        natural = sample_surface_local(ground, np.full_like(zs, 1000.0), zs, SIZE)
+        assert line[-1] - line[0] > 2.0                   # it does climb
+        grade = np.diff(line)
+        assert np.abs(grade).max() < 0.2                  # steep up the mound,
+        assert np.abs(np.diff(grade)).max() < 0.05        # but no step in it
+        # and ends on its own ground (it ended a metre under it); past the
+        # end the bed's cap meets the mound like a road's.
+        assert abs(line[-1] - natural[-1]) < 0.1

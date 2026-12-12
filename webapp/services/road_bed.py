@@ -264,7 +264,14 @@ def _smooth_along(height: np.ndarray, weight: np.ndarray, sigma: float) -> tuple
     same height there.
     """
     n = len(height)
-    pad = min(n - 1, int(math.ceil(4.0 * sigma)))
+    want = int(math.ceil(4.0 * sigma))
+    if n >= 2 and want > n - 1 and weight[0] > 0 and weight[-1] > 0:
+        # #390: a piece shorter than its kernel (a 70 m taxiway under a
+        # runway's 600 m). Point reflection at both ends, repeated, is a
+        # glide: the shape every 2(n-1) samples, raised by twice the rise
+        # from end to end. Both ends then still land on their own ground.
+        return _smooth_short(height, weight, sigma, want)
+    pad = min(n - 1, want)
     if pad < 1:
         return height.copy(), weight.copy()
 
@@ -276,6 +283,30 @@ def _smooth_along(height: np.ndarray, weight: np.ndarray, sigma: float) -> tuple
         _extend(height, 0, weight[0] > 0), height, _extend(height, -1, weight[-1] > 0),
     ])
     w = np.concatenate([_extend(weight, 0, False), weight, _extend(weight, -1, False)])
+    top = ndimage.gaussian_filter1d(h * w, sigma, mode="nearest")[pad:pad + n]
+    support = ndimage.gaussian_filter1d(w, sigma, mode="nearest")[pad:pad + n]
+    smoothed = height.copy()
+    np.divide(top, support, out=smoothed, where=support > 1e-9)
+    return smoothed, support
+
+
+def _smooth_short(height: np.ndarray, weight: np.ndarray, sigma: float, pad: int):
+    """``_smooth_along`` for a piece shorter than ``pad`` samples."""
+    n = len(height)
+    rise = float(height[-1] - height[0])
+    # One period, [start - (n-1), end]: point reflection about the start.
+    period_h = np.concatenate([2.0 * height[0] - height[1:][::-1], height[:-1]])
+    period_w = np.concatenate([weight[1:][::-1], weight[:-1]])
+    span = len(period_h)                    # 2 (n - 1)
+    first = -(pad // span + 1)
+    count = (n + 2 * pad) // span + 3
+    h = np.concatenate([period_h + 2.0 * rise * k for k in range(first, first + count)])
+    w = np.tile(period_w, count)
+    # Sample i of the piece sits at (n - 1) + i of period 0.
+    origin = (-first) * span + (n - 1)
+    lo = origin - pad
+    h = h[lo:origin + n + pad]
+    w = w[lo:origin + n + pad]
     top = ndimage.gaussian_filter1d(h * w, sigma, mode="nearest")[pad:pad + n]
     support = ndimage.gaussian_filter1d(w, sigma, mode="nearest")[pad:pad + n]
     smoothed = height.copy()
@@ -472,6 +503,15 @@ def _join_at_junctions(pieces: list[_Piece]) -> int:
     ]
     if not shared:
         return 0
+    # #390: the ends of each piece that no other piece shares. An airside
+    # strip is eased back to its own ground by such an end: a taxiway
+    # shorter than the 100 m ease otherwise ended off its ground, in a step.
+    joined_at = {key for key, members in nodes.items() if len({i for i, _ in members}) > 1}
+
+    def _free(piece, end):
+        c = piece.feature["geometry"]["coordinates"][end]
+        return (round(float(c[0]), 7), round(float(c[1]), 7)) not in joined_at
+
     blend = ROAD_BED_JUNCTION_BLEND_M
     # Twice: the height a road gives a junction can itself have been moved by
     # the junction next to it.
@@ -545,15 +585,33 @@ def _join_at_junctions(pieces: list[_Piece]) -> int:
                 elif following - at > 2.0 * blend:
                     xs.extend((at + blend, following - blend))
                     ys.extend((0.0, 0.0))
+            if airside[index]:
+                if xs[0] > 0.0 and ys[0] != 0.0 and _free(piece, 0):
+                    xs.insert(0, 0.0)
+                    ys.insert(0, 0.0)
+                if xs[-1] < length and ys[-1] != 0.0 and _free(piece, -1):
+                    xs.append(length)
+                    ys.append(0.0)
             piece.profile = piece.profile + np.interp(piece.s, xs, ys)
     for index, holds in held.items():
         piece = pieces[index]
         # The junction with the more important strip is applied last: where
         # a taxiway meets another taxiway beside the runway, the runway's
         # height is the one that stands.
+        length = float(piece.s[-1])
         for _, at, height, reach in sorted(holds, key=lambda h: h[0]):
             away = np.abs(piece.s - at)
-            weight = np.clip((away - reach) / AEROWAY_JUNCTION_BLEND_M, 0.0, 1.0)
+            weight = np.empty_like(away)
+            for side, room, free in (
+                (piece.s < at, at, _free(piece, 0)),
+                (piece.s >= at, length - at, _free(piece, -1)),
+            ):
+                hold, ease = reach, AEROWAY_JUNCTION_BLEND_M
+                if free and room < reach + ease:
+                    # Released by the free end, not past it.
+                    hold = min(reach, room / 2.0)
+                    ease = max(room - hold, 1e-6)
+                weight[side] = np.clip((away[side] - hold) / ease, 0.0, 1.0)
             piece.profile = height * (1.0 - weight) + piece.profile * weight
     return len(shared)
 
