@@ -84,6 +84,13 @@ from config.forests import (
     validate_forest_prefab,
 )
 from config.forest_trees import (
+    EDGE_BAND_NO_LAND_USE,
+    EDGE_BAND_WIDTH_M,
+    EDGE_FOREST_GENERATORS,
+    EDGE_GAP_SHARE,
+    EDGE_PATCH_M,
+    EDGE_SHRUB_SPECIES,
+    EDGE_SHRUBS_PER_100M,
     FOREST_PLANT_TREES,
     FOREST_RECIPES,
     LINE_GENERATOR_CLASS,
@@ -429,6 +436,10 @@ class EnfusionProjectGenerator:
         self.tree_lines: list[dict] = []
         self.single_tree_count: int = 0
         self.orchards: list[dict] = []
+        # #392: the shrubs in front of the forests' open-facing edges.
+        self.edge_shrub_count: int = 0
+        self.edge_length_m: float = 0.0
+        self.edge_forests: int = 0
         self.tree_count: int = 0
         # Below 1.0 when the map's forests exceeded TREE_MAX_OBJECTS and
         # were all thinned by this factor.
@@ -938,6 +949,10 @@ class EnfusionProjectGenerator:
             "single_tree_count": int(self.single_tree_count),
             "orchards": [dict(r) for r in self.orchards],
             "orchard_tree_count": sum(int(r["tree_count"]) for r in self.orchards),
+            # #392: the shrubs in front of the forests (in tree_count too).
+            "edge_shrub_count": int(self.edge_shrub_count),
+            "edge_length_m": round(float(self.edge_length_m), 1),
+            "edge_forests": int(self.edge_forests),
         }
 
     def object_pack_dependencies(self) -> list[dict]:
@@ -1919,6 +1934,11 @@ class EnfusionProjectGenerator:
                     f"// and hedge(s), {self.single_tree_count} are mapped single trees\n"
                     f"// and {fruit} stand in {len(self.orchards)} orchard(s).\n"
                 )
+            if self.edge_shrub_count:
+                head += (
+                    f"// {self.edge_shrub_count} shrubs stand in front of {self.edge_forests} forest(s),\n"
+                    f"// along {self.edge_length_m / 1000:.1f} km of edge that faces open ground.\n"
+                )
             if self.tree_density_factor < 1.0:
                 head += (
                     f"// Thinned to {self.tree_density_factor:.0%} of the usual density to stay\n"
@@ -2044,6 +2064,13 @@ class EnfusionProjectGenerator:
         self._extras_text, extra_count = self._plant_outside_forests(
             heights, terrain, clear, index, water_beds,
         )
+        # #392: the shrub band in front of each forest's open-facing edge.
+        # Planted with the extras (never thinned); the forests share what
+        # is left of the budget.
+        edges = self._plant_forest_edges(
+            pending, heights, terrain, clear, index, water_beds,
+        )
+        extra_count += len(edges)
 
         wanted = 0.0
         for forest in pending:
@@ -2067,6 +2094,7 @@ class EnfusionProjectGenerator:
         # tree costs several times the layer's size on a large map.
         planted: dict[str, str] = {}
         total = 0
+        stands: list[np.ndarray] = []
         for forest in pending:
             trees = plant_forest(
                 forest["area"], forest["recipe"], heights,
@@ -2076,6 +2104,7 @@ class EnfusionProjectGenerator:
             )
             if not len(trees):
                 continue
+            stands.append(np.column_stack([trees.x, trees.z]))
             planted[forest["token"]] = "\n".join(render_trees(
                 trees, forest["recipe"], forest["origin"], TREE_ENTITY_CLASS,
                 indent="   ",
@@ -2083,13 +2112,130 @@ class EnfusionProjectGenerator:
             total += len(trees)
             if forest.get("record") is not None:
                 forest["record"]["tree_count"] = len(trees)
-        self.tree_count = total + extra_count
+        edge_count = self._write_forest_edges(edges, stands)
+        self.tree_count = total + extra_count - len(edges) + edge_count
         logger.info(
             f"Planted {total} trees and bushes in {len(planted)} of "
             f"{len(pending)} forest(s) (density x{self.tree_density_factor:.2f}, "
             f"{len(clear)} clear-ground shape(s))"
         )
         return planted
+
+    def _edge_closed_land(self) -> list:
+        """Land use the forest-edge band does not grow into (#392), as
+        polygons in terrain metres."""
+        from shapely.geometry import shape
+
+        out = []
+        if not self.transformer:
+            return out
+        for feature in (self.land_use_features or {}).get("features", []) or []:
+            if (feature.get("properties") or {}).get("type") not in EDGE_BAND_NO_LAND_USE:
+                continue
+            if (feature.get("geometry") or {}).get("type") not in ("Polygon", "MultiPolygon"):
+                continue
+            try:
+                local = self._local_polygon(shape(feature["geometry"]))
+            except Exception:  # noqa: BLE001 - one bad outline must not cost the band
+                logger.warning("Could not read a land use outline for the forest edges",
+                               exc_info=True)
+                continue
+            if local is not None and not local.is_empty:
+                out.append(local)
+        return out
+
+    def _plant_forest_edges(self, pending, heights, terrain, clear, index, water_beds):
+        """Plant the shrub band in front of every planted forest where it
+        meets open ground (#392). Returns the shrubs of all forests as one
+        ``PlantedForest``; they are written by ``_write_forest_edges``."""
+        import shapely
+        from shapely import STRtree
+        from shapely.geometry import Polygon, box
+
+        from services.forest_planter import _EMPTY, forest_seed, plant_edge_band
+
+        self.edge_shrub_count = 0
+        self.edge_length_m = 0.0
+        self.edge_forests = 0
+        if not pending or not EDGE_SHRUB_SPECIES or EDGE_SHRUBS_PER_100M <= 0:
+            return _EMPTY
+        polys = []
+        for forest in pending:
+            polygon = Polygon(forest["ring"], [h for h in forest["holes"] if len(h) >= 4])
+            if not polygon.is_valid:
+                polygon = shapely.make_valid(polygon)
+            polys.append(polygon)
+        banded = [i for i, f in enumerate(pending) if f.get("generator") in EDGE_FOREST_GENERATORS]
+        if not banded:
+            return _EMPTY
+        # Every forest, scrub and heath outline closes the ground to the
+        # band, and so does built-up and planted land.
+        closed = polys + self._edge_closed_land()
+        closed_index = STRtree(closed)
+        rival_index = STRtree([polys[i] for i in banded])
+        reach = EDGE_BAND_WIDTH_M + 1.0
+
+        def union(shapes):
+            return shapely.union_all(shapes) if shapes else None
+
+        bands = []
+        for n, i in enumerate(banded):
+            forest = polys[i]
+            if forest.is_empty:
+                continue
+            minx, minz, maxx, maxz = forest.bounds
+            around = box(minx - reach, minz - reach, maxx + reach, maxz + reach)
+            band = plant_edge_band(
+                forest, EDGE_SHRUB_SPECIES, heights,
+                forest_seed(pending[i].get("name") or pending[i]["token"],
+                            f"{self.map_name}|edge"),
+                width_m=EDGE_BAND_WIDTH_M,
+                per_100m=EDGE_SHRUBS_PER_100M,
+                grain_m=EDGE_PATCH_M,
+                gap_share=EDGE_GAP_SHARE,
+                closed=union([closed[j] for j in closed_index.query(around) if j != i]),
+                blocked=union(
+                    [clear[j] for j in index.query(around)] if index is not None else []
+                ),
+                rivals=union([polys[banded[j]] for j in rival_index.query(around) if j != n]),
+                terrain=terrain,
+                keep_off=water_beds,
+            )
+            self.edge_length_m += band.edge_m
+            if len(band.shrubs):
+                bands.append(band.shrubs)
+                self.edge_forests += 1
+        return _concat_planted(bands)
+
+    def _write_forest_edges(self, edges, stands) -> int:
+        """Drop the edge shrubs that stand too close to a planted tree, then
+        write the rest as top-level trees (y 0: height above the ground,
+        the form measured for single trees, #316). Returns how many."""
+        if not len(edges):
+            return 0
+        keep = np.ones(len(edges), dtype=bool)
+        if stands:
+            from scipy.spatial import cKDTree
+
+            from config.forest_trees import TREE_MIN_SPACING_M
+
+            trees = np.concatenate(stands)
+            if trees.size:
+                near = cKDTree(trees).query(
+                    np.column_stack([edges.x, edges.z]), k=1,
+                    distance_upper_bound=TREE_MIN_SPACING_M,
+                )[0]
+                keep = ~np.isfinite(near)
+        shrubs = _subset_planted(edges, keep)
+        if not len(shrubs):
+            return 0
+        self.edge_shrub_count = len(shrubs)
+        self._extras_text += (
+            "\n// Forest edges (#392): shrubs in front of each forest where it meets\n"
+            "// open ground, in clumps with gaps, thinning out away from the trees.\n"
+            + self._single_tree_blocks(shrubs, EDGE_SHRUB_SPECIES) + "\n"
+        )
+        return len(shrubs)
 
     def _tree_extras_wanted(self) -> bool:
         """Whether the map has a single tree, a tree row or a hedge that a
@@ -3992,6 +4138,7 @@ class EnfusionProjectGenerator:
                         float(f"{origin[axis]:.3f}") for axis in ("x", "y", "z")
                     ),
                     "recipe": recipe,
+                    "generator": child_prefab,
                 }
                 self._pending_forests.append(pending)
             instance = self._render_prefab_instance(
@@ -4097,3 +4244,22 @@ class EnfusionProjectGenerator:
  m_iPlayerCount {SCENARIO_PLAYER_COUNT}
 }}
 '''
+
+
+def _concat_planted(parts):
+    """Several ``PlantedForest`` as one (the empty one for none)."""
+    from services.forest_planter import _EMPTY, PlantedForest
+
+    parts = [p for p in parts if len(p)]
+    if not parts:
+        return _EMPTY
+    fields = ("kind", "x", "y", "z", "pitch", "yaw", "roll", "scale")
+    return PlantedForest(**{f: np.concatenate([getattr(p, f) for p in parts]) for f in fields})
+
+
+def _subset_planted(planted, keep):
+    """The objects of ``planted`` where ``keep`` is true."""
+    from services.forest_planter import PlantedForest
+
+    fields = ("kind", "x", "y", "z", "pitch", "yaw", "roll", "scale")
+    return PlantedForest(**{f: getattr(planted, f)[keep] for f in fields})

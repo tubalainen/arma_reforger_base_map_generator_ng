@@ -465,6 +465,107 @@ ORCHARD_ROW_GAP_M = 11.7      # between rows: 6.5 x 11.7 m = 131 per hectare
 ORCHARD_JITTER_M = 1.0
 
 
+# --- Forest edges (#392) ---------------------------------------------------
+#
+# In front of a forest that meets open ground stands a loose band of shrubs:
+# clumps with gaps between them, thinning out away from the trees. Measured
+# on Everon, read headless from the game's own static vegetation file
+# (worlds/Eden/Eden.wst, 1.11 M objects), over 212 km of forest edge facing
+# open ground (more than 1 ha of it, away from the beach). Relative to the
+# outermost trunks, shrubs per hectare (open-ground background about 40):
+#
+#     0-2 m 132    2-4 m 100    4-6 m 71    6-8 m 53    8-10 m 45
+#
+# Forest interior about 70. In the band (0 to 8 m beyond the trunks): 89 per
+# hectare, 7.1 per 100 m of edge; 57 % of spots 8 m across along the edge
+# hold no shrub, the busiest 1 % hold 7 or more (Poisson would leave 37 %
+# empty: they stand in clumps). The trees of a generated forest are planted
+# up to its outline, so the outline is the trunk line.
+#
+# Species and scale (5th to 95th percentile) of the 15 171 shrubs in that
+# band, GUIDs and paths as the file's prefab table spells them. Under 0.5 %
+# left out (two juniper variants).
+EDGE_SHRUB_SPECIES: tuple[TreeKind, ...] = (
+    TreeKind("DA7492F3E6B63251",
+             "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_1l.et",
+             27.5, 0.78, 1.17),
+    TreeKind("A35E15EBC6033C07",
+             "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_1.et",
+             18.7, 0.78, 1.20),
+    TreeKind("CF0A210B7AC7B329",
+             "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_2.et",
+             12.1, 0.76, 1.18),
+    TreeKind("932E56F57F6F0C9A",
+             "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_salix_cinerea_1w.et",
+             9.5, 0.76, 1.23),
+    TreeKind("2A1012C2B5B4F1FA",
+             "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_rubus_idaeus_1s.et",
+             5.3, 0.82, 1.24),
+    TreeKind("5D1A7A4A41161E8A",
+             "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_rubus_idaeus_0s.et",
+             4.3, 0.83, 1.18),
+    TreeKind("B48B7DD4E1C5FE40",
+             "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_0.et",
+             4.2, 0.42, 1.16),
+    TreeKind("AD7EFA7B1214DD21",
+             "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_0l.et",
+             3.4, 0.46, 1.16),
+    TreeKind("6813E89F9EF2BDAC",
+             "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_rosa_canina_1s.et",
+             2.9, 0.81, 1.28),
+    TreeKind("1F1980176A5052DC",
+             "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_rosa_canina_0s.et",
+             2.9, 0.86, 1.22),
+    TreeKind("0A56ED2CC73ABB23",
+             "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_sambucus_nigra_2.et",
+             2.2, 0.76, 1.25),
+    TreeKind("79545A04A5051E53",
+             "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_salix_cinerea_0.et",
+             1.9, 0.80, 1.23),
+    TreeKind("6602D9CC7BFE340D",
+             "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_sambucus_nigra_1.et",
+             1.8, 0.80, 1.15),
+    TreeKind("B1062DFA6850D829",
+             "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_juniperus_communis_2w.et",
+             1.1, 0.83, 1.21),
+    TreeKind("9CC816FDA9E08938",
+             "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_salix_cinerea_1.et",
+             1.0, 0.76, 1.16),
+    TreeKind("839E9535771BA366",
+             "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_sambucus_nigra_0.et",
+             0.9, 0.80, 1.15),
+)
+
+# Which forests get a band: those planted with trees (coniferous, deciduous,
+# mixed). Scrub and heath are shrubland already.
+EDGE_FOREST_GENERATORS: tuple[str, ...] = (
+    _FG + "FG_Forest_Spruce_1/FG_Forest_Spruce_Pine_Mix_50.et",
+    _FG + "FG_Forest_Birch.et",
+    _FG + "FG_Forest_Pioneer_BirchSpruce1.et",
+)
+
+# The band reaches this far out from the outline (the trunk line); the
+# density falls off linearly to nothing at its outer side.
+EDGE_BAND_WIDTH_M = 8.0
+# Shrubs per 100 m of edge that faces open ground.
+EDGE_SHRUBS_PER_100M = 7.1
+# Clumps and gaps: a smooth random field with this grain, and this share of
+# the band left without a shrub.
+EDGE_PATCH_M = 16.0
+EDGE_GAP_SHARE = 0.5
+
+# Land use the band does not grow into (owner 2026-12-12: everything else,
+# mapped or not, counts as open ground). Built-up land, planted land, bare
+# ground. Water, forests, roads, ditches, railways, buildings and open mire
+# are kept clear by the trees' own rules.
+EDGE_BAND_NO_LAND_USE: tuple[str, ...] = (
+    "residential", "industrial", "commercial", "retail", "farmyard",
+    "cemetery", "allotments", "military", "quarry", "orchard", "vineyard",
+    "park", "garden", "pitch", "playground", "golf_course",
+    "beach", "sand", "bare_rock", "scree", "forest", "wood", "scrub",
+)
+
+
 # --- Placement rules -------------------------------------------------------
 
 # Off: forests carry their generator and no trees.

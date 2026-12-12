@@ -269,6 +269,7 @@ def collect_config_references() -> dict[str, str | None]:
         *forest_trees.SINGLE_TREE_SPECIES,
         *forest_trees.SINGLE_TREE_SPECIES_NEEDLELEAVED,
         *forest_trees.ORCHARD_SPECIES,
+        *forest_trees.EDGE_SHRUB_SPECIES,     # #392
     ):
         add(kind.path, kind.guid)
 
