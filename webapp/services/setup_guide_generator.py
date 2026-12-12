@@ -2773,7 +2773,7 @@ about any file it does not recognise. You can safely ignore these warnings.
         feature_rows = []
         if self.feature_sources:
             for category in ("roads", "buildings", "water", "forests", "land_use", "fields",
-                             "trees"):
+                             "land_cover_fill", "trees"):
                 src = self.feature_sources.get(category)
                 if src:
                     feature_rows.append(f"| {category.replace('_', ' ').title():<10} | {src} |")
@@ -2804,6 +2804,13 @@ about any file it does not recognise. You can safely ignore these warnings.
                 "open data under [CC0 1.0]"
                 "(https://creativecommons.org/publicdomain/zero/1.0/) "
                 "via the Lantmäteriet open data programme."
+            )
+        if _matches("ESA WorldCover"):
+            attribution_lines.append(
+                "- **ESA WorldCover 10 m 2021 v200** (land cover where OpenStreetMap has none): "
+                "© ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data "
+                "(2021) processed by ESA WorldCover consortium, licensed under "
+                "[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)."
             )
         if _matches("Jordbruksverket"):
             attribution_lines.append(

@@ -5,7 +5,6 @@ Fetches:
 - Sentinel-2 Cloudless imagery (EOX WMS) — global, 10 m
 - Lantmäteriet STAC Bild (COG orthophotos) — Sweden only, 2007–2025, 0.16 m/px
 - Lantmäteriet Historical Orthophotos (WMS) — Sweden only, 2005 color (fallback)
-- CORINE Land Cover (EEA Discomap WMS)
 - Tree Cover Density (Copernicus HRL ImageServer)
 
 Country-aware dispatch: Swedish maps try Lantmäteriet STAC Bild first (most
@@ -21,7 +20,7 @@ import math
 
 import httpx
 
-from config import SENTINEL2_WMS_ENDPOINT, CORINE_WMS, TREE_COVER_REST
+from config import SENTINEL2_WMS_ENDPOINT, TREE_COVER_REST
 
 logger = logging.getLogger(__name__)
 
@@ -360,43 +359,6 @@ async def fetch_sentinel2_cloudless(
         f"({len(jobs)} tiles stitched to {width}x{height})"
     )
     return stitched
-
-
-async def fetch_copernicus_landcover(
-    bbox_wgs84: tuple[float, float, float, float],
-    width: int,
-    height: int,
-) -> bytes | None:
-    """
-    Fetch CORINE Land Cover from EEA Discomap WMS.
-
-    Returns PNG image bytes with land cover classes encoded as colours.
-    """
-    w, s, e, n = bbox_wgs84
-    params = {
-        "SERVICE": "WMS",
-        "VERSION": "1.3.0",
-        "REQUEST": "GetMap",
-        "LAYERS": "12",
-        "CRS": "EPSG:4326",
-        "BBOX": f"{s},{w},{n},{e}",
-        "WIDTH": str(width),
-        "HEIGHT": str(height),
-        "FORMAT": "image/png",
-        "STYLES": "",
-    }
-
-    try:
-        async with httpx.AsyncClient(timeout=120.0) as client:
-            resp = await _wms_request_with_retry(client, CORINE_WMS, params)
-            content_type = resp.headers.get("content-type", "")
-            if "image" in content_type:
-                logger.info(f"Received {len(resp.content)} bytes of CORINE data")
-                return resp.content
-            return None
-    except Exception as e:
-        logger.error(f"Failed to fetch CORINE land cover: {e}")
-        return None
 
 
 async def fetch_tree_cover_density(
