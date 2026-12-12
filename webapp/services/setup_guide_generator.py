@@ -1854,10 +1854,11 @@ with one of Bohemia's `PG_PowerLine_*` generators
         unflattened = int(self.bridges.get("roads_unflattened") or 0)
         if unflattened:
             skipped += (
-                f" The {unflattened} road(s) on the decks have their generator's"
-                " `AdjustHeightMap` (category Terrain) off: left on, rebuilding such a"
-                " road would level the ground up to the deck and bury its pillars."
-                " Keep it off on any road you lay over a deck."
+                f" The {unflattened} road(s) on or beside the decks have their"
+                " generator's `AdjustHeightMap` (category Terrain) off: left on,"
+                " rebuilding such a road would level the ground under the deck up to"
+                " the road and bury its pillars. Keep it off on any road you lay over"
+                " a deck or end within about 10 m of one."
             )
         ends_off = int(self.bridges.get("ends_off") or 0)
         if ends_off:

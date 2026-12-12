@@ -1074,35 +1074,51 @@ class TestRoadsLayer:
                     on += 1
         assert on >= 4
 
-    def test_a_bridge_road_never_levels_the_ground_to_its_deck(self, transformer):
-        """#386: Workbench's road flatter would fill the cut under the deck
-        back up to the road whenever it is rebuilt. The bridge way's own
-        road carries AdjustHeightMap 0; every other road keeps the
-        prefab's own setting."""
+    def test_no_road_flatter_reaches_under_a_deck(self, transformer):
+        """#386: Workbench's road flatter fills the cut under a deck back up
+        whenever a road is rebuilt: the bridge way's own road (up to 16 m,
+        Rust importer, v1.36) and the approach roads beside it whose flatter
+        reaches under the deck (up to 9.6 m once the bridge roads were off).
+        Every road part whose flatter reaches a deck carries
+        AdjustHeightMap 0; every other keeps the prefab's own setting."""
+        from shapely.geometry import LineString
+        from shapely.ops import unary_union
+
+        from config.roads import ROAD_FLATTER_MARGIN_M, ROAD_PREFAB_GEOMETRY
+        from services.road_bridges import _footprint
         from services.road_processor import process_roads
 
         plans, _, bedded, _ = _seated(transformer, "rail")
-        road_data = process_roads(_features(transformer, "rail", "roads"), "SE")
-        bridge_ids = {
-            int(i) for r in road_data["roads"] if r["is_bridge"]
-            for i in (r.get("osm_ids") or [r["osm_id"]])
-        }
-        assert 986128071 in bridge_ids                                   # presence
+        fc = _features(transformer, "rail", "roads")
+        bridges = {f["properties"]["osm_id"] for f in FIXTURE["windows"]["rail"]["roads"]
+                   if f["properties"].get("bridge") not in (None, "no")}
+        road_data = process_roads(fc, "SE")
+        assert any(r["is_bridge"] for r in road_data["roads"])            # presence
         gen = self._generator(transformer, plans, bedded, road_data)
         layer = gen._generate_roads_layer()
-        blocks = {
-            b.split(" ", 1)[0]: b for b in layer.split("SplineShapeEntity ")[1:]
-        }
-        off = [s for s in gen.road_splines if not s["adjust_height_map"]]
-        assert off and gen.roads_on_decks_unflattened == len(off)
+        blocks = {b.split(" ", 1)[0]: b for b in layer.split("SplineShapeEntity ")[1:]}
+        decks = unary_union([_footprint(p) for p in plans if p.height_a is not None])
+        off = on = beside = 0
         for spline in gen.road_splines:
             block = blocks[spline["entity"]]
-            ids = {int(i) for i in str(spline["osm_id"]).replace("[", "").replace("]", "").split(",") if i.strip()}
+            ox, oz = (float(v) for v in re.search(r"\n coords (\S+) \S+ (\S+)", block).groups())
+            pts = [(ox + float(x), oz + float(z))
+                   for x, _, z in re.findall(r"ShapePoint sp_\d+ \{\n\s+Position (\S+) (\S+) (\S+)", block)]
+            assert len(pts) >= 2                                          # presence
+            geo = ROAD_PREFAB_GEOMETRY[spline["prefab"]]
+            width = float(spline["road_width_m"] or geo["width"])
+            reach = width / 2 + geo["falloff_start"] + geo["falloff"] + ROAD_FLATTER_MARGIN_M
+            reaches = LineString(pts).buffer(reach).intersects(decks)
             if spline["adjust_height_map"]:
+                on += 1
                 assert "AdjustHeightMap" not in block
-                assert not (ids & {986128071})
+                assert not reaches, spline["entity"]
             else:
-                assert ids & bridge_ids
+                off += 1
+                assert reaches, spline["entity"]
+                # The approaches 828544515 and 986128070 end where the
+                # bridge way does: never on the deck, but under its reach.
+                beside += spline["osm_id"] not in bridges
                 # Inside the generator, before RoadWidth and the built road,
                 # the order Workbench saves them in.
                 gen_block = block.split("RoadGeneratorEntity", 1)[1]
@@ -1111,7 +1127,10 @@ class TestRoadsLayer:
                 for later in ("RoadWidth", "RoadEntity"):
                     if later in gen_block:
                         assert ahm < gen_block.index(later)
-        assert gen.bridge_summary()["roads_unflattened"] == len(off)
+        assert off and on and beside                                      # all three kinds present
+        assert gen.roads_near_decks_unflattened == beside
+        assert gen.roads_on_decks_unflattened == off
+        assert gen.bridge_summary()["roads_unflattened"] == off
 
     def test_without_decks_no_road_is_unflattened(self, transformer):
         from services.road_processor import process_roads

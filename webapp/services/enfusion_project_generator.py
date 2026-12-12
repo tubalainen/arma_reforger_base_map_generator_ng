@@ -63,6 +63,8 @@ from config.enfusion import (
 )
 from config.roads import (
     ROAD_CLIP_MARGIN_M,
+    ROAD_FLATTER_MARGIN_M,
+    ROAD_PREFAB_GEOMETRY,
     ROAD_CULVERT_PREFAB,
     ROAD_CULVERT_PREFAB_CLASS,
     ROAD_CULVERT_PREFAB_GUID,
@@ -329,6 +331,7 @@ class EnfusionProjectGenerator:
         self.road_points_on_decks = 0
         # #386: bridge roads written with AdjustHeightMap 0.
         self.roads_on_decks_unflattened = 0
+        self.roads_near_decks_unflattened = 0
         # Pick the AmbientSounds_*.et variant from the detected country list,
         # falling back to the metadata's input.countries if not passed directly.
         if country_codes is None:
@@ -1357,6 +1360,15 @@ class EnfusionProjectGenerator:
         skipped = 0
         clipped = 0
         chunked = 0
+        # #386: the ground under every deck, which no road's flatter may reach.
+        deck_ground = None
+        if self.road_bridges:
+            from shapely.ops import unary_union
+
+            from services.road_bridges import _footprint
+
+            prints = [_footprint(p) for p in self.road_bridges if p.height_a is not None]
+            deck_ground = unary_union(prints) if prints else None
 
         for i, road in enumerate(roads):
             points = road.get("spline_points", [])
@@ -1449,6 +1461,31 @@ class EnfusionProjectGenerator:
                     local_points, carriageway_m / 2.0 + TREE_ROAD_CLEARANCE_M,
                 )
 
+                # #386: Workbench's road flatter levels the ground to the
+                # spline out to RoadWidth/2 + FalloffStartWidth, blending
+                # back over RoadFalloffWidth. Where that reaches under a
+                # deck it fills the cut there (Rust importer, B386_F3LIL:
+                # approach roads 2-5 m from a deck raised it by up to
+                # 9.6 m), so such a part gets no flatter either; the
+                # heightmap already carries its bed (#317).
+                unflatten = on_own_deck
+                if not unflatten and deck_ground is not None and len(local_points) >= 2:
+                    from shapely.geometry import LineString
+
+                    geo = ROAD_PREFAB_GEOMETRY.get(prefab_name)
+                    if geo:
+                        # The generator's own RoadWidth: the override the
+                        # layer writes (#323), else the prefab's.
+                        width = geo["width"]
+                        if road.get("built_width_m") is not None:
+                            width = road_width_override_m(
+                                prefab_name, road["built_width_m"],
+                            ) or width
+                        reach = (width / 2.0 + geo["falloff_start"]
+                                 + geo["falloff"] + ROAD_FLATTER_MARGIN_M)
+                        part_line = LineString([(p["x"], p["z"]) for p in local_points])
+                        unflatten = part_line.buffer(reach).intersects(deck_ground)
+
                 point_defs = []
                 positions = []
                 for j, pt in enumerate(local_points):
@@ -1519,7 +1556,7 @@ class EnfusionProjectGenerator:
                         )
                     # Workbench saves a generator's properties in their
                     # declaration order: AdjustHeightMap before RoadWidth.
-                    extra = [" AdjustHeightMap 0"] if on_own_deck else []
+                    extra = [" AdjustHeightMap 0"] if unflatten else []
                     if road_width is not None:
                         extra.append(f" RoadWidth {road_width:g}")
                     built_width = road.get("built_width_m")
@@ -1544,8 +1581,10 @@ class EnfusionProjectGenerator:
                     self.generator_children[cls] = (
                         self.generator_children.get(cls, 0) + 1
                     )
-                    if on_own_deck:
+                    if unflatten:
                         self.roads_on_decks_unflattened += 1
+                        if not on_own_deck:
+                            self.roads_near_decks_unflattened += 1
 
                 entities.append(
                     f'SplineShapeEntity {entity_name} {{{comment}\n'
@@ -1585,11 +1624,12 @@ class EnfusionProjectGenerator:
                     # #323: the RoadWidth written on this spline's generator,
                     # null when the prefab's own width is the one built.
                     "road_width_m": road_width,
-                    # #386: false on a bridge way's own road. Its generator
-                    # carries AdjustHeightMap 0 so a rebuild in Workbench
-                    # cannot refill the ground cut under the deck; an
-                    # importer must not switch it back on.
-                    "adjust_height_map": not (on_own_deck and bool(generator)),
+                    # #386: false where the generator's flatter would reach
+                    # under a deck: a bridge way's own road and the roads
+                    # beside a deck. It carries AdjustHeightMap 0 so a
+                    # rebuild in Workbench cannot refill the ground cut
+                    # under the deck; an importer must not switch it back on.
+                    "adjust_height_map": not (unflatten and bool(generator)),
                     "expected_paint_surface": paints or None,
                     "point_count": len(local_points),
                     "part": part_idx + 1 if len(chunks) > 1 else None,
@@ -1698,8 +1738,9 @@ class EnfusionProjectGenerator:
             f"without their railing, {stats.get('railings', 0)} railing piece(s) "
             f"laid beside them ({stats.get('railings_left_out', 0)} left open); "
             f"{self.road_points_on_decks} road point(s) held under a deck; "
-            f"{self.roads_on_decks_unflattened} bridge road(s) written with "
-            f"AdjustHeightMap 0"
+            f"{self.roads_on_decks_unflattened} road part(s) written with "
+            f"AdjustHeightMap 0 ({self.roads_near_decks_unflattened} of them "
+            f"beside a deck, not on it)"
         )
         return out
 
@@ -1715,6 +1756,7 @@ class EnfusionProjectGenerator:
         summary["failed"] = self.bridges_failed
         summary["road_points_on_decks"] = self.road_points_on_decks
         summary["roads_unflattened"] = self.roads_on_decks_unflattened
+        summary["roads_unflattened_beside"] = self.roads_near_decks_unflattened
         return summary
 
     def _generate_culverts(self) -> list[str]:
