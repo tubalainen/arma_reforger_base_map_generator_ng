@@ -5,7 +5,6 @@ Fetches:
 - Sentinel-2 Cloudless imagery (EOX WMS) — global, 10 m
 - Lantmäteriet STAC Bild (COG orthophotos) — Sweden only, 2007–2025, 0.16 m/px
 - Lantmäteriet Historical Orthophotos (WMS) — Sweden only, 2005 color (fallback)
-- Tree Cover Density (Copernicus HRL ImageServer)
 
 Country-aware dispatch: Swedish maps try Lantmäteriet STAC Bild first (most
 recent imagery, 2007–2025), then fall back to the WMS 2005 layer, then
@@ -20,7 +19,7 @@ import math
 
 import httpx
 
-from config import SENTINEL2_WMS_ENDPOINT, TREE_COVER_REST
+from config import SENTINEL2_WMS_ENDPOINT
 
 logger = logging.getLogger(__name__)
 
@@ -359,36 +358,6 @@ async def fetch_sentinel2_cloudless(
         f"({len(jobs)} tiles stitched to {width}x{height})"
     )
     return stitched
-
-
-async def fetch_tree_cover_density(
-    bbox_wgs84: tuple[float, float, float, float],
-    width: int,
-    height: int,
-) -> bytes | None:
-    """
-    Fetch Tree Cover Density from Copernicus HRL via ArcGIS ImageServer.
-
-    Returns TIFF bytes with density values 0-100.
-    """
-    w, s, e, n = bbox_wgs84
-    url = TREE_COVER_REST + "/exportImage"
-    params = {
-        "bbox": f"{w},{s},{e},{n}",
-        "bboxSR": "4326",
-        "size": f"{width},{height}",
-        "format": "tiff",
-        "f": "image",
-    }
-
-    try:
-        async with httpx.AsyncClient(timeout=120.0) as client:
-            resp = await _wms_request_with_retry(client, url, params)
-            logger.info(f"Received {len(resp.content)} bytes of tree cover data")
-            return resp.content
-    except Exception as e:
-        logger.error(f"Failed to fetch tree cover density: {e}")
-        return None
 
 
 # ---------------------------------------------------------------------------
