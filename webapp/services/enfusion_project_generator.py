@@ -1361,14 +1361,16 @@ class EnfusionProjectGenerator:
         clipped = 0
         chunked = 0
         # #386: the ground under every deck, which no road's flatter may reach.
+        # An STRtree, not one union: a map has thousands of road parts and
+        # each asks only about the decks near it.
         deck_ground = None
         if self.road_bridges:
-            from shapely.ops import unary_union
+            from shapely import STRtree
 
             from services.road_bridges import _footprint
 
             prints = [_footprint(p) for p in self.road_bridges if p.height_a is not None]
-            deck_ground = unary_union(prints) if prints else None
+            deck_ground = STRtree(prints) if prints else None
 
         for i, road in enumerate(roads):
             points = road.get("spline_points", [])
@@ -1484,7 +1486,9 @@ class EnfusionProjectGenerator:
                         reach = (width / 2.0 + geo["falloff_start"]
                                  + geo["falloff"] + ROAD_FLATTER_MARGIN_M)
                         part_line = LineString([(p["x"], p["z"]) for p in local_points])
-                        unflatten = part_line.buffer(reach).intersects(deck_ground)
+                        unflatten = len(deck_ground.query(
+                            part_line, predicate="dwithin", distance=reach,
+                        )) > 0
 
                 point_defs = []
                 positions = []
