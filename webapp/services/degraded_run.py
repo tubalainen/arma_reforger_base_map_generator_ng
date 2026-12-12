@@ -84,6 +84,13 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "and rarely says what a building is for. Regenerate to try "
         "Lantmäteriet again.",
     ),
+    "buildings_lm_refused": (
+        "Buildings are from OpenStreetMap: Lantmäteriet Byggnader is not ordered",
+        "Lantmäteriet refused the building download for this account, so "
+        "building footprints came from OpenStreetMap instead. Order the free "
+        "product \"Byggnad Nedladdning, vektor\" for your API user on Geotorget, "
+        "then regenerate.",
+    ),
     "satellite_fallback": (
         "Satellite image is not the Lantmäteriet orthophoto — regenerate",
         "The Lantmäteriet STAC Bild orthophoto (0.16 m) failed, so the "

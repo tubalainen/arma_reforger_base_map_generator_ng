@@ -319,6 +319,28 @@ def _building_outlines(features: list):
                     yield props, {"type": "Polygon", "coordinates": rings}
 
 
+def _lm_building_summary(buildings: list, lm_stats: Optional[dict]) -> Optional[dict]:
+    """What Lantmäteriet's register gave the map (#397): placed buildings per
+    registered purpose and per prefab category, plus the fetch/merge counts.
+    None when no building came from it."""
+    placed = [b for b in buildings if b.get("source") == "lantmateriet"]
+    if not placed and not lm_stats:
+        return None
+    by_purpose: dict = {}
+    by_category: dict = {}
+    for b in placed:
+        purpose = b.get("lm_purpose") or "(none)"
+        by_purpose[purpose] = by_purpose.get(purpose, 0) + 1
+        cat = b.get("prefab_category") or "(none)"
+        by_category[cat] = by_category.get(cat, 0) + 1
+    out = dict(lm_stats or {})
+    out.pop("by_type", None)
+    out["placed"] = len(placed)
+    out["placed_by_purpose"] = dict(sorted(by_purpose.items(), key=lambda kv: -kv[1]))
+    out["placed_by_category"] = dict(sorted(by_category.items(), key=lambda kv: -kv[1]))
+    return out
+
+
 def extract_building_features(
     building_data: dict,
     country_code: str = "UNKNOWN",
@@ -413,6 +435,11 @@ def extract_building_features(
         prefab_category = small_public_fallback(
             prefab_categories.get(building_type, "Building_Generic"), footprint_bbox,
         )
+        if props.get("source") == "lantmateriet":
+            # #397: a Swedish business or industrial building far from its
+            # one prefab's size takes the generic ladder or the large stock.
+            from config.buildings import lm_size_fallback
+            prefab_category = lm_size_fallback(prefab_category, footprint_bbox)
 
         # Look up the verified Enfusion prefab path, by category and size
         # (#214): within a category that has a size class, the prefab whose
@@ -434,6 +461,9 @@ def extract_building_features(
         buildings.append({
             "osm_id": props.get("osm_id"),
             "osm_type": props.get("osm_type", "way"),
+            # #397: the Lantmäteriet register's purpose, when that is the source.
+            "source": props.get("source", "osm"),
+            "lm_purpose": props.get("lm_purpose"),
             "name": props.get("name", ""),
             "building_type": building_type,
             "height_m": height,
@@ -547,6 +577,10 @@ def extract_all_features(
         # #310: buildings skipped because their prefab would stand inside
         # another's. None when the pass did not run.
         "building_overlaps": buildings["stats"].get("overlaps"),
+        # #397: Swedish buildings from Lantmäteriet Byggnader. None elsewhere.
+        "buildings_lm": _lm_building_summary(
+            buildings.get("buildings") or [], (osm_data.get("buildings") or {}).get("lm_stats"),
+        ),
     }
 
     if job:

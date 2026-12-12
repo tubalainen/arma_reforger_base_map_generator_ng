@@ -31,6 +31,7 @@ import logging
 import os
 import re
 import sqlite3
+import uuid
 import zipfile
 from pathlib import Path
 from typing import Iterable, Optional
@@ -51,6 +52,11 @@ _KOMMUN_ID = re.compile(r"^\d{4}$")
 # Seconds between the retry sweep's attempts. Tests set it to 0.
 RETRY_DELAY_S = 5.0
 _ENVELOPE = {0: 0, 1: 32, 2: 48, 3: 48, 4: 64}
+
+
+class LantmaterietRefused(LantmaterietUnavailable):
+    """dl1 refused the credentials or the product: ordering it is the fix,
+    regenerating is not."""
 
 
 class _AuthRefused(Exception):
@@ -229,7 +235,7 @@ def _install(zip_path: Path, item: dict) -> Path:
     if zip_path.stat().st_size != item["size"]:
         raise ValueError("download size differs from the catalogue")
     target = _cache_path(item)
-    tmp = target.with_suffix(".part")
+    tmp = target.with_name(f"{target.stem}.{os.getpid()}.{uuid.uuid4().hex[:8]}.part")
     with zipfile.ZipFile(zip_path) as zf:
         members = [m for m in zf.infolist() if m.filename.lower().endswith(".gpkg")]
         if len(members) != 1:
@@ -277,7 +283,9 @@ async def _download(client: httpx.AsyncClient, item: dict) -> Path:
         except Exception:
             cached.unlink(missing_ok=True)
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    zip_path = CACHE_DIR / f"byggnad_kn{item['id']}.zip.part"
+    # Unique per call: two jobs fetching the same municipality at once must
+    # not write, or delete, each other's download.
+    zip_path = CACHE_DIR / f"byggnad_kn{item['id']}.{os.getpid()}.{uuid.uuid4().hex[:8]}.zip.part"
     try:
         async with client.stream("GET", item["href"], headers=get_basic_auth_header()) as resp:
             if resp.status_code in (401, 403):
@@ -393,6 +401,11 @@ async def fetch_lm_buildings(bbox_wgs84: tuple[float, float, float, float],
             except Exception:  # noqa: BLE001 - one retry, then give up
                 await asyncio.sleep(RETRY_DELAY_S)
                 items = await search_items(client, bbox_wgs84)
+            if not items:
+                # A Swedish map always meets a municipality: an empty catalogue
+                # answer is a broken service, not an empty area. Treated as a
+                # failure, or the merge would drop every OSM building unflagged.
+                raise ValueError("no municipality items")
             if job is not None:
                 job.add_log(f"Lantmäteriet Byggnader: {len(items)} municipality file(s)")
             paths = await _download_all(client, items)
@@ -402,7 +415,7 @@ async def fetch_lm_buildings(bbox_wgs84: tuple[float, float, float, float],
         features, unknown = await asyncio.to_thread(_to_wgs84_features, records, bbox_3006)
     except _AuthRefused as exc:
         logger.warning(f"LM Byggnader refused ({exc.args[0]}): is the product ordered?")
-        raise LantmaterietUnavailable("Lantmäteriet Byggnader refused the credentials") from None
+        raise LantmaterietRefused("Lantmäteriet Byggnader refused the credentials") from None
     except LantmaterietUnavailable:
         raise
     except Exception as exc:  # noqa: BLE001 - non-fatal by design

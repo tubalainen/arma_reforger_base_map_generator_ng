@@ -566,3 +566,138 @@ def test_failed_osm_building_query_is_withdrawn_only_on_an_all_swedish_map(bbox,
                    name="", height=0, lm_purpose=""))
     map_generator._sweden_buildings(lm, None, "OSM", job, bbox)
     assert ("buildings_unavailable" in [d["key"] for d in job.degradations]) is kept
+
+
+# ---------------------------------------------------------------------------
+# review round: size fallback, refusal, empty catalogue, purpose carried,
+# outbuildings after houses in the overlap order
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("category,area,expected", [
+    ("Building_Commercial", 100, "Building_Generic"),     # < 0.5 x 483
+    ("Building_Commercial", 300, "Building_Commercial"),
+    ("Building_Commercial", 900, "Building_Commercial"),
+    ("Building_Commercial", 1000, "Building_Generic"),    # > 2 x 483
+    ("Building_Industrial", 100, "Building_Generic"),     # < 0.5 x 255
+    ("Building_Industrial", 300, "Building_Industrial"),
+    ("Building_Industrial", 600, "Building_Generic"),     # > 2 x 255
+    ("Building_Industrial", 0, "Building_Industrial"),    # size unknown
+    ("Building_School", 50, "Building_School"),           # not this rule's (#388's)
+])
+def test_lm_size_fallback(category, area, expected):
+    assert cb.lm_size_fallback(category, area) == expected
+
+
+def _one(fc_props, side_m):
+    d = side_m / 111320.0 / 0.5            # ~59.7 N: a degree of lon is ~0.5 of lat
+    dl = side_m / 110540.0
+    poly = Polygon([(17.78, 59.72), (17.78 + d, 59.72), (17.78 + d, 59.72 + dl), (17.78, 59.72 + dl)])
+    fc = {"features": [{"type": "Feature", "geometry": mapping(poly), "properties": fc_props}]}
+    return extract_building_features(fc, "SE")["buildings"][0]
+
+
+def test_small_and_large_lm_business_leave_the_shop_but_osm_keeps_it():
+    lm = {"osm_id": "a", "building_type": "commercial", "source": "lantmateriet",
+          "lm_purpose": "Verksamhet;"}
+    assert _one(lm, 6)["prefab_category"] == "Building_Generic"
+    assert _one(lm, 20)["prefab_category"] == "Building_Commercial"
+    big = _one(lm, 45)
+    assert big["prefab_category"] == "Building_Generic"
+    assert big["enfusion_prefab"] in cb.BUILDING_LARGE_STOCK["Building_Generic"]
+    osm = {"osm_id": 1, "building_type": "commercial"}
+    assert _one(osm, 6)["prefab_category"] == "Building_Commercial"
+
+
+def test_purpose_is_carried_into_the_building():
+    b = _one({"osm_id": "a", "building_type": "school", "source": "lantmateriet",
+              "lm_purpose": "Samhällsfunktion;Skola"}, 25)
+    assert b["source"] == "lantmateriet" and b["lm_purpose"] == "Samhällsfunktion;Skola"
+    assert _one({"osm_id": 1, "building_type": "yes"}, 10)["source"] == "osm"
+
+
+def test_metadata_counts_per_purpose():
+    from services.feature_extractor import _lm_building_summary
+    placed = [{"source": "lantmateriet", "lm_purpose": "Komplementbyggnad;", "prefab_category": "Building_Outbuilding"}] * 3 + \
+             [{"source": "lantmateriet", "lm_purpose": "Samhällsfunktion;Skola", "prefab_category": "Building_School"},
+              {"source": "osm", "prefab_category": "Building_Generic"}]
+    out = _lm_building_summary(placed, {"lm_buildings": 9, "osm_replaced": 4, "by_type": {"x": 1},
+                                        "unknown_purposes": {"2099|Ny;": 1}})
+    assert out["placed"] == 4
+    assert out["placed_by_purpose"] == {"Komplementbyggnad;": 3, "Samhällsfunktion;Skola": 1}
+    assert out["placed_by_category"] == {"Building_Outbuilding": 3, "Building_School": 1}
+    assert out["unknown_purposes"] == {"2099|Ny;": 1} and "by_type" not in out
+    assert _lm_building_summary([{"source": "osm"}], None) is None
+
+
+def test_refused_product_gets_its_own_flag():
+    from services.lantmateriet.byggnader_service import LantmaterietRefused
+    job = _Job()
+    _, label = map_generator._sweden_buildings(LantmaterietRefused("x"), None, "OSM", job)
+    assert [d["key"] for d in job.degradations] == ["buildings_lm_refused"]
+    assert "Geotorget" in job.degradations[0]["detail"]
+
+
+def test_auth_refusal_raises_refused(cache_dir, monkeypatch):
+    _with_credentials(monkeypatch)
+
+    async def search(client, bbox):
+        return [{"id": "0330", "href": "https://dl1.lantmateriet.se/x.zip", "size": 1, "updated": "x"}]
+
+    async def download(client, item):
+        raise bs._AuthRefused(403)
+
+    monkeypatch.setattr(bs, "search_items", search)
+    monkeypatch.setattr(bs, "_download", download)
+    with pytest.raises(bs.LantmaterietRefused):
+        asyncio.run(bs.fetch_lm_buildings(FIXTURE_WGS84))
+
+
+def test_an_empty_catalogue_answer_is_a_failure(cache_dir, monkeypatch):
+    _with_credentials(monkeypatch)
+
+    async def search(client, bbox):
+        return []
+
+    monkeypatch.setattr(bs, "search_items", search)
+    with pytest.raises(LantmaterietUnavailable) as exc:
+        asyncio.run(bs.fetch_lm_buildings(FIXTURE_WGS84))
+    assert not isinstance(exc.value, bs.LantmaterietRefused)
+
+
+def test_two_downloads_of_one_municipality_do_not_share_temp_files(cache_dir, monkeypatch):
+    seen = []
+    real_install = bs._install
+
+    def spy(zip_path, item):
+        seen.append(zip_path.name)
+        raise ValueError("stop")
+
+    class _Resp:
+        status_code = 200
+        def raise_for_status(self): pass
+        async def aiter_bytes(self, n): yield b"x"
+
+    class _Stream:
+        async def __aenter__(self): return _Resp()
+        async def __aexit__(self, *a): return False
+
+    class _Client:
+        def stream(self, *a, **k): return _Stream()
+
+    _with_credentials(monkeypatch)
+    monkeypatch.setattr(bs, "_install", spy)
+    item = {"id": "0330", "href": "h", "size": 1, "updated": "x"}
+    for _ in range(2):
+        with pytest.raises(ValueError):
+            asyncio.run(bs._download(_Client(), item))
+    assert len(set(seen)) == 2
+    assert list(cache_dir.iterdir()) == []         # both temp files cleaned up
+    assert real_install is not None
+
+
+def test_outbuildings_yield_to_houses_in_the_overlap_order():
+    from services.building_overlap import _precedence
+    garage = {"building_type": "outbuilding", "footprint_area_m2": 80, "osm_id": "g"}
+    house = {"building_type": "house", "footprint_area_m2": 70, "osm_id": "h"}
+    untyped = {"building_type": "yes", "footprint_area_m2": 200, "osm_id": "y"}
+    assert sorted([garage, untyped, house], key=_precedence) == [house, garage, untyped]

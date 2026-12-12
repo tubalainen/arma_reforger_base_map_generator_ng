@@ -636,7 +636,11 @@ def _sweden_buildings(lm_buildings, osm_buildings, osm_label: str, job,
     from services.degraded_run import mark_if_requested
 
     if isinstance(lm_buildings, BaseException) or lm_buildings is None:
-        mark_if_requested(job, "buildings_lm_unavailable", "buildings")
+        from services.lantmateriet.byggnader_service import LantmaterietRefused
+        refused = isinstance(lm_buildings, LantmaterietRefused)
+        mark_if_requested(
+            job, "buildings_lm_refused" if refused else "buildings_lm_unavailable", "buildings",
+        )
         return (_safe_result(osm_buildings, "buildings", job),
                 f"{osm_label} (Lantmäteriet Byggnader unavailable)")
     from services.country_detector import _detect_countries_polygon, country_geometry

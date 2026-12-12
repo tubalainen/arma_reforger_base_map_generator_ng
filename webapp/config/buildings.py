@@ -716,6 +716,32 @@ KNOWN_BUILDING_PREFABS["Building_Outbuilding"] = _GARAGE
 # Lantmäteriet's Komplementbyggnad, Ekonomibyggnad and Övrig byggnad map to
 # this value (config.lm_buildings); OSM itself has building=outbuilding too.
 BUILDING_TYPE_CATEGORY["outbuilding"] = "Building_Outbuilding"
+
+# Lantmäteriet's Verksamhet (business) and Industri buildings have one prefab
+# each, the shop (483 m² box) and the office (255 m²), but range from sheds to
+# warehouses: in Uppsala ~40 % are under half the prefab's box and ~25 % over
+# 1 000 m². The owner chose 2026-12-12: under half the box the generic ladder,
+# over twice the box the large stock (hall or cowshed by shape, via the
+# generic ladder's top rung), the shop or office between. Swedish (LM)
+# buildings only: an OSM-tagged shop elsewhere keeps the old rule.
+LM_SIZE_FALLBACK_CATEGORIES = frozenset({"Building_Commercial", "Building_Industrial"})
+LM_SIZE_FALLBACK_SMALL_SHARE = 0.5
+LM_SIZE_FALLBACK_LARGE_SHARE = 2.0
+
+
+def lm_size_fallback(category: str, footprint_bbox_m2: float) -> str:
+    """``category``, or ``Building_Generic`` for an LM business/industrial
+    building under half or over twice its prefab's box (#397). Generic's
+    ladder then picks a small building, or the large stock for a big one.
+    An unknown size (0) keeps the category."""
+    if category not in LM_SIZE_FALLBACK_CATEGORIES or not footprint_bbox_m2:
+        return category
+    width, depth = BUILDING_PREFAB_FOOTPRINT_M[KNOWN_BUILDING_PREFABS[category]]
+    box = width * depth
+    if (footprint_bbox_m2 < LM_SIZE_FALLBACK_SMALL_SHARE * box
+            or footprint_bbox_m2 > LM_SIZE_FALLBACK_LARGE_SHARE * box):
+        return "Building_Generic"
+    return category
 BUILDING_SIZE_CLASSES["Building_Outbuilding"] = (_SHED, _GARAGE, _BARN)
 BUILDING_LARGE_STOCK["Building_Outbuilding"] = BUILDING_LARGE_STOCK["Building_Generic"]
 
