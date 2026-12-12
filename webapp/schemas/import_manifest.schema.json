@@ -399,6 +399,70 @@
         "roads_unflattened_beside": {"description": "#386: of roads_unflattened, the parts not on a deck of their own: approaches and roads alongside whose flatter reaches under a deck.", "type": "integer", "minimum": 0}
       }
     },
+    "barriers": {
+      "description": "Fences, walls, retaining walls and guard rails (#389): base-game wall pieces along the OpenStreetMap barrier ways, in barriers.layer. detected is false on a map without a mapped fence, wall, retaining wall or guard rail. Otherwise: the OSM ways; each laid line is a PolylineShapeEntity with a vanilla wall generator (Prefabs/WEGenerators/Walls) as a child and its pieces built inside it; the pieces per wall family; and the stats: lines and pieces by kind, the gaps cut by roads and by mapped gates, the guard rails moved out to the road's edge, and the ways dropped (too short, off the terrain, no family). failed: planning raised and nothing was laid.",
+      "type": "object",
+      "required": [
+        "detected"
+      ],
+      "properties": {
+        "detected": {
+          "type": "boolean"
+        },
+        "ways": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failed": {
+          "type": "boolean"
+        },
+        "runs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pieces": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "families": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "stats": {
+          "type": "object",
+          "properties": {
+            "by_kind": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "required": [
+                  "runs",
+                  "pieces",
+                  "length_m"
+                ],
+                "properties": {
+                  "runs": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "pieces": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "length_m": {
+                    "type": "number",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "powerlines": {
       "description": "Power lines (#361, step 1): base-game poles and wires along the OpenStreetMap power lines, in powerlines.layer. detected is false on a map without lines; fetched is false when the OSM query for them failed (no data, which is not the same as none). option off: the lines were fetched but Power lines (base game) was switched off, so nothing was placed. Otherwise: the lines placed by class; the poles placed, on an OSM support, filled in between supports, moved off blocked ground, dropped, left on blocked ground, added for ground clearance and shared between lines; the wire spans and cables; the forest corridor cut; and the gaps (breaks over water, spans low over the ground, spans too long for one wire). failed: planning raised and nothing was placed.",
       "type": "object",

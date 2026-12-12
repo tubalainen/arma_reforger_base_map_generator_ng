@@ -156,6 +156,34 @@ def powerlines_block(osm_data: dict, job, enfusion_gen=None) -> dict:
     return block
 
 
+def barriers_block(osm_data: dict, enfusion_gen) -> dict:
+    """#389: the ``barriers`` block of the metadata and the manifest.
+    ``{"detected": false}`` on a map without a mapped fence, wall,
+    retaining wall or guard rail."""
+    feats = (osm_data.get("barriers") or {}).get("features") or []
+    ways = sum(1 for f in feats if (f.get("properties") or {}).get("type") != "opening")
+    if not ways:
+        return {"detected": False}
+    return {"detected": True, "ways": ways, **enfusion_gen.barriers_block()}
+
+
+def barriers_log(block: dict) -> Optional[tuple[str, str]]:
+    """The job-log line for the barriers block, or None."""
+    if not block.get("detected"):
+        return None
+    if block.get("failed"):
+        return ("Barriers: planning the fences and walls failed; none was laid", "warning")
+    stats = block.get("stats") or {}
+    if not block.get("pieces"):
+        return (f"Barriers: {block['ways']} OSM barrier way(s), none on the terrain clear of "
+                "roads and buildings", "warning")
+    kinds = ", ".join(
+        f"{v['length_m']:g} m {k.replace('_', ' ')}" for k, v in sorted((stats.get("by_kind") or {}).items())
+    )
+    return (f"Barriers: {block['pieces']} wall pieces on {block['runs']} line(s) ({kinds}); "
+            f"{stats.get('guard_rails_pushed', 0)} guard rail(s) moved to the road edge", "success")
+
+
 def power_lines_log(block: dict) -> tuple[Optional[str], Optional[str]]:
     """``(success line, warning line)`` for the job log (#361)."""
     if not block.get("detected") or block.get("option") != "on":
@@ -504,7 +532,9 @@ async def step_fetch_osm(
     """Step 3 (fallback): Fetch all features from OSM and save raw GeoJSON."""
     from services.osm_service import fetch_all_features
 
-    osm_data = _drop_empty_power(_drop_empty_railways(await fetch_all_features(bbox, job, country)))
+    osm_data = _drop_empty_barriers(_drop_empty_power(_drop_empty_railways(
+        await fetch_all_features(bbox, job, country)
+    )))
 
     for name, data in osm_data.items():
         with open(output_dir / f"osm_{name}.geojson", "w") as f:
@@ -559,6 +589,14 @@ def _drop_empty_power(osm_data: dict) -> dict:
     power = osm_data.get("power")
     if power is not None and not power.get("features"):
         osm_data.pop("power")
+    return osm_data
+
+
+def _drop_empty_barriers(osm_data: dict) -> dict:
+    """#389: the same rule for fences, walls and guard rails."""
+    barriers = osm_data.get("barriers")
+    if barriers is not None and not barriers.get("features"):
+        osm_data.pop("barriers")
     return osm_data
 
 
@@ -722,9 +760,11 @@ async def _fetch_features_sweden(
     # this costs one query slot rather than two competing ones (issue #168).
     # Single trees, tree rows and hedges (#316) are OSM everywhere: Marktäcke
     # maps areas only.
-    # Railways (#355) and power lines (#361) are OSM everywhere too.
+    # Railways (#355), power lines (#361) and barriers (#389) are OSM
+    # everywhere too.
     osm_task = fetch_categories(
-        bbox, ["roads", "buildings", "trees", "railways", "power"], job, overpass_endpoints
+        bbox, ["roads", "buildings", "trees", "railways", "power", "barriers"],
+        job, overpass_endpoints,
     )
 
     lm_water, lm_land_cover, lm_buildings, osm_features = await asyncio.gather(
@@ -743,7 +783,7 @@ async def _fetch_features_sweden(
         if isinstance(lm_buildings, BaseException) or lm_buildings is None:
             mark_category_unavailable(job, "buildings")
         from services.osm_service import note_unfetched
-        for _category in ("trees", "railways", "power"):
+        for _category in ("trees", "railways", "power", "barriers"):
             note_unfetched(job, _category)
         osm_features = {}
     osm_roads = osm_features.get("roads")
@@ -778,6 +818,12 @@ async def _fetch_features_sweden(
     if osm_power and osm_power.get("features"):
         result["power"] = osm_power
         sources["power"] = osm_label
+
+    # --- Barriers (#389): OSM, and only when there are any ---
+    osm_barriers = osm_features.get("barriers")
+    if osm_barriers and osm_barriers.get("features"):
+        result["barriers"] = osm_barriers
+        sources["barriers"] = osm_label
 
     # --- Water: Lantmäteriet Hydrografi primary, OSM fallback ---
     if isinstance(lm_water, Exception) or lm_water is None:
@@ -2499,6 +2545,7 @@ async def _run_pipeline(job: MapGenerationJob):
             power_features=osm_data.get("power"),
             power_lines=power_lines_requested(job.options),
             power_feeders=power_feeders_requested(job.options),
+            barrier_features=osm_data.get("barriers"),
             road_bridges=heightmap_result.get("_road_bridges"),
             road_bridge_plan_stats=heightmap_result.get("_road_bridge_plan_stats"),
             road_bridge_seat_stats=(heightmap_result.get("road_bed") or {}).get("bridges"),
@@ -2566,6 +2613,11 @@ async def _run_pipeline(job: MapGenerationJob):
             job.add_log(power_ok, "success")
         if power_warn:
             job.add_log(power_warn, "warning")
+        # #389: the fences, walls and guard rails laid.
+        metadata["barriers"] = barriers_block(osm_data, enfusion_gen)
+        barriers_msg = barriers_log(metadata["barriers"])
+        if barriers_msg:
+            job.add_log(*barriers_msg)
         with open(output_dir / "metadata.json", "w") as f:
             json.dump(metadata, f, indent=2)
 

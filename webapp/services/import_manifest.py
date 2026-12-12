@@ -403,6 +403,9 @@ def build_import_manifest(
         # `railways`: `{"detected": false}` states a map without lines, and
         # `fetched: false` that OSM was never had for them.
         "powerlines": metadata.get("powerlines") or {"detected": False},
+        # #389: the fences, walls and guard rails laid (base game), each a
+        # line with its wall generator and its pieces built.
+        "barriers": metadata.get("barriers") or {"detected": False},
         # #375: the road bridges' decks, and the ground cut under them.
         "road_bridges": _road_bridges(metadata.get("bridges")),
     }
