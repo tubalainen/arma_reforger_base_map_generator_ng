@@ -4,7 +4,11 @@ Owner's decisions, 2026-12-12: the four kinds below are laid (hedges are
 #316's); each line is a PolylineShapeEntity with a vanilla wall generator
 (``WallGeneratorEntity``) as a child and the pieces built inside it, the form
 Workbench saves a built wall generator in; a guard rail mapped on or at the
-carriageway is pushed out to the road's edge.
+carriageway is pushed out to the road's edge. Families, chosen from
+Workbench captures of Everon: a plain fence is PoleFence_01 (fence_type
+picks net, pipe railing or picket), a plain wall StoneWall_01 (material
+picks brick or concrete), a retaining wall StoneWall_01 too (vanilla has no
+generator for StoneRetainingWall_01), a guard rail CrashBarrier_01.
 
 Constants only. The generator families, their pieces and the measured
 lengths are below; the layout is ``services.barriers``.

@@ -16,6 +16,7 @@ The generated ZIP package is organized into an Enfusion-ready project structure:
 | `*_water.layer` | Enfusion layer | One closed `SplineShapeEntity` per lake/pond/reservoir — drag a Lake Generator (`LG_*`) prefab onto each |
 | `*_railways.layer` | Enfusion layer | Rail Enfusion Redux track pieces chained along the main lines (#355 step 2), seated on the track bed, plus tunnel portals, catenary masts and wires on electrified lines, and ruined base-game track on disused lines (#357); only when something is written. The project depends on Rail Enfusion Redux only when a Rail Enfusion Redux object is written |
 | `*_powerlines.layer` | Enfusion layer | Base-game power poles (`SCR_PowerPole`, RELATIVE_Y, written at y 0 with `angleY`) and one vanilla `Powerline.et` wire per span, its cables running slot to slot, along the OpenStreetMap power lines (#361); junction and step-down poles, transformer kiosks and 110 kV yards where lines meet, step down or end at a substation (#369); only when a pole is written. No generator: nothing rebuilds them. No mod needed |
+| `*_barriers.layer` | Enfusion layer | Fences, walls, retaining walls and guard rails along the OpenStreetMap `barrier=fence/wall/retaining_wall/guard_rail` ways (#389): each run a `PolylineShapeEntity` with the vanilla wall generator (`Prefabs/WEGenerators/Walls/WG_*.et`) as a child and its pieces (`SCR_DestructibleEntity`, origin on the ground) already built inside it. Gaps where a road crosses and at mapped gates; kept off buildings, water, railways and bridge decks; guard rails on the carriageway moved to its edge, beam towards the road. Only when a piece is laid. No mod needed |
 | `*_buildings.layer` | Enfusion layer | One positioned `Building_*.et` prefab instance per OSM building (rotation-aligned to longest wall) — no spline wiring needed |
 | `*.conf` | Enfusion config | Mission configuration |
 | `*.meta` | Enfusion metadata | Resource metadata for each asset |
@@ -149,6 +150,7 @@ already knows. Notes for anyone writing such a tool:
   the source stores it twice). OSM wins wherever both have a line. A failed source is a warning
   and a degraded-run note, and the map keeps OSM's lines alone. `detected` is true when either
   source has a line, and `ways` counts OSM's.
+- **`barriers` is always present** (#389). `{"detected": false}` on a map without a mapped fence, wall, retaining wall or guard rail; otherwise the OSM ways, the lines and pieces laid, the pieces per wall family, and the stats (by kind, gaps cut by roads and gates, guard rails moved). `failed: true`: planning raised and nothing was laid.
 - `verification` holds plain post-import facts (face counts, tile counts, expected mask and spline
   counts) to compare against the imported world.
 
