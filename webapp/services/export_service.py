@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Optional
 
 from config import OUTPUT_DIR
+from config.enfusion import SURFACE_MATERIAL_MAP
 
 logger = logging.getLogger(__name__)
 
@@ -160,16 +161,9 @@ def organize_export_structure(output_dir: Path, map_name: str, job=None):
         "heightmap.png",
         "heightmap_preview.png",
         "satellite_map.png",
-        "surface_grass.png",
-        "surface_forest_floor.png",
-        "surface_pine_floor.png",
-        "surface_asphalt.png",
-        "surface_gravel.png",
-        "surface_crop.png",
-        "surface_dirt.png",
-        "surface_rock.png",
-        "surface_sand.png",
-        "surface_water_edge.png",
+        # Every mask the generator can write, from the one surface table:
+        # a hand-kept list here left #391's new masks outside Sourcefiles/.
+        *(f"surface_{name}.png" for name in SURFACE_MATERIAL_MAP),
         "surface_preview.png",
     ]
 
@@ -278,6 +272,10 @@ def generate_import_guide(output_dir: Path, metadata: dict):
    - `surface_rock.png` → Rock
    - `surface_sand.png` → Sand / Seabed
    - `surface_water_edge.png` → Mud / Water edge
+   - `surface_wetland.png` → Wetland (tall wild grass)
+   - `surface_heath.png` → Heather
+   - `surface_fell.png` → Mountain grass
+   - `surface_meadow.png` → Meadow grass
 
 ### 4. Place Roads
 1. Open `roads_enfusion.geojson` for reference

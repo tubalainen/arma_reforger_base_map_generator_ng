@@ -649,3 +649,27 @@ class TestTheDepthIsUneven:
         first, _ = _bed(terrain, transformer, _main(transformer))
         second, _ = _bed(terrain, transformer, _main(transformer))
         assert np.array_equal(first, second)
+
+
+class TestNoDitchOnTheMountain:
+    """#391: Kalfjäll is translated to ``fell`` (it was ``bare_rock``), so the
+    mountain list must name fell, or a road over the fell gets a ditch."""
+
+    def test_a_road_across_fell_gets_no_ditch_there(self, transformer):
+        from services import heightmap_generator as hg
+
+        ring = [list(transformer.local_to_wgs84(x, z))
+                for x, z in ((X - 80, 400.0), (X + 80, 400.0), (X + 80, 600.0),
+                             (X - 80, 600.0), (X - 80, 400.0))]
+        fell = {"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [ring]},
+                "properties": {"type": "fell"}}
+        roads = _collection(_main(transformer))
+        metadata = {"warped_to_terrain": True, "bounds": transformer.terrain_bounds_projected}
+        no_ditch = hg._no_ditch_land_mask(roads, _collection(fell), transformer, metadata, (N, N))
+        assert no_ditch is not None and no_ditch.any()
+        *_, ditch, _ = hg._road_bed_step(
+            _terrain(), roads, transformer, CELL, None, _Job(), no_ditch_land=no_ditch,
+        )
+        x, z = _grid()
+        assert ditch is not None and ditch[z < 350].any()               # presence
+        assert not ditch[(z > 410) & (z < 590)].any()

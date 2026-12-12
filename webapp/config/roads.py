@@ -720,10 +720,12 @@ ROAD_DITCH_OUTER_M = 3.0
 # second: the outer slope would become a cliff. The bed's shoulder stays.
 ROAD_DITCH_SLOPE_FULL = 0.15
 ROAD_DITCH_SLOPE_NONE = 0.25
-# No ditch this close to a building, nor in urban land use or on bare rock.
+# No ditch this close to a building, nor in urban land use or on the
+# mountain: bare rock, scree, and fell (OSM natural=fell and Lantmäteriet
+# Kalfjäll, #391; Glaciär arrives as bare_rock).
 ROAD_DITCH_BUILDING_CLEAR_M = 10.0
 ROAD_DITCH_NO_LAND_USE: tuple[str, ...] = (
-    "residential", "industrial", "commercial", "retail", "bare_rock", "scree",
+    "residential", "industrial", "commercial", "retail", "bare_rock", "scree", "fell",
 )
 # Where a ditch reaches one of those, or water, it gets shallower over this
 # distance instead of ending in a wall.

@@ -1145,8 +1145,12 @@ def step_generate_surface_masks(
     heightmap_dimensions: Optional[tuple[int, int]] = None,
     job: Optional[MapGenerationJob] = None,
     transformer=None,
+    sea_mask=None,
 ) -> dict:
-    """Step 5: Generate surface masks using the elevation array from step 4."""
+    """Step 5: Generate surface masks using the elevation array from step 4.
+
+    ``sea_mask`` is the open sea the heightmap step carved (#391), the shape
+    of ``elevation_array``; its shore gets the sea's sand ring."""
     from services.heightmap_generator import project_features_to_terrain
     from services.surface_mask_generator import generate_surface_masks
 
@@ -1174,6 +1178,7 @@ def step_generate_surface_masks(
         country_code=primary_country,
         heightmap_dimensions=heightmap_dimensions,
         job=job,
+        sea_mask=sea_mask,
     )
 
 
@@ -1475,7 +1480,8 @@ def build_surface_assignments(enfusion_gen, metadata: dict) -> dict:
         ),
         "atlas2_rule": (
             "Import dirt-type surfaces (forest_floor, pine_floor, "
-            "asphalt, gravel, dirt, water_edge, sand) before grass "
+            "asphalt, gravel, dirt, water_edge, sand) before the grass "
+            "types (heath, fell, wetland, meadow, grass) "
             "so the parallax map composites correctly."
         ),
         "ambient_prefab": enfusion_gen.ambient_prefab,
@@ -2155,7 +2161,10 @@ async def _run_pipeline(job: MapGenerationJob):
         job.current_step = "Generating surface masks..."
         job.progress = 60
         logger.info(f"[{job.job_id}] Step 5: Surface mask generation")
-        job.add_log("Generating surface masks (9 types: grass, forest, pine, asphalt, gravel, dirt, rock, sand, water edge)...")
+        job.add_log(
+            "Generating surface masks (grass, forest, pine, asphalt, gravel, crop, dirt, rock, "
+            "sand, water edge, wetland, heath, fell, meadow)..."
+        )
 
         # Heightmap is at vertex resolution (N+1); surface weight masks must be
         # at face resolution (N). At vertex resolution, Workbench's NVTT bake
@@ -2178,6 +2187,7 @@ async def _run_pipeline(job: MapGenerationJob):
             heightmap_dimensions=mask_dims,
             job=job,
             transformer=transformer,
+            sea_mask=heightmap_result.get("_sea_mask"),
         )
 
         job.progress = 75

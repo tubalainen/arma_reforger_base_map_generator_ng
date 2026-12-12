@@ -987,8 +987,12 @@ Import masks in this specific order (most specific surfaces first).
             "asphalt": "Roads and urban areas should show paved surface",
             "gravel": "Gravel roads and tracks should show gravel texture",
             "dirt": "Farmland and dirt paths should show bare earth texture",
-            "sand": "Beaches, shorelines, and underwater seabed should show sand texture",
+            "sand": "Beaches and the shores of lakes and the sea should show sand texture",
             "water_edge": "Near-water transition zones should show wet/muddy texture",
+            "wetland": "Bogs, marshes and mires should show tall wild grass",
+            "heath": "Heath should show heather",
+            "fell": "Open fell above the forest should show mountain grass",
+            "meadow": "Meadows should show taller grass than the surrounding lawn",
         }
 
         for i, surface_name in enumerate(present_ordered, 1):
@@ -2476,8 +2480,12 @@ area, so expect a long build on a big map.
             "gravel": "Surface mask: gravel roads",
             "dirt": "Surface mask: farmland/dirt",
             "rock": "Surface mask: rock/slopes",
-            "sand": "Surface mask: sand/seabed",
+            "sand": "Surface mask: sand (beaches, lake and sea shores)",
             "water_edge": "Surface mask: water edge/mud",
+            "wetland": "Surface mask: wetland (tall wild grass)",
+            "heath": "Surface mask: heath (heather)",
+            "fell": "Surface mask: fell (mountain grass)",
+            "meadow": "Surface mask: meadow grass",
         }
         rows = []
         for name in SURFACE_IMPORT_ORDER:
