@@ -346,42 +346,9 @@ def extract_building_features(
 
     buildings = []
 
-    # Building type to Enfusion prefab category mapping
-    prefab_categories = {
-        "residential": "Building_Residential",
-        "house": "Building_House",
-        "apartments": "Building_Apartments",
-        "detached": "Building_House",
-        "church": "Building_Church",
-        "chapel": "Building_Church",
-        "commercial": "Building_Commercial",
-        "industrial": "Building_Industrial",
-        "warehouse": "Building_Industrial",
-        "garage": "Building_Garage",
-        "garages": "Building_Garage",
-        "barn": "Building_Barn",
-        # building=farm is the farmhouse, a dwelling; the farm's barns are
-        # building=barn or farm_auxiliary (#388).
-        "farm": "Building_Farmhouse",
-        "farm_auxiliary": "Building_Shed",
-        "shed": "Building_Shed",
-        # Public buildings (#388), the owner's choice 2026-12-12: schools
-        # get the base game's school, a hospital the municipal office (the
-        # game has no civilian hospital), the fire station its own.
-        "school": "Building_School",
-        "kindergarten": "Building_School",
-        "college": "Building_School",
-        "university": "Building_School",
-        "hospital": "Building_Civic",
-        "civic": "Building_Civic",
-        "public": "Building_Civic",
-        "government": "Building_Civic",
-        "townhall": "Building_Civic",
-        "fire_station": "Building_FireStation",
-        "office": "Building_Commercial",
-        "retail": "Building_Commercial",
-        "yes": "Building_Generic",
-    }
+    # Building type -> prefab category: config.buildings.BUILDING_TYPE_CATEGORY,
+    # the one table every source of a building's use extends (#388).
+    from config.buildings import BUILDING_TYPE_CATEGORY as prefab_categories
 
     for props, geom in _building_outlines(building_data["features"]):
 

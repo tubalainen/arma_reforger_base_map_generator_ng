@@ -197,3 +197,12 @@ def test_the_small_rule_cuts_at_half_the_prefab_box():
     # Not for the farmhouse, the church or the shop.
     for category in ("Building_Farmhouse", "Building_Church", "Building_Commercial"):
         assert B.small_public_fallback(category, 1.0) == category
+
+
+def test_one_type_table_and_every_category_in_it_has_a_prefab():
+    from services import feature_extractor
+    assert B.BUILDING_TYPE_CATEGORY["farm"] == "Building_Farmhouse"
+    assert set(B.BUILDING_TYPE_CATEGORY.values()) <= set(B.KNOWN_BUILDING_PREFABS)
+    # The extractor reads this table, not a copy of its own.
+    assert "prefab_categories = {" not in pathlib.Path(feature_extractor.__file__).read_text(
+        encoding="utf-8")
