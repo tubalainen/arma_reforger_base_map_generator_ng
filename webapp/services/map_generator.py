@@ -1849,7 +1849,12 @@ def _write_zip_archive(
                 logger.info(f"  + {arcname} ({size / (1024 * 1024):.1f} MB)")
             if done % 25 == 0:
                 logger.info(f"  … zipped {done}/{len(files_to_zip)} files")
-    verify_zip_archive(zip_file, len(files_to_zip))
+    try:
+        verify_zip_archive(zip_file, len(files_to_zip))
+    except RuntimeError:
+        # Never leave a broken archive where /download would serve it.
+        zip_file.unlink(missing_ok=True)
+        raise
     return raw_bytes
 
 

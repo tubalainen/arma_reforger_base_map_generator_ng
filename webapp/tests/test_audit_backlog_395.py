@@ -279,6 +279,19 @@ class TestZipIntegrity:
         with pytest.raises(RuntimeError, match="unreadable"):
             verify_zip_archive(zip_file, 2)
 
+    def test_a_bad_archive_is_not_left_for_download(self, tmp_path, monkeypatch):
+        import services.map_generator as mg
+
+        def fail(z, n):
+            raise RuntimeError("ZIP archive is corrupt: member 'x' fails its CRC check")
+
+        monkeypatch.setattr(mg, "verify_zip_archive", fail)
+        src = _tree(tmp_path)
+        zip_file = tmp_path / "map.zip"
+        with pytest.raises(RuntimeError):
+            mg._write_zip_archive(src, zip_file, "MyMap", "job")
+        assert not zip_file.exists()
+
     def test_the_writer_verifies(self, tmp_path, monkeypatch):
         """_write_zip_archive itself runs the check (inside the worker thread)."""
         import services.map_generator as mg
