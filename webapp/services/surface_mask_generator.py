@@ -316,6 +316,7 @@ def auto_merge_violations(
     threshold: int = BLOCK_SURFACE_THRESHOLD,
     default_surface: str = "grass",
     saturation: dict | None = None,
+    merged: dict[str, int] | None = None,
 ) -> dict[str, np.ndarray]:
     """
     Auto-merge surfaces in blocks that exceed the 5-surface limit.
@@ -328,6 +329,7 @@ def auto_merge_violations(
         block_size: Block size in pixels.
         threshold: Minimum pixel value threshold.
         default_surface: Name of the default surface to merge into.
+        merged: When given, counts the blocks each surface was taken out of.
 
     Returns:
         Modified masks dict (modified in-place and returned).
@@ -373,6 +375,8 @@ def auto_merge_violations(
         if min_surface:
             # Zero out the weakest surface in this block
             masks[min_surface][by:by + block_size, bx:bx + block_size] = 0
+            if merged is not None:
+                merged[min_surface] = merged.get(min_surface, 0) + 1
             logger.debug(
                 f"Merged {min_surface} (max={min_max_val}) in block "
                 f"({detail['block_x']}, {detail['block_y']})"
@@ -1209,8 +1213,14 @@ def generate_surface_masks(
     default_surface = max(coverage_quick, key=coverage_quick.get)
 
     max_merge_passes = max(1, len(mask_arrays) - MAX_SURFACES_PER_BLOCK)
+    # What the limit cost (#394 C2): the blocks over it before any merge, and
+    # how many blocks each surface was taken out of, over all passes.
+    violations_before_merge = 0
+    merged_by_surface: dict[str, int] = {}
     for merge_pass in range(max_merge_passes):
         saturation = check_block_saturation(mask_arrays)
+        if merge_pass == 0:
+            violations_before_merge = saturation["violations"]
         if saturation["violations"] == 0:
             break
 
@@ -1228,6 +1238,7 @@ def generate_surface_masks(
             mask_arrays,
             default_surface=default_surface,
             saturation=saturation,
+            merged=merged_by_surface,
         )
 
     saturation_final = check_block_saturation(mask_arrays)
@@ -1343,8 +1354,11 @@ def generate_surface_masks(
         f"({coverage_stats['recommended_default_material']})"
     )
     logger.info(
-        f"Block saturation: {saturation_final['violations']} violations "
-        f"out of {saturation_final['total_blocks']} blocks"
+        f"Block saturation: {violations_before_merge} block(s) over the limit before the merge, "
+        f"{saturation_final['violations']} after, out of {saturation_final['total_blocks']}; "
+        f"surfaces taken out: "
+        + (", ".join(f"{n} {c}" for n, c in sorted(merged_by_surface.items(),
+                                                   key=lambda kv: -kv[1])) or "none")
     )
 
     # =========================================================================
@@ -1431,6 +1445,11 @@ def generate_surface_masks(
         "block_saturation": {
             "violations": saturation_final["violations"],
             "total_blocks": saturation_final["total_blocks"],
+            "violations_before_merge": violations_before_merge,
+            # surface -> blocks it was taken out of to meet the limit
+            "merged_by_surface": dict(
+                sorted(merged_by_surface.items(), key=lambda kv: -kv[1])
+            ),
         },
     }
 
