@@ -30,6 +30,7 @@ import numpy as np
 from config.mml import (
     MML_CONCURRENCY,
     MML_GAP_GROW_PX,
+    MML_GAP_MIN_PX,
     MML_GAP_OPEN_PX,
     MML_LEVEL_RES_M,
     MML_MAX_TILES,
@@ -154,8 +155,10 @@ def mosaic(tiles: dict, rng: tuple) -> tuple[np.ndarray, np.ndarray]:
 def white_gaps(rgb: np.ndarray) -> np.ndarray:
     """Pixels inside a tile that have no imagery: the service pads a tile at the edge of
     its coverage (the border, the coast of the data) with white. Near-white, so the JPEG
-    fringe counts; opened, so a bright roof or a speck of glare is not a gap; then grown a
-    little to eat the fringe that is left."""
+    fringe counts; opened, so a speck of glare is not a gap; then only a patch of at least
+    ``MML_GAP_MIN_PX`` that reaches a tile edge, as the pad always does (a bright roof in
+    Hämeenlinna was a 168 px white patch in the middle of a tile); then grown a little to
+    eat the fringe that is left. The mosaic starts on a tile corner."""
     from scipy import ndimage
 
     white = (rgb >= MML_WHITE_MIN).all(axis=-1)
@@ -168,7 +171,22 @@ def white_gaps(rgb: np.ndarray) -> np.ndarray:
     if not core.any():
         return core
     gaps = ndimage.binary_dilation(core, iterations=MML_GAP_OPEN_PX) & white
-    return ndimage.binary_dilation(gaps, iterations=MML_GAP_GROW_PX)
+    lab, n = ndimage.label(gaps)
+    if n == 0:
+        return gaps
+    h, w = gaps.shape
+    edge = np.zeros_like(gaps)
+    edge[np.arange(h) % MML_TILE_PX == 0, :] = True
+    edge[np.arange(h) % MML_TILE_PX == MML_TILE_PX - 1, :] = True
+    edge[:, np.arange(w) % MML_TILE_PX == 0] = True
+    edge[:, np.arange(w) % MML_TILE_PX == MML_TILE_PX - 1] = True
+    idx = np.arange(1, n + 1)
+    size = ndimage.sum(gaps, lab, idx)
+    on_edge = ndimage.maximum(edge, lab, idx)
+    keep = np.zeros(n + 1, dtype=bool)
+    keep[1:] = (size >= MML_GAP_MIN_PX) & (on_edge > 0)
+    gaps = keep[lab]
+    return ndimage.binary_dilation(gaps, iterations=MML_GAP_GROW_PX) if gaps.any() else gaps
 
 
 def warp_to_wgs84(rgb: np.ndarray, valid: np.ndarray, rng: tuple, level: int,

@@ -115,13 +115,20 @@ class TestDecode:
 
 class TestWhiteGaps:
     def test_padding_is_a_gap_and_a_bright_roof_is_not(self):
-        a = np.full((200, 200, 3), 80, dtype=np.uint8)
-        a[:, 120:] = 253                  # the white pad at the edge of the imagery
-        a[50:53, 30:33] = 255             # a small bright roof
+        a = np.full((256, 256, 3), 80, dtype=np.uint8)
+        a[:, 150:] = 253                  # the white pad at the edge of the imagery
+        a[50:53, 30:33] = 255             # a speck of glare
+        a[100:113, 60:73] = 255           # a bright roof, 13 x 13 px as in Hämeenlinna
         g = mo.white_gaps(a)
-        assert g[:, 125:].all()
+        assert g[:, 155:].all()
         assert not g[50:53, 30:33].any()
-        assert not g[:, :110].any()
+        assert not g[100:113, 60:73].any()
+        assert not g[:, :140].any()
+
+    def test_a_large_white_roof_inside_a_tile_is_not_a_gap(self):
+        a = np.full((256, 256, 3), 80, dtype=np.uint8)
+        a[60:180, 60:180] = 255           # 120 x 120 px, does not reach the tile edge
+        assert not mo.white_gaps(a).any()
 
     def test_no_white(self):
         assert not mo.white_gaps(np.full((50, 50, 3), 90, dtype=np.uint8)).any()

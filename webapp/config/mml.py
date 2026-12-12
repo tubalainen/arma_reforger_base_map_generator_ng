@@ -37,3 +37,6 @@ MML_MIN_COVERAGE = 0.05
 MML_WHITE_MIN = 250
 MML_GAP_OPEN_PX = 4
 MML_GAP_GROW_PX = 3
+# A white patch smaller than this (pixels) is imagery, however white: the pad at the edge of
+# the coverage is hundreds of pixels across, a bright roof a few hundred pixels in all.
+MML_GAP_MIN_PX = 2500
