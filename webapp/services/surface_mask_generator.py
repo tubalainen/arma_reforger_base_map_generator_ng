@@ -940,6 +940,10 @@ def generate_surface_masks(
     fell_float = soft_edge_mask(fell_binary, transition_px=cover_transition_px)
     meadow_float = soft_edge_mask(meadow_binary, transition_px=cover_transition_px)
     wetland_float = soft_edge_mask(wetland_binary, transition_px=cover_transition_px)
+    # A bog mapped inside a heath, a fell or a meadow is the more specific
+    # polygon (on a Danish heath map wetland came out 39% against heath 58%).
+    for cover in (heath_float, fell_float, meadow_float):
+        cover *= 1.0 - wetland_float
     cover_claim = np.maximum.reduce([heath_float, fell_float, meadow_float, wetland_float])
     # Mapped bare rock, scree or a quarry. A shore that is mapped as rock is a
     # rocky shore: the sand and water-edge rings yield to it (on Lofoten the

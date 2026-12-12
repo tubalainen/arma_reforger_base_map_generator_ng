@@ -326,3 +326,13 @@ def test_a_shore_mapped_as_bare_rock_gets_no_sand(tmp_path):
     assert masks["sand"][20, 107] == 255  # presence: the ring beside the rock
     assert masks["rock"][80, 107] == 255
     assert masks["sand"][80, 107] == 0
+
+
+def test_wetland_inside_a_heath_is_wetland(tmp_path):
+    """Seen on a Danish heath map: bogs mapped inside heath polygons."""
+    heath = _rect(20, 20, 300, 140, {"type": "heath"})
+    bog = _rect(100, 50, 200, 110, {"water_type": "wetland", "wetland": "bog"})
+    _, masks = _run(tmp_path, {"forests": _fc([heath]), "water": _fc([bog])})
+    assert masks["heath"][80, 60] == 255  # presence: the heath round it
+    assert masks["wetland"][80, 150] == 255
+    assert masks["heath"][80, 150] == 0
