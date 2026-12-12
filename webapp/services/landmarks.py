@@ -180,7 +180,12 @@ def landmark_entities(spots: list[LandmarkSpot], heights) -> list[dict]:
         else:
             if heights is None:
                 continue
-            y = float(heights.at(np.array([spot.x]), np.array([spot.z]))[0])
+            # The lowest ground under the box, so no leg stands in the air
+            # on a slope; the foundation below the origin takes up the rest.
+            xs, zs = footprint(spot).exterior.coords.xy
+            ground = heights.at(np.append(np.asarray(xs), spot.x),
+                                np.append(np.asarray(zs), spot.z))
+            y = float(np.min(ground))
             if not math.isfinite(y):
                 continue
         out.append({

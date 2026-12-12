@@ -8,7 +8,7 @@ resource database:
 * ``aeroway=runway|taxiway`` (paved): the concrete runway road generators,
   levelled like the road bed (config.roads ``AEROWAY_*``).
 * ``man_made=mast``, and ``man_made=tower`` with ``tower:type=communication``:
-  the transmitter tower in three heights.
+  the transmitter tower in two heights.
 * ``natural=stone``: a granite boulder.
 
 Everything else that was counted is left out on purpose, listed in
@@ -57,16 +57,46 @@ class LandmarkPrefab:
 _TOWERS = "Prefabs/Structures/Infrastructure/Towers/TransmitterTower_01/"
 _GRANITE = "Prefabs/Rocks/Granite/"
 
-# Filled from the Workbench probe; see the module docstring.
-LANDMARK_PREFABS: dict[str, LandmarkPrefab] = {}
+# Measured by the Workbench prefab probe (Workbench 1.9.0.42, 2026-12-12):
+# size and centre from the box mins/maxs, height = top above the origin.
+LANDMARK_PREFABS: dict[str, LandmarkPrefab] = {
+    # mins (-1.427, -0.891, -1.819), maxs (1.602, 23.236, 1.274)
+    "TransmitterTower_01_small": LandmarkPrefab(
+        path=_TOWERS + "TransmitterTower_01_small.et", guid="6A004A8F0571D456",
+        cls="StaticModelEntity", size_x=3.029, size_z=3.093, height=23.236,
+        centre_x=0.088, centre_z=-0.273, relative_y=False),
+    # mins (-3.539, -0.600, -3.539), maxs (3.539, 42.511, 3.539)
+    "TransmitterTower_01": LandmarkPrefab(
+        path=_TOWERS + "TransmitterTower_01.et", guid="DBCDEC45DB834E8A",
+        cls="StaticModelEntity", size_x=7.078, size_z=7.078, height=42.511,
+        centre_x=0.0, centre_z=0.0, relative_y=False),
+    # mins (-1.833, -0.989, -1.891), maxs (2.062, 2.726, 1.885)
+    "Granite_Boulder_01": LandmarkPrefab(
+        path=_GRANITE + "Granite_Boulder_01.et", guid="735E970ACBB1B473",
+        cls="SCR_IndestructibleEnvironmentalEntity", size_x=3.895,
+        size_z=3.776, height=2.726, centre_x=0.115, centre_z=-0.003,
+        relative_y=True),
+    # mins (-1.926, -1.958, -1.783), maxs (1.671, 2.324, 1.541)
+    "Granite_Boulder_02": LandmarkPrefab(
+        path=_GRANITE + "Granite_Boulder_02.et", guid="1F0AA3EA77753B5D",
+        cls="SCR_IndestructibleEnvironmentalEntity", size_x=3.597,
+        size_z=3.324, height=2.324, centre_x=-0.128, centre_z=-0.121,
+        relative_y=True),
+}
 
 # A mast or communication tower by its `height` tag: the shortest
-# transmitter tower at least as tall, else the tallest. Untagged: the medium.
-LANDMARK_TOWER_LADDER: tuple[str, ...] = ()
-LANDMARK_TOWER_DEFAULT: str = ""
+# transmitter tower at least as tall, else the tallest. Untagged: the small
+# one (most mapped masts are phone masts). TransmitterTower_01_medium is
+# left out: it is as tall as the full tower (42.5 m), only slimmer.
+LANDMARK_TOWER_LADDER: tuple[str, ...] = (
+    "TransmitterTower_01_small", "TransmitterTower_01")
+LANDMARK_TOWER_DEFAULT: str = "TransmitterTower_01_small"
 
-# A boulder, chosen by the OSM id so a map is the same on every run.
-LANDMARK_STONES: tuple[str, ...] = ()
+# A boulder, chosen by the OSM id so a map is the same on every run. The
+# rocks stand on the ground by RELATIVE_Y, their foot already below the
+# origin. GraniteStone_* (1-3 m) are too small to read as a landmark stone;
+# GraniteRock_* (15-25 m) are cliffs.
+LANDMARK_STONES: tuple[str, ...] = ("Granite_Boulder_01", "Granite_Boulder_02")
 
 # A landmark is left out when its footprint, grown by this much, reaches a
 # building, a road as built or mapped water (what the trees keep off).
