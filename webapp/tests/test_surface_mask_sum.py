@@ -30,7 +30,9 @@ from services.surface_mask_generator import (  # noqa: E402
 SURFACES = ("grass", "forest_floor", "pine_floor", "asphalt", "gravel", "crop",
             "dirt", "rock", "sand", "water_edge",
             # #391
-            "wetland", "heath", "fell", "meadow")
+            "wetland", "heath", "fell", "meadow",
+            # #394 C2
+            "row_crop")
 
 
 def _random_weights(shape, n, seed, zero_share=0.5):
@@ -149,6 +151,8 @@ def generated(tmp_path_factory):
         ]),
         "roads": _fc([_road(250, "primary"), _road(300, "track"), _road(340, "path")]),
         "buildings": _fc([]),
+        # #394 C2: a Jordbruksverket potato parcel in the top of the field.
+        "fields": _fc([_rect(240, 20, 320, 120, {"type": "sjv_parcel_row_crop"})]),
     }
     out = tmp_path_factory.mktemp("sum255")
     result = generate_surface_masks(

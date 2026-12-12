@@ -255,6 +255,9 @@ class MapGenerationJob:
         self.degradations: list[dict] = []
         # #361: OSM categories whose query failed (not: came back empty).
         self.osm_unfetched: set[str] = set()
+        # #394 C2: Jordbruksverket's field counts and unknown crop codes,
+        # for metadata.json; None on a map with no fields fetched.
+        self.fields_summary: Optional[dict] = None
 
     @property
     def current_step(self) -> str:
@@ -658,10 +661,47 @@ async def step_fetch_features(
         and LANTMATERIET_CONFIG.has_credentials()
     )
 
-    if use_lantmateriet:
-        return await _fetch_features_sweden(bbox, output_dir, job)
-    else:
-        return await step_fetch_osm(bbox, output_dir, job, primary_country)
+    # #394 C2: Jordbruksverket's fields need no key, so every Swedish map
+    # gets them, with or without Lantmäteriet; fetched alongside the rest.
+    fields_task = None
+    if primary_country == "SE":
+        from services.jordbruksverket import fetch_sjv_fields
+        fields_task = asyncio.ensure_future(fetch_sjv_fields(bbox, job))
+
+    try:
+        if use_lantmateriet:
+            result = await _fetch_features_sweden(bbox, output_dir, job)
+        else:
+            result = await step_fetch_osm(bbox, output_dir, job, primary_country)
+    except BaseException:
+        if fields_task is not None:
+            fields_task.cancel()
+        raise
+
+    if fields_task is not None:
+        _attach_fields(result, await fields_task, output_dir, job)
+    return result
+
+
+def _attach_fields(result: dict, sjv: Optional[dict], output_dir: Path, job) -> None:
+    """Put Jordbruksverket's fields (#394 C2) into the feature dict as
+    ``fields``, the collection the surface masks read. Nothing when the fetch
+    failed: the fetcher has marked the run degraded and the map keeps the
+    farmland Marktäcke or OSM mapped."""
+    from services.jordbruksverket import field_features, fields_summary
+
+    summary = fields_summary(sjv)
+    if summary is None:
+        return
+    fields = field_features(sjv)
+    fields.pop("summary", None)
+    result["fields"] = fields
+    with open(output_dir / "osm_fields.geojson", "w") as f:
+        json.dump(fields, f)
+    if job is not None:
+        job.fields_summary = summary
+        if isinstance(getattr(job, "feature_sources", None), dict):
+            job.feature_sources["fields"] = "Jordbruksverket"
 
 
 def _sweden_buildings(lm_buildings, osm_buildings, osm_label: str, job,
@@ -1505,6 +1545,7 @@ def build_metadata(
     feature_sources: dict = None,
     degradations: list = None,
     railways: dict = None,
+    fields: dict = None,
 ) -> dict:
     """Assemble the output metadata.json content.
 
@@ -1643,6 +1684,11 @@ def build_metadata(
 
     if railways is not None:
         metadata["railways"] = railways
+
+    # #394 C2: what Jordbruksverket's fields were, and the crop codes that
+    # were not in the list and so got the generic field.
+    if fields is not None:
+        metadata["fields"] = fields
 
     # Configured sources that failed and fell back (services.degraded_run).
     # Always present, so "[]" positively states a clean run; SETUP_GUIDE.md
@@ -2162,8 +2208,8 @@ async def _run_pipeline(job: MapGenerationJob):
         job.progress = 60
         logger.info(f"[{job.job_id}] Step 5: Surface mask generation")
         job.add_log(
-            "Generating surface masks (grass, forest, pine, asphalt, gravel, crop, dirt, rock, "
-            "sand, water edge, wetland, heath, fell, meadow)..."
+            "Generating surface masks (grass, forest, pine, asphalt, gravel, crop, row crop, dirt, "
+            "rock, sand, water edge, wetland, heath, fell, meadow)..."
         )
 
         # Heightmap is at vertex resolution (N+1); surface weight masks must be
@@ -2476,6 +2522,7 @@ async def _run_pipeline(job: MapGenerationJob):
             railways=_railways_block(
                 road_osm_data, transformer, rail_prep, heightmap_result,
             ),
+            fields=job.fields_summary,
         )
 
         # Step 10b: Validate the raster dimension/encoding contract and harden

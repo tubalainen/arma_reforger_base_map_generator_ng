@@ -993,6 +993,8 @@ Import masks in this specific order (most specific surfaces first).
             "heath": "Heath should show heather",
             "fell": "Open fell above the forest should show mountain grass",
             "meadow": "Meadows should show taller grass than the surrounding lawn",
+            "crop": "Cereal, oilseed and pulse fields should show the first field texture",
+            "row_crop": "Potato, beet, vegetable, orchard and energy-wood fields should show the second field texture",
         }
 
         for i, surface_name in enumerate(present_ordered, 1):
@@ -2486,6 +2488,8 @@ area, so expect a long build on a big map.
             "heath": "Surface mask: heath (heather)",
             "fell": "Surface mask: fell (mountain grass)",
             "meadow": "Surface mask: meadow grass",
+            "crop": "Surface mask: crop fields (Crop_Field_01)",
+            "row_crop": "Surface mask: row crops, vegetables, orchards (Crop_Field_02)",
         }
         rows = []
         for name in SURFACE_IMPORT_ORDER:
@@ -2739,7 +2743,8 @@ about any file it does not recognise. You can safely ignore these warnings.
 
         feature_rows = []
         if self.feature_sources:
-            for category in ("roads", "buildings", "water", "forests", "land_use", "trees"):
+            for category in ("roads", "buildings", "water", "forests", "land_use", "fields",
+                             "trees"):
                 src = self.feature_sources.get(category)
                 if src:
                     feature_rows.append(f"| {category.replace('_', ' ').title():<10} | {src} |")
@@ -2770,6 +2775,12 @@ about any file it does not recognise. You can safely ignore these warnings.
                 "open data under [CC0 1.0]"
                 "(https://creativecommons.org/publicdomain/zero/1.0/) "
                 "via the Lantmäteriet open data programme."
+            )
+        if _matches("Jordbruksverket"):
+            attribution_lines.append(
+                "- **Jordbruksverket** (Sweden: field blocks, crop parcels, the meadow and "
+                "pasture inventory): open data from the Swedish Board of Agriculture's "
+                "INSPIRE services."
             )
         if _matches("Sentinel-2") or _matches("EOX"):
             attribution_lines.append(

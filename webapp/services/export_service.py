@@ -268,7 +268,8 @@ def generate_import_guide(output_dir: Path, metadata: dict):
    - `surface_pine_floor.png` → Forest floor (coniferous)
    - `surface_asphalt.png` → Asphalt / Concrete
    - `surface_gravel.png` → Gravel
-   - `surface_dirt.png` → Dirt / Farmland
+   - `surface_crop.png` → Crop field
+   - `surface_dirt.png` → Dirt
    - `surface_rock.png` → Rock
    - `surface_sand.png` → Sand / Seabed
    - `surface_water_edge.png` → Mud / Water edge
@@ -276,6 +277,7 @@ def generate_import_guide(output_dir: Path, metadata: dict):
    - `surface_heath.png` → Heather
    - `surface_fell.png` → Mountain grass
    - `surface_meadow.png` → Meadow grass
+   - `surface_row_crop.png` → Second crop field (row crops, vegetables, orchards)
 
 ### 4. Place Roads
 1. Open `roads_enfusion.geojson` for reference

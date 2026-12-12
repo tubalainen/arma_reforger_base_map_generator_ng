@@ -76,6 +76,9 @@ def fetched_land_cover_types() -> set[str]:
             types.add(props["water_type"])
     # Lantmäteriet Hydrografi's wetland layer.
     types.add("wetland")
+    # #394 C2: Jordbruksverket's fields, as services.jordbruksverket types them.
+    from config.jordbruksverket import FIELD_TYPES
+    types |= FIELD_TYPES
     return types
 
 
@@ -104,7 +107,7 @@ class TestInventory:
             assert surface_material_resource(SURFACE_MATERIAL_MAP[surface]), surface
 
     def test_new_surfaces_are_registered_everywhere(self):
-        for surface in ("wetland", "heath", "fell", "meadow"):
+        for surface in ("wetland", "heath", "fell", "meadow", "row_crop"):
             assert surface in SURFACE_CLASSES
             assert surface in SURFACE_IMPORT_ORDER
 
