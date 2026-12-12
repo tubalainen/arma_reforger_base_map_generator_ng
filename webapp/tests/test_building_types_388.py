@@ -194,8 +194,8 @@ def test_the_small_rule_cuts_at_half_the_prefab_box():
     assert B.small_public_fallback("Building_Civic", half * 0.99) == "Building_Generic"
     assert B.small_public_fallback("Building_Civic", half * 1.01) == "Building_Civic"
     assert B.small_public_fallback("Building_Civic", 0) == "Building_Civic"   # unknown size
-    # Not for the farmhouse, the church or the shop.
-    for category in ("Building_Farmhouse", "Building_Church", "Building_Commercial"):
+    # Not for the farmhouse, a house or a barn.
+    for category in ("Building_Farmhouse", "Building_House", "Building_Barn"):
         assert B.small_public_fallback(category, 1.0) == category
 
 
@@ -206,3 +206,59 @@ def test_one_type_table_and_every_category_in_it_has_a_prefab():
     # The extractor reads this table, not a copy of its own.
     assert "prefab_categories = {" not in pathlib.Path(feature_extractor.__file__).read_text(
         encoding="utf-8")
+
+
+# --- the church and the shop (owner's decision 2026-12-12) ------------------
+
+@pytest.mark.parametrize("btype, prefab", [
+    ("church", "ChurchSmall_E_01"),
+    ("chapel", "ChurchSmall_E_01"),
+    ("commercial", "ShopModern_E_01"),
+    ("retail", "ShopModern_E_01"),
+    ("office", "ShopModern_E_01"),
+])
+def test_small_church_and_shop_get_the_ladder_normal_ones_keep_their_prefab(btype, prefab):
+    category = B.BUILDING_TYPE_CATEGORY[btype]
+    width, depth = B.BUILDING_PREFAB_FOOTPRINT_M[B.KNOWN_BUILDING_PREFABS[category]]
+    # Presence first: at its own prefab's size the tag's prefab is kept.
+    [normal] = _extract(_feature(btype, _ring(0, 0, width, depth)))
+    assert normal["prefab_category"] == category
+    assert _model(normal["enfusion_prefab"]) == prefab
+    # A 6 x 7 m chapel or kiosk is sized like building=yes.
+    [small] = _extract(_feature(btype, _ring(0, 0, 6, 7)))
+    assert small["prefab_category"] == "Building_Generic"
+    assert _model(small["enfusion_prefab"]) == "House_Village_E_1I01"
+    assert small["building_type"] == btype
+    # ...and with the pack, the pack's ladder.
+    [packed] = _extract(_feature(btype, _ring(0, 0, 6, 7)), pack=PACK)
+    assert B.BUILDING_PREFAB_ADDON.get(packed["enfusion_prefab"]) == PACK
+
+
+class TestRealChurchesAndShopsUppsala:
+    """The churches and shops of the Uppsala fixture (#388 relations): the
+    big ones keep their prefab, so the rule does not empty a town of them."""
+
+    @pytest.fixture(scope="class")
+    def placed(self):
+        from services.osm_service import _process_building_elements
+        from services.feature_extractor import extract_building_features
+        path = pathlib.Path(__file__).parent / "fixtures" / "buildings_uppsala_relations.json"
+        elements = json.loads(path.read_text(encoding="utf-8"))["elements"]
+        fc = {"type": "FeatureCollection", "features": _process_building_elements(elements)}
+        return extract_building_features(fc, "SE")["buildings"]
+
+    def test_fixture_has_churches_and_shops(self, placed):
+        kinds = {b["building_type"] for b in placed}
+        assert {"church", "commercial", "retail"} <= kinds
+
+    def test_each_keeps_its_prefab_exactly_when_it_is_big_enough(self, placed):
+        checked = 0
+        for b in placed:
+            category = B.BUILDING_TYPE_CATEGORY.get(b["building_type"])
+            if category not in ("Building_Church", "Building_Commercial"):
+                continue
+            w, d = B.BUILDING_PREFAB_FOOTPRINT_M[B.KNOWN_BUILDING_PREFABS[category]]
+            small = 0 < b["footprint_bbox_m2"] < 0.5 * w * d
+            assert b["prefab_category"] == ("Building_Generic" if small else category), b
+            checked += 1
+        assert checked >= 3

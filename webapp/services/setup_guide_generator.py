@@ -2107,9 +2107,9 @@ Sizes are the building's oriented bounding box, matched against each prefab's
 measured footprint (issue #214). Only an untagged `building=yes` can become a
 shed: a small `house` or `residential` is far more often a cottage. A
 `building=yes` takes the use of an amenity drawn on the same outline (a school,
-a hospital, a fire station). A school, civic building or fire station under
-half its prefab's size is a kiosk or a shelter, not the building, and is sized
-like `building=yes` instead. Buildings drawn in OpenStreetMap as multipolygon
+a hospital, a fire station). A school, civic building, fire station, church or
+shop under half its prefab's size is a kiosk, a chapel or a shelter, not the
+building, and is sized like `building=yes` instead. Buildings drawn in OpenStreetMap as multipolygon
 relations (a block round a courtyard, a building of several wings) are placed
 too, one prefab per outline (issue #388).
 {self._object_pack_note()}{self._building_pads_note()}

@@ -674,11 +674,15 @@ KNOWN_BUILDING_PREFABS["Building_FireStation"] = _FIRE_STATION.format("")
 # (20-100 m² boxes on the Uppsala and Boulogne reference data, where the
 # municipal office's box is 430 m²). Under this share of its category
 # prefab's box it gets the generic size ladder instead, as ``building=yes``
-# would: the owner's choice 2026-12-12. The church and the shop keep the old
-# rule (the tag wins at any size).
-BUILDING_SMALL_PUBLIC_CATEGORIES = frozenset(
-    {"Building_School", "Building_Civic", "Building_FireStation"}
-)
+# would: the owner's choice 2026-12-12. The same day the owner extended it to
+# the church and the shop (``commercial`` / ``retail`` / ``office``): a 40 m²
+# chapel or kiosk is not ChurchSmall_E_01 (344 m²) or ShopModern_E_01
+# (483 m²). The farmhouse is not in it: its pack ladder already sizes it, and
+# a small farmhouse is still a dwelling.
+BUILDING_SMALL_PUBLIC_CATEGORIES = frozenset({
+    "Building_School", "Building_Civic", "Building_FireStation",
+    "Building_Church", "Building_Commercial",
+})
 BUILDING_SMALL_PUBLIC_SHARE = 0.5
 
 
