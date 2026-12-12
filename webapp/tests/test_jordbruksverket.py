@@ -70,8 +70,10 @@ class TestCropCodes:
         assert sjv.crop_group(2) == "cereal"      # Vårkorn
         assert sjv.crop_group("50") == "ley"      # Slåtter- & betesvall på åkermark
         assert sjv.crop_group(52) == "pasture"    # Betesmark (ej åker)
-        # 74 is in the 2025 data but not in the published list: never guessed.
-        assert sjv.crop_group(74) == "unknown"
+        # 74 is not in Bilaga 1; JO0104 2025 names it Grönsaksodling (köksväxter).
+        assert sjv.crop_group(74) == "horticulture"
+        assert sjv.crop_group(82) == "wetland"    # Våtmark
+        assert sjv.crop_group(999) == "unknown"
         assert sjv.crop_group(None) == "unknown"
 
 
@@ -91,10 +93,10 @@ class TestNormalise:
 
     def test_unknown_code_is_counted_not_dropped(self):
         raw = _raw()
-        raw["parcel"][0]["properties"]["grdkod_mar"] = 74
+        raw["parcel"][0]["properties"]["grdkod_mar"] = 999
         out = sjv.normalise(raw)
         assert out["counts"]["parcel"] == 20
-        assert out["unknown_crop_codes"] == {"74": 1}
+        assert out["unknown_crop_codes"] == {"999": 1}
 
     def test_unknown_land_type_is_counted(self):
         raw = _raw()

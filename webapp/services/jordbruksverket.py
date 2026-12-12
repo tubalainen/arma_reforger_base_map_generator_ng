@@ -218,7 +218,11 @@ def field_features(sjv: Optional[dict]) -> dict:
 
     for f in (sjv or {}).get("parcel") or []:
         p = f["properties"]
-        add(f, "parcel", parcel_class(p["crop_group"]),
+        cls = parcel_class(p["crop_group"])
+        if cls is None:
+            # A wetland parcel: not a field, the land cover sources say what it is.
+            continue
+        add(f, "parcel", cls,
             crop_code=p.get("crop_code"), crop_group=p["crop_group"])
     for f in (sjv or {}).get("block") or []:
         land = f["properties"]["land_type"]

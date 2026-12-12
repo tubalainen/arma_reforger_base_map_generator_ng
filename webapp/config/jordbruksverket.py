@@ -42,9 +42,11 @@ SJV_LAND_TYPES: dict[str, str] = {
 # Crop code (grdkod_mar) -> crop group. Codes and names are from Jordbruksverket,
 # "Statistikens framställning JO0114 2025", Bilaga 1 "Grödkoder som används av
 # kontrollorganen". That is the control bodies' list, not the full support-application list:
-# code 74 is in the 2025 data but not in it. A code missing here is "unknown" and counted,
-# never guessed. Ambiguous entries (6, whose name is cut off in the source, and the
-# non-crop codes 64, 73, 82, 83, 86-88, 310, 314) are left out on purpose.
+# code 74 is in the 2025 data but not in it; "Statistikens framställning JO0104 2025" names it
+# Grönsaksodling (köksväxter), with 24 sub-codes in grdkod_und (Pumpa 123, Majs 9 ...).
+# A code missing here is "unknown" and counted, never guessed. Ambiguous entries (6, whose
+# name is cut off in the source, and the non-crop codes 64, 73, 83, 86-88, 310, 314) are
+# left out on purpose.
 CROP_GROUPS: dict[str, tuple[int, ...]] = {
     # Höstkorn, Vårkorn, Havre, Höst-/Vårvete, Rågvete, Råg, Majs, Bovete, Spannmålsförsök,
     # Blandsäd, Kanariefrö, Hirs, Stråsäd till grönfoder, Rågvete (vår), Quinoa, Speltvete,
@@ -77,7 +79,11 @@ CROP_GROUPS: dict[str, tuple[int, ...]] = {
     "orchard": (700, 710, 711, 712, 713, 714, 715, 716, 717, 720, 721, 722, 723),
     # Humle, Tobak, Sparris, Övriga trädgårdsväxter, Morot, Lök, Vitkål, Sallad, Gurka,
     # Rödbetor, Pepparrot, Kryddväxter, Blommor
-    "horticulture": (305, 309, 312, 730, 731, 732, 733, 734, 735, 736, 737, 738, 739),
+    # 74 Grönsaksodling (köksväxter), from JO0104 2025.
+    "horticulture": (74, 305, 309, 312, 730, 731, 732, 733, 734, 735, 736, 737, 738, 739),
+    # Not a field: 82 Våtmark, a wetland applied for in the same register (Söderslätt had 6).
+    # Like a Våtmark block it claims no ground (NON_FIELD_GROUPS).
+    "wetland": (82,),
 }
 
 # Groups the base game can only show as grass (two field materials, then grass): what C2 needs.
@@ -124,8 +130,15 @@ FIELD_TYPES: frozenset[str] = frozenset(
 )
 
 
-def parcel_class(group: str) -> str:
-    """``crop``, ``row_crop`` or ``grass`` for a crop group; unknown is the generic field."""
+# Groups that are no field at all: the parcel paints nothing and claims no ground.
+NON_FIELD_GROUPS = frozenset({"wetland"})
+
+
+def parcel_class(group: str) -> str | None:
+    """``crop``, ``row_crop`` or ``grass`` for a crop group, ``None`` for a group that is no
+    field (``NON_FIELD_GROUPS``); unknown is the generic field."""
+    if group in NON_FIELD_GROUPS:
+        return None
     if group in GRASS_CROP_GROUPS:
         return "grass"
     if group in ROW_CROP_GROUPS:

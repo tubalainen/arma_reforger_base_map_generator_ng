@@ -93,7 +93,7 @@ def _block(land):
     (60, "fallow", "sjv_parcel_grass"),
     (52, "pasture", "sjv_parcel_grass"),
     (53, "meadow", "sjv_parcel_grass"),
-    (74, "unknown", "sjv_parcel_crop"),           # not in the list: the generic field
+    (999, "unknown", "sjv_parcel_crop"),          # not in the list: the generic field
 ])
 def test_parcel_type_by_crop_group(code, group, expected):
     fc = field_features({"parcel": [_parcel(code, group)]})
@@ -152,13 +152,30 @@ def test_live_fixture_types_and_summary():
     assert summary["unknown_crop_codes"] == {}
 
 
+def test_soderslatt_codes_74_and_82_are_known():
+    """74 Grönsaksodling (JO0104 2025) and 82 Våtmark (Bilaga 1) came out as
+    unknown on the Söderslätt run."""
+    from services.jordbruksverket import crop_group
+
+    assert crop_group(74) == "horticulture"
+    assert crop_group(82) == "wetland"
+    sjv = normalise({"parcel": [
+        {"type": "Feature", "geometry": _parcel(1, "x")["geometry"], "properties": {"grdkod_mar": c}}
+        for c in (74, 82)
+    ]})
+    assert sjv["unknown_crop_codes"] == {}
+    fc = field_features(sjv)
+    # The vegetable parcel is row_crop; the wetland parcel claims nothing.
+    assert [f["properties"]["type"] for f in fc["features"]] == ["sjv_parcel_row_crop"]
+
+
 def test_unknown_codes_are_counted_in_the_summary():
     sjv = normalise({"parcel": [
-        {"type": "Feature", "geometry": _parcel(1, "x")["geometry"], "properties": {"grdkod_mar": 74}},
-        {"type": "Feature", "geometry": _parcel(1, "x")["geometry"], "properties": {"grdkod_mar": 74}},
+        {"type": "Feature", "geometry": _parcel(1, "x")["geometry"], "properties": {"grdkod_mar": 999}},
+        {"type": "Feature", "geometry": _parcel(1, "x")["geometry"], "properties": {"grdkod_mar": 999}},
     ]})
     summary = fields_summary(sjv)
-    assert summary["unknown_crop_codes"] == {"74": 2}
+    assert summary["unknown_crop_codes"] == {"999": 2}
     assert summary["by_type"] == {"sjv_parcel_crop": 2}
 
 
