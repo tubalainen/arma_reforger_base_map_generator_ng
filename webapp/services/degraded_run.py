@@ -123,7 +123,7 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
     "surface_blocks_saturated": (
         "Some terrain blocks have more than 5 surfaces",
         "{count} of {total} terrain blocks still hold more than the 5 "
-        "surfaces Enfusion allows in one block after the automatic merge. "
+        "surfaces Enfusion allows in one block after the automatic merge.{merge} "
         "Workbench warns about them when the surface masks are imported; "
         "merge surfaces there as SETUP_GUIDE.md describes. Regenerating "
         "gives the same result.",

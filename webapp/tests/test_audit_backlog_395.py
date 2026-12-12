@@ -89,6 +89,26 @@ class TestBlockSaturation:
         assert "7 of 1024" in detail
         assert "regenerate" not in job.degradations[0]["title"].lower()
 
+    def test_merge_fields_are_named_in_the_detail(self):
+        """#394 C2 (PR #409) reports what the auto-merge did: both fields
+        reach the entry, the most-merged surface first."""
+        job = _job()
+        sat = {"violations": 3, "total_blocks": 4096, "violations_before_merge": 41,
+               "merged_by_surface": {"Dirt_02": 5, "Grass_03": 38}}
+        note_block_saturation(job, {"block_saturation": sat})
+
+        detail = job.degradations[0]["detail"]
+        assert "3 of 4096" in detail
+        assert "Before the merge 41 blocks were over the limit" in detail
+        assert "it took out Grass_03 from 38, Dirt_02 from 5 block(s)." in detail
+        assert "{" not in detail, "every placeholder must be filled"
+
+    def test_merge_fields_absent_leave_no_placeholder(self):
+        job = _job()
+        note_block_saturation(job, {"block_saturation": {"violations": 7, "total_blocks": 1024}})
+        detail = job.degradations[0]["detail"]
+        assert "Before the merge" not in detail and "{" not in detail
+
     def test_no_violations_is_clean(self):
         job = _job()
         note_block_saturation(job, {"block_saturation": {"violations": 0, "total_blocks": 1024}})

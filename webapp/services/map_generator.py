@@ -1770,7 +1770,21 @@ def note_block_saturation(job, surface_result: dict) -> None:
     if count > 0:
         from services.degraded_run import mark
         mark(job, "surface_blocks_saturated",
-             count=str(count), total=str(int(sat.get("total_blocks") or 0)))
+             count=str(count), total=str(int(sat.get("total_blocks") or 0)),
+             merge=_merge_summary(sat))
+
+
+def _merge_summary(sat: dict) -> str:
+    """What the automatic merge already did (#394 C2 fields), as one
+    sentence for the degraded-run detail; empty when the fields are absent."""
+    before = sat.get("violations_before_merge")
+    if before is None:
+        return ""
+    merged = sat.get("merged_by_surface") or {}
+    taken = ", ".join(f"{name} from {n}" for name, n in
+                      sorted(merged.items(), key=lambda kv: (-kv[1], kv[0])))
+    return (f" Before the merge {int(before)} blocks were over the limit"
+            + (f"; it took out {taken} block(s)." if taken else "."))
 
 
 def note_satellite_not_reprojected(job) -> None:
