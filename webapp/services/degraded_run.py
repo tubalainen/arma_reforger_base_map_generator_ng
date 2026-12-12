@@ -229,6 +229,12 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "types and pastures are not told apart from fields. Regenerate to try "
         "again.",
     ),
+    "land_cover_worldcover_unavailable": (
+        "Land cover gaps are not filled from ESA WorldCover — regenerate",
+        "ESA WorldCover could not be read, so land cover comes from OpenStreetMap "
+        "alone: where OSM maps no forest, field or wetland, the ground stays grass "
+        "and no trees are planted. Regenerate to try again.",
+    ),
     "fields_sjv_partial": (
         "Some Jordbruksverket field data is missing — regenerate",
         "Part of the Jordbruksverket download (field blocks, crop parcels or "

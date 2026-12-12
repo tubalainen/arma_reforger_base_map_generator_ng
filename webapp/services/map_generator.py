@@ -258,6 +258,8 @@ class MapGenerationJob:
         # #394 C2: Jordbruksverket's field counts and unknown crop codes,
         # for metadata.json; None on a map with no fields fetched.
         self.fields_summary: Optional[dict] = None
+        # #394 G5: what ESA WorldCover added in the OSM gaps, per class.
+        self.worldcover_summary: Optional[dict] = None
 
     @property
     def current_step(self) -> str:
@@ -718,7 +720,32 @@ async def step_fetch_features(
 
     if fields_task is not None:
         _attach_fields(result, await fields_task, output_dir, job)
+
+    # #394 G5: outside the Nordics, ESA WorldCover fills the land cover where
+    # OSM (any polygon) has none. After the OSM fetch, which it is cut against.
+    from services.worldcover import applies_to
+    if applies_to(primary_country):
+        result = await _add_worldcover(result, bbox, output_dir, job)
     return result
+
+
+async def _add_worldcover(result: dict, bbox: dict, output_dir: Path, job) -> dict:
+    """``result`` with ESA WorldCover's land cover added in the OSM gaps (#394 G5).
+    Unchanged when the read failed: the fetcher has marked the run degraded."""
+    from config.worldcover import WORLDCOVER_SOURCE
+    from services.worldcover import fetch_worldcover_fill, merge_fill
+
+    fill = await fetch_worldcover_fill(bbox, result, job)
+    if fill is None:
+        return result
+    features = [f for k in ("forests", "land_use", "water") for f in fill.get(k) or []]
+    with open(output_dir / "osm_worldcover.geojson", "w") as f:
+        json.dump({"type": "FeatureCollection", "features": features}, f)
+    if job is not None:
+        job.worldcover_summary = {"source": WORLDCOVER_SOURCE, "added_by_class": fill["counts"]}
+        if isinstance(getattr(job, "feature_sources", None), dict) and features:
+            job.feature_sources["land_cover_fill"] = WORLDCOVER_SOURCE
+    return merge_fill(result, fill)
 
 
 def _attach_fields(result: dict, sjv: Optional[dict], output_dir: Path, job) -> None:
@@ -1594,6 +1621,7 @@ def build_metadata(
     railways: dict = None,
     fields: dict = None,
     osm_unfetched=None,
+    worldcover: dict = None,
 ) -> dict:
     """Assemble the output metadata.json content.
 
@@ -1737,6 +1765,10 @@ def build_metadata(
     # were not in the list and so got the generic field.
     if fields is not None:
         metadata["fields"] = fields
+
+    # #394 G5: land cover ESA WorldCover added where OSM had none.
+    if worldcover is not None:
+        metadata["worldcover"] = worldcover
 
     # Configured sources that failed and fell back (services.degraded_run).
     # Always present, so "[]" positively states a clean run; SETUP_GUIDE.md
@@ -2642,6 +2674,7 @@ async def _run_pipeline(job: MapGenerationJob):
                 road_osm_data, transformer, rail_prep, heightmap_result,
             ),
             fields=job.fields_summary,
+            worldcover=job.worldcover_summary,
         )
 
         # Step 10b: Validate the raster dimension/encoding contract and harden

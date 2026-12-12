@@ -116,11 +116,3 @@ SENTINEL2_WMTS_URL = (
     "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2021_3857/"
     "default/GoogleMapsCompatible/{z}/{y}/{x}.jpg"
 )
-CORINE_WMS = (
-    "https://image.discomap.eea.europa.eu/arcgis/services/"
-    "Corine/CLC2018_WM/MapServer/WmsServer"
-)
-TREE_COVER_REST = (
-    "https://image.discomap.eea.europa.eu/arcgis/rest/services/"
-    "GioLandPublic/HRL_TreeCoverDensity_2018/ImageServer"
-)
