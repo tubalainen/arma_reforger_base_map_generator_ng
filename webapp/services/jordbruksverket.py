@@ -222,7 +222,11 @@ def field_features(sjv: Optional[dict]) -> dict:
             crop_code=p.get("crop_code"), crop_group=p["crop_group"])
     for f in (sjv or {}).get("block") or []:
         land = f["properties"]["land_type"]
-        add(f, "block", BLOCK_LAND_CLASS.get(land, "crop"), land_type=land)
+        cls = BLOCK_LAND_CLASS.get(land)
+        if cls is None:
+            # Wetland or unknown land type: not a field; counted in the summary.
+            continue
+        add(f, "block", cls, land_type=land)
     for f in (sjv or {}).get("meadow") or []:
         add(f, "block", "grass", land_type="meadow_inventory")
     return {"type": "FeatureCollection", "features": features,

@@ -35,6 +35,8 @@ SJV_LAND_TYPES: dict[str, str] = {
     "Bete": "pasture",
     "Åkermark - permanent gräsmark": "permanent_grass",
     "Åkermark - permanenta grödor": "permanent_crop",
+    # Seen on Söderslätt (#394 C2 run): wetland blocks. Not a field.
+    "Våtmark": "wetland",
 }
 
 # Crop code (grdkod_mar) -> crop group. Codes and names are from Jordbruksverket,
@@ -93,14 +95,16 @@ CROP_GROUP_BY_CODE: dict[int, str] = {
 ROW_CROP_GROUPS = frozenset({"row_crop", "horticulture", "orchard", "energy_wood"})
 
 # Field-block land type (ägoslag) -> class, for the parts of a block no parcel covers.
-# Permanent crops are orchards and berries, so row_crop; an unknown land type is still
-# arable land in the block register, so the generic field.
-BLOCK_LAND_CLASS: dict[str, str] = {
+# Permanent crops are orchards and berries, so row_crop. A wetland block or one whose land
+# type is unknown ("Okänt" on Söderslätt) claims nothing: Marktäcke/Hydrografi say what is
+# there, and nothing is guessed into a field.
+BLOCK_LAND_CLASS: dict[str, str | None] = {
     "arable": "crop",
     "permanent_crop": "row_crop",
     "pasture": "grass",
     "permanent_grass": "grass",
-    "unknown": "crop",
+    "wetland": None,
+    "unknown": None,
 }
 
 FIELD_CLASSES = ("crop", "row_crop", "grass")

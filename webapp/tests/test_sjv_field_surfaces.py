@@ -105,11 +105,26 @@ def test_parcel_type_by_crop_group(code, group, expected):
     ("permanent_crop", "sjv_block_row_crop"),
     ("pasture", "sjv_block_grass"),
     ("permanent_grass", "sjv_block_grass"),
-    ("unknown", "sjv_block_crop"),
 ])
 def test_block_type_by_land_type(land, expected):
     fc = field_features({"block": [_block(land)]})
     assert fc["features"][0]["properties"]["type"] == expected
+
+
+@pytest.mark.parametrize("land", ["wetland", "unknown"])
+def test_wetland_and_unknown_blocks_claim_nothing(land):
+    """Söderslätt had 10 "Våtmark" and one "Okänt" block; painting them
+    as crop put fields on wetland."""
+    assert field_features({"block": [_block(land), _block("arable")]})["features"][0][
+        "properties"]["land_type"] == "arable"
+    assert len(field_features({"block": [_block(land)]})["features"]) == 0
+
+
+def test_vatmark_is_a_known_land_type():
+    sjv = normalise({"block": [{"type": "Feature", "geometry": _block("x")["geometry"],
+                                "properties": {"agoslag": "Våtmark"}}]})
+    assert sjv["block"][0]["properties"]["land_type"] == "wetland"
+    assert sjv["unknown_land_types"] == {}
 
 
 def test_meadow_inventory_is_grass_block():
