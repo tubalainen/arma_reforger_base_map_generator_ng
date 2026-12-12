@@ -1494,8 +1494,8 @@ def _no_ditch_mask(land_mask, buildings, transformer, shape, cell_size_m):
 
 
 def _no_ditch_land_mask(road_features_wgs84, land_use_features, transformer, metadata, shape):
-    """Urban land and bare rock on the terrain raster, where no ditch is cut
-    (#332). ``None`` when no road may have a ditch, or no such land is
+    """Urban land and the mountain (bare rock, scree, fell) on the terrain
+    raster, where no ditch is cut (#332, #391). ``None`` when no road may have a ditch, or no such land is
     mapped. Never fails the step: without it the buildings still keep ditches
     out of town."""
     from config.roads import ROAD_DITCH_NO_LAND_USE
