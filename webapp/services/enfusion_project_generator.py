@@ -138,6 +138,10 @@ _RIVER_WIDTH_M = {
 # outlines reach, grown by the margin plus this: more than a forest's edge
 # band looks past its outline.
 _CLEAR_RING_PAD_M = 100.0
+# #408: above this many vertices a water polygon is also cut to that area
+# (Vänern: 434k after its far islands go; Mjøsa, the largest lake a map has
+# finished with, 32k).
+_CLEAR_RING_CUT_VERTICES = 100_000
 
 
 # ---------------------------------------------------------------------------
@@ -506,7 +510,7 @@ class EnfusionProjectGenerator:
             return
         try:
             import shapely
-            from shapely.geometry import Polygon
+            from shapely.geometry import Polygon, box
 
             # #408: the source's water arrives unclipped: Vänern is 1.2 M
             # vertices in 12 764 rings, and validating (49 s) and buffering
@@ -515,9 +519,12 @@ class EnfusionProjectGenerator:
             # (_clear_ground_reach), so an island wholly outside that area,
             # grown by the margin and a pad, cannot change any answer and is
             # dropped before validating; so is a ring wholly outside it.
-            # The polygon itself is not cut: a cut leaves the ground the
-            # same but its vertices not, and the forest edges planted
-            # against it would move (the owner's choice: output unchanged).
+            # Only a giant (Vänern's shore alone is 409k vertices, which
+            # every forest's union then carries: 17 min) is also cut to that
+            # area. A cut keeps the ground but not its vertices, and the
+            # forest edges planted against it move a little, so a lake any
+            # map could finish with before (Mjøsa: 32k) is left whole: the
+            # owner's choice, output unchanged wherever it was made.
             reach = self._clear_ground_reach()
             if reach is not None:
                 pad = margin_m + _CLEAR_RING_PAD_M
@@ -538,6 +545,12 @@ class EnfusionProjectGenerator:
                 # lobe and drops the rest. Half the river areas of a test
                 # map were invalid, and 5.6 ha of them went that way.
                 polygon = shapely.make_valid(polygon)
+            if reach is not None and shapely.get_num_coordinates(polygon) > _CLEAR_RING_CUT_VERTICES:
+                bx0, bz0, bx1, bz1 = polygon.bounds
+                if bx0 < x0 or bz0 < z0 or bx1 > x1 or bz1 > z1:
+                    polygon = polygon.intersection(box(x0, z0, x1, z1))
+                    if polygon.is_empty:
+                        return
             self._keep_clear(polygon.buffer(margin_m))
         except Exception:  # noqa: BLE001
             logger.warning("Could not record clear ground for a ring", exc_info=True)
@@ -548,7 +561,7 @@ class EnfusionProjectGenerator:
         pre-clipped to (``_wgs84_bounds`` plus spline_cleanup's collar),
         which reaches well past the terrain (1.9 km on Lillehammer). Forests
         and their edge bands ask the clear ground about all of it. None when
-        it cannot be measured: then no island is dropped."""
+        it cannot be measured: then nothing is dropped or cut."""
         if "_clear_reach" in self.__dict__:
             return self.__dict__["_clear_reach"]
         reach = None
