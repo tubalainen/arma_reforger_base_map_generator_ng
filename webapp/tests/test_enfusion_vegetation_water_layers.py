@@ -710,6 +710,27 @@ class TestClearGroundIslandsOffTheMap:
         assert clear.intersection(asked).symmetric_difference(
             uncut.intersection(asked)).area < 1e-6
 
+    def test_a_giant_is_cut_and_keeps_its_ground(self, generator_factory, monkeypatch):
+        import services.enfusion_project_generator as epg
+        from shapely.geometry import Point, Polygon, box
+
+        gen = generator_factory()
+        r0, s0, r1, s1 = gen._clear_ground_reach()
+        outer = [(-20000.0, -20000.0), (20000.0, -20000.0), (20000.0, 20000.0), (-20000.0, 20000.0)]
+        island = [(1000.0, 1000.0), (1200.0, 1000.0), (1200.0, 1200.0), (1000.0, 1200.0), (1000.0, 1000.0)]
+        uncut = Polygon(outer, [island]).buffer(10.0)
+        monkeypatch.setattr(epg, "_CLEAR_RING_CUT_VERTICES", 8)  # Vänern's class
+        gen._keep_clear_ring(outer, 10.0, holes=[island])
+
+        clear = gen._clear_ground[0]
+        assert clear.contains(Point(500.0, 500.0))               # presence: the water
+        assert not clear.contains(Point(1100.0, 1100.0))         # the island itself
+        x0, z0, x1, z1 = clear.bounds                            # cut, then buffered
+        assert x0 >= r0 - 121.0 and z0 >= s0 - 121.0 and x1 <= r1 + 121.0 and z1 <= s1 + 121.0
+        asked = box(r0, s0, r1, s1)
+        assert clear.intersection(asked).symmetric_difference(
+            uncut.intersection(asked)).area < 1e-6
+
     def test_water_wholly_off_the_map_adds_no_clear_ground(self, generator_factory):
         gen = generator_factory()
         far = [(50000.0, 50000.0), (50100.0, 50000.0), (50100.0, 50100.0), (50000.0, 50100.0)]
