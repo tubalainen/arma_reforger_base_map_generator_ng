@@ -1272,3 +1272,39 @@ class TestNoRoadPaintUnderADeck:
         masks = _masks(tmp_path, osm)
         assert masks["asphalt"][120, 256] == 255                         # presence
         assert masks["asphalt"][280, 256] == 0
+
+
+# ---------------------------------------------------------------------------
+# #393: the deck lookups the roads layer makes per point and per pipe
+# ---------------------------------------------------------------------------
+
+class TestDeckLookupsNearAndCached:
+    """#393: ``hold_on_decks`` asks only the decks near a spline and
+    ``under_a_deck`` builds each footprint once. Both must answer as an
+    uncached lookup over every deck would, also after a deck's joints are
+    replaced (twins parted, spans offset)."""
+
+    def test_a_far_deck_is_skipped_and_a_near_one_still_holds(self):
+        far = _straight_deck("trunk", (5000.0, 5000.0), (5026.0, 5000.0), 50.0)
+        near = _straight_deck("trunk", (0.0, 0.0), (26.0, 0.0), 50.0)
+        pts = [{"x": x, "y": 50.0, "z": 0.0} for x in (-10.0, 5.0, 13.0, 21.0, 36.0)]
+        held, n = hold_on_decks(pts, [far, near], None)
+        assert n > 0                                              # presence
+        assert held == hold_on_decks(pts, [near], None)[0]
+        # A spline nowhere near either deck is left as it is.
+        away = [{"x": x, "y": 50.0, "z": 900.0} for x in (0.0, 10.0)]
+        assert hold_on_decks(away, [far, near], None) == (away, 0)
+
+    def test_the_lookups_follow_a_deck_whose_joints_are_replaced(self):
+        from services.road_bridges import under_a_deck
+
+        plan = _straight_deck("trunk", (0.0, 0.0), (26.0, 0.0), 50.0)
+        pts = [{"x": x, "y": 50.0, "z": 0.0} for x in (5.0, 13.0, 21.0)]
+        assert under_a_deck([plan], 13.0, 0.0)                    # presence
+        assert hold_on_decks(pts, [plan], None)[1] == 3
+        plan.joints = plan.joints + np.array([0.0, 100.0])       # as _part_twins does
+        assert not under_a_deck([plan], 13.0, 0.0)
+        assert under_a_deck([plan], 13.0, 100.0)
+        assert hold_on_decks(pts, [plan], None)[1] == 0
+        moved = [dict(p, z=100.0) for p in pts]
+        assert hold_on_decks(moved, [plan], None)[1] == 3
