@@ -663,14 +663,16 @@ def test_a_pack_house_the_pad_seats_stays_and_a_base_house_is_never_swapped():
 
 
 def test_streets_are_the_roads_a_pad_keeps():
-    from config.roads import OSM_ROAD_TAGS, ROAD_STREET_CLASSES
+    from config.roads import AEROWAY_ROAD_CLASSES, OSM_ROAD_TAGS, ROAD_STREET_CLASSES
 
     assert {"residential", "unclassified", "tertiary", "primary", "trunk",
             "living_street"} <= set(ROAD_STREET_CLASSES)
     # The plot's own ways are levelled with it.
     assert not {"service", "track", "footway", "path", "cycleway",
                 "bridleway"} & set(ROAD_STREET_CLASSES)
-    assert set(ROAD_STREET_CLASSES) <= set(OSM_ROAD_TAGS)
+    # A runway or taxiway (#390) keeps its bed like a street does.
+    assert set(AEROWAY_ROAD_CLASSES) <= set(ROAD_STREET_CLASSES)
+    assert set(ROAD_STREET_CLASSES) <= set(OSM_ROAD_TAGS) | set(AEROWAY_ROAD_CLASSES)
 
 
 # --- registration: the pad is where the LAYER puts the building ---------------

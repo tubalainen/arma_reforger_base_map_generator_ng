@@ -1,0 +1,409 @@
+"""Runways and taxiways (#390): fetched, built as concrete runway generators,
+levelled with a runway's grade, painted, and kept apart from the roads."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from config.roads import (
+    AEROWAY_BED_PROFILE_SIGMA_M,
+    PREFAB_GUIDS,
+    ROAD_PREFAB_GEOMETRY,
+    ROAD_SURFACE_PROP,
+    ROAD_WIDTH_PROP,
+    aeroway_prefab,
+    fully_qualified_road_prefab,
+    road_entity_lines,
+)
+from services.aeroways import aeroway_road_features, merge_aeroways_into_roads
+from services.coordinate_transformer import CoordinateTransformer
+from services.osm_service import (
+    CATEGORY_SELECTORS, _process_aeroway_elements, split_elements_by_category,
+)
+from services.road_bed import build_road_bed
+from services.road_processor import (
+    build_network, classify_road_features, feature_built_width_m, select_road_prefab,
+)
+from services.road_topology import snap_junctions
+from services.utils.terrain_surface import sample_surface_local
+
+CELL = 2.0
+N = 1025                     # a 2048 m terrain
+SIZE = (2048.0, 2048.0)
+BBOX = {"west": 16.00, "south": 59.00, "east": 16.04, "north": 59.02}
+
+
+@pytest.fixture(scope="module")
+def transformer():
+    return CoordinateTransformer(bbox=BBOX, crs="EPSG:3006", terrain_size_m=SIZE)
+
+
+def _way(osm_id, aeroway, coords, **tags):
+    return {
+        "type": "way", "id": osm_id,
+        "tags": {"aeroway": aeroway, **tags},
+        "geometry": [{"lon": lon, "lat": lat} for lon, lat in coords],
+    }
+
+
+def _fc(*features):
+    return {"type": "FeatureCollection", "features": list(features)}
+
+
+def _runway_feature(transformer, points_xz, aeroway="runway", **props):
+    coords = [list(transformer.local_to_wgs84(x, z)) for x, z in points_xz]
+    return {
+        "type": "Feature",
+        "geometry": {"type": "LineString", "coordinates": coords},
+        "properties": {"osm_id": 1, "aeroway": aeroway, "surface": "", "width": "",
+                       "area": "", **props},
+    }
+
+
+# ---------------------------------------------------------------------------
+# Fetching
+# ---------------------------------------------------------------------------
+
+class TestFetch:
+    def test_selector_asks_for_runways_and_taxiways(self):
+        body = " ".join(CATEGORY_SELECTORS["aeroways"])
+        assert 'way["aeroway"~"^(runway|taxiway)$"]' in body
+
+    def test_split_puts_runways_in_their_category_only(self):
+        elements = [
+            _way(1, "runway", [(16.0, 59.0), (16.01, 59.0)]),
+            _way(2, "taxiway", [(16.0, 59.0), (16.01, 59.0)]),
+            _way(3, "apron", [(16.0, 59.0), (16.01, 59.0)]),
+            {"type": "node", "id": 4, "tags": {"aeroway": "runway"}, "lat": 59, "lon": 16},
+        ]
+        buckets = split_elements_by_category(elements, ("aeroways", "roads"))
+        assert [e["id"] for e in buckets["aeroways"]] == [1, 2]
+        assert buckets["roads"] == []
+
+    def test_processed_as_lines_with_the_deciding_tags(self):
+        feats = _process_aeroway_elements([
+            _way(7, "runway", [(16.0, 59.0), (16.01, 59.0)], surface="asphalt",
+                 width="45", ref="09/27"),
+        ])
+        assert len(feats) == 1
+        props = feats[0]["properties"]
+        assert feats[0]["geometry"]["type"] == "LineString"
+        assert (props["aeroway"], props["surface"], props["width"], props["ref"]) == (
+            "runway", "asphalt", "45", "09/27",
+        )
+
+
+# ---------------------------------------------------------------------------
+# Which ones are built
+# ---------------------------------------------------------------------------
+
+class TestWhichAreBuilt:
+    def test_paved_and_untagged_kept_grass_and_outline_left_out(self, transformer):
+        line = [(100.0, 100.0), (900.0, 100.0)]
+        coll = _fc(
+            _runway_feature(transformer, line, surface="asphalt"),
+            _runway_feature(transformer, line, aeroway="taxiway"),
+            _runway_feature(transformer, line, surface="grass"),
+            _runway_feature(transformer, line, area="yes"),
+        )
+        feats, stats = aeroway_road_features(coll)
+        assert len(feats) == 2
+        assert stats == {"runway": 1, "taxiway": 1, "unpaved": 1, "area": 1}
+        assert [f["properties"]["highway"] for f in feats] == ["runway", "taxiway"]
+
+    def test_merge_adds_to_roads_and_drops_the_category(self, transformer):
+        road = {"type": "Feature", "geometry": {"type": "LineString",
+                "coordinates": [[16.0, 59.0], [16.01, 59.0]]},
+                "properties": {"highway": "residential"}}
+        osm = {"roads": _fc(road), "aeroways": _fc(
+            _runway_feature(transformer, [(100.0, 100.0), (900.0, 100.0)]),
+        )}
+        stats = merge_aeroways_into_roads(osm)
+        assert "aeroways" not in osm
+        assert stats["runway"] == 1
+        assert [f["properties"]["highway"] for f in osm["roads"]["features"]] == [
+            "residential", "runway",
+        ]
+
+    def test_map_without_runways_is_unchanged(self):
+        osm = {"roads": _fc()}
+        merge_aeroways_into_roads(osm)
+        assert osm == {"roads": _fc()}
+
+
+# ---------------------------------------------------------------------------
+# Classified and written as a runway generator
+# ---------------------------------------------------------------------------
+
+class TestClassification:
+    @pytest.mark.parametrize("width,prefab", [
+        ("", "RG_Runway_40m"), ("23", "RG_Runway_20m"), ("29.9", "RG_Runway_20m"),
+        ("30", "RG_Runway_40m"), ("45", "RG_Runway_40m"), ("60", "RG_Runway_60m"),
+        ("75", "RG_Runway_60m"),
+    ])
+    def test_runway_prefab_by_width(self, transformer, width, prefab):
+        feats, _ = aeroway_road_features(_fc(_runway_feature(
+            transformer, [(100.0, 100.0), (900.0, 100.0)], width=width,
+        )))
+        classified = classify_road_features(_fc(*feats), None, "SE")["features"][0]
+        props = classified["properties"]
+        assert props[ROAD_SURFACE_PROP] == "concrete"
+        assert select_road_prefab("runway", "concrete", props[ROAD_WIDTH_PROP]) == prefab
+        assert feature_built_width_m(classified) == ROAD_PREFAB_GEOMETRY[prefab]["width"]
+
+    def test_taxiway_defaults_to_twenty_metres(self, transformer):
+        feats, _ = aeroway_road_features(_fc(_runway_feature(
+            transformer, [(100.0, 100.0), (900.0, 100.0)], aeroway="taxiway",
+        )))
+        classified = classify_road_features(_fc(*feats), None, "SE")["features"][0]
+        assert feature_built_width_m(classified) == 20.0
+
+    def test_no_ditch_beside_a_runway(self, transformer):
+        feats, _ = aeroway_road_features(_fc(_runway_feature(
+            transformer, [(100.0, 100.0), (900.0, 100.0)],
+        )))
+        classified = classify_road_features(_fc(*feats), None, "SE")["features"][0]
+        assert classified["properties"]["ditch"] is False
+
+    def test_paths_and_guids_from_the_game(self):
+        # resourceDatabase.rdb, game 1.9: the PrefabLibrary entries.
+        assert fully_qualified_road_prefab("RG_Runway_40m") == (
+            "{2A7E54E286DE00A7}PrefabLibrary/DefaultLibrary/Generators/Roads/"
+            "Concrete/RG_Runway_40m.et"
+        )
+        assert PREFAB_GUIDS["RG_Runway_20m"] == "97AE0665F9C51CB9"
+        assert PREFAB_GUIDS["RG_Runway_60m"] == "809E3A39348EE6DC"
+
+    def test_written_as_generator_only(self):
+        assert road_entity_lines("RG_Runway_40m", ["0 0 0", "100 0 0"], 40.0, "R") is None
+
+    def test_aeroway_prefab_ignores_nonsense(self):
+        assert aeroway_prefab("wide") == "RG_Runway_40m"
+        assert aeroway_prefab(float("nan")) == "RG_Runway_40m"
+
+
+# ---------------------------------------------------------------------------
+# Kept apart from the roads at junction snapping
+# ---------------------------------------------------------------------------
+
+class TestJunctions:
+    def test_road_end_beside_a_runway_is_not_snapped_onto_it(self):
+        runway = {"type": "Feature", "properties": {"highway": "runway"},
+                  "geometry": {"type": "LineString",
+                               "coordinates": [[16.000, 59.0], [16.010, 59.0]]}}
+        # A service road ending ~6 m north of the runway's vertex.
+        road = {"type": "Feature", "properties": {"highway": "service"},
+                "geometry": {"type": "LineString",
+                             "coordinates": [[16.005, 59.002], [16.010, 59.00005]]}}
+        assert snap_junctions([runway, road]) == 0
+        assert road["geometry"]["coordinates"][-1] == [16.010, 59.00005]
+
+    def test_taxiway_end_is_snapped_onto_the_runway(self):
+        # Control for the test above: a taxiway is airside and does snap.
+        runway = {"type": "Feature", "properties": {"highway": "runway"},
+                  "geometry": {"type": "LineString",
+                               "coordinates": [[16.000, 59.0], [16.010, 59.0]]}}
+        taxi = {"type": "Feature", "properties": {"highway": "taxiway"},
+                "geometry": {"type": "LineString",
+                             "coordinates": [[16.005, 59.002], [16.010, 59.00005]]}}
+        assert snap_junctions([runway, taxi]) == 1
+        assert taxi["geometry"]["coordinates"][-1] == [16.010, 59.0]
+
+
+# ---------------------------------------------------------------------------
+# The bed: level across, a runway's grade along
+# ---------------------------------------------------------------------------
+
+def _rolling():
+    rows, cols = np.mgrid[0:N, 0:N].astype(np.float64)
+    x, z = cols * CELL, (N - 1 - rows) * CELL
+    # 2 m bumps every ~60 m along x, and a fall of 10 % across (z).
+    return 100.0 + 2.0 * np.sin(x / 10.0) + 0.10 * z
+
+
+class TestRunwayBed:
+    def _bed(self, transformer):
+        feats, _ = aeroway_road_features(_fc(_runway_feature(
+            transformer, [(x, 1000.0) for x in range(200, 1850, 25)], width="45",
+        )))
+        network = build_network(_fc(*feats), None, "SE")
+        return build_road_bed(_rolling(), network, transformer, CELL)
+
+    def test_the_fixture_is_bumpy_along_the_runway(self):
+        xs = np.arange(400.0, 1650.0, 1.0)
+        line = sample_surface_local(_rolling(), xs, np.full_like(xs, 1000.0), SIZE)
+        assert line.max() - line.min() > 3.5
+
+    def test_smooth_along_and_level_across(self, transformer):
+        after, stats = self._bed(transformer)
+        assert stats is not None and stats["roads"] == 1
+        xs = np.arange(400.0, 1650.0, 1.0)
+        centre = sample_surface_local(after, xs, np.full_like(xs, 1000.0), SIZE)
+        # Along: the 2 m bumps are gone, the grade stays under 1 %.
+        grade = np.abs(np.diff(centre))
+        assert grade.max() < 0.01
+        # Across the 40 m built width the ground is level.
+        for dz in (-20.0, -10.0, 10.0, 20.0):
+            side = sample_surface_local(after, xs, np.full_like(xs, 1000.0 + dz), SIZE)
+            assert np.abs(side - centre).max() < 0.05, dz
+
+    def test_a_road_at_this_sigma_would_follow_the_bumps(self, transformer):
+        # Control: the same line as a road keeps the ground's bumps, so the
+        # test above measures the runway's own grade.
+        assert AEROWAY_BED_PROFILE_SIGMA_M > 100.0
+        road = _runway_feature(transformer, [(x, 1000.0) for x in range(200, 1850, 25)])
+        road["properties"] = {"highway": "primary", "surface": "asphalt", "width": "12"}
+        network = build_network(_fc(road), None, "SE")
+        after, _ = build_road_bed(_rolling(), network, transformer, CELL)
+        xs = np.arange(400.0, 1650.0, 1.0)
+        centre = sample_surface_local(after, xs, np.full_like(xs, 1000.0), SIZE)
+        assert centre.max() - centre.min() > 3.0
+
+
+# ---------------------------------------------------------------------------
+# Painted
+# ---------------------------------------------------------------------------
+
+class TestPaint:
+    def test_a_runway_is_painted_paved_across_its_built_width(self, tmp_path):
+        """On the mask generator's 1 m test grid a 20 m taxiway is full
+        asphalt weight across 20 cells: concrete has no mask of its own."""
+        from tests.test_surface_mask_generator import (
+            _empty_collection, _road_feature, _run_and_load,
+        )
+
+        taxiway = _road_feature(15.001, 58.0015, 15.004, "taxiway")
+        taxiway["properties"]["aeroway"] = "taxiway"
+        osm = {
+            "roads": {"type": "FeatureCollection", "features": [taxiway]},
+            "water": _empty_collection(),
+            "forests": _empty_collection(),
+            "buildings": _empty_collection(),
+            "land_use": _empty_collection(),
+        }
+        asphalt = _run_and_load(osm, tmp_path, "asphalt")
+        column = asphalt[:, asphalt.shape[1] // 2]
+        # 10 cells each side of the centre cell: the paint's own rounding.
+        assert int((column == 255).sum()) == 21
+
+
+class TestTaxiwayMeetsRunway:
+    """On the Hamar test map a taxiway met the runway with a 1 m step eased
+    over a road's 15 m: a 27 % ramp. Airside strips meet over 100 m."""
+
+    @staticmethod
+    def _ground():
+        rows, cols = np.mgrid[0:N, 0:N].astype(np.float64)
+        x, z = cols * CELL, (N - 1 - rows) * CELL
+        # A bowl along the taxiway: the ground under its far end is 6 m
+        # lower than at the runway, under the runway it is level.
+        return 100.0 - 6.0 * np.clip((z - 1000.0) / 300.0, 0.0, 1.0)
+
+    def _taxiway_centre(self, transformer):
+        runway = _runway_feature(transformer, [(x, 1000.0) for x in range(200, 1850, 25)],
+                                 width="45")
+        taxi = _runway_feature(transformer, [(1000.0, z) for z in range(1000, 1700, 25)],
+                               aeroway="taxiway")
+        taxi["properties"]["osm_id"] = 2
+        feats, _ = aeroway_road_features(_fc(runway, taxi))
+        network = build_network(_fc(*feats), None, "SE")
+        after, stats = build_road_bed(self._ground(), network, transformer, CELL)
+        assert stats is not None and stats["roads"] == 2 and stats["junctions_joined"] >= 1
+        zs = np.arange(1025.0, 1650.0, 1.0)
+        return sample_surface_local(after, np.full_like(zs, 1000.0), zs, SIZE)
+
+    def test_no_ramp_where_the_taxiway_leaves_the_runway(self, transformer):
+        centre = self._taxiway_centre(transformer)
+        assert centre.max() - centre.min() > 1.0     # it does climb
+        assert np.abs(np.diff(centre)).max() < 0.05  # but never steeper than 5 %
+
+    def test_taxiways_meeting_beside_the_runway_take_its_height(self, transformer):
+        """Hamar: two taxiways met 15 m off the runway's centre, on ground a
+        metre above the runway's bed; their own junction set the height
+        there and left a step at the runway's edge."""
+        rows, cols = np.mgrid[0:N, 0:N].astype(np.float64)
+        z = (N - 1 - rows) * CELL
+        ground = 100.0 + 1.5 * np.exp(-((z - 1020.0) / 15.0) ** 2)  # a ridge
+        runway = _runway_feature(transformer, [(x, 1000.0) for x in range(200, 1850, 25)],
+                                 width="45")
+        taxi_a = _runway_feature(transformer, [(1000.0, 1000.0), (1000.0, 1015.0),
+                                               (1000.0, 1200.0)], aeroway="taxiway")
+        taxi_b = _runway_feature(transformer, [(1000.0, 1015.0), (1100.0, 1015.0),
+                                               (1100.0, 1200.0)], aeroway="taxiway")
+        taxi_a["properties"]["osm_id"], taxi_b["properties"]["osm_id"] = 2, 3
+        feats, _ = aeroway_road_features(_fc(runway, taxi_a, taxi_b))
+        network = build_network(_fc(*feats), None, "SE")
+        after, stats = build_road_bed(ground, network, transformer, CELL)
+        assert stats["junctions_joined"] >= 2
+        zs = np.arange(990.0, 1060.0, 1.0)
+        line = sample_surface_local(after, np.full_like(zs, 1000.0), zs, SIZE)
+        natural = sample_surface_local(ground, np.full_like(zs, 1000.0), zs, SIZE)
+        assert natural.max() - natural.min() > 1.2          # the ridge is there
+        assert np.abs(np.diff(line)).max() < 0.05
+
+    @pytest.mark.parametrize("bump", [0.0, 1.5])
+    def test_a_short_taxiway_ends_on_its_own_ground(self, transformer, bump):
+        """Visby: a 69 m taxiway ran from the runway up onto a mound and
+        ended there. The runway's hold and its 100 m ease ran past the
+        taxiway's free end, which stayed a metre under the mound beside it:
+        a 1 m step where the strip stops."""
+        rows, cols = np.mgrid[0:N, 0:N].astype(np.float64)
+        z = (N - 1 - rows) * CELL
+        x = np.mgrid[0:N, 0:N][1].astype(np.float64) * CELL
+        ground = 100.0 + 5.0 * np.clip((z - 1010.0) / 70.0, 0.0, 1.0)   # the mound
+        # A knoll under the junction the runway smooths away and the taxiway
+        # does not: the taxiway is moved by its height there.
+        ground = ground + bump * np.exp(-((x - 1000.0) / 25.0) ** 2) * (z < 1030.0)
+        runway = _runway_feature(transformer, [(x, 1000.0) for x in range(200, 1850, 25)],
+                                 width="45")
+        taxi = _runway_feature(transformer, [(1000.0, 1000.0), (1000.0, 1070.0)],
+                               aeroway="taxiway")
+        taxi["properties"]["osm_id"] = 2
+        feats, _ = aeroway_road_features(_fc(runway, taxi))
+        network = build_network(_fc(*feats), None, "SE")
+        after, stats = build_road_bed(ground, network, transformer, CELL)
+        assert stats["junctions_joined"] >= 1
+        zs = np.arange(1020.0, 1071.0, 1.0)          # up the taxiway to its end
+        line = sample_surface_local(after, np.full_like(zs, 1000.0), zs, SIZE)
+        natural = sample_surface_local(ground, np.full_like(zs, 1000.0), zs, SIZE)
+        assert line[-1] - line[0] > 2.0                   # it does climb
+        grade = np.diff(line)
+        assert np.abs(grade).max() < 0.2                  # steep up the mound,
+        assert np.abs(np.diff(grade)).max() < 0.05        # but no step in it
+        # and ends on its own ground (it ended a metre under it); past the
+        # end the bed's cap meets the mound like a road's.
+        assert abs(line[-1] - natural[-1]) < 0.1
+
+    @pytest.mark.parametrize("low_kind", ["taxiway", "runway"])
+    def test_a_short_taxiway_between_two_junctions_meets_both(self, transformer, low_kind):
+        """Visby: 76 m taxiways ran between two taxiway junctions. Each
+        junction's hold was eased over 100 m, through the other junction, so
+        the strip stood 20-30 cm off the junction's height there: a seam
+        where the beds meet."""
+        rows, cols = np.mgrid[0:N, 0:N].astype(np.float64)
+        z = (N - 1 - rows) * CELL
+        ground = 100.0 + 3.0 * np.clip((z - 1000.0) / 76.0, 0.0, 1.0)
+        # Visby's 77 m one left the runway: the runway's hold, applied last,
+        # was eased through the taxiway junction at its other end.
+        low = _runway_feature(transformer, [(x, 1000.0) for x in range(700, 1325, 25)],
+                              aeroway=low_kind, width="45" if low_kind == "runway" else "")
+        high = _runway_feature(transformer, [(x, 1076.0) for x in range(700, 1325, 25)],
+                               aeroway="taxiway")
+        link = _runway_feature(transformer, [(1000.0, 1000.0), (1000.0, 1076.0)],
+                               aeroway="taxiway")
+        for f, i in ((low, 1), (high, 2), (link, 3)):
+            f["properties"]["osm_id"] = i
+        feats, _ = aeroway_road_features(_fc(low, high, link))
+        network = build_network(_fc(*feats), None, "SE")
+        after, stats = build_road_bed(ground, network, transformer, CELL)
+        assert stats["junctions_joined"] >= 2
+        for zc in (1000.0, 1076.0):
+            # Across the junction, along the cross strip: no seam.
+            xs = np.arange(975.0, 1026.0, 1.0)
+            line = sample_surface_local(after, xs, np.full_like(xs, zc + 4.0), SIZE)
+            assert np.abs(np.diff(line)).max() < 0.05, zc
+            # Up the link: no seam where it leaves either strip.
+            zs = np.arange(zc - 15.0, zc + 16.0, 1.0)
+            along = sample_surface_local(after, np.full_like(zs, 1000.0), zs, SIZE)
+            assert np.abs(np.diff(along)).max() < 0.1, zc

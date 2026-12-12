@@ -72,6 +72,11 @@ KNOWN_ROAD_PREFABS: frozenset[str] = frozenset({
     # Trails (foot / animal / atv)
     "RG_TrailDirt_01",
     "RG_TrailGravel_01",
+    # Runways and taxiways (#390): the base game's concrete runway generators.
+    # Not in Atlas 2; read from the game data (see AEROWAY_* below).
+    "RG_Runway_20m",
+    "RG_Runway_40m",
+    "RG_Runway_60m",
 })
 
 # Default surface inferred from each prefab name (for fallback selection).
@@ -87,6 +92,9 @@ PREFAB_SURFACE: dict[str, str] = {
     "RG_Road_Forest_01": "gravel",
     "RG_TrailDirt_01": "dirt",
     "RG_TrailGravel_01": "gravel",
+    "RG_Runway_20m": "concrete",
+    "RG_Runway_40m": "concrete",
+    "RG_Runway_60m": "concrete",
 }
 
 # Per-prefab GUIDs for the Atlas 2 road generators.
@@ -154,6 +162,11 @@ PREFAB_GUIDS: dict[str, str] = {
     "RG_Road_Forest_01":               "6C770E9E60A49C05",
     "RG_TrailDirt_01":                 "47E7068FE332800D",
     "RG_TrailGravel_01":               "98DF2267CDD17758",
+    # #390: from the game's resourceDatabase.rdb (1.9), the PrefabLibrary
+    # entries, each of which only inherits its Prefabs/WEGenerators base.
+    "RG_Runway_20m":                   "97AE0665F9C51CB9",
+    "RG_Runway_40m":                   "2A7E54E286DE00A7",
+    "RG_Runway_60m":                   "809E3A39348EE6DC",
 }
 
 
@@ -177,6 +190,8 @@ def fully_qualified_road_prefab(prefab_name: str) -> str | None:
         subdir = "Asphalt"
     elif surface == "cobblestone":
         subdir = "Cobblestone"
+    elif surface == "concrete":
+        subdir = "Concrete"
     else:
         subdir = "Dirt"
     return f"{{{guid}}}{ROAD_PREFAB_BASE}/{subdir}/{prefab_name}.et"
@@ -220,6 +235,15 @@ ROAD_ENTITY_CHILD: dict[str, tuple[str, tuple[str, str]]] = {
     "RG_TrailDirt_01":                 ("526283EEB3C31502", ("5256E6ED186CB7B5", "5256E6ED186CB58D")),
     "RG_TrailGravel_01":               ("5262CB47BB2B3833", ("5256DA7852E4536F", "5256DA7852E450A5")),
 }
+
+
+# #390: generators written without the built RoadEntity under them. The
+# runway prefabs' own RoadEntity child has no ShapePoints to keep the names
+# of (Prefabs/WEGenerators/Roads/Concrete/RG_Runway_*.et, 1.9), so the form
+# a build saves is not known; Workbench builds them (OnShapeChanged, 11.22).
+ROAD_GENERATOR_ONLY: frozenset[str] = frozenset({
+    "RG_Runway_20m", "RG_Runway_40m", "RG_Runway_60m",
+})
 
 
 def road_entity_lines(
@@ -470,6 +494,8 @@ ROAD_CLASS_RANK: dict[str, int] = {
     "living_street": 9, "service": 10,
     "track": 11,
     "path": 12, "footway": 12, "cycleway": 12, "bridleway": 12,
+    # #390: a runway outranks every road, a taxiway every road but a motorway.
+    "runway": 0, "taxiway": 1,
 }
 ROAD_RANK_DEFAULT = 8
 
@@ -544,6 +570,12 @@ ROAD_PREFAB_GEOMETRY: dict[str, dict[str, float]] = {
     "RG_Road_Forest_01":               {"width": 4.5,  "falloff": 4.0, "priority": 46, "falloff_start": 1.0},
     "RG_TrailDirt_01":                 {"width": 1.75, "falloff": 2.2, "priority": 30, "falloff_start": 1.0},
     "RG_TrailGravel_01":               {"width": 1.75, "falloff": 2.2, "priority": 29, "falloff_start": 1.0},
+    # #390: the runway prefabs set RoadWidth only; falloff, falloff start and
+    # priority are the script's defaults (20, 2, 0), and AdjustHeightMap is
+    # off (RoadGeneratorEntity.c, core data.pak, read 2026-12-12).
+    "RG_Runway_20m":                   {"width": 20.0, "falloff": 20.0, "priority": 0, "falloff_start": 2.0},
+    "RG_Runway_40m":                   {"width": 40.0, "falloff": 20.0, "priority": 0, "falloff_start": 2.0},
+    "RG_Runway_60m":                   {"width": 60.0, "falloff": 20.0, "priority": 0, "falloff_start": 2.0},
 }
 
 # #386: a generator's terrain flatter reaches RoadWidth / 2 +
@@ -780,3 +812,54 @@ ROAD_CULVERT_MIN_DITCH_M = 0.4
 # built width, then one cell of fade *outside* it. The fade used to run two
 # cells inwards, which left a 5 m street without a single full-weight cell.
 ROAD_PAINT_FADE_PX = 1
+
+
+# ---------------------------------------------------------------------------
+# Runways and taxiways (#390)
+# ---------------------------------------------------------------------------
+# OSM `aeroway=runway|taxiway` ways join the road network as roads of their
+# own class (`highway` set to the aeroway value, `aeroway` kept): they are
+# classified, bedded, painted and written as road generators like any road.
+# The generators are the base game's concrete runways (Type Runway), which
+# exist at 20, 40 and 60 m (10 m only outside PrefabLibrary, not used). Their
+# RoadWidth is not overridden: the runway materials are drawn for their width,
+# and an override was only measured on two asphalt prefabs (#323).
+AEROWAY_ROAD_CLASSES: tuple[str, ...] = ("runway", "taxiway")
+# Width without a `width` tag. 40 m is a regional airfield's runway; a
+# taxiway is rarely wider than 23 m.
+AEROWAY_DEFAULT_WIDTH_M: dict[str, float] = {"runway": 40.0, "taxiway": 20.0}
+# The prefab for a built width: the nearest of the three, never narrower than
+# the paved strip by more than half the gap to the next.
+AEROWAY_PREFAB_BY_WIDTH: tuple[tuple[float, str], ...] = (
+    (30.0, "RG_Runway_20m"),
+    (50.0, "RG_Runway_40m"),
+    (float("inf"), "RG_Runway_60m"),
+)
+# A runway is concrete; a grass or gravel strip is not, and the concrete
+# mesh would draw a paved runway where there is none. Such a strip is left
+# out (no generator, no bed, no paint). Untagged counts as paved.
+AEROWAY_PAVED_SURFACES: tuple[str, ...] = (
+    "", "paved", "asphalt", "concrete", "concrete:plates", "concrete:lanes",
+)
+# The bed's height along a runway is the natural ground smoothed with this
+# sigma: a runway's grade is about 1 %, where a road follows the ground
+# (ROAD_BED_PROFILE_SIGMA_M is 5 m, a railway's 100 m).
+AEROWAY_BED_PROFILE_SIGMA_M = 150.0
+# Where a taxiway meets a runway (or another taxiway) it is brought to the
+# other's height and eased back to its own over this distance: over a road's
+# 15 m, a metre between two strips was a 27 % ramp on the Hamar test map.
+AEROWAY_JUNCTION_BLEND_M = 100.0
+
+
+def aeroway_prefab(width_m: float) -> str:
+    """The runway generator for a paved runway or taxiway ``width_m`` wide."""
+    try:
+        width = float(width_m)
+    except (TypeError, ValueError):
+        width = AEROWAY_DEFAULT_WIDTH_M["runway"]
+    if width != width:  # NaN
+        width = AEROWAY_DEFAULT_WIDTH_M["runway"]
+    for upper, prefab in AEROWAY_PREFAB_BY_WIDTH:
+        if width < upper:
+            return prefab
+    return AEROWAY_PREFAB_BY_WIDTH[-1][1]  # pragma: no cover - inf above

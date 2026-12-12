@@ -506,8 +506,12 @@ class TestBootstrapEntities:
         from config import roads as _roads
         from config.roads import KNOWN_ROAD_PREFABS
         for prefab in KNOWN_ROAD_PREFABS:
-            # No prefab should still match the legacy width-suffix pattern.
-            assert not prefab.endswith("m") or prefab.endswith("_01") or prefab.endswith("_02"), (
+            # No prefab should still match the legacy width-suffix pattern,
+            # RG_Road_<Surface>_<W>m. The base game's runways (#390) do end
+            # in a width, RG_Runway_<W>m, and their GUIDs are checked
+            # against the game's database (test_vanilla_resources).
+            legacy = prefab.startswith("RG_Road_") or not prefab.startswith("RG_Runway_")
+            assert not (legacy and prefab.endswith("m")) or prefab.endswith("_01") or prefab.endswith("_02"), (
                 f"Legacy width-suffix prefab leaked into catalogue: {prefab}"
             )
 

@@ -252,6 +252,7 @@ class EnfusionProjectGenerator:
         road_bridge_plan_stats: Optional[dict] = None,
         road_bridge_seat_stats: Optional[dict] = None,
         barrier_features: Optional[dict] = None,
+        landmark_features: Optional[dict] = None,
     ):
         """
         Initialize the project generator.
@@ -341,6 +342,11 @@ class EnfusionProjectGenerator:
         self.road_bridge_seat_stats = dict(road_bridge_seat_stats or {})
         self.bridge_place_stats: dict = {}
         self.bridges_failed = False
+        # #390: masts, towers and boulders (WGS84, osm_service "landmarks"),
+        # and what landmarks.layer placed of them (by prefab) and left out.
+        self.landmark_features = landmark_features
+        self.landmark_counts: dict[str, int] = {}
+        self.landmark_stats: dict[str, int] = {}
         self.road_points_on_decks = 0
         # #386: bridge roads written with AdjustHeightMap 0.
         self.roads_on_decks_unflattened = 0
@@ -805,6 +811,14 @@ class EnfusionProjectGenerator:
         if barriers_layer is not None:
             files["barriers.layer"] = self._write_file(
                 layers_dir / "barriers.layer", barriers_layer,
+            )
+
+        # #390: landmarks.layer exists only when a mast, tower or boulder
+        # is placed. Written before the trees, which keep off them.
+        landmarks_layer = self._generate_landmarks_layer()
+        if landmarks_layer is not None:
+            files["landmarks.layer"] = self._write_file(
+                layers_dir / "landmarks.layer", landmarks_layer,
             )
 
         files["vegetation.layer"] = self._write_file(
@@ -2768,6 +2782,54 @@ class EnfusionProjectGenerator:
         if from_pack:
             self.object_pack_sign_usage[SIGN_PACK_KEY] = from_pack
         return header + "\n".join(lines) + ("\n" if lines else "")
+
+    def _generate_landmarks_layer(self) -> Optional[str]:
+        """Masts, communication towers and boulders where OSM maps them
+        (#390, services.landmarks), as base-game prefabs, clear of the
+        buildings, roads and water already written. ``None`` when none is
+        placed: a map without them is what it was."""
+        self.landmark_counts = {}
+        self.landmark_stats = {}
+        if not (self.landmark_features or {}).get("features") or self.transformer is None:
+            return None
+        from services.landmarks import (
+            footprint, keep_off_taken_ground, landmark_entities, plan_landmarks,
+        )
+
+        try:
+            spots, stats = plan_landmarks(
+                self.landmark_features, self.transformer,
+                (self.terrain_width, self.terrain_depth),
+            )
+            self._keep_clear_mapped_water()
+            self._keep_clear_railways()
+            spots = keep_off_taken_ground(spots, list(self._clear_ground), stats)
+            entities = landmark_entities(spots, self._built_ground()[0])
+        except Exception:  # noqa: BLE001 - a map without them is still a map
+            logger.warning("Masts, towers and boulders were not placed", exc_info=True)
+            self.landmark_stats = {"failed": 1}
+            return None
+        self.landmark_stats = stats
+        if not entities:
+            return None
+        lines = [
+            "// Landmarks layer: masts and communication towers (man_made=mast,",
+            "// man_made=tower with tower:type=communication) and boulders",
+            "// (natural=stone) from OpenStreetMap, as base-game prefabs",
+            "// (services/landmarks.py, config/landmarks.py, issue #390).",
+        ]
+        for ent in entities:
+            spot = ent["spot"]
+            label = spot.prefab
+            self.landmark_counts[label] = self.landmark_counts.get(label, 0) + 1
+            lines.append(self._render_prefab_instance(
+                cls=ent["cls"], guid=ent["guid"], path=ent["path"],
+                coords=ent["coords"],
+                inline_comment=f"{spot.kind} | {label} | osm {spot.osm_type} {spot.osm_id}",
+                extra_lines=[f" angles 0 {ent['yaw']:.2f} 0"] if ent["yaw"] else None,
+            ).rstrip("\n"))
+            self._keep_clear(footprint(spot))
+        return "\n".join(lines) + "\n"
 
     def _generate_railways_layer(self) -> Optional[str]:
         """Rail Enfusion Redux track along the OSM main lines (#355 step 2,

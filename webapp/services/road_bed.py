@@ -92,6 +92,9 @@ from config.roads import (
     ROAD_DITCH_SLOPE_NONE,
     ROAD_DITCH_WOBBLE_M,
     ROAD_DITCH_WOBBLE_WAVE_M,
+    AEROWAY_BED_PROFILE_SIGMA_M,
+    AEROWAY_JUNCTION_BLEND_M,
+    AEROWAY_ROAD_CLASSES,
     ROAD_BED_MARGIN_M,
     ROAD_BED_PROFILE_SIGMA_M,
     ROAD_CLASS_RANK,
@@ -261,7 +264,14 @@ def _smooth_along(height: np.ndarray, weight: np.ndarray, sigma: float) -> tuple
     same height there.
     """
     n = len(height)
-    pad = min(n - 1, int(math.ceil(4.0 * sigma)))
+    want = int(math.ceil(4.0 * sigma))
+    if n >= 2 and want > n - 1 and weight[0] > 0 and weight[-1] > 0:
+        # #390: a piece shorter than its kernel (a 70 m taxiway under a
+        # runway's 600 m). Point reflection at both ends, repeated, is a
+        # glide: the shape every 2(n-1) samples, raised by twice the rise
+        # from end to end. Both ends then still land on their own ground.
+        return _smooth_short(height, weight, sigma, want)
+    pad = min(n - 1, want)
     if pad < 1:
         return height.copy(), weight.copy()
 
@@ -273,6 +283,30 @@ def _smooth_along(height: np.ndarray, weight: np.ndarray, sigma: float) -> tuple
         _extend(height, 0, weight[0] > 0), height, _extend(height, -1, weight[-1] > 0),
     ])
     w = np.concatenate([_extend(weight, 0, False), weight, _extend(weight, -1, False)])
+    top = ndimage.gaussian_filter1d(h * w, sigma, mode="nearest")[pad:pad + n]
+    support = ndimage.gaussian_filter1d(w, sigma, mode="nearest")[pad:pad + n]
+    smoothed = height.copy()
+    np.divide(top, support, out=smoothed, where=support > 1e-9)
+    return smoothed, support
+
+
+def _smooth_short(height: np.ndarray, weight: np.ndarray, sigma: float, pad: int):
+    """``_smooth_along`` for a piece shorter than ``pad`` samples."""
+    n = len(height)
+    rise = float(height[-1] - height[0])
+    # One period, [start - (n-1), end]: point reflection about the start.
+    period_h = np.concatenate([2.0 * height[0] - height[1:][::-1], height[:-1]])
+    period_w = np.concatenate([weight[1:][::-1], weight[:-1]])
+    span = len(period_h)                    # 2 (n - 1)
+    first = -(pad // span + 1)
+    count = (n + 2 * pad) // span + 3
+    h = np.concatenate([period_h + 2.0 * rise * k for k in range(first, first + count)])
+    w = np.tile(period_w, count)
+    # Sample i of the piece sits at (n - 1) + i of period 0.
+    origin = (-first) * span + (n - 1)
+    lo = origin - pad
+    h = h[lo:origin + n + pad]
+    w = w[lo:origin + n + pad]
     top = ndimage.gaussian_filter1d(h * w, sigma, mode="nearest")[pad:pad + n]
     support = ndimage.gaussian_filter1d(w, sigma, mode="nearest")[pad:pad + n]
     smoothed = height.copy()
@@ -312,7 +346,13 @@ def _pieces(
         rail_width = _rail_width_m(feature)
         rail = rail_width is not None
         built = rail_width if rail else _built_width_m(feature)
-        sigma_m = RAIL_BED_PROFILE_SIGMA_M if rail else ROAD_BED_PROFILE_SIGMA_M
+        if rail:
+            sigma_m = RAIL_BED_PROFILE_SIGMA_M
+        elif props.get("highway") in AEROWAY_ROAD_CLASSES:
+            # #390: a runway keeps a grade of about 1 %, not the ground's.
+            sigma_m = AEROWAY_BED_PROFILE_SIGMA_M
+        else:
+            sigma_m = ROAD_BED_PROFILE_SIGMA_M
         reach = sigma_m * 4.0
         coords = geom.get("coordinates") or []
         if built is None or len(coords) < 2:
@@ -463,11 +503,28 @@ def _join_at_junctions(pieces: list[_Piece]) -> int:
     ]
     if not shared:
         return 0
+    # #390: the ends of each piece that no other piece shares. An airside
+    # strip is eased back to its own ground by such an end: a taxiway
+    # shorter than the 100 m ease otherwise ended off its ground, in a step.
+    joined_at = {key for key, members in nodes.items() if len({i for i, _ in members}) > 1}
+
+    def _free(piece, end):
+        c = piece.feature["geometry"]["coordinates"][end]
+        return (round(float(c[0]), 7), round(float(c[1]), 7)) not in joined_at
+
     blend = ROAD_BED_JUNCTION_BLEND_M
     # Twice: the height a road gives a junction can itself have been moved by
     # the junction next to it.
+    airside = [
+        (p.feature.get("properties") or {}).get("highway") in AEROWAY_ROAD_CLASSES
+        for p in pieces
+    ]
+    # #390: (level, station, height, hold) per airside piece, from the last
+    # pass; level is the most important strip's at that junction.
+    held: dict[int, list[tuple[int, float, float, float]]] = {}
     for _ in range(2):
         anchors: dict[int, dict[float, list[float]]] = {}
+        held = {}
         for members in shared:
             here = []
             for index, at in members:
@@ -481,12 +538,34 @@ def _join_at_junctions(pieces: list[_Piece]) -> int:
             height = float(np.mean([h for index, _, h in here if pieces[index].level == top]))
             for index, at, own in here:
                 anchors.setdefault(index, {}).setdefault(at, []).append(height - own)
+            # An airside strip is held at the junction's height as far as
+            # the widest other airside strip there reaches, then eased: the
+            # strips are 20-60 m wide, and a taxiway leaving a runway on its
+            # own grade met the runway's flat bed at the bed's edge in a
+            # step (a 27 % ramp on the Hamar test map).
+            for index, at, _ in here:
+                if not airside[index]:
+                    continue
+                reach = max(
+                    (pieces[o].width / 2.0 + ROAD_BED_MARGIN_M + ROAD_BED_SHOULDER_M
+                     for o, _, _ in here if o != index and airside[o]),
+                    default=0.0,
+                )
+                if reach > 0.0:
+                    held.setdefault(index, []).append((top, at, height, reach))
         for index, at_delta in anchors.items():
             piece = pieces[index]
             # A railway is eased over a railway's distance (#355): over a
             # road's 15 m a step of a metre between two tracks at a switch
             # would be a 7 % grade.
-            blend = RAIL_CROSSING_BLEND_M if piece.rail else ROAD_BED_JUNCTION_BLEND_M
+            if piece.rail:
+                blend = RAIL_CROSSING_BLEND_M
+            elif (piece.feature.get("properties") or {}).get("highway") in AEROWAY_ROAD_CLASSES:
+                # #390: two runway strips 20-60 m wide meet over a runway's
+                # distance, or the step between them is a ramp.
+                blend = AEROWAY_JUNCTION_BLEND_M
+            else:
+                blend = ROAD_BED_JUNCTION_BLEND_M
             length = float(piece.s[-1])
             ats = sorted(at_delta)
             deltas = [float(np.mean(at_delta[at])) for at in ats]
@@ -506,7 +585,45 @@ def _join_at_junctions(pieces: list[_Piece]) -> int:
                 elif following - at > 2.0 * blend:
                     xs.extend((at + blend, following - blend))
                     ys.extend((0.0, 0.0))
+            if airside[index]:
+                if xs[0] > 0.0 and ys[0] != 0.0 and _free(piece, 0):
+                    xs.insert(0, 0.0)
+                    ys.insert(0, 0.0)
+                if xs[-1] < length and ys[-1] != 0.0 and _free(piece, -1):
+                    xs.append(length)
+                    ys.append(0.0)
             piece.profile = piece.profile + np.interp(piece.s, xs, ys)
+    for index, holds in held.items():
+        piece = pieces[index]
+        # The junction with the more important strip is applied last: where
+        # a taxiway meets another taxiway beside the runway, the runway's
+        # height is the one that stands.
+        length = float(piece.s[-1])
+        for top, at, height, reach in sorted(holds, key=lambda h: h[0]):
+            away = np.abs(piece.s - at)
+            weight = np.empty_like(away)
+            for side, toward in ((piece.s < at, -1), (piece.s >= at, 1)):
+                # The ease ends where the next junction's held stretch
+                # begins, or at a free end, never past it: a 76 m taxiway
+                # between two junctions was otherwise pulled off one
+                # junction's height by the other's 100 m ease.
+                room = np.inf
+                # A runway's hold stands over a less important junction
+                # inside its own held stretch (a taxiway junction beside the
+                # runway); its ease stops at any junction beyond.
+                for other_top, other, _, other_reach in holds:
+                    gap = (other - at) * toward
+                    if gap <= 0.0 or (other_top < top and gap <= reach):
+                        continue
+                    room = min(room, gap - other_reach)
+                if _free(piece, 0 if toward < 0 else -1):
+                    room = min(room, at if toward < 0 else length - at)
+                hold, ease = reach, AEROWAY_JUNCTION_BLEND_M
+                if room < reach + ease:
+                    hold = reach if room > 2.0 * reach else max(room, 0.0) / 2.0
+                    ease = max(room - hold, 1e-6)
+                weight[side] = np.clip((away[side] - hold) / ease, 0.0, 1.0)
+            piece.profile = height * (1.0 - weight) + piece.profile * weight
     return len(shared)
 
 

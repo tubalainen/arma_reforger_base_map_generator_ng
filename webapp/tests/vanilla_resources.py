@@ -244,6 +244,12 @@ def collect_config_references() -> dict[str, str | None]:
     add(bridges.BRIDGE_RAILING_PATH, bridges.BRIDGE_RAILING_GUID)
     add(bridges.BRIDGE_RAILING_POST_PATH, bridges.BRIDGE_RAILING_POST_GUID)
 
+    # #390: masts, communication towers and boulders.
+    from config import landmarks
+
+    for piece in landmarks.LANDMARK_PREFABS.values():
+        add(piece.path, piece.guid)
+
     # Forest generators (#308): every catalogued file with its GUID, and
     # every path a forest type maps to, which must be one of them.
     for path, guid in forests.FOREST_PREFAB_GUIDS.items():

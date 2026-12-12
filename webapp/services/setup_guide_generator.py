@@ -1162,7 +1162,7 @@ Bohemia moved the files and kept the GUIDs, so both spellings resolve.)
    Bridges, tunnels, roads at the water's edge and the ground under
    buildings are left as they are. A wider prefab than the suggested
    one reaches past the levelled strip.
-{self._ditch_note()}{self._stream_crossing_note()}{self._bridge_note()}{self._railways_section()}{self._powerlines_section()}{self._barriers_section()}
+{self._ditch_note()}{self._stream_crossing_note()}{self._bridge_note()}{self._railways_section()}{self._powerlines_section()}{self._barriers_section()}{self._landmarks_section()}
 ### Step 5.2: {step}
 
 {self._road_build_steps()}
@@ -1741,6 +1741,34 @@ delete the wires on either side of it and draw them again, or replace the line
 with one of Bohemia's `PG_PowerLine_*` generators
 (`Prefabs/WEGenerators/Powerline/`).
 """
+
+    def _landmarks_section(self) -> str:
+        """#390: the runways, masts, towers and boulders placed from
+        OpenStreetMap. Empty on a map without any."""
+        block = self.metadata.get("landmarks") or {}
+        air = block.get("aeroways") or {}
+        placed = block.get("placed") or {}
+        built = int(air.get("runway") or 0) + int(air.get("taxiway") or 0)
+        if not built and not placed:
+            return ""
+        lines = []
+        if built:
+            lines.append(
+                f"* **{int(air.get('runway') or 0)}** runway and "
+                f"**{int(air.get('taxiway') or 0)}** taxiway way(s) are `RG_Runway_*` "
+                "concrete road generators in `roads.layer`, levelled smoother than a "
+                "road. Grass strips and runways drawn as outlines were left out.")
+        if placed:
+            detail = ", ".join(f"{n} `{name}`" for name, n in sorted(placed.items()))
+            lines.append(
+                f"* `landmarks.layer` holds {detail}: masts and communication towers by "
+                "their mapped height, and boulders (`natural=stone`). They keep off "
+                "buildings, roads and water, and the trees keep off them.")
+        left = block.get("left_out") or {}
+        if left:
+            lines.append("* Left out: " + ", ".join(
+                f"{n} ({why.replace('_', ' ')})" for why, n in sorted(left.items())) + ".")
+        return "\n### Step 5.1e: Airfields, masts and boulders (base game)\n\n" + "\n".join(lines) + "\n"
 
     def _rail_track_note(self, track: dict, ruins: int = 0) -> str:
         """#355 step 2: what was laid of Rail Enfusion Redux track, or why

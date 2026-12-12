@@ -929,7 +929,9 @@ def generate_surface_masks(
         height=h,
         bbox_wgs84=bounds,
         buffer_px_fn=_feature_buffer_px,
-        filter_fn=lambda f: _road_surface(f) == "asphalt",
+        # #390: a concrete runway or taxiway is painted as asphalt, the
+        # nearest paved ground the masks have.
+        filter_fn=lambda f: _road_surface(f) in ("asphalt", "concrete"),
     ).astype(bool)
 
     gravel_binary = rasterize_lines_per_feature_width(
