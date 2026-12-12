@@ -108,6 +108,12 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "The OpenStreetMap power-line query failed, so no power lines from "
         "OpenStreetMap were placed. Regenerate to try again.",
     ),
+    "barriers_unavailable": (
+        "Fences and walls could not be downloaded — regenerate",
+        "The OpenStreetMap query for fences, walls, retaining walls and guard "
+        "rails failed, so none were laid. The area itself may well have them. "
+        "Regenerate to try again.",
+    ),
     "satellite_not_reprojected": (
         "Satellite image may be offset from the terrain — regenerate",
         "The satellite image could not be warped onto the terrain grid, so it "
@@ -236,7 +242,7 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
 # and went without one until #395 (audit L8).
 FEATURE_CATEGORIES = (
     "roads", "buildings", "water", "forests", "land_use",
-    "trees", "railways", "power",
+    "trees", "railways", "power", "barriers",
 )
 
 
@@ -288,6 +294,8 @@ CATEGORY_TOGGLE = {
     # Railways have no toggle: the bed is always laid (#355).
     "railways": "railways",
     "power": "power_lines",
+    # Barriers have no toggle (#389): always requested.
+    "barriers": "barriers",
 }
 
 

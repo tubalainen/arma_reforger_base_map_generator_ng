@@ -44,6 +44,30 @@ def _job(options=None) -> MapGenerationJob:
     return MapGenerationJob("audit-395", [], options or {}, "session")
 
 
+def _metadata_kwargs() -> dict:
+    return dict(
+        polygon_coords=[],
+        options={},
+        country_info={"bbox": BBOX, "countries": ["SE"], "primary_country": "SE",
+                      "crs": "EPSG:3006"},
+        elevation_result={"source": "Sweden (1.0 m)", "resolution_m": 1.0},
+        heightmap_result={
+            "min_elevation": 0.0, "max_elevation": 10.0, "height_scale": 0.0002,
+            "height_offset": 0.0, "dialog_height_scale": 0.03125,
+            "dimensions": "897x897", "terrain_size_m": "1792x1792",
+            "grid_cell_size_m": 2.0, "terrain_grid_size": "896x896",
+        },
+        surface_result={
+            "mask_count": 1, "surfaces": ["grass"], "surfaces_present": ["grass"],
+            "coverage": {"recommended_default": "grass",
+                         "per_surface": {"grass": {"percentage": 100.0}}},
+        },
+        road_result={"stats": {"total": 0, "by_surface": {}}},
+        features={"summary": {}},
+        map_name="T",
+    )
+
+
 def _keys(job) -> set:
     return {d["key"] for d in job.degradations}
 
@@ -133,10 +157,35 @@ class TestOsmCategoryFailure:
         await osm_service.fetch_all_features(BBOX, job, "SE")
 
         flagged = {"roads", "buildings", "water", "forests", "land_use",
-                   "trees", "railways", "power"}
-        # Barriers (#389) are recorded as unfetched but have no warning entry yet.
-        assert job.osm_unfetched == flagged | {"barriers"}
+                   "trees", "railways", "power", "barriers"}
+        assert job.osm_unfetched == flagged
         assert _keys(job) == {f"{c}_unavailable" for c in flagged}
+
+    @pytest.mark.asyncio
+    async def test_failed_barrier_fetch_reaches_the_results_box(self, overpass, tmp_path):
+        """#389 is fetched with the rest; a dead barriers query alone must be
+        named in what the results panel renders (job.degraded) and in the
+        metadata the panel falls back to, not only in osm_unfetched."""
+        def answer(query_type):
+            if query_type == "all features" or "barriers" in query_type:
+                return None
+            return {"elements": []}
+
+        overpass["answer"] = answer
+        job = _job()
+
+        await osm_service.fetch_all_features(BBOX, job, "SE")
+
+        assert job.osm_unfetched == {"barriers"}
+        shown = {d["key"]: d for d in job.to_dict()["degraded"]}
+        assert set(shown) == {"barriers_unavailable"}
+        assert shown["barriers_unavailable"]["title"].startswith("Fences and walls could not be downloaded")
+
+        from services.map_generator import build_metadata
+        metadata = build_metadata(**_metadata_kwargs(), degradations=job.degradations,
+                                  osm_unfetched=job.osm_unfetched)
+        assert [d["key"] for d in metadata["degraded_run"]] == ["barriers_unavailable"]
+        assert metadata["osm_unfetched"] == ["barriers"]
 
     @pytest.mark.asyncio
     async def test_power_switched_off_is_not_flagged_but_still_unfetched(self, overpass):
@@ -167,27 +216,7 @@ class TestOsmCategoryFailure:
     def test_metadata_carries_the_unfetched_list(self):
         from services.map_generator import build_metadata
 
-        kwargs = dict(
-            polygon_coords=[],
-            options={},
-            country_info={"bbox": BBOX, "countries": ["SE"], "primary_country": "SE",
-                          "crs": "EPSG:3006"},
-            elevation_result={"source": "Sweden (1.0 m)", "resolution_m": 1.0},
-            heightmap_result={
-                "min_elevation": 0.0, "max_elevation": 10.0, "height_scale": 0.0002,
-                "height_offset": 0.0, "dialog_height_scale": 0.03125,
-                "dimensions": "897x897", "terrain_size_m": "1792x1792",
-                "grid_cell_size_m": 2.0, "terrain_grid_size": "896x896",
-            },
-            surface_result={
-                "mask_count": 1, "surfaces": ["grass"], "surfaces_present": ["grass"],
-                "coverage": {"recommended_default": "grass",
-                             "per_surface": {"grass": {"percentage": 100.0}}},
-            },
-            road_result={"stats": {"total": 0, "by_surface": {}}},
-            features={"summary": {}},
-            map_name="T",
-        )
+        kwargs = _metadata_kwargs()
         assert build_metadata(**kwargs)["osm_unfetched"] == []
         got = build_metadata(**kwargs, osm_unfetched={"power", "railways"})
         assert got["osm_unfetched"] == ["power", "railways"]
