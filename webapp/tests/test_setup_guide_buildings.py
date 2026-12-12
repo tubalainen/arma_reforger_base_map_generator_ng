@@ -83,3 +83,19 @@ def test_quoted_cuts_are_where_the_selector_switches(category, table):
 
 def test_old_fallback_line_is_gone(table):
     assert "`House_Village_E_1I01` (fallback)" not in table
+
+
+def test_public_buildings_and_the_farmhouse_have_their_own_rows(table):
+    """#388: the guide names the prefab each type now gets, from the table
+    the extractor reads."""
+    from config.buildings import BUILDING_TYPE_CATEGORY, KNOWN_BUILDING_PREFABS
+
+    for tag in ("school", "hospital", "fire_station", "farm"):
+        prefab = _name(KNOWN_BUILDING_PREFABS[BUILDING_TYPE_CATEGORY[tag]])
+        rows = [line for line in table.splitlines() if f"`{tag}`" in line]
+        assert len(rows) == 1, (tag, rows)
+        assert f"`{prefab}`" in rows[0], (tag, rows[0])
+    shop = _row(table, "`commercial`")
+    assert "school" not in shop and "hospital" not in shop
+    farm = next(line for line in table.splitlines() if "`farm`" in line)
+    assert "Barn" not in farm
