@@ -168,6 +168,18 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "read, so lines OpenStreetMap does not map are missing from this map. "
         "The image is incomplete: pull it again.",
     ),
+    "fields_sjv_unavailable": (
+        "Field crops are not from Jordbruksverket — regenerate",
+        "Every Jordbruksverket field download failed, so fields have no crop "
+        "types and pastures are not told apart from fields. Regenerate to try "
+        "again.",
+    ),
+    "fields_sjv_partial": (
+        "Some Jordbruksverket field data is missing — regenerate",
+        "Part of the Jordbruksverket download (field blocks, crop parcels or "
+        "the meadow inventory) failed, so some fields may have the wrong look. "
+        "Regenerate to try again.",
+    ),
     "elevation_fallback": (
         "Heightmap is 30 m data, not the national model",
         "{source} did not return data, so the heightmap was built from 30 m "
