@@ -2751,6 +2751,12 @@ about any file it does not recognise. You can safely ignore these warnings.
                 "- **Lantmäteriet Topografi 50** (Sweden, power lines): open data under "
                 "[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)."
             )
+        if _matches("Byggnader") and not _matches("Byggnader unavailable"):
+            attribution_lines.append(
+                "- **Lantmäteriet Byggnader** (Sweden, building footprints and "
+                "purpose): © Lantmäteriet, licensed under "
+                "[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)."
+            )
         if _matches("NVE"):
             attribution_lines.append(
                 "- **NVE** (Norwegian Water Resources and Energy Directorate, "

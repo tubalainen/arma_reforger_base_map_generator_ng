@@ -77,6 +77,13 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "land use or wetlands may be missing from this map. Regenerate to try "
         "again.",
     ),
+    "buildings_lm_unavailable": (
+        "Buildings are from OpenStreetMap, not Lantmäteriet — regenerate",
+        "The Lantmäteriet Byggnader download failed, so building footprints "
+        "came from OpenStreetMap instead, which misses many Swedish buildings "
+        "and rarely says what a building is for. Regenerate to try "
+        "Lantmäteriet again.",
+    ),
     "satellite_fallback": (
         "Satellite image is not the Lantmäteriet orthophoto — regenerate",
         "The Lantmäteriet STAC Bild orthophoto (0.16 m) failed, so the "

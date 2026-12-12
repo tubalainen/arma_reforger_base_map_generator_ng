@@ -699,6 +699,28 @@ def small_public_fallback(category: str, footprint_bbox_m2: float) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Outbuildings (issue #397)
+# ---------------------------------------------------------------------------
+# Lantmäteriet's register says which Swedish buildings are outbuildings
+# (Komplementbyggnad: 76 622 of Uppsala's 129 568, median 30 m², p90 119 m²),
+# farm buildings (Ekonomibyggnad, median 243 m²) and other small structures
+# (Övrig byggnad, median 19 m²). On the generic ladder a 60 m² outbuilding is
+# a cottage; the owner chose 2026-12-12 that an outbuilding never becomes a
+# house: shed | garage | barn, then the large stock, by size. All rows below
+# were already measured (#214); nothing new is catalogued.
+#   cuts: sqrt(9.6 * 57.4) = 23 m² | sqrt(57.4 * 129.8) = 86 m² |
+#         sqrt(129.8 * 912.6) = 344 m² up to the large stock.
+_GARAGE = KNOWN_BUILDING_PREFABS["Building_Garage"]
+_BARN = KNOWN_BUILDING_PREFABS["Building_Barn"]
+KNOWN_BUILDING_PREFABS["Building_Outbuilding"] = _GARAGE
+# Lantmäteriet's Komplementbyggnad, Ekonomibyggnad and Övrig byggnad map to
+# this value (config.lm_buildings); OSM itself has building=outbuilding too.
+BUILDING_TYPE_CATEGORY["outbuilding"] = "Building_Outbuilding"
+BUILDING_SIZE_CLASSES["Building_Outbuilding"] = (_SHED, _GARAGE, _BARN)
+BUILDING_LARGE_STOCK["Building_Outbuilding"] = BUILDING_LARGE_STOCK["Building_Generic"]
+
+
+# ---------------------------------------------------------------------------
 # Object pack: SFP Objects (issue #309)
 # ---------------------------------------------------------------------------
 # Swedish houses and a barn from the Workshop addon SFP Objects
@@ -817,6 +839,10 @@ PACK_BUILDING_SIZE_CLASSES: dict[str, dict[str, tuple[str, ...]]] = {
 PACK_BUILDING_LARGE_STOCK: dict[str, dict[str, tuple[str, ...]]] = {
     "sfp_objects": {
         "Building_Generic": (
+            _SFP_BARN, _COWSHED_SHORT, _FACTORY_HALL, _COWSHED_LONG,
+        ),
+        # #397: a large outbuilding on a pack map is led by the red barn too.
+        "Building_Outbuilding": (
             _SFP_BARN, _COWSHED_SHORT, _FACTORY_HALL, _COWSHED_LONG,
         ),
     },
