@@ -2090,6 +2090,10 @@ def generate_heightmap(
     # trees off this: the sea is often no polygon at all, only a
     # coastline and a flood fill, so nothing else knows where it is.
     water_bed_mask: np.ndarray | None = None
+    # #391: the open sea that was carved, for the surface masks: on an OSM
+    # map it is only a coastline line and a flood fill, so nothing
+    # downstream can find it again from the features.
+    sea_bed_mask: np.ndarray | None = None
     # #336: water with no channel to pipe under a road (lakes, river areas,
     # wetlands, the sea).
     crossing_blocked: np.ndarray | None = None
@@ -2147,6 +2151,7 @@ def generate_heightmap(
                     else (water_mask_union | sea_bool)
                 )
                 water_bed_mask = sea_bool.copy()
+                sea_bed_mask = sea_bool.copy()
                 is_coastal_map = True
                 logger.info(
                     f"Carving sea bathymetry: {int(sea_mask.sum())} px "
@@ -2421,6 +2426,9 @@ def generate_heightmap(
         # #308: bool, the shape of _elevation_array, or None when no sea
         # or standing water was carved.
         "_water_bed_mask": water_bed_mask,
+        # #391: bool, the shape of _elevation_array, the open sea alone;
+        # None on an inland map.
+        "_sea_mask": sea_bed_mask,
         # #332: bool, the shape of _elevation_array, the vertices cut as a
         # ditch beside a road; None without one. The forests keep off it.
         "_ditch_mask": ditch_mask,

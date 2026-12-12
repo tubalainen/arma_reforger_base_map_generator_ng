@@ -28,7 +28,9 @@ from services.surface_mask_generator import (  # noqa: E402
 )
 
 SURFACES = ("grass", "forest_floor", "pine_floor", "asphalt", "gravel", "crop",
-            "dirt", "rock", "sand", "water_edge")
+            "dirt", "rock", "sand", "water_edge",
+            # #391
+            "wetland", "heath", "fell", "meadow")
 
 
 def _random_weights(shape, n, seed, zero_share=0.5):
@@ -133,9 +135,18 @@ def generated(tmp_path_factory):
         "forests": _fc([
             _rect(20, 20, 110, 360, {"leaf_type": "broadleaved"}),
             _rect(130, 20, 220, 360, {"leaf_type": "needleleaved"}),
+            _rect(240, 362, 320, 384, {"type": "heath"}),
         ]),
-        "land_use": _fc([_rect(240, 20, 320, 360, {"type": "farmland"})]),
-        "water": _fc([_rect(420, 20, 500, 150, {"water_type": "lake"})]),
+        "land_use": _fc([
+            _rect(240, 20, 320, 360, {"type": "farmland"}),
+            # #391: the land cover with a mask of its own, away from the roads.
+            _rect(420, 165, 500, 235, {"type": "fell"}),
+            _rect(20, 362, 110, 384, {"type": "meadow"}),
+        ]),
+        "water": _fc([
+            _rect(420, 20, 500, 150, {"water_type": "lake"}),
+            _rect(130, 362, 220, 384, {"water_type": "wetland", "wetland": "bog"}),
+        ]),
         "roads": _fc([_road(250, "primary"), _road(300, "track"), _road(340, "path")]),
         "buildings": _fc([]),
     }

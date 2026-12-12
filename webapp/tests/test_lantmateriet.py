@@ -670,15 +670,16 @@ class TestMarktackeTranslation:
         assert len(result["land_use"]) == 1
         assert result["land_use"][0]["properties"]["type"] == "grassland"
 
-    def test_kalfjall_to_bare_rock(self):
-        """objekttypnr 2644 → land_use with type=bare_rock."""
+    def test_kalfjall_to_fell(self):
+        """objekttypnr 2644 (Kalfjäll) → land_use with type=fell (#391):
+        painted as fell like OSM natural=fell, not as bare rock."""
         from services.lantmateriet.marktacke_service import _translate_markytor
 
         features = [self._make_feature(2644)]
         result = _translate_markytor(features)
 
         assert len(result["land_use"]) == 1
-        assert result["land_use"][0]["properties"]["type"] == "bare_rock"
+        assert result["land_use"][0]["properties"]["type"] == "fell"
 
     def test_glaciar_to_bare_rock(self):
         """objekttypnr 2635 → land_use with type=bare_rock."""

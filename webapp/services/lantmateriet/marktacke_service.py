@@ -159,12 +159,13 @@ _OBJEKTTYP_MAP: dict[int, dict] = {
             "leaf_type": "",
         },
     },
-    # --- Alpine barren ---
+    # --- Kalfjäll: open fell above the forest, mostly heath and grass with
+    # rock in it, not bare rock (#391). Painted like OSM natural=fell.
     2644: {
         "target": "land_use",
         "props": {
             "category": "natural",
-            "type": "bare_rock",
+            "type": "fell",
             "leaf_type": "",
         },
     },

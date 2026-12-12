@@ -105,7 +105,8 @@ SURFACE_MATERIAL_BASE = "ArmaReforger/Terrains/Common/Surfaces"
 # Every entry below was verified against the Resource Browser inventory
 # pasted by the senior World Editor creator who filed issue #151 (the
 # definitive vanilla Reforger Surfaces/ folder listing). All 10 mappings
-# resolve to a file that actually exists, so the SETUP_GUIDE can prescribe
+# resolve to a file that actually exists (#391 added four, read from
+# the game's own terrains), so the SETUP_GUIDE can prescribe
 # the exact name in every case (SURFACE_MATERIAL_VERIFIED is the full set).
 #
 # Pre-v1.7.4 the map referenced ForestFloor_01.emat, ForestFloor_Pine_01.emat,
@@ -124,6 +125,13 @@ SURFACE_MATERIAL_MAP = {
     "rock":         f"{SURFACE_MATERIAL_BASE}/Rock_01.emat",
     "sand":         f"{SURFACE_MATERIAL_BASE}/BeachGrass_01.emat",
     "water_edge":   f"{SURFACE_MATERIAL_BASE}/Dirt_02.emat",
+    # #391, chosen by the owner 2026-12-12. All four are on Everon (Eden.terr
+    # MATS) and all but MountainGrass_01 on Arland. Vanilla has no mire or
+    # mud surface; wetland takes the tall wild grass.
+    "wetland":      f"{SURFACE_MATERIAL_BASE}/Grass_03.emat",
+    "meadow":       f"{SURFACE_MATERIAL_BASE}/Grass_02.emat",
+    "heath":        f"{SURFACE_MATERIAL_BASE}/Heather_01.emat",
+    "fell":         f"{SURFACE_MATERIAL_BASE}/MountainGrass_01.emat",
 }
 
 # Materials confirmed to exist in a vanilla Reforger install's Resource Browser
@@ -179,6 +187,20 @@ SURFACE_MATERIAL_ALTERNATIVES = {
         f"{SURFACE_MATERIAL_BASE}/SulfurStream_01_bed.emat",
         f"{SURFACE_MATERIAL_BASE}/Heather_01.emat",
     ],
+    "wetland": [
+        f"{SURFACE_MATERIAL_BASE}/Dirt_02.emat",
+        f"{SURFACE_MATERIAL_BASE}/MountainGrass_01.emat",
+    ],
+    "meadow": [
+        f"{SURFACE_MATERIAL_BASE}/Grass_03.emat",
+    ],
+    "heath": [
+        f"{SURFACE_MATERIAL_BASE}/MountainGrass_01.emat",
+    ],
+    "fell": [
+        f"{SURFACE_MATERIAL_BASE}/Heather_01.emat",
+        f"{SURFACE_MATERIAL_BASE}/Debris_Rock_01.emat",
+    ],
 }
 
 # Resource GUID of every material in SURFACE_MATERIAL_MAP (#305), keyed by the
@@ -195,6 +217,10 @@ SURFACE_MATERIAL_GUIDS: dict[str, str] = {
     "Terrains/Common/Surfaces/ForestDeciduous_01_Base.emat": "1D56AF99835B3D59",
     "Terrains/Common/Surfaces/ForestPine_01_Base.emat": "B065B644DA70652D",
     "Terrains/Common/Surfaces/Grass_01.emat": "5E80F5F438B08C00",
+    "Terrains/Common/Surfaces/Grass_02.emat": "6D66BEE83536BCE9",
+    "Terrains/Common/Surfaces/Grass_03.emat": "996EF97038EBD49D",
+    "Terrains/Common/Surfaces/Heather_01.emat": "5DB25651114863A5",
+    "Terrains/Common/Surfaces/MountainGrass_01.emat": "916E4B9FEFDDDAAC",
     "Terrains/Common/Surfaces/Pebbles_01.emat": "40CBF63A64D1D184",
     "Terrains/Common/Surfaces/Rock_01.emat": "F606AF5AE35A6C4C",
 }
@@ -242,6 +268,9 @@ def parse_grid_string(value, default: tuple[int, int] = (0, 0)) -> tuple[int, in
 SURFACE_IMPORT_ORDER = [
     "rock", "pine_floor", "forest_floor", "asphalt",
     "gravel", "crop", "dirt", "sand", "water_edge",
+    # #391: grass-type surfaces after the dirt-type ones (Atlas 2), before
+    # the base grass.
+    "heath", "fell", "wetland", "meadow",
 ]
 
 # The base surface. Deliberately NOT in SURFACE_IMPORT_ORDER: it covers 100%

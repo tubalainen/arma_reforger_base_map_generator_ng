@@ -27,6 +27,8 @@ from PIL import Image
 from scipy import ndimage
 
 from config import TREELINE_ELEVATION
+from config.forest_trees import WETLAND_KEPT_OPEN
+from config.surfaces import land_cover_types_for
 from config.enfusion import (
     BLOCK_FACE_SIZE,
     BLOCK_VERTEX_SIZE,
@@ -498,6 +500,92 @@ def shore_water_polygons(water: dict | None) -> dict:
     }
 
 
+# #391: the sea's shore. Wider than a lake's (owner, 2026-12-12): full sand
+# from the waterline out to SEA_SAND_WIDTH_M, fading to nothing over the
+# next SEA_SAND_FADE_M, with the water-edge ring centred where it ends.
+SEA_SAND_WIDTH_M = 20.0
+SEA_SAND_FADE_M = 10.0
+
+
+def _sea_to_faces(sea_mask: np.ndarray | None, shape: tuple[int, int]) -> np.ndarray:
+    """The heightmap step's sea mask at the masks' face resolution.
+
+    It comes at vertex resolution (N+1), the shape of the elevation array;
+    a face is sea when at least two of its four corners are. Any other shape
+    is resampled nearest-neighbour.
+    """
+    h, w = shape
+    if sea_mask is None:
+        return np.zeros((h, w), dtype=bool)
+    sea = np.asarray(sea_mask).astype(bool)
+    if sea.shape == (h, w):
+        return sea
+    if sea.shape == (h + 1, w + 1):
+        corners = (
+            sea[:-1, :-1].astype(np.uint8) + sea[1:, :-1] + sea[:-1, 1:] + sea[1:, 1:]
+        )
+        return corners >= 2
+    zoomed = ndimage.zoom(
+        sea.astype(np.uint8), (h / sea.shape[0], w / sea.shape[1]), order=0,
+    )
+    out = np.zeros((h, w), dtype=bool)
+    zh, zw = min(h, zoomed.shape[0]), min(w, zoomed.shape[1])
+    out[:zh, :zw] = zoomed[:zh, :zw].astype(bool)
+    return out
+
+
+def _distance_to(target: np.ndarray) -> np.ndarray | None:
+    """Distance in pixels from every pixel to the nearest ``target`` pixel,
+    or None when there is no target. ``parallel_edt`` does not count the
+    array border as background (#202), so no shore appears along a map edge.
+    """
+    if not target.any():
+        return None
+    return parallel_edt(~target.astype(bool)).astype(np.float32)
+
+
+def _sea_polygons(water: dict | None) -> dict:
+    """A provider's sea drawn as an area (Lantmäteriet "Hav", objekttyp 2631,
+    arrives as ``water_type: coastline`` polygons)."""
+    return {
+        "type": "FeatureCollection",
+        "features": [
+            f for f in (water or {}).get("features", []) or []
+            if (f.get("geometry") or {}).get("type") in ("Polygon", "MultiPolygon")
+            and (f.get("properties") or {}).get("water_type") == "coastline"
+        ],
+    }
+
+
+def _features_of_type(collection: dict | None, types) -> dict:
+    """The features of ``collection`` whose ``type`` is in ``types``."""
+    wanted = set(types)
+    return {
+        "type": "FeatureCollection",
+        "features": [
+            f for f in (collection or {}).get("features", []) or []
+            if (f.get("properties") or {}).get("type") in wanted
+        ],
+    }
+
+
+def _wetland_polygons(water: dict | None, kept_open_only: bool = False) -> dict:
+    """Wetland areas (OSM natural=wetland, Lantmäteriet sankmark). With
+    ``kept_open_only``, only the subtypes kept free of trees (#316)."""
+    return {
+        "type": "FeatureCollection",
+        "features": [
+            f for f in (water or {}).get("features", []) or []
+            if (f.get("geometry") or {}).get("type") in ("Polygon", "MultiPolygon")
+            and (f.get("properties") or {}).get("water_type") == "wetland"
+            and (
+                not kept_open_only
+                or (f.get("properties") or {}).get("wetland") in WETLAND_KEPT_OPEN
+            )
+        ],
+    }
+
+
 # ---------------------------------------------------------------------------
 # Main generation function
 # ---------------------------------------------------------------------------
@@ -512,11 +600,19 @@ def generate_surface_masks(
     heightmap_dimensions: Optional[tuple[int, int]] = None,
     job=None,
     centre_lat: Optional[float] = None,
+    sea_mask: Optional[np.ndarray] = None,
 ) -> dict:
     """
     Generate all surface masks for Enfusion.
 
-    Produces 9 normalized surface masks with soft edge transitions:
+    Since #391 every fetched land-cover type paints a surface or is on the
+    explicit grass list (``config.surfaces``): wetland, heath, fell and
+    meadow have masks of their own, bare rock, scree and quarries paint
+    rock, beaches paint sand, and the sea's shore gets a sand ring.
+    ``sea_mask`` is the open sea the heightmap step carved, at elevation
+    resolution; nothing is painted on it, as on lakes.
+
+    The original nine (plus crop):
     1. Grass (default complement — fills wherever no other surface claims)
     2. Forest floor (deciduous forest areas)
     3. Pine floor (coniferous forest areas)
@@ -615,6 +711,11 @@ def generate_surface_masks(
     sigma = max(1.0, 2.0 * (cell_size_m / 2.0))
     forest_transition_px = max(3, int(20.0 / cell_size_m))  # ~20m forest edge transition
     sand_transition_px = max(2, int(10.0 / cell_size_m))    # ~10m shoreline transition
+    # #391: the soft edge of a land-cover polygon (wetland, heath, fell,
+    # meadow, bare rock, beach), ~10 m like the shore.
+    cover_transition_px = max(2, int(10.0 / cell_size_m))
+    sea_sand_px = max(1.0, SEA_SAND_WIDTH_M / cell_size_m)
+    sea_fade_px = max(1.0, SEA_SAND_FADE_M / cell_size_m)
 
     logger.info(
         f"Resolution-scaled params: sigma={sigma:.1f}, "
@@ -655,16 +756,56 @@ def generate_surface_masks(
         )
         job.progress = 62
 
-    # Forest polygons (all types)
+    # #391: land cover with a surface of its own. A type may arrive in the
+    # land_use or in the forests collection (heath is fetched as a forest
+    # polygon, Kalfjäll as land use), so each surface reads both.
+    land_use = osm_data.get("land_use")
+    forests = osm_data.get("forests")
+
+    def _land_cover_binary(surface: str) -> np.ndarray:
+        types = land_cover_types_for(surface)
+        return (
+            _rasterize_polygons(_features_of_type(land_use, types), bounds, w, h)
+            | _rasterize_polygons(_features_of_type(forests, types), bounds, w, h)
+        )
+
+    logger.info("Rasterizing land cover (heath, fell, meadow, bare rock, beach, wetland)...")
+    heath_binary = _land_cover_binary("heath")
+    fell_binary = _land_cover_binary("fell")
+    meadow_binary = _land_cover_binary("meadow")
+    rock_cover_binary = _land_cover_binary("rock")
+    sand_cover_binary = _land_cover_binary("sand")
+    wetland_binary = _rasterize_polygons(
+        _wetland_polygons(osm_data.get("water")), bounds, w, h,
+    )
+    wetland_open_binary = _rasterize_polygons(
+        _wetland_polygons(osm_data.get("water"), kept_open_only=True), bounds, w, h,
+    )
+
+    # Forest polygons (all types; heath is taken out below)
     logger.info("Rasterizing forest areas...")
-    forest_binary = _rasterize_polygons(osm_data.get("forests"), bounds, w, h)
+    forest_binary = _rasterize_polygons(forests, bounds, w, h)
 
     # Coniferous forests (leaf_type=needleleaved)
     logger.info("Rasterizing coniferous forest areas...")
     coniferous_binary = _rasterize_polygons(
-        osm_data.get("forests"), bounds, w, h,
+        forests, bounds, w, h,
         filter_tags={"leaf_type": ["needleleaved"]},
     )
+
+    # #391: heath is fetched as a forest polygon and is not forest floor.
+    # A more specific polygon inside a forest polygon says what the ground
+    # is there too: a meadow or a scree is not forest floor, and
+    # an open mire (the subtypes kept free of trees, #316) is not either.
+    # A wooded wetland (swamp, or a wetland with no subtype, which the
+    # planter fills with trees) keeps its forest floor.
+    not_forest = (
+        heath_binary | fell_binary | meadow_binary | rock_cover_binary
+        | sand_cover_binary | wetland_open_binary
+    )
+    forest_binary &= ~not_forest
+    coniferous_binary &= ~not_forest
+    wetland_binary &= ~forest_binary
     # Deciduous = all forest minus coniferous
     deciduous_binary = forest_binary & ~coniferous_binary
 
@@ -675,10 +816,19 @@ def generate_surface_masks(
         shore_water_polygons(osm_data.get("water")), bounds, w, h,
     )
 
+    # #391: the open sea, from the heightmap step (an OSM sea is a coastline
+    # line and a flood fill that only it knows) and from a provider's sea
+    # polygons. Nothing is painted on it; its shore gets the sea's sand ring.
+    sea_binary = _sea_to_faces(sea_mask, (h, w)) | _rasterize_polygons(
+        _sea_polygons(osm_data.get("water")), bounds, w, h,
+    )
+    if sea_binary.any():
+        logger.info(f"Sea: {int(sea_binary.sum())} px ({sea_binary.mean() * 100:.1f}% of the map)")
+
     # Farmland areas
     farmland_binary = _rasterize_polygons(
-        osm_data.get("land_use"), bounds, w, h,
-        filter_tags={"type": ["farmland", "farmyard", "allotments", "orchard"]},
+        land_use, bounds, w, h,
+        filter_tags={"type": land_cover_types_for("crop")},
     )
 
     # Road surfaces — rasterize each feature at its own width, with the surface
@@ -782,14 +932,30 @@ def generate_surface_masks(
     # Precompute treeline mask (needed by rock and forest)
     treeline_mask = np.clip((elevation - treeline) / 200.0, 0.0, 1.0)
 
+    # #391: land cover painted from its polygons. Computed before the rock
+    # below: where a polygon says what is above the treeline (a fell, a
+    # heath), the treeline rule does not turn it to rock. Steep slopes are
+    # still rock everywhere.
+    heath_float = soft_edge_mask(heath_binary, transition_px=cover_transition_px)
+    fell_float = soft_edge_mask(fell_binary, transition_px=cover_transition_px)
+    meadow_float = soft_edge_mask(meadow_binary, transition_px=cover_transition_px)
+    wetland_float = soft_edge_mask(wetland_binary, transition_px=cover_transition_px)
+    cover_claim = np.maximum.reduce([heath_float, fell_float, meadow_float, wetland_float])
+
     # --- Define per-surface compute functions for parallel execution ---
     # scipy.ndimage operations (distance_transform_edt, gaussian_filter)
     # release the GIL, so threads achieve true parallelism for these.
 
     def _compute_rock():
         rock = slope_ramp_mask(slope, start_deg=25.0, full_deg=40.0)
-        rock = np.maximum(rock, treeline_mask)
-        return ndimage.gaussian_filter(rock, sigma=sigma)
+        rock = np.maximum(rock, treeline_mask * (1.0 - cover_claim))
+        rock = ndimage.gaussian_filter(rock, sigma=sigma)
+        if rock_cover_binary.any():
+            # Bare rock, scree and quarries (#391), at full weight.
+            rock = np.maximum(
+                rock, soft_edge_mask(rock_cover_binary, transition_px=cover_transition_px),
+            )
+        return rock
 
     def _compute_forest_floor():
         """Deciduous forest floor."""
@@ -836,20 +1002,45 @@ def generate_surface_masks(
         Underwater pixels now fall through to the project's default surface;
         the water layer covers them visually anyway.
         """
+        sand = np.zeros((h, w), dtype=np.float32)
         if np.any(water_binary):
             water_dilated = ndimage.binary_dilation(water_binary, iterations=sand_transition_px)
             shore_zone = water_dilated & ~water_binary
-            return soft_edge_mask(shore_zone, transition_px=sand_transition_px)
-        return np.zeros((h, w), dtype=np.float32)
+            sand = soft_edge_mask(shore_zone, transition_px=sand_transition_px)
+        if sea_distance is not None:
+            # #391: the sea's shore, full sand to SEA_SAND_WIDTH_M and fading
+            # over SEA_SAND_FADE_M beyond.
+            sea_sand = np.clip(
+                (sea_sand_px + sea_fade_px - sea_distance) / sea_fade_px, 0.0, 1.0,
+            )
+            sand = np.maximum(sand, sea_sand)
+        if sand_cover_binary.any():
+            # Beaches and sand mapped as areas (#391).
+            sand = np.maximum(
+                sand, soft_edge_mask(sand_cover_binary, transition_px=cover_transition_px),
+            )
+        return sand
 
     def _compute_water_edge():
         """Near-water transition zone (outer ring beyond immediate shoreline)."""
+        edge = np.zeros((h, w), dtype=np.float32)
         if np.any(water_binary):
             outer_dilated = ndimage.binary_dilation(water_binary, iterations=sand_transition_px * 2)
             inner_dilated = ndimage.binary_dilation(water_binary, iterations=sand_transition_px)
             edge_only = outer_dilated & ~inner_dilated
-            return soft_edge_mask(edge_only, transition_px=sand_transition_px) * 0.7
-        return np.zeros((h, w), dtype=np.float32)
+            edge = soft_edge_mask(edge_only, transition_px=sand_transition_px) * 0.7
+        if sea_distance is not None:
+            # #391: the ring beyond the sea's sand, at most 0.7 like a lake's.
+            centre = sea_sand_px + sea_fade_px
+            sea_edge = 0.7 * np.clip(
+                1.0 - np.abs(sea_distance - centre) / sea_fade_px, 0.0, 1.0,
+            )
+            edge = np.maximum(edge, sea_edge)
+        return edge
+
+    # #391: distance from the sea, in pixels; one transform feeds both rings.
+    # A map with no sea skips it.
+    sea_distance = _distance_to(sea_binary)
 
     # Run all 9 mask computations in parallel threads
     with ThreadPoolExecutor(max_workers=9) as pool:
@@ -886,17 +1077,16 @@ def generate_surface_masks(
     # underwater terrain in-game, so what we paint there isn't visible.
     # Leaving them at 0 lets Enfusion fall back to the project's default
     # surface for those pixels.
-    water_mask_bool = water_binary.astype(bool)
+    # #391: the sea too. It was painted before (grass, or rock on the
+    # carved shelf's slope) because only lake polygons were "water" here.
+    water_mask_bool = water_binary.astype(bool) | sea_binary
 
-    rock_float[water_mask_bool] = 0
-    forest_float[water_mask_bool] = 0
-    pine_float[water_mask_bool] = 0
-    asphalt_float[water_mask_bool] = 0
-    gravel_float[water_mask_bool] = 0
-    crop_float[water_mask_bool] = 0
-    dirt_float[water_mask_bool] = 0
-    sand_float[water_mask_bool] = 0
-    water_edge_float[water_mask_bool] = 0
+    for cover in (
+        rock_float, forest_float, pine_float, asphalt_float, gravel_float,
+        crop_float, dirt_float, sand_float, water_edge_float,
+        heath_float, fell_float, meadow_float, wetland_float,
+    ):
+        cover[water_mask_bool] = 0
 
     # Roads win their own footprint (#271). Land cover is cleared under a road
     # in proportion to the road's weight there, before the normalisation
@@ -908,13 +1098,17 @@ def generate_surface_masks(
     # junctions, proportionally, as before.
     road_cover = np.maximum(np.maximum(asphalt_float, gravel_float), dirt_float)
     under_road = 1.0 - road_cover
-    for cover in (rock_float, forest_float, pine_float, crop_float, sand_float, water_edge_float):
+    for cover in (
+        rock_float, forest_float, pine_float, crop_float, sand_float, water_edge_float,
+        heath_float, fell_float, meadow_float, wetland_float,
+    ):
         cover *= under_road
 
     # Stack all non-grass masks
     mask_stack = np.stack([
         rock_float, forest_float, pine_float, asphalt_float,
         gravel_float, crop_float, dirt_float, sand_float, water_edge_float,
+        heath_float, fell_float, meadow_float, wetland_float,
     ], axis=-1)
 
     # Total of all non-grass masks at each pixel
@@ -946,6 +1140,10 @@ def generate_surface_masks(
     dirt_float = mask_stack[..., 6]
     sand_float = mask_stack[..., 7]
     water_edge_float = mask_stack[..., 8]
+    heath_float = mask_stack[..., 9]
+    fell_float = mask_stack[..., 10]
+    meadow_float = mask_stack[..., 11]
+    wetland_float = mask_stack[..., 12]
 
     # =========================================================================
     # Step 5: Convert to uint8 and save
@@ -969,6 +1167,10 @@ def generate_surface_masks(
         "rock": rock_float,
         "sand": sand_float,
         "water_edge": water_edge_float,
+        "wetland": wetland_float,
+        "heath": heath_float,
+        "fell": fell_float,
+        "meadow": meadow_float,
     }
     # Ties between equal fractional parts go to the earlier mask, so the order
     # is a priority: roads first — a road edge pixel is an exact 0.5/0.5 split
@@ -976,6 +1178,7 @@ def generate_surface_masks(
     # grass, the complement, last.
     tie_order = [
         "asphalt", "gravel", "dirt", "rock", "forest_floor", "pine_floor",
+        "wetland", "heath", "fell", "meadow",
         "crop", "sand", "water_edge", "grass",
     ]
     rounded = dict(zip(
@@ -989,7 +1192,9 @@ def generate_surface_masks(
     if job:
         job.progress = 73
 
-    # With 9 surfaces, blocks may need multiple merge passes to get below 5.
+    # Each pass takes one surface out of every over-full block, so a block
+    # can need as many passes as there are surfaces over the limit (#391
+    # took the count from 10 to 14).
     # Determine default surface for merging (highest coverage).
     coverage_quick = {
         name: int((mask > 128).sum())
@@ -997,7 +1202,7 @@ def generate_surface_masks(
     }
     default_surface = max(coverage_quick, key=coverage_quick.get)
 
-    max_merge_passes = 5
+    max_merge_passes = max(1, len(mask_arrays) - MAX_SURFACES_PER_BLOCK)
     for merge_pass in range(max_merge_passes):
         saturation = check_block_saturation(mask_arrays)
         if saturation["violations"] == 0:
@@ -1145,12 +1350,17 @@ def generate_surface_masks(
         preview[:, :, 1] = np.clip(
             mask_arrays["grass"].astype(np.int16)
             + mask_arrays["forest_floor"].astype(np.int16) * 0.3
-            + mask_arrays["pine_floor"].astype(np.int16) * 0.2,
+            + mask_arrays["pine_floor"].astype(np.int16) * 0.2
+            + mask_arrays["meadow"].astype(np.int16) * 0.8
+            + mask_arrays["wetland"].astype(np.int16) * 0.5
+            + mask_arrays["fell"].astype(np.int16) * 0.6
+            + mask_arrays["heath"].astype(np.int16) * 0.3,
             0, 255,
         ).astype(np.uint8)
         # Red channel = rock + dirt + gravel blend
         preview[:, :, 0] = np.clip(
             mask_arrays["rock"].astype(np.int16) * 0.5
+            + mask_arrays["heath"].astype(np.int16) * 0.5
             + mask_arrays["dirt"].astype(np.int16) * 0.4
             + mask_arrays["gravel"].astype(np.int16) * 0.3,
             0, 255,
@@ -1158,7 +1368,9 @@ def generate_surface_masks(
         # Blue channel = asphalt + water_edge blend
         preview[:, :, 2] = np.clip(
             mask_arrays["asphalt"].astype(np.int16)
-            + mask_arrays["water_edge"].astype(np.int16) * 0.5,
+            + mask_arrays["water_edge"].astype(np.int16) * 0.5
+            + mask_arrays["wetland"].astype(np.int16) * 0.4
+            + mask_arrays["heath"].astype(np.int16) * 0.4,
             0, 255,
         ).astype(np.uint8)
         # Sand/seabed overlay (warm yellow-brown)
