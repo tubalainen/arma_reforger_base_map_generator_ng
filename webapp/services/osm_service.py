@@ -39,6 +39,7 @@ from config.power_lines import LINE_VALUES as POWER_LINE_VALUES
 from config.power_lines import SUPPORT_VALUES as POWER_SUPPORT_VALUES
 from config.power_lines import SUBSTATION_VALUE as POWER_SUBSTATION
 from config.power_lines import TRANSFORMER_VALUE as POWER_TRANSFORMER
+from config.barriers import BARRIER_OPENING_VALUES, BARRIER_WAY_VALUES
 from config.railways import RAILWAY_VALUES
 from config.overpass_local import (
     LocalOverpassConfigError, local_countries, local_enabled, local_only,
@@ -120,6 +121,9 @@ _RAILWAY_VALUES = "|".join(RAILWAY_VALUES)
 # #361: overhead power lines, and the towers and poles that carry them.
 _POWER_LINE_VALUES = "|".join(POWER_LINE_VALUES)
 _POWER_SUPPORT_VALUES = "|".join(POWER_SUPPORT_VALUES)
+# #389: fences, walls, retaining walls and guard rails, and the openings in them.
+_BARRIER_WAY_VALUES = "|".join(BARRIER_WAY_VALUES)
+_BARRIER_OPENING_VALUES = "|".join(BARRIER_OPENING_VALUES)
 
 CATEGORY_SELECTORS: dict[str, list[str]] = {
     "roads": [
@@ -176,6 +180,12 @@ CATEGORY_SELECTORS: dict[str, list[str]] = {
         f'way["power"="{POWER_SUBSTATION}"];',
         f'node["power"~"^({POWER_SUBSTATION}|{POWER_TRANSFORMER})$"];',
     ],
+    # #389: barrier lines and the gates in them. Dropped like the railways
+    # when empty. Hedges stay in "trees" (#316).
+    "barriers": [
+        f'way["barrier"~"^({_BARRIER_WAY_VALUES})$"];',
+        f'node["barrier"~"^({_BARRIER_OPENING_VALUES})$"];',
+    ],
 }
 
 ALL_CATEGORIES = tuple(CATEGORY_SELECTORS)
@@ -189,6 +199,8 @@ _RAILWAY_SET = set(RAILWAY_VALUES)
 _POWER_LINE_SET = set(POWER_LINE_VALUES)
 _POWER_SUPPORT_SET = set(POWER_SUPPORT_VALUES)
 _POWER_STATION_NODE_SET = {POWER_SUBSTATION, POWER_TRANSFORMER}
+_BARRIER_WAY_SET = set(BARRIER_WAY_VALUES)
+_BARRIER_OPENING_SET = set(BARRIER_OPENING_VALUES)
 
 
 def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
@@ -255,6 +267,13 @@ def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
             return tags.get("power", "") in _POWER_LINE_SET or tags.get("power", "") == POWER_SUBSTATION
         if elem_type == "node":
             return tags.get("power", "") in _POWER_SUPPORT_SET | _POWER_STATION_NODE_SET
+        return False
+
+    if category == "barriers":
+        if elem_type == "way":
+            return tags.get("barrier", "") in _BARRIER_WAY_SET
+        if elem_type == "node":
+            return tags.get("barrier", "") in _BARRIER_OPENING_SET
         return False
 
     return False
@@ -1159,6 +1178,50 @@ def _process_tree_elements(elements: list) -> list:
     return features
 
 
+def _process_barrier_elements(elements: list) -> list:
+    """Barrier lines and the openings in them (#389) as GeoJSON.
+
+    A fence, wall, retaining wall or guard rail is a LineString, and stays
+    one when the way is closed (a fence round a garden). A gate or stile
+    node is a Point with ``type`` ``opening``.
+    """
+    features = []
+    for elem in elements:
+        tags = elem.get("tags", {}) or {}
+        barrier = tags.get("barrier", "")
+        if elem.get("type") == "node":
+            if barrier not in _BARRIER_OPENING_SET or "lat" not in elem or "lon" not in elem:
+                continue
+            geometry = {"type": "Point", "coordinates": [elem["lon"], elem["lat"]]}
+            kind = "opening"
+        elif elem.get("type") == "way" and "geometry" in elem:
+            if barrier not in _BARRIER_WAY_SET:
+                continue
+            coords = extract_coords_from_geometry(elem["geometry"])
+            if len(coords) < 2:
+                continue
+            geometry = {"type": "LineString", "coordinates": coords}
+            kind = barrier
+        else:
+            continue
+        features.append({
+            "type": "Feature",
+            "geometry": geometry,
+            "properties": {
+                "osm_id": elem["id"],
+                "category": "barriers",
+                "type": kind,
+                "barrier": barrier,
+                "fence_type": tags.get("fence_type", ""),
+                "wall": tags.get("wall", ""),
+                "material": tags.get("material", ""),
+                "height": tags.get("height", ""),
+                "name": tags.get("name", ""),
+            },
+        })
+    return features
+
+
 def _process_rail_elements(elements: list) -> list:
     """Railway ways (#355) as GeoJSON lines, each with its kind
     (``railways.rail_kind``): a running line, yard track or an old bed."""
@@ -1290,6 +1353,7 @@ def _processor(category: str, dropped: Optional[list] = None):
         "trees": lambda els: _process_tree_elements(els),
         "railways": lambda els: _process_rail_elements(els),
         "power": lambda els: _process_power_elements(els),
+        "barriers": lambda els: _process_barrier_elements(els),
     }[category]
 
 
@@ -1303,6 +1367,7 @@ _CATEGORY_LOG = {
     "trees": ("type", "single trees, tree rows and hedges", "Trees", "features"),
     "railways": ("railway", "railway ways", "Railways", "ways"),
     "power": ("power", "power line ways", "Power lines", "ways"),
+    "barriers": ("type", "fences, walls and guard rails", "Barriers", "features"),
 }
 
 
@@ -1523,7 +1588,8 @@ async def fetch_all_features(bbox: dict, job=None, country: Optional[str] = None
             f"{counts['land_use']} land use areas, "
             f"{counts['trees']} single trees, tree rows and hedges"
             + (f", {counts['railways']} railway ways" if counts.get("railways") else "")
-            + (f", {counts['power']} power line ways" if counts.get("power") else ""),
+            + (f", {counts['power']} power line ways" if counts.get("power") else "")
+            + (f", {counts['barriers']} fences, walls and gates" if counts.get("barriers") else ""),
             "success"
         )
 

@@ -1153,7 +1153,7 @@ Bohemia moved the files and kept the GUIDs, so both spellings resolve.)
    Bridges, tunnels, roads at the water's edge and the ground under
    buildings are left as they are. A wider prefab than the suggested
    one reaches past the levelled strip.
-{self._ditch_note()}{self._stream_crossing_note()}{self._bridge_note()}{self._railways_section()}{self._powerlines_section()}
+{self._ditch_note()}{self._stream_crossing_note()}{self._bridge_note()}{self._railways_section()}{self._powerlines_section()}{self._barriers_section()}
 ### Step 5.2: {step}
 
 {self._road_build_steps()}
@@ -1564,6 +1564,44 @@ hedges keep {RAIL_CLEARANCE_LINE_M:g} m from a running line and
 bed.{ruin_line}{structure_line}{dropped_line}
 
 {self._rail_track_note(track, ruins)}
+"""
+
+    def _barriers_section(self) -> str:
+        """#389: the fences, walls, retaining walls and guard rails laid
+        from OpenStreetMap. Empty on a map without any."""
+        block = self.metadata.get("barriers") or {}
+        if not block.get("detected"):
+            return ""
+        if block.get("failed") or not block.get("pieces"):
+            return f"""
+### Step 5.1d: Fences and walls (none laid)
+
+OpenStreetMap maps {block.get('ways', 0)} fence, wall or guard rail way(s) here, but none
+could be laid (planning failed, or nothing lies on the terrain clear of the roads).
+"""
+        stats = block.get("stats") or {}
+        rows = "\n".join(
+            f"| {k.replace('_', ' ')} | {v['runs']} | {v['pieces']} | {v['length_m']:g} |"
+            for k, v in sorted((stats.get("by_kind") or {}).items())
+        )
+        return f"""
+### Step 5.1d: Fences, walls and guard rails
+
+`barriers.layer` holds **{block['runs']}** lines with **{block['pieces']}** base-game wall
+pieces along the OpenStreetMap barriers. Each line is a `PolylineShapeEntity` with the
+vanilla wall generator (`WallGeneratorEntity`, `Prefabs/WEGenerators/Walls/...`) as a child
+and its pieces already built inside it: there is nothing to do. Moving a point of a line
+makes Workbench build that line again with the same generator.
+
+| Kind | Lines | Pieces | Metres |
+|---|---|---|---|
+{rows}
+
+* A road, track or path crossing a barrier leaves a gap; so does a mapped gate or stile
+  ({stats.get('openings', 0)} on this map).
+* No piece stands on a road, a railway bed, a building, standing water or a bridge deck.
+* {stats.get('guard_rails_pushed', 0)} guard rail(s) mapped on the carriageway were moved
+  out to the road's edge.
 """
 
     def _powerlines_section(self) -> str:

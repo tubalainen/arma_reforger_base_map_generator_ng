@@ -251,6 +251,7 @@ class EnfusionProjectGenerator:
         road_bridges: Optional[list] = None,
         road_bridge_plan_stats: Optional[dict] = None,
         road_bridge_seat_stats: Optional[dict] = None,
+        barrier_features: Optional[dict] = None,
     ):
         """
         Initialize the project generator.
@@ -287,6 +288,11 @@ class EnfusionProjectGenerator:
         self.tree_features = tree_features
         # #316: land use areas; orchards are planted from them.
         self.land_use_features = land_use_features
+        # #389: fences, walls, retaining walls, guard rails and the gates in
+        # them (WGS84, osm_service "barriers"), or None.
+        self.barrier_features = barrier_features
+        # #389: what barriers.layer holds (services.barriers stats), or None.
+        self.barrier_result: Optional[dict] = None
         self.water_features = water_features
         self.building_data = building_data
         # #308: the heightmap step's sea and standing-water beds, one flag
@@ -357,6 +363,10 @@ class EnfusionProjectGenerator:
         # to the terrain, and split into `_partN` chunks. Only the generator
         # knows the names that really ended up in the layer file.
         self.road_splines: list[dict] = []
+        # #389: each road's centre line as written to roads.layer (simplified,
+        # held on decks), with the OSM road it came from: what Workbench
+        # builds, which the barriers keep off as well as the OSM line.
+        self._road_lines_written: list[tuple[dict, list[tuple[float, float]]]] = []
         # One entry per forest spline written to vegetation.layer, with the
         # generator it carries (#308). Same reason as road_splines: only the
         # generator knows what reached the layer after merging and clipping.
@@ -411,6 +421,7 @@ class EnfusionProjectGenerator:
         self.roads_built = 0
         self.surface_assignments = {}
         self.road_splines = []
+        self._road_lines_written = []
         self.forest_splines = []
         self._reset_tree_state()
 
@@ -782,6 +793,14 @@ class EnfusionProjectGenerator:
         if powerlines_layer is not None:
             files["powerlines.layer"] = self._write_file(
                 layers_dir / "powerlines.layer", powerlines_layer,
+            )
+
+        # #389: barriers.layer exists only when a piece is laid, and it is
+        # planned before the forests: no tree grows inside a wall.
+        barriers_layer = self._generate_barriers_layer()
+        if barriers_layer is not None:
+            files["barriers.layer"] = self._write_file(
+                layers_dir / "barriers.layer", barriers_layer,
             )
 
         files["vegetation.layer"] = self._write_file(
@@ -1446,6 +1465,8 @@ class EnfusionProjectGenerator:
             chunks = self._chunk_polyline(simplified, max_pts=MAX_SPLINE_POINTS)
             if len(chunks) > 1:
                 chunked += 1
+            self._road_lines_written.append(
+                (road, [(float(p["x"]), float(p["z"])) for p in simplified]))
 
             road_name = road.get("name", "").replace('"', "'")
             prefab_name = validate_road_prefab(
@@ -2857,6 +2878,181 @@ class EnfusionProjectGenerator:
                 self._keep_clear(LineString(pts).buffer(RAIL_CLEARANCE_YARD_M))
         except Exception:  # noqa: BLE001 - the trees are planted all the same
             logger.warning("Could not keep the trees off the sidings", exc_info=True)
+
+    def _barrier_roads(self) -> list:
+        """``(LineString, half width)`` per road as built (#389), in terrain
+        metres: the carriageway is as wide as the generator builds it or as
+        OSM says, whichever is wider, as the trees reckon it (#308)."""
+        from shapely.geometry import LineString
+
+        def half(road: dict) -> float:
+            return max(
+                float(road.get("width_m") or 4.0),
+                float(road.get("built_width_m") or 0.0),
+            ) / 2.0
+
+        out = []
+        for road in (self.road_data or {}).get("roads") or []:
+            points = road.get("spline_points") or []
+            if len(points) < 2:
+                continue
+            local = self.transformer.transform_points(points)
+            coords = [(p["x"], p["z"]) for p in local]
+            if len(coords) < 2:
+                continue
+            out.append((LineString(coords), half(road)))
+        # The road as written is simplified and can run a metre off the OSM
+        # line on a bend (Lillehammer, Skoletorget): the built road follows
+        # the written spline, so a barrier keeps off that too.
+        for road, coords in self._road_lines_written:
+            if len(coords) >= 2:
+                out.append((LineString(coords), half(road)))
+        return out
+
+    def _barrier_keep_out(self) -> list:
+        """What a barrier never stands on (#389): the placed buildings'
+        footprints, standing water (not wetland), the railway beds and the
+        bridge decks, each grown by ``BARRIER_KEEP_OFF_M``."""
+        from shapely.geometry import shape
+
+        from config.barriers import BARRIER_KEEP_OFF_M
+
+        out = []
+        for building in (self.building_data or {}).get("buildings") or []:
+            if not building.get("enfusion_prefab") or not building.get("geometry"):
+                continue
+            try:
+                local = self._local_polygon(shape(building["geometry"]))
+            except Exception:  # noqa: BLE001 - one bad footprint costs nothing
+                local = None
+            if local is not None and not local.is_empty:
+                out.append(local.buffer(BARRIER_KEEP_OFF_M))
+        self._keep_clear_mapped_water()
+        out.extend(g for g in self._water_ground if id(g) not in self._wetland_ids)
+        if (self.rail_features or {}).get("features"):
+            try:
+                from services.railways import keep_clear_lines
+
+                for line, reach in keep_clear_lines(self.rail_features, self.transformer):
+                    out.append(line.buffer(reach))
+            except Exception:  # noqa: BLE001
+                logger.warning("Could not keep the barriers off the railways", exc_info=True)
+        if self.road_bridges:
+            from services.road_bridges import _footprint
+
+            out.extend(
+                _footprint(p).buffer(BARRIER_KEEP_OFF_M)
+                for p in self.road_bridges if p.height_a is not None
+            )
+        return out
+
+    def _generate_barriers_layer(self) -> Optional[str]:
+        """Fences, walls, retaining walls and guard rails along the OSM
+        barriers (#389, ``services.barriers``), or ``None`` when no piece is
+        laid. Each run is a PolylineShapeEntity with the vanilla wall
+        generator as a child and its pieces built inside it, the form
+        Workbench saves a built wall generator in."""
+        from services.barriers import plan_barriers
+
+        self.barrier_result = None
+        if not (self.barrier_features or {}).get("features") or self.transformer is None:
+            return None
+        heights = self._built_ground()[0]
+        if heights is None:
+            return None
+        try:
+            result = plan_barriers(
+                self.barrier_features, self.transformer, heights,
+                (self.terrain_width, self.terrain_depth),
+                roads=self._barrier_roads(), keep_out=self._barrier_keep_out(),
+                salt=self.map_name,
+            )
+        except Exception:  # noqa: BLE001 - barriers must never cost the map
+            logger.warning("Planning the barriers failed", exc_info=True)
+            self.barrier_result = {"failed": True, "runs": [], "stats": {}}
+            return None
+        self.barrier_result = result
+        runs = result["runs"]
+        if not runs:
+            return None
+        header = (
+            "// Barriers layer: fences, walls, retaining walls and guard rails along\n"
+            "// the OpenStreetMap barrier ways (services/barriers.py,\n"
+            "// config/barriers.py, issue #389). Each is a line with the vanilla wall\n"
+            "// generator as a child and its pieces built inside it, laid as the\n"
+            "// generator lays them; gaps where a road, path or gate crosses.\n"
+        )
+        blocks = []
+        for run in runs:
+            label = "".join(w.capitalize() for w in run.kind.split("_"))
+            name = self._namer.make_name(
+                label, properties={},
+                x_local=run.points[0][0], z_local=run.points[0][2],
+            ) if self._namer is not None else f"Barrier_{len(blocks)}"
+            blocks.append(self._barrier_block(name, run))
+            # #389: no tree stands in a wall or a fence.
+            try:
+                from shapely.geometry import LineString
+
+                from config.barriers import BARRIER_TREE_CLEARANCE_M
+
+                self._keep_clear(LineString([(p[0], p[2]) for p in run.points]).buffer(
+                    BARRIER_TREE_CLEARANCE_M))
+            except Exception:  # noqa: BLE001
+                logger.warning("Could not keep the trees off a barrier", exc_info=True)
+        return header + "\n".join(blocks) + "\n"
+
+    def _barrier_block(self, name: str, run) -> str:
+        """One barrier run as layer text (#389)."""
+        o = tuple(float(f"{v:.3f}") for v in run.points[0])
+        point_defs = "\n".join(
+            f"   ShapePoint sp_{j} {{\n"
+            f"    Position {x - o[0]:.3f} {y - o[1]:.3f} {z - o[2]:.3f}\n"
+            f"   }}"
+            for j, (x, y, z) in enumerate(run.points)
+        )
+        fam = run.family
+        children = []
+        for piece in run.pieces:
+            # Relative to the generator, which sits on the line's first
+            # point: the run's frame, printed against the rounded origin.
+            px = piece.x + run.points[0][0] - o[0]
+            py = piece.y + run.points[0][1] - o[1]
+            pz = piece.z + run.points[0][2] - o[2]
+            children.append(
+                f'    {piece.piece.cls} : "{{{piece.piece.guid}}}{piece.piece.path}" {{\n'
+                f"     coords {px:.3f} {py:.3f} {pz:.3f}\n"
+                f"     angles {piece.pitch:.3f} {piece.yaw:.3f} 0\n"
+                f"    }}"
+            )
+        return (
+            f"PolylineShapeEntity {name} {{ // osm way {run.osm_id} | {run.kind}\n"
+            f" coords {o[0]:.3f} {o[1]:.3f} {o[2]:.3f}\n"
+            f" Points {{\n{point_defs}\n }}\n"
+            f" {{\n"
+            f'  WallGeneratorEntity : "{{{fam.generator_guid}}}{fam.generator_path}" {{\n'
+            f"   coords 0.000 0.000 0.000\n"
+            f"   {{\n" + "\n".join(children) + "\n   }\n"
+            f"  }}\n"
+            f" }}\n"
+            f"}}"
+        )
+
+    def barriers_block(self) -> dict:
+        """The ``barriers`` block of the metadata and the import manifest."""
+        result = self.barrier_result or {}
+        stats = dict(result.get("stats") or {})
+        runs = result.get("runs") or []
+        families: dict[str, int] = {}
+        for run in runs:
+            families[run.family.key] = families.get(run.family.key, 0) + len(run.pieces)
+        return {
+            "failed": bool(result.get("failed")),
+            "runs": len(runs),
+            "pieces": sum(len(r.pieces) for r in runs),
+            "families": families,
+            "stats": stats,
+        }
 
     def _generate_powerlines_layer(self) -> Optional[str]:
         """Base-game poles and wires along the OSM power lines (#361,
