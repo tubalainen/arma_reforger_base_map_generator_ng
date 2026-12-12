@@ -107,19 +107,32 @@ BRIDGE_RAILING_PATH = "Prefabs/Structures/BuildingParts/Bridges/BridgeRailingMet
 BRIDGE_RAILING_GUID = "B57FC418BD5B7C63"
 BRIDGE_RAILING_CLASS = "GenericEntity"
 BRIDGE_RAILING_LENGTH_M = 2.208
-BRIDGE_RAILING_BOTTOM_M = 0.056
-# Where the _PillarSmall railing stands, read from the same measurement's
-# height traces (a 0.25 m grid across the deck, 1.57 m hits at one cell):
-# 4.5 m off the centre line on the Narrow decks, 6.0 m on the Wide one, on
-# the kerb, which is 0.11 m above the drive surface.
-BRIDGE_RAILING_OFFSET_M = {"narrow": 4.5, "wide": 6.0}
-BRIDGE_KERB_M = 0.11
+# #385 (owner, 2026-12-12: posts and tubes): the tubes alone read as loose
+# pipes, so they stand between BridgeRailingConcrete_01_pole_small posts as
+# on the _PillarSmall decks. Measured 2026-12-12: GenericEntity, box
+# x/z -0.1..0.1, y -0.292..1.448, ABSOLUTE Y. The _PillarSmall decks build
+# their railing of BridgeRailingConcrete_01_small_railing children (that
+# post with this tube as its own child, the tube's middle 1.199 m behind
+# the post along -X) 2.4 m apart, plus one bare post 1.0 m in from the
+# deck's start; we lay the same post and tube as two entities.
+BRIDGE_RAILING_POST_PATH = "Prefabs/Structures/BuildingParts/Bridges/BridgeRailingConcrete_01_pole_small.et"
+BRIDGE_RAILING_POST_GUID = "A4A57B0565E0D567"
+BRIDGE_RAILING_POST_CLASS = "GenericEntity"
+BRIDGE_RAILING_POST_PITCH_M = 2.4
+BRIDGE_RAILING_END_INSET_M = 1.0
+# Where those children stand on the _PillarSmall decks, from the deck's
+# origin: 4.52-4.57 m off the centre line on the Narrow decks, 6.05-6.09 m
+# on the Wide one, post and tube both 0.12 m above the drive surface (the
+# kerb top is 0.11; the post's foot sinks into it, the tube clears it).
+BRIDGE_RAILING_OFFSET_M = {"narrow": 4.55, "wide": 6.065}
+BRIDGE_RAILING_Y_M = 0.12
 # Two decks overlapping at an angle are a junction when their surfaces lie
 # within this of each other where they meet (layered BRIDGE_LAYER_M apart,
 # or seated on one road); further apart one passes over the other.
 BRIDGE_JUNCTION_GAP_M = 1.0
-# A railing piece is left out where it comes nearer than this to the other
-# deck's footprint: the road joining there drives through the gap.
+# A tube, with the posts at its two ends, is left out where it comes nearer
+# than this to the other deck's footprint: the road joining there drives
+# through the gap. A post stands only at the end of a tube that is laid.
 BRIDGE_RAILING_GAP_CLEAR_M = 0.5
 
 

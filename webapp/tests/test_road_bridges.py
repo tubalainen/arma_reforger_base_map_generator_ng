@@ -38,12 +38,16 @@ from config.bridges import (
     BRIDGE_DECKS,
     BRIDGE_PILLAR_NARROW,
     BRIDGE_PILLAR_WIDE,
-    BRIDGE_KERB_M,
     BRIDGE_RAIL_CLEARANCE_M,
-    BRIDGE_RAILING_BOTTOM_M,
     BRIDGE_RAILING_CLASS,
     BRIDGE_RAILING_GUID,
+    BRIDGE_RAILING_LENGTH_M,
     BRIDGE_RAILING_OFFSET_M,
+    BRIDGE_RAILING_PATH,
+    BRIDGE_RAILING_POST_CLASS,
+    BRIDGE_RAILING_POST_GUID,
+    BRIDGE_RAILING_POST_PATH,
+    BRIDGE_RAILING_Y_M,
     BRIDGE_RAMP_GRADE,
     BRIDGE_ROAD_BELOW_DECK_M,
 )
@@ -338,31 +342,89 @@ class TestJunctionRailings:
         # keeps its own railing.
         assert sum(p["path"] == BRIDGE_DECK_NARROW_26.path for p in spans) == 1
 
-    def test_the_railing_is_laid_again_except_across_the_joining_road(self):
-        main, slip = self._meeting()
-        pieces, stats = place_bridges([main, slip], _FlatGround(0.0))
+    @staticmethod
+    def _split(pieces):
         rails = [p for p in pieces if p["role"] == "railing"]
-        assert rails and stats["railings"] == len(rails)                  # presence
-        assert stats["railings_left_out"] > 0
-        assert all(p["cls"] == BRIDGE_RAILING_CLASS and p["guid"] == BRIDGE_RAILING_GUID
-                   for p in rails)
-        # None stands on either road where it runs onto the other deck: the
-        # carriageway of each, past the other's edge, is clear.
+        tubes = [p for p in rails if p["path"] == BRIDGE_RAILING_PATH]
+        posts = [p for p in rails if p["path"] == BRIDGE_RAILING_POST_PATH]
+        assert len(tubes) + len(posts) == len(rails)
+        return tubes, posts
+
+    @staticmethod
+    def _lanes(main, slip):
+        """Each road's carriageway where it runs onto the other deck."""
+        out = []
         for road, other in ((slip, main), (main, slip)):
             lane = shapely.LineString(road.joints).buffer(3.75, cap_style=2).intersection(
                 shapely.LineString(other.joints).buffer(other.half_width_m + 1.0, cap_style=2))
             assert lane.area > 1.0
-            for p in rails:
+            out.append(lane)
+        return out
+
+    def test_the_railing_is_laid_again_except_across_the_joining_road(self):
+        main, slip = self._meeting()
+        pieces, stats = place_bridges([main, slip], _FlatGround(0.0))
+        tubes, posts = self._split(pieces)
+        assert tubes and posts and stats["railings"] == len(tubes)        # presence
+        assert stats["railings_left_out"] > 0
+        assert all(p["cls"] == BRIDGE_RAILING_CLASS and p["guid"] == BRIDGE_RAILING_GUID
+                   for p in tubes)
+        assert all(p["cls"] == BRIDGE_RAILING_POST_CLASS and p["guid"] == BRIDGE_RAILING_POST_GUID
+                   for p in posts)
+        # Neither a tube nor a post stands on either road where it runs onto
+        # the other deck.
+        for lane in self._lanes(main, slip):
+            for p in tubes + posts:
                 assert not lane.contains(shapely.Point(p["x"], p["z"])), p
-        # Each piece stands on the kerb, at the railing's measured offset.
+
+    def test_posts_and_tubes_stand_on_the_kerb(self):
+        main, slip = self._meeting()
+        pieces, _ = place_bridges([main, slip], _FlatGround(0.0))
+        tubes, posts = self._split(pieces)
+        assert tubes and posts                                             # presence
         off = BRIDGE_RAILING_OFFSET_M["narrow"]
-        for p in rails:
+        for p in tubes + posts:
             at = shapely.Point(p["x"], p["z"])
             owner = [q for q in (main, slip)
                      if abs(shapely.LineString(q.joints).distance(at) - off) < 0.05]
             assert owner, p
-            assert any(p["y"] - q.height_a == pytest.approx(
-                BRIDGE_KERB_M - BRIDGE_RAILING_BOTTOM_M, abs=0.01) for q in owner)
+            assert any(p["y"] - q.height_a == pytest.approx(BRIDGE_RAILING_Y_M, abs=0.01)
+                       for q in owner), p
+
+    def test_a_post_closes_each_end_of_every_tube(self):
+        main, slip = self._meeting()
+        pieces, _ = place_bridges([main, slip], _FlatGround(0.0))
+        tubes, posts = self._split(pieces)
+        assert tubes and posts                                             # presence
+        half = BRIDGE_RAILING_LENGTH_M / 2.0
+
+        def near(a, b):
+            return math.hypot(a["x"] - b["x"], a["z"] - b["z"])
+
+        for t in tubes:
+            # Two posts, one at each end: about half a tube away, on either side.
+            ends = [p for p in posts if abs(near(t, p) - half) < 0.25]
+            assert len(ends) == 2, t
+            assert near(*ends) == pytest.approx(2 * near(t, ends[0]), abs=0.05)
+        # No post stands alone: each closes a tube laid beside it.
+        for p in posts:
+            assert any(abs(near(t, p) - half) < 0.25 for t in tubes), p
+
+    def test_the_opening_is_closed_by_posts(self):
+        """Each run that stops at the joining road ends on a post, not a
+        bare tube end, and that post is out of the carriageway."""
+        main, slip = self._meeting()
+        pieces, stats = place_bridges([main, slip], _FlatGround(0.0))
+        tubes, posts = self._split(pieces)
+        assert stats["railings_left_out"] > 0                              # presence
+        lanes = shapely.unary_union(self._lanes(main, slip))
+        # The tube nearest each road's opening ends on a post nearer still.
+        for lane in self._lanes(main, slip):
+            t = min(tubes, key=lambda p: lane.distance(shapely.Point(p["x"], p["z"])))
+            p = min(posts, key=lambda p: lane.distance(shapely.Point(p["x"], p["z"])))
+            assert lane.distance(shapely.Point(p["x"], p["z"])) < lane.distance(
+                shapely.Point(t["x"], t["z"]))
+            assert not lanes.contains(shapely.Point(p["x"], p["z"]))
 
     def test_a_deck_passing_over_another_keeps_its_railings(self):
         main, slip = self._meeting(dy=-6.0)

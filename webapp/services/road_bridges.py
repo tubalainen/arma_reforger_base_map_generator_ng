@@ -55,14 +55,17 @@ from config.bridges import (
     BridgeDeck,
     BRIDGE_DECK_DEPTH_M,
     BRIDGE_JUNCTION_GAP_M,
-    BRIDGE_KERB_M,
-    BRIDGE_RAILING_BOTTOM_M,
     BRIDGE_RAILING_CLASS,
+    BRIDGE_RAILING_END_INSET_M,
     BRIDGE_RAILING_GAP_CLEAR_M,
     BRIDGE_RAILING_GUID,
-    BRIDGE_RAILING_LENGTH_M,
     BRIDGE_RAILING_OFFSET_M,
     BRIDGE_RAILING_PATH,
+    BRIDGE_RAILING_POST_CLASS,
+    BRIDGE_RAILING_POST_GUID,
+    BRIDGE_RAILING_POST_PATH,
+    BRIDGE_RAILING_POST_PITCH_M,
+    BRIDGE_RAILING_Y_M,
     BRIDGE_GROUND_UNDER_DECK_M,
     BRIDGE_LAYER_M,
     BRIDGE_DECK_NARROW_13,
@@ -990,10 +993,15 @@ def _deck_junctions(plans: list[BridgePlan]) -> dict[int, list]:
 
 
 def _railings(plan: BridgePlan, k: int, deck: BridgeDeck, ys, others: list) -> tuple[list[dict], int]:
-    """BridgeRailingMetal_01 pieces along both edges of span ``k``, laid
-    where its own railing stood (a ``_Base`` span has none), except the
-    pieces that come within ``BRIDGE_RAILING_GAP_CLEAR_M`` of a deck
-    joining it: the road drives through there. Returns (pieces, left out)."""
+    """The railing of span ``k`` laid again (a ``_Base`` span has none) as
+    the ``_PillarSmall`` decks build theirs: BridgeRailingConcrete_01_pole_small
+    posts about ``BRIDGE_RAILING_POST_PITCH_M`` apart along both edges, the
+    first and last ``BRIDGE_RAILING_END_INSET_M`` in from the span's ends,
+    and a BridgeRailingMetal_01 tube between each two. A tube that comes
+    within ``BRIDGE_RAILING_GAP_CLEAR_M`` of a deck joining it is left out:
+    the road drives through there. A post stands only at the end of a tube
+    that is laid, so every run is closed by a post at both ends and none
+    stands in the opening. Returns (posts and tubes, tubes left out)."""
     from shapely.geometry import LineString
 
     (x0, z0), (x1, z1) = plan.joints[k], plan.joints[k + 1]
@@ -1003,29 +1011,37 @@ def _railings(plan: BridgePlan, k: int, deck: BridgeDeck, ys, others: list) -> t
     off = BRIDGE_RAILING_OFFSET_M["wide" if plan.wide else "narrow"]
     yaw = math.degrees(math.atan2(-dz, dx))
     roll = -math.degrees(math.atan2(dy, horizontal))
-    n = int((deck.length_m - 1.0) // BRIDGE_RAILING_LENGTH_M)
-    start = (deck.length_m - n * BRIDGE_RAILING_LENGTH_M) / 2.0
+    run = deck.length_m - 2.0 * BRIDGE_RAILING_END_INSET_M
+    n = max(1, round(run / BRIDGE_RAILING_POST_PITCH_M))
+    stations = [(BRIDGE_RAILING_END_INSET_M + run * j / n) / deck.length_m for j in range(n + 1)]
+
+    def at(t, nx, nz, path, guid, cls):
+        return {
+            "path": path, "guid": guid, "cls": cls, "role": "railing",
+            "x": float(x0 + dx * t + nx),
+            "y": float(ys[k]) + dy * t + BRIDGE_RAILING_Y_M,
+            "z": float(z0 + dz * t + nz),
+            "pitch": 0.0, "yaw": yaw, "roll": roll,
+        }
+
     out, dropped = [], 0
     for side in (-1.0, 1.0):
         nx, nz = -uz * side * off, ux * side * off
+        points = [(x0 + dx * t + nx, z0 + dz * t + nz) for t in stations]
+        laid = []
         for i in range(n):
-            t0 = (start + i * BRIDGE_RAILING_LENGTH_M) / deck.length_m
-            t1 = t0 + BRIDGE_RAILING_LENGTH_M / deck.length_m
-            tc = (t0 + t1) / 2.0
-            a = (x0 + dx * t0 + nx, z0 + dz * t0 + nz)
-            b = (x0 + dx * t1 + nx, z0 + dz * t1 + nz)
-            piece = LineString([a, b])
-            if any(piece.distance(o) < BRIDGE_RAILING_GAP_CLEAR_M for o in others):
+            tube = LineString([points[i], points[i + 1]])
+            clear = not any(tube.distance(o) < BRIDGE_RAILING_GAP_CLEAR_M for o in others)
+            laid.append(clear)
+            if clear:
+                out.append(at((stations[i] + stations[i + 1]) / 2.0, nx, nz,
+                              BRIDGE_RAILING_PATH, BRIDGE_RAILING_GUID, BRIDGE_RAILING_CLASS))
+            else:
                 dropped += 1
-                continue
-            out.append({
-                "path": BRIDGE_RAILING_PATH, "guid": BRIDGE_RAILING_GUID,
-                "cls": BRIDGE_RAILING_CLASS, "role": "railing",
-                "x": float(x0 + dx * tc + nx),
-                "y": float(ys[k]) + dy * tc + BRIDGE_KERB_M - BRIDGE_RAILING_BOTTOM_M,
-                "z": float(z0 + dz * tc + nz),
-                "pitch": 0.0, "yaw": yaw, "roll": roll,
-            })
+        for j, t in enumerate(stations):
+            if (j > 0 and laid[j - 1]) or (j < n and laid[j]):
+                out.append(at(t, nx, nz, BRIDGE_RAILING_POST_PATH, BRIDGE_RAILING_POST_GUID,
+                              BRIDGE_RAILING_POST_CLASS))
     return out, dropped
 
 
@@ -1074,7 +1090,7 @@ def place_bridges(plans: list[BridgePlan], ground) -> tuple[list[dict], dict]:
             if others:
                 rails, dropped = _railings(plan, k, deck, ys, others)
                 out.extend(rails)
-                stats["railings"] += len(rails)
+                stats["railings"] += sum(p["path"] == BRIDGE_RAILING_PATH for p in rails)
                 stats["railings_left_out"] += dropped
         for end, y in ((plan.joints[0], ys[0]), (plan.joints[-1], ys[-1])):
             g = float(np.asarray(ground.at(np.array([end[0]]), np.array([end[1]])))[0])

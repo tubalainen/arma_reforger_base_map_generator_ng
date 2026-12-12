@@ -242,6 +242,7 @@ def collect_config_references() -> dict[str, str | None]:
         add(piece.path, piece.guid)
     # #385: the railing laid again where two decks meet.
     add(bridges.BRIDGE_RAILING_PATH, bridges.BRIDGE_RAILING_GUID)
+    add(bridges.BRIDGE_RAILING_POST_PATH, bridges.BRIDGE_RAILING_POST_GUID)
 
     # Forest generators (#308): every catalogued file with its GUID, and
     # every path a forest type maps to, which must be one of them.
