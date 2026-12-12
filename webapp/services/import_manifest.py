@@ -406,6 +406,8 @@ def build_import_manifest(
         # #389: the fences, walls and guard rails laid (base game), each a
         # line with its wall generator and its pieces built.
         "barriers": metadata.get("barriers") or {"detected": False},
+        # #390: runways and taxiways built, masts, towers and boulders placed.
+        "landmarks": metadata.get("landmarks") or {"detected": False},
         # #375: the road bridges' decks, and the ground cut under them.
         "road_bridges": _road_bridges(metadata.get("bridges")),
     }

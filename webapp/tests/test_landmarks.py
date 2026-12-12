@@ -293,3 +293,54 @@ class TestLayer:
         assert gen._generate_landmarks_layer() is None
         assert gen.landmark_stats == {"skipped_tower_type": 1}
         assert _generator(transformer, None)._generate_landmarks_layer() is None
+
+
+# ---------------------------------------------------------------------------
+# What the user is told
+# ---------------------------------------------------------------------------
+
+class TestReported:
+    def _guide(self, tmp_path, landmarks):
+        from services.setup_guide_generator import SetupGuideGenerator
+
+        metadata = {
+            "heightmap": {"dimensions": f"{N}x{N}", "grid_cell_size_m": CELL},
+            "elevation": {"min_elevation_m": 0, "max_elevation_m": 100},
+            "degraded_run": [],
+            "roads": {"total_segments": 3, "by_surface": {"concrete": 3}},
+        }
+        if landmarks is not None:
+            metadata["landmarks"] = landmarks
+        return SetupGuideGenerator("T", metadata).generate(tmp_path).read_text(encoding="utf-8")
+
+    def test_guide_names_what_was_placed(self, tmp_path):
+        text = self._guide(tmp_path, {
+            "aeroways": {"runway": 1, "taxiway": 35, "unpaved": 2},
+            "placed": {"TransmitterTower_01_small": 4, "Granite_Boulder_02": 1},
+            "left_out": {"skipped_tower_type": 3},
+        })
+        assert "Airfields, masts and boulders" in text
+        assert "**1** runway and **35** taxiway" in text
+        assert "4 `TransmitterTower_01_small`" in text
+        assert "3 (skipped tower type)" in text
+
+    def test_guide_is_unchanged_without_them(self, tmp_path):
+        assert "Airfields, masts and boulders" not in self._guide(tmp_path, None)
+        assert "Airfields, masts and boulders" not in self._guide(
+            tmp_path, {"aeroways": {}, "placed": {}, "left_out": {"off_terrain": 2}})
+
+    def test_block_and_log_line(self):
+        from types import SimpleNamespace
+
+        from services.map_generator import landmarks_block, landmarks_log
+
+        block = landmarks_block(
+            SimpleNamespace(aeroway_stats={"runway": 1}),
+            SimpleNamespace(landmark_counts={"Granite_Boulder_01": 2},
+                            landmark_stats={"on_taken_ground": 1}),
+        )
+        assert block == {"aeroways": {"runway": 1}, "placed": {"Granite_Boulder_01": 2},
+                         "left_out": {"on_taken_ground": 1}}
+        assert landmarks_log(block) == (
+            "Masts, towers and boulders: 2 placed (Granite_Boulder_01: 2); 1 left out")
+        assert landmarks_log({"placed": {}}) is None
