@@ -6,7 +6,7 @@ Two causes, both tested here with populated input and a control:
   50 m ceiling of the topology-preserving simplify it still had more than
   MAX_SPLINE_POINTS_NATURAL points, so it fell to uniform decimation. That
   ring cut across itself, ``_ensure_simple_ring`` gave up, and the forest was
-  skipped ("fewer than 3 in-bounds points after clipping").
+  skipped (then logged as "fewer than 3 in-bounds points after clipping").
 * ``normalize_polygons`` unioned touching forests of every type, so scrub
   against a conifer wood became conifer forest.
 """
@@ -139,3 +139,77 @@ class TestForestTypesStayApart:
         kinds = sorted(f.get("forest_type") for f in gen.forest_splines)
         assert len(gen.forest_splines) == 2, kinds
         assert "scrub" in kinds and "coniferous" in kinds
+
+
+class TestSkipLogTellsOutsideFromLost:
+    """A forest beyond the map edge is harmless; one that reaches the map
+    and yields no spline is lost. The log must never mix them up (#398:
+    the lost forest hid behind a line that read like the harmless case)."""
+
+    INSIDE = _ring(0.1, 0.1, 0.3, 0.3)
+    OUTSIDE = _ring(0.6, 0.6, 0.7, 0.7)  # past the 512 m terrain
+
+    def _run(self, tmp_path, caplog, forests):
+        import logging
+        caplog.set_level(logging.INFO, logger="services.enfusion_project_generator")
+        gen, _ = _generate(
+            tmp_path, forest=[_poly(r, leaf_type="needleleaved") for r in forests],
+            obstacles=False, dims=DIMS,
+        )
+        lines = [r.getMessage() for r in caplog.records
+                 if r.getMessage().startswith("ForestArea:")]
+        return gen, lines
+
+    def test_outside_forest_is_counted_as_outside(self, tmp_path, caplog):
+        gen, lines = self._run(tmp_path, caplog, [self.INSIDE, self.OUTSIDE])
+        assert len(_forest_splines(gen)) == 1
+        assert any("1 polygon(s) lie wholly outside the terrain" in m for m in lines), lines
+        assert not any("dropped" in m for m in lines), lines
+
+    def test_lost_forest_is_reported_as_dropped(self, tmp_path, caplog, monkeypatch):
+        # Force the #398 failure: the in-map forest's ring cannot be made
+        # simple. It must be reported as dropped, not as outside the map.
+        monkeypatch.setattr(
+            EnfusionProjectGenerator, "_ensure_simple_ring",
+            staticmethod(lambda pts: None),
+        )
+        gen, lines = self._run(tmp_path, caplog, [self.INSIDE])
+        assert not _forest_splines(gen)
+        dropped = [r for r in caplog.records
+                   if "dropped 1 polygon(s) that reach the terrain" in r.getMessage()]
+        assert dropped, lines
+        import logging
+        assert dropped[0].levelno == logging.WARNING
+        assert not any("outside the terrain" in m for m in lines), lines
+
+    def test_failed_clip_of_an_in_map_ring_is_dropped(self, tmp_path, caplog, monkeypatch):
+        # The clip itself comes back empty for a ring that does cover the
+        # map: that is a loss too, never "outside".
+        monkeypatch.setattr(
+            EnfusionProjectGenerator, "_clip_ring_to_terrain",
+            lambda self, pts: [],
+        )
+        gen, lines = self._run(tmp_path, caplog, [self.INSIDE])
+        assert not _forest_splines(gen)
+        assert any("dropped 1 polygon(s)" in m for m in lines), lines
+        assert not any("outside the terrain" in m for m in lines), lines
+
+
+class TestRingMissesTerrain:
+    def _gen(self):
+        g = EnfusionProjectGenerator.__new__(EnfusionProjectGenerator)
+        g.terrain_width = g.terrain_depth = SIZE_M
+        return g
+
+    @pytest.mark.parametrize("ring, outside", [
+        ((600, 600, 700, 700), True),      # beyond the north-east corner
+        ((-300, 100, -10, 200), True),     # west of the map
+        ((100, 100, 200, 200), False),     # inside
+        ((-100, -100, 50, 50), False),     # across the corner
+        ((-100, -100, 900, 900), False),   # encloses the map
+    ])
+    def test_overlap(self, ring, outside):
+        x0, z0, x1, z1 = ring
+        pts = [{"x": x, "y": 0.0, "z": z}
+               for x, z in ((x0, z0), (x1, z0), (x1, z1), (x0, z1))]
+        assert self._gen()._ring_misses_terrain(pts) is outside

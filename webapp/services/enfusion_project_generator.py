@@ -3490,6 +3490,7 @@ class EnfusionProjectGenerator:
             return empty_message
 
         entities: list[str] = []
+        skipped_outside = 0
         skipped_clipped = 0
         skipped_filtered = 0
 
@@ -3524,8 +3525,10 @@ class EnfusionProjectGenerator:
 
             feature_props = feature.get("properties", {}) or {}
             for ring, holes in zip(exterior_rings, ring_holes):
+                outcome: dict = {}
                 pieces = self._closed_spline_entities_from_ring(
                     ring, entity_prefix, len(entities),
+                    outcome=outcome,
                     child_prefab=child_prefab,
                     naming_kind=naming_kind,
                     feature_properties=feature_props,
@@ -3533,14 +3536,25 @@ class EnfusionProjectGenerator:
                     holes=holes,
                 )
                 if not pieces:
-                    skipped_clipped += 1
+                    if outcome.get("outside"):
+                        skipped_outside += 1
+                    else:
+                        skipped_clipped += 1
                     continue
                 entities.extend(pieces)
 
-        if skipped_clipped:
+        if skipped_outside:
             logger.info(
-                f"{entity_prefix}: skipped {skipped_clipped} polygon(s) — "
-                f"fewer than 3 in-bounds points after clipping"
+                f"{entity_prefix}: {skipped_outside} polygon(s) lie wholly "
+                f"outside the terrain"
+            )
+        # A polygon that reaches the terrain but yields no spline is lost
+        # from the map (#398): that is a warning, never folded in with the
+        # harmless out-of-map ones above.
+        if skipped_clipped:
+            logger.warning(
+                f"{entity_prefix}: dropped {skipped_clipped} polygon(s) that "
+                f"reach the terrain but could not be made into a valid spline"
             )
         if skipped_filtered:
             logger.info(
@@ -3846,6 +3860,7 @@ class EnfusionProjectGenerator:
         feature_properties: Optional[dict] = None,
         ring_buffer_m: float = 0.0,
         holes: Optional[list] = None,
+        outcome: Optional[dict] = None,
     ) -> list[str]:
         """
         Project a single GeoJSON ring (list of [lon, lat] pairs) to one or more
@@ -3875,6 +3890,10 @@ class EnfusionProjectGenerator:
 
         ``holes``: the polygon's interior rings as [lon, lat] lists. Used
         only to keep planted trees out of a clearing.
+
+        ``outcome``: when given, ``outcome["outside"]`` is set True if the
+        ring lies wholly outside the terrain, so the caller can tell that
+        harmless case from a ring that reached the map and was lost.
         """
         if len(ring) < 3:
             return []
@@ -3899,6 +3918,8 @@ class EnfusionProjectGenerator:
                 return []
 
         pieces = self._clip_ring_to_terrain(local_points)
+        if not pieces and outcome is not None:
+            outcome["outside"] = self._ring_misses_terrain(local_points)
 
         holes_local: list[list[tuple[float, float]]] = []
         if holes and naming_kind in ("Forest", "Lake") and pieces:
@@ -3979,6 +4000,24 @@ class EnfusionProjectGenerator:
         except Exception:  # pragma: no cover - defensive
             logger.warning("Lake ring buffer failed; emitting unbuffered ring")
             return local_points
+
+    def _ring_misses_terrain(self, local_points: list[dict]) -> bool:
+        """True when the ring does not overlap the terrain rectangle at all
+        (a forest beyond the map edge that the padded WGS84 pre-clip let
+        through). A clip that fails on a ring that does overlap is a loss,
+        and is reported as one."""
+        try:
+            from shapely.geometry import Polygon, box
+            from shapely.validation import make_valid
+        except ImportError:  # pragma: no cover - shapely is a hard dep
+            return False
+        if len(local_points) < 3:
+            return False
+        poly = Polygon([(p["x"], p["z"]) for p in local_points])
+        if not poly.is_valid:
+            poly = make_valid(poly)
+        terrain = box(0.0, 0.0, self.terrain_width, self.terrain_depth)
+        return not poly.intersects(terrain) or poly.intersection(terrain).area == 0
 
     def _clip_ring_to_terrain(
         self, local_points: list[dict]
