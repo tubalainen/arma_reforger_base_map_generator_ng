@@ -124,6 +124,12 @@ class TestTheBand:
                           (maxx, midz), (maxx, maxz), (minx, maxz), (minx, minz)])
         assert not spiked.is_valid
         assert len(_band(forest=spiked).shrubs) > 0
+        # The generator makes the outline valid before it calls the band:
+        # a valid GeometryCollection.
+        import shapely
+        made_valid = shapely.make_valid(spiked)
+        assert made_valid.geom_type == "GeometryCollection" and made_valid.is_valid
+        assert len(_band(forest=made_valid).shrubs) > 0
 
     def test_nothing_for_nothing(self):
         assert len(_band(forest=Polygon()).shrubs) == 0
