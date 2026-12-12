@@ -222,7 +222,8 @@ class TestSwedishPath:
         # Buildings come from Lantmäteriet (#397): a dead Overpass costs the
         # OSM-only categories, roads plus trees, railways and power (#395, L8).
         assert _keys(job) == {"roads_unavailable", "trees_unavailable", "railways_unavailable", "power_unavailable",
-                              "barriers_unavailable"}
+                              "barriers_unavailable", "aeroways_unavailable",
+                              "landmarks_unavailable"}
         assert job.feature_sources["buildings"] == "Lantmäteriet Byggnader"
 
     @pytest.mark.asyncio
@@ -240,7 +241,8 @@ class TestSwedishPath:
         assert result["buildings"]["features"] == []
         assert _keys(job) == {"roads_unavailable", "buildings_unavailable",
                               "buildings_lm_unavailable", "trees_unavailable", "railways_unavailable", "power_unavailable",
-                              "barriers_unavailable"}
+                              "barriers_unavailable", "aeroways_unavailable",
+                              "landmarks_unavailable"}
 
     @pytest.mark.asyncio
     async def test_dead_byggnader_falls_back_to_osm_buildings(
@@ -273,7 +275,8 @@ class TestSwedishPath:
         assert result["roads"]["features"] == []
         # Buildings: Lantmäteriet (#397); the rest of the OSM query (#395, L8).
         assert _keys(job) == {"roads_unavailable", "trees_unavailable", "railways_unavailable", "power_unavailable",
-                              "barriers_unavailable"}
+                              "barriers_unavailable", "aeroways_unavailable",
+                              "landmarks_unavailable"}
 
     @pytest.mark.asyncio
     async def test_clean_swedish_job_has_no_flag(self, overpass, lantmateriet_ok, tmp_path):

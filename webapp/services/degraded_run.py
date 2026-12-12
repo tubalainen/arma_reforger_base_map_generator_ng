@@ -114,6 +114,17 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "rails failed, so none were laid. The area itself may well have them. "
         "Regenerate to try again.",
     ),
+    "aeroways_unavailable": (
+        "Runways and taxiways could not be downloaded — regenerate",
+        "The OpenStreetMap query for runways and taxiways failed, so none "
+        "were built. The area itself may well have an airfield. Regenerate "
+        "to try again.",
+    ),
+    "landmarks_unavailable": (
+        "Masts, towers and boulders could not be downloaded — regenerate",
+        "The OpenStreetMap query for masts, towers and boulders failed, so "
+        "none were placed. Regenerate to try again.",
+    ),
     "satellite_not_reprojected": (
         "Satellite image may be offset from the terrain — regenerate",
         "The satellite image could not be warped onto the terrain grid, so it "
@@ -242,7 +253,7 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
 # and went without one until #395 (audit L8).
 FEATURE_CATEGORIES = (
     "roads", "buildings", "water", "forests", "land_use",
-    "trees", "railways", "power", "barriers",
+    "trees", "railways", "power", "barriers", "aeroways", "landmarks",
 )
 
 
@@ -294,8 +305,10 @@ CATEGORY_TOGGLE = {
     # Railways have no toggle: the bed is always laid (#355).
     "railways": "railways",
     "power": "power_lines",
-    # Barriers have no toggle (#389): always requested.
+    # Barriers, aeroways and landmarks have no toggle (#389, #390): always requested.
     "barriers": "barriers",
+    "aeroways": "aeroways",
+    "landmarks": "landmarks",
 }
 
 

@@ -177,17 +177,25 @@ class TestOsmCategoryFailure:
         await osm_service.fetch_all_features(BBOX, job, "SE")
 
         flagged = {"roads", "buildings", "water", "forests", "land_use",
-                   "trees", "railways", "power", "barriers"}
+                   "trees", "railways", "power", "barriers", "aeroways", "landmarks"}
         assert job.osm_unfetched == flagged
         assert _keys(job) == {f"{c}_unavailable" for c in flagged}
 
     @pytest.mark.asyncio
-    async def test_failed_barrier_fetch_reaches_the_results_box(self, overpass, tmp_path):
-        """#389 is fetched with the rest; a dead barriers query alone must be
-        named in what the results panel renders (job.degraded) and in the
-        metadata the panel falls back to, not only in osm_unfetched."""
+    @pytest.mark.parametrize("category,title", [
+        ("barriers", "Fences and walls could not be downloaded"),
+        ("aeroways", "Runways and taxiways could not be downloaded"),
+        ("landmarks", "Masts, towers and boulders could not be downloaded"),
+    ])
+    async def test_failed_untoggled_category_reaches_the_results_box(
+        self, overpass, category, title
+    ):
+        """Barriers (#389), aeroways and landmarks (#390) are fetched with the
+        rest and have no toggle; a dead query for one alone must be named in
+        what the results panel renders (job.degraded) and in the metadata the
+        panel falls back to, not only in osm_unfetched."""
         def answer(query_type):
-            if query_type == "all features" or "barriers" in query_type:
+            if query_type == "all features" or query_type == category:
                 return None
             return {"elements": []}
 
@@ -196,16 +204,16 @@ class TestOsmCategoryFailure:
 
         await osm_service.fetch_all_features(BBOX, job, "SE")
 
-        assert job.osm_unfetched == {"barriers"}
+        assert job.osm_unfetched == {category}
         shown = {d["key"]: d for d in job.to_dict()["degraded"]}
-        assert set(shown) == {"barriers_unavailable"}
-        assert shown["barriers_unavailable"]["title"].startswith("Fences and walls could not be downloaded")
+        assert set(shown) == {f"{category}_unavailable"}
+        assert shown[f"{category}_unavailable"]["title"].startswith(title)
 
         from services.map_generator import build_metadata
         metadata = build_metadata(**_metadata_kwargs(), degradations=job.degradations,
                                   osm_unfetched=job.osm_unfetched)
-        assert [d["key"] for d in metadata["degraded_run"]] == ["barriers_unavailable"]
-        assert metadata["osm_unfetched"] == ["barriers"]
+        assert [d["key"] for d in metadata["degraded_run"]] == [f"{category}_unavailable"]
+        assert metadata["osm_unfetched"] == [category]
 
     @pytest.mark.asyncio
     async def test_power_switched_off_is_not_flagged_but_still_unfetched(self, overpass):
