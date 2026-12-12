@@ -467,12 +467,25 @@ def under_a_deck(plans: list[BridgePlan], x: float, z: float, margin_m: float = 
     """Whether (x, z) lies under a seated deck (its footprint + ``margin_m``)."""
     from shapely.geometry import LineString, Point
 
+    x, z = float(x), float(z)
     for plan in plans:
         if plan.height_a is None:
             continue
-        # Flat ends: a pipe beyond the deck's end is not under it.
-        foot = LineString(plan.joints).buffer(plan.half_width_m + margin_m, cap_style=2)
-        if foot.contains(Point(float(x), float(z))):
+        # #393: the footprint is built once per deck, not once per pipe and
+        # deck (4 883 pipes on Lillehammer). Cached against the joints array,
+        # which is only ever replaced, never written in place.
+        cached = plan.__dict__.get("_under_foot")
+        if cached is not None and cached[0] is plan.joints and cached[1] == margin_m:
+            foot, bounds = cached[2], cached[3]
+        else:
+            # Flat ends: a pipe beyond the deck's end is not under it.
+            foot = LineString(plan.joints).buffer(plan.half_width_m + margin_m, cap_style=2)
+            bounds = foot.bounds
+            plan.__dict__["_under_foot"] = (plan.joints, margin_m, foot, bounds)
+        # A point outside the footprint's box is outside the footprint.
+        if not (bounds[0] <= x <= bounds[2] and bounds[1] <= z <= bounds[3]):
+            continue
+        if foot.contains(Point(x, z)):
             return True
     return False
 
@@ -884,6 +897,35 @@ def _deck_at(plans: list[BridgePlan], x: float, z: float, y: Optional[float], ow
     return None, None
 
 
+def _plans_near(plans: list[BridgePlan], points: list[dict]) -> list[BridgePlan]:
+    """The seated plans whose deck could hold a point on the polyline
+    through ``points``, in their order: a deck holds (x, z) only within
+    ``half_width_m`` of its joints, so its joints' box grown by that (and a
+    metre to spare) must overlap the polyline's box (#393)."""
+    xs = [p["x"] for p in points]
+    zs = [p["z"] for p in points]
+    x0, x1, z0, z1 = min(xs), max(xs), min(zs), max(zs)
+    near = []
+    for plan in plans:
+        if plan.height_a is None:
+            continue
+        # Cached on the plan against its joints array, which is only ever
+        # replaced (twins parted, spans offset), never written in place.
+        cached = plan.__dict__.get("_near_box")
+        if cached is not None and cached[0] is plan.joints:
+            box = cached[1]
+        else:
+            j = np.asarray(plan.joints, dtype=np.float64)
+            grow = plan.half_width_m + 1.0
+            box = (float(j[:, 0].min()) - grow, float(j[:, 0].max()) + grow,
+                   float(j[:, 1].min()) - grow, float(j[:, 1].max()) + grow)
+            plan.__dict__["_near_box"] = (plan.joints, box)
+        if box[1] < x0 or box[0] > x1 or box[3] < z0 or box[2] > z1:
+            continue
+        near.append(plan)
+    return near
+
+
 def plan_for_road(plans: list[BridgePlan], osm_ids) -> Optional[BridgePlan]:
     """The deck a bridge way's road runs on (its own, or the one it shares)."""
     ids = {i for i in (osm_ids or []) if i is not None}
@@ -908,6 +950,11 @@ def hold_on_decks(points: list[dict], plans: list[BridgePlan], own: Optional[Bri
     the deck's end. Returns ``(points, points held)``."""
     if not plans or len(points) < 2:
         return points, 0
+    # #393: only the decks near this spline. Every point tested is on one
+    # of its segments (bisection points too), so a deck whose footprint box
+    # misses the spline's box cannot hold any of them; the order of the rest
+    # is kept, so the first match is the same deck as before.
+    plans = _plans_near(plans, points)
 
     def status(p):
         plan, surface = _deck_at(plans, p["x"], p["z"], p["y"], own)
