@@ -237,8 +237,12 @@ def collect_config_references() -> dict[str, str | None]:
     # #375: the bridge decks and the pillars under their joints.
     from config import bridges
 
-    for piece in (*bridges.BRIDGE_DECKS, *bridges.BRIDGE_PILLARS):
+    for piece in (*bridges.BRIDGE_DECKS, *bridges.BRIDGE_PILLARS,
+                  *bridges.BRIDGE_DECK_BASE.values()):
         add(piece.path, piece.guid)
+    # #385: the railing laid again where two decks meet.
+    add(bridges.BRIDGE_RAILING_PATH, bridges.BRIDGE_RAILING_GUID)
+    add(bridges.BRIDGE_RAILING_POST_PATH, bridges.BRIDGE_RAILING_POST_GUID)
 
     # Forest generators (#308): every catalogued file with its GUID, and
     # every path a forest type maps to, which must be one of them.

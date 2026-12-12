@@ -522,24 +522,35 @@ ROAD_VERTICAL_TOLERANCE_M = 0.05
 #   falloff   `RoadFalloffWidth`, the distance over which the engine blends its
 #             own terrain adjustment back to the natural ground.
 #   priority  `AdjustHeightMapPriority`. Recorded, not used yet.
+#   falloff_start  `FalloffStartWidth`: the flat band past the road's edge
+#             before the falloff starts (#386). Read from the same .et files
+#             (2026-12-12): 1 on the dirt, forest, trail and cobblestone
+#             prefabs; the asphalt ones do not set it and take the script's
+#             default, 2 (RoadGeneratorEntity.c, core data.pak).
 #
 # The engine levels the terrain to the road only when the road is regenerated
 # in the editor. A scripted build changes no terrain tile (11.22), so the
 # heightmap has to arrive with the bed already in it (services/road_bed.py),
 # and the surface masks with the road painted at this width.
 ROAD_PREFAB_GEOMETRY: dict[str, dict[str, float]] = {
-    "RG_Road_Asphalt_E_01":            {"width": 12.0, "falloff": 2.0, "priority": 50},
-    "RG_Road_Asphalt_E_01_DashedLine": {"width": 12.0, "falloff": 2.0, "priority": 50},
-    "RG_Road_Asphalt_E_01_Narrow":     {"width": 8.0,  "falloff": 2.0, "priority": 50},
-    "RG_Road_Asphalt_E_02":            {"width": 8.0,  "falloff": 4.0, "priority": 47},
-    "RG_Road_Asphalt_E_03":            {"width": 8.0,  "falloff": 2.0, "priority": 46},
-    "RG_Road_Cobblestone_01":          {"width": 8.0,  "falloff": 4.0, "priority": 51},
-    "RG_Road_Dirt_01":                 {"width": 4.0,  "falloff": 4.0, "priority": 45},
-    "RG_Road_Dirt_02":                 {"width": 4.5,  "falloff": 4.0, "priority": 46},
-    "RG_Road_Forest_01":               {"width": 4.5,  "falloff": 4.0, "priority": 46},
-    "RG_TrailDirt_01":                 {"width": 1.75, "falloff": 2.2, "priority": 30},
-    "RG_TrailGravel_01":               {"width": 1.75, "falloff": 2.2, "priority": 29},
+    "RG_Road_Asphalt_E_01":            {"width": 12.0, "falloff": 2.0, "priority": 50, "falloff_start": 2.0},
+    "RG_Road_Asphalt_E_01_DashedLine": {"width": 12.0, "falloff": 2.0, "priority": 50, "falloff_start": 2.0},
+    "RG_Road_Asphalt_E_01_Narrow":     {"width": 8.0,  "falloff": 2.0, "priority": 50, "falloff_start": 2.0},
+    "RG_Road_Asphalt_E_02":            {"width": 8.0,  "falloff": 4.0, "priority": 47, "falloff_start": 2.0},
+    "RG_Road_Asphalt_E_03":            {"width": 8.0,  "falloff": 2.0, "priority": 46, "falloff_start": 2.0},
+    "RG_Road_Cobblestone_01":          {"width": 8.0,  "falloff": 4.0, "priority": 51, "falloff_start": 1.0},
+    "RG_Road_Dirt_01":                 {"width": 4.0,  "falloff": 4.0, "priority": 45, "falloff_start": 1.0},
+    "RG_Road_Dirt_02":                 {"width": 4.5,  "falloff": 4.0, "priority": 46, "falloff_start": 1.0},
+    "RG_Road_Forest_01":               {"width": 4.5,  "falloff": 4.0, "priority": 46, "falloff_start": 1.0},
+    "RG_TrailDirt_01":                 {"width": 1.75, "falloff": 2.2, "priority": 30, "falloff_start": 1.0},
+    "RG_TrailGravel_01":               {"width": 1.75, "falloff": 2.2, "priority": 29, "falloff_start": 1.0},
 }
+
+# #386: a generator's terrain flatter reaches RoadWidth / 2 +
+# FalloffStartWidth + RoadFalloffWidth from its spline (UpdateTerrain in
+# RoadGeneratorEntity.c). The margin covers the engine's curve leaving the
+# straight line between control points (up to 0.19 m, §11.22).
+ROAD_FLATTER_MARGIN_M = 1.0
 
 _unmeasured = KNOWN_ROAD_PREFABS - ROAD_PREFAB_GEOMETRY.keys()
 if _unmeasured:  # pragma: no cover - a config error, caught at import

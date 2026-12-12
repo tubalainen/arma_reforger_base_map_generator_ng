@@ -1843,6 +1843,23 @@ with one of Bohemia's `PG_PowerLine_*` generators
                 f" {float(self.bridges.get('max_ground_cut_m') or 0):g} m. Raise it"
                 " again under a deck only if you move or remove the deck."
             )
+        junction = int(self.bridges.get("junction_spans") or 0)
+        if junction:
+            skipped += (
+                f" Where two bridges meet, {junction} span(s) are the railless"
+                " `ConcreteBridge_01_*_Base` deck, and the railing is laid again beside"
+                f" them in {int(self.bridges.get('railings') or 0)} piece(s) of"
+                " `BridgeRailingMetal_01`, left open where the joining road drives through."
+            )
+        unflattened = int(self.bridges.get("roads_unflattened") or 0)
+        if unflattened:
+            skipped += (
+                f" The {unflattened} road(s) on or beside the decks have their"
+                " generator's `AdjustHeightMap` (category Terrain) off: left on,"
+                " rebuilding such a road would level the ground under the deck up to"
+                " the road and bury its pillars. Keep it off on any road you lay over"
+                " a deck or end within about 10 m of one."
+            )
         ends_off = int(self.bridges.get("ends_off") or 0)
         if ends_off:
             skipped += (
