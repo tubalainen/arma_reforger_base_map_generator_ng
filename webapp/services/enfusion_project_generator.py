@@ -134,6 +134,15 @@ _RIVER_WIDTH_M = {
     "drain": 2.0,
 }
 
+# #408: water islands are dropped from the clear ground beyond where the map's
+# outlines reach, grown by the margin plus this: more than a forest's edge
+# band looks past its outline.
+_CLEAR_RING_PAD_M = 100.0
+# #408: above this many vertices a water polygon is also cut to that area
+# (Vänern: 434k after its far islands go; Mjøsa, the largest lake a map has
+# finished with, 32k).
+_CLEAR_RING_CUT_VERTICES = 100_000
+
 
 # ---------------------------------------------------------------------------
 # Utilities
@@ -505,16 +514,86 @@ class EnfusionProjectGenerator:
             return
         try:
             import shapely
-            from shapely.geometry import Polygon
+            from shapely.geometry import Polygon, box
+
+            # #408: the source's water arrives unclipped: Vänern is 1.2 M
+            # vertices in 12 764 rings, and validating (49 s) and buffering
+            # (over an hour) all of it hung the export. Clear ground is only
+            # asked about where the map's own outlines reach
+            # (_clear_ground_reach), so an island wholly outside that area,
+            # grown by the margin and a pad, cannot change any answer and is
+            # dropped before validating; so is a ring wholly outside it.
+            # Only a giant (Vänern's shore alone is 409k vertices, which
+            # every forest's union then carries: 17 min) is also cut to that
+            # area. A cut keeps the ground but not its vertices, and the
+            # forest edges planted against it move a little, so a lake any
+            # map could finish with before (Mjøsa: 32k) is left whole: the
+            # owner's choice, output unchanged wherever it was made.
+            reach = self._clear_ground_reach()
+            if reach is not None:
+                pad = margin_m + _CLEAR_RING_PAD_M
+                x0, z0 = reach[0] - pad, reach[1] - pad
+                x1, z1 = reach[2] + pad, reach[3] + pad
+
+                def outside(points) -> bool:
+                    xs = [p[0] for p in points]
+                    zs = [p[1] for p in points]
+                    return max(xs) < x0 or min(xs) > x1 or max(zs) < z0 or min(zs) > z1
+
+                if outside(ring):
+                    return
+                holes = [h for h in (holes or []) if len(h) >= 4 and not outside(h)]
             polygon = Polygon(ring, [h for h in (holes or []) if len(h) >= 4])
             if not polygon.is_valid:
                 # Not buffer(0): of a ring that crosses itself it keeps one
                 # lobe and drops the rest. Half the river areas of a test
                 # map were invalid, and 5.6 ha of them went that way.
                 polygon = shapely.make_valid(polygon)
+            if reach is not None and shapely.get_num_coordinates(polygon) > _CLEAR_RING_CUT_VERTICES:
+                bx0, bz0, bx1, bz1 = polygon.bounds
+                if bx0 < x0 or bz0 < z0 or bx1 > x1 or bz1 > z1:
+                    polygon = polygon.intersection(box(x0, z0, x1, z1))
+                    if polygon.is_empty:
+                        return
             self._keep_clear(polygon.buffer(margin_m))
         except Exception:  # noqa: BLE001
             logger.warning("Could not record clear ground for a ring", exc_info=True)
+
+    def _clear_ground_reach(self) -> Optional[tuple[float, float, float, float]]:
+        """The local ``(x0, z0, x1, z1)`` that the map's outlines can reach
+        (#408): the terrain and the WGS84 rectangle every source polygon is
+        pre-clipped to (``_wgs84_bounds`` plus spline_cleanup's collar),
+        which reaches well past the terrain (1.9 km on Lillehammer). Forests
+        and their edge bands ask the clear ground about all of it. None when
+        it cannot be measured: then nothing is dropped or cut."""
+        if "_clear_reach" in self.__dict__:
+            return self.__dict__["_clear_reach"]
+        reach = None
+        try:
+            from services.spline_cleanup import _padded_bounds
+
+            padded = _padded_bounds(self._wgs84_bounds())
+            if padded is not None and self.transformer is not None:
+                west, south, east, north = padded
+                steps = [k / 64.0 for k in range(65)]
+                perimeter = (
+                    [(west + (east - west) * t, south) for t in steps]
+                    + [(east, south + (north - south) * t) for t in steps]
+                    + [(east - (east - west) * t, north) for t in steps]
+                    + [(west, north - (north - south) * t) for t in steps]
+                )
+                local = self.transformer.transform_points(
+                    [{"x": lon, "y": lat} for lon, lat in perimeter]
+                )
+                if len(local) == len(perimeter):
+                    xs = [p["x"] for p in local] + [0.0, float(self.terrain_width)]
+                    zs = [p["z"] for p in local] + [0.0, float(self.terrain_depth)]
+                    reach = (min(xs), min(zs), max(xs), max(zs))
+        except Exception:  # noqa: BLE001 - keeping every island is only slower
+            logger.warning("Could not measure where the clear ground is asked about", exc_info=True)
+            reach = None
+        self.__dict__["_clear_reach"] = reach
+        return reach
 
     def _keep_clear_railways(self) -> None:
         """Trees, scrub and hedges keep off the track bed (#355):

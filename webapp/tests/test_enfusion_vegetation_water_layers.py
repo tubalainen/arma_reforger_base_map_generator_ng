@@ -677,3 +677,65 @@ class TestClipBeforeUnionEquivalence:
 
         gen.transformer = _BrokenTransformer()
         assert gen._wgs84_bounds() == (0.0, 0.0, 4.0, 4.0)
+
+
+class TestClearGroundIslandsOffTheMap:
+    """#408: Vänern arrived whole (1.2 M vertices, 12 764 rings) and the
+    tree clearance validated and buffered all of it: the export hung. The
+    islands wholly outside where the map's outlines reach are dropped
+    first; inside that area the clear ground is exactly what it was."""
+
+    def test_an_island_off_the_map_is_dropped_and_the_rest_kept(self, generator_factory):
+        from shapely.geometry import Point, Polygon, box
+
+        gen = generator_factory()
+        r0, s0, r1, s1 = gen._clear_ground_reach()
+        w, d = gen.terrain_width, gen.terrain_depth
+        assert r0 < 0.0 and s0 < 0.0 and r1 > w and s1 > d      # beyond the terrain
+        outer = [(-20000.0, -20000.0), (20000.0, -20000.0), (20000.0, 20000.0), (-20000.0, 20000.0)]
+        island = [(1000.0, 1000.0), (1200.0, 1000.0), (1200.0, 1200.0), (1000.0, 1200.0), (1000.0, 1000.0)]
+        far = [(15000.0, 15000.0), (15200.0, 15000.0), (15200.0, 15200.0), (15000.0, 15200.0), (15000.0, 15000.0)]
+        gen._keep_clear_ring(outer, 10.0, holes=[island, far])
+
+        assert len(gen._clear_ground) == 1
+        clear = gen._clear_ground[0]
+        assert clear.contains(Point(500.0, 500.0))               # presence: the water
+        assert clear.contains(Point(1005.0, 1100.0))             # the island's margin
+        assert not clear.contains(Point(1100.0, 1100.0))         # the island itself
+        assert len(clear.interiors) == 1                         # the far island is gone
+        # Not cut: the lake keeps its whole outline.
+        assert clear.bounds == Polygon(outer).buffer(10.0).bounds
+        asked = box(r0, s0, r1, s1)
+        uncut = Polygon(outer, [island, far]).buffer(10.0)
+        assert clear.intersection(asked).symmetric_difference(
+            uncut.intersection(asked)).area < 1e-6
+
+    def test_a_giant_is_cut_and_keeps_its_ground(self, generator_factory, monkeypatch):
+        import services.enfusion_project_generator as epg
+        from shapely.geometry import Point, Polygon, box
+
+        gen = generator_factory()
+        r0, s0, r1, s1 = gen._clear_ground_reach()
+        outer = [(-20000.0, -20000.0), (20000.0, -20000.0), (20000.0, 20000.0), (-20000.0, 20000.0)]
+        island = [(1000.0, 1000.0), (1200.0, 1000.0), (1200.0, 1200.0), (1000.0, 1200.0), (1000.0, 1000.0)]
+        uncut = Polygon(outer, [island]).buffer(10.0)
+        monkeypatch.setattr(epg, "_CLEAR_RING_CUT_VERTICES", 8)  # Vänern's class
+        gen._keep_clear_ring(outer, 10.0, holes=[island])
+
+        clear = gen._clear_ground[0]
+        assert clear.contains(Point(500.0, 500.0))               # presence: the water
+        assert not clear.contains(Point(1100.0, 1100.0))         # the island itself
+        x0, z0, x1, z1 = clear.bounds                            # cut, then buffered
+        assert x0 >= r0 - 121.0 and z0 >= s0 - 121.0 and x1 <= r1 + 121.0 and z1 <= s1 + 121.0
+        asked = box(r0, s0, r1, s1)
+        assert clear.intersection(asked).symmetric_difference(
+            uncut.intersection(asked)).area < 1e-6
+
+    def test_water_wholly_off_the_map_adds_no_clear_ground(self, generator_factory):
+        gen = generator_factory()
+        far = [(50000.0, 50000.0), (50100.0, 50000.0), (50100.0, 50100.0), (50000.0, 50100.0)]
+        gen._keep_clear_ring(far, 10.0)
+        assert gen._clear_ground == []
+        near = [(-50.0, -50.0), (50.0, -50.0), (50.0, 50.0), (-50.0, 50.0)]
+        gen._keep_clear_ring(near, 10.0)
+        assert len(gen._clear_ground) == 1                       # presence
