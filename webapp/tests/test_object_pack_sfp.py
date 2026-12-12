@@ -75,7 +75,7 @@ def test_the_fixture_is_the_pack_this_config_names():
 def test_every_pack_row_is_in_the_measurement_and_nothing_else_is():
     assert len(PACK_PATHS) == 10
     assert set(FIXTURE["prefabs"]) == set(PACK_PATHS)
-    assert len(BASE_PATHS) == 12        # the base game's rows are untouched
+    assert len(BASE_PATHS) == 21        # 12 base rows, 9 more measured for #388
 
 
 @pytest.mark.parametrize("path", PACK_PATHS)
@@ -207,11 +207,13 @@ def test_the_pack_changes_houses_and_barns_and_nothing_else():
             if packed != base:
                 assert packed in PACK_PATHS
     assert changed == {"Building_House", "Building_Residential",
-                       "Building_Generic", "Building_Barn"}
+                       "Building_Generic", "Building_Barn",
+                       "Building_Farmhouse"}                 # #388
     # A church, a shop, an office, a garage, a shed, an apartment block:
     # Everon's on every map, with or without the pack.
     assert same - changed == set(CATEGORIES) - changed
-    assert len(same - changed) == 6
+    # #388 adds the school, the civic building and the fire station.
+    assert len(same - changed) == 9
 
 
 def test_the_generic_ladder_runs_shed_cottage_house_villa_barn():

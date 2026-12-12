@@ -94,7 +94,7 @@ class TestSnapshotIsUsable:
         base_buildings = set(buildings.BUILDING_PREFAB_GUIDS) - set(
             buildings.BUILDING_PREFAB_ADDON
         )
-        assert len(base_buildings) == 12
+        assert len(base_buildings) == 21          # +9 for #388
         assert base_buildings <= with_guid
         assert not set(buildings.BUILDING_PREFAB_ADDON) & set(references)
         assert len(with_guid) >= (

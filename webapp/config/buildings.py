@@ -568,6 +568,92 @@ BUILDING_LARGE_STOCK: dict[str, tuple[str, ...]] = {
 
 
 # ---------------------------------------------------------------------------
+# Farmhouses and public buildings (issue #388)
+# ---------------------------------------------------------------------------
+# Until #388 ``building=farm`` became the barn and a school or a hospital the
+# modern shop. ``building=farm`` is the farmhouse, a dwelling (OSM wiki); the
+# farm's barns are ``barn`` / ``farm_auxiliary``. The owner chose on
+# 2026-12-12: the farmhouse in the base game, the house ladder of the object
+# pack where one is used; schools (kindergarten, college and university too)
+# the base game's school; a hospital the municipal office, since the game has
+# no civilian hospital (HospitalMilitary_USSR_01 is a Soviet military one);
+# civic, public, government and town hall buildings the municipal office;
+# fire stations the fire station.
+#
+# Provenance, Tools and game 1.9.0.42: path and GUID from the game's own
+# resourceDatabase.rdb; class, RELATIVE_Y, box, box centre and foundation
+# from the object-pack probe (workbench/sfp/probe.py, nothing saved), run
+# with House_Village_E_1I01 as a control, which came back with exactly its
+# catalogued row. The raw rows are tests/fixtures/buildings_388_measured.jsonl
+# and test_building_types_388.py holds every number below to them. Each
+# model's colour variants measured identical and are picked per building like
+# the pack's villas.
+_FARMHOUSE = "Prefabs/Structures/Houses/Farm/FarmHouse_E_1L01/FarmHouse_E_1L01{}.et"
+_MUNICIPAL = (
+    "Prefabs/Structures/Services/Government/MunicipalOffice_E_01/MunicipalOffice_E_01{}.et"
+)
+_FIRE_STATION = "Prefabs/Structures/Services/Fire/FireStation_E_01/FireStation_E_01{}.et"
+
+_PUBLIC_GUIDS: dict[str, str] = {
+    _FARMHOUSE.format(""): "CD370ECB385DE67A",
+    _FARMHOUSE.format("_Green"): "87D032F62D9FF82F",
+    _FARMHOUSE.format("_Wood"): "18B2439FBF6CADFD",
+    _MUNICIPAL.format(""): "363A616E6C64BB7F",
+    _MUNICIPAL.format("_beige"): "1A774A9DF37FE9CA",
+    _MUNICIPAL.format("_school"): "B514DD5B90A27E78",
+    _MUNICIPAL.format("_school_v2"): "D217E566992B77F4",
+    _FIRE_STATION.format(""): "E8C14F26268A4D6D",
+    _FIRE_STATION.format("_white"): "D4A317DFF3B40BFA",
+}
+# model -> (width X, depth Z), (box centre x, z), foundation; all metres.
+_PUBLIC_GEOMETRY: dict[str, tuple[tuple[float, float], tuple[float, float], float]] = {
+    _FARMHOUSE: ((16.2, 21.2), (-2.22, 1.07), 4.50),
+    _MUNICIPAL: ((24.1, 17.8), (0.36, 0.56), 5.80),
+    _FIRE_STATION: ((15.9, 15.7), (-0.18, -0.11), 4.45),
+}
+
+for _path, _guid in _PUBLIC_GUIDS.items():
+    _model = next(m for m in _PUBLIC_GEOMETRY if _path.startswith(m.split("{}")[0]))
+    _size, _centre, _foundation = _PUBLIC_GEOMETRY[_model]
+    BUILDING_PREFAB_GUIDS[_path] = _guid
+    BUILDING_PREFAB_CLASS[_path] = "SCR_DestructibleBuildingEntity"  # measured, all nine
+    BUILDING_PREFAB_RELATIVE_Y[_path] = True                         # measured, all nine
+    BUILDING_PREFAB_FOOTPRINT_M[_path] = _size
+    BUILDING_PREFAB_CENTRE_M[_path] = _centre
+    BUILDING_PREFAB_FOUNDATION_M[_path] = _foundation
+del _path, _guid, _model, _size, _centre, _foundation
+
+KNOWN_BUILDING_PREFABS["Building_Farmhouse"] = _FARMHOUSE.format("")
+KNOWN_BUILDING_PREFABS["Building_School"] = _MUNICIPAL.format("_school")
+KNOWN_BUILDING_PREFABS["Building_Civic"] = _MUNICIPAL.format("")
+KNOWN_BUILDING_PREFABS["Building_FireStation"] = _FIRE_STATION.format("")
+
+# A public building far smaller than its prefab is not that building: OSM
+# tags toilets, kiosks and sheds ``public``, ``school`` or ``hospital`` too
+# (20-100 m² boxes on the Uppsala and Boulogne reference data, where the
+# municipal office's box is 430 m²). Under this share of its category
+# prefab's box it gets the generic size ladder instead, as ``building=yes``
+# would: the owner's choice 2026-12-12. The church and the shop keep the old
+# rule (the tag wins at any size).
+BUILDING_SMALL_PUBLIC_CATEGORIES = frozenset(
+    {"Building_School", "Building_Civic", "Building_FireStation"}
+)
+BUILDING_SMALL_PUBLIC_SHARE = 0.5
+
+
+def small_public_fallback(category: str, footprint_bbox_m2: float) -> str:
+    """``category``, or ``Building_Generic`` for a public building whose box
+    is under BUILDING_SMALL_PUBLIC_SHARE of its prefab's (#388). An unknown
+    size (0) keeps the category."""
+    if category not in BUILDING_SMALL_PUBLIC_CATEGORIES or not footprint_bbox_m2:
+        return category
+    width, depth = BUILDING_PREFAB_FOOTPRINT_M[KNOWN_BUILDING_PREFABS[category]]
+    if footprint_bbox_m2 < BUILDING_SMALL_PUBLIC_SHARE * width * depth:
+        return "Building_Generic"
+    return category
+
+
+# ---------------------------------------------------------------------------
 # Object pack: SFP Objects (issue #309)
 # ---------------------------------------------------------------------------
 # Swedish houses and a barn from the Workshop addon SFP Objects
@@ -669,6 +755,9 @@ PACK_BUILDING_PREFABS: dict[str, dict[str, str]] = {
         "Building_House": _SFP_HOUSE04,
         "Building_Residential": _SFP_VILLA_RED,
         "Building_Generic": _SFP_HOUSE04,
+        # #388: a farmhouse is a dwelling; with the pack it is one of the
+        # pack's houses, as Building_House (the owner's choice 2026-12-12).
+        "Building_Farmhouse": _SFP_HOUSE04,
     },
 }
 PACK_BUILDING_SIZE_CLASSES: dict[str, dict[str, tuple[str, ...]]] = {
@@ -676,6 +765,7 @@ PACK_BUILDING_SIZE_CLASSES: dict[str, dict[str, tuple[str, ...]]] = {
         "Building_Generic": (_SHED, _SFP_COTTAGE, _SFP_HOUSE04, _SFP_VILLA_RED),
         "Building_House": (_SFP_COTTAGE, _SFP_HOUSE04, _SFP_VILLA_RED),
         "Building_Residential": (_SFP_COTTAGE, _SFP_HOUSE04, _SFP_VILLA_RED),
+        "Building_Farmhouse": (_SFP_COTTAGE, _SFP_HOUSE04, _SFP_VILLA_RED),
         "Building_Barn": (KNOWN_BUILDING_PREFABS["Building_Barn"], _SFP_BARN),
     },
 }
@@ -702,6 +792,14 @@ BUILDING_PREFAB_VARIANTS: dict[str, tuple[str, ...]] = {
         _SFP_VILLA.format("Pink"),
     ),
     _SFP_HOUSE04: (_SFP_HOUSE04, _SFP_HOUSE04, _SFP_HOUSE04_YELLOW),
+    # #388, base game. One look per model leads, the other colours follow.
+    _FARMHOUSE.format(""): (
+        _FARMHOUSE.format(""), _FARMHOUSE.format(""),
+        _FARMHOUSE.format("_Green"), _FARMHOUSE.format("_Wood"),
+    ),
+    _MUNICIPAL.format("_school"): (_MUNICIPAL.format("_school"), _MUNICIPAL.format("_school_v2")),
+    _MUNICIPAL.format(""): (_MUNICIPAL.format(""), _MUNICIPAL.format("_beige")),
+    _FIRE_STATION.format(""): (_FIRE_STATION.format(""), _FIRE_STATION.format("_white")),
 }
 
 
