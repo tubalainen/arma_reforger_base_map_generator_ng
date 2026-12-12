@@ -1,8 +1,9 @@
 """
 Jordbruksverket field blocks, crop parcels and meadow inventory for Swedish maps (#394, G1).
 
-Fetcher only: it hands GeoJSON features with normalised properties to the crop surfaces (C2),
-which decide what each group looks like. Nothing in the pipeline calls it yet.
+The fetcher hands GeoJSON features with normalised properties to :func:`field_features`,
+which types them for the crop surfaces (C2, ``config.jordbruksverket``): two field materials
+and grass, parcel over block over Marktäcke/OSM.
 
 House rules:
 - Never raises. Every failure is a warning; ``None`` when nothing came back.
@@ -23,6 +24,7 @@ from collections import Counter
 from typing import Optional
 
 from config.jordbruksverket import (
+    BLOCK_LAND_CLASS,
     CROP_GROUP_BY_CODE,
     GRASS_CROP_GROUPS,
     SJV_LAND_TYPES,
@@ -31,6 +33,8 @@ from config.jordbruksverket import (
     SJV_TIMEOUT_S,
     SJV_WATCHDOG_S,
     SJV_WFS_URL,
+    field_type,
+    parcel_class,
 )
 
 logger = logging.getLogger(__name__)
@@ -194,3 +198,47 @@ async def fetch_sjv_fields(bbox: dict, job=None, client=None) -> Optional[dict]:
         job.add_log(f"Jordbruksverket: {c['block']} field block(s), {c['parcel']} crop "
                     f"parcel(s), {c['meadow']} meadow(s)")
     return out
+
+
+def field_features(sjv: Optional[dict]) -> dict:
+    """The fetched fields as one FeatureCollection the surface masks read (C2).
+
+    Each feature's ``type`` is ``sjv_<level>_<class>`` (``config.jordbruksverket``): parcels
+    by crop group, blocks by land type, the meadow inventory as grass blocks. The raw
+    Jordbruksverket properties are dropped; the summary keeps what metadata.json needs.
+    """
+    features: list = []
+    by_type: Counter = Counter()
+
+    def add(f: dict, level: str, cls: str, **props) -> None:
+        t = field_type(level, cls)
+        by_type[t] += 1
+        features.append({"type": "Feature", "geometry": f["geometry"],
+                         "properties": {"type": t, "source": "Jordbruksverket", **props}})
+
+    for f in (sjv or {}).get("parcel") or []:
+        p = f["properties"]
+        add(f, "parcel", parcel_class(p["crop_group"]),
+            crop_code=p.get("crop_code"), crop_group=p["crop_group"])
+    for f in (sjv or {}).get("block") or []:
+        land = f["properties"]["land_type"]
+        add(f, "block", BLOCK_LAND_CLASS.get(land, "crop"), land_type=land)
+    for f in (sjv or {}).get("meadow") or []:
+        add(f, "block", "grass", land_type="meadow_inventory")
+    return {"type": "FeatureCollection", "features": features,
+            "summary": {"by_type": dict(sorted(by_type.items()))}}
+
+
+def fields_summary(sjv: Optional[dict]) -> Optional[dict]:
+    """What metadata.json records about the fields, or ``None`` when none were fetched."""
+    if not sjv:
+        return None
+    return {
+        "source": "Jordbruksverket",
+        "counts": dict(sjv.get("counts") or {}),
+        "failed_layers": list((sjv.get("status") or {}).get("failed_layers") or []),
+        # Crop codes outside the control bodies' list: painted as the generic field.
+        "unknown_crop_codes": dict(sjv.get("unknown_crop_codes") or {}),
+        "unknown_land_types": dict(sjv.get("unknown_land_types") or {}),
+        "by_type": field_features(sjv)["summary"]["by_type"],
+    }

@@ -121,6 +121,10 @@ SURFACE_MATERIAL_MAP = {
     "asphalt":      f"{SURFACE_MATERIAL_BASE}/Asphalt_01.emat",
     "gravel":       f"{SURFACE_MATERIAL_BASE}/Pebbles_01.emat",
     "crop":         f"{SURFACE_MATERIAL_BASE}/Crop_Field_01.emat",
+    # #394 C2 (owner 2026-12-12): row crops, vegetables, orchards and energy
+    # wood from Jordbruksverket's parcels; cereal, oilseed and pulses stay
+    # on Crop_Field_01.
+    "row_crop":     f"{SURFACE_MATERIAL_BASE}/Crop_Field_02.emat",
     "dirt":         f"{SURFACE_MATERIAL_BASE}/Dirt_01.emat",
     "rock":         f"{SURFACE_MATERIAL_BASE}/Rock_01.emat",
     "sand":         f"{SURFACE_MATERIAL_BASE}/BeachGrass_01.emat",
@@ -168,8 +172,10 @@ SURFACE_MATERIAL_ALTERNATIVES = {
         f"{SURFACE_MATERIAL_BASE}/Pebbles_02.emat",
         f"{SURFACE_MATERIAL_BASE}/Debris_Rock_01.emat",
     ],
-    "crop": [
-        f"{SURFACE_MATERIAL_BASE}/Crop_Field_02.emat",
+    # Crop_Field_02 is row_crop's own material since #394.
+    "crop": [],
+    "row_crop": [
+        f"{SURFACE_MATERIAL_BASE}/Crop_Field_01.emat",
     ],
     "dirt": [
         f"{SURFACE_MATERIAL_BASE}/Dirt_02.emat",
@@ -212,6 +218,7 @@ SURFACE_MATERIAL_GUIDS: dict[str, str] = {
     "Terrains/Common/Surfaces/Asphalt_01.emat": "37DC7E40C529A95A",
     "Terrains/Common/Surfaces/BeachGrass_01.emat": "FA496A6CA63EEB3D",
     "Terrains/Common/Surfaces/Crop_Field_01.emat": "07FC277559849F54",
+    "Terrains/Common/Surfaces/Crop_Field_02.emat": "59140E36E609115B",
     "Terrains/Common/Surfaces/Dirt_01.emat": "B7455636ABA4F383",
     "Terrains/Common/Surfaces/Dirt_02.emat": "E9AD7F7514297D8C",
     "Terrains/Common/Surfaces/ForestDeciduous_01_Base.emat": "1D56AF99835B3D59",
@@ -267,7 +274,7 @@ def parse_grid_string(value, default: tuple[int, int] = (0, 0)) -> tuple[int, in
 # Recommended import order (most specific -> least specific)
 SURFACE_IMPORT_ORDER = [
     "rock", "pine_floor", "forest_floor", "asphalt",
-    "gravel", "crop", "dirt", "sand", "water_edge",
+    "gravel", "crop", "row_crop", "dirt", "sand", "water_edge",
     # #391: grass-type surfaces after the dirt-type ones (Atlas 2), before
     # the base grass.
     "heath", "fell", "wetland", "meadow",

@@ -1,9 +1,13 @@
 """Surface classes for Enfusion masks, and which land cover paints which."""
 
+from config.jordbruksverket import FIELD_LEVELS, field_type
+
 SURFACE_CLASSES: dict[str, dict] = {
     "asphalt":      {"color": 128, "description": "Paved roads and urban areas"},
     "gravel":       {"color": 160, "description": "Gravel roads and paths"},
     "crop":         {"color": 145, "description": "Agricultural land / crop fields"},
+    # #394 C2
+    "row_crop":     {"color": 150, "description": "Row crops, vegetables, orchards, energy wood"},
     "dirt":         {"color": 140, "description": "Dirt roads and paths"},
     "grass":        {"color": 100, "description": "Grassland and meadows"},
     "forest_floor": {"color":  80, "description": "Forest floor - deciduous"},
@@ -57,6 +61,11 @@ LAND_COVER_SURFACES: dict[str, str] = {
     # The sea itself is not painted (it is under water); its shore gets the
     # sand ring. Listed so the inventory knows the type is handled.
     "coastline": "sand",
+    # #394 C2: Jordbruksverket fields (Sweden). A parcel decides over its
+    # block, a block over Marktäcke/OSM (FIELD_LEVELS); the grass classes are
+    # below, and take the field away from the crop surfaces.
+    **{field_type(level, "crop"): "crop" for level in FIELD_LEVELS},
+    **{field_type(level, "row_crop"): "row_crop" for level in FIELD_LEVELS},
 }
 
 # Fetched, and painted as the base grass (Grass_01) on purpose.
@@ -71,6 +80,9 @@ LAND_COVER_GRASS: frozenset[str] = frozenset({
     # OSM grassland and Lantmäteriet "Öppen mark" (2640), which covers much
     # of a Swedish map: the base grass, not the meadow grass (owner).
     "grassland",
+    # #394 C2: ley, fallow, pasture, meadow parcels, pasture blocks and the
+    # meadow inventory: the base grass (owner), not the meadow grass.
+    *(field_type(level, "grass") for level in FIELD_LEVELS),
 })
 
 

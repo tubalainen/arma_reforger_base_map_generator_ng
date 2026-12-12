@@ -28,6 +28,7 @@ from scipy import ndimage
 
 from config import TREELINE_ELEVATION
 from config.forest_trees import WETLAND_KEPT_OPEN
+from config.jordbruksverket import FIELD_CLASSES, FIELD_LEVELS, field_type
 from config.surfaces import land_cover_types_for
 from config.enfusion import (
     BLOCK_FACE_SIZE,
@@ -573,6 +574,46 @@ def _features_of_type(collection: dict | None, types) -> dict:
     }
 
 
+def field_surfaces(
+    farmland: np.ndarray,
+    fields: dict | None,
+    bounds: tuple[float, float, float, float],
+    width: int,
+    height: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """``(crop, row_crop)`` once Jordbruksverket's fields have their say (#394 C2).
+
+    ``farmland`` is the crop land Marktäcke or OSM mapped. A crop parcel
+    decides what its ground is, a field block decides where no parcel does,
+    and the mapped farmland is left only where neither does: a ley parcel or
+    a pasture block takes the field away (grass is the complement), and a
+    block nobody mapped as farmland adds one. Without fields the farmland is
+    returned as it came, and row_crop is empty.
+    """
+    crop = farmland.copy()
+    row_crop = np.zeros_like(farmland)
+    if not fields or not fields.get("features"):
+        return crop, row_crop
+    crop[:] = False
+    claimed = np.zeros_like(farmland)
+    for level in FIELD_LEVELS:
+        free = ~claimed
+        crop |= _rasterize_polygons(
+            fields, bounds, width, height,
+            filter_tags={"type": [field_type(level, "crop")]},
+        ) & free
+        row_crop |= _rasterize_polygons(
+            fields, bounds, width, height,
+            filter_tags={"type": [field_type(level, "row_crop")]},
+        ) & free
+        claimed |= _rasterize_polygons(
+            fields, bounds, width, height,
+            filter_tags={"type": [field_type(level, c) for c in FIELD_CLASSES]},
+        )
+    crop |= farmland & ~claimed
+    return crop, row_crop
+
+
 def _wetland_polygons(water: dict | None, kept_open_only: bool = False) -> dict:
     """Wetland areas (OSM natural=wetland, Lantmäteriet sankmark). With
     ``kept_open_only``, only the subtypes kept free of trees (#316)."""
@@ -615,6 +656,10 @@ def generate_surface_masks(
     rock, beaches paint sand, and the sea's shore gets a sand ring.
     ``sea_mask`` is the open sea the heightmap step carved, at elevation
     resolution; nothing is painted on it, as on lakes.
+
+    Since #394 (C2) Jordbruksverket's parcels and blocks decide the fields
+    of a Swedish map (``field_surfaces``): two field materials, crop and
+    row_crop, and grass.
 
     The original nine (plus crop):
     1. Grass (default complement — fills wherever no other surface claims)
@@ -834,6 +879,10 @@ def generate_surface_masks(
         land_use, bounds, w, h,
         filter_tags={"type": land_cover_types_for("crop")},
     )
+    # #394 C2: Jordbruksverket's parcels and blocks (Sweden) over that.
+    farmland_binary, row_crop_binary = field_surfaces(
+        farmland_binary, osm_data.get("fields"), bounds, w, h,
+    )
 
     # Road surfaces — rasterize each feature at its own width, with the surface
     # the one road classifier stamped on it (#265). road_processor reads the
@@ -995,6 +1044,12 @@ def generate_surface_masks(
         """Agricultural land: farmland polygons (farmland, farmyard, allotments, orchard)."""
         return soft_edge_mask(farmland_binary, transition_px=8) * 0.7
 
+    def _compute_row_crop():
+        """Row crops, vegetables, orchards, energy wood (#394 C2): as crop."""
+        if not row_crop_binary.any():
+            return np.zeros((h, w), dtype=np.float32)
+        return soft_edge_mask(row_crop_binary, transition_px=8) * 0.7
+
     def _compute_dirt():
         """Dirt roads and paths only (farmland is now classified as crop)."""
         if np.any(dirt_roads_binary):
@@ -1060,6 +1115,7 @@ def generate_surface_masks(
         future_asphalt = pool.submit(_compute_asphalt)
         future_gravel = pool.submit(_compute_gravel)
         future_crop = pool.submit(_compute_crop)
+        future_row_crop = pool.submit(_compute_row_crop)
         future_dirt = pool.submit(_compute_dirt)
         future_sand = pool.submit(_compute_sand)
         future_water_edge = pool.submit(_compute_water_edge)
@@ -1070,6 +1126,7 @@ def generate_surface_masks(
         asphalt_float = future_asphalt.result()
         gravel_float = future_gravel.result()
         crop_float = future_crop.result()
+        row_crop_float = future_row_crop.result()
         dirt_float = future_dirt.result()
         sand_float = future_sand.result()
         water_edge_float = future_water_edge.result()
@@ -1094,7 +1151,7 @@ def generate_surface_masks(
     for cover in (
         rock_float, forest_float, pine_float, asphalt_float, gravel_float,
         crop_float, dirt_float, sand_float, water_edge_float,
-        heath_float, fell_float, meadow_float, wetland_float,
+        heath_float, fell_float, meadow_float, wetland_float, row_crop_float,
     ):
         cover[water_mask_bool] = 0
 
@@ -1110,7 +1167,7 @@ def generate_surface_masks(
     under_road = 1.0 - road_cover
     for cover in (
         rock_float, forest_float, pine_float, crop_float, sand_float, water_edge_float,
-        heath_float, fell_float, meadow_float, wetland_float,
+        heath_float, fell_float, meadow_float, wetland_float, row_crop_float,
     ):
         cover *= under_road
 
@@ -1118,7 +1175,7 @@ def generate_surface_masks(
     mask_stack = np.stack([
         rock_float, forest_float, pine_float, asphalt_float,
         gravel_float, crop_float, dirt_float, sand_float, water_edge_float,
-        heath_float, fell_float, meadow_float, wetland_float,
+        heath_float, fell_float, meadow_float, wetland_float, row_crop_float,
     ], axis=-1)
 
     # Total of all non-grass masks at each pixel
@@ -1154,6 +1211,7 @@ def generate_surface_masks(
     fell_float = mask_stack[..., 10]
     meadow_float = mask_stack[..., 11]
     wetland_float = mask_stack[..., 12]
+    row_crop_float = mask_stack[..., 13]
 
     # =========================================================================
     # Step 5: Convert to uint8 and save
@@ -1173,6 +1231,7 @@ def generate_surface_masks(
         "asphalt": asphalt_float,
         "gravel": gravel_float,
         "crop": crop_float,
+        "row_crop": row_crop_float,
         "dirt": dirt_float,
         "rock": rock_float,
         "sand": sand_float,
@@ -1189,7 +1248,7 @@ def generate_surface_masks(
     tie_order = [
         "asphalt", "gravel", "dirt", "rock", "forest_floor", "pine_floor",
         "wetland", "heath", "fell", "meadow",
-        "crop", "sand", "water_edge", "grass",
+        "crop", "row_crop", "sand", "water_edge", "grass",
     ]
     rounded = dict(zip(
         tie_order, quantize_masks_to_uint8([mask_floats[n] for n in tie_order]),

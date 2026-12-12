@@ -84,3 +84,46 @@ GRASS_CROP_GROUPS = frozenset({"ley", "fallow", "pasture", "meadow"})
 CROP_GROUP_BY_CODE: dict[int, str] = {
     code: group for group, codes in CROP_GROUPS.items() for code in codes
 }
+
+# --- C2: what each group paints (owner, 2026-12-12) --------------------------------------
+# Two field materials and grass: Crop_Field_01 ("crop") for cereal, oilseed and pulses,
+# Crop_Field_02 ("row_crop") for row crops, horticulture, orchards and energy wood, and the
+# base grass (Grass_01) for ley, fallow, pasture and meadow. A crop code that is not in the
+# list ("unknown") paints the generic field, crop, and is counted in metadata.json.
+ROW_CROP_GROUPS = frozenset({"row_crop", "horticulture", "orchard", "energy_wood"})
+
+# Field-block land type (ägoslag) -> class, for the parts of a block no parcel covers.
+# Permanent crops are orchards and berries, so row_crop; an unknown land type is still
+# arable land in the block register, so the generic field.
+BLOCK_LAND_CLASS: dict[str, str] = {
+    "arable": "crop",
+    "permanent_crop": "row_crop",
+    "pasture": "grass",
+    "permanent_grass": "grass",
+    "unknown": "crop",
+}
+
+FIELD_CLASSES = ("crop", "row_crop", "grass")
+# Precedence, most specific first: a crop parcel, then its field block. The meadow and
+# pasture inventory (TUVA) is semi-natural grassland and ranks as a block. Anything SJV
+# does not cover keeps what Marktäcke or OSM says.
+FIELD_LEVELS = ("parcel", "block")
+
+
+def field_type(level: str, field_class: str) -> str:
+    """The ``type`` of a field feature, e.g. ``sjv_parcel_row_crop``."""
+    return f"sjv_{level}_{field_class}"
+
+
+FIELD_TYPES: frozenset[str] = frozenset(
+    field_type(level, cls) for level in FIELD_LEVELS for cls in FIELD_CLASSES
+)
+
+
+def parcel_class(group: str) -> str:
+    """``crop``, ``row_crop`` or ``grass`` for a crop group; unknown is the generic field."""
+    if group in GRASS_CROP_GROUPS:
+        return "grass"
+    if group in ROW_CROP_GROUPS:
+        return "row_crop"
+    return "crop"
