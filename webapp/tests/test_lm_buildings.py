@@ -552,3 +552,17 @@ def test_setup_guide_credits_byggnader_cc_by(label, cc_by):
     )
     guide = SetupGuideGenerator("TestMap", meta)._appendix_data_sources()
     assert ("CC BY 4.0" in guide) is cc_by
+
+
+@pytest.mark.parametrize("bbox,kept", [
+    ({"west": 17.74, "south": 59.70, "east": 17.82, "north": 59.74}, False),   # Knivsta: all Sweden
+    ({"west": 11.60, "south": 59.00, "east": 11.90, "north": 59.10}, True),    # SE/NO border
+])
+def test_failed_osm_building_query_is_withdrawn_only_on_an_all_swedish_map(bbox, kept):
+    from services.degraded_run import mark
+    job = _Job()
+    mark(job, "buildings_unavailable")
+    lm = _lm_fc(_f(box(17.78, 59.72, 17.7801, 59.7201), osm_id="a", building_type="house",
+                   name="", height=0, lm_purpose=""))
+    map_generator._sweden_buildings(lm, None, "OSM", job, bbox)
+    assert ("buildings_unavailable" in [d["key"] for d in job.degradations]) is kept

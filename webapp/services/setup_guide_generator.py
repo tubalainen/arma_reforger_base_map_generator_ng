@@ -57,6 +57,9 @@ BUILDING_SIZE_CLASS_TAGS = {
     "Building_House": "`house` / `detached`",
     "Building_Residential": "`residential`",
     "Building_Generic": "`yes` (no detail)",
+    # #397: Lantmäteriet's outbuildings, farm buildings and other small
+    # structures on Swedish maps.
+    "Building_Outbuilding": "`outbuilding` (Sweden: Lantmäteriet outbuildings)",
 }
 
 
@@ -2101,6 +2104,7 @@ OSM `building=<type>` tags are mapped to verified stock Reforger prefabs:
 | `farm` (the farmhouse)   | {self._farmhouse_cell()} |
 | `barn`                   | {self._barn_cell()} |
 | `farm_auxiliary` / `shed` | `Shed_01` |
+| {BUILDING_SIZE_CLASS_TAGS["Building_Outbuilding"]} | by size: {building_size_class_cell("Building_Outbuilding", self.object_pack_key)} |
 | {BUILDING_SIZE_CLASS_TAGS["Building_Generic"]} | by size: {building_size_class_cell("Building_Generic", self.object_pack_key)} |
 
 Sizes are the building's oriented bounding box, matched against each prefab's

@@ -257,6 +257,19 @@ def mark_if_requested(job, key: str, *categories: str) -> Optional[dict]:
     return None
 
 
+def unmark(job, key: str) -> bool:
+    """Withdraw ``key`` from ``job`` when another source covered the loss
+    (#397: Lantmäteriet's buildings after a failed OSM building query).
+    Returns whether an entry was removed. Never raises."""
+    entries = getattr(job, "degradations", None)
+    if not isinstance(entries, list):
+        return False
+    kept = [e for e in entries if e.get("key") != key]
+    removed = len(kept) != len(entries)
+    entries[:] = kept
+    return removed
+
+
 def mark_category_unavailable(job, category: str) -> None:
     """The OSM fetch for ``category`` failed outright (not: returned zero)."""
     if category in FEATURE_CATEGORIES and category_requested(job, category):

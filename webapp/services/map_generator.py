@@ -626,7 +626,8 @@ async def step_fetch_features(
         return await step_fetch_osm(bbox, output_dir, job, primary_country)
 
 
-def _sweden_buildings(lm_buildings, osm_buildings, osm_label: str, job) -> tuple[dict, str]:
+def _sweden_buildings(lm_buildings, osm_buildings, osm_label: str, job,
+                      bbox: Optional[dict] = None) -> tuple[dict, str]:
     """``(buildings FeatureCollection, source label)`` for a Swedish map (#397).
 
     Lantmäteriet's buildings, with the OSM ones outside Sweden; when the LM
@@ -638,11 +639,19 @@ def _sweden_buildings(lm_buildings, osm_buildings, osm_label: str, job) -> tuple
         mark_if_requested(job, "buildings_lm_unavailable", "buildings")
         return (_safe_result(osm_buildings, "buildings", job),
                 f"{osm_label} (Lantmäteriet Byggnader unavailable)")
-    from services.country_detector import country_geometry
+    from services.country_detector import _detect_countries_polygon, country_geometry
     from services.lantmateriet.byggnader_service import merge_with_osm
 
     osm_fc = osm_buildings if isinstance(osm_buildings, dict) else None
     merged, stats = merge_with_osm(lm_buildings, osm_fc, country_geometry("SE"))
+    # A failed OSM building query lost nothing on a map that is all Sweden:
+    # its buildings came from Lantmäteriet. On a border map it still did.
+    if bbox is not None and _detect_countries_polygon([
+        [bbox["west"], bbox["south"]], [bbox["east"], bbox["south"]],
+        [bbox["east"], bbox["north"]], [bbox["west"], bbox["north"]],
+    ]) == ["SE"]:
+        from services.degraded_run import unmark
+        unmark(job, "buildings_unavailable")
     merged["lm_stats"] = stats
     if job is not None:
         job.add_log(
@@ -747,7 +756,7 @@ async def _fetch_features_sweden(
 
     # --- Buildings: Lantmäteriet Byggnader primary, OSM fallback (#397) ---
     result["buildings"], sources["buildings"] = _sweden_buildings(
-        lm_buildings, osm_buildings, osm_label, job,
+        lm_buildings, osm_buildings, osm_label, job, bbox,
     )
 
     # --- Single trees, tree rows, hedges: always OSM ---
