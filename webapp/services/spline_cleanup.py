@@ -91,6 +91,7 @@ def normalize_polygons(
     *,
     min_area_m2: float = 100.0,
     clip_bounds: Optional[tuple[float, float, float, float]] = None,
+    group_by: Optional[str] = None,
 ) -> list[dict]:
     """
     Clip to the map rectangle, then dedup + union same-type polygon features.
@@ -117,6 +118,11 @@ def normalize_polygons(
     smaller than *min_area_m2* (computed in degrees² → approximate m² via the
     feature's centroid latitude) are dropped to prevent noise splines after
     union.
+
+    *group_by* names a property that keeps polygons apart: only polygons
+    with the same value are unioned (#398). Without it, scrub touching a
+    conifer wood became one polygon and took the wood's properties, so it
+    was planted as conifer forest.
     """
     if not features:
         return features
@@ -193,21 +199,37 @@ def normalize_polygons(
         )
         return list(passthrough)
 
-    union_geom = unary_union([g for _, g in polygonal])
-    if union_geom.is_empty:
-        return list(passthrough)
+    groups: dict[object, list[tuple[dict, "Polygon"]]] = {}
+    for feat, geom in polygonal:
+        key = (
+            ((feat.get("properties") or {}).get(group_by))
+            if group_by else None
+        )
+        groups.setdefault(key, []).append((feat, geom))
 
-    if isinstance(union_geom, Polygon):
-        union_parts = [union_geom]
-    elif hasattr(union_geom, "geoms"):
-        union_parts = [g for g in union_geom.geoms if not g.is_empty]
-    else:
-        union_parts = []
+    # (union part, the group's source polygons) for every group.
+    union_parts: list[tuple["Polygon", list]] = []
+    for members in groups.values():
+        union_geom = unary_union([g for _, g in members])
+        if union_geom.is_empty:
+            continue
+        if isinstance(union_geom, Polygon):
+            parts_here = [union_geom]
+        elif hasattr(union_geom, "geoms"):
+            parts_here = [
+                g for g in union_geom.geoms
+                if not g.is_empty and isinstance(g, Polygon)
+            ]
+        else:
+            parts_here = []
+        union_parts.extend((part, members) for part in parts_here)
+    if not union_parts:
+        return list(passthrough)
 
     # Approx degrees² → m² at the dataset centroid latitude (good enough for
     # filtering slivers; we are not doing accurate area accounting).
     try:
-        centroid_lat = union_geom.centroid.y
+        centroid_lat = unary_union([g for _, g in polygonal]).centroid.y
     except Exception:
         centroid_lat = 0.0
     m_per_deg_lat = 111_320.0
@@ -218,14 +240,17 @@ def normalize_polygons(
     # Property matching used to test every source polygon against every union
     # part — O(parts × inputs) full-geometry intersects with no index. An
     # STRtree turns that into a bbox lookup plus a handful of exact tests.
-    matcher = _PropertyMatcher(polygonal)
+    matchers: dict[int, _PropertyMatcher] = {}
 
     out: list[dict] = list(passthrough)
     dropped_slivers = 0
-    for part in union_parts:
+    for part, members in union_parts:
         if part.area < min_area_deg2:
             dropped_slivers += 1
             continue
+        matcher = matchers.get(id(members))
+        if matcher is None:
+            matcher = matchers[id(members)] = _PropertyMatcher(members)
         out.append(
             {
                 "type": "Feature",

@@ -1896,8 +1896,10 @@ class EnfusionProjectGenerator:
         # unary_union BEFORE projection (issues #93, #88). Way+relation
         # versions of the same wood merge; adjacent touching forests
         # become one continuous spline.
+        # Only forests of one type merge (#398): scrub touching a conifer
+        # wood stays scrub instead of being planted as conifer forest.
         cleaned_forests = self._normalized_polygon_collection(
-            self.forest_features, "forest"
+            self.forest_features, "forest", group_by="forest_type"
         )
 
         body = self._polygon_features_to_splines(
@@ -3349,6 +3351,7 @@ class EnfusionProjectGenerator:
         self,
         features: Optional[dict],
         kind: str,
+        group_by: Optional[str] = None,
     ) -> Optional[dict]:
         """
         Run :func:`spline_cleanup.normalize_polygons` over a FeatureCollection,
@@ -3364,7 +3367,8 @@ class EnfusionProjectGenerator:
         if not features or not features.get("features"):
             return features
         cleaned = normalize_polygons(
-            features["features"], kind, clip_bounds=self._wgs84_bounds()
+            features["features"], kind, clip_bounds=self._wgs84_bounds(),
+            group_by=group_by,
         )
         return {"type": "FeatureCollection", "features": cleaned}
 
@@ -3602,6 +3606,18 @@ class EnfusionProjectGenerator:
         for extra in (1.0, 2.0, 5.0, 10.0, 20.0, 50.0):
             if extra > base_tol:
                 tol_schedule.append(extra)
+        # A forest that covers most of the map can still have more than
+        # max_pts points at 50 m. Uniform decimation of such a ring cuts
+        # across itself and the whole forest was dropped (#398), so the
+        # topology-preserving simplify keeps going, raising the tolerance by half
+        # up to the ring's own size, before anything falls back.
+        span = max(
+            max(p["x"] for p in pts) - min(p["x"] for p in pts),
+            max(p["z"] for p in pts) - min(p["z"] for p in pts),
+        )
+        tol_shapely = list(tol_schedule)
+        while tol_shapely[-1] < span:
+            tol_shapely.append(tol_shapely[-1] * 1.5)
 
         # Try shapely first for best quality, then pure-Python RDP, then decimation.
         try:
@@ -3610,7 +3626,7 @@ class EnfusionProjectGenerator:
             poly = Polygon(coords_2d)
             if not poly.is_valid:
                 poly = poly.buffer(0)
-            for tol in tol_schedule:
+            for tol in tol_shapely:
                 s = poly.simplify(tol, preserve_topology=True)
                 if s.is_empty or not hasattr(s, "exterior") or s.exterior is None:
                     continue
