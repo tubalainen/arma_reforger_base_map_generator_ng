@@ -316,3 +316,13 @@ def test_inland_map_has_no_sand(tmp_path):
     _, masks = _run(tmp_path, {})
     assert masks["sand"].max() == 0
     assert (masks["grass"] == 255).all()
+
+
+def test_a_shore_mapped_as_bare_rock_gets_no_sand(tmp_path):
+    """Skerries and rocky shores are mapped as bare rock; the sea's sand ring
+    does not paint over them (seen on Lofoten: 41% sand on bare rock)."""
+    rock = _rect(100, 40, 130, 120, {"type": "bare_rock"})
+    _, masks = _run(tmp_path, {"land_use": _fc([rock])}, sea_mask=_sea_left(100))
+    assert masks["sand"][20, 107] == 255  # presence: the ring beside the rock
+    assert masks["rock"][80, 107] == 255
+    assert masks["sand"][80, 107] == 0

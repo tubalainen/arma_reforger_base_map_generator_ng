@@ -941,6 +941,11 @@ def generate_surface_masks(
     meadow_float = soft_edge_mask(meadow_binary, transition_px=cover_transition_px)
     wetland_float = soft_edge_mask(wetland_binary, transition_px=cover_transition_px)
     cover_claim = np.maximum.reduce([heath_float, fell_float, meadow_float, wetland_float])
+    # Mapped bare rock, scree or a quarry. A shore that is mapped as rock is a
+    # rocky shore: the sand and water-edge rings yield to it (on Lofoten the
+    # sea ring painted the skerries 41% sand).
+    rock_cover_float = soft_edge_mask(rock_cover_binary, transition_px=cover_transition_px)
+    not_rock_cover = 1.0 - rock_cover_float
 
     # --- Define per-surface compute functions for parallel execution ---
     # scipy.ndimage operations (distance_transform_edt, gaussian_filter)
@@ -950,12 +955,8 @@ def generate_surface_masks(
         rock = slope_ramp_mask(slope, start_deg=25.0, full_deg=40.0)
         rock = np.maximum(rock, treeline_mask * (1.0 - cover_claim))
         rock = ndimage.gaussian_filter(rock, sigma=sigma)
-        if rock_cover_binary.any():
-            # Bare rock, scree and quarries (#391), at full weight.
-            rock = np.maximum(
-                rock, soft_edge_mask(rock_cover_binary, transition_px=cover_transition_px),
-            )
-        return rock
+        # Bare rock, scree and quarries (#391), at full weight.
+        return np.maximum(rock, rock_cover_float)
 
     def _compute_forest_floor():
         """Deciduous forest floor."""
@@ -1014,6 +1015,7 @@ def generate_surface_masks(
                 (sea_sand_px + sea_fade_px - sea_distance) / sea_fade_px, 0.0, 1.0,
             )
             sand = np.maximum(sand, sea_sand)
+        sand *= not_rock_cover
         if sand_cover_binary.any():
             # Beaches and sand mapped as areas (#391).
             sand = np.maximum(
@@ -1036,7 +1038,7 @@ def generate_surface_masks(
                 1.0 - np.abs(sea_distance - centre) / sea_fade_px, 0.0, 1.0,
             )
             edge = np.maximum(edge, sea_edge)
-        return edge
+        return edge * not_rock_cover
 
     # #391: distance from the sea, in pixels; one transform feeds both rings.
     # A map with no sea skips it.
