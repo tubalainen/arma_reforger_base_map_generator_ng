@@ -412,6 +412,16 @@ def plant_edge_band(
         return empty
     if not forest.is_valid:
         forest = shapely.make_valid(forest)
+    if forest.geom_type not in ("Polygon", "MultiPolygon"):
+        # make_valid (here or in the caller) can return a GeometryCollection:
+        # a spike in the ring becomes a stray line, and a collection's
+        # boundary is None. Keep the area only. A WorldCover outline was the
+        # first to do it (#394 G5), and the failure lost every tree on the map.
+        forest = shapely.union_all(
+            [g for g in getattr(forest, "geoms", [forest]) if g.geom_type in ("Polygon", "MultiPolygon")]
+        )
+        if forest.is_empty:
+            return empty
     band = forest.buffer(width_m).difference(forest)
     for cut in (closed, blocked):
         if cut is not None and not cut.is_empty:

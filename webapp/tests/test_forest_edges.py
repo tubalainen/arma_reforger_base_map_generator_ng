@@ -114,6 +114,23 @@ class TestTheBand:
         assert len(band.shrubs)
         assert np.allclose(band.shrubs.y, heights.at(band.shrubs.x, band.shrubs.z))
 
+    def test_a_forest_with_a_spike_still_gets_its_band(self):
+        """make_valid turns a ring with a spike into a polygon plus a stray
+        line; its boundary was None and the error cost every tree on the
+        map (#394 G5, a WorldCover outline on a Gelderland map)."""
+        minx, minz, maxx, maxz = FOREST_BOX.bounds
+        midz = (minz + maxz) / 2
+        spiked = Polygon([(minx, minz), (maxx, minz), (maxx, midz), (maxx + 50, midz),
+                          (maxx, midz), (maxx, maxz), (minx, maxz), (minx, minz)])
+        assert not spiked.is_valid
+        assert len(_band(forest=spiked).shrubs) > 0
+        # The generator makes the outline valid before it calls the band:
+        # a valid GeometryCollection.
+        import shapely
+        made_valid = shapely.make_valid(spiked)
+        assert made_valid.geom_type == "GeometryCollection" and made_valid.is_valid
+        assert len(_band(forest=made_valid).shrubs) > 0
+
     def test_nothing_for_nothing(self):
         assert len(_band(forest=Polygon()).shrubs) == 0
         assert len(_band(per_100m=0).shrubs) == 0

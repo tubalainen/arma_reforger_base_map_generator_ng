@@ -461,6 +461,10 @@ class EnfusionProjectGenerator:
         self.edge_shrub_count: int = 0
         self.edge_length_m: float = 0.0
         self.edge_forests: int = 0
+        # Forests whose planting raised: logged and left empty, so one bad
+        # outline costs that forest and not the map (#394).
+        self.forests_failed: int = 0
+        self._failed_tokens: set[str] = set()
         self.tree_count: int = 0
         # Below 1.0 when the map's forests exceeded TREE_MAX_OBJECTS and
         # were all thinned by this factor.
@@ -990,6 +994,7 @@ class EnfusionProjectGenerator:
             "edge_shrub_count": int(self.edge_shrub_count),
             "edge_length_m": round(float(self.edge_length_m), 1),
             "edge_forests": int(self.edge_forests),
+            "forests_failed": int(self.forests_failed),
         }
 
     def object_pack_dependencies(self) -> list[dict]:
@@ -2074,6 +2079,20 @@ class EnfusionProjectGenerator:
             out.append(self._extras_text)
         return "".join(out)
 
+    def _forest_failed(self, forest: dict, step: str) -> None:
+        """Log a forest whose planting raised and count it once (#394): it
+        stays an empty generator, the others are planted."""
+        token = forest.get("token")
+        logger.warning(
+            f"Forest {forest.get('name') or token} was skipped ({step} failed)",
+            exc_info=True,
+        )
+        if token not in self._failed_tokens:
+            self._failed_tokens.add(token)
+            self.forests_failed += 1
+        if forest.get("record") is not None:
+            forest["record"]["tree_count"] = 0
+
     def _plant_pending(self, pending: list[dict]) -> dict[str, str]:
         from shapely import STRtree
         from shapely.geometry import Polygon, box
@@ -2115,16 +2134,21 @@ class EnfusionProjectGenerator:
 
         wanted = 0.0
         for forest in pending:
-            polygon = Polygon(forest["ring"], [h for h in forest["holes"] if len(h) >= 4])
-            if not polygon.is_valid:
-                polygon = polygon.buffer(0)
-            polygon = polygon.intersection(terrain)
-            near = (
-                [clear[i] for i in index.query(polygon)]
-                if index is not None and not polygon.is_empty else []
-            )
-            forest["area"] = plantable_area(polygon, near)
-            wanted += forest["recipe"].objects_per_ha * forest["area"].area / 1e4
+            forest["area"] = None
+            try:
+                polygon = Polygon(forest["ring"], [h for h in forest["holes"] if len(h) >= 4])
+                if not polygon.is_valid:
+                    polygon = polygon.buffer(0)
+                polygon = polygon.intersection(terrain)
+                near = (
+                    [clear[i] for i in index.query(polygon)]
+                    if index is not None and not polygon.is_empty else []
+                )
+                forest["area"] = plantable_area(polygon, near)
+                wanted += forest["recipe"].objects_per_ha * forest["area"].area / 1e4
+            except Exception:  # noqa: BLE001 - one bad forest must not cost the map
+                forest["area"] = None
+                self._forest_failed(forest, "area")
 
         room = max(TREE_MAX_OBJECTS - extra_count, 0)
         self.tree_density_factor = (
@@ -2137,22 +2161,32 @@ class EnfusionProjectGenerator:
         total = 0
         stands: list[np.ndarray] = []
         for forest in pending:
-            trees = plant_forest(
-                forest["area"], forest["recipe"], heights,
-                forest_seed(forest.get("name") or forest["token"], self.map_name),
-                self.tree_density_factor,
-                keep_off=water_beds,
-            )
-            if not len(trees):
+            if forest.get("area") is None:
+                continue
+            try:
+                trees = plant_forest(
+                    forest["area"], forest["recipe"], heights,
+                    forest_seed(forest.get("name") or forest["token"], self.map_name),
+                    self.tree_density_factor,
+                    keep_off=water_beds,
+                )
+                if not len(trees):
+                    continue
+                text = "\n".join(render_trees(
+                    trees, forest["recipe"], forest["origin"], TREE_ENTITY_CLASS,
+                    indent="   ",
+                ))
+            except Exception:  # noqa: BLE001 - one bad forest must not cost the map
+                self._forest_failed(forest, "trees")
                 continue
             stands.append(np.column_stack([trees.x, trees.z]))
-            planted[forest["token"]] = "\n".join(render_trees(
-                trees, forest["recipe"], forest["origin"], TREE_ENTITY_CLASS,
-                indent="   ",
-            ))
+            planted[forest["token"]] = text
             total += len(trees)
             if forest.get("record") is not None:
                 forest["record"]["tree_count"] = len(trees)
+        if pending and self.forests_failed >= len(pending):
+            # Not one forest planted: the whole step failed, as before.
+            raise RuntimeError(f"all {len(pending)} forest(s) failed to plant")
         edge_count = self._write_forest_edges(edges, stands)
         self.tree_count = total + extra_count - len(edges) + edge_count
         logger.info(
@@ -2226,22 +2260,30 @@ class EnfusionProjectGenerator:
                 continue
             minx, minz, maxx, maxz = forest.bounds
             around = box(minx - reach, minz - reach, maxx + reach, maxz + reach)
-            band = plant_edge_band(
-                forest, EDGE_SHRUB_SPECIES, heights,
-                forest_seed(pending[i].get("name") or pending[i]["token"],
-                            f"{self.map_name}|edge"),
-                width_m=EDGE_BAND_WIDTH_M,
-                per_100m=EDGE_SHRUBS_PER_100M,
-                grain_m=EDGE_PATCH_M,
-                gap_share=EDGE_GAP_SHARE,
-                closed=union([closed[j] for j in closed_index.query(around) if j != i]),
-                blocked=union(
-                    [clear[j] for j in index.query(around)] if index is not None else []
-                ),
-                rivals=union([polys[banded[j]] for j in rival_index.query(around) if j != n]),
-                terrain=terrain,
-                keep_off=water_beds,
-            )
+            try:
+                band = plant_edge_band(
+                    forest, EDGE_SHRUB_SPECIES, heights,
+                    forest_seed(pending[i].get("name") or pending[i]["token"],
+                                f"{self.map_name}|edge"),
+                    width_m=EDGE_BAND_WIDTH_M,
+                    per_100m=EDGE_SHRUBS_PER_100M,
+                    grain_m=EDGE_PATCH_M,
+                    gap_share=EDGE_GAP_SHARE,
+                    closed=union([closed[j] for j in closed_index.query(around) if j != i]),
+                    blocked=union(
+                        [clear[j] for j in index.query(around)] if index is not None else []
+                    ),
+                    rivals=union([polys[banded[j]] for j in rival_index.query(around) if j != n]),
+                    terrain=terrain,
+                    keep_off=water_beds,
+                )
+            except Exception:  # noqa: BLE001 - one bad forest must not cost the map
+                # Only its shrub band is lost; the forest itself is planted.
+                logger.warning(
+                    f"The edge band of forest {pending[i].get('name') or pending[i]['token']} "
+                    "was skipped", exc_info=True,
+                )
+                continue
             self.edge_length_m += band.edge_m
             if len(band.shrubs):
                 bands.append(band.shrubs)
