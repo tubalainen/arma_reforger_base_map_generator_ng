@@ -1104,6 +1104,71 @@ class TestWhenTreesCannotBePlanted:
         assert "secret" not in str(gen.tree_summary())
         assert "secret" not in layers["vegetation"]
 
+    def test_one_forest_failing_does_not_stop_the_others(self, tmp_path, monkeypatch):
+        """#394: a forest whose planting raises is logged and left empty;
+        the other forests are planted and the run says how many failed."""
+        import services.forest_planter as planter
+        from services.map_generator import note_forest_trees
+
+        real = planter.plant_forest
+        calls = []
+
+        def first_fails(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("one bad outline")
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(planter, "plant_forest", first_fails)
+        gen, layers = _generate(tmp_path, obstacles=False, forest=[
+            _poly(_ring(0.3, 0.3, 0.6, 0.6), leaf_type="needleleaved", name="A"),
+            _poly(_ring(1.2, 1.2, 1.5, 1.5), leaf_type="needleleaved", name="B"),
+        ])
+        assert len(calls) == 2
+        counts = sorted(f["tree_count"] for f in gen.forest_splines)
+        assert counts[0] == 0 and counts[1] > 1000
+        summary = gen.tree_summary()
+        assert summary["forests_failed"] == 1
+        assert summary["not_planted_reason"] is None
+        assert len(_all_trees(layers["vegetation"])) >= counts[1]
+
+        class Job:
+            degradations: list = []
+        job = Job()
+        job.degradations = []
+        note_forest_trees(job, {}, summary)
+        assert [d["key"] for d in job.degradations] == ["trees_partly_planted"]
+
+    def test_a_forest_with_a_spike_is_planted(self, tmp_path, monkeypatch):
+        """#394: a projected ring with a spike (the Gelderland WorldCover
+        forest that planted 0 trees on the whole map) still gets its trees
+        and its edge band. The spike is put into the ring the planter
+        receives: the outline clean-up before it removes a spike in the
+        input, but not one the projection makes."""
+        from services.enfusion_project_generator import EnfusionProjectGenerator
+
+        real = EnfusionProjectGenerator._plant_pending
+
+        def with_a_spike(self, pending):
+            ring = pending[0]["ring"]
+            xs = [x for x, _ in ring]
+            zs = [z for _, z in ring]
+            east, mid = max(xs), (min(zs) + max(zs)) / 2
+            pending[0]["ring"] = [
+                (min(xs), min(zs)), (east, min(zs)), (east, mid), (east + 80.0, mid),
+                (east, mid), (east, max(zs)), (min(xs), max(zs)), (min(xs), min(zs)),
+            ]
+            return real(self, pending)
+
+        monkeypatch.setattr(EnfusionProjectGenerator, "_plant_pending", with_a_spike)
+        gen, layers = _generate(tmp_path, obstacles=False,
+                                forest=[_poly(FOREST, leaf_type="needleleaved")])
+        summary = gen.tree_summary()
+        assert summary["not_planted_reason"] is None
+        assert summary["forests_failed"] == 0
+        assert gen.forest_splines[0]["tree_count"] > 1000
+        assert summary["edge_forests"] == 1 and summary["edge_shrub_count"] > 0
+
     def test_planting_switched_off_is_not_a_failure(self, tmp_path):
         gen, layers = _generate(tmp_path, obstacles=False, plant=False)
         self._assert_empty(gen, layers, None)

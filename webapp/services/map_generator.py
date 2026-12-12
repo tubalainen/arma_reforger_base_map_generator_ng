@@ -442,7 +442,9 @@ def note_forest_trees(job, metadata: dict, summary: dict) -> None:
     metadata["forest_trees"] = dict(summary)
     if summary.get("not_planted_reason"):
         mark(job, "trees_not_planted")
-    elif float(summary.get("density_factor") or 1.0) < 1.0:
+    elif int(summary.get("forests_failed") or 0):
+        mark(job, "trees_partly_planted", count=str(int(summary["forests_failed"])))
+    if not summary.get("not_planted_reason") and float(summary.get("density_factor") or 1.0) < 1.0:
         mark(
             job, "trees_thinned",
             share=f"{summary['density_factor']:.0%}",

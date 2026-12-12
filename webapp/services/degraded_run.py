@@ -115,6 +115,13 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "layer holds the forest outlines and their empty generators and "
         "no trees. Regenerate to try again.",
     ),
+    "trees_partly_planted": (
+        "Some forests have no trees: {count} could not be planted",
+        "Planting raised an error for {count} forest(s), most likely an "
+        "outline the generator could not repair; those forests keep their "
+        "outline and an empty generator, the others are planted. The log "
+        "names each one.",
+    ),
     "trees_thinned": (
         "Forests are thinned: the map is over its tree budget",
         "The forests of this map would hold more than {limit} trees and "
