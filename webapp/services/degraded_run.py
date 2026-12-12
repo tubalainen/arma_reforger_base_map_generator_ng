@@ -83,6 +83,12 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "satellite image came from {source} instead, which is much coarser. "
         "Regenerate to try the orthophoto again.",
     ),
+    "satellite_fallback_mml": (
+        "Satellite image is not the Maanmittauslaitos orthophoto — regenerate",
+        "The Finnish orthophoto (Maanmittauslaitos, 0.5–1 m) failed, so the "
+        "satellite image came from {source} instead, which is much coarser. "
+        "Regenerate to try the orthophoto again.",
+    ),
     "building_pads_unavailable": (
         "Plots were not levelled: base-game houses used — regenerate",
         "The step that levels the ground under buildings did not run, so the "
