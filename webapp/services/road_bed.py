@@ -1413,12 +1413,13 @@ def build_road_bed(
         # #375: no ground stands up through a deck. After every bed, so
         # nothing raises it again; the roads' and railways' own beds and the
         # buildings' plots beside a deck are left as they are.
-        from services.road_bridges import cut_under_decks
+        from services.road_bridges import cut_under_decks, mark_ends_on_water
 
         beds = flat | core | (rail_cells["flat"] if rail_cells is not None else False)
         if apron is not None:
             beds = beds | apron
         bridge_stats.update(cut_under_decks(result, bridges, beds, size, natural=elevation))
+        mark_ends_on_water(bridges, protect_mask, size)
 
     # How far the road itself was moved, as opposed to the ground beside it:
     # on a road that follows the terrain this stays small whatever the slope.

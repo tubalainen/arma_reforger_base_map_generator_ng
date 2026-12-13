@@ -2021,10 +2021,16 @@ with one of Bohemia's `PG_PowerLine_*` generators
             )
         ends_off = int(self.bridges.get("ends_off") or 0)
         if ends_off:
+            water = int(self.bridges.get("ends_off_water") or 0)
+            no_road = int(self.bridges.get("ends_off_no_road") or 0)
+            why = (
+                f" ({water} over water, {no_road} with no road meeting them)"
+                if water or no_road else " (usually short footway and cycleway bridges)"
+            )
             skipped += (
                 f" {ends_off} deck end(s) lie more than 0.35 m off the ground under them"
-                " (usually short footway and cycleway bridges): the metadata's"
-                " bridges entry counts them; smooth the step with the terrain tool."
+                f"{why}: the metadata's bridges entry counts them; smooth the step"
+                " with the terrain tool."
             )
         return f"""{number}. Each road on a bridge ({ways} way(s) on this map) is carried by a
    chain of concrete spans (`ConcreteBridge_01`, in the roads layer):

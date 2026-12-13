@@ -500,7 +500,12 @@ def note_bridges(job, metadata: dict, summary: dict) -> None:
                "what passes under" if summary.get("lifted") else "")
             + (f", {not_laid} not laid" if not_laid else "")
             + (f"; {summary['ends_off']} deck end(s) more than 0.35 m off the ground"
+               + (f" ({summary.get('ends_off_water', 0)} over water, "
+                  f"{summary.get('ends_off_no_road', 0)} with no road meeting them)"
+                  if summary.get("ends_off_water") or summary.get("ends_off_no_road") else "")
                if summary.get("ends_off") else "")
+            + (f"; {summary['ends_to_junction']} deck end(s) let down to the road their "
+               "approach meets" if summary.get("ends_to_junction") else "")
             + (f"; {summary['carriageway_pairs']} crossing(s) with a deck per carriageway, "
                "set to one height" if summary.get("carriageway_pairs") else "")
             + (f"; {summary['slope_capped']} deck(s) raised at the lower end to the "
