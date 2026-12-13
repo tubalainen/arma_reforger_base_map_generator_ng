@@ -309,8 +309,12 @@ def _empty_stats() -> dict:
 
 
 def plan_barriers(features, transformer, heights, bounds, roads=(), keep_out=(),
-                  salt: str = "") -> dict:
+                  salt: str = "", extra=()) -> dict:
     """Plan every barrier run.
+
+    ``extra``: more lines to lay, already in terrain metres, as
+    ``(LineString, kind, WallFamily, key)``: the fences round house plots
+    (#466). They are cut and laid as the OSM ways are.
 
     ``roads``: ``(shapely LineString, half built width)`` per road as built,
     in terrain metres; every one opens a gap where it crosses. ``keep_out``:
@@ -349,21 +353,27 @@ def plan_barriers(features, transformer, heights, bounds, roads=(), keep_out=(),
     blocked = shapely.union_all(list(keep_out)) if keep_out else None
     road_tree = shapely.STRtree([line for line, _ in road_lines]) if road_lines else None
 
-    for n, f in enumerate(feats):
-        props = f.get("properties") or {}
-        g = f.get("geometry") or {}
-        kind = props.get("type")
-        if kind == "opening" or g.get("type") != "LineString":
-            continue
-        stats["ways"] += 1
-        family = family_for(props)
-        if family is None:
-            stats["no_family"] += 1
-            continue
-        coords = _local_line(g.get("coordinates") or [], transformer)
-        if len(coords) < 2:
-            continue
-        line = LineString(coords)
+    def ways():
+        for f in feats:
+            props = f.get("properties") or {}
+            g = f.get("geometry") or {}
+            kind = props.get("type")
+            if kind == "opening" or g.get("type") != "LineString":
+                continue
+            stats["ways"] += 1
+            family = family_for(props)
+            if family is None:
+                stats["no_family"] += 1
+                continue
+            coords = _local_line(g.get("coordinates") or [], transformer)
+            if len(coords) < 2:
+                continue
+            yield LineString(coords), kind, family, props.get("osm_id")
+        for line, kind, family, key in extra:
+            if line is not None and not line.is_empty and family is not None:
+                yield line, kind, family, key
+
+    for line, kind, family, osm_id in ways():
         pushed = 0.0
         if kind == "guard_rail" and road_tree is not None:
             near = [road_lines[i] for i in road_tree.query(line.buffer(30.0))]
@@ -402,7 +412,7 @@ def plan_barriers(features, transformer, heights, bounds, roads=(), keep_out=(),
             pts = [(x, float(y), z) for (x, z), y in zip(flat, ys)]
             o = np.asarray(pts[0])
             rel = [tuple(np.asarray(p) - o) for p in pts]
-            seed = zlib.crc32(f"{salt}|{props.get('osm_id')}|{k}".encode("utf-8"))
+            seed = zlib.crc32(f"{salt}|{osm_id}|{k}".encode("utf-8"))
             pieces = lay_wall(rel, family, seed)
             if not pieces:
                 stats["dropped_short"] += 1
@@ -412,7 +422,7 @@ def plan_barriers(features, transformer, heights, bounds, roads=(), keep_out=(),
             for p, y in zip(pieces, gy):
                 if np.isfinite(y):
                     p.y = float(y) - float(o[1])
-            run = BarrierRun(props.get("osm_id"), kind, family, pts, pieces, pushed)
+            run = BarrierRun(osm_id, kind, family, pts, pieces, pushed)
             runs.append(run)
             stats["runs"] += 1
             stats["pieces"] += len(pieces)

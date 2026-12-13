@@ -292,6 +292,16 @@ def collect_config_references() -> dict[str, str | None]:
     ):
         add(kind.path, kind.guid)
 
+    # #466: what grows in the gardens round houses.
+    from config import gardens
+
+    for kind in (
+        *gardens.GARDEN_FRUIT_SPECIES, *gardens.GARDEN_BUSH_SPECIES,
+        *gardens.GARDEN_YARD_TREE_SPECIES, *gardens.GARDEN_NETTLE_SPECIES,
+        *(v.kind for v in gardens.GARDEN_VEGETABLES),
+    ):
+        add(kind.path, kind.guid)
+
     # #389: the wall generators and every piece they lay.
     from config import barriers
 
