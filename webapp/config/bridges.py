@@ -235,4 +235,26 @@ BRIDGE_CUT_END_RISE = 1.0
 # than this angle to each other are not twins (owner decision, 2026-12-11).
 BRIDGE_TWIN_GAP_M = 0.3
 BRIDGE_TWIN_MAX_ANGLE_DEG = 20.0
+# #427: the steepest a deck may lie (owner, 2026-12-13: 4 degrees, about
+# 7 %). A deck steeper than this from the heights its roads arrive at has
+# its lower end raised to it; a deck still steeper afterwards is counted
+# (``decks_too_steep``) and told in the job log.
+BRIDGE_MAX_DECK_SLOPE_DEG = 4.0
+# #427: the elevation model has the bridge taken out, and the hole it leaves
+# reaches past the OSM bridge's ends (Karlstad, road 61: 4-5 m), so the
+# ground an approach starts on there is the side of the cutting, not the
+# embankment. An end's height is also read from the approach's own ground
+# this far out, a straight line fitted over the next BRIDGE_SEAT_READ_LEN_M
+# and carried back to the end; the higher of the two seats the deck.
+BRIDGE_SEAT_READ_FROM_M = 6.0
+BRIDGE_SEAT_READ_LEN_M = 10.0
+# #427: the two carriageways of one road crossing on decks of their own:
+# parallel (within BRIDGE_TWIN_MAX_ANGLE_DEG), the same road class, centre
+# lines at most this far apart (Karlstad, road 61: 10-11 m), and side by
+# side. Their ends are set to one height, the higher, and they are lifted
+# together (owner, 2026-12-13: the two sit at the same height).
+BRIDGE_PAIR_MAX_GAP_M = 20.0
+# Two paired decks whose ends still differ by more than this are counted
+# (``pairs_unlevel``) and told in the job log.
+BRIDGE_PAIR_LEVEL_OK_M = 0.05
 BRIDGE_NOT_A_DECK = frozenset({"no", "boardwalk", "low_water_crossing"})

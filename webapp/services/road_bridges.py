@@ -68,6 +68,11 @@ from config.bridges import (
     BRIDGE_RAILING_Y_M,
     BRIDGE_GROUND_UNDER_DECK_M,
     BRIDGE_LAYER_M,
+    BRIDGE_MAX_DECK_SLOPE_DEG,
+    BRIDGE_PAIR_LEVEL_OK_M,
+    BRIDGE_PAIR_MAX_GAP_M,
+    BRIDGE_SEAT_READ_FROM_M,
+    BRIDGE_SEAT_READ_LEN_M,
     BRIDGE_DECK_NARROW_13,
     BRIDGE_DECK_NARROW_26,
     BRIDGE_DECK_WIDE_26,
@@ -501,7 +506,13 @@ def _end_height(piece, at_start: bool) -> Optional[float]:
     station with a height. Near water the bed has none on the bank, and the
     road's level short of it is the one to carry on to the deck (the
     approach is then laid up to it, ``_hold_approach``). ``None`` where it
-    has none within ``BRIDGE_ABUTMENT_M``: the ground is read instead."""
+    has none within ``BRIDGE_ABUTMENT_M``: the ground is read instead.
+
+    #427: never lower than the road's own ground further out
+    (:func:`_beyond_the_gap`) carried back to that station. The elevation
+    model has the bridge taken out, and its hole can reach past the OSM
+    bridge's end: the approach's first metres then run down the side of the
+    cutting, and the deck would be seated in it at that end only."""
     valid = np.flatnonzero(piece.valid)
     if valid.size == 0:
         return None
@@ -509,17 +520,158 @@ def _end_height(piece, at_start: bool) -> Optional[float]:
     gap = float(piece.s[k]) if at_start else float(piece.s[-1] - piece.s[k])
     if gap > BRIDGE_ABUTMENT_M:
         return None
-    return float(piece.profile[k])
+    height = float(piece.profile[k])
+    far = _beyond_the_gap(piece, at_start, gap)
+    # A centimetre either way is the fit's own noise, not a hole.
+    return far if far is not None and far > height + 0.01 else height
+
+
+def _beyond_the_gap(piece, at_start: bool, at_m: float) -> Optional[float]:
+    """The approach's natural ground ``BRIDGE_SEAT_READ_FROM_M`` to
+    ``+ BRIDGE_SEAT_READ_LEN_M`` from the bridge, as a straight line, at
+    ``at_m`` from it: the road's own level and grade, clear of the hole
+    the bridge leaves in the elevation model. ``None`` with fewer than
+    three stations with a bed there."""
+    natural = getattr(piece, "natural", None)
+    if natural is None:
+        return None
+    s = np.asarray(piece.s, dtype=np.float64)
+    t = s if at_start else float(s[-1]) - s
+    pick = (np.asarray(piece.valid, dtype=bool) & (t >= BRIDGE_SEAT_READ_FROM_M)
+            & (t <= BRIDGE_SEAT_READ_FROM_M + BRIDGE_SEAT_READ_LEN_M))
+    if int(pick.sum()) < 3:
+        return None
+    grade, level = np.polyfit(t[pick], np.asarray(natural, dtype=np.float64)[pick], 1)
+    return float(level + grade * at_m)
+
+
+def _deck_run(plan: BridgePlan) -> float:
+    return float(np.hypot(*np.diff(plan.joints, axis=0).T).sum())
+
+
+def deck_slope_deg(plan: BridgePlan) -> float:
+    """The steepest span of a seated deck, in degrees (the ``roll`` its
+    spans are written with)."""
+    ys = plan.joint_heights()
+    worst = 0.0
+    for k in range(len(plan.joints) - 1):
+        horizontal = float(np.hypot(*(plan.joints[k + 1] - plan.joints[k]))) or 1.0
+        worst = max(worst, abs(math.degrees(math.atan2(float(ys[k + 1] - ys[k]), horizontal))))
+    return worst
+
+
+def _cap_slope(plan: BridgePlan) -> bool:
+    """Raise the lower end of a deck steeper than
+    ``BRIDGE_MAX_DECK_SLOPE_DEG`` until it is no steeper (#427). Never
+    lowers an end: that would cost what passes under its clearance.
+    Returns whether it moved."""
+    rise = math.tan(math.radians(BRIDGE_MAX_DECK_SLOPE_DEG)) * _deck_run(plan)
+    if plan.height_b - plan.height_a > rise + 1e-9:
+        plan.height_a = plan.height_b - rise
+        return True
+    if plan.height_a - plan.height_b > rise + 1e-9:
+        plan.height_b = plan.height_a - rise
+        return True
+    return False
+
+
+def carriageway_pairs(plans: list[BridgePlan]) -> list[list[tuple[BridgePlan, bool]]]:
+    """The decks of one crossing, the carriageways of one road side by side
+    (#427): parallel within ``BRIDGE_TWIN_MAX_ANGLE_DEG``, the same road
+    class, centre lines at most ``BRIDGE_PAIR_MAX_GAP_M`` apart and
+    overlapping along their length. Returns groups of ``(plan, flipped)``,
+    ``flipped`` when its A end lies beside the group's first deck's B end
+    (one-way carriageways are drawn in opposite directions)."""
+    from shapely.geometry import LineString
+
+    seated = [p for p in plans if p.height_a is not None]
+    parent = list(range(len(seated)))
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i, a in enumerate(seated):
+        da = a.joints[-1] - a.joints[0]
+        la = float(np.hypot(*da)) or 1.0
+        for j in range(i + 1, len(seated)):
+            b = seated[j]
+            if b.highway != a.highway:
+                continue
+            db = b.joints[-1] - b.joints[0]
+            lb = float(np.hypot(*db)) or 1.0
+            cos = abs(float(da @ db)) / (la * lb)
+            if cos < math.cos(math.radians(BRIDGE_TWIN_MAX_ANGLE_DEG)):
+                continue
+            if LineString(a.joints).distance(LineString(b.joints)) > BRIDGE_PAIR_MAX_GAP_M:
+                continue
+            # Side by side: b's middle lies within a's length.
+            mid = (b.joints[0] + b.joints[-1]) / 2.0
+            along = float((mid - a.joints[0]) @ (da / la))
+            if not (0.0 <= along <= la):
+                continue
+            parent[root(j)] = root(i)
+    groups: dict[int, list] = {}
+    for i, plan in enumerate(seated):
+        groups.setdefault(root(i), []).append(plan)
+    out = []
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        first = members[0]
+        group = [(first, False)]
+        for plan in members[1:]:
+            straight = (np.hypot(*(plan.joints[0] - first.joints[0]))
+                        + np.hypot(*(plan.joints[-1] - first.joints[-1])))
+            crossed = (np.hypot(*(plan.joints[0] - first.joints[-1]))
+                       + np.hypot(*(plan.joints[-1] - first.joints[0])))
+            group.append((plan, bool(crossed < straight)))
+        out.append(group)
+    return out
+
+
+def _level_pair(group: list[tuple[BridgePlan, bool]]) -> None:
+    """The decks of one crossing to one height: each end the highest of
+    the ends beside it."""
+    def ends(plan, flipped):
+        return (plan.height_b, plan.height_a) if flipped else (plan.height_a, plan.height_b)
+
+    first = max(ends(p, f)[0] for p, f in group)
+    last = max(ends(p, f)[1] for p, f in group)
+    for plan, flipped in group:
+        if flipped:
+            plan.height_a, plan.height_b = last, first
+        else:
+            plan.height_a, plan.height_b = first, last
+
+
+def pair_step_m(group: list[tuple[BridgePlan, bool]]) -> float:
+    """How far apart in height the ends of one crossing's decks lie."""
+    firsts, lasts = [], []
+    for plan, flipped in group:
+        a, b = plan.height_a, plan.height_b
+        firsts.append(b if flipped else a)
+        lasts.append(a if flipped else b)
+    return max(max(firsts) - min(firsts), max(lasts) - min(lasts))
 
 
 def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_kind_bed: str) -> dict:
     """The decks' heights, and the approaches held on them (step 2).
 
     ``pieces`` are ``road_bed._Piece`` objects, their junctions already
-    joined. Changes the approaches' ``profile`` in place."""
+    joined. Changes the approaches' ``profile`` in place.
+
+    In order: each end's height from the roads arriving there; the
+    carriageways of one crossing set to one height (#427); a deck steeper
+    than ``BRIDGE_MAX_DECK_SLOPE_DEG`` has its lower end raised (#427); the
+    deck lifted as a whole to clear what passes under it, a crossing's decks
+    together; then the approaches held on it."""
     from services.utils.terrain_surface import sample_surface_local
 
-    stats = {"lifted": 0, "max_lift_m": 0.0, "unseated_ends": 0, "over_rail": 0, "over_road": 0}
+    stats = {"lifted": 0, "max_lift_m": 0.0, "unseated_ends": 0, "over_rail": 0, "over_road": 0,
+             "slope_capped": 0, "carriageway_pairs": 0}
     if not plans:
         return stats
     ends: dict[tuple, list] = {}
@@ -530,6 +682,8 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
         ends.setdefault(_node_key(coords[0]), []).append((piece, True))
         ends.setdefault(_node_key(coords[-1]), []).append((piece, False))
 
+    # --- the ends, and what passes under ---------------------------------
+    seats = {}
     for plan in plans:
         heights = []
         for node, at_s in ((plan.node_a, 0.0), (plan.node_b, plan.length_m)):
@@ -568,12 +722,11 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
         plan.height_a, plan.height_b = heights[0][0], heights[1][0]
         plan.seated_a, plan.seated_b = bool(heights[0][2]), bool(heights[1][2])
         stats["unseated_ends"] += int(not plan.seated_a) + int(not plan.seated_b)
+        seats[id(plan)] = heights
 
-        # What passes under: lift the deck as a whole until it clears all.
         own = {id(a[2]) for a in heights[0][1]} | {id(a[2]) for a in heights[1][1]}
-        lift = 0.0
         plan.under = []
-        run_len = float(np.hypot(*np.diff(plan.joints, axis=0).T).sum())
+        run_len = _deck_run(plan)
         for piece in pieces:
             if id(piece) in own:
                 continue
@@ -598,15 +751,45 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
                 plan.under.append({"s": s, "half_m": piece.width / 2.0,
                                    "kind": "rail" if piece.rail else "road", "lifts": False})
                 continue
-            below = float(np.interp(s_piece, piece.s, piece.profile))
-            clearance = BRIDGE_RAIL_CLEARANCE_M if piece.rail else BRIDGE_ROAD_CLEARANCE_M
-            need = below + clearance + BRIDGE_DECK_DEPTH_M - float(plan.deck_y(s))
-            lift = max(lift, need)
             plan.under.append({
                 "s": s, "half_m": piece.width / 2.0, "kind": "rail" if piece.rail else "road",
-                "below_m": below, "deck_m": float(plan.deck_y(s)),
+                "below_m": float(np.interp(s_piece, piece.s, piece.profile)),
+                "piece": piece,
             })
             stats["over_rail" if piece.rail else "over_road"] += 1
+
+    # --- one crossing, one height; no deck steeper than the cap ----------
+    groups = carriageway_pairs(plans)
+    stats["carriageway_pairs"] = len(groups)
+    for group in groups:
+        _level_pair(group)
+    for plan in plans:
+        if plan.height_a is not None and _cap_slope(plan):
+            stats["slope_capped"] += 1
+    for group in groups:
+        # The decks' runs differ a little: level them again on the capped
+        # heights (only raises, so no deck gets steeper than its own cap
+        # allowed by more than the runs differ).
+        _level_pair(group)
+
+    # --- lifted as a whole to clear what passes under, a crossing together
+    def need(plan):
+        lift = 0.0
+        for u in plan.under:
+            if "below_m" not in u:
+                continue
+            clearance = BRIDGE_RAIL_CLEARANCE_M if u["kind"] == "rail" else BRIDGE_ROAD_CLEARANCE_M
+            u["deck_m"] = float(plan.deck_y(u["s"]))
+            lift = max(lift, u["below_m"] + clearance + BRIDGE_DECK_DEPTH_M - u["deck_m"])
+        return lift
+
+    lifts = {id(p): need(p) for p in plans}
+    for group in groups:
+        shared = max(lifts[id(p)] for p, _ in group)
+        for plan, _ in group:
+            lifts[id(plan)] = shared
+    for plan in plans:
+        lift = lifts[id(plan)]
         if lift > 0.0:
             plan.lift_m = lift
             plan.height_a += lift
@@ -614,17 +797,22 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
             stats["lifted"] += 1
             stats["max_lift_m"] = max(stats["max_lift_m"], lift)
 
-        # The approaches: on the deck's line under its overhang, eased back
-        # to their own height beyond it.
+    # --- the approaches: on the deck's line under its overhang, eased back
+    # to their own height beyond it.
+    for plan in plans:
+        heights = seats[id(plan)]
         for (_, arriving, _, through), side in ((heights[0], "a"), (heights[1], "b")):
             over = -float(plan.joint_s[0]) if side == "a" else float(plan.joint_s[-1]) - plan.length_m
             for _, _, piece, at_start in arriving:
                 _hold_approach(plan, piece, at_start, side, max(over, 0.0))
-            if through is not None and lift > 0.0:
-                # The road through the end climbs to the lifted deck both
-                # ways, on the same ramp.
-                piece, station = through
-                edge = float(plan.deck_y(plan.joint_s[0] if side == "a" else plan.joint_s[-1]))
+            if through is None:
+                continue
+            piece, station = through
+            edge = float(plan.deck_y(plan.joint_s[0] if side == "a" else plan.joint_s[-1]))
+            if edge > float(np.interp(station, piece.s, piece.profile)) + 1e-6:
+                # The road through the end climbs to the deck (lifted, or
+                # raised to its pair or its slope cap) both ways, on the
+                # same ramp.
                 t = np.abs(piece.s - station)
                 profile = np.asarray(piece.profile, dtype=np.float64)
                 piece.profile = np.minimum(np.maximum(profile, edge - BRIDGE_RAMP_GRADE * t),
@@ -644,7 +832,34 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
         plan.__dict__.pop("_seated_from", None)
     stats["max_end_drift_m"] = drift
     stats["decks_layered"] = _layer_meeting_decks(plans)
+
+    # What passes under, as it was laid: its line and its height along it,
+    # for the cut under the deck (cut_under_decks). The piece itself is
+    # not kept on the plan.
+    for plan in plans:
+        for u in plan.under:
+            piece = u.pop("piece", None)
+            if piece is not None:
+                u["line"] = _piece_line(piece).copy()
+                u["line_s"] = np.asarray(piece.s, dtype=np.float64).copy()
+                u["profile"] = np.asarray(piece.profile, dtype=np.float64).copy()
+    stats.update(_slope_and_pair_stats(plans))
     return stats
+
+
+def _slope_and_pair_stats(plans: list[BridgePlan]) -> dict:
+    """The decks' slopes and the crossings' levels as finally seated
+    (#427): what flags a bad deck in the metadata and the job log."""
+    seated = [p for p in plans if p.height_a is not None]
+    slopes = [deck_slope_deg(p) for p in seated]
+    groups = carriageway_pairs(plans)
+    steps = [pair_step_m(g) for g in groups]
+    return {
+        "max_deck_slope_deg": max(slopes, default=0.0),
+        "decks_too_steep": sum(s > BRIDGE_MAX_DECK_SLOPE_DEG + 0.05 for s in slopes),
+        "max_pair_step_m": max(steps, default=0.0),
+        "pairs_unlevel": sum(s > BRIDGE_PAIR_LEVEL_OK_M for s in steps),
+    }
 
 
 def _deck_cells(plans: list[BridgePlan], shape, size, reach_m: float):
@@ -713,7 +928,8 @@ def deck_footprints(plans: list[BridgePlan], shape, size) -> np.ndarray:
     return mask
 
 
-def cut_under_decks(ground: np.ndarray, plans: list[BridgePlan], beds: np.ndarray, size) -> dict:
+def cut_under_decks(ground: np.ndarray, plans: list[BridgePlan], beds: np.ndarray, size,
+                    natural: Optional[np.ndarray] = None) -> dict:
     """Lower ``ground`` (in place) so none stands up through a deck (owner,
     2026-12-11): under each seated deck (:func:`deck_footprints`) at most
     ``BRIDGE_GROUND_UNDER_DECK_M`` under its drive surface; round it, a
@@ -741,6 +957,8 @@ def cut_under_decks(ground: np.ndarray, plans: list[BridgePlan], beds: np.ndarra
         part = limit[window]
         part[apply] = np.minimum(part[apply], cap[apply])
         foot[window] |= d <= 0.0
+        _cut_for_what_passes_under(part, plan, window, d <= 0.0, s, ground.shape, size,
+                                   None if natural is None else natural[window])
     over = ground > limit
     if over.any():
         # Outside the decks a bed or a plot keeps its height, and is not
@@ -766,6 +984,53 @@ def cut_under_decks(ground: np.ndarray, plans: list[BridgePlan], beds: np.ndarra
     cut = float(np.max(ground[over] - limit[over]))
     ground[over] = limit[over].astype(ground.dtype)
     return {"cut_cells": int(over.sum()), "max_cut_m": cut}
+
+
+def _cut_for_what_passes_under(part: np.ndarray, plan: BridgePlan, window, under_deck: np.ndarray,
+                               s_way: np.ndarray, shape, size,
+                               natural: Optional[np.ndarray] = None) -> None:
+    """#427: under a deck, the road or railway passing under it keeps its
+    whole bed: the ground is at most its height out to its built half width
+    plus ``ROAD_BED_MARGIN_M`` (the bed's level part). Beyond that it may
+    rise at 1 in ``BRIDGE_CUT_SIDE_SLOPE``, and it keeps what stands above
+    that where it is the elevation model's own ground (``natural``) or an
+    abutment: level with the deck's underside under its overhang, where the
+    approaches are held on it, and sloping down from the bridge way's ends
+    at 1 in ``BRIDGE_CUT_SIDE_SLOPE``. Without it the approaches' beds, laid over the lesser
+    road under them up to the deck's height, left it a notch narrower than
+    itself. ``part`` is the window's limit, lowered in place on the cells
+    under the deck; ``s_way`` the cells' length coordinate on the way."""
+    import shapely
+    from shapely.geometry import LineString
+
+    from config.roads import ROAD_BED_MARGIN_M
+
+    roads = [u for u in plan.under if "line" in u and len(u["line"]) >= 2]
+    if not roads or not under_deck.any():
+        return
+    rows, cols = shape
+    width_m, depth_m = size
+    sub_r, sub_c = np.nonzero(under_deck)
+    rr = sub_r + window[0].start
+    cc = sub_c + window[1].start
+    points = shapely.points(cc * (width_m / (cols - 1)), ((rows - 1) - rr) * (depth_m / (rows - 1)))
+    s = s_way[sub_r, sub_c]
+    # Inside the deck's overhang the approaches are held on it, so the
+    # abutment is level with its underside out to the way's own ends.
+    inward = np.minimum(np.maximum(s, 0.0), np.maximum(plan.length_m - s, 0.0))
+    floor = plan.deck_y(s) - BRIDGE_GROUND_UNDER_DECK_M - inward / BRIDGE_CUT_SIDE_SLOPE
+    if natural is not None:
+        floor = np.maximum(floor, natural[sub_r, sub_c])
+    for u in roads:
+        line = LineString(u["line"])
+        dist = shapely.distance(line, points)
+        along = shapely.line_locate_point(line, points)
+        height = np.interp(along, u["line_s"], u["profile"])
+        level = u["half_m"] + ROAD_BED_MARGIN_M
+        bank = dist > level
+        cap = height + np.maximum(dist - level, 0.0) / BRIDGE_CUT_SIDE_SLOPE
+        cap[bank] = np.maximum(cap[bank], floor[bank])
+        part[sub_r, sub_c] = np.minimum(part[sub_r, sub_c], cap.astype(np.float32))
 
 
 def _layer_meeting_decks(plans: list[BridgePlan]) -> int:
@@ -1207,5 +1472,14 @@ def bridge_summary(plans: list[BridgePlan], plan_stats: dict, seat_stats: dict, 
         "railings": place_stats.get("railings", 0),
         "ground_cut_cells": seat_stats.get("cut_cells", 0),
         "max_ground_cut_m": round(float(seat_stats.get("max_cut_m", 0.0)), 2),
+        # #427: the steepest deck, and the decks over BRIDGE_MAX_DECK_SLOPE_DEG;
+        # the decks raised at their lower end to meet it; the crossings whose
+        # carriageways have a deck each, and how level they are.
+        "max_deck_slope_deg": round(float(seat_stats.get("max_deck_slope_deg", 0.0)), 1),
+        "decks_too_steep": seat_stats.get("decks_too_steep", 0),
+        "slope_capped": seat_stats.get("slope_capped", 0),
+        "carriageway_pairs": seat_stats.get("carriageway_pairs", 0),
+        "max_pair_step_m": round(float(seat_stats.get("max_pair_step_m", 0.0)), 2),
+        "pairs_unlevel": seat_stats.get("pairs_unlevel", 0),
         "longest_m": round(max((p.length_m for p in plans), default=0.0), 1),
     }
