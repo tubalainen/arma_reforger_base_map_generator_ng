@@ -35,6 +35,7 @@ from config.jordbruksverket import (
     field_type,
 )
 from config.surfaces import (
+    CROP_STAGE_LAND_USE,
     GRASS_VARIETY_EXCLUDED,
     FIELD_MARGIN_FOREST_M,
     FIELD_MARGIN_MAX_LOSS,
@@ -55,6 +56,7 @@ from config.enfusion import (
     SURFACE_IMPORT_ORDER,
 )
 from config.lakes import LAKE_SHORE_BLEND_PX
+from services.crop_stage import staged
 from services.grass_variety import dry_slope_weight, grass_patch_weight
 from services.heightmap_generator import (
     FLOW_BANK_PX,
@@ -665,12 +667,18 @@ def _features_of_type(collection: dict | None, types) -> dict:
     }
 
 
+# #450: the type a cut farmland polygon is given in the copy the masks
+# rasterise. Not a fetched type, so nothing else ever sees it.
+CROP_CUT_TYPE = "farmland_cut"
+
+
 def field_surfaces(
     farmland: np.ndarray,
     fields: dict | None,
     bounds: tuple[float, float, float, float],
     width: int,
     height: int,
+    farmland_cut: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """``(crop, row_crop)`` once Jordbruksverket's fields have their say (#394 C2).
 
@@ -680,11 +688,15 @@ def field_surfaces(
     a pasture block takes the field away (grass is the complement), and a
     block nobody mapped as farmland adds one. Without fields the farmland is
     returned as it came, and row_crop is empty.
+
+    ``farmland_cut`` (#450) is mapped farmland whose crop is cut: stubble,
+    the row_crop surface, wherever the mapped farmland is left.
     """
     crop = farmland.copy()
-    row_crop = np.zeros_like(farmland)
+    cut = np.zeros_like(farmland) if farmland_cut is None else farmland_cut
     if not fields or not fields.get("features"):
-        return crop, row_crop
+        return crop, cut.copy()
+    row_crop = np.zeros_like(farmland)
     crop[:] = False
     claimed = np.zeros_like(farmland)
     for level in FIELD_LEVELS:
@@ -702,6 +714,7 @@ def field_surfaces(
             filter_tags={"type": [field_type(level, c) for c in FIELD_CLASSES]},
         )
     crop |= farmland & ~claimed
+    row_crop |= cut & ~claimed
     return crop, row_crop
 
 
@@ -1095,13 +1108,29 @@ def generate_surface_masks(
         logger.info(f"Sea: {int(sea_binary.sum())} px ({sea_binary.mean() * 100:.1f}% of the map)")
 
     # Farmland areas
+    # #450: each field stands or is cut (services.crop_stage). A cut field
+    # is retyped in the copies rasterised here, and paints the row_crop
+    # surface (stubble); the features themselves keep their types.
+    staged_land_use, lu_standing, lu_cut = staged(
+        land_use, {t: CROP_CUT_TYPE for t in CROP_STAGE_LAND_USE},
+    )
+    staged_fields, sjv_standing, sjv_cut = staged(
+        osm_data.get("fields"),
+        {field_type(level, "crop"): field_type(level, "row_crop") for level in FIELD_LEVELS},
+    )
+    crop_stage = {"standing": lu_standing + sjv_standing, "cut": lu_cut + sjv_cut}
+    if crop_stage["cut"] or crop_stage["standing"]:
+        logger.info(f"Crop fields: {crop_stage['standing']} standing, {crop_stage['cut']} cut")
     farmland_binary = _rasterize_polygons(
-        land_use, bounds, w, h,
+        staged_land_use, bounds, w, h,
         filter_tags={"type": land_cover_types_for("crop")},
+    )
+    farmland_cut_binary = _rasterize_polygons(
+        staged_land_use, bounds, w, h, filter_tags={"type": [CROP_CUT_TYPE]},
     )
     # #394 C2: Jordbruksverket's parcels and blocks (Sweden) over that.
     farmland_binary, row_crop_binary = field_surfaces(
-        farmland_binary, osm_data.get("fields"), bounds, w, h,
+        farmland_binary, staged_fields, bounds, w, h, farmland_cut=farmland_cut_binary,
     )
 
     # Road surfaces — rasterize each feature at its own width, with the surface
@@ -1939,6 +1968,8 @@ def generate_surface_masks(
         "road_verge": road_verge_stats,
         # #449: how much of the open grass the dry slopes and patches took.
         "grass_variety": variety,
+        # #450: how many fields stand and how many are cut.
+        "crop_stage": crop_stage,
         # #428: how many lawns and yards were painted, by surface.
         "yards": {kind: len((yards.get(kind) or {}).get("features") or [])
                   for kind in ("lawn", "asphalt", "dirt")},

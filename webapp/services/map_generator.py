@@ -1871,6 +1871,7 @@ def build_metadata(
             "road_verge": surface_result.get("road_verge"),
             "yards": surface_result.get("yards"),
             "grass_variety": surface_result.get("grass_variety"),
+            "crop_stage": surface_result.get("crop_stage"),
         },
         "roads": {
             "total_segments": road_result.get("stats", {}).get("total", 0),

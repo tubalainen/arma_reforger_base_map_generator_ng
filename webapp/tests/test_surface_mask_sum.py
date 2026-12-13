@@ -144,7 +144,8 @@ def generated(tmp_path_factory):
             _rect(240, 362, 320, 384, {"type": "heath"}),
         ]),
         "land_use": _fc([
-            _rect(240, 20, 320, 360, {"type": "farmland"}),
+            # #450: osm_id 1 is a standing field (crop_stage.is_cut).
+            _rect(240, 20, 320, 360, {"type": "farmland", "osm_id": "1"}),
             # #391: the land cover with a mask of its own, away from the roads.
             _rect(420, 165, 500, 235, {"type": "fell"}),
             _rect(20, 362, 110, 384, {"type": "meadow"}),

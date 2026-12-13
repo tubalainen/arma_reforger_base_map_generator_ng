@@ -5,9 +5,9 @@ from config.jordbruksverket import FIELD_LEVELS, field_type
 SURFACE_CLASSES: dict[str, dict] = {
     "asphalt":      {"color": 128, "description": "Paved roads and urban areas"},
     "gravel":       {"color": 160, "description": "Gravel roads and paths"},
-    "crop":         {"color": 145, "description": "Agricultural land / crop fields"},
+    "crop":         {"color": 145, "description": "Crop fields: standing wheat"},
     # #394 C2
-    "row_crop":     {"color": 150, "description": "Row crops, vegetables, orchards, energy wood"},
+    "row_crop":     {"color": 150, "description": "Stubble: row crops, vegetables, orchards, energy wood, and the cut grain fields (#450)"},
     "dirt":         {"color": 140, "description": "Dirt roads and paths"},
     "grass":        {"color": 100, "description": "Grassland and meadows"},
     "forest_floor": {"color":  80, "description": "Forest floor - deciduous"},
@@ -230,3 +230,19 @@ DRY_SLOPE_SMOOTH_M = 8.0
 # Lantmäteriet Öppen mark), which is the open land they are for. Airfields
 # (aeroway=aerodrome) are kept out too.
 GRASS_VARIETY_EXCLUDED: frozenset[str] = LAND_COVER_GRASS - {"grassland"}
+
+
+# ---------------------------------------------------------------------------
+# #450: the crop varied between fields. The base game has two crop plants:
+# standing wheat (Crop_Field_01, cp_wheat_01, 0.6 m + up to 0.3 m) and cut
+# stubble (Crop_Field_02, cp_wheat_cut_01, 0.2 m), and no other cereal or
+# height. Owner, 2026-12-13: each cereal, oilseed or pulse field (and each OSM
+# or Marktäcke farmland polygon) is standing or cut, CROP_CUT_SHARE of them
+# cut, chosen per field by a sha256 of its id (services.crop_stage). A cut
+# field paints the row_crop surface, Crop_Field_02; row crops stay stubble.
+# ---------------------------------------------------------------------------
+CROP_CUT_SHARE = 0.30
+CROP_STAGE_SEED = "crop-stage-450"
+# The land-use types a field's stage applies to: the fields, not a farmyard,
+# allotments or an orchard.
+CROP_STAGE_LAND_USE: frozenset[str] = frozenset({"farmland"})
