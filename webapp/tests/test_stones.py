@@ -752,3 +752,64 @@ class TestLawnsAndYards:
                 lawn.buffer(15.0).difference(lawn.buffer(4.0)), gen.stones.x, gen.stones.z,
             ).sum())
         assert near_total > 20
+
+
+class TestBigLakeIsNotValidatedWhole:
+    """A lake like Vänern (#422 follow-up): one polygon far bigger than the
+    map, with thousands of islands, nearly all outside it. Validating all of
+    it held the GIL for 19 s; the islands and parts wholly outside the frame
+    are dropped first, and what is left inside the frame is the same."""
+
+    class Ident:
+        def wgs84_to_local_arrays(self, lon, lat):
+            return np.asarray(lon, dtype=float), np.asarray(lat, dtype=float)
+
+    @staticmethod
+    def lake(bad_island_outside=False):
+        # 60 x 60 km lake round a 1 km map; islands every 400 m.
+        holes = []
+        for x in np.arange(-29_800.0, 30_000.0, 400.0):
+            for z in np.arange(-29_800.0, 30_000.0, 400.0):
+                holes.append([(x, z), (x + 50, z), (x + 50, z + 50), (x, z + 50)])
+        if bad_island_outside:
+            # A bow-tie island far outside the map: the whole lake is invalid.
+            holes.append([(20_010, 20_010), (20_090, 20_090), (20_090, 20_010), (20_010, 20_090)])
+        return Polygon([(-30_000, -30_000), (30_000, -30_000), (30_000, 30_000), (-30_000, 30_000)], holes)
+
+    def test_result_equals_the_unpruned_cut(self):
+        lake = self.lake()
+        assert len(lake.interiors) > 20_000
+        got = st.local_geometry_fn(self.Ident(), 1000, 1000)(lake)
+        frame = box(-50, -50, 1050, 1050)
+        want = shapely.make_valid(lake).intersection(frame)
+        assert got.symmetric_difference(want).area == pytest.approx(0.0, abs=1e-6)
+        assert got.area < frame.area                      # islands inside are kept
+
+    def test_islands_outside_are_never_validated(self, monkeypatch):
+        seen = []
+        real = shapely.is_valid
+        monkeypatch.setattr(shapely, "is_valid", lambda g: seen.append(g) or real(g))
+        made = []
+        real_make = shapely.make_valid
+        monkeypatch.setattr(shapely, "make_valid", lambda g: made.append(g) or real_make(g))
+        got = st.local_geometry_fn(self.Ident(), 1000, 1000)(self.lake(bad_island_outside=True))
+        assert len(seen) == 1
+        # Only islands touching the 1.1 km frame (+1 m) reach validation: ~16 of 22 000.
+        assert 0 < len(seen[0].interiors) <= 25
+        # The bad island outside was dropped, so nothing needed repairing.
+        assert made == []
+        assert got is not None and got.is_valid
+
+    def test_drop_rings_outside_keeps_what_touches(self):
+        poly = Polygon(
+            [(-100, -100), (200, -100), (200, 200), (-100, 200)],
+            [[(10, 10), (20, 10), (20, 20), (10, 20)],          # inside
+             [(-5, 40), (5, 40), (5, 50), (-5, 50)],            # straddles the edge
+             [(150, 150), (160, 150), (160, 160), (150, 160)]],  # outside
+        )
+        part_out = box(500, 500, 600, 600)
+        multi = shapely.MultiPolygon([poly, part_out])
+        out = st.drop_rings_outside(multi, (0, 0, 100, 100))
+        assert out.geom_type == "Polygon" and len(out.interiors) == 2
+        assert st.drop_rings_outside(part_out, (0, 0, 100, 100)) is None
+        assert st.drop_rings_outside(box(0, 0, 1, 1), (0, 0, 100, 100)).equals(box(0, 0, 1, 1))

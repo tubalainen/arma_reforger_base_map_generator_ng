@@ -382,6 +382,45 @@ def space_out(stones: Stones, min_spacing_m: float = STONE_MIN_SPACING_M) -> Sto
     return stones.take(keep)
 
 
+def drop_rings_outside(geometry, bounds, margin_m: float = 1.0):
+    """``geometry`` (a Polygon or MultiPolygon, any validity) less the parts
+    and holes whose bounding boxes miss ``bounds`` (minx, miny, maxx, maxy)
+    grown by ``margin_m``: the same ground inside ``bounds``, for a fraction
+    of the vertices. Other geometry types come back as they are; None when
+    no part is left. Only bounding boxes are read, so it is linear in the
+    vertices and never validates anything."""
+    import shapely
+    from shapely.geometry import MultiPolygon, Polygon
+
+    if geometry.geom_type not in ("Polygon", "MultiPolygon"):
+        return geometry
+    minx, miny, maxx, maxy = bounds
+    minx, miny, maxx, maxy = minx - margin_m, miny - margin_m, maxx + margin_m, maxy + margin_m
+
+    def touches(rings) -> np.ndarray:
+        b = shapely.bounds(rings).reshape(-1, 4)
+        return (b[:, 0] <= maxx) & (b[:, 2] >= minx) & (b[:, 1] <= maxy) & (b[:, 3] >= miny)
+
+    changed = False
+    parts = []
+    for part in getattr(geometry, "geoms", [geometry]):
+        if not touches(np.array([part.exterior], dtype=object))[0]:
+            changed = True
+            continue
+        holes = np.array(list(part.interiors), dtype=object)
+        if holes.size:
+            keep = touches(holes)
+            if not keep.all():
+                changed = True
+                part = Polygon(part.exterior, list(holes[keep]))
+        parts.append(part)
+    if not changed:
+        return geometry
+    if not parts:
+        return None
+    return parts[0] if len(parts) == 1 else MultiPolygon(parts)
+
+
 def local_geometry_fn(transformer, width_m: float, depth_m: float, pad_m: float = 50.0):
     """A function: lon/lat shapely geometry -> terrain-local polygons, cut to
     the terrain (plus ``pad_m``), valid; None when nothing is left."""
@@ -408,7 +447,15 @@ def local_geometry_fn(transformer, width_m: float, depth_m: float, pad_m: float 
         local = shapely.transform(geometry, project)
         if not local.intersects(frame):
             return None
-        if not local.is_valid:
+        # A lake as big as Vänern (1.2 M vertices, 12 763 islands) took 19 s
+        # to validate in one C call, holding the GIL and stalling /status
+        # (#422 follow-up; #408 is the same trap in the water code). The
+        # islands and parts wholly outside the frame cannot change what is
+        # left inside it, so they go before anything is validated or cut.
+        local = drop_rings_outside(local, frame.bounds)
+        if local is None:
+            return None
+        if not shapely.is_valid(local):
             local = shapely.make_valid(local)
         local = local.intersection(frame)
         polys = [g for g in getattr(local, "geoms", [local])
