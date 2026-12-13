@@ -747,6 +747,54 @@ BUILDING_LARGE_STOCK["Building_Outbuilding"] = BUILDING_LARGE_STOCK["Building_Ge
 
 
 # ---------------------------------------------------------------------------
+# Halls (issue #413)
+# ---------------------------------------------------------------------------
+# A sports hall, an ice rink or a swimming bath was ``building=yes`` and the
+# generic large stock made it a CowShed_long, a cow barn in the middle of
+# Knivsta. They now have their own category, fed by OSM (building=sports_hall,
+# leisure=sports_hall / sports_centre / ice_rink / swimming_pool / water_park)
+# and by Lantmäteriet's Sporthall, Ishall, Multiarena, Ridhus and Badhus
+# (config.lm_buildings). Its large stock holds closed halls only: never a
+# cowshed or the pack's red barn. A hall under half its prefab's box is a
+# clubhouse or a changing room and takes the generic ladder, like the other
+# public buildings (#388).
+#
+# Provenance: GUIDs from the game's resourceDatabase.rdb; class, RELATIVE_Y,
+# box, box centre and foundation from the Workbench prefab probe of
+# 2026-12-13 (Tools and game 1.9), control House_Village_E_1I01 reproduced
+# exactly; raw rows in tests/fixtures/buildings_413_measured.jsonl.
+# Warehouse_01 is the big hall vanilla itself uses (14 on Everon, census
+# 2026-12-13); the gym is the base game's sports hall. Both box at ~792 m²
+# but one is long along X and the other along Z, so a hall is chosen by
+# shape among the whole stock, not by area (BUILDING_SHAPE_STOCK).
+_GYM = "Prefabs/Structures/Recreation/Gym_02/Gym_E_02.et"
+_WAREHOUSE = "Prefabs/Structures/Industrial/Houses/Warehouse_01/Warehouse_01.et"
+# path -> GUID, (width X, depth Z), (box centre x, z), foundation; metres.
+_HALL_ROWS: dict[str, tuple[str, tuple[float, float], tuple[float, float], float]] = {
+    _GYM: ("9CB78575EDE724C9", (20.2, 39.2), (-2.03, 0.45), 5.80),
+    _WAREHOUSE: ("12310677867A85D4", (41.3, 19.2), (0.17, 1.34), 3.95),
+}
+for _path, (_guid, _size, _centre, _foundation) in _HALL_ROWS.items():
+    BUILDING_PREFAB_GUIDS[_path] = _guid
+    BUILDING_PREFAB_CLASS[_path] = "SCR_DestructibleBuildingEntity"  # measured
+    BUILDING_PREFAB_RELATIVE_Y[_path] = True                         # measured
+    BUILDING_PREFAB_FOOTPRINT_M[_path] = _size
+    BUILDING_PREFAB_CENTRE_M[_path] = _centre
+    BUILDING_PREFAB_FOUNDATION_M[_path] = _foundation
+del _path, _guid, _size, _centre, _foundation
+
+KNOWN_BUILDING_PREFABS["Building_Hall"] = _GYM
+# Not a size ladder: all three box at 790-1030 m², so a hall is the stock
+# member closest in shape (long and short side), the factory hall included.
+BUILDING_HALL_STOCK: tuple[str, ...] = (_GYM, _WAREHOUSE, _FACTORY_HALL)
+# Category -> stock picked by shape alone (an unknown size keeps the default).
+BUILDING_SHAPE_STOCK: dict[str, tuple[str, ...]] = {"Building_Hall": BUILDING_HALL_STOCK}
+BUILDING_SMALL_PUBLIC_CATEGORIES = BUILDING_SMALL_PUBLIC_CATEGORIES | {"Building_Hall"}
+BUILDING_TYPE_CATEGORY["sports_hall"] = "Building_Hall"
+BUILDING_TYPE_CATEGORY["sports_centre"] = "Building_Hall"
+
+
+# ---------------------------------------------------------------------------
 # Object pack: SFP Objects (issue #309)
 # ---------------------------------------------------------------------------
 # Swedish houses and a barn from the Workshop addon SFP Objects
@@ -1097,6 +1145,15 @@ def _select_catalogued(
     default = known.get(category) if category else None
     if default is None:
         return None
+    shape_stock = BUILDING_SHAPE_STOCK.get(category or "")
+    if shape_stock and footprint_sides:
+        try:
+            size = float(footprint_m2)
+        except (TypeError, ValueError):
+            return default
+        if not math.isfinite(size) or size <= 0:
+            return default
+        return _pick_large(shape_stock, size, footprint_sides)
     ladder = ladders.get(category or "")
     if not ladder:
         return default

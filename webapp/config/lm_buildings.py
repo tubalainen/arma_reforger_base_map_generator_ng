@@ -85,13 +85,13 @@ LM_ANDAMAL_BUILDING_TYPE: dict[str, str] = {
     "Samhällsfunktion;Kulturbyggnad": "public",
     "Samhällsfunktion;Djursjukhus": "public",
     "Samhällsfunktion;Ospecificerad": "public",
-    # Halls: no catalogued prefab. The generic ladder's large stock picks
-    # the hall or the cowshed by shape, as for an OSM building=yes.
-    "Samhällsfunktion;Sporthall": "yes",
-    "Samhällsfunktion;Ishall": "yes",
-    "Samhällsfunktion;Badhus": "yes",
-    "Samhällsfunktion;Multiarena": "yes",
-    "Samhällsfunktion;Ridhus": "yes",
+    # #413: sports halls, ice rinks, arenas, riding halls and baths are
+    # halls (config.buildings Building_Hall), not cowsheds.
+    "Samhällsfunktion;Sporthall": "sports_hall",
+    "Samhällsfunktion;Ishall": "sports_hall",
+    "Samhällsfunktion;Badhus": "sports_hall",
+    "Samhällsfunktion;Multiarena": "sports_hall",
+    "Samhällsfunktion;Ridhus": "sports_hall",
     "Samhällsfunktion;Järnvägsstation": "yes",
     # Samfund: see LM_CHURCH_NAME_RE.
     "Samhällsfunktion;Samfund": "public",
