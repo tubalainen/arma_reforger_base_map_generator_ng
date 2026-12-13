@@ -254,9 +254,10 @@ class TestAprons:
         merge_aeroways_into_roads(osm)
         assert "aprons" not in osm
 
-    def test_aprons_are_painted_paved(self, tmp_path):
-        """The asphalt mask covers an apron, and is empty without it (the
-        guard is checked against the populated case first)."""
+    def test_aprons_are_painted_concrete(self, tmp_path):
+        """The concrete mask covers an apron (#425), and is empty without it
+        (the guard is checked against the populated case first). No apron
+        pixel is left as asphalt."""
         from services.surface_mask_generator import generate_surface_masks
 
         bounds = (16.0, 59.0, 16.004, 59.002)
@@ -266,23 +267,24 @@ class TestAprons:
             (16.001, 59.0015), (16.001, 59.0005),
         ])])
 
-        def asphalt(osm):
+        def run(osm):
             out = tmp_path / str(len(list(tmp_path.iterdir())))
             out.mkdir()
-            result = generate_surface_masks(
+            return generate_surface_masks(
                 elevation, osm, bounds, cell_size_m=2.0, output_dir=out,
                 country_code="SE", centre_lat=59.0,
             )
-            return result
 
-        with_apron = asphalt({"aprons": _fc(*apron)})
-        without = asphalt({})
+        with_apron = run({"aprons": _fc(*apron)})
+        without = run({})
         assert with_apron is not None and without is not None
-        def pct(result):
-            return result["coverage"]["per_surface"].get("asphalt", {}).get("any_coverage_pct", 0)
 
-        assert pct(with_apron) > 20.0
-        assert pct(without) == 0
+        def pct(result, surface):
+            return result["coverage"]["per_surface"].get(surface, {}).get("any_coverage_pct", 0)
+
+        assert pct(with_apron, "concrete") > 20.0
+        assert pct(with_apron, "asphalt") == 0
+        assert pct(without, "concrete") == 0
 
 
 # ---------------------------------------------------------------------------
@@ -367,27 +369,79 @@ class TestRunwayBed:
 # Painted
 # ---------------------------------------------------------------------------
 
-class TestPaint:
-    def test_a_runway_is_painted_paved_across_its_built_width(self, tmp_path):
-        """On the mask generator's 1 m test grid a 20 m taxiway is full
-        asphalt weight across 20 cells: concrete has no mask of its own."""
-        from tests.test_surface_mask_generator import (
-            _empty_collection, _road_feature, _run_and_load,
-        )
+def _fresh(tmp_path):
+    out = tmp_path / "again"
+    out.mkdir()
+    return out
 
-        taxiway = _road_feature(15.001, 58.0015, 15.004, "taxiway")
-        taxiway["properties"]["aeroway"] = "taxiway"
-        osm = {
-            "roads": {"type": "FeatureCollection", "features": [taxiway]},
+
+class TestPaint:
+    @staticmethod
+    def _osm(*roads):
+        from tests.test_surface_mask_generator import _empty_collection
+        return {
+            "roads": {"type": "FeatureCollection", "features": list(roads)},
             "water": _empty_collection(),
             "forests": _empty_collection(),
             "buildings": _empty_collection(),
             "land_use": _empty_collection(),
         }
-        asphalt = _run_and_load(osm, tmp_path, "asphalt")
-        column = asphalt[:, asphalt.shape[1] // 2]
+
+    def test_a_runway_is_painted_concrete_across_its_built_width(self, tmp_path):
+        """On the mask generator's 1 m test grid a 20 m taxiway is full
+        concrete weight across 20 cells (#425), and none of it is asphalt."""
+        from tests.test_surface_mask_generator import _road_feature, _run_and_load
+
+        taxiway = _road_feature(15.001, 58.0015, 15.004, "taxiway")
+        taxiway["properties"]["aeroway"] = "taxiway"
+        osm = self._osm(taxiway)
+        concrete = _run_and_load(osm, tmp_path, "concrete")
+        column = concrete[:, concrete.shape[1] // 2]
         # 10 cells each side of the centre cell: the paint's own rounding.
         assert int((column == 255).sum()) == 21
+        asphalt = _run_and_load(osm, _fresh(tmp_path), "asphalt")
+        assert int(asphalt.max()) == 0
+
+    def test_a_road_stays_asphalt(self, tmp_path):
+        """The control: the same line as a road is asphalt, and no concrete."""
+        from tests.test_surface_mask_generator import _road_feature, _run_and_load
+
+        road = _road_feature(15.001, 58.0015, 15.004, "primary")
+        osm = self._osm(road)
+        asphalt = _run_and_load(osm, tmp_path, "asphalt")
+        assert int((asphalt[:, asphalt.shape[1] // 2] == 255).sum()) > 0
+        concrete = _run_and_load(osm, _fresh(tmp_path), "concrete")
+        assert concrete is None or int(concrete.max()) == 0
+
+
+class TestSplitAirfieldConcrete:
+    def test_moves_the_asphalt_on_the_airfield_and_its_fringe_only(self):
+        from services.surface_mask_generator import split_airfield_concrete
+
+        asphalt = np.zeros((9, 20), np.uint8)
+        asphalt[:, 2:18] = 255          # a road across, and on into the airfield
+        asphalt[:, 1] = asphalt[:, 18] = 128   # its one-cell fade
+        grass = (255 - asphalt).astype(np.uint8)
+        airfield = np.zeros_like(asphalt, bool)
+        airfield[:, 10:18] = True
+        masks = {"asphalt": asphalt.copy(), "grass": grass}
+        concrete = split_airfield_concrete(masks, airfield)
+        # The airfield and the fade cell beside it are concrete...
+        assert (concrete[:, 10:18] == 255).all() and (concrete[:, 18] == 128).all()
+        # ...the road outside it is still asphalt...
+        assert (masks["asphalt"][:, 2:9] == 255).all() and (masks["asphalt"][:, 1] == 128).all()
+        assert (concrete[:, :9] == 0).all() and (masks["asphalt"][:, 10:] == 0).all()
+        # ...and every pixel sums to what it did.
+        total = masks["asphalt"].astype(int) + concrete + grass
+        assert (total == 255).all()
+
+    def test_no_airfield_changes_nothing(self):
+        from services.surface_mask_generator import split_airfield_concrete
+
+        asphalt = np.full((4, 4), 200, np.uint8)
+        masks = {"asphalt": asphalt.copy()}
+        concrete = split_airfield_concrete(masks, np.zeros((4, 4), bool))
+        assert int(concrete.max()) == 0 and (masks["asphalt"] == asphalt).all()
 
 
 class TestTaxiwayMeetsRunway:
@@ -509,3 +563,14 @@ class TestTaxiwayMeetsRunway:
             zs = np.arange(zc - 15.0, zc + 16.0, 1.0)
             along = sample_surface_local(after, np.full_like(zs, 1000.0), zs, SIZE)
             assert np.abs(np.diff(along)).max() < 0.1, zc
+
+
+def test_the_concrete_mask_is_imported():
+    """#425: a written surface_concrete.png reaches the import manifest; it
+    was in the ZIP and imported by nothing before it had an import slot."""
+    from config.enfusion import SURFACE_MATERIAL_MAP, mask_import_order, surface_colour
+
+    order = mask_import_order({"grass", "asphalt", "concrete"})
+    assert "concrete" in order
+    assert SURFACE_MATERIAL_MAP["concrete"].endswith("/Concrete_02.emat")
+    assert surface_colour(SURFACE_MATERIAL_MAP["concrete"]) == (86, 83, 79)

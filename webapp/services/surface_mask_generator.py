@@ -79,6 +79,25 @@ logger = logging.getLogger(__name__)
 # Soft edge utilities
 # ---------------------------------------------------------------------------
 
+def split_airfield_concrete(
+    mask_arrays: dict[str, np.ndarray], airfield_binary: np.ndarray,
+    fade_px: int = ROAD_PAINT_FADE_PX,
+) -> np.ndarray:
+    """Move the asphalt paint of the airfield (#425) to its own mask and
+    return it: every asphalt weight on ``airfield_binary``, or within the
+    road paint's ``fade_px`` of it, becomes concrete and leaves the asphalt
+    mask. The masks still sum to what they did on every pixel. A map
+    without an airfield gets an empty concrete mask and the same asphalt.
+    """
+    asphalt = mask_arrays["asphalt"]
+    zone = airfield_binary.astype(bool)
+    if fade_px > 0 and zone.any():
+        zone = ndimage.binary_dilation(zone, iterations=fade_px)
+    concrete = np.where(zone, asphalt, 0).astype(asphalt.dtype)
+    mask_arrays["asphalt"] = np.where(zone, 0, asphalt).astype(asphalt.dtype)
+    return concrete
+
+
 def road_paint_mask(
     binary_mask: np.ndarray, fade_px: int = ROAD_PAINT_FADE_PX,
 ) -> np.ndarray:
@@ -1068,18 +1087,31 @@ def generate_surface_masks(
         height=h,
         bbox_wgs84=bounds,
         buffer_px_fn=_feature_buffer_px,
-        # #390: a concrete runway or taxiway is painted as asphalt, the
-        # nearest paved ground the masks have.
+        # #390: a runway or taxiway is paved like a road; #425 repaints its
+        # share as concrete below (airfield_binary).
         filter_fn=lambda f: _road_surface(f) in ("asphalt", "concrete"),
     ).astype(bool)
+    # #425: the airfield's paved ground, runways and taxiways at their built
+    # width and the aprons. The runway decal (RunwayConcrete_01, AlphaBlend,
+    # ~38 % opacity) is drawn over the terrain, so the terrain under it must
+    # be concrete: Arland lays all 21 of its 20/40 m runway and taxiway pieces
+    # on Concrete_02 at their own width, Everon its runway on Concrete_01.
+    airfield_binary = rasterize_lines_per_feature_width(
+        roads_collection,
+        width=w,
+        height=h,
+        bbox_wgs84=bounds,
+        buffer_px_fn=_feature_buffer_px,
+        filter_fn=lambda f: _road_surface(f) == "concrete",
+    ).astype(bool)
     # #425: the aprons (services.aeroways.apron_features), the paved ground
-    # where aircraft stand, painted like the runways that end on them. A map
-    # without any is painted exactly as before.
+    # where aircraft stand, painted like the runways that end on them.
     aprons = osm_data.get("aprons")
     if aprons and aprons.get("features"):
         apron_binary = _rasterize_polygons(aprons, bounds, w, h)
         asphalt_binary = asphalt_binary | apron_binary
-        logger.info(f"Aprons: {int(apron_binary.sum())} px painted as asphalt")
+        airfield_binary = airfield_binary | apron_binary
+        logger.info(f"Aprons: {int(apron_binary.sum())} px painted as concrete")
 
     gravel_binary = rasterize_lines_per_feature_width(
         roads_collection,
@@ -1481,6 +1513,7 @@ def generate_surface_masks(
         tie_order, quantize_masks_to_uint8([mask_floats[n] for n in tie_order]),
     ))
     mask_arrays = {name: rounded[name] for name in mask_floats}
+    mask_arrays["concrete"] = split_airfield_concrete(mask_arrays, airfield_binary)
 
     # =========================================================================
     # Step 6: Block saturation check and auto-merge

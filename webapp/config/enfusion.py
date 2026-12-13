@@ -123,6 +123,10 @@ SURFACE_MATERIAL_MAP = {
     "forest_floor": f"{SURFACE_MATERIAL_BASE}/ForestDeciduous_01_Base.emat",
     "pine_floor":   f"{SURFACE_MATERIAL_BASE}/ForestPine_01_Base.emat",
     "asphalt":      f"{SURFACE_MATERIAL_BASE}/Asphalt_01.emat",
+    # #425: runways, taxiways and aprons. Arland's terrain has Concrete_02
+    # under all 21 of its 20/40 m runway and taxiway pieces (decoded from its
+    # TMAT); Everon has Concrete_01 under its one runway.
+    "concrete":     f"{SURFACE_MATERIAL_BASE}/Concrete_02.emat",
     "gravel":       f"{SURFACE_MATERIAL_BASE}/Pebbles_01.emat",
     "crop":         f"{SURFACE_MATERIAL_BASE}/Crop_Field_01.emat",
     # #394 C2 (owner 2026-12-12): row crops, vegetables, orchards and energy
@@ -275,6 +279,7 @@ SURFACE_MATERIAL_ALTERNATIVES = {
 SURFACE_MATERIAL_GUIDS: dict[str, str] = {
     "Terrains/Common/Surfaces/Asphalt_01.emat": "37DC7E40C529A95A",
     "Terrains/Common/Surfaces/BeachGrass_01.emat": "FA496A6CA63EEB3D",
+    "Terrains/Common/Surfaces/Concrete_02.emat": "4E613D55C8E2C7B3",
     "Terrains/Common/Surfaces/Crop_Field_01.emat": "07FC277559849F54",
     "Terrains/Common/Surfaces/Crop_Field_02.emat": "59140E36E609115B",
     "Terrains/Common/Surfaces/Dirt_01.emat": "B7455636ABA4F383",
@@ -332,6 +337,8 @@ def parse_grid_string(value, default: tuple[int, int] = (0, 0)) -> tuple[int, in
 # Recommended import order (most specific -> least specific)
 SURFACE_IMPORT_ORDER = [
     "rock", "pine_floor", "forest_floor", "asphalt",
+    # #425: the airfield, paved like the roads.
+    "concrete",
     "gravel", "crop", "row_crop", "dirt", "sand", "water_edge",
     # #391: grass-type surfaces after the dirt-type ones (Atlas 2), before
     # the base grass.

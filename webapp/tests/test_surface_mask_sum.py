@@ -34,7 +34,9 @@ SURFACES = ("grass", "forest_floor", "pine_floor", "asphalt", "gravel", "crop",
             # #394 C2
             "row_crop",
             # #428
-            "lawn")
+            "lawn",
+            # #425
+            "concrete")
 
 
 def _random_weights(shape, n, seed, zero_share=0.5):
@@ -151,7 +153,12 @@ def generated(tmp_path_factory):
             _rect(420, 20, 500, 150, {"water_type": "lake"}),
             _rect(130, 362, 220, 384, {"water_type": "wetland", "wetland": "bog"}),
         ]),
-        "roads": _fc([_road(250, "primary"), _road(300, "track"), _road(340, "path")]),
+        "roads": _fc([_road(250, "primary"), _road(300, "track"), _road(340, "path"),
+                      # #425: a taxiway across the field, painted concrete.
+                      {"type": "Feature",
+                       "properties": {"highway": "taxiway", "aeroway": "taxiway"},
+                       "geometry": {"type": "LineString", "coordinates": [
+                           [_lng(240), _lat(180)], [_lng(320), _lat(180)]]}}]),
         "buildings": _fc([]),
         # #394 C2: a Jordbruksverket potato parcel in the top of the field.
         "fields": _fc([_rect(240, 20, 320, 120, {"type": "sjv_parcel_row_crop"})]),
