@@ -58,7 +58,7 @@ class TestWhichStreets:
     def test_residential_street_with_houses_is_lit_on_their_side(self):
         road = _street()
         lamps, stats = _plan([road], _row(1020.0, [560, 600, 640, 700, 760, 820]))
-        assert len(lamps) >= 10
+        assert len(lamps) >= int(260 // cfg.LAMP_VILLAGE.spacing_m)  # houses 560..820
         assert stats["roads_lit"] == 1 and stats["lit_by_houses"] == 1
         for lamp in lamps:
             assert lamp.prefab is cfg.LAMP_VILLAGE and lamp.kind == "street"
@@ -69,8 +69,9 @@ class TestWhichStreets:
             assert dz == pytest.approx(-1.0, abs=1e-6)
         xs = sorted(lamp.x for lamp in lamps)
         gaps = np.diff(xs)
-        assert gaps.min() >= cfg.LAMP_VILLAGE.spacing_m - 2.0
-        assert gaps.max() <= cfg.LAMP_VILLAGE.spacing_m + 2.0
+        # The stretch divides evenly into round(length / spacing) steps.
+        assert gaps.min() >= 0.8 * cfg.LAMP_VILLAGE.spacing_m
+        assert gaps.max() <= 1.2 * cfg.LAMP_VILLAGE.spacing_m
 
     def test_houses_on_the_south_put_the_lamps_south(self):
         lamps, _ = _plan([_street()], _row(980.0, [560, 600, 640, 700, 760, 820]))
