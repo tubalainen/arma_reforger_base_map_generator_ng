@@ -362,6 +362,9 @@ ROAD_ENFUSION_PREFAB: dict[str, str] = {
 # splines over gravel paint.
 ROAD_SURFACE_PROP = "inferred_surface"
 ROAD_WIDTH_PROP = "inferred_width_m"
+# The width the generator builds along the road (road_width_for), stamped by
+# the classifier so the stitch can key on it (#426).
+ROAD_BUILT_WIDTH_PROP = "built_width_m"
 
 # Land-use polygon types that make a road "urban" for surface inference: a road
 # is urban when the middle vertex of its line lies inside one of them.
@@ -503,13 +506,15 @@ def validate_road_prefab(name: str) -> str:
 # either side of a residential boundary share every tag above but are
 # classified differently, and the masks paint them differently. Welding them
 # would give one spline a surface the masks only paint on half of it.
-# The inferred width is deliberately not in the key: fragments that differ
-# only in a width or lanes tag were stitched before #265 and still are (the
-# spline keeps the first fragment's width), so #161's continuous roads are
-# unchanged.
+# The built width is in the key too (#426). Until then fragments that
+# differed only in a width or lanes tag were stitched and the spline kept the
+# first fragment's width: on the Karlstad control 3.4 km of road 61's
+# one-lane carriageway was built 8 m wide and 419 m of its two-lane side 5 m.
+# The inferred width is not in the key: fragments whose tags differ but which
+# are built alike (9 m and 8.5 m, both 8 m) are still one road.
 ROAD_MERGE_KEY_PROPS: tuple[str, ...] = (
     "highway", "surface", "bridge", "tunnel", "ref", "name",
-    ROAD_SURFACE_PROP,
+    ROAD_SURFACE_PROP, ROAD_BUILT_WIDTH_PROP,
 )
 
 # Importance ranking — lower wins. A "huvudled" (main road) keeps its geometry

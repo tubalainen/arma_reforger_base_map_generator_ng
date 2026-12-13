@@ -25,6 +25,7 @@ from config.roads import (
     aeroway_prefab,
     ROAD_SIDEWALK_BUILT_UP_BUILDING_M,
     PREFAB_SURFACE,
+    ROAD_BUILT_WIDTH_PROP,
     ROAD_ASPHALT_MAIN_MIN_WIDTH_M,
     ROAD_ASPHALT_MAIN_PREFAB,
     ROAD_ASPHALT_MINOR_PREFAB,
@@ -407,6 +408,9 @@ def classify_road_features(
             part_props = dict(props)
             part_props[ROAD_SURFACE_PROP] = surface
             part_props[ROAD_WIDTH_PROP] = width
+            part_props[ROAD_BUILT_WIDTH_PROP] = road_width_for(
+                select_road_prefab(highway, surface, width), width,
+            )
             part_props[ROAD_DITCH_PROP] = road_may_have_ditch(props, country_code)
             classified.append({
                 "type": "Feature",
