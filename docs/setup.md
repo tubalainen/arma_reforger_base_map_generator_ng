@@ -176,8 +176,8 @@ says so in one line.
    ```
 
    The folder is mounted read-only at `/app/user_geodata`
-   (`docker-compose.yml`). This needs the `docker-compose.yml` of the release
-   that added stones or later; see [Upgrading](#upgrading-an-existing-deployment).
+   (`docker-compose.yml`). This needs the `docker-compose.yml` of v1.38.0 or
+   later; see [Upgrading](#upgrading-an-existing-deployment).
 4. **Generate a Swedish map and check.** The first Swedish map after adding
    the file unpacks it once and builds a small cache (about 20 MB, under
    `.user_geodata_cache` in the output volume). This takes about half a
@@ -219,7 +219,7 @@ repository's version after upgrading. Changes that need merging:
 |---|---|
 | v1.10.0 | Adds `overpass-local` and `overpass-local-init` services (profile `local-osm`), the `overpass_db` and `overpass_meta` volumes, and an `overpass_meta:/overpass_meta:ro` mount on the existing `arma-map-generator` service. All are inert unless you enable the profile — but without the mount on `arma-map-generator`, the UI cannot detect a country change. |
 | v1.10.1 | `restart: on-failure:3` on `overpass-local` (was `unless-stopped`). Recommended, not required: a failed import leaves no database and the sidecar re-downloads the whole extract on each restart, so the old policy could loop. The PBF→bzip2 conversion this release adds needs **no** compose change — it ships in the app image. |
-| Stones (#422) | A read-only mount `${USER_GEODATA_HOST_DIR:-./user-geodata}:/app/user_geodata:ro` and `USER_GEODATA_DIR=/app/user_geodata` under `environment` on `arma-map-generator`. Only needed for the optional Swedish block fields; without them every map still gets its stones. |
+| v1.38.0 | Stones (#422): a read-only mount `${USER_GEODATA_HOST_DIR:-./user-geodata}:/app/user_geodata:ro` and `USER_GEODATA_DIR=/app/user_geodata` under `environment` on `arma-map-generator`. Only needed for the optional Swedish block fields; without them every map still gets its stones. |
 
 Also re-check `.env.example` after upgrading; new optional settings are added
 there with comments explaining them.

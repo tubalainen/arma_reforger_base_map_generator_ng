@@ -711,3 +711,44 @@ class TestGuideAndManifest:
         assert _stones(None) == {"detected": False}
         block = _stones(_stones_meta())
         assert block["detected"] is True and block["stone_count"] == 1234
+
+
+class TestLawnsAndYards:
+    """#428 paints a lawn round each house and a yard round works and barns,
+    from the building's box out to its reach; the generator records that
+    ground as clear, so no stone lies on it. Bare rock (100 per ha) under the
+    houses is the control: the ground round the yards is full of stones."""
+
+    @pytest.fixture(scope="class")
+    def generated(self, tmp_path_factory):
+        from tests.test_forest_planter import _collection, _generate, _poly, _ring
+
+        rock = _collection(_poly(_ring(1.04, 1.09, 1.22, 1.24), type="bare_rock"))
+        gen, layers = _generate(tmp_path_factory.mktemp("yards"), land_use=rock)
+        return gen, layers
+
+    def test_no_stone_on_a_lawn_or_yard(self, generated):
+        from services.building_yards import yard_of
+
+        gen, layers = generated
+        xz = np.array([
+            (float(a), float(c)) for a, _b, c in
+            re.findall(r"^ coords (-?[\d.]+) (-?[\d.]+) (-?[\d.]+)$", layers["stones"], re.M)
+        ])
+        buildings = gen.building_data["buildings"]
+        yards = [yard_of(b) for b in buildings]
+        assert len(gen._building_boxes) == len(buildings) == 5
+        assert all(y is not None and y[0] == "lawn" for y in yards)
+        r = np.array([gen.stones.radius()[i] for i in range(len(gen.stones))])
+        pts = shapely.points(gen.stones.x, gen.stones.z)
+        assert len(xz) == len(gen.stones)
+        near_total = 0
+        for ring, (_kind, reach) in zip(gen._building_boxes, yards):
+            lawn = Polygon(ring).buffer(reach)
+            # No stone reaches the lawn ...
+            assert not np.any(shapely.distance(lawn, pts) < r - 1e-6)
+            # ... while the rock just beyond it holds stones (control).
+            near_total += int(shapely.contains_xy(
+                lawn.buffer(15.0).difference(lawn.buffer(4.0)), gen.stones.x, gen.stones.z,
+            ).sum())
+        assert near_total > 20
