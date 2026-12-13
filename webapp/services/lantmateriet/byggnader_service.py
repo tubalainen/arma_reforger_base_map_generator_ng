@@ -437,7 +437,8 @@ def merge_with_osm(lm_fc: dict, osm_fc: Optional[dict], sweden) -> tuple[dict, d
     An OSM building is replaced when its centre is inside ``sweden`` (a
     shapely geometry, or None for "the whole map is Sweden") or it overlaps
     an LM building. Replaced OSM buildings lend the LM building they overlap
-    most a name (when LM has none), a height and a church tag (Samfund).
+    most a name (when LM has none), a height, a church tag (Samfund) and an
+    airfield type (hangar, terminal, control tower: #424).
     Returns ``(FeatureCollection, stats)``.
     """
     from shapely.geometry import shape
@@ -470,6 +471,7 @@ def merge_with_osm(lm_fc: dict, osm_fc: Optional[dict], sweden) -> tuple[dict, d
         if best_i is not None and best_a > hints.get(best_i, (0.0, {}))[0]:
             hints[best_i] = (best_a, props)
     churches = 0
+    airfield = 0
     for i, (_, props) in hints.items():
         lm_props = lm_feats[i]["properties"]
         if not lm_props.get("name") and props.get("name"):
@@ -482,12 +484,17 @@ def merge_with_osm(lm_fc: dict, osm_fc: Optional[dict], sweden) -> tuple[dict, d
                 and lm_props.get("building_type") != "church"):
             lm_props["building_type"] = "church"
             churches += 1
+        if (str(props.get("building_type")) in cfg.OSM_AIRFIELD_TYPES
+                and lm_props.get("building_type") != props["building_type"]):
+            lm_props["building_type"] = props["building_type"]
+            airfield += 1
     by_type = collections.Counter(f["properties"]["building_type"] for f in lm_feats)
     stats = {
         "lm_buildings": len(lm_feats),
         "osm_replaced": replaced,
         "osm_kept_outside_sweden": len(kept_osm),
         "churches_from_osm": churches,
+        "airfield_from_osm": airfield,
         "by_type": dict(by_type),
         "unknown_purposes": lm_fc.get("lm_unknown_purposes", {}),
     }

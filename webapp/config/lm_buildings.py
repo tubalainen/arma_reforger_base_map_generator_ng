@@ -107,3 +107,9 @@ LM_ANDAMAL_BUILDING_TYPE: dict[str, str] = {
 LM_SAMFUND = "Samhällsfunktion;Samfund"
 LM_CHURCH_NAME_RE = re.compile(r"kyrk|kapell", re.IGNORECASE)
 OSM_CHURCH_TYPES = frozenset({"church", "chapel", "cathedral"})
+
+# #424: Lantmäteriet registers an airfield's hangars as outbuildings
+# (Komplementbyggnad) and its terminal as a public building (Karlstad
+# Airport); only OSM knows what they are. An OSM building over an LM one
+# lends it these types, whatever the LM purpose says.
+OSM_AIRFIELD_TYPES = frozenset({"hangar", "terminal", "control_tower"})

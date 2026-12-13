@@ -29,6 +29,12 @@ from dataclasses import dataclass
 # --- What is fetched -------------------------------------------------------
 
 AEROWAY_WAY_VALUES: tuple[str, ...] = ("runway", "taxiway")
+# #424: the aerodrome outline (ways and multipolygons), which decides what is
+# an airfield building (services.aeroways.mark_airfield_buildings).
+AEROWAY_AREA_VALUES: tuple[str, ...] = ("aerodrome",)
+# #424: a control tower mapped as a point (a node, or a way without a
+# building tag); one on a building outline is the buildings layer's.
+LANDMARK_AEROWAY_VALUES: tuple[str, ...] = ("tower",)
 LANDMARK_MAN_MADE_VALUES: tuple[str, ...] = ("mast", "tower")
 LANDMARK_NATURAL_VALUES: tuple[str, ...] = ("stone",)
 

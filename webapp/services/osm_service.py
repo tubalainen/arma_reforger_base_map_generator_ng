@@ -42,7 +42,7 @@ from config.power_lines import TRANSFORMER_VALUE as POWER_TRANSFORMER
 from config.barriers import BARRIER_OPENING_VALUES, BARRIER_WAY_VALUES
 from config.railways import RAILWAY_VALUES
 from config.landmarks import (
-    AEROWAY_WAY_VALUES, LANDMARK_MAN_MADE_VALUES, LANDMARK_NATURAL_VALUES,
+    AEROWAY_AREA_VALUES, AEROWAY_WAY_VALUES, LANDMARK_AEROWAY_VALUES, LANDMARK_MAN_MADE_VALUES, LANDMARK_NATURAL_VALUES,
 )
 from config.overpass_local import (
     LocalOverpassConfigError, local_countries, local_enabled, local_only,
@@ -128,6 +128,8 @@ _POWER_SUPPORT_VALUES = "|".join(POWER_SUPPORT_VALUES)
 _BARRIER_WAY_VALUES = "|".join(BARRIER_WAY_VALUES)
 _BARRIER_OPENING_VALUES = "|".join(BARRIER_OPENING_VALUES)
 _AEROWAY_VALUES = "|".join(AEROWAY_WAY_VALUES)
+_AEROWAY_AREA_VALUES = "|".join(AEROWAY_AREA_VALUES)
+_LANDMARK_AEROWAY_VALUES = "|".join(LANDMARK_AEROWAY_VALUES)
 _LANDMARK_MAN_MADE_VALUES = "|".join(LANDMARK_MAN_MADE_VALUES)
 _LANDMARK_NATURAL_VALUES = "|".join(LANDMARK_NATURAL_VALUES)
 
@@ -196,6 +198,9 @@ CATEGORY_SELECTORS: dict[str, list[str]] = {
     # (services.aeroways); dropped like the railways when empty.
     "aeroways": [
         f'way["aeroway"~"^({_AEROWAY_VALUES})$"];',
+        # #424: the aerodrome outline, as an area.
+        f'way["aeroway"~"^({_AEROWAY_AREA_VALUES})$"];',
+        f'relation["aeroway"~"^({_AEROWAY_AREA_VALUES})$"];',
     ],
     # #390: masts and towers, and single boulders: points placed as base-game
     # prefabs (services.landmarks). A way is placed at its middle.
@@ -204,6 +209,9 @@ CATEGORY_SELECTORS: dict[str, list[str]] = {
         f'way["man_made"~"^({_LANDMARK_MAN_MADE_VALUES})$"];',
         f'node["natural"~"^({_LANDMARK_NATURAL_VALUES})$"];',
         f'way["natural"~"^({_LANDMARK_NATURAL_VALUES})$"];',
+        # #424: control towers.
+        f'node["aeroway"~"^({_LANDMARK_AEROWAY_VALUES})$"];',
+        f'way["aeroway"~"^({_LANDMARK_AEROWAY_VALUES})$"];',
     ],
 }
 
@@ -221,6 +229,8 @@ _POWER_STATION_NODE_SET = {POWER_SUBSTATION, POWER_TRANSFORMER}
 _BARRIER_WAY_SET = set(BARRIER_WAY_VALUES)
 _BARRIER_OPENING_SET = set(BARRIER_OPENING_VALUES)
 _AEROWAY_SET = set(AEROWAY_WAY_VALUES)
+_AEROWAY_AREA_SET = set(AEROWAY_AREA_VALUES)
+_LANDMARK_AEROWAY_SET = set(LANDMARK_AEROWAY_VALUES)
 _LANDMARK_MAN_MADE_SET = set(LANDMARK_MAN_MADE_VALUES)
 _LANDMARK_NATURAL_SET = set(LANDMARK_NATURAL_VALUES)
 
@@ -298,12 +308,15 @@ def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
             return tags.get("barrier", "") in _BARRIER_OPENING_SET
         return False
     if category == "aeroways":
+        if tags.get("aeroway", "") in _AEROWAY_AREA_SET:
+            return elem_type in ("way", "relation")
         return elem_type == "way" and tags.get("aeroway", "") in _AEROWAY_SET
 
     if category == "landmarks":
         return elem_type in ("node", "way") and (
             tags.get("man_made", "") in _LANDMARK_MAN_MADE_SET
             or natural in _LANDMARK_NATURAL_SET
+            or tags.get("aeroway", "") in _LANDMARK_AEROWAY_SET
         )
 
     return False
@@ -1020,6 +1033,30 @@ _BUILDING_FROM_LEISURE = {
 }
 
 
+# #424: the building of an airfield, by what OSM says it is. The aeroway tag
+# wins over the building tag (the Karlstad terminal is
+# building=transportation + aeroway=terminal). A control tower is an
+# aeroway=tower, or a man_made=tower serving air traffic control.
+_AIRFIELD_BUILDING_FROM_AEROWAY = {
+    "hangar": "hangar",
+    "terminal": "terminal",
+    "tower": "control_tower",
+}
+
+
+def _airfield_building_type(tags: dict) -> Optional[str]:
+    """``hangar`` / ``terminal`` / ``control_tower`` for an airfield
+    building, else None."""
+    from_aeroway = _AIRFIELD_BUILDING_FROM_AEROWAY.get(tags.get("aeroway", ""))
+    if from_aeroway:
+        return from_aeroway
+    if tags.get("man_made") == "tower" and tags.get("service") == "aircraft_control":
+        return "control_tower"
+    if tags.get("building") in ("hangar", "control_tower"):
+        return tags["building"]
+    return None
+
+
 def _building_properties(tags: dict, osm_id, osm_type: str) -> dict:
     height = 0
     if "height" in tags:
@@ -1034,7 +1071,10 @@ def _building_properties(tags: dict, osm_id, osm_type: str) -> dict:
             pass
 
     building_type = tags.get("building", "yes")
-    if building_type == "yes":
+    airfield = _airfield_building_type(tags)
+    if airfield:
+        building_type = airfield
+    elif building_type == "yes":
         if tags.get("amenity") in _BUILDING_FROM_AMENITY:
             building_type = _BUILDING_FROM_AMENITY[tags["amenity"]]
         elif tags.get("leisure") in _BUILDING_FROM_LEISURE:
@@ -1306,6 +1346,11 @@ def _process_aeroway_elements(elements: list) -> list:
     features = []
     for elem in elements:
         tags = elem.get("tags", {}) or {}
+        if tags.get("aeroway", "") in _AEROWAY_AREA_SET:
+            area = _aeroway_area_feature(elem, tags)
+            if area is not None:
+                features.append(area)
+            continue
         if elem.get("type") != "way" or "geometry" not in elem:
             continue
         coords = extract_coords_from_geometry(elem["geometry"])
@@ -1328,6 +1373,34 @@ def _process_aeroway_elements(elements: list) -> list:
             },
         })
     return features
+
+
+def _aeroway_area_feature(elem: dict, tags: dict) -> Optional[dict]:
+    """An ``aeroway`` area (#424: the aerodrome) as a Polygon or
+    MultiPolygon feature, or None when it does not close."""
+    if elem.get("type") == "way" and "geometry" in elem:
+        coords = extract_coords_from_geometry(elem["geometry"])
+        if len(coords) < 4 or coords[0] != coords[-1]:
+            return None
+        geometry = {"type": "Polygon", "coordinates": [coords]}
+    elif elem.get("type") == "relation" and "members" in elem:
+        polygons, _open = polygons_from_relation(elem)
+        if not polygons:
+            return None
+        geometry = make_polygon_or_multi(polygons)
+    else:
+        return None
+    return {
+        "type": "Feature",
+        "geometry": geometry,
+        "properties": {
+            "osm_id": elem["id"],
+            "osm_type": elem.get("type"),
+            "aeroway": tags.get("aeroway", ""),
+            "surface": tags.get("surface", ""),
+            "name": tags.get("name", ""),
+        },
+    }
 
 
 def _process_landmark_elements(elements: list) -> list:
@@ -1359,10 +1432,12 @@ def _process_landmark_elements(elements: list) -> list:
                 "man_made": tags.get("man_made", ""),
                 "natural": tags.get("natural", ""),
                 "tower_type": tags.get("tower:type", ""),
+                "aeroway": tags.get("aeroway", ""),
+                "service": tags.get("service", ""),
                 "height": tags.get("height", ""),
                 "building": tags.get("building", ""),
                 "name": tags.get("name", ""),
-                "kind": tags.get("man_made") or tags.get("natural", ""),
+                "kind": tags.get("man_made") or tags.get("natural") or tags.get("aeroway", ""),
             },
         })
     return features

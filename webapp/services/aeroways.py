@@ -64,6 +64,10 @@ def merge_aeroways_into_roads(osm_data: dict, job=None) -> dict:
     kept on ``job.aeroway_stats``). A map without any is left as it was."""
     collection = osm_data.pop("aeroways", None)
     features, stats = aeroway_road_features(collection)
+    # #424: hangars, terminals and the control tower, by the aerodrome.
+    airfield = mark_airfield_buildings(osm_data, aerodrome_polygons(collection), job)
+    if airfield["aerodromes"]:
+        stats["airfield"] = airfield
     if job is not None:
         job.aeroway_stats = stats
     if not features and not any(stats.values()):
@@ -76,6 +80,106 @@ def merge_aeroways_into_roads(osm_data: dict, job=None) -> dict:
         f"taxiway ways built as concrete runways"
         + (f"; {stats['unpaved']} unpaved and {stats['area']} mapped as an "
            f"outline left out" if left else "")
+    )
+    logger.info(message)
+    if job is not None:
+        job.add_log(message, "info")
+    return stats
+
+
+# ---------------------------------------------------------------------------
+# Airfield buildings (#424)
+# ---------------------------------------------------------------------------
+
+def aerodrome_polygons(collection: Optional[dict]) -> list:
+    """The ``aeroway=aerodrome`` outlines of ``collection`` (osm_service
+    ``aeroways``) as shapely geometries, WGS84."""
+    from shapely.geometry import shape
+
+    out = []
+    for feature in (collection or {}).get("features") or []:
+        props = feature.get("properties") or {}
+        geom = feature.get("geometry") or {}
+        if props.get("aeroway") != "aerodrome" or geom.get("type") not in ("Polygon", "MultiPolygon"):
+            continue
+        try:
+            poly = shape(geom)
+            if not poly.is_valid:
+                poly = poly.buffer(0)
+        except Exception:  # noqa: BLE001 - one bad outline costs only itself
+            continue
+        if not poly.is_empty:
+            out.append(poly)
+    return out
+
+
+def _is_tower_point(props: dict) -> bool:
+    return (props.get("aeroway") == "tower"
+            or (props.get("man_made") == "tower" and props.get("service") == "aircraft_control"))
+
+
+def mark_airfield_buildings(osm_data: dict, aerodromes: list, job=None) -> dict:
+    """Decide the airfield buildings of ``osm_data["buildings"]`` (#424, the
+    owner's choices 2026-12-13), in place, and return counts:
+
+    * Every building inside an aerodrome outline gets ``in_aerodrome``: a
+      large generic one there is a hangar (feature_extractor).
+    * One control tower per aerodrome. A tower mapped on its own (a building
+      or a point) is that tower; without one, the largest terminal stands as
+      the tower (``ControlTower_01`` on its footprint). Every other terminal
+      of that aerodrome is a public building.
+    A terminal outside every outline (the outline off the map) keeps its type.
+    """
+    from shapely.geometry import shape
+    from shapely.strtree import STRtree
+
+    stats = {"aerodromes": len(aerodromes), "in_aerodrome": 0,
+             "terminal_as_tower": 0, "terminal_public": 0, "tower_mapped": 0}
+    buildings = (osm_data.get("buildings") or {}).get("features") or []
+    if not aerodromes or not buildings:
+        return stats
+    index = STRtree(aerodromes)
+    per_aerodrome: dict[int, dict] = {}
+    for feature in buildings:
+        props = feature.setdefault("properties", {})
+        try:
+            geom = shape(feature["geometry"])
+            point = geom.representative_point()
+        except Exception:  # noqa: BLE001
+            continue
+        hits = [int(i) for i in index.query(point, predicate="within")]
+        if not hits:
+            continue
+        props["in_aerodrome"] = True
+        stats["in_aerodrome"] += 1
+        slot = per_aerodrome.setdefault(hits[0], {"terminals": [], "tower": False})
+        btype = props.get("building_type")
+        if btype == "terminal":
+            slot["terminals"].append((geom.area, feature))
+        elif btype == "control_tower":
+            slot["tower"] = True
+    for feature in (osm_data.get("landmarks") or {}).get("features") or []:
+        props = feature.get("properties") or {}
+        geom = feature.get("geometry") or {}
+        if geom.get("type") != "Point" or not _is_tower_point(props) or props.get("building"):
+            continue
+        for i in index.query(shape(geom), predicate="within"):
+            per_aerodrome.setdefault(int(i), {"terminals": [], "tower": False})["tower"] = True
+    for slot in per_aerodrome.values():
+        terminals = sorted(slot["terminals"], key=lambda t: -t[0])
+        if slot["tower"]:
+            stats["tower_mapped"] += 1
+        keep = None if slot["tower"] or not terminals else terminals[0][1]
+        for _area, feature in terminals:
+            if feature is keep:
+                stats["terminal_as_tower"] += 1
+                continue
+            feature["properties"]["building_type"] = "public"
+            stats["terminal_public"] += 1
+    message = (
+        f"Airfields: {stats['aerodromes']} aerodrome(s), {stats['in_aerodrome']} "
+        f"building(s) inside; {stats['terminal_as_tower']} terminal(s) stand as "
+        f"the control tower, {stats['tower_mapped']} tower(s) mapped on their own"
     )
     logger.info(message)
     if job is not None:

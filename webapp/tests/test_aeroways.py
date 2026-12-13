@@ -81,6 +81,11 @@ class TestFetch:
         assert [e["id"] for e in buckets["aeroways"]] == [1, 2]
         assert buckets["roads"] == []
 
+    def test_selector_asks_for_the_aerodrome_as_an_area(self):
+        body = " ".join(CATEGORY_SELECTORS["aeroways"])
+        assert 'way["aeroway"~"^(aerodrome)$"]' in body
+        assert 'relation["aeroway"~"^(aerodrome)$"]' in body
+
     def test_processed_as_lines_with_the_deciding_tags(self):
         feats = _process_aeroway_elements([
             _way(7, "runway", [(16.0, 59.0), (16.01, 59.0)], surface="asphalt",
