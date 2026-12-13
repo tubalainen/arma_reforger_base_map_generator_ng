@@ -146,12 +146,15 @@ class TestWhichAreBuilt:
 # ---------------------------------------------------------------------------
 
 class TestClassification:
-    @pytest.mark.parametrize("width,prefab", [
-        ("", "RG_Runway_40m"), ("23", "RG_Runway_20m"), ("29.9", "RG_Runway_20m"),
-        ("30", "RG_Runway_40m"), ("45", "RG_Runway_40m"), ("60", "RG_Runway_60m"),
-        ("75", "RG_Runway_60m"),
+    # #425: width from the tag. The 20 or 40 m prefab, built at the tagged
+    # width within its range (AEROWAY_WIDTH_RANGE_M); never the 60 m one.
+    @pytest.mark.parametrize("width,prefab,built", [
+        ("", "RG_Runway_40m", 40.0), ("23", "RG_Runway_20m", 23.0),
+        ("29.9", "RG_Runway_20m", 29.9), ("30", "RG_Runway_40m", 30.0),
+        ("45", "RG_Runway_40m", 45.0), ("60", "RG_Runway_40m", 60.0),
+        ("75", "RG_Runway_40m", 60.0), ("8", "RG_Runway_20m", 10.0),
     ])
-    def test_runway_prefab_by_width(self, transformer, width, prefab):
+    def test_runway_prefab_by_width(self, transformer, width, prefab, built):
         feats, _ = aeroway_road_features(_fc(_runway_feature(
             transformer, [(100.0, 100.0), (900.0, 100.0)], width=width,
         )))
@@ -159,7 +162,7 @@ class TestClassification:
         props = classified["properties"]
         assert props[ROAD_SURFACE_PROP] == "concrete"
         assert select_road_prefab("runway", "concrete", props[ROAD_WIDTH_PROP]) == prefab
-        assert feature_built_width_m(classified) == ROAD_PREFAB_GEOMETRY[prefab]["width"]
+        assert feature_built_width_m(classified) == pytest.approx(built)
 
     def test_taxiway_defaults_to_twenty_metres(self, transformer):
         feats, _ = aeroway_road_features(_fc(_runway_feature(
@@ -199,6 +202,16 @@ class TestClassification:
     def test_60m_runway_still_generator_only(self):
         # Its child carries coords and angles of its own; no saved build seen.
         assert road_entity_lines("RG_Runway_60m", ["0 0 0", "100 0 0"], 60.0, "R") is None
+
+    def test_tagged_width_is_written_as_road_width_wider_or_narrower(self):
+        # #425, vanilla's own practice (Arland: RG_Runway_40m at RoadWidth 43).
+        from config.roads import road_width_override_m
+        assert road_width_override_m("RG_Runway_40m", 45.0) == 45.0
+        assert road_width_override_m("RG_Runway_40m", 30.0) == 30.0
+        assert road_width_override_m("RG_Runway_40m", 40.0) is None
+        assert road_width_override_m("RG_Runway_20m", 23.0) == 23.0
+        lines = road_entity_lines("RG_Runway_40m", ["0 0 0", "100 0 0"], 45.0, "R")
+        assert "Width 45" in "\n".join(lines)
 
     def test_aeroway_prefab_ignores_nonsense(self):
         assert aeroway_prefab("wide") == "RG_Runway_40m"

@@ -1,0 +1,83 @@
+"""Runway markings and lights (#425): measured base-game prefabs and the layout.
+
+Provenance. GUIDs from the game's resourceDatabase.rdb (1.9.0.42); class,
+RELATIVE_Y and the local box from the Workbench prefab probe of 2026-12-13
+(raw rows: tests/fixtures/runway_furniture_425_measured.jsonl, control
+House_Village_E_1I01 reproduced). None is RELATIVE_Y: coords Y is an
+altitude. The markings are flat decal meshes (box height 0).
+
+Layout. Read off the base game's own runways with a read-only census of
+Everon (18/36, 40 m) and Arland (08/26 and 14/32): what each runway carries
+and where, relative to its threshold and centre line. The numbers below are
+Everon's (a 40 m runway, the width this generator builds by default), with
+Arland as the check; across offsets scale with the built width.
+  - Vanilla places decals 0.01 m above the ground and lights on it.
+  - The designator is the landing heading / 10 (bearing 75 -> "08",
+    145 -> "14", 180 -> "18"). Its digits stand before the centre line,
+    the tens on the pilot's left and the units on the right, each read
+    along the landing direction (local +Z).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class FurniturePrefab:
+    path: str
+    guid: str
+    cls: str
+    # Measured local box: X and Z extent (metres).
+    size_x: float
+    size_z: float
+
+
+_MARK = "Prefabs/Structures/Infrastructure/Roads/Runway/"
+_LIGHT = "Prefabs/Structures/Airport/LightRunway_01/"
+
+RUNWAY_FURNITURE: dict[str, FurniturePrefab] = {
+    # 30 x 22 m piano keys, long along local X.
+    "keys": FurniturePrefab(_MARK + "Runway_CrossWalk_2x30.et", "92908467C49C83E5",
+                            "GenericEntity", 30.076, 22.088),
+    # 30 x 1.1 m centre-line dash, long along local X.
+    "dash": FurniturePrefab(_MARK + "Runway_Line_1x30.et", "2D7BF1652764415D",
+                            "GenericEntity", 30.069, 1.088),
+    "edge_light": FurniturePrefab(_LIGHT + "LightRunway_01_white.et", "8746DE528BA26F02",
+                                  "StaticModelEntity", 0.376, 0.376),
+    "threshold_light": FurniturePrefab(_LIGHT + "LightRunway_01_green_red.et", "C1873CADC253F79B",
+                                       "StaticModelEntity", 0.376, 0.376),
+}
+# Digits 0-9: about 3 x 9 m, long along local Z.
+_DIGIT_GUIDS = (
+    "B716516F961C0FF7", "528A1D969AF9989C", "3EDE2976263D17B2", "DB42658F2AD880D9",
+    "E67640B75FB409EE", "03EA0C4E53519E85", "6FBE38AEEF9511AB", "8A227457E37086C0",
+    "15D672DE054C03C5", "F04A3E2709A994AE",
+)
+RUNWAY_DIGITS: tuple[FurniturePrefab, ...] = tuple(
+    FurniturePrefab(_MARK + f"Runway_Num{d}.et", guid, "GenericEntity", 3.1, 9.1)
+    for d, guid in enumerate(_DIGIT_GUIDS)
+)
+
+# Height above the built ground (metres): vanilla's.
+RUNWAY_DECAL_LIFT_M = 0.01
+RUNWAY_LIGHT_LIFT_M = 0.0
+
+# Along the runway, metres inwards from its end (the OSM way's end node).
+RUNWAY_KEYS_AT_M = 15.0            # centre of the piano keys
+RUNWAY_DIGITS_AT_M = 36.0          # centre of the designator
+RUNWAY_DASH_FROM_M = 75.0          # first centre-line dash's centre
+RUNWAY_DASH_PITCH_M = 60.0         # dash centre to dash centre
+RUNWAY_EDGE_LIGHT_PITCH_M = 60.0
+RUNWAY_THRESHOLD_LIGHT_PITCH_M = 2.5
+# Across, metres: the keys at this share of the half-width each side, the
+# edge lights this far outside the edge, the threshold lights this far
+# inside it, the two digits this far either side of the centre line.
+RUNWAY_KEYS_ACROSS_SHARE = 0.47
+RUNWAY_EDGE_LIGHT_OUTSIDE_M = 0.5
+RUNWAY_THRESHOLD_LIGHT_INSIDE_M = 2.0
+RUNWAY_DIGIT_ACROSS_M = 2.5
+# A runway shorter than this gets edge lights only: no keys, digits or dashes.
+RUNWAY_MARKED_MIN_LENGTH_M = 300.0
+# An end this close to the terrain's edge was cut by it: no threshold there.
+RUNWAY_CUT_END_M = 5.0
