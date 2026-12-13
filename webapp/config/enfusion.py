@@ -141,7 +141,10 @@ SURFACE_MATERIAL_MAP = {
     # MATS) and all but MountainGrass_01 on Arland. Vanilla has no mire or
     # mud surface; wetland takes the tall wild grass.
     "wetland":      f"{SURFACE_MATERIAL_BASE}/Grass_03.emat",
-    "meadow":       f"{SURFACE_MATERIAL_BASE}/Grass_02.emat",
+    # #449 (owner, 2026-12-13): meadow, ley and the tall-grass patches are
+    # Grass_03, the base Grass_02. The importer folds masks that share a
+    # material into one layer, so a meadow beside a wetland costs one layer.
+    "meadow":       f"{SURFACE_MATERIAL_BASE}/Grass_03.emat",
     "heath":        f"{SURFACE_MATERIAL_BASE}/Heather_01.emat",
     "fell":         f"{SURFACE_MATERIAL_BASE}/MountainGrass_01.emat",
 }
@@ -260,7 +263,8 @@ SURFACE_MATERIAL_ALTERNATIVES = {
         f"{SURFACE_MATERIAL_BASE}/MountainGrass_01.emat",
     ],
     "meadow": [
-        f"{SURFACE_MATERIAL_BASE}/Grass_03.emat",
+        f"{SURFACE_MATERIAL_BASE}/Grass_02.emat",
+        f"{SURFACE_MATERIAL_BASE}/Grass_03_coastal.emat",
     ],
     "heath": [
         f"{SURFACE_MATERIAL_BASE}/MountainGrass_01.emat",

@@ -1,0 +1,257 @@
+"""#449: the open grass varied by place.
+
+Owner, 2026-12-13: tall-grass patches (the meadow surface, Grass_03) over
+about 30 % of the open base grass, sized like vanilla's (Everon's and
+Arland's Grass_02 patches are 0.2-2.3 ha, area-weighted p25-p75); meadow and
+ley parcels tall; pasture short; dry south-facing hillsides from 12 degrees
+the fell surface (MountainGrass_01). Built-up land, parks, pasture and
+airfields keep the base grass.
+"""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+from PIL import Image
+from scipy import ndimage
+
+from config.enfusion import SURFACE_MATERIAL_MAP
+from config.surfaces import DRY_SLOPE_DEG, GRASS_PATCH_SHARE
+from services.grass_variety import (
+    dry_slope_weight,
+    raster_axes_m,
+    value_noise,
+)
+from services.surface_mask_generator import generate_surface_masks
+
+CELL = 2.0
+# ~0.0001 deg is ~11 m north-south; a 2 km x 2 km raster near 58 N.
+W = H = 1000
+BOUNDS = (15.0, 58.0, 15.0 + 2000 / (111320 * math.cos(math.radians(58.0))), 58.0 + 2000 / 111320)
+
+
+def _lng(c):
+    return BOUNDS[0] + c / W * (BOUNDS[2] - BOUNDS[0])
+
+
+def _lat(r):
+    return BOUNDS[3] - r / H * (BOUNDS[3] - BOUNDS[1])
+
+
+def _rect(c0, r0, c1, r1, props):
+    ring = [[_lng(c0), _lat(r0)], [_lng(c1), _lat(r0)], [_lng(c1), _lat(r1)],
+            [_lng(c0), _lat(r1)], [_lng(c0), _lat(r0)]]
+    return {"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [ring]},
+            "properties": props}
+
+
+def _fc(features):
+    return {"type": "FeatureCollection", "features": features}
+
+
+RESIDENTIAL = (100, 100, 300, 300)
+PARK = (700, 100, 850, 250)
+PASTURE = (100, 700, 300, 900)
+AIRFIELD = (650, 650, 950, 950)
+LEY = (450, 450, 550, 550)
+LAKE = (400, 120, 520, 220)
+
+
+def _osm(**extra):
+    data = {
+        "roads": _fc([]), "water": _fc([]), "forests": _fc([]), "buildings": _fc([]),
+        "land_use": _fc([]), "fields": _fc([]), "aeroways": _fc([]),
+    }
+    data.update(extra)
+    return data
+
+
+def _scene():
+    return _osm(
+        land_use=_fc([_rect(*RESIDENTIAL, {"type": "residential"}),
+                      _rect(*PARK, {"type": "park"})]),
+        fields=_fc([_rect(*PASTURE, {"type": "sjv_parcel_grass", "crop_group": "pasture"}),
+                    _rect(*LEY, {"type": "sjv_parcel_grass", "crop_group": "ley"})]),
+        aeroways=_fc([_rect(*AIRFIELD, {"aeroway": "aerodrome"})]),
+        water=_fc([_rect(*LAKE, {"water_type": "lake"})]),
+    )
+
+
+def _run(tmp_path, osm, elevation=None, **kw):
+    if elevation is None:
+        elevation = np.full((H + 1, W + 1), 100.0, dtype=np.float32)
+    result = generate_surface_masks(
+        elevation=elevation, osm_data=osm, bounds=BOUNDS, cell_size_m=CELL,
+        output_dir=tmp_path, country_code="SE", heightmap_dimensions=(W, H), **kw,
+    )
+    masks = {}
+    for s in ("grass", "meadow", "fell", "lawn", "rock", "crop"):
+        p = tmp_path / f"surface_{s}.png"
+        masks[s] = (np.asarray(Image.open(p), dtype=np.int32) if p.exists()
+                    else np.zeros((H, W), dtype=np.int32))
+    return result, masks
+
+
+def _box(mask, box, inset=12):
+    c0, r0, c1, r1 = box
+    return mask[r0 + inset:r1 - inset, c0 + inset:c1 - inset]
+
+
+@pytest.fixture(scope="module")
+def scene(tmp_path_factory):
+    return _run(tmp_path_factory.mktemp("scene"), _scene())
+
+
+# --- the materials -------------------------------------------------------------------
+
+def test_tall_grass_and_dry_slopes_are_vanilla_grasses():
+    assert SURFACE_MATERIAL_MAP["meadow"].endswith("/Grass_03.emat")
+    assert SURFACE_MATERIAL_MAP["fell"].endswith("/MountainGrass_01.emat")
+    assert SURFACE_MATERIAL_MAP["grass"].endswith("/Grass_02.emat")
+
+
+# --- the patches ---------------------------------------------------------------------
+
+def test_patches_take_about_the_share_of_the_open_grass(scene):
+    result, m = scene
+    open_ = np.ones((H, W), bool)
+    for box in (RESIDENTIAL, PARK, PASTURE, AIRFIELD, LEY, LAKE):
+        c0, r0, c1, r1 = box
+        open_[r0 - 4:r1 + 4, c0 - 4:c1 + 4] = False
+    tall = (m["meadow"][open_] > 128).mean()
+    # Presence first, then the size.
+    assert result["grass_variety"]["patch_px"] > 0
+    assert GRASS_PATCH_SHARE - 0.08 < tall < GRASS_PATCH_SHARE + 0.05
+    # The rest of the open land is the base grass.
+    assert (m["grass"][open_] > 128).mean() > 1 - GRASS_PATCH_SHARE - 0.08
+
+
+def test_patches_are_the_size_of_vanilla_patches(scene):
+    _, m = scene
+    lab, n = ndimage.label(m["meadow"] > 128)
+    sizes = np.bincount(lab.ravel())[1:] * CELL * CELL
+    s = np.sort(sizes)
+    c = np.cumsum(s)
+    median_ha = s[np.searchsorted(c, c[-1] / 2)] / 1e4
+    # Everon and Arland: area-weighted median 0.6-1.0 ha, p25-p75 0.2-2.3 ha.
+    assert n >= 10
+    assert 0.3 < median_ha < 2.0, median_ha
+
+
+def test_the_masks_still_sum_to_255_on_land(scene, tmp_path_factory):
+    result, _ = scene
+    total = sum(np.asarray(Image.open(p), dtype=np.int32) for p in result["masks"].values()
+                if p.endswith(".png") and "/surface_" in p.replace("\\", "/")
+                and not p.endswith("preview.png"))
+    c0, r0, c1, r1 = LAKE
+    land = np.ones((H, W), bool)
+    land[r0 - 2:r1 + 2, c0 - 2:c1 + 2] = False
+    assert (total[land] == 255).all()
+
+
+@pytest.mark.parametrize("box", [RESIDENTIAL, PARK, PASTURE, AIRFIELD],
+                         ids=["residential", "park", "pasture", "airfield"])
+def test_no_patch_on_grass_kept_short(scene, box):
+    _, m = scene
+    assert _box(m["meadow"], box).max() == 0
+    assert _box(m["grass"], box).min() == 255
+
+
+def test_no_patch_on_water(scene):
+    _, m = scene
+    assert _box(m["meadow"], LAKE, inset=2).max() == 0
+
+
+def test_a_ley_parcel_is_tall_grass(scene):
+    _, m = scene
+    assert _box(m["meadow"], LEY).min() == 255
+
+
+def test_a_pasture_parcel_is_not(scene):
+    """The control beside the ley parcel: same source, grazed."""
+    _, m = scene
+    assert _box(m["grass"], PASTURE).min() == 255
+
+
+def test_the_same_input_gives_the_same_map(scene, tmp_path):
+    _, m = scene
+    _, again = _run(tmp_path, _scene())
+    assert np.array_equal(m["meadow"], again["meadow"])
+
+
+def test_turned_off_there_are_no_patches(tmp_path):
+    result, m = _run(tmp_path, _scene(), grass_variety=False)
+    assert result["grass_variety"]["patch_px"] == 0
+    # The ley parcel is meadow by its source, not by the noise.
+    assert _box(m["meadow"], LEY).min() == 255
+    meadow = m["meadow"].copy()
+    c0, r0, c1, r1 = LEY
+    meadow[r0 - 8:r1 + 8, c0 - 8:c1 + 8] = 0
+    assert meadow.max() == 0
+
+
+def test_the_noise_is_anchored_to_the_ground():
+    """A patch stays where it is when the raster is cut differently: the noise
+    is a function of the projected metres, not of the pixel."""
+    bounds = (500_000.0, 6_400_000.0, 502_000.0, 6_402_000.0)
+    xs, ys = raster_axes_m(bounds, 1000, 1000, 2.0)
+    whole = value_noise(xs, ys, 140.0, "t")
+    inner_bounds = (500_400.0, 6_400_000.0, 501_400.0, 6_401_600.0)
+    xi, yi = raster_axes_m(inner_bounds, 500, 800, 2.0)
+    part = value_noise(xi, yi, 140.0, "t")
+    np.testing.assert_allclose(part, whole[200:1000, 200:700], atol=1e-6)
+    # And it is not constant.
+    assert whole.std() > 0.1
+
+
+# --- the dry slopes ------------------------------------------------------------------
+
+def _tilted(deg, facing):
+    """A plane sloping ``deg`` with its downhill side to ``facing``."""
+    rise = math.tan(math.radians(deg)) * CELL
+    rows, cols = np.mgrid[0:H + 1, 0:W + 1].astype(np.float32)
+    # Row 0 is the north edge, so the ground falls to the south when it drops
+    # with the row.
+    along = {"south": -rows, "north": rows, "east": -cols, "west": cols}[facing]
+    return (500.0 + along * rise).astype(np.float32)
+
+
+@pytest.mark.parametrize("deg,facing,dry", [
+    (18, "south", True),
+    (18, "north", False),   # the mirrored control
+    (18, "east", False),
+    (8, "south", False),
+    (0, "south", False),
+])
+def test_dry_grass_on_sunny_slopes_only(tmp_path, deg, facing, dry):
+    result, m = _run(tmp_path, _osm(), elevation=_tilted(deg, facing))
+    mid = m["fell"][100:-100, 100:-100]
+    if dry:
+        assert result["grass_variety"]["dry_slope_px"] > 0
+        assert mid.min() == 255
+    else:
+        assert mid.max() == 0
+
+
+def test_dry_slope_weight_starts_at_the_threshold():
+    below = dry_slope_weight(_tilted(DRY_SLOPE_DEG - 1, "south")[:200, :200], CELL)
+    above = dry_slope_weight(_tilted(DRY_SLOPE_DEG + 3, "south")[:200, :200], CELL)
+    assert below[50:-50, 50:-50].max() == 0
+    assert above[50:-50, 50:-50].min() == 1
+
+
+def test_no_dry_grass_on_the_road_bed_earthworks(tmp_path):
+    """#434: an embankment the road bed built is not a hillside."""
+    bed = np.zeros((H + 1, W + 1), bool)
+    bed[400:600, :] = True
+    _, m = _run(tmp_path, _osm(), elevation=_tilted(18, "south"), road_bed_reshaped=bed)
+    assert m["fell"][420:580, 100:-100].max() == 0
+    assert m["fell"][100:300, 100:-100].min() == 255
+
+
+def test_no_dry_grass_on_grass_kept_short(tmp_path):
+    osm = _osm(land_use=_fc([_rect(*RESIDENTIAL, {"type": "residential"})]))
+    _, m = _run(tmp_path, osm, elevation=_tilted(18, "south"))
+    assert _box(m["fell"], RESIDENTIAL).max() == 0
+    assert _box(m["grass"], RESIDENTIAL).min() == 255

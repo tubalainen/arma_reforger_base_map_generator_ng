@@ -101,6 +101,7 @@ def _masks(out: Path, with_neighbours: bool) -> tuple[dict, dict]:
     result = generate_surface_masks(
         elevation=elevation, osm_data=_osm(with_neighbours), bounds=BOUNDS,
         cell_size_m=1.0, output_dir=out, country_code="SE", heightmap_dimensions=(W, H),
+        grass_variety=False,  # #449: the strip is the base grass here
     )
     loaded = {}
     for s in ("grass", "crop", "pine_floor", "gravel", "dirt"):

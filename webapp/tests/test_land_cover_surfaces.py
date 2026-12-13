@@ -114,7 +114,7 @@ class TestInventory:
     def test_owner_materials(self):
         """Chosen by the owner on 2026-12-12."""
         expected = {
-            "wetland": "Grass_03.emat", "meadow": "Grass_02.emat",
+            "wetland": "Grass_03.emat", "meadow": "Grass_03.emat",  # meadow: #449
             "heath": "Heather_01.emat", "fell": "MountainGrass_01.emat",
             "sand": "BeachGrass_01.emat",
         }
@@ -318,7 +318,8 @@ def test_osm_coastline_line_alone_paints_no_sand(tmp_path):
 def test_inland_map_has_no_sand(tmp_path):
     _, masks = _run(tmp_path, {})
     assert masks["sand"].max() == 0
-    assert (masks["grass"] == 255).all()
+    # Open land, all of it one grass or another (#449 varies it).
+    assert ((masks["grass"] + masks["meadow"] + masks["fell"]) == 255).all()
 
 
 def test_a_shore_mapped_as_bare_rock_gets_no_sand(tmp_path):

@@ -19,7 +19,7 @@ SURFACE_CLASSES: dict[str, dict] = {
     "wetland":      {"color":  90, "description": "Wetland: bog, marsh, mire"},
     "heath":        {"color": 110, "description": "Heath / heather"},
     "fell":         {"color": 120, "description": "Fell: open ground above the forest"},
-    "meadow":       {"color": 105, "description": "Meadow: taller grass than the base"},
+    "meadow":       {"color": 105, "description": "Meadow, ley and tall-grass patches: taller grass than the base"},
     # #428
     "lawn":         {"color": 95, "description": "Lawn round the houses"},
 }
@@ -34,7 +34,7 @@ SURFACE_CLASSES: dict[str, dict] = {
 # the Overpass selectors and the Lantmäteriet tables and fails on a type that
 # is in neither, so a newly fetched type cannot fall through to grass unseen.
 #
-# Materials (owner, 2026-12-12): wetland Grass_03, meadow Grass_02, fell and
+# Materials (owner, 2026-12-12): wetland Grass_03, meadow Grass_03 (#449; was Grass_02), fell and
 # Kalfjäll MountainGrass_01, heath Heather_01; the sea coast gets a sand ring
 # wider than a lake's. Vanilla has no mud or mire surface.
 # ---------------------------------------------------------------------------
@@ -180,3 +180,53 @@ YARD_SURFACES: dict[str, tuple[str, float]] = {
 # A lawn or a yard is full weight to its reach and fades to nothing over
 # YARD_EDGE_M beyond.
 YARD_EDGE_M = 2.0
+
+
+# ---------------------------------------------------------------------------
+# #449: grass varied by place. Owner, 2026-12-13, from the census of Everon's
+# and Arland's open land (TMAT, 2 m): one grass carpet (Grass_03, ~70 %)
+# with Grass_02 patches of 0.2-2.3 ha (area-weighted p25-p75, 12-17 %), and
+# 60 % of the open 66 m blocks holding two grass kinds. Ours keeps Grass_02
+# as the base (#428) and varies it three ways, none of them a new mask:
+#
+# * patches of tall grass (the meadow surface, Grass_03) over
+#   GRASS_PATCH_SHARE of the open base grass, placed by seeded noise in
+#   metres so the same input gives the same map;
+# * meadow, slåtteräng and ley paint the meadow surface too (pasture, the
+#   grazed grass, keeps the base): TALL_GRASS_CROP_GROUPS in
+#   config.jordbruksverket;
+# * dry sunny hillsides, open grass facing south on slopes from
+#   DRY_SLOPE_DEG up, paint the fell surface (MountainGrass_01, 0.7 m dry
+#   grass with flowers). Rock takes over from 25 degrees as before.
+#
+# Neither the patches nor the dry slopes reach the grass that is grass on
+# purpose: built-up land, parks and the other LAND_COVER_GRASS types, pasture,
+# and airfields. The dry slopes skip the road bed's own earthworks (#434).
+# ---------------------------------------------------------------------------
+GRASS_PATCH_SHARE = 0.30
+# The noise: two octaves of value noise, lattice spacing in metres, the
+# second at GRASS_PATCH_DETAIL_WEIGHT of the first. Sized so the patches come
+# out at vanilla's sizes: on open ground 0.38 / 0.98 / 1.70 ha (area-weighted
+# p25 / median / p75) against Everon's 0.30 / 1.05 / 2.31 and Arland's
+# 0.18 / 0.60 / 1.45 (test_grass_variety measures them).
+GRASS_PATCH_WAVELENGTH_M = 35.0
+GRASS_PATCH_DETAIL_M = 14.0
+GRASS_PATCH_DETAIL_WEIGHT = 0.4
+# A patch fades into the base grass over this many metres.
+GRASS_PATCH_EDGE_M = 6.0
+GRASS_PATCH_SEED = "grass-patches-449"
+# Dry slopes: the slope where they start (full weight DRY_SLOPE_RAMP_DEG
+# later), and how squarely the ground must face south: the cosine of the
+# angle between the downhill direction and due south, from no weight to full
+# weight (0.5 = 60 degrees off south, 0.75 = 41 degrees off).
+DRY_SLOPE_DEG = 12.0
+DRY_SLOPE_RAMP_DEG = 2.0
+DRY_SLOPE_FACING_COS = (0.5, 0.75)
+# The ground is smoothed this much (sigma, metres) before its slope and
+# facing are read, so a 2 m DEM's micro-relief does not speckle the hillside.
+DRY_SLOPE_SMOOTH_M = 8.0
+# The grass that is grass on purpose, which neither the patches nor the dry
+# slopes reach: LAND_COVER_GRASS but the open grassland (OSM grassland and
+# Lantmäteriet Öppen mark), which is the open land they are for. Airfields
+# (aeroway=aerodrome) are kept out too.
+GRASS_VARIETY_EXCLUDED: frozenset[str] = LAND_COVER_GRASS - {"grassland"}

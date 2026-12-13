@@ -144,3 +144,9 @@ def parcel_class(group: str) -> str | None:
     if group in ROW_CROP_GROUPS:
         return "row_crop"
     return "crop"
+
+
+# #449 (owner, 2026-12-13): meadow (slåtteräng) and ley, the hay fields, are tall grass,
+# the meadow surface (Grass_03). Pasture, the grazed grass, keeps the base (Grass_02).
+# Fallow and the meadow inventory (TUVA, mostly pasture) keep the base too.
+TALL_GRASS_CROP_GROUPS = frozenset({"ley", "meadow"})

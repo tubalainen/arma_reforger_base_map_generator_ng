@@ -86,7 +86,7 @@ def test_generator_reports_the_limit_before_and_after(tmp_path):
     result = generate_surface_masks(
         elevation=np.full((H + 1, W + 1), 50.0, dtype=np.float32), osm_data=data,
         bounds=BOUNDS, cell_size_m=2.0, output_dir=tmp_path, country_code="SE",
-        heightmap_dimensions=(W, H),
+        grass_variety=False, heightmap_dimensions=(W, H),
     )
     sat = result["block_saturation"]
     assert sat["violations_before_merge"] >= 1

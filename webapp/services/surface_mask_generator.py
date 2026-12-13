@@ -28,8 +28,14 @@ from scipy import ndimage
 
 from config import TREELINE_ELEVATION
 from config.forest_trees import WETLAND_KEPT_OPEN
-from config.jordbruksverket import FIELD_CLASSES, FIELD_LEVELS, field_type
+from config.jordbruksverket import (
+    FIELD_CLASSES,
+    FIELD_LEVELS,
+    TALL_GRASS_CROP_GROUPS,
+    field_type,
+)
 from config.surfaces import (
+    GRASS_VARIETY_EXCLUDED,
     FIELD_MARGIN_FOREST_M,
     FIELD_MARGIN_MAX_LOSS,
     FIELD_MARGIN_MIN_FIELD_M2,
@@ -49,6 +55,7 @@ from config.enfusion import (
     SURFACE_IMPORT_ORDER,
 )
 from config.lakes import LAKE_SHORE_BLEND_PX
+from services.grass_variety import dry_slope_weight, grass_patch_weight
 from services.heightmap_generator import (
     FLOW_BANK_PX,
     STANDING_WATER_TAGS,
@@ -814,6 +821,7 @@ def generate_surface_masks(
     centre_lat: Optional[float] = None,
     sea_mask: Optional[np.ndarray] = None,
     road_bed_reshaped: Optional[np.ndarray] = None,
+    grass_variety: bool = True,
 ) -> dict:
     """
     Generate all surface masks for Enfusion.
@@ -824,6 +832,8 @@ def generate_surface_masks(
     rock, beaches paint sand, and the sea's shore gets a sand ring.
     ``sea_mask`` is the open sea the heightmap step carved, at elevation
     resolution; nothing is painted on it, as on lakes.
+    ``grass_variety`` (#449) varies the open grass by place; tests of other
+    rules turn it off so their base grass is all one surface.
     ``road_bed_reshaped`` is the ground the road bed step moved (bed,
     shoulders, ditches, fills), at elevation resolution: it is the
     pipeline's own earthwork, and no slope rock is painted on it (#434).
@@ -993,6 +1003,11 @@ def generate_surface_masks(
     heath_binary = _land_cover_binary("heath")
     fell_binary = _land_cover_binary("fell")
     meadow_binary = _land_cover_binary("meadow")
+    # #449: meadow and ley parcels (Jordbruksverket) are tall grass too.
+    meadow_binary |= _rasterize_polygons(
+        osm_data.get("fields"), bounds, w, h,
+        filter_tags={"crop_group": sorted(TALL_GRASS_CROP_GROUPS)},
+    )
     rock_cover_binary = _land_cover_binary("rock")
     sand_cover_binary = _land_cover_binary("sand")
     wetland_binary = _rasterize_polygons(
@@ -1515,6 +1530,39 @@ def generate_surface_masks(
     row_crop_float = mask_stack[..., 13]
     lawn_float = mask_stack[..., 14]
 
+    # #449: the open grass varied by place (services.grass_variety). Each is a
+    # share of the base grass handed to another grass surface, so the masks
+    # still sum to one: dry south-facing hillsides to the fell surface, then
+    # tall-grass patches to the meadow surface. Neither reaches the grass that
+    # is grass on purpose (built-up land, parks, pasture...) nor an airfield.
+    variety = {"dry_slope_px": 0, "patch_px": 0}
+    kept_short = _rasterize_polygons(
+        land_use, bounds, w, h, filter_tags={"type": sorted(GRASS_VARIETY_EXCLUDED)},
+    ) | _rasterize_polygons(
+        osm_data.get("fields"), bounds, w, h,
+        filter_tags={"type": sorted(GRASS_VARIETY_EXCLUDED)},
+    ) | _rasterize_polygons(
+        osm_data.get("aeroways"), bounds, w, h, filter_tags={"aeroway": ["aerodrome"]},
+    )
+    varied = ~kept_short & ~water_mask_bool
+    if not grass_variety:
+        varied[:] = False
+    dry = dry_slope_weight(elevation, cell_size_m)
+    dry[~varied | carved_banks] = 0.0
+    take = grass_float * dry
+    fell_float = fell_float + take
+    grass_float = grass_float - take
+    patches = grass_patch_weight(grass_float, varied, bounds, cell_size_m)
+    take = grass_float * patches
+    meadow_float = meadow_float + take
+    grass_float = grass_float - take
+    variety["dry_slope_px"] = int((dry >= 0.5).sum())
+    variety["patch_px"] = int((patches >= 0.5).sum())
+    logger.info(
+        f"Grass variety: {variety['dry_slope_px']} px dry hillside, "
+        f"{variety['patch_px']} px tall-grass patches"
+    )
+
     # =========================================================================
     # Step 5: Convert to uint8 and save
     # =========================================================================
@@ -1825,6 +1873,8 @@ def generate_surface_masks(
         "coverage": coverage_stats,
         "field_margin": field_margin_stats,
         "road_verge": road_verge_stats,
+        # #449: how much of the open grass the dry slopes and patches took.
+        "grass_variety": variety,
         # #428: how many lawns and yards were painted, by surface.
         "yards": {kind: len((yards.get(kind) or {}).get("features") or [])
                   for kind in ("lawn", "asphalt", "dirt")},
