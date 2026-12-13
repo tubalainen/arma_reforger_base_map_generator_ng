@@ -983,8 +983,8 @@ Import masks in this specific order (most specific surfaces first).
 
         verification_text = {
             "rock": "Mountain peaks and steep slopes should now show rock texture",
-            "pine_floor": "Coniferous forest areas should show pine needle/bark texture",
-            "forest_floor": "Deciduous forest areas should show dark earth/leaf litter texture",
+            "pine_floor": "Coniferous forest areas should show pine needle/bark texture, with a grass verge along the roads (past the road bed and ditch, then 2 m); trails run through the forest floor",
+            "forest_floor": "Deciduous forest areas should show dark earth/leaf litter texture, with the same grass verge along the roads",
             "asphalt": "Roads, and the yards round shops and works, should show paved surface",
             "gravel": "Gravel roads and tracks should show gravel texture",
             "dirt": "Dirt roads and paths, and the yard round a barn, should show bare earth texture",

@@ -122,6 +122,25 @@ FIELD_MARGIN_MAX_LOSS = 0.5
 # were under 100 m2); in the strip they turn to grass like the rest of it.
 FIELD_MARGIN_MIN_FIELD_M2 = 500.0
 
+# ---------------------------------------------------------------------------
+# #453: the grass verge of a road through a forest.
+#
+# The forest and pine floor used to run right up to the road edge. With the
+# trees kept off the road, that bare floor read as a wide band of pale orange
+# dirt with heather beside every forest road (owner's E2E on ESOK,
+# 2026-12-13), and the 2-3 m median between two carriageways looked like a
+# dark trench. Owner's choice, 2026-12-13: the same zone a crop field keeps
+# off (#430: the built road, its level bed, its ditch where it has one, and
+# FIELD_MARGIN_ROAD_M) is grass in a forest too.
+#
+# A road built narrower than ROAD_VERGE_MIN_BUILT_WIDTH_M (the 1.75 m trails
+# a footway, a path or a narrow track is built with) runs through the forest
+# floor without a verge. Otherwise every path would cut a lane of grass
+# 10-20 m wide through the forest.
+# Owner, 2026-12-13: no verge on trails (143 of ESOK's 274 splines).
+# ---------------------------------------------------------------------------
+ROAD_VERGE_MIN_BUILT_WIDTH_M = 2.0
+
 
 # ---------------------------------------------------------------------------
 # #428: the ground round a building. Owner, 2026-12-13, from the census of

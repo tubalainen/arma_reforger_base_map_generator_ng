@@ -1868,6 +1868,7 @@ def build_metadata(
             "block_saturation": surface_result.get("block_saturation", {}),
             # #430: the crop taken off along forest edges and roads.
             "field_margin": surface_result.get("field_margin"),
+            "road_verge": surface_result.get("road_verge"),
             "yards": surface_result.get("yards"),
         },
         "roads": {
