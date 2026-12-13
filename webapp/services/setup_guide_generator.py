@@ -1991,6 +1991,19 @@ with one of Bohemia's `PG_PowerLine_*` generators
                 " the road and bury its pillars. Keep it off on any road you lay over"
                 " a deck or end within about 10 m of one."
             )
+        pairs = int(self.bridges.get("carriageway_pairs") or 0)
+        if pairs:
+            skipped += (
+                f" Where a road's two carriageways cross on a deck each ({pairs} crossing(s)),"
+                " the two decks are set to the same height and lifted together."
+            )
+        steep = int(self.bridges.get("decks_too_steep") or 0)
+        if steep:
+            skipped += (
+                f" {steep} road deck(s) are steeper than 4 degrees (steepest"
+                f" {float(self.bridges.get('max_deck_slope_deg') or 0):g}): check them"
+                " and the roads meeting them in the roads layer."
+            )
         ends_off = int(self.bridges.get("ends_off") or 0)
         if ends_off:
             skipped += (

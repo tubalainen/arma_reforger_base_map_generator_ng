@@ -481,6 +481,7 @@ def note_bridges(job, metadata: dict, summary: dict) -> None:
     """Record the concrete decks laid over the bridge ways (#375), log
     them, and flag the job when placing them failed. A map without a bridge
     way records nothing."""
+    from config.bridges import BRIDGE_MAX_DECK_SLOPE_DEG
     from services.degraded_run import mark
 
     if not summary.get("bridge_ways") and not summary.get("failed"):
@@ -500,11 +501,33 @@ def note_bridges(job, metadata: dict, summary: dict) -> None:
             + (f", {not_laid} not laid" if not_laid else "")
             + (f"; {summary['ends_off']} deck end(s) more than 0.35 m off the ground"
                if summary.get("ends_off") else "")
+            + (f"; {summary['carriageway_pairs']} crossing(s) with a deck per carriageway, "
+               "set to one height" if summary.get("carriageway_pairs") else "")
+            + (f"; {summary['slope_capped']} deck(s) raised at the lower end to the "
+               f"{BRIDGE_MAX_DECK_SLOPE_DEG:g} degree cap" if summary.get("slope_capped") else "")
+            + (f"; {summary['path_decks_over_cap']} footbridge deck(s) steeper than "
+               f"{BRIDGE_MAX_DECK_SLOPE_DEG:g} degrees, left at their path's slope"
+               if summary.get("path_decks_over_cap") else "")
             + (f"; ground cut under the decks on {summary['ground_cut_cells']} vertices, "
                f"up to {summary['max_ground_cut_m']:g} m" if summary.get("ground_cut_cells") else "")
             + ")",
             "success",
         )
+        # #427: a deck that is still too steep, or a crossing whose
+        # carriageways' decks are not level, is a defect: told as a warning.
+        if summary.get("decks_too_steep"):
+            job.add_log(
+                f"Bridges: {summary['decks_too_steep']} road deck(s) steeper than "
+                f"{BRIDGE_MAX_DECK_SLOPE_DEG:g} degrees (steepest "
+                f"{summary.get('max_deck_slope_deg', 0):g}); check them in the roads layer",
+                "warning",
+            )
+        if summary.get("pairs_unlevel"):
+            job.add_log(
+                f"Bridges: {summary['pairs_unlevel']} crossing(s) whose carriageways' decks "
+                f"differ in height, by up to {summary.get('max_pair_step_m', 0):g} m",
+                "warning",
+            )
     entries = getattr(job, "degradations", None)
     if isinstance(entries, list):
         metadata["degraded_run"] = list(entries)

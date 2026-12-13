@@ -69,6 +69,7 @@ from config.bridges import (
     BRIDGE_GROUND_UNDER_DECK_M,
     BRIDGE_LAYER_M,
     BRIDGE_MAX_DECK_SLOPE_DEG,
+    BRIDGE_UNCAPPED_CLASSES,
     BRIDGE_PAIR_LEVEL_OK_M,
     BRIDGE_PAIR_MAX_GAP_M,
     BRIDGE_SEAT_READ_FROM_M,
@@ -563,8 +564,11 @@ def deck_slope_deg(plan: BridgePlan) -> float:
 def _cap_slope(plan: BridgePlan) -> bool:
     """Raise the lower end of a deck steeper than
     ``BRIDGE_MAX_DECK_SLOPE_DEG`` until it is no steeper (#427). Never
-    lowers an end: that would cost what passes under its clearance.
-    Returns whether it moved."""
+    lowers an end: that would cost what passes under its clearance. A
+    footbridge (``BRIDGE_UNCAPPED_CLASSES``) keeps its slope. Returns
+    whether it moved."""
+    if plan.highway in BRIDGE_UNCAPPED_CLASSES:
+        return False
     rise = math.tan(math.radians(BRIDGE_MAX_DECK_SLOPE_DEG)) * _deck_run(plan)
     if plan.height_b - plan.height_a > rise + 1e-9:
         plan.height_a = plan.height_b - rise
@@ -685,6 +689,9 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
     # --- the ends, and what passes under ---------------------------------
     seats = {}
     for plan in plans:
+        # The bed is laid again round the buildings it would harm, on the
+        # same plans: every height is set afresh.
+        plan.lift_m = 0.0
         heights = []
         for node, at_s in ((plan.node_a, 0.0), (plan.node_b, plan.length_m)):
             arriving = [
@@ -851,12 +858,14 @@ def _slope_and_pair_stats(plans: list[BridgePlan]) -> dict:
     """The decks' slopes and the crossings' levels as finally seated
     (#427): what flags a bad deck in the metadata and the job log."""
     seated = [p for p in plans if p.height_a is not None]
-    slopes = [deck_slope_deg(p) for p in seated]
+    slopes = [(deck_slope_deg(p), p.highway in BRIDGE_UNCAPPED_CLASSES) for p in seated]
     groups = carriageway_pairs(plans)
     steps = [pair_step_m(g) for g in groups]
+    over = BRIDGE_MAX_DECK_SLOPE_DEG + 0.05
     return {
-        "max_deck_slope_deg": max(slopes, default=0.0),
-        "decks_too_steep": sum(s > BRIDGE_MAX_DECK_SLOPE_DEG + 0.05 for s in slopes),
+        "max_deck_slope_deg": max((s for s, foot in slopes if not foot), default=0.0),
+        "decks_too_steep": sum(s > over for s, foot in slopes if not foot),
+        "path_decks_over_cap": sum(s > over for s, foot in slopes if foot),
         "max_pair_step_m": max(steps, default=0.0),
         "pairs_unlevel": sum(s > BRIDGE_PAIR_LEVEL_OK_M for s in steps),
     }
@@ -1371,13 +1380,23 @@ def place_bridges(plans: list[BridgePlan], ground) -> tuple[list[dict], dict]:
     out: list[dict] = []
     stats = {"decks": 0, "spans": 0, "pillars": 0, "pillar_joints": 0,
              "max_end_step_m": 0.0, "ends_off": 0,
-             "junction_spans": 0, "railings": 0, "railings_left_out": 0}
+             "junction_spans": 0, "railings": 0, "railings_left_out": 0,
+             "max_slope_deg": 0.0, "decks_too_steep": 0, "path_decks_over_cap": 0}
     junctions = _deck_junctions(plans)
     for plan in plans:
         if plan.height_a is None:
             continue
         ys = plan.joint_heights()
         stats["decks"] += 1
+        # #427: the deck's slope as its spans are written (their roll).
+        # A footbridge keeps its slope: counted apart, not flagged.
+        slope = deck_slope_deg(plan)
+        steep = slope > BRIDGE_MAX_DECK_SLOPE_DEG + 0.05
+        if plan.highway in BRIDGE_UNCAPPED_CLASSES:
+            stats["path_decks_over_cap"] += int(steep)
+        else:
+            stats["max_slope_deg"] = max(stats["max_slope_deg"], slope)
+            stats["decks_too_steep"] += int(steep)
         pillar = BRIDGE_PILLAR_WIDE if plan.wide else BRIDGE_PILLAR_NARROW
         meeting = junctions.get(id(plan), [])
         for k, key in enumerate(plan.spans):
@@ -1472,11 +1491,15 @@ def bridge_summary(plans: list[BridgePlan], plan_stats: dict, seat_stats: dict, 
         "railings": place_stats.get("railings", 0),
         "ground_cut_cells": seat_stats.get("cut_cells", 0),
         "max_ground_cut_m": round(float(seat_stats.get("max_cut_m", 0.0)), 2),
-        # #427: the steepest deck, and the decks over BRIDGE_MAX_DECK_SLOPE_DEG;
+        # #427: the steepest road deck, and the road decks over
+        # BRIDGE_MAX_DECK_SLOPE_DEG (footbridges over it apart);
         # the decks raised at their lower end to meet it; the crossings whose
         # carriageways have a deck each, and how level they are.
-        "max_deck_slope_deg": round(float(seat_stats.get("max_deck_slope_deg", 0.0)), 1),
-        "decks_too_steep": seat_stats.get("decks_too_steep", 0),
+        "max_deck_slope_deg": round(float(place_stats.get(
+            "max_slope_deg", seat_stats.get("max_deck_slope_deg", 0.0))), 1),
+        "decks_too_steep": place_stats.get("decks_too_steep", seat_stats.get("decks_too_steep", 0)),
+        "path_decks_over_cap": place_stats.get(
+            "path_decks_over_cap", seat_stats.get("path_decks_over_cap", 0)),
         "slope_capped": seat_stats.get("slope_capped", 0),
         "carriageway_pairs": seat_stats.get("carriageway_pairs", 0),
         "max_pair_step_m": round(float(seat_stats.get("max_pair_step_m", 0.0)), 2),

@@ -240,6 +240,14 @@ BRIDGE_TWIN_MAX_ANGLE_DEG = 20.0
 # its lower end raised to it; a deck still steeper afterwards is counted
 # (``decks_too_steep``) and told in the job log.
 BRIDGE_MAX_DECK_SLOPE_DEG = 4.0
+# Decks the cap leaves alone (owner, 2026-12-13: "vehicle roads only"): a
+# footbridge down a hillside keeps its slope. Capped, Lillehammer's 51 m
+# hillside footway had its lower end raised 10.4 m and the path built up to
+# it on a long embankment. Such a deck over the cap is counted
+# (``path_decks_over_cap``), not flagged.
+BRIDGE_UNCAPPED_CLASSES = frozenset({
+    "footway", "path", "cycleway", "steps", "bridleway", "pedestrian",
+})
 # #427: the elevation model has the bridge taken out, and the hole it leaves
 # reaches past the OSM bridge's ends (Karlstad, road 61: 4-5 m), so the
 # ground an approach starts on there is the side of the cutting, not the
