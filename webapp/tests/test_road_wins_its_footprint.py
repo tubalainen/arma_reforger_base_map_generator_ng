@@ -118,6 +118,10 @@ def test_fixture_puts_the_road_inside_the_cover(masks, cover, span):
         # peaks near 0.3 — at the lake side of the road.
         beside = masks[cover][ROAD_ROW - 3:ROAD_ROW - 2, c0:c1]
         floor = 40
+    if cover == "crop":
+        # #430: a field stops short of the road (bed, ditch and a 2 m strip:
+        # ~13 m from this track's centre line), so the crop is checked past it.
+        beside = masks[cover][ROAD_ROW - 30:ROAD_ROW - 26, c0:c1]
     assert beside.size and beside.min() > floor, (cover, int(beside.min()))
     assert masks["gravel"][ROAD_ROW - 3:ROAD_ROW + 4, c0:c1].max() > 0
 
