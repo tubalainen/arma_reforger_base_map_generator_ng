@@ -304,3 +304,19 @@ def test_patches_add_no_block_over_the_limit(tmp_path, fourth):
     assert off["block_saturation"]["violations_before_merge"] == 0
     assert m["meadow"][r0:r0 + 32].max() == 0
     assert on["block_saturation"]["violations_before_merge"] == 0
+
+
+def test_a_ley_parcel_gives_way_in_a_full_block(tmp_path):
+    """A ley parcel is tall grass, but it is grass: where it crosses a band of
+    blocks already holding five surfaces it stays the base there, and is
+    tall above and below the band."""
+    r0 = 19 * 32
+    strips = [_rect(0, r0 + 2 + 7 * i, W, r0 + 6 + 7 * i, {"type": t})
+              for i, t in enumerate(("bare_rock", "beach", "heath", "fell"))]
+    # (No farmland strip: a parcel claims the field under it.)
+    ley = _rect(450, r0 - 150, 560, r0 + 180, {"type": "sjv_parcel_grass", "crop_group": "ley"})
+    result, m = _run(tmp_path, _osm(land_use=_fc(strips), fields=_fc([ley])), grass_variety=False)
+    assert m["meadow"][r0 - 130:r0 - 20, 470:540].min() == 255
+    assert m["meadow"][r0 + 60:r0 + 160, 470:540].min() == 255
+    assert m["meadow"][r0:r0 + 32].max() == 0
+    assert result["block_saturation"]["violations_before_merge"] == 0

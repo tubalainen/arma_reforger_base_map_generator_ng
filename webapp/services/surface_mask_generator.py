@@ -1035,8 +1035,10 @@ def generate_surface_masks(
     heath_binary = _land_cover_binary("heath")
     fell_binary = _land_cover_binary("fell")
     meadow_binary = _land_cover_binary("meadow")
-    # #449: meadow and ley parcels (Jordbruksverket) are tall grass too.
-    meadow_binary |= _rasterize_polygons(
+    # #449: meadow and ley parcels (Jordbruksverket) are tall grass too. They
+    # are grass fields, so the grass gives way to them below, like the
+    # patches: in a block with no room for another surface they stay the base.
+    tall_field_binary = _rasterize_polygons(
         osm_data.get("fields"), bounds, w, h,
         filter_tags={"crop_group": sorted(TALL_GRASS_CROP_GROUPS)},
     )
@@ -1067,7 +1069,7 @@ def generate_surface_masks(
     # A wooded wetland (swamp, or a wetland with no subtype, which the
     # planter fills with trees) keeps its forest floor.
     not_forest = (
-        heath_binary | fell_binary | meadow_binary | rock_cover_binary
+        heath_binary | fell_binary | meadow_binary | tall_field_binary | rock_cover_binary
         | sand_cover_binary | wetland_open_binary
     )
     forest_binary &= ~not_forest
@@ -1567,7 +1569,7 @@ def generate_surface_masks(
     # still sum to one: dry south-facing hillsides to the fell surface, then
     # tall-grass patches to the meadow surface. Neither reaches the grass that
     # is grass on purpose (built-up land, parks, pasture...) nor an airfield.
-    variety = {"dry_slope_px": 0, "patch_px": 0}
+    variety = {"dry_slope_px": 0, "tall_field_px": 0, "patch_px": 0}
     kept_short = _rasterize_polygons(
         land_use, bounds, w, h, filter_tags={"type": sorted(GRASS_VARIETY_EXCLUDED)},
     ) | _rasterize_polygons(
@@ -1581,6 +1583,8 @@ def generate_surface_masks(
         varied[:] = False
     dry = dry_slope_weight(elevation, cell_size_m)
     dry[~varied | carved_banks] = 0.0
+    tall_field = soft_edge_mask(tall_field_binary, transition_px=cover_transition_px)
+    tall_field[water_mask_bool] = 0.0
     patches = grass_patch_weight(grass_float, varied, bounds, cell_size_m)
     # Optional, so they give way: a dry slope or a patch adds its surface only
     # to a block that holds it already or has room for it. A block already at
@@ -1591,12 +1595,14 @@ def generate_surface_masks(
         dirt_float, sand_float, water_edge_float, heath_float, fell_float, meadow_float,
         wetland_float, row_crop_float, lawn_float, np.ones_like(grass_float),
     ]
-    if dry.any() or patches.any():
-        dry_room, patch_room = _room_in_blocks(present, [
+    if dry.any() or patches.any() or tall_field.any():
+        dry_room, field_room, patch_room = _room_in_blocks(present, [
             (grass_float * dry, fell_float),
+            (grass_float * (1.0 - dry) * tall_field, meadow_float),
             (grass_float * (1.0 - dry) * patches, meadow_float),
         ])
         dry *= dry_room
+        tall_field *= field_room
         # Cut again over the blocks with room, so the patches still take
         # their share of the open grass as a whole.
         patches = grass_patch_weight(
@@ -1606,6 +1612,10 @@ def generate_surface_masks(
     fell_float = fell_float + take
     grass_float = grass_float - take
     variety["dry_slope_px"] = int((take >= 0.5).sum())
+    take = grass_float * tall_field
+    meadow_float = meadow_float + take
+    grass_float = grass_float - take
+    variety["tall_field_px"] = int((take >= 0.5).sum())
     take = grass_float * patches
     meadow_float = meadow_float + take
     grass_float = grass_float - take
