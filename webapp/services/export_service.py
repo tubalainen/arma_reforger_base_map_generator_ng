@@ -161,6 +161,9 @@ def organize_export_structure(output_dir: Path, map_name: str, job=None):
         "heightmap.png",
         "heightmap_preview.png",
         "satellite_map.png",
+        # #448: what the satellite-map import takes; satellite_map.png is
+        # only a reference picture now.
+        "colour_map.png",
         # Every mask the generator can write, from the one surface table:
         # a hand-kept list here left #391's new masks outside Sourcefiles/.
         *(f"surface_{name}.png" for name in SURFACE_MATERIAL_MAP),
@@ -230,7 +233,8 @@ def generate_import_guide(output_dir: Path, metadata: dict):
 - `heightmap.asc` - Heightmap (ESRI ASCII Grid format, preferred)
 - `heightmap.png` - Heightmap (16-bit PNG, alternative)
 - `heightmap_preview.png` - Heightmap preview image
-- `satellite_map.png` - Satellite imagery (Sentinel-2 Cloudless)
+- `satellite_map.png` - Satellite imagery (Sentinel-2 Cloudless), a reference picture
+- `colour_map.png` - Terrain colour map painted from the surfaces; import this one as the satellite map
 - `surface_*.png` - Surface material masks (8-bit grayscale)
 - `surface_preview.png` - Combined surface preview
 - `roads_enfusion.geojson` - Road data with Enfusion prefab mapping
@@ -303,6 +307,9 @@ def generate_import_guide(output_dir: Path, metadata: dict):
 - Place building prefabs at specified coordinates
 
 ### 8. Use Satellite Map as Reference
+- Import `colour_map.png`, not `satellite_map.png`, with **Import satellite map...**:
+  the engine tints grass, wheat and the distant ground with that map, and a
+  photo there turns grass grey-white and shows the photo's shapes in game
 - `satellite_map.png` provides real-world imagery of the terrain
 - Use it as a visual reference when:
   - Verifying surface mask placement matches reality

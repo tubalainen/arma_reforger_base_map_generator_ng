@@ -150,6 +150,7 @@ class TestSetupGuideSurfacesTheHole:
                 "dialog_height_scale": 0.03125,
             },
             "satellite": {"file": "satellite_map.png", "source": "STAC Bild"},
+            "surface_masks": {"colour_map": "colour_map.png"},
             "raster_validation": {"satellite": {"nodata_fraction": void}},
             "input": {
                 "bbox": {"south": 59.0, "north": 59.3, "west": 13.4, "east": 13.6},

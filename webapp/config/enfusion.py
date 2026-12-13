@@ -142,6 +142,57 @@ SURFACE_MATERIAL_MAP = {
     "fell":         f"{SURFACE_MATERIAL_BASE}/MountainGrass_01.emat",
 }
 
+# #448: the colour the vanilla maps paint each surface in their colour map
+# (supertexture), in sRGB code values. The engine tints a surface's plants
+# (grass blades, wheat) and the distant ground with that map, so a satellite
+# photo there turns grass grey-white and draws the photo's shapes into the
+# game. Means of Everon's own supertexture over texels where one surface has
+# at least 230/255 weight (Arland or Cain where Everon lacks the surface),
+# measured 2026-12-13 on Reforger 1.9. The importer keeps the same table
+# (core/src/terrain/colour.rs); change both together.
+SURFACE_COLOUR_SRGB: dict[str, tuple[int, int, int]] = {
+    "Grass_01": (59, 65, 40),
+    "Grass_02": (57, 65, 39),
+    "Grass_03": (67, 68, 44),
+    "Grass_03_coastal": (67, 68, 44),
+    "BeachGrass_01": (79, 76, 58),
+    "MountainGrass_01": (88, 83, 65),
+    "Heather_01": (67, 60, 41),
+    "Crop_Field_01": (108, 97, 69),
+    "Crop_Field_02": (76, 64, 48),
+    "ForestConiferous_01_Base": (41, 47, 31),
+    "ForestConiferous_02": (41, 47, 31),
+    "ForestDeciduous_01_Base": (41, 47, 31),
+    "ForestDeciduous_02": (41, 47, 31),
+    "ForestPine_01_Base": (92, 78, 59),
+    "ForestClearing_Coniferous_01": (86, 75, 56),
+    "ForestClearing_Deciduous_01": (86, 75, 56),
+    "Dirt_01": (76, 72, 60),
+    "Dirt_02": (85, 78, 62),
+    "Dirt_03": (80, 76, 66),
+    "Pebbles_01": (91, 86, 81),
+    "Pebbles_02": (75, 75, 69),
+    "Rock_01": (75, 74, 69),
+    "Debris_Rock_01": (73, 72, 63),
+    "SeaBed_01": (53, 48, 39),
+    "SulfurStream_01_bed": (70, 62, 23),
+    "Asphalt_01": (72, 71, 67),
+    "Concrete_01": (89, 86, 80),
+    "Concrete_02": (86, 83, 79),
+    "Cobblestone_01_Wave": (86, 85, 77),
+}
+
+
+def surface_colour(material: str) -> tuple[int, int, int]:
+    """The colour-map colour of a surface material path (#448).
+
+    Raises KeyError for a surface the table lacks: a new surface needs its
+    measured colour, not a guess.
+    """
+    stem = material.rsplit("/", 1)[-1].removesuffix(".emat")
+    return SURFACE_COLOUR_SRGB[stem]
+
+
 # Materials confirmed to exist in a vanilla Reforger install's Resource Browser
 # under ArmaReforger/Terrains/Common/Surfaces/. Names NOT in this set are shown
 # with a "browse to find" instruction in the SETUP_GUIDE instead of a hardcoded

@@ -41,7 +41,8 @@ The generated ZIP package is organized into an Enfusion-ready project structure:
 | `surface_sand.png` | 8-bit grayscale PNG | Shoreline transition zone (skipped on landlocked maps) |
 | `surface_water_edge.png` | 8-bit grayscale PNG | Outer transition ring around water polygons |
 | `surface_preview.png` | RGB PNG | Combined surface preview visualization |
-| `satellite_map.png` | PNG | Satellite texture overlay |
+| `colour_map.png` | RGB PNG | The terrain colour map, painted from the surfaces: what Import Satellite Map takes |
+| `satellite_map.png` | PNG | Satellite photo, a reference picture only (never imported) |
 
 > Surfaces with no meaningful coverage are auto-omitted from the ZIP — a desert map won't ship a `surface_pine_floor.png`, a landlocked map won't ship `surface_sand.png`, etc.
 
