@@ -34,6 +34,7 @@ from config.surfaces import (
     FIELD_MARGIN_MAX_LOSS,
     FIELD_MARGIN_MIN_FIELD_M2,
     FIELD_MARGIN_ROAD_M,
+    ROAD_VERGE_MIN_BUILT_WIDTH_M,
     YARD_EDGE_M,
     land_cover_types_for,
 )
@@ -657,6 +658,21 @@ def road_margin_width_m(feature: dict) -> float:
     return feature_built_width_m(feature) + 2.0 * side
 
 
+def has_road_verge(feature: dict) -> bool:
+    """Whether a road gets a grass verge through a forest (#453): every road
+    built at least ROAD_VERGE_MIN_BUILT_WIDTH_M wide. A trail runs through
+    the forest floor."""
+    return feature_built_width_m(feature) >= ROAD_VERGE_MIN_BUILT_WIDTH_M
+
+
+def road_verge_keep(verge_zone: np.ndarray) -> np.ndarray:
+    """The share of a forest floor that is kept beside the roads (#453): none
+    in ``verge_zone`` (the road, its bed and ditch and the grass strip, as
+    the field margin draws it), half on the cell beside it, all beyond. The
+    share taken goes to grass, the complement of the masks."""
+    return 1.0 - road_paint_mask(verge_zone)
+
+
 def field_margin(
     crop: np.ndarray,
     row_crop: np.ndarray,
@@ -1128,6 +1144,32 @@ def generate_surface_masks(
     farmland_binary, row_crop_binary, field_margin_stats = field_margin(
         farmland_binary, row_crop_binary, forest_binary, road_margin_zone, cell_size_m,
     )
+    # #453: the same zone is the grass verge of a road through a forest, for
+    # every road but a trail.
+    verge_zone = rasterize_lines_per_feature_width(
+        roads_collection,
+        width=w,
+        height=h,
+        bbox_wgs84=bounds,
+        buffer_px_fn=lambda f: half_width_px(road_margin_width_m(f), cell_size_m),
+        filter_fn=lambda f: _road_surface(f) is not None and has_road_verge(f),
+    ).astype(bool)
+    verge_keep = road_verge_keep(verge_zone)
+    road_verge_stats = {
+        "min_built_width_m": ROAD_VERGE_MIN_BUILT_WIDTH_M,
+        "forest_floor_to_grass_m2": round(
+            float((
+                verge_zone & forest_binary.astype(bool)
+                & ~(asphalt_binary.astype(bool) | gravel_binary.astype(bool)
+                    | dirt_roads_binary.astype(bool))
+            ).sum()) * cell_size_m ** 2, 1,
+        ),
+    }
+    if road_verge_stats["forest_floor_to_grass_m2"]:
+        logger.info(
+            f"Road verge: {road_verge_stats['forest_floor_to_grass_m2'] / 1e4:.1f} ha "
+            f"of forest floor beside the roads turned to grass"
+        )
     if field_margin_stats["crop_px_before"]:
         logger.info(
             f"Field margin: {field_margin_stats['area_lost_m2'] / 1e4:.1f} ha of crop "
@@ -1212,12 +1254,14 @@ def generate_surface_masks(
         """Deciduous forest floor."""
         forest = soft_edge_mask(deciduous_binary, transition_px=forest_transition_px)
         forest *= (1.0 - treeline_mask)
+        forest *= verge_keep
         return forest
 
     def _compute_pine_floor():
         """Coniferous (needleleaved) forest floor."""
         pine = soft_edge_mask(coniferous_binary, transition_px=forest_transition_px)
         pine *= (1.0 - treeline_mask)
+        pine *= verge_keep
         return pine
 
     def _compute_asphalt():
@@ -1739,6 +1783,7 @@ def generate_surface_masks(
         "colour_map": colour_map_path,
         "coverage": coverage_stats,
         "field_margin": field_margin_stats,
+        "road_verge": road_verge_stats,
         # #428: how many lawns and yards were painted, by surface.
         "yards": {kind: len((yards.get(kind) or {}).get("features") or [])
                   for kind in ("lawn", "asphalt", "dirt")},
