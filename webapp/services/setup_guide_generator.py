@@ -174,7 +174,7 @@ class SetupGuideGenerator:
         self.recommended_default = self.coverage.get("recommended_default", "grass")
         self.default_material = self.coverage.get(
             "recommended_default_material",
-            SURFACE_MATERIAL_MAP.get("grass", "Grass_01.emat"),
+            SURFACE_MATERIAL_MAP.get("grass", "Grass_02.emat"),
         )
 
         # Only surfaces actually generated (non-empty masks)
@@ -985,15 +985,16 @@ Import masks in this specific order (most specific surfaces first).
             "rock": "Mountain peaks and steep slopes should now show rock texture",
             "pine_floor": "Coniferous forest areas should show pine needle/bark texture",
             "forest_floor": "Deciduous forest areas should show dark earth/leaf litter texture",
-            "asphalt": "Roads and urban areas should show paved surface",
+            "asphalt": "Roads, and the yards round shops and works, should show paved surface",
             "gravel": "Gravel roads and tracks should show gravel texture",
-            "dirt": "Farmland and dirt paths should show bare earth texture",
+            "dirt": "Dirt roads and paths, and the yard round a barn, should show bare earth texture",
             "sand": "Beaches and the shores of lakes and the sea should show sand texture",
             "water_edge": "Near-water transition zones should show wet/muddy texture",
             "wetland": "Bogs, marshes and mires should show tall wild grass",
             "heath": "Heath should show heather",
             "fell": "Open fell above the forest should show mountain grass",
-            "meadow": "Meadows should show taller grass than the surrounding lawn",
+            "meadow": "Meadows should show the same grass as the open ground (Grass_02)",
+            "lawn": "Houses should stand on a short lawn reaching 5-12 m from the walls",
             "crop": "Cereal, oilseed and pulse fields should show the first field texture, stopping short of forests (4 m) and roads (past the road bed and ditch, then 2 m) with a strip of grass between",
             "row_crop": "Potato, beet, vegetable, orchard and energy-wood fields should show the second field texture, with the same grass strip as the crop fields",
         }
@@ -2550,7 +2551,7 @@ area, so expect a long build on a big map.
             "pine_floor": "Surface mask: coniferous forest floor",
             "asphalt": "Surface mask: paved areas",
             "gravel": "Surface mask: gravel roads",
-            "dirt": "Surface mask: farmland/dirt",
+            "dirt": "Surface mask: dirt roads, paths and barn yards",
             "rock": "Surface mask: rock/slopes",
             "sand": "Surface mask: sand (beaches, lake and sea shores)",
             "water_edge": "Surface mask: water edge/mud",
@@ -2558,6 +2559,7 @@ area, so expect a long build on a big map.
             "heath": "Surface mask: heath (heather)",
             "fell": "Surface mask: fell (mountain grass)",
             "meadow": "Surface mask: meadow grass",
+            "lawn": "Surface mask: lawn round the houses (Grass_01)",
             "crop": "Surface mask: crop fields (Crop_Field_01)",
             "row_crop": "Surface mask: row crops, vegetables, orchards (Crop_Field_02)",
         }

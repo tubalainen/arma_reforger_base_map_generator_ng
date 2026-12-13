@@ -96,7 +96,7 @@ CROP_GROUP_BY_CODE: dict[int, str] = {
 # --- C2: what each group paints (owner, 2026-12-12) --------------------------------------
 # Two field materials and grass: Crop_Field_01 ("crop") for cereal, oilseed and pulses,
 # Crop_Field_02 ("row_crop") for row crops, horticulture, orchards and energy wood, and the
-# base grass (Grass_01) for ley, fallow, pasture and meadow. A crop code that is not in the
+# base grass (Grass_02 since #428) for ley, fallow, pasture and meadow. A crop code that is not in the
 # list ("unknown") paints the generic field, crop, and is counted in metadata.json.
 ROW_CROP_GROUPS = frozenset({"row_crop", "horticulture", "orchard", "energy_wood"})
 

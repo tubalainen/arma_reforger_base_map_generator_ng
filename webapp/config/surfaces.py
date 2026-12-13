@@ -20,6 +20,8 @@ SURFACE_CLASSES: dict[str, dict] = {
     "heath":        {"color": 110, "description": "Heath / heather"},
     "fell":         {"color": 120, "description": "Fell: open ground above the forest"},
     "meadow":       {"color": 105, "description": "Meadow: taller grass than the base"},
+    # #428
+    "lawn":         {"color": 95, "description": "Lawn round the houses"},
 }
 
 # ---------------------------------------------------------------------------
@@ -68,11 +70,12 @@ LAND_COVER_SURFACES: dict[str, str] = {
     **{field_type(level, "row_crop"): "row_crop" for level in FIELD_LEVELS},
 }
 
-# Fetched, and painted as the base grass (Grass_01) on purpose.
+# Fetched, and painted as the base grass (Grass_02 since #428) on purpose.
 LAND_COVER_GRASS: frozenset[str] = frozenset({
     # Built-up land is not painted as asphalt (#55); its roads are.
     "residential", "industrial", "commercial", "retail", "military",
-    # Mown grass: Grass_01 is the short lawn grass.
+    # Mown grass. The lawn surface (#428) is painted round houses only, not
+    # from land use: a whole park or garden polygon is the base grass.
     "park", "garden", "pitch", "playground", "golf_course",
     "cemetery", "recreation_ground",
     # Rows of vines on grass; no vanilla vineyard surface.
@@ -105,7 +108,7 @@ def land_cover_types_for(surface: str) -> list[str]:
 #   forest-edge shrubs (#392) stay inside it where the open ground is a field.
 # * road: no crop on the road's level bed and its ditch (#332), and 2 m of
 #   grass beyond them; a road without a ditch gets the 2 m from its bed.
-# * the strip is the base grass (Grass_01), the complement of the masks, so
+# * the strip is the base grass (Grass_02 since #428), the complement of the masks, so
 #   it adds no surface to a block (5 per block).
 # * every crop field, whatever its source; a field that would lose more than
 #   FIELD_MARGIN_MAX_LOSS of its area keeps its outline, so a narrow parcel
@@ -118,3 +121,43 @@ FIELD_MARGIN_MAX_LOSS = 0.5
 # rasterising leaves between outlines (1708 of 1864 crop patches on Hammarö
 # were under 100 m2); in the strip they turn to grass like the rest of it.
 FIELD_MARGIN_MIN_FIELD_M2 = 500.0
+
+
+# ---------------------------------------------------------------------------
+# #428: the ground round a building. Owner, 2026-12-13, from the census of
+# Everon's and Arland's buildings against their terrain surfaces (the share of
+# the ground near the walls, against 35-60 m away):
+#
+# * houses (and farmhouses and apartments): a lawn of Grass_01 reaching
+#   LAWN_REACH_M from the walls, its own reach per house, seeded by the
+#   building so the same input gives the same map. Grass_01 was 26 % of the
+#   ground within 6 m of a vanilla house, 18 % at 10-15 m, near background
+#   past 15 m. Sheds and outbuildings get none of their own.
+# * commercial: asphalt to 10 m (31 % vs 4 %); industrial: asphalt to 8 m
+#   (asphalt 23 % + dirt 17 % vs 12 %); garages: asphalt to 4 m (25 %);
+#   barns: a dirt apron to 3 m (16 % vs 8 %). Churches and civic: nothing.
+#
+# The yard belongs to the building (#55: no land-use polygon is painted as
+# asphalt). A road keeps its own surface through a yard, water is never
+# painted, an asphalt or dirt yard wins over a neighbour's lawn, and both win
+# over the land cover (forest floor, crop, meadow...).
+# ---------------------------------------------------------------------------
+LAWN_CATEGORIES: frozenset[str] = frozenset({
+    "Building_House", "Building_Residential", "Building_Farmhouse", "Building_Apartments",
+})
+LAWN_REACH_M: tuple[float, float] = (5.0, 12.0)
+# Building category -> (surface, reach from the walls in metres).
+YARD_SURFACES: dict[str, tuple[str, float]] = {
+    "Building_Commercial": ("asphalt", 10.0),
+    "Building_Industrial": ("asphalt", 8.0),
+    "Building_Garage": ("asphalt", 4.0),
+    "Building_Barn": ("dirt", 3.0),
+}
+# A building tagged only ``building=yes`` (and the types the table does not
+# know, such as ``semidetached_house`` and ``terrace``) gets the lawn when the
+# base game's size ladder makes it a house (owner, 2026-12-13): on OSM maps
+# these are 48-100 % of the buildings. See services.building_yards.
+#
+# A lawn or a yard is full weight to its reach and fades to nothing over
+# YARD_EDGE_M beyond.
+YARD_EDGE_M = 2.0

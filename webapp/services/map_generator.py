@@ -1330,13 +1330,16 @@ def step_generate_surface_masks(
     transformer=None,
     sea_mask=None,
     road_bed_reshaped=None,
+    building_features: Optional[dict] = None,
 ) -> dict:
     """Step 5: Generate surface masks using the elevation array from step 4.
 
     ``sea_mask`` is the open sea the heightmap step carved (#391), the shape
     of ``elevation_array``; its shore gets the sea's sand ring.
     ``road_bed_reshaped`` is the ground the road bed step moved (#434), the
-    same shape; no slope rock is painted on it."""
+    same shape; no slope rock is painted on it.
+    ``building_features`` (``step_extract_buildings``, as the overlap,
+    railway and pad steps left it) gives the lawns and yards (#428)."""
     from services.heightmap_generator import project_features_to_terrain
     from services.surface_mask_generator import generate_surface_masks
 
@@ -1351,6 +1354,12 @@ def step_generate_surface_masks(
                 if isinstance(v, dict) and v.get("features") is not None else v)
             for k, v in (osm_data or {}).items()
         }
+        # #428: built in the projected CRS already, so added after the
+        # projection above.
+        from services.building_yards import yard_features
+        osm_data["yards"] = yard_features(
+            (building_features or {}).get("buildings"), transformer,
+        )
     else:
         bounds = (bbox["west"], bbox["south"], bbox["east"], bbox["north"])
 
@@ -1816,6 +1825,7 @@ def build_metadata(
             "block_saturation": surface_result.get("block_saturation", {}),
             # #430: the crop taken off along forest edges and roads.
             "field_margin": surface_result.get("field_margin"),
+            "yards": surface_result.get("yards"),
         },
         "roads": {
             "total_segments": road_result.get("stats", {}).get("total", 0),
@@ -2495,6 +2505,7 @@ async def _run_pipeline(job: MapGenerationJob):
             transformer=transformer,
             sea_mask=heightmap_result.get("_sea_mask"),
             road_bed_reshaped=heightmap_result.get("_road_bed_reshaped"),
+            building_features=building_features,
         )
 
         job.progress = 75

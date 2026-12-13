@@ -3860,7 +3860,14 @@ class EnfusionProjectGenerator:
                         for sx, sz in ((-1, -1), (1, -1), (1, 1), (-1, 1))
                     )
                 ]
-                self._keep_clear_ring(box_ring, TREE_BUILDING_CLEARANCE_M)
+                # #428: nor on its lawn or yard, which the masks paint to the
+                # same reach from the same box.
+                from services.building_yards import yard_of
+                yard = yard_of(building)
+                self._keep_clear_ring(
+                    box_ring,
+                    max(TREE_BUILDING_CLEARANCE_M, yard[1] if yard else 0.0),
+                )
                 # #389: the prefab's own box, which can reach past the OSM
                 # footprint: no fence or wall runs into the house.
                 self._building_boxes.append(box_ring)
