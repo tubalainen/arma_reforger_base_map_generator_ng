@@ -1351,6 +1351,39 @@ def step_process_roads(
     return road_result
 
 
+def warp_satellite_to_terrain(
+    satellite_path: Path,
+    transformer,
+    fetch_bbox: dict,
+    crs: str,
+    target_size: tuple[int, int],
+    job: Optional[MapGenerationJob] = None,
+) -> bool:
+    """Step 7b: warp the WGS84 satellite image onto the terrain rectangle.
+
+    The destination is ``transformer.terrain_bounds_projected``: the drawn
+    extent *plus* the snap-up margin, the one rectangle the heightmap, the
+    surface masks and every spline resolve against (#203). The Terrain Tool
+    stretches the image over the whole terrain, so warping it to the drawn
+    extent instead scaled it about the map centre and slid it off the roads by
+    up to the margin at the edges (#423). The fetch already covers this
+    rectangle (#274).
+    """
+    from services.satellite_service import reproject_satellite_to_terrain_crs
+
+    return reproject_satellite_to_terrain_crs(
+        satellite_path=satellite_path,
+        src_bbox=(
+            fetch_bbox["west"], fetch_bbox["south"],
+            fetch_bbox["east"], fetch_bbox["north"],
+        ),
+        dst_crs=crs,
+        dst_bounds=transformer.terrain_bounds_projected,
+        target_size=target_size,
+        job=job,
+    )
+
+
 async def step_fetch_satellite_imagery(
     bbox: dict,
     target_size_x: int,
@@ -2530,29 +2563,16 @@ async def _run_pipeline(job: MapGenerationJob):
             satellite_result.get("success")
             and transformer._use_pyproj
         ):
-            from services.satellite_service import reproject_satellite_to_terrain_crs
-
             satellite_path = output_dir / "satellite_map.png"
             if satellite_path.exists():
-                dst_bounds = (
-                    transformer._sw_projected[0],
-                    transformer._sw_projected[1],
-                    transformer._ne_projected[0],
-                    transformer._ne_projected[1],
-                )
                 reproject_ok = await asyncio.to_thread(
-                    reproject_satellite_to_terrain_crs,
-                    satellite_path=satellite_path,
-                    src_bbox=(
-                        sat_fetch_bbox["west"],
-                        sat_fetch_bbox["south"],
-                        sat_fetch_bbox["east"],
-                        sat_fetch_bbox["north"],
-                    ),
-                    dst_crs=country_info["crs"],
-                    dst_bounds=dst_bounds,
-                    target_size=(sat_target_x, sat_target_z),
-                    job=job,
+                    warp_satellite_to_terrain,
+                    satellite_path,
+                    transformer,
+                    sat_fetch_bbox,
+                    country_info["crs"],
+                    (sat_target_x, sat_target_z),
+                    job,
                 )
                 if reproject_ok:
                     job.add_log(
