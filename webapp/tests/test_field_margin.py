@@ -104,10 +104,13 @@ def _masks(out: Path, with_neighbours: bool) -> tuple[dict, dict]:
         grass_variety=False,  # #449: the strip is the base grass here
     )
     loaded = {}
-    for s in ("grass", "crop", "pine_floor", "gravel", "dirt"):
+    for s in ("grass", "crop", "row_crop", "pine_floor", "gravel", "dirt"):
         p = out / f"surface_{s}.png"
         loaded[s] = (np.asarray(Image.open(p), dtype=np.int32) if p.exists()
                      else np.zeros((H, W), dtype=np.int32))
+    # #450: a field stands or is cut (the row_crop surface); the margin is
+    # the same for both, so "crop" here is the field, whichever it is.
+    loaded["crop"] = loaded["crop"] + loaded.pop("row_crop")
     return loaded, result
 
 

@@ -131,7 +131,8 @@ SURFACE_MATERIAL_MAP = {
     "crop":         f"{SURFACE_MATERIAL_BASE}/Crop_Field_01.emat",
     # #394 C2 (owner 2026-12-12): row crops, vegetables, orchards and energy
     # wood from Jordbruksverket's parcels; cereal, oilseed and pulses stay
-    # on Crop_Field_01.
+    # on Crop_Field_01. #450: Crop_Field_02 is cut stubble (cp_wheat_cut_01,
+    # 0.2 m), so the grain fields that are cut paint it too.
     "row_crop":     f"{SURFACE_MATERIAL_BASE}/Crop_Field_02.emat",
     "dirt":         f"{SURFACE_MATERIAL_BASE}/Dirt_01.emat",
     "rock":         f"{SURFACE_MATERIAL_BASE}/Rock_01.emat",
