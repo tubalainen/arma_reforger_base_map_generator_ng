@@ -235,4 +235,46 @@ BRIDGE_CUT_END_RISE = 1.0
 # than this angle to each other are not twins (owner decision, 2026-12-11).
 BRIDGE_TWIN_GAP_M = 0.3
 BRIDGE_TWIN_MAX_ANGLE_DEG = 20.0
+# #427: the steepest a deck may lie (owner, 2026-12-13: 4 degrees, about
+# 7 %). A deck steeper than this from the heights its roads arrive at has
+# its lower end raised to it; a deck still steeper afterwards is counted
+# (``decks_too_steep``) and told in the job log.
+BRIDGE_MAX_DECK_SLOPE_DEG = 4.0
+# Decks the cap leaves alone (owner, 2026-12-13: "vehicle roads only"): a
+# footbridge down a hillside keeps its slope. Capped, Lillehammer's 51 m
+# hillside footway had its lower end raised 10.4 m and the path built up to
+# it on a long embankment. Such a deck over the cap is counted
+# (``path_decks_over_cap``), not flagged.
+BRIDGE_UNCAPPED_CLASSES = frozenset({
+    "footway", "path", "cycleway", "steps", "bridleway", "pedestrian",
+})
+# #427: the elevation model has the bridge taken out, and the hole it leaves
+# reaches past the OSM bridge's ends (Karlstad, road 61: 4-5 m), so the
+# ground an approach starts on there is the side of the cutting, not the
+# embankment. An end's height is also read from the approach's own ground
+# this far out, a straight line fitted over the next BRIDGE_SEAT_READ_LEN_M
+# and carried back to the end. It seats the deck where the end lies more than
+# BRIDGE_END_STEP_OK_M under it and the line is no steeper than
+# BRIDGE_RAMP_GRADE: on a hillside the road's own climb is not a hole
+# (Lillehammer, ungated: a path's end raised 4.5 m, its deck 8 -> 26 degrees).
+BRIDGE_SEAT_READ_FROM_M = 6.0
+BRIDGE_SEAT_READ_LEN_M = 10.0
+# #427: the two carriageways of one road crossing on decks of their own:
+# parallel (within BRIDGE_TWIN_MAX_ANGLE_DEG), the same road class, centre
+# lines at most this far apart (Karlstad, road 61: 10-11 m), and side by
+# side. Their ends are set to one height, the higher, and they are lifted
+# together (owner, 2026-12-13: the two sit at the same height).
+BRIDGE_PAIR_MAX_GAP_M = 20.0
+# Only the road classes that are built as divided carriageways pair, and
+# only ways of comparable length (the shorter at least this share of the
+# longer): two track bridges 16 m apart on Lillehammer (12.7 m and 5.1 m)
+# are two crossings, not one.
+BRIDGE_PAIR_CLASSES = frozenset({
+    "motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link",
+    "secondary", "secondary_link", "tertiary", "tertiary_link",
+})
+BRIDGE_PAIR_MIN_LENGTH_SHARE = 0.5
+# Two paired decks whose ends still differ by more than this are counted
+# (``pairs_unlevel``) and told in the job log.
+BRIDGE_PAIR_LEVEL_OK_M = 0.05
 BRIDGE_NOT_A_DECK = frozenset({"no", "boardwalk", "low_water_crossing"})

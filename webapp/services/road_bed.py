@@ -1418,7 +1418,7 @@ def build_road_bed(
         beds = flat | core | (rail_cells["flat"] if rail_cells is not None else False)
         if apron is not None:
             beds = beds | apron
-        bridge_stats.update(cut_under_decks(result, bridges, beds, size))
+        bridge_stats.update(cut_under_decks(result, bridges, beds, size, natural=elevation))
 
     # How far the road itself was moved, as opposed to the ground beside it:
     # on a road that follows the terrain this stays small whatever the slope.
