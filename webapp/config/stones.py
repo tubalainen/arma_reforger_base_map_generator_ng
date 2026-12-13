@@ -15,7 +15,8 @@ Numbers:
   granite stones at 10.9 (FG_Forest_Spruce_Pine_Mix_50), 4.8 (FG_Forest_Birch)
   and 20.6 (FG_Forest_Pioneer_BirchSpruce1) per hectare: the three generators
   the app writes for coniferous, deciduous and mixed forest. The mix and the
-  scale ranges (5th to 95th percentile) are that bake's, pooled.
+  scale ranges (5th to 95th percentile) are that bake's, pooled. The app
+  writes twice those densities (owner, E2E of v1.38.0, #451).
 * Everything else: the owner's provisional numbers (2026-12-13), to be checked
   against the stones of the base game's own maps.
 
@@ -181,9 +182,11 @@ _BLOCKIG_KINDS: tuple[StoneKind, ...] = (
 # 400 per ha, ~440 per km (owner 2026-12-13), the same on the sea, lakes and
 # rivers drawn as areas.
 STONE_RECIPES: dict[str, StoneRecipe] = {
-    "forest_coniferous": StoneRecipe(10.9, _FOREST_KINDS),
-    "forest_deciduous": StoneRecipe(4.8, _FOREST_KINDS),
-    "forest_mixed": StoneRecipe(20.6, _FOREST_KINDS),
+    # Twice the engine bake's 10.9 / 4.8 / 20.6: the owner's E2E of v1.38.0
+    # (2026-12-13, #451) asked for double the stones in the forest.
+    "forest_coniferous": StoneRecipe(21.8, _FOREST_KINDS),
+    "forest_deciduous": StoneRecipe(9.6, _FOREST_KINDS),
+    "forest_mixed": StoneRecipe(41.2, _FOREST_KINDS),
     "fell": StoneRecipe(20.0, _OPEN_KINDS),
     "rock": StoneRecipe(100.0, _ROCK_KINDS),
     "grass": StoneRecipe(3.0, _GRASS_KINDS),
