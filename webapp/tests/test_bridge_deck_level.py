@@ -213,6 +213,55 @@ class TestCarriagewaysLevel:
         assert stats["pairs_unlevel"] == 1
         assert stats["max_pair_step_m"] > BRIDGE_PAIR_LEVEL_OK_M
 
+    def test_unpaired_they_differ_as_shipped(self, transformer, no_pairing):
+        """The pairing off and nothing else: the south crossing's ends still
+        differ (by 0.12 m)."""
+        plans, _, stats = _seat(transformer, "south")
+        assert stats["pairs_unlevel"] == 1
+
+    def test_an_end_no_road_meets_is_not_raised(self):
+        """Raising an end no road meets would leave it in the air: the
+        higher end, which a road meets, comes down instead; with neither
+        end met the deck keeps its slope (and is counted)."""
+        from types import SimpleNamespace
+
+        def deck():
+            return SimpleNamespace(highway="service", height_a=10.0, height_b=12.0,
+                                   joints=np.array([[0.0, 0.0], [10.0, 0.0]]))   # 11.3 deg
+
+        rise = math.tan(math.radians(BRIDGE_MAX_DECK_SLOPE_DEG)) * 10.0
+        plan = deck()
+        assert road_bridges._cap_slope(plan, True, True)
+        assert (plan.height_a, plan.height_b) == (pytest.approx(12.0 - rise), 12.0)
+        plan = deck()
+        assert road_bridges._cap_slope(plan, False, True)
+        assert (plan.height_a, plan.height_b) == (10.0, pytest.approx(10.0 + rise))
+        plan = deck()
+        assert not road_bridges._cap_slope(plan, False, False)
+        assert (plan.height_a, plan.height_b) == (10.0, 12.0)
+
+    def test_a_shorter_twin_is_capped_too(self):
+        """The longer deck's rise copied onto a twin of half its run would
+        be twice as steep: capped again, then levelled."""
+        from types import SimpleNamespace
+
+        def deck(run, a, b):
+            return SimpleNamespace(highway="primary", height_a=a, height_b=b,
+                                   joints=np.array([[0.0, 0.0], [run, 0.0]]))
+
+        long_, short = deck(40.0, 10.0, 12.5), deck(20.0, 10.6, 11.9)   # 3.6 deg, 3.7 deg
+        group = [(long_, False), (short, False)]
+        road_bridges._level_capped(group, {})
+        for plan, _ in group:
+            slope = math.degrees(math.atan2(abs(plan.height_b - plan.height_a),
+                                            float(plan.joints[-1][0])))
+            assert slope <= BRIDGE_MAX_DECK_SLOPE_DEG + 1e-6
+        assert pair_step_m(group) <= 1e-9
+        # Unguarded, the copy alone leaves the short deck too steep.
+        long_, short = deck(40.0, 10.0, 12.5), deck(20.0, 10.6, 11.9)
+        road_bridges._level_pair([(long_, False), (short, False)])
+        assert math.degrees(math.atan2(short.height_b - short.height_a, 20.0)) > BRIDGE_MAX_DECK_SLOPE_DEG
+
     def test_crossing_decks_are_not_paired(self, transformer):
         plans, _, _ = _seat(transformer, "south")
         a, b = plans

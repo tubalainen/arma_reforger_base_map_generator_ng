@@ -1970,7 +1970,8 @@ with one of Bohemia's `PG_PowerLine_*` generators
         if cut_cells:
             skipped += (
                 f" Where the ground stood up through a deck it was cut down under it,"
-                f" with a 1:1.5 slope round it: {cut_cells} heightmap vertices, up to"
+                f" with a 1:1.5 slope round it, and a road passing under a deck has its"
+                f" full width and shoulders clear to the slope: {cut_cells} heightmap vertices, up to"
                 f" {float(self.bridges.get('max_ground_cut_m') or 0):g} m. Raise it"
                 " again under a deck only if you move or remove the deck."
             )

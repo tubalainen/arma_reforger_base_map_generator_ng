@@ -576,23 +576,32 @@ def deck_slope_deg(plan: BridgePlan) -> float:
 
 
 def _cap_slope(plan: BridgePlan, held_a: bool = True, held_b: bool = True) -> bool:
-    """Raise the lower end of a deck steeper than
-    ``BRIDGE_MAX_DECK_SLOPE_DEG`` until it is no steeper (#427). Never
-    lowers an end: that would cost what passes under its clearance. Only
-    an end a road meets is raised (``held_a``/``held_b``): an approach or a
-    road through it climbs to it; an end with no road would float, so that
-    deck keeps its slope and is counted. A footbridge
+    """Bring a deck steeper than ``BRIDGE_MAX_DECK_SLOPE_DEG`` to the cap
+    (#427), moving only an end a road meets (``held_a``/``held_b``: an
+    approach or a road through it follows the end): the lower end raised;
+    where no road meets the lower end (it would float), the higher end
+    lowered instead, its approach ramping down to it. Run before the lift
+    for clearance, which raises the deck as a whole. With neither end held
+    the deck keeps its slope and is counted. A footbridge
     (``BRIDGE_UNCAPPED_CLASSES``) keeps its slope. Returns whether it
     moved."""
     if plan.highway in BRIDGE_UNCAPPED_CLASSES:
         return False
     rise = math.tan(math.radians(BRIDGE_MAX_DECK_SLOPE_DEG)) * _deck_run(plan)
-    if plan.height_b - plan.height_a > rise + 1e-9 and held_a:
-        plan.height_a = plan.height_b - rise
-        return True
-    if plan.height_a - plan.height_b > rise + 1e-9 and held_b:
-        plan.height_b = plan.height_a - rise
-        return True
+    if plan.height_b - plan.height_a > rise + 1e-9:
+        if held_a:
+            plan.height_a = plan.height_b - rise
+            return True
+        if held_b:
+            plan.height_b = plan.height_a + rise
+            return True
+    elif plan.height_a - plan.height_b > rise + 1e-9:
+        if held_b:
+            plan.height_b = plan.height_a - rise
+            return True
+        if held_a:
+            plan.height_a = plan.height_b + rise
+            return True
     return False
 
 
@@ -671,6 +680,16 @@ def _level_pair(group: list[tuple[BridgePlan, bool]]) -> None:
             plan.height_a, plan.height_b = first, last
 
 
+def _level_capped(group: list[tuple[BridgePlan, bool]], held: dict) -> None:
+    """One crossing to one height, no deck of it steeper than the cap. A
+    shorter twin takes the longer one's rise over less run: it is capped
+    again (at the ends a road meets, ``held[id(plan)]``), and the pair
+    levelled on the capped heights."""
+    _level_pair(group)
+    if any([_cap_slope(p, *held.get(id(p), (True, True))) for p, _ in group]):
+        _level_pair(group)
+
+
 def pair_step_m(group: list[tuple[BridgePlan, bool]]) -> float:
     """How far apart in height the ends of one crossing's decks lie."""
     firsts, lasts = [], []
@@ -687,11 +706,14 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
     ``pieces`` are ``road_bed._Piece`` objects, their junctions already
     joined. Changes the approaches' ``profile`` in place.
 
-    In order: each end's height from the roads arriving there; the
-    carriageways of one crossing set to one height (#427); a deck steeper
-    than ``BRIDGE_MAX_DECK_SLOPE_DEG`` has its lower end raised (#427); the
-    deck lifted as a whole to clear what passes under it, a crossing's decks
-    together; then the approaches held on it."""
+    One deck after another, in order: each end's height from the roads
+    arriving there (read past the DEM's bridge hole, #427); a deck steeper
+    than ``BRIDGE_MAX_DECK_SLOPE_DEG`` has its lower end raised where a road
+    meets it (#427); the deck lifted as a whole to clear what passes under
+    it; then the approaches held on it, before the next deck reads its ends.
+    Then the carriageways of one crossing are set to one height (#427): each
+    end raised to the higher of the two, capped again, lifted together, and
+    their approaches held again."""
     from services.utils.terrain_surface import sample_surface_local
 
     stats = {"lifted": 0, "max_lift_m": 0.0, "unseated_ends": 0, "over_rail": 0, "over_road": 0,
@@ -739,6 +761,7 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
 
     # One deck after another: an approach between two bridges is held by
     # the first before the second reads its end from it.
+    held = {}
     # --- the ends, and what passes under ---------------------------------
     seats = {}
     for plan in plans:
@@ -822,6 +845,7 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
         # --- no deck steeper than the cap, raised at an end a road meets
         held_a = bool(heights[0][1]) or heights[0][3] is not None
         held_b = bool(heights[1][1]) or heights[1][3] is not None
+        held[id(plan)] = (held_a, held_b)
         if _cap_slope(plan, held_a, held_b):
             stats["slope_capped"] += 1
         # --- lifted as a whole to clear what passes under
@@ -838,7 +862,7 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
     stats["carriageway_pairs"] = len(groups)
     for group in groups:
         before = [(p.height_a, p.height_b) for p, _ in group]
-        _level_pair(group)
+        _level_capped(group, held)
         extra = max(need(p) for p, _ in group)
         for plan, _ in group:
             if extra > 0.0:
