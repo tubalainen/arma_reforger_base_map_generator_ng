@@ -230,13 +230,13 @@ class TestUrbanContextIsOnePolygonTest:
         """
         roads = _fc([
             _line([[15.0005, 58.0015], [15.0015, 58.0015], [15.0025, 58.0015]],
-                  highway="track", width="3", osm_id=13),
+                  highway="track", width="4", osm_id=13),
             _line([[15.0025, 58.0015], [15.0035, 58.0015], [15.0045, 58.0015]],
-                  highway="track", width="5", osm_id=14),
+                  highway="track", width="6", osm_id=14),
         ])
         stamped = classify_road_features(roads, None, "SE")["features"]
         # Presence: the two fragments really are classified with different widths.
-        assert {f["properties"]["inferred_width_m"] for f in stamped} == {3.0, 5.0}
+        assert {f["properties"]["inferred_width_m"] for f in stamped} == {4.0, 6.0}
         (road,) = process_roads(roads, "SE")["roads"]
         assert road["surface"] == "gravel"
 

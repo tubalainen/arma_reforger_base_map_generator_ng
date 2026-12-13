@@ -929,6 +929,11 @@ def _process_road_elements(elements: list) -> list:
                 # #323: `footway=sidewalk` marks a sidewalk mapped as its
                 # own way; road_processor keeps it only in built-up areas.
                 "footway": tags.get("footway", ""),
+                # #465: a rough track (grade4/5) and a driveway or parking
+                # aisle stay trails; other tracks and unpaved service ways
+                # are built as roads (road_processor.unpaved_road_kind).
+                "tracktype": tags.get("tracktype", ""),
+                "service": tags.get("service", ""),
             },
         }
         features.append(feature)
