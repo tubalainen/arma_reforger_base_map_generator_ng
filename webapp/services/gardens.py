@@ -53,6 +53,7 @@ from config.gardens import (
     GARDEN_TREE_SPACING_M,
     GARDEN_VEGETABLES,
     GARDEN_WALL_CLEARANCE_M,
+    GARDEN_WOODY_DENSITY,
     GARDEN_WAY_IN_MARGIN_M,
     GARDEN_YARD_TREE_SHARE,
     GARDEN_YARD_TREE_SPECIES,
@@ -417,6 +418,7 @@ def plant_garden(plot: Plot, blocked=None, seed: int = 0) -> list[Planting]:
     reference = (plot.box.buffer(GARDEN_REFERENCE_REACH_M, quad_segs=4).area
                  - plot.box.buffer(GARDEN_WALL_CLEARANCE_M, join_style="mitre").area)
     share = min(1.0, woody.area / reference) if reference > 0 else 0.0
+    dense = share * GARDEN_WOODY_DENSITY
     spots = _Spots()
     out: list[Planting] = []
 
@@ -434,16 +436,17 @@ def plant_garden(plot: Plot, blocked=None, seed: int = 0) -> list[Planting]:
                 break
 
     trees = Planting(GARDEN_YARD_TREE_SPECIES, "yard_trees")
-    if rng.random() < GARDEN_YARD_TREE_SHARE * share:
+    n = _scaled(rng, 1, GARDEN_YARD_TREE_SHARE * dense)
+    if n:
         zone = woody.difference(plot.box.buffer(GARDEN_YARD_TREE_WALL_M, join_style="mitre"))
-        for x, z in _scatter(rng, zone, 1, GARDEN_TREE_SPACING_M / 2.0, spots):
+        for x, z in _scatter(rng, zone, n, GARDEN_TREE_SPACING_M / 2.0, spots):
             trees.add(x, z, _pick(rng, GARDEN_YARD_TREE_SPECIES))
     if len(trees):
         out.append(trees)
 
     fruit = Planting(GARDEN_FRUIT_SPECIES, "fruit_trees")
     zone = woody.difference(plot.box.buffer(GARDEN_FRUIT_WALL_M, join_style="mitre"))
-    for x, z in _scatter(rng, zone, _scaled(rng, _count(rng, GARDEN_FRUIT_COUNTS), share),
+    for x, z in _scatter(rng, zone, _scaled(rng, _count(rng, GARDEN_FRUIT_COUNTS), dense),
                          GARDEN_TREE_SPACING_M / 2.0, spots):
         fruit.add(x, z, _pick(rng, GARDEN_FRUIT_SPECIES))
     if len(fruit):
@@ -452,7 +455,7 @@ def plant_garden(plot: Plot, blocked=None, seed: int = 0) -> list[Planting]:
     lo, hi = GARDEN_BUSH_RANGE
     bushes_at_12 = int(np.clip(round(GARDEN_BUSH_MEDIAN * math.exp(rng.normal(0.0, GARDEN_BUSH_SIGMA))), lo, hi))
     bushes = Planting(GARDEN_BUSH_SPECIES, "bushes")
-    for x, z in _scatter(rng, woody, _scaled(rng, bushes_at_12, share), GARDEN_BUSH_SPACING_M / 2.0, spots):
+    for x, z in _scatter(rng, woody, _scaled(rng, bushes_at_12, dense), GARDEN_BUSH_SPACING_M / 2.0, spots):
         bushes.add(x, z, _pick(rng, GARDEN_BUSH_SPECIES))
     if len(bushes):
         out.append(bushes)

@@ -244,20 +244,36 @@ class TestPlanting:
             return n
         assert woody(small) < woody(p) / 2
 
-    def test_mean_counts_match_vanilla_at_a_full_plot(self):
-        # One house alone, a 12 m lawn, no road: the counts measured round
-        # Everon's and Arland's houses (fruit ~1.1, bushes median 6).
+    @staticmethod
+    def _woody_means(monkeypatch, density):
+        monkeypatch.setattr(gd, "GARDEN_WOODY_DENSITY", density)
         house = dict(_houses()[0])
         plot = garden_plots([house], T._Transformer(), [])[0]
         plot = gd.Plot(plot.key, plot.box, 12.0, plot.box.buffer(12.0, quad_segs=4),
                        plot.box.buffer(11.5, join_style="mitre"), plot.box.buffer(11.5, join_style="mitre"))
-        fruit, bushes = [], []
-        for seed in range(300):
+        out = {"fruit_trees": [], "bushes": [], "yard_trees": [], "nettles": []}
+        for seed in range(800):
             plants = _plants(plot, seed=seed)
-            fruit.append(sum(len(x) for x in plants.get("fruit_trees", [])))
-            bushes.append(sum(len(x) for x in plants.get("bushes", [])))
-        assert 0.8 < np.mean(fruit) < 1.4
-        assert 4 <= np.median(bushes) <= 8
+            for group in out:
+                out[group].append(sum(len(x) for x in plants.get(group, [])))
+        return {g: np.array(v) for g, v in out.items()}
+
+    def test_at_density_one_the_counts_match_vanilla(self, monkeypatch):
+        # One house alone, a 12 m lawn, no road: the counts measured round
+        # Everon's and Arland's houses (fruit ~1.1, bushes median 6).
+        got = self._woody_means(monkeypatch, 1.0)
+        assert 0.8 < got["fruit_trees"].mean() < 1.4
+        assert 4 <= np.median(got["bushes"]) <= 8
+        assert 0.3 < got["yard_trees"].mean() < 0.6
+
+    def test_the_owner_asked_for_twice_the_woody_plants(self, monkeypatch):
+        assert cfg.GARDEN_WOODY_DENSITY == 2.0
+        one = self._woody_means(monkeypatch, 1.0)
+        two = self._woody_means(monkeypatch, 2.0)
+        for group in ("fruit_trees", "bushes", "yard_trees"):
+            assert 1.7 < two[group].mean() / one[group].mean() < 2.3, group
+        # Nettles are not scaled.
+        assert abs(two["nettles"].mean() - one["nettles"].mean()) < 0.5
 
     def test_potato_rows_run_along_the_bed(self, plots, monkeypatch):
         monkeypatch.setattr(gd, "GARDEN_KITCHEN_SHARE", 1.0)

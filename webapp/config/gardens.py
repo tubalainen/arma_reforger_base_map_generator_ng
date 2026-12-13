@@ -67,6 +67,10 @@ GARDEN_KITCHEN_SHARE = 0.25
 
 # The ring the vanilla counts are for: 12 m round the walls.
 GARDEN_REFERENCE_REACH_M = 12.0
+# Owner 2026-12-13, after the first Workbench shots (PR #468): the woody
+# plants (fruit trees, bushes, birch/rowan) twice as dense as vanilla.
+# Nettles, kitchen beds and the plot edge are not scaled.
+GARDEN_WOODY_DENSITY = 2.0
 
 # --- Where in the plot -----------------------------------------------------
 # Off the walls: every woody plant; a fruit or yard tree further.
