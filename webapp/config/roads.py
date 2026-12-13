@@ -517,6 +517,19 @@ ROAD_MERGE_KEY_PROPS: tuple[str, ...] = (
     ROAD_SURFACE_PROP, ROAD_BUILT_WIDTH_PROP,
 )
 
+# --- Short service stubs: painted, not built (#420) --------------------------
+#
+# Lillehammer (v1.37.0) wrote 9,877 road splines, 5,142 of them `service`, and
+# Workbench's road build took ~18 of the import's 43 minutes. Chaining ways
+# cannot bring the count down much (3-8 %: a stub has nothing to chain to).
+# The owner's rule, 2026-12-13: a service way with a free end (an end no other
+# road shares: a driveway, a parking spur) shorter than this, not on a bridge,
+# gets no road spline. It keeps its paint, its road bed and its tree
+# clearance, so it is still a driveway on the map. Lillehammer: 2,798 stubs,
+# 67 of 977 km of road.
+ROAD_STUB_PAINT_ONLY_CLASSES: frozenset[str] = frozenset({"service"})
+ROAD_STUB_PAINT_ONLY_MAX_M = 50.0
+
 # Importance ranking — lower wins. A "huvudled" (main road) keeps its geometry
 # and side roads are snapped onto it, never the other way round.
 ROAD_CLASS_RANK: dict[str, int] = {

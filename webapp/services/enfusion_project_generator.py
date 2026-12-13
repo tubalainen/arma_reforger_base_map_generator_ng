@@ -392,6 +392,8 @@ class EnfusionProjectGenerator:
         self.generator_children: dict[str, int] = {}
         # #353: road splines written with their RoadEntity (the road built).
         self.roads_built: int = 0
+        # #420: short service stubs kept clear and painted but not written.
+        self.road_stubs_paint_only: int = 0
         # #308: the forests are planted here. See _plant_forests.
         self.plant_trees: bool = FOREST_PLANT_TREES
         self._reset_tree_state()
@@ -437,6 +439,7 @@ class EnfusionProjectGenerator:
         # layer is not a built forest.
         self.generator_children: dict[str, int] = {}
         self.roads_built = 0
+        self.road_stubs_paint_only = 0
         self.surface_assignments = {}
         self.road_splines = []
         self._road_lines_written = []
@@ -1600,6 +1603,11 @@ class EnfusionProjectGenerator:
                 self._keep_clear_line(
                     local_points, carriageway_m / 2.0 + TREE_ROAD_CLEARANCE_M,
                 )
+                # #420: a short service stub keeps its clear ground (above),
+                # its paint and its bed, but gets no spline.
+                if road.get("paint_only"):
+                    self.road_stubs_paint_only += 1
+                    continue
 
                 # #386: Workbench's road flatter levels the ground to the
                 # spline out to RoadWidth/2 + FalloffStartWidth, blending
@@ -1782,6 +1790,11 @@ class EnfusionProjectGenerator:
             logger.info(f"Skipped {skipped} road segments with < 2 points")
         if clipped > 0:
             logger.info(f"Clipped {clipped} road segments outside terrain bounds")
+        if self.road_stubs_paint_only:
+            logger.info(
+                f"{self.road_stubs_paint_only} short service stub(s) painted, "
+                f"not written as splines (#420)"
+            )
         if chunked > 0:
             logger.info(
                 f"Split {chunked} long road(s) into point-capped parts that "

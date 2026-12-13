@@ -38,12 +38,14 @@ from config.roads import (
     ROAD_DITCH_CLASSES,
     ROAD_DITCH_COUNTRIES,
     ROAD_DITCH_PROP,
+    ROAD_STUB_PAINT_ONLY_CLASSES,
+    ROAD_STUB_PAINT_ONLY_MAX_M,
     ROAD_SURFACE_PROP,
     ROAD_WIDTH_PROP,
     URBAN_LAND_USE_TYPES,
 )
 from services.road_bridges import is_deck_bridge
-from services.road_topology import build_road_network
+from services.road_topology import build_road_network, metres_between
 
 logger = logging.getLogger(__name__)
 
@@ -477,6 +479,49 @@ def build_network(
     }
 
 
+def paint_only_stubs(features: list[dict]) -> set[int]:
+    """Indices of the network roads that are painted but not built (#420):
+    a road of ``ROAD_STUB_PAINT_ONLY_CLASSES`` with a free end (no other
+    road has a vertex there), shorter than ``ROAD_STUB_PAINT_ONLY_MAX_M``,
+    not on a bridge. Only whole roads are left out, so no other road's centre
+    line, junction or split changes."""
+    def key(c):
+        return (round(float(c[0]), 7), round(float(c[1]), 7))
+
+    candidates = []
+    for i, f in enumerate(features):
+        props = f.get("properties") or {}
+        geom = f.get("geometry") or {}
+        coords = geom.get("coordinates") or []
+        if (geom.get("type") != "LineString" or len(coords) < 2
+                or props.get("highway") not in ROAD_STUB_PAINT_ONLY_CLASSES
+                or props.get("bridge") not in (None, "", "no", False)):
+            continue
+        length = sum(metres_between(a, b) for a, b in zip(coords, coords[1:]))
+        if length < ROAD_STUB_PAINT_ONLY_MAX_M:
+            candidates.append(i)
+    if not candidates:
+        return set()
+    ends = {}
+    for i in candidates:
+        coords = features[i]["geometry"]["coordinates"]
+        ends[i] = (key(coords[0]), key(coords[-1]))
+    wanted = {k for pair in ends.values() for k in pair}
+    owners: dict[tuple, set] = {k: set() for k in wanted}
+    for j, f in enumerate(features):
+        geom = f.get("geometry") or {}
+        if geom.get("type") != "LineString":
+            continue
+        for c in geom.get("coordinates") or []:
+            k = key(c)
+            if k in owners:
+                owners[k].add(j)
+    return {
+        i for i, (a, b) in ends.items()
+        if owners[a] <= {i} or owners[b] <= {i}
+    }
+
+
 def process_roads(
     road_features: dict,
     country_code: str,
@@ -535,8 +580,9 @@ def process_roads(
 
     processed = []
     tunnels_left_out = 0
+    stubs = paint_only_stubs(source_features)
 
-    for feature in source_features:
+    for index, feature in enumerate(source_features):
         props = feature.get("properties", {})
         geom = feature.get("geometry", {})
 
@@ -589,6 +635,8 @@ def process_roads(
             "is_bridge": is_bridge,
             "is_tunnel": is_tunnel,
             "enfusion_prefab": prefab,
+            # #420: painted, bedded and kept clear, but no spline is written.
+            "paint_only": index in stubs,
             "spline_points": spline_points,
             "point_count": len(spline_points),
         }
@@ -600,6 +648,13 @@ def process_roads(
             job.add_log(
                 f"{tunnels_left_out} road(s) in a tunnel left out: the road "
                 f"ends at the portals instead of running over the hill"
+            )
+    if stubs:
+        logger.info(f"{len(stubs)} short service stub(s) painted, not built (#420)")
+        if job:
+            job.add_log(
+                f"{len(stubs)} short service stub(s) (driveways, parking spurs) "
+                f"are painted on the ground without a road spline"
             )
 
     # Built from the processed list, not accumulated in the loop, so that
@@ -747,6 +802,7 @@ def export_roads_geojson(processed_roads: dict) -> dict:
                 "width_m": road["width_m"],
                 "is_bridge": road["is_bridge"],
                 "is_tunnel": road["is_tunnel"],
+                "paint_only": road.get("paint_only", False),
                 "enfusion_prefab": road["enfusion_prefab"],
             },
         }
@@ -835,6 +891,7 @@ def export_roads_geojson_local(processed_roads: dict, transformer) -> dict:
                 "width_m": road["width_m"],
                 "is_bridge": road["is_bridge"],
                 "is_tunnel": road["is_tunnel"],
+                "paint_only": road.get("paint_only", False),
                 "enfusion_prefab": road["enfusion_prefab"],
                 "coordinate_system": "enfusion_local_metres",
             },
