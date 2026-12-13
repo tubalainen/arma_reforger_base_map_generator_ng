@@ -8,6 +8,7 @@ below must come out of the extractor before its prefab is judged.
 
 from __future__ import annotations
 
+import json
 import math
 import sys
 from pathlib import Path
@@ -94,7 +95,8 @@ def test_hall_stock_is_catalogued_and_closed():
     assert B.KNOWN_BUILDING_PREFABS["Building_Hall"] in B.BUILDING_HALL_STOCK
 
 
-# Real Knivsta / Uppsala boxes (long, short) that became a CowShed_long.
+# Hall-sized boxes (long, short): synthetic, in the range of Swedish sports
+# halls, baths and rinks (40-75 m long).
 HALLS = [
     (1, 61.0, 38.0, "sports_hall"),     # sports hall
     (2, 54.0, 31.0, "sports_hall"),     # swimming bath
@@ -126,3 +128,46 @@ def test_a_small_hall_takes_the_generic_ladder():
 def test_a_plain_big_building_still_gets_the_generic_large_stock():
     got = _extract(_footprint(10, 60.3, 18.5, "yes"))
     assert got[413010]["enfusion_prefab"] in COWSHEDS
+
+
+FIXTURE = Path(__file__).parent / "fixtures" / "buildings_413_measured.jsonl"
+ROWS = {}
+for _line in FIXTURE.read_text(encoding="utf-8").splitlines():
+    _row = json.loads(_line)
+    ROWS[_row["ref"][18:]] = (_row["ref"][1:17], _row)
+CONTROL = "Prefabs/Structures/Houses/Village/House_Village_E_1I01/House_Village_E_1I01.et"
+NEW = [p for p in ROWS if p != CONTROL]
+
+
+def test_fixture_is_populated_and_the_control_reproduces():
+    assert len(NEW) == 2
+    guid, row = ROWS[CONTROL]
+    mn, mx = row["mins"], row["maxs"]
+    assert B.BUILDING_PREFAB_GUIDS[CONTROL] == guid
+    assert B.BUILDING_PREFAB_FOOTPRINT_M[CONTROL] == (
+        round(mx[0] - mn[0], 1), round(mx[2] - mn[2], 1))
+    assert B.BUILDING_PREFAB_FOUNDATION_M[CONTROL] == pytest.approx(-mn[1], abs=0.01)
+
+
+@pytest.mark.parametrize("path", NEW)
+def test_every_hall_row_is_the_measurement(path):
+    guid, row = ROWS[path]
+    assert row["created"] is True
+    assert B.BUILDING_PREFAB_GUIDS[path] == guid
+    assert B.BUILDING_PREFAB_CLASS[path] == row["class"]
+    assert B.BUILDING_PREFAB_RELATIVE_Y[path] is bool(row["relative_y"])
+    assert row["origin_y"] - row["terrain_y"] == pytest.approx(10.0, abs=0.01)
+    mn, mx = row["mins"], row["maxs"]
+    assert B.BUILDING_PREFAB_FOOTPRINT_M[path] == (
+        round(mx[0] - mn[0], 1), round(mx[2] - mn[2], 1))
+    assert B.BUILDING_PREFAB_CENTRE_M[path] == pytest.approx(
+        ((mn[0] + mx[0]) / 2, (mn[2] + mx[2]) / 2), abs=0.01)
+    assert B.BUILDING_PREFAB_FOUNDATION_M[path] == pytest.approx(-mn[1], abs=0.01)
+    assert path in B.BUILDING_HALL_STOCK
+
+
+def test_a_square_hall_gets_the_factory_hall_a_long_one_does_not():
+    hall = "Prefabs/Structures/Industrial/Houses/FactoryHall_E_01/FactoryHall_E_01.et"
+    assert B.select_building_prefab("Building_Hall", 50 * 34, (50.0, 34.0)) == hall
+    long_one = B.select_building_prefab("Building_Hall", 44 * 20, (44.0, 20.0))
+    assert long_one in B.BUILDING_HALL_STOCK and long_one != hall

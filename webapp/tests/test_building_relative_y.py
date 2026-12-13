@@ -57,9 +57,9 @@ def test_the_measured_split_is_eleven_relative_and_the_factory_hall():
     run, not an edit: see the provenance note in config/buildings.py."""
     absolute = {p for p, rel in BUILDING_PREFAB_RELATIVE_Y.items() if not rel}
     assert absolute == {HALL}
-    # 12 measured for #214/#306, 9 more for #388 (all RELATIVE_Y).
-    assert len(BASE_PATHS) == 21
-    assert sum(BUILDING_PREFAB_RELATIVE_Y[p] for p in BASE_PATHS) == 20
+    # 12 measured for #214/#306, 9 more for #388, 2 halls for #413 (all RELATIVE_Y).
+    assert len(BASE_PATHS) == 23
+    assert sum(BUILDING_PREFAB_RELATIVE_Y[p] for p in BASE_PATHS) == 22
 
 
 def test_layer_y_is_zero_above_ground_or_the_altitude():
@@ -130,7 +130,7 @@ def test_relative_prefabs_get_zero_and_absolute_ones_the_ground_altitude():
 
     # Presence first: all twelve were emitted, both kinds are among them, and
     # the ground under every one of them is far from 0.
-    assert set(blocks) == set(paths) and len(paths) == 21
+    assert set(blocks) == set(paths) and len(paths) == 23
     relative = [p for p in paths if BUILDING_PREFAB_RELATIVE_Y[p]]
     absolute = [p for p in paths if not BUILDING_PREFAB_RELATIVE_Y[p]]
     assert relative and absolute
@@ -151,5 +151,5 @@ def test_no_relative_building_carries_an_altitude():
     RELATIVE_Y building may have a Y anywhere near the ground's altitude."""
     paths, blocks = _emit_one_of_each()
     ys = [float(blocks[p].group("y")) for p in paths if BUILDING_PREFAB_RELATIVE_Y[p]]
-    assert len(ys) == 20
+    assert len(ys) == 22
     assert max(ys) < 1.0

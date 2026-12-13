@@ -75,7 +75,7 @@ def test_the_fixture_is_the_pack_this_config_names():
 def test_every_pack_row_is_in_the_measurement_and_nothing_else_is():
     assert len(PACK_PATHS) == 10
     assert set(FIXTURE["prefabs"]) == set(PACK_PATHS)
-    assert len(BASE_PATHS) == 21        # 12 base rows, 9 more measured for #388
+    assert len(BASE_PATHS) == 23        # 12 base rows, 9 for #388, 2 halls for #413
 
 
 @pytest.mark.parametrize("path", PACK_PATHS)
