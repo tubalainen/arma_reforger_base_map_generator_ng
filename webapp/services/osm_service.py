@@ -1008,6 +1008,17 @@ _BUILDING_FROM_AMENITY = {
     "fire_station": "fire_station",
 }
 
+# #413: ``building=yes`` drawn as a sports hall or a swimming bath. A
+# sports_centre outline is usually the hall itself; on a whole complex it
+# is not a building outline and never gets here.
+_BUILDING_FROM_LEISURE = {
+    "sports_hall": "sports_hall",
+    "sports_centre": "sports_hall",
+    "ice_rink": "sports_hall",
+    "swimming_pool": "sports_hall",
+    "water_park": "sports_hall",
+}
+
 
 def _building_properties(tags: dict, osm_id, osm_type: str) -> dict:
     height = 0
@@ -1026,6 +1037,8 @@ def _building_properties(tags: dict, osm_id, osm_type: str) -> dict:
     if building_type == "yes":
         if tags.get("amenity") in _BUILDING_FROM_AMENITY:
             building_type = _BUILDING_FROM_AMENITY[tags["amenity"]]
+        elif tags.get("leisure") in _BUILDING_FROM_LEISURE:
+            building_type = _BUILDING_FROM_LEISURE[tags["leisure"]]
         elif tags.get("shop"):
             building_type = "commercial"
         elif tags.get("office"):
