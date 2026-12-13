@@ -193,3 +193,24 @@ def test_the_verge_is_reported(maps):
     assert result["road_verge"]["forest_floor_to_grass_m2"] > 0
     assert result["road_verge"]["min_built_width_m"] == ROAD_VERGE_MIN_BUILT_WIDTH_M
     assert control_result["road_verge"]["forest_floor_to_grass_m2"] == 0
+
+
+def test_the_colour_map_paints_the_verge_as_grass(maps):
+    """#448's colour map is drawn from the final masks, so the verge takes the
+    grass colour there and the trail keeps the pine floor's."""
+    from config.enfusion import SURFACE_COLOUR_SRGB
+
+    (_, result), _ = maps
+    colour = np.asarray(Image.open(result["colour_map"]), dtype=np.float64)[..., :3]
+    sy, sx = colour.shape[0] / H, colour.shape[1] / W
+    c0, c1 = COLS
+
+    def mean_at(row: int) -> np.ndarray:
+        return colour[int(row * sy), int(c0 * sx):int(c1 * sx)].mean(0)
+
+    grass = np.array(SURFACE_COLOUR_SRGB["Grass_02"])
+    pine = np.array(SURFACE_COLOUR_SRGB["ForestPine_01_Base"])
+    verge = mean_at(TRACK_ROW - 8)
+    trail = mean_at(FOOTWAY_ROW - 4)
+    assert np.abs(verge - grass).max() < np.abs(verge - pine).max()
+    assert np.abs(trail - pine).max() < np.abs(trail - grass).max()
