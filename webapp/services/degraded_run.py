@@ -177,6 +177,26 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "was planted at {share} of its usual density. Regenerating gives "
         "the same result; a smaller area is planted at full density.",
     ),
+    "stones_not_placed": (
+        "No stones were scattered: the step failed — regenerate",
+        "The step that scatters stones over forest, fell, bare rock, grass "
+        "and shores raised an error, so the map has no stones.layer. The "
+        "server log has the error. Regenerate to try again.",
+    ),
+    "stones_thinned": (
+        "Stones are thinned: the map is over its stone budget",
+        "The land of this map would hold more than {limit} stones, the most "
+        "a generated project is given, so the densest zones were thinned "
+        "first (Lantmäteriet's Blockig mark), then every class. Regenerating "
+        "gives the same result.",
+    ),
+    "blockig_unreadable": (
+        "Lantmäteriet's Blockig mark file could not be read",
+        "The file in the user geodata folder (USER_GEODATA_DIR) is there but "
+        "could not be read, so this map has no dense block fields; the "
+        "stones follow the land classes alone. Download mark_sverige.zip "
+        "again from Geotorget and replace it (TROUBLESHOOTING.md).",
+    ),
     "stream_beds_unavailable": (
         "Rivers and streams have no bed — regenerate",
         "The step that carves river and stream beds along the ground failed, "

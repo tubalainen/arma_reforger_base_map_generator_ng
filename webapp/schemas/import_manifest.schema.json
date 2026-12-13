@@ -602,6 +602,35 @@
         "left_out": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } }
       }
     },
+    "stones": {
+      "description": "Granite stones scattered over the land in stones.layer (#422): base-game SCR_IndestructibleEnvironmentalEntity prefabs, RELATIVE_Y (coords Y 0 lies on the ground). by_class and by_prefab count them; wanted_by_class is what each class's area asked for, factor_by_class the share kept under max_objects (thinned when any is below 1). blockig_mark says what became of Lantmäteriet's Blockig mark file (USER_GEODATA_DIR), absent outside Sweden. detected is false when no stone was placed.",
+      "type": "object",
+      "required": ["detected"],
+      "additionalProperties": false,
+      "properties": {
+        "detected": { "type": "boolean" },
+        "stone_count": { "type": "integer", "minimum": 0 },
+        "by_class": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+        "by_prefab": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+        "wanted_by_class": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0 } },
+        "factor_by_class": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0, "maximum": 1 } },
+        "thinned": { "type": "boolean" },
+        "max_objects": { "type": "integer", "minimum": 0 },
+        "dropped_on_clear_ground": { "type": "integer", "minimum": 0 },
+        "trees_kept_off_stones": { "type": "integer", "minimum": 0 },
+        "unknown_land_types": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+        "blockig_polygons_on_map": { "type": "integer", "minimum": 0 },
+        "failed": { "type": "boolean" },
+        "blockig_mark": {
+          "type": "object",
+          "required": ["status", "used"],
+          "properties": {
+            "status": { "type": "string", "enum": ["off", "missing", "invalid", "unreadable", "ok"] },
+            "used": { "type": "boolean" }
+          }
+        }
+      }
+    },
     "navmesh": {
       "description": "The AI world is in the scenario; its navmesh is built in Workbench. map_max_y is the navmesh ceiling the scenario's SCR_AIWorld already carries: the prefab's 1000 m, raised when the ground needs it.",
       "type": "object",

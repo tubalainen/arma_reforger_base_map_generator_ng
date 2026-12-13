@@ -26,10 +26,17 @@ services:
       # tell when .env asks for a different country than the one loaded.
       # Empty (and harmless) when the local-osm profile is not in use.
       - overpass_meta:/overpass_meta:ro
+      # Files you download yourself (#422): Lantmäteriet's mark_sverige.zip
+      # for the Swedish block fields of stones. Read-only. An empty folder is
+      # fine: the app then says the file is not used. See docs/setup.md.
+      - ${USER_GEODATA_HOST_DIR:-./user-geodata}:/app/user_geodata:ro
     env_file:
       - .env
     environment:
       - PYTHONUNBUFFERED=1
+      # Where the folder above is inside the container. Set here, not in
+      # .env, so a host path there can never point the app at the wrong place.
+      - USER_GEODATA_DIR=/app/user_geodata
       # Trust proxy headers from nginx/reverse proxy
       - FORWARDED_ALLOW_IPS=127.0.0.1
       # Container timezone — controls timestamps in server logs so they

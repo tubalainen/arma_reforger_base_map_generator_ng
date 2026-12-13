@@ -140,6 +140,67 @@ The ZIP contains a ready-to-use Enfusion project structure with pre-configured `
 
 See [Output Files](output-files.md) for the full file listing.
 
+## Optional: Swedish block fields of stones (Lantmäteriet Blockig mark)
+
+Every map gets scattered stones from its land cover: forest, fell, heath, bare
+rock, meadow and the shore, and none on cropland or ley. In Sweden one file
+adds more: Lantmäteriet's **Blockig mark** (bouldery ground), the dense block
+fields of Topografi 50. The file is free (CC0) but too large to ship in the
+image, so you download it once and put it in a folder the app reads. Without it
+nothing breaks: the stones follow the land cover alone, and the Activity Log
+says so in one line.
+
+1. **Order the file.** Open
+   [Topografi 50 Nedladdning, vektor](https://geotorget.lantmateriet.se/geodataprodukter/topografi-50-nedladdning-vektor)
+   on Geotorget and place a free order for **Sverige** in **GeoPackage**
+   format. You need a free Geotorget account. When the order is ready, download
+   **`mark_sverige.zip`** (about 2.5 GB). It is the theme *Mark*; the other
+   themes are not used.
+2. **Put it in the folder.** By default the folder is `user-geodata` next to
+   `docker-compose.yml`:
+
+   ```bash
+   mkdir -p user-geodata
+   mv ~/Downloads/mark_sverige.zip user-geodata/
+   chmod a+r user-geodata/mark_sverige.zip   # the app runs as a non-root user
+   ```
+
+   To keep the file somewhere else, set `USER_GEODATA_HOST_DIR` in `.env` to
+   that folder. You may also unpack the zip and put `mark_sverige.gpkg` there
+   instead; the app uses the GeoPackage first if both are present. Keep the
+   file names as Lantmäteriet gives them.
+3. **Restart the container** so it mounts the folder:
+
+   ```bash
+   docker compose up -d
+   ```
+
+   The folder is mounted read-only at `/app/user_geodata`
+   (`docker-compose.yml`). This needs the `docker-compose.yml` of v1.38.0 or
+   later; see [Upgrading](#upgrading-an-existing-deployment).
+4. **Generate a Swedish map and check.** The first Swedish map after adding
+   the file unpacks it once and builds a small cache (about 20 MB, under
+   `.user_geodata_cache` in the output volume). This takes about half a
+   minute for the zip, a few seconds for the GeoPackage, and needs about
+   6 GB of free space in the output volume while it unpacks. Later maps read
+   the cache in a fraction of a second. A new file (another size or date)
+   rebuilds the cache by itself. The Activity Log then shows:
+
+   ```
+   Block fields (Lantmäteriet Blockig mark): 31 polygon(s) on this map from mark_sverige.zip (cache built from it now)
+   ```
+
+   `0 polygon(s)` is correct where the map has no block fields. In the
+   downloaded project, `metadata.json` has the same under
+   `stones.blockig_mark` (`"status": "ok"`), and `stones.by_class.blockig`
+   counts the stones placed in them. `SETUP_GUIDE.md` names them too.
+
+If the log says the file was **not found**, **not the expected file**, or
+**could not be read**, see [Troubleshooting](../TROUBLESHOOTING.md#issue-swedish-block-fields-blockig-mark-not-used).
+Outside Sweden the file is never opened.
+
+Without Docker, set `USER_GEODATA_DIR` to the folder itself.
+
 # Upgrading an existing deployment
 
 Pulling a new image is not always enough: `docker-compose.yml` and `.env` live in
@@ -158,6 +219,7 @@ repository's version after upgrading. Changes that need merging:
 |---|---|
 | v1.10.0 | Adds `overpass-local` and `overpass-local-init` services (profile `local-osm`), the `overpass_db` and `overpass_meta` volumes, and an `overpass_meta:/overpass_meta:ro` mount on the existing `arma-map-generator` service. All are inert unless you enable the profile — but without the mount on `arma-map-generator`, the UI cannot detect a country change. |
 | v1.10.1 | `restart: on-failure:3` on `overpass-local` (was `unless-stopped`). Recommended, not required: a failed import leaves no database and the sidecar re-downloads the whole extract on each restart, so the old policy could loop. The PBF→bzip2 conversion this release adds needs **no** compose change — it ships in the app image. |
+| v1.38.0 | Stones (#422): a read-only mount `${USER_GEODATA_HOST_DIR:-./user-geodata}:/app/user_geodata:ro` and `USER_GEODATA_DIR=/app/user_geodata` under `environment` on `arma-map-generator`. Only needed for the optional Swedish block fields; without them every map still gets its stones. |
 
 Also re-check `.env.example` after upgrading; new optional settings are added
 there with comments explaining them.

@@ -24,7 +24,9 @@ WORLDCOVER_EXCLUDED_COUNTRIES = frozenset({"SE", "NO", "DK", "FI", "IS"})
 WORLDCOVER_CLASSES: dict[int, tuple[str, dict] | None] = {
     10: ("forests", {"type": "forest"}),                     # tree cover
     20: ("forests", {"type": "scrub"}),                      # shrubland
-    30: None,                                                # grassland: the base grass
+    # grassland: paints the base grass as before; as a feature it carries the
+    # sparse stones of uncultivated grass (#422, owner 2026-12-13).
+    30: ("land_use", {"type": "grassland"}),
     40: ("land_use", {"type": "farmland"}),                  # cropland
     50: None,                                                # built-up: grass, as OSM residential
     60: ("land_use", {"type": "bare_rock"}),                 # bare / sparse vegetation

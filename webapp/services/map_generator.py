@@ -580,6 +580,75 @@ def landmarks_log(block: dict) -> Optional[str]:
     )
 
 
+def note_blockig(job, result) -> Optional[dict]:
+    """Log what became of Lantmäteriet's Blockig mark file (#422) and return
+    the metadata block, or None for a map outside Sweden (the file is not
+    opened there, and nothing is said about it).
+
+    The five cases: no folder or an empty one (one line), no such file or
+    not the expected file (a warning naming the path), a file that cannot be
+    read (a degraded run), not Sweden (silence), and read (with the number
+    of polygons on this map, 0 included)."""
+    from services.degraded_run import mark
+
+    status = result.status
+    if status == "not_sweden":
+        return None
+    if status == "off":
+        job.add_log(
+            "Block fields (Lantmäteriet Blockig mark): not used, no file in the "
+            "user geodata folder (USER_GEODATA_DIR); stones follow the land classes"
+        )
+    elif status == "missing":
+        job.add_log(
+            f"Block fields (Lantmäteriet Blockig mark): looked for {result.looked_at} "
+            "and found neither; stones follow the land classes",
+            "warning",
+        )
+    elif status == "invalid":
+        job.add_log(
+            f"Block fields (Lantmäteriet Blockig mark): {result.looked_at} is not "
+            "Topografi 50's mark file; stones follow the land classes",
+            "warning",
+        )
+    elif status == "unreadable":
+        mark(job, "blockig_unreadable")
+        job.add_log(
+            f"Block fields (Lantmäteriet Blockig mark): {result.looked_at} could not "
+            "be read; stones follow the land classes",
+            "warning",
+        )
+    else:
+        n = len(result.polygons)
+        job.add_log(
+            f"Block fields (Lantmäteriet Blockig mark): {n} polygon(s) on this map "
+            f"from {Path(result.source).name}"
+            + (" (cache built from it now)" if result.cache_built else ""),
+            "success" if n else "info",
+        )
+    return result.summary()
+
+
+def note_stones(job, metadata: dict, summary: dict, blockig: Optional[dict]) -> None:
+    """Record the stones written (#422) and flag the job when the step
+    failed or the map was over its stone budget. Refreshes the metadata's
+    copy of the degradations, like ``note_forest_trees``."""
+    from services.degraded_run import mark
+
+    block = dict(summary)
+    if blockig is not None:
+        block["blockig_mark"] = blockig
+    metadata["stones"] = block
+    if summary.get("failed"):
+        mark(job, "stones_not_placed")
+    elif summary.get("thinned"):
+        mark(job, "stones_thinned",
+             limit=f"{int(summary.get('max_objects') or 0):,}".replace(",", " "))
+    entries = getattr(job, "degradations", None)
+    if isinstance(entries, list):
+        metadata["degraded_run"] = list(entries)
+
+
 def _drop_empty_landmarks(osm_data: dict) -> dict:
     """#390: a map without runways, masts, towers or boulders is left
     exactly as it was: the empty ``aeroways`` and ``landmarks`` categories
@@ -2769,6 +2838,19 @@ async def _run_pipeline(job: MapGenerationJob):
         road_signs = await step_plan_road_signs(
             bbox, primary_country, object_pack, transformer, job,
         )
+        # #422: Lantmäteriet's Blockig mark, from the operator's file.
+        from services.user_geodata import load_blockig, sweref_box, to_terrain_local
+
+        blockig_result = await asyncio.to_thread(
+            load_blockig, country_info.get("countries", []),
+            sweref_box(transformer) if "SE" in (country_info.get("countries") or []) else None,
+        )
+        blockig_meta = note_blockig(job, blockig_result)
+        blockig_local = (
+            await asyncio.to_thread(to_terrain_local, blockig_result.polygons, transformer)
+            if blockig_result.polygons else []
+        )
+
         enfusion_gen = EnfusionProjectGenerator(
             map_name=sanitized_name,
             metadata=metadata,
@@ -2798,6 +2880,7 @@ async def _run_pipeline(job: MapGenerationJob):
             road_bridge_plan_stats=heightmap_result.get("_road_bridge_plan_stats"),
             road_bridge_seat_stats=(heightmap_result.get("road_bed") or {}).get("bridges"),
             landmark_features=osm_data.get("landmarks"),
+            blockig_polygons=blockig_local,
         )
         # generate_all is pure CPU + file IO (shapely unions, RDP, layer
         # writing) and used to run inline on the event loop. On a large map
@@ -2811,6 +2894,8 @@ async def _run_pipeline(job: MapGenerationJob):
 
         # #308: what was planted, from the count written to the layer.
         note_forest_trees(job, metadata, enfusion_gen.tree_summary())
+        # #422: the stones scattered by land class.
+        note_stones(job, metadata, enfusion_gen.stone_summary(), blockig_meta)
         # #334: the pipes under the ditch entrances.
         note_culverts(job, metadata, enfusion_gen.culvert_summary())
         # #375: the bridge decks.

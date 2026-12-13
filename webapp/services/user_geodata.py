@@ -1,0 +1,391 @@
+"""Lantmäteriet's ``Blockig mark`` from a file the operator supplies (#422).
+
+The app never downloads it: the operator orders Topografi 50 Nedladdning, vektor
+on Geotorget and puts ``mark_sverige.gpkg`` or ``mark_sverige.zip`` in the folder
+``USER_GEODATA_DIR`` names (config.user_geodata). On first use the ``Blockig
+mark`` polygons are copied into a small cache (about 20 MB instead of 5.8 GB);
+a run reads only the polygons near its map from there. A newer download (another
+size or modification time) rebuilds the cache by itself.
+
+Every outcome is a value, never an exception: a map is always built, and the
+stones then follow the land-class rule alone. The five cases (issue #422):
+
+=========================  ==============================================
+``off``                    folder unset, or set and empty: one log line
+``missing`` / ``invalid``  no such file, or not the expected file: a
+                           warning naming the path looked at
+``unreadable``             the file is there but cannot be read: degraded
+``not_sweden``             not opened at all, nothing logged
+``ok``                     read; ``polygons`` may be empty (none here)
+=========================  ==============================================
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import shutil
+import sqlite3
+import threading
+import time
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+
+from config import user_geodata as cfg
+
+logger = logging.getLogger(__name__)
+
+# One cache build at a time in this process; two jobs that start together wait
+# for the first build and then both read the cache.
+_BUILD_LOCK = threading.Lock()
+
+# GeoPackage geometry header: "GP", version, flags, srs_id (int32), envelope.
+# Envelope size by the flags' indicator (bits 1-3), in bytes.
+_ENVELOPE_BYTES = {0: 0, 1: 32, 2: 48, 3: 48, 4: 64}
+
+
+class BlockigUnreadable(Exception):
+    """The source is there and is the expected kind of file, but reading it
+    failed (damaged, truncated, locked)."""
+
+
+class BlockigNotExpected(Exception):
+    """The file is there but is not Topografi 50's mark GeoPackage."""
+
+
+@dataclass
+class BlockigResult:
+    status: str                      # off | missing | invalid | unreadable | not_sweden | ok
+    looked_at: Optional[str] = None  # the path the warning names
+    source: Optional[str] = None     # the file read (gpkg or zip)
+    polygons: list = field(default_factory=list)   # shapely, SWEREF 99 TM
+    cache_built: bool = False
+    total_in_source: Optional[int] = None
+
+    def summary(self) -> dict:
+        """What metadata.json records. ``polygons`` 0 with status ``ok`` is
+        "none here", told apart from "not loaded" (any other status)."""
+        out = {"status": self.status, "used": self.status == "ok"}
+        if self.status == "ok":
+            out["polygons"] = len(self.polygons)
+            out["hectares"] = round(sum(p.area for p in self.polygons) / 1e4, 2)
+            out["source_file"] = Path(self.source).name if self.source else None
+            if self.total_in_source is not None:
+                out["polygons_in_file"] = self.total_in_source
+        if self.status in ("missing", "invalid", "unreadable") and self.looked_at:
+            out["looked_at"] = self.looked_at
+        return out
+
+
+def gpkg_geometry(blob: bytes):
+    """A GeoPackage geometry blob as a shapely geometry, or None when empty."""
+    from shapely import wkb
+
+    if blob is None or len(blob) < 8 or blob[:2] != b"GP":
+        raise ValueError("not a GeoPackage geometry")
+    flags = blob[3]
+    if flags & 0x10:                 # empty geometry
+        return None
+    envelope = _ENVELOPE_BYTES.get((flags >> 1) & 0x07)
+    if envelope is None:
+        raise ValueError("bad GeoPackage envelope indicator")
+    return wkb.loads(bytes(blob[8 + envelope:]))
+
+
+def find_source(folder: Path) -> tuple[Optional[Path], str]:
+    """``(file, status)``: the GeoPackage or the zip in ``folder``.
+
+    status ``off`` (empty folder), ``missing`` (folder gone, or neither file
+    in it), ``found``."""
+    if not folder.is_dir():
+        return None, "missing"
+    try:
+        names = {p.name.lower(): p for p in folder.iterdir() if not p.name.startswith(".")}
+    except OSError:
+        return None, "missing"
+    if not names:
+        return None, "off"
+    for wanted in (cfg.BLOCKIG_GPKG_NAME, cfg.BLOCKIG_ZIP_NAME):
+        hit = names.get(wanted.lower())
+        if hit is not None and hit.is_file():
+            return hit, "found"
+    return None, "missing"
+
+
+def _cache_dir() -> Path:
+    from config import OUTPUT_DIR
+    return Path(OUTPUT_DIR) / cfg.BLOCKIG_CACHE_DIRNAME
+
+
+def _stamp(source: Path) -> str:
+    st = source.stat()
+    return f"v{cfg.BLOCKIG_CACHE_VERSION}|{source.name}|{st.st_size}|{int(st.st_mtime)}"
+
+
+def _read_cache_stamp(cache: Path) -> Optional[str]:
+    if not cache.is_file():
+        return None
+    try:
+        con = sqlite3.connect(f"file:{cache.as_posix()}?mode=ro", uri=True)
+        try:
+            row = con.execute("SELECT value FROM meta WHERE key = 'stamp'").fetchone()
+        finally:
+            con.close()
+        return row[0] if row else None
+    except sqlite3.Error:
+        return None
+
+
+def _check_gpkg(con: sqlite3.Connection) -> None:
+    """Raise BlockigNotExpected unless this is Topografi 50's mark GeoPackage."""
+    try:
+        row = con.execute(
+            "SELECT srs_id FROM gpkg_geometry_columns WHERE table_name = ?",
+            (cfg.BLOCKIG_TABLE,),
+        ).fetchone()
+    except sqlite3.DatabaseError as exc:
+        if "no such table" in str(exc):
+            raise BlockigNotExpected("no gpkg_geometry_columns") from exc
+        raise
+    if row is None:
+        raise BlockigNotExpected(f"no table {cfg.BLOCKIG_TABLE}")
+    if int(row[0]) != cfg.BLOCKIG_SRS_ID:
+        raise BlockigNotExpected(f"srs {row[0]}, expected {cfg.BLOCKIG_SRS_ID}")
+    columns = {r[1] for r in con.execute(f"PRAGMA table_info({cfg.BLOCKIG_TABLE})")}
+    if cfg.BLOCKIG_TYPE_COLUMN not in columns or "geom" not in columns:
+        raise BlockigNotExpected("columns missing")
+
+
+def _build_cache_from_gpkg(gpkg: Path, cache: Path, stamp: str) -> int:
+    """Copy the Blockig mark polygons of ``gpkg`` into ``cache``; their count."""
+    try:
+        src = sqlite3.connect(f"file:{gpkg.as_posix()}?mode=ro&immutable=1", uri=True)
+    except sqlite3.Error as exc:
+        raise BlockigUnreadable("cannot open") from exc
+    tmp = cache.with_name(cache.name + ".building")
+    try:
+        try:
+            _check_gpkg(src)
+        except BlockigNotExpected:
+            raise
+        except sqlite3.DatabaseError as exc:
+            # "file is not a database" is a wrong file, anything else damage.
+            if "not a database" in str(exc):
+                raise BlockigNotExpected("not a SQLite file") from exc
+            raise BlockigUnreadable("schema unreadable") from exc
+        if tmp.exists():
+            tmp.unlink()
+        out = sqlite3.connect(tmp.as_posix())
+        try:
+            out.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+            out.execute(
+                "CREATE TABLE polys (id INTEGER PRIMARY KEY, minx REAL, miny REAL, "
+                "maxx REAL, maxy REAL, wkb BLOB)"
+            )
+            count = 0
+            rows = src.execute(
+                f"SELECT fid, geom FROM {cfg.BLOCKIG_TABLE} WHERE {cfg.BLOCKIG_TYPE_COLUMN} = ?",
+                (cfg.BLOCKIG_OBJEKTTYPNR,),
+            )
+            batch = []
+            for fid, blob in rows:
+                geom = gpkg_geometry(blob)
+                if geom is None or geom.is_empty:
+                    continue
+                minx, miny, maxx, maxy = geom.bounds
+                batch.append((int(fid), minx, miny, maxx, maxy, geom.wkb))
+                if len(batch) >= 2000:
+                    out.executemany("INSERT INTO polys VALUES (?,?,?,?,?,?)", batch)
+                    count += len(batch)
+                    batch = []
+            if batch:
+                out.executemany("INSERT INTO polys VALUES (?,?,?,?,?,?)", batch)
+                count += len(batch)
+            out.execute("CREATE INDEX polys_box ON polys (minx, maxx, miny, maxy)")
+            out.executemany("INSERT INTO meta VALUES (?, ?)", [
+                ("stamp", stamp), ("count", str(count)),
+                ("source", gpkg.name), ("built", time.strftime("%Y-%m-%dT%H:%M:%S")),
+            ])
+            out.commit()
+        finally:
+            out.close()
+    except (BlockigNotExpected, BlockigUnreadable):
+        tmp.unlink(missing_ok=True)
+        raise
+    except (sqlite3.Error, ValueError, OSError) as exc:
+        tmp.unlink(missing_ok=True)
+        raise BlockigUnreadable("read failed") from exc
+    finally:
+        src.close()
+    os.replace(tmp, cache)
+    return count
+
+
+def _extract_gpkg(zip_path: Path, work: Path) -> Path:
+    """Stream the GeoPackage out of the Geotorget zip into ``work``."""
+    try:
+        with zipfile.ZipFile(zip_path) as z:
+            members = [i for i in z.infolist() if i.filename.lower().endswith(".gpkg")]
+            if not members:
+                raise BlockigNotExpected("no .gpkg in the zip")
+            member = next(
+                (i for i in members
+                 if Path(i.filename).name.lower() == cfg.BLOCKIG_GPKG_NAME), members[0],
+            )
+            free = shutil.disk_usage(work).free
+            if free < member.file_size * 1.05:
+                raise BlockigUnreadable(
+                    f"not enough free space to unpack ({member.file_size} bytes)"
+                )
+            target = work / "mark_sverige.unpacking.gpkg"
+            with z.open(member) as src, open(target, "wb") as dst:
+                shutil.copyfileobj(src, dst, 16 * 1024 * 1024)
+            return target
+    except zipfile.BadZipFile as exc:
+        raise BlockigNotExpected("not a zip") from exc
+    except (BlockigNotExpected, BlockigUnreadable):
+        raise
+    except (OSError, EOFError, zipfile.LargeZipFile, RuntimeError) as exc:
+        raise BlockigUnreadable("unpack failed") from exc
+
+
+def ensure_cache(source: Path) -> tuple[Path, bool]:
+    """``(cache, built)``: the cache for ``source``, built now if it is missing
+    or was made from another file. Raises BlockigNotExpected or
+    BlockigUnreadable."""
+    work = _cache_dir()
+    work.mkdir(parents=True, exist_ok=True)
+    cache = work / cfg.BLOCKIG_CACHE_NAME
+    stamp = _stamp(source)
+    if _read_cache_stamp(cache) == stamp:
+        return cache, False
+    with _BUILD_LOCK:
+        if _read_cache_stamp(cache) == stamp:
+            return cache, False
+        t0 = time.monotonic()
+        if source.suffix.lower() == ".zip":
+            logger.info(f"Blockig mark: unpacking {source.name} once to build its cache")
+            gpkg = _extract_gpkg(source, work)
+            try:
+                count = _build_cache_from_gpkg(gpkg, cache, stamp)
+            finally:
+                gpkg.unlink(missing_ok=True)
+        else:
+            count = _build_cache_from_gpkg(source, cache, stamp)
+        logger.info(
+            f"Blockig mark: cache built from {source.name}, {count} polygon(s), "
+            f"{time.monotonic() - t0:.0f} s"
+        )
+        return cache, True
+
+
+def read_cache(cache: Path, bbox: tuple[float, float, float, float]) -> tuple[list, int]:
+    """``(polygons, total)``: the cached polygons whose box meets ``bbox``
+    (minx, miny, maxx, maxy in SWEREF 99 TM), and how many the cache holds."""
+    from shapely import wkb
+
+    minx, miny, maxx, maxy = bbox
+    con = sqlite3.connect(f"file:{cache.as_posix()}?mode=ro", uri=True)
+    try:
+        total = int(con.execute("SELECT value FROM meta WHERE key = 'count'").fetchone()[0])
+        rows = con.execute(
+            "SELECT wkb FROM polys WHERE maxx >= ? AND minx <= ? AND maxy >= ? AND miny <= ? "
+            "ORDER BY id",
+            (minx, maxx, miny, maxy),
+        ).fetchall()
+    finally:
+        con.close()
+    return [wkb.loads(r[0]) for r in rows], total
+
+
+def sweref_box(transformer, pad_m: float = 100.0) -> Optional[tuple[float, float, float, float]]:
+    """The terrain rectangle in SWEREF 99 TM, grown by ``pad_m``."""
+    try:
+        x0, y0, x1, y1 = transformer.terrain_bounds_projected
+        crs = str(getattr(transformer, "crs", "") or "").upper()
+        if crs != cfg.BLOCKIG_CRS:
+            from pyproj import Transformer
+
+            t = Transformer.from_crs(crs, cfg.BLOCKIG_CRS, always_xy=True)
+            xs, ys = t.transform([x0, x1, x0, x1], [y0, y0, y1, y1])
+            x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+        return (x0 - pad_m, y0 - pad_m, x1 + pad_m, y1 + pad_m)
+    except Exception:  # noqa: BLE001 - no box, no file read
+        logger.warning("Blockig mark: could not place the map in SWEREF 99 TM", exc_info=True)
+        return None
+
+
+def to_terrain_local(polygons: list, transformer) -> list:
+    """SWEREF 99 TM polygons in terrain-local metres (x east, z north from
+    the terrain's south-west corner), cut to the terrain."""
+    import numpy as np
+    import shapely
+    from shapely.geometry import box
+
+    if not polygons:
+        return []
+    x0, y0, x1, y1 = transformer.terrain_bounds_projected
+    crs = str(getattr(transformer, "crs", "") or "").upper()
+    reproject = None
+    if crs != cfg.BLOCKIG_CRS:
+        from pyproj import Transformer
+
+        reproject = Transformer.from_crs(cfg.BLOCKIG_CRS, crs, always_xy=True)
+
+    def shift(xy):
+        if reproject is not None:
+            px, py = reproject.transform(xy[:, 0], xy[:, 1])
+            xy = np.column_stack([px, py])
+        return xy - np.array([x0, y0])
+
+    frame = box(0.0, 0.0, x1 - x0, y1 - y0)
+    out = []
+    for poly in polygons:
+        local = shapely.transform(poly, shift)
+        if not local.is_valid:
+            local = shapely.make_valid(local)
+        local = local.intersection(frame)
+        if not local.is_empty and local.area > 0:
+            out.append(local)
+    return out
+
+
+def load_blockig(
+    country_codes, bbox_sweref: Optional[tuple[float, float, float, float]],
+) -> BlockigResult:
+    """The Blockig mark polygons around a map (SWEREF 99 TM box), whatever
+    the folder holds. Never raises; see the module docstring for the cases."""
+    codes = {str(c).upper() for c in (country_codes or [])}
+    if cfg.BLOCKIG_COUNTRY not in codes:
+        return BlockigResult("not_sweden")
+    folder = cfg.user_geodata_dir()
+    if folder is None:
+        return BlockigResult("off")
+    source, found = find_source(folder)
+    if found == "off":
+        return BlockigResult("off", looked_at=str(folder))
+    if source is None:
+        return BlockigResult(
+            "missing",
+            looked_at=str(folder / cfg.BLOCKIG_GPKG_NAME) + " or " + cfg.BLOCKIG_ZIP_NAME,
+        )
+    if bbox_sweref is None:
+        return BlockigResult("unreadable", looked_at=str(source))
+    try:
+        cache, built = ensure_cache(source)
+        polygons, total = read_cache(cache, bbox_sweref)
+    except BlockigNotExpected:
+        logger.warning("Blockig mark: %s is not the expected file", source, exc_info=True)
+        return BlockigResult("invalid", looked_at=str(source))
+    except BlockigUnreadable:
+        logger.warning("Blockig mark: %s could not be read", source, exc_info=True)
+        return BlockigResult("unreadable", looked_at=str(source))
+    except Exception:  # noqa: BLE001 - a map is always built
+        logger.warning("Blockig mark: %s could not be read", source, exc_info=True)
+        return BlockigResult("unreadable", looked_at=str(source))
+    return BlockigResult(
+        "ok", looked_at=str(source), source=str(source), polygons=polygons,
+        cache_built=built, total_in_source=total,
+    )

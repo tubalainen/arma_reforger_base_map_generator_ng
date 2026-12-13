@@ -78,6 +78,19 @@ Its provenance (product version, download date) is in `webapp/data/README.md` an
 file. Outside the mountains Topografi 50 has no distribution lines, so those still come from
 OpenStreetMap alone (and the opt-in village feeders).
 
+### Stones and Lantmäteriet's Blockig mark (optional file)
+
+Stones are scattered from the land cover the map already has (#422). In Sweden one more
+source can be added by hand:
+
+| Country | Source | Licence | Setup |
+|---------|--------|---------|-------|
+| Sweden | Lantmäteriet Topografi 50 Nedladdning, vektor, theme Mark (`mark_sverige.zip`): the areas of `markframkomlighet` with objekttyp 1573 *Blockig mark* (EPSG:3006) | CC0 | You download it and put it in the user geodata folder: [setup](setup.md#optional-swedish-block-fields-of-stones-lantmäteriet-blockig-mark) |
+
+Its coverage is partial by nature: there are block fields only where Lantmäteriet mapped
+bouldery ground, so many maps get none from it. Without the file, nothing changes but the dense
+block fields.
+
 ---
 
 [← Back to the README](../README.md)
