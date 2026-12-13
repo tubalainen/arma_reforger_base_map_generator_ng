@@ -120,7 +120,8 @@ def painted(tmp_path_factory):
         osm_data={
             "roads": _fc([]),
             "forests": _fc([_rect(*FOREST, {"type": "forest", "leaf_type": "broadleaved"})]),
-            "land_use": _fc([_rect(*FIELD, {"type": "farmland"})]),
+            # A standing field (#450 cuts about 3 in 10, by id).
+            "land_use": _fc([_rect(*FIELD, {"type": "farmland", "osm_id": "1"})]),
             "water": _fc([]),
             "buildings": _fc([]),
         },
