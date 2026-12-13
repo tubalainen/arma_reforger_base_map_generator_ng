@@ -213,8 +213,9 @@ def test_the_pack_changes_houses_and_barns_and_nothing_else():
     # A church, a shop, an office, a garage, a shed, an apartment block:
     # Everon's on every map, with or without the pack.
     assert same - changed == set(CATEGORIES) - changed
-    # #388 adds the school, the civic building and the fire station.
-    assert len(same - changed) == 9
+    # #388 adds the school, the civic building and the fire station;
+    # #413 the hall.
+    assert len(same - changed) == 10
 
 
 def test_the_generic_ladder_runs_shed_cottage_house_villa_barn():

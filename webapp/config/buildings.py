@@ -747,6 +747,25 @@ BUILDING_LARGE_STOCK["Building_Outbuilding"] = BUILDING_LARGE_STOCK["Building_Ge
 
 
 # ---------------------------------------------------------------------------
+# Halls (issue #413)
+# ---------------------------------------------------------------------------
+# A sports hall, an ice rink or a swimming bath was ``building=yes`` and the
+# generic large stock made it a CowShed_long, a cow barn in the middle of
+# Knivsta. They now have their own category, fed by OSM (building=sports_hall,
+# leisure=sports_hall / sports_centre / ice_rink / swimming_pool / water_park)
+# and by Lantmäteriet's Sporthall, Ishall, Multiarena, Ridhus and Badhus
+# (config.lm_buildings). Its large stock holds closed halls only: never a
+# cowshed or the pack's red barn. A hall under half its prefab's box is a
+# clubhouse or a changing room and takes the generic ladder, like the other
+# public buildings (#388).
+BUILDING_HALL_STOCK: tuple[str, ...] = (_FACTORY_HALL,)
+KNOWN_BUILDING_PREFABS["Building_Hall"] = BUILDING_HALL_STOCK[0]
+BUILDING_SMALL_PUBLIC_CATEGORIES = BUILDING_SMALL_PUBLIC_CATEGORIES | {"Building_Hall"}
+BUILDING_TYPE_CATEGORY["sports_hall"] = "Building_Hall"
+BUILDING_TYPE_CATEGORY["sports_centre"] = "Building_Hall"
+
+
+# ---------------------------------------------------------------------------
 # Object pack: SFP Objects (issue #309)
 # ---------------------------------------------------------------------------
 # Swedish houses and a barn from the Workshop addon SFP Objects
