@@ -412,6 +412,8 @@ class EnfusionProjectGenerator:
         self.road_stubs_paint_only: int = 0
         # #308: the forests are planted here. See _plant_forests.
         self.plant_trees: bool = FOREST_PLANT_TREES
+        # #466: gardens round houses (plots, fences, hedges, plants).
+        self.plant_gardens: bool = True
         self._reset_tree_state()
         # Object pack key -> number of its prefabs written to a layer (#309).
         # Filled by the buildings layer; the project's dependency list is
@@ -500,6 +502,13 @@ class EnfusionProjectGenerator:
         self.tree_lines: list[dict] = []
         self.single_tree_count: int = 0
         self.orchards: list[dict] = []
+        # #466: gardens round houses. The plan (plots, fences, hedges) is
+        # made once, at the barriers layer; the plants with the trees.
+        self._garden_plan = None
+        self._garden_planned: bool = False
+        self._garden_hedge_ids: set[int] = set()
+        self._lawn_ground_ids: set[int] = set()
+        self.garden_counts: dict[str, int] = {}
         # #392: the shrubs in front of the forests' open-facing edges.
         self.edge_shrub_count: int = 0
         self.edge_length_m: float = 0.0
@@ -1159,6 +1168,8 @@ class EnfusionProjectGenerator:
             "edge_length_m": round(float(self.edge_length_m), 1),
             "edge_forests": int(self.edge_forests),
             "forests_failed": int(self.forests_failed),
+            # #466: gardens round houses (in tree_count too).
+            "gardens": dict(self.garden_counts),
         }
 
     def object_pack_dependencies(self) -> list[dict]:
@@ -2230,7 +2241,7 @@ class EnfusionProjectGenerator:
         map.
         """
         pending = self._pending_forests
-        if not pending and not self._tree_extras_wanted():
+        if not pending and not self._tree_extras_wanted() and not self._gardens_wanted():
             return body
         planted: dict[str, str] = {}
         try:
@@ -2311,6 +2322,11 @@ class EnfusionProjectGenerator:
             pending, heights, terrain, clear, index, water_beds,
         )
         extra_count += len(edges)
+        # #466: gardens round houses, planted with the extras (never
+        # thinned) and written after the forests, off their trees.
+        gardens = self._plant_gardens(heights, clear, index, water_beds)
+        garden_planned = sum(len(p) for _, p, _ in gardens["plants"]) + gardens["hedge_count"]
+        extra_count += garden_planned
 
         wanted = 0.0
         for forest in pending:
@@ -2369,7 +2385,9 @@ class EnfusionProjectGenerator:
             # Not one forest planted: the whole step failed, as before.
             raise RuntimeError(f"all {len(pending)} forest(s) failed to plant")
         edge_count = self._write_forest_edges(edges, stands)
-        self.tree_count = total + extra_count - len(edges) + edge_count
+        garden_count = self._write_gardens(gardens, stands)
+        self.tree_count = (total + extra_count - len(edges) + edge_count
+                           - garden_planned + garden_count)
         logger.info(
             f"Planted {total} trees and bushes in {len(planted)} of "
             f"{len(pending)} forest(s) (density x{self.tree_density_factor:.2f}, "
@@ -2536,6 +2554,184 @@ class EnfusionProjectGenerator:
                 bands.append(band.shrubs)
                 self.edge_forests += 1
         return _concat_planted(bands)
+
+    def _gardens_wanted(self) -> bool:
+        """Whether a house on this map gets a garden to plant (#466)."""
+        plan = self._garden_plan_for_map()
+        return bool(self.plant_trees and plan is not None and plan.plots)
+
+    def _garden_plan_for_map(self):
+        """The plots, fences and hedges of the map's house gardens (#466),
+        made once (the barriers layer asks first, the trees after), or None.
+        The hedges are kept clear so no stone or forest tree stands in them."""
+        if self._garden_planned:
+            return self._garden_plan
+        self._garden_planned = True
+        buildings = (self.building_data or {}).get("buildings") or []
+        if not self.plant_gardens or not buildings or self.transformer is None:
+            return None
+        try:
+            import shapely
+            from shapely.geometry import LineString, Polygon
+
+            from config.barriers import BARRIER_TREE_CLEARANCE_M
+            from config.gardens import GARDEN_EDGES_ENABLED
+            from services.barriers import _local_line
+            from services.building_pads import place_building
+            from services.building_yards import building_box_ring, yard_of
+            from services.gardens import GardenPlan, garden_plots, plot_edges
+
+            roads = self._barrier_roads()
+            cut_parts = [line.buffer(half + 1.0) for line, half in roads]
+            cut_parts += self._barrier_keep_out()
+            yards = []
+            for building in buildings:
+                prefab = building.get("enfusion_prefab")
+                if not prefab:
+                    continue
+                placed = place_building(building, self.transformer)
+                if placed is None:
+                    continue
+                box = Polygon(building_box_ring(placed, prefab))
+                cut_parts.append(box.buffer(1.5))
+                yard = yard_of(building)
+                if yard is not None and yard[0] != "lawn":
+                    yards.append(box.buffer(yard[1]))
+            self._garden_yards = shapely.union_all(yards) if yards else None
+            existing = []
+            for collection in (self.barrier_features, self.tree_features):
+                for feature in (collection or {}).get("features", []) or []:
+                    g = feature.get("geometry") or {}
+                    if g.get("type") != "LineString":
+                        continue
+                    pts = _local_line(g.get("coordinates") or [], self.transformer)
+                    if len(pts) >= 2:
+                        existing.append(LineString(pts))
+            plots = garden_plots(buildings, self.transformer, roads)
+            edges = []
+            if GARDEN_EDGES_ENABLED and plots:
+                edges = plot_edges(
+                    plots, shapely.union_all(cut_parts + yards) if cut_parts or yards else None,
+                    shapely.union_all(existing) if existing else None,
+                )
+            plan = GardenPlan(plots, edges)
+            for hedge in plan.hedges:
+                ground = hedge.line.buffer(BARRIER_TREE_CLEARANCE_M)
+                self._garden_hedge_ids.add(id(ground))
+                self._keep_clear(ground)
+            self._garden_plan = plan
+            logger.info(
+                f"Gardens (#466): {len(plots)} plot(s), {len(plan.fences)} fence and "
+                f"{len(plan.hedges)} hedge stretch(es)"
+            )
+        except Exception:  # noqa: BLE001 - gardens must never cost the map
+            logger.warning("Planning the gardens failed", exc_info=True)
+            self._garden_plan = None
+        return self._garden_plan
+
+    def _plant_gardens(self, heights, clear, index, water_beds) -> dict:
+        """Plant every house garden (#466): the hedges along the plot edges
+        and what grows in each plot. Written by ``_write_gardens``."""
+        out = {"plants": [], "hedge_blocks": [], "hedge_count": 0}
+        plan = self._garden_plan_for_map() if self.plant_trees else None
+        if plan is None or not plan.plots:
+            return out
+        try:
+            import shapely
+
+            from services.forest_planter import forest_seed, plant_line, render_trees
+            from services.gardens import plant_garden, stand_planting
+
+            def near(geometry, skip=frozenset()):
+                hits = [clear[i] for i in index.query(geometry)] if index is not None else []
+                hits = [g for g in hits if id(g) not in skip]
+                return shapely.union_all(hits) if hits else None
+
+            path = TREE_LINE_PREFABS.get("hedge")
+            recipe = TREE_LINE_RECIPES.get(path or "")
+            guid = TREE_LINE_PREFAB_GUIDS.get(path or "")
+            for n, hedge in enumerate(plan.hedges if recipe and guid else []):
+                start = hedge.line.coords[0]
+                name = self._namer.make_name(
+                    "GardenHedge", properties={}, x_local=start[0], z_local=start[1],
+                ) if self._namer is not None else f"GardenHedge_{n}"
+                row = plant_line(
+                    hedge.line, recipe, heights, forest_seed(f"garden hedge {hedge.key} {n}", self.map_name),
+                    blocked=near(hedge.line.buffer(recipe.offset_m + 1.0), self._garden_hedge_ids),
+                    keep_off=water_beds,
+                )
+                if len(row):
+                    out["hedge_blocks"].append(self._tree_line_block(
+                        name, hedge.line, heights, path, guid, row, recipe, render_trees,
+                    ))
+                    out["hedge_count"] += len(row)
+            # The lawns are clear ground for the forests (#428), not for the
+            # garden in them. Every other building (a shed, a barn) keeps its
+            # own clear ring round its walls; the house's own walls are kept
+            # in the plot.
+            skip = self._lawn_ground_ids | self._garden_hedge_ids
+            yards = getattr(self, "_garden_yards", None)
+            for plot in plan.plots:
+                if plot.lawn is None or plot.lawn.is_empty:
+                    continue
+                parts = [g for g in [near(plot.lawn, skip), yards] if g is not None]
+                blocked = shapely.union_all(parts) if parts else None
+                seed = forest_seed(f"garden {plot.key}", self.map_name)
+                rng = np.random.default_rng(seed + 1)
+                for planting in plant_garden(plot, blocked, seed):
+                    planted = stand_planting(planting, heights, rng)
+                    if water_beds is not None and len(planted):
+                        planted = _subset_planted(planted, ~water_beds.touches(planted.x, planted.z))
+                    if len(planted):
+                        out["plants"].append((planting.species, planted, planting.group))
+        except Exception:  # noqa: BLE001 - gardens must never cost the map
+            logger.warning("Planting the gardens failed", exc_info=True)
+            return {"plants": [], "hedge_blocks": [], "hedge_count": 0}
+        return out
+
+    def _write_gardens(self, gardens: dict, stands) -> int:
+        """Write the gardens (#466) after the forests: a plant that stands
+        too close to a forest tree or on a stone is dropped. Returns how
+        many objects were written."""
+        plan = self._garden_plan
+        counts = {
+            "plots": len(plan.plots) if plan is not None else 0,
+            "fenced_plots": len({e.key for e in plan.fences}) if plan is not None else 0,
+            "hedged_plots": len({e.key for e in plan.hedges}) if plan is not None else 0,
+            "hedge_bushes": int(gardens.get("hedge_count", 0)),
+            "fruit_trees": 0, "bushes": 0, "yard_trees": 0, "nettles": 0, "vegetables": 0,
+        }
+        blocks = list(gardens.get("hedge_blocks") or [])
+        written = int(gardens.get("hedge_count", 0))
+        forest = None
+        if stands:
+            from scipy.spatial import cKDTree
+
+            from config.forest_trees import TREE_MIN_SPACING_M
+
+            trees = np.concatenate(stands)
+            if trees.size:
+                forest = (cKDTree(trees), TREE_MIN_SPACING_M)
+        for species, planted, group in gardens.get("plants") or []:
+            planted = self._keep_trees_off_stones(planted)
+            if forest is not None and len(planted):
+                d = forest[0].query(np.column_stack([planted.x, planted.z]), k=1,
+                                    distance_upper_bound=forest[1])[0]
+                planted = _subset_planted(planted, ~np.isfinite(d))
+            if not len(planted):
+                continue
+            blocks.append(self._single_tree_blocks(planted, species))
+            counts[group] = counts.get(group, 0) + len(planted)
+            written += len(planted)
+        self.garden_counts = counts if counts["plots"] else {}
+        if blocks:
+            self._extras_text += (
+                "\n// Gardens round houses (#466): fruit trees, bushes, a birch or rowan,\n"
+                "// nettles by the walls and kitchen-garden beds in each house's lawn,\n"
+                "// and the hedges round the plots (the fences are in the barriers layer).\n"
+                + "\n".join(blocks) + "\n"
+            )
+        return written
 
     def _write_forest_edges(self, edges, stands) -> int:
         """Drop the edge shrubs that stand too close to a planted tree, then
@@ -3488,8 +3684,17 @@ class EnfusionProjectGenerator:
         Workbench saves a built wall generator in."""
         from services.barriers import plan_barriers
 
+        from config.barriers import FAMILIES
+
         self.barrier_result = None
-        if not (self.barrier_features or {}).get("features") or self.transformer is None:
+        if self.transformer is None:
+            return None
+        plan = self._garden_plan_for_map()
+        fences = [
+            (edge.line, "garden_fence", FAMILIES.get(edge.family), f"garden {edge.key}")
+            for edge in (plan.fences if plan is not None else [])
+        ]
+        if not (self.barrier_features or {}).get("features") and not fences:
             return None
         heights = self._built_ground()[0]
         if heights is None:
@@ -3499,7 +3704,7 @@ class EnfusionProjectGenerator:
                 self.barrier_features, self.transformer, heights,
                 (self.terrain_width, self.terrain_depth),
                 roads=self._barrier_roads(), keep_out=self._barrier_keep_out(),
-                salt=self.map_name,
+                salt=self.map_name, extra=fences,
             )
         except Exception:  # noqa: BLE001 - barriers must never cost the map
             logger.warning("Planning the barriers failed", exc_info=True)
@@ -3515,6 +3720,8 @@ class EnfusionProjectGenerator:
             "// config/barriers.py, issue #389). Each is a line with the vanilla wall\n"
             "// generator as a child and its pieces built inside it, laid as the\n"
             "// generator lays them; gaps where a road, path or gate crosses.\n"
+            "// GardenFence runs enclose house plots, with a gate towards the road\n"
+            "// (services/gardens.py, issue #466).\n"
         )
         blocks = []
         for run in runs:
@@ -3559,8 +3766,10 @@ class EnfusionProjectGenerator:
                 f"     angles {piece.pitch:.3f} {piece.yaw:.3f} 0\n"
                 f"    }}"
             )
+        source = (str(run.osm_id) if str(run.osm_id).startswith("garden ")   # #466
+                  else f"osm way {run.osm_id}")
         return (
-            f"PolylineShapeEntity {name} {{ // osm way {run.osm_id} | {run.kind}\n"
+            f"PolylineShapeEntity {name} {{ // {source} | {run.kind}\n"
             f" coords {o[0]:.3f} {o[1]:.3f} {o[2]:.3f}\n"
             f" Points {{\n{point_defs}\n }}\n"
             f" {{\n"
@@ -3952,10 +4161,14 @@ class EnfusionProjectGenerator:
                 # same reach from the same box.
                 from services.building_yards import yard_of
                 yard = yard_of(building)
+                first = len(self._clear_ground)
                 self._keep_clear_ring(
                     box_ring,
                     max(TREE_BUILDING_CLEARANCE_M, yard[1] if yard else 0.0),
                 )
+                if yard is not None and yard[0] == "lawn":
+                    # #466: a garden is planted in the lawn the forest keeps off.
+                    self._lawn_ground_ids.update(id(g) for g in self._clear_ground[first:])
                 # #389: the prefab's own box, which can reach past the OSM
                 # footprint: no fence or wall runs into the house.
                 self._building_boxes.append(box_ring)
