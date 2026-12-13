@@ -127,7 +127,7 @@ LANDMARK_SKIPPED: dict[str, str] = {
     "man_made=chimney|silo|storage_tank": "usually part of a building",
     "man_made=antenna": "rare (one per map); not in this step",
     "man_made=tower (other tower:type)": "no base-game match",
-    "aeroway=apron": "an area: painted as paved ground (#425), no object",
+    "aeroway=apron": "an area; no object, only paint, not in this step",
     "aeroway=helipad|windsock|…": "not in this step; hangars and terminals are "
                                   "buildings, a control tower point is placed (#424)",
     "aeroway=runway|taxiway (unpaved)": "the base game has concrete runways "
