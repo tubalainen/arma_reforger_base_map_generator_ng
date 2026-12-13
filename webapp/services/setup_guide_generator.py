@@ -1178,7 +1178,7 @@ Bohemia moved the files and kept the GUIDs, so both spellings resolve.)
    Bridges, tunnels, roads at the water's edge and the ground under
    buildings are left as they are. A wider prefab than the suggested
    one reaches past the levelled strip.
-{self._ditch_note()}{self._stream_crossing_note()}{self._bridge_note()}{self._railways_section()}{self._powerlines_section()}{self._barriers_section()}{self._landmarks_section()}{self._stones_section()}
+{self._ditch_note()}{self._stream_crossing_note()}{self._bridge_note()}{self._railways_section()}{self._powerlines_section()}{self._barriers_section()}{self._landmarks_section()}{self._stones_section()}{self._lights_section()}
 ### Step 5.2: {step}
 
 {self._road_build_steps()}
@@ -1623,11 +1623,23 @@ could be laid (planning failed, or nothing lies on the terrain clear of the road
             f"| {k.replace('_', ' ')} | {v['runs']} | {v['pieces']} | {v['length_m']:g} |"
             for k, v in sorted((stats.get("by_kind") or {}).items())
         )
+        rails = block.get("carriageway_rails") or {}
+        if rails.get("runs"):
+            # #467: the guard rails along the dual carriageways.
+            rows = (rows + "\n" if rows else "") + (
+                f"| guard rail, dual carriageway | {rails['runs']} | {rails['pieces']} | "
+                f"{rails['length_m']:g} |")
+        rail_note = (
+            f"\n* Guard rails run along the outer edges of the {rails['carriageways']} "
+            "dual-carriageway way(s), 0.5 m outside the built edge, with gaps where a road or "
+            "slip road meets them and at the bridge decks (their own railings). There is none "
+            "in the median: vanilla has no dual carriageway to copy one from (#467)."
+            if rails.get("runs") else "")
         return f"""
 ### Step 5.1d: Fences, walls and guard rails
 
 `barriers.layer` holds **{block['runs']}** lines with **{block['pieces']}** base-game wall
-pieces along the OpenStreetMap barriers. Each line is a `PolylineShapeEntity` with the
+pieces along the OpenStreetMap barriers and the dual carriageways. Each line is a `PolylineShapeEntity` with the
 vanilla wall generator (`WallGeneratorEntity`, `Prefabs/WEGenerators/Walls/...`) as a child
 and its pieces already built inside it: there is nothing to do. Moving a point of a line
 makes Workbench build that line again with the same generator.
@@ -1640,7 +1652,35 @@ makes Workbench build that line again with the same generator.
   ({stats.get('openings', 0)} on this map).
 * No piece stands on a road, a railway bed, a building, standing water or a bridge deck.
 * {stats.get('guard_rails_pushed', 0)} guard rail(s) mapped on the carriageway were moved
-  out to the road's edge.
+  out to the road's edge.{rail_note}
+"""
+
+    def _lights_section(self) -> str:
+        """#467: the street lights and farm yard lights. Empty on a map
+        without any."""
+        block = self.metadata.get("street_lights") or {}
+        if not block.get("lamps"):
+            return ""
+        stats = block.get("stats") or {}
+        prefabs = ", ".join(f"`{k}` {v}" for k, v in sorted((stats.get("by_prefab") or {}).items()))
+        return f"""
+### Step 5.1g: Street lights and yard lights (base game)
+
+`lights.layer` holds **{block['street_lamps']}** street lamps along
+{stats.get('roads_lit', 0)} street(s) with houses ({stats.get('lit_m', 0) / 1000:.1f} km lit;
+{prefabs or 'none'}) and **{block['yard_lamps']}** yard lights on {stats.get('farms_lit', 0)}
+of {stats.get('farms', 0)} farm(s). There is nothing to do: each is a plain base-game lamp,
+not a generator.
+
+* A street is lit where OSM says `lit=yes`, in residential land use, along a residential
+  street with houses, and on any other road where four or more houses stand within 60 m
+  along it. `lit=no` is never lit; tracks and paths never are.
+* The lamps stand on one side, the side with more houses, about 1 m outside the road's
+  edge, 26 m apart on village streets and 36 m on through roads (vanilla's spacing), with
+  their arms over the road. None stands at a junction or a driveway, on a building, a fence,
+  a power pole or a bridge deck; {stats.get('street_skipped', 0)} had no room and were left out.
+* A farm (a house with farm buildings by its fields) gets a light beside the yard end of its
+  driveway, and a big yard a second one; vanilla has no yard lights, so these are ours.
 """
 
     def _powerlines_section(self) -> str:

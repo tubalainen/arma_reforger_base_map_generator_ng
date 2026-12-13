@@ -265,6 +265,7 @@ class EnfusionProjectGenerator:
         landmark_features: Optional[dict] = None,
         field_features: Optional[dict] = None,
         blockig_polygons: Optional[list] = None,
+        road_tags: Optional[dict] = None,
     ):
         """
         Initialize the project generator.
@@ -310,6 +311,11 @@ class EnfusionProjectGenerator:
         self.barrier_features = barrier_features
         # #389: what barriers.layer holds (services.barriers stats), or None.
         self.barrier_result: Optional[dict] = None
+        # #467: OSM ``oneway`` and ``lit`` per road way id (osm_service), for
+        # the street lights and the dual carriageways' guard rails.
+        self.road_tags: dict = dict(road_tags or {})
+        # #467: what lights.layer holds (services.street_lights), or None.
+        self.light_result: Optional[dict] = None
         self.water_features = water_features
         self.building_data = building_data
         # #308: the heightmap step's sea and standing-water beds, one flag
@@ -974,6 +980,16 @@ class EnfusionProjectGenerator:
         if landmarks_layer is not None:
             files["landmarks.layer"] = self._write_file(
                 layers_dir / "landmarks.layer", landmarks_layer,
+            )
+
+        # #467: lights.layer exists only when a lamp is placed: street lights
+        # where the houses are and a light on each farm's yard. After the
+        # buildings, barriers, power lines and landmarks, which it keeps off;
+        # before the trees, which keep off it.
+        lights_layer = self._generate_lights_layer()
+        if lights_layer is not None:
+            files["lights.layer"] = self._write_file(
+                layers_dir / "lights.layer", lights_layer,
             )
 
         # #425: airfield.layer exists only when a runway gets its markings
@@ -3694,22 +3710,35 @@ class EnfusionProjectGenerator:
             (edge.line, "garden_fence", FAMILIES.get(edge.family), f"garden {edge.key}")
             for edge in (plan.fences if plan is not None else [])
         ]
-        if not (self.barrier_features or {}).get("features") and not fences:
+        has_osm = bool((self.barrier_features or {}).get("features")) or bool(fences)
+        carriageways = self._carriageway_roads()
+        if not has_osm and not carriageways:
             return None
         heights = self._built_ground()[0]
         if heights is None:
             return None
-        try:
-            result = plan_barriers(
-                self.barrier_features, self.transformer, heights,
-                (self.terrain_width, self.terrain_depth),
-                roads=self._barrier_roads(), keep_out=self._barrier_keep_out(),
-                salt=self.map_name, extra=fences,
-            )
-        except Exception:  # noqa: BLE001 - barriers must never cost the map
-            logger.warning("Planning the barriers failed", exc_info=True)
-            self.barrier_result = {"failed": True, "runs": [], "stats": {}}
-            return None
+        keep_out = self._barrier_keep_out()
+        result = {"runs": [], "stats": {}}
+        if has_osm:
+            try:
+                result = plan_barriers(
+                    self.barrier_features, self.transformer, heights,
+                    (self.terrain_width, self.terrain_depth),
+                    roads=self._barrier_roads(), keep_out=keep_out,
+                    salt=self.map_name, extra=fences,
+                )
+            except Exception:  # noqa: BLE001 - barriers must never cost the map
+                logger.warning("Planning the barriers failed", exc_info=True)
+                result = {"failed": True, "runs": [], "stats": {}}
+        # #467: guard rails along the outer edges of the dual carriageways.
+        if carriageways:
+            try:
+                rails = self._plan_carriageway_rails(carriageways, heights, keep_out, result["runs"])
+                result["runs"] = list(result["runs"]) + rails["runs"]
+                result["carriageway"] = rails["stats"]
+            except Exception:  # noqa: BLE001 - nor must the rails
+                logger.warning("Planning the carriageway guard rails failed", exc_info=True)
+                result["carriageway"] = {"failed": True}
         self.barrier_result = result
         runs = result["runs"]
         if not runs:
@@ -3717,8 +3746,9 @@ class EnfusionProjectGenerator:
         header = (
             "// Barriers layer: fences, walls, retaining walls and guard rails along\n"
             "// the OpenStreetMap barrier ways (services/barriers.py,\n"
-            "// config/barriers.py, issue #389). Each is a line with the vanilla wall\n"
-            "// generator as a child and its pieces built inside it, laid as the\n"
+            "// config/barriers.py, issue #389), and guard rails along the outer\n"
+            "// edges of the dual carriageways (#467). Each is a line with the vanilla\n"
+            "// wall generator as a child and its pieces built inside it, laid as the\n"
             "// generator lays them; gaps where a road, path or gate crosses.\n"
             "// GardenFence runs enclose house plots, with a gate towards the road\n"
             "// (services/gardens.py, issue #466).\n"
@@ -3789,11 +3819,211 @@ class EnfusionProjectGenerator:
         families: dict[str, int] = {}
         for run in runs:
             families[run.family.key] = families.get(run.family.key, 0) + len(run.pieces)
+        cw = dict(result.get("carriageway") or {})
         return {
             "failed": bool(result.get("failed")),
             "runs": len(runs),
             "pieces": sum(len(r.pieces) for r in runs),
             "families": families,
+            "stats": stats,
+            # #467: the guard rails along the dual carriageways.
+            "carriageway_rails": {
+                "failed": bool(cw.get("failed")),
+                "carriageways": int(cw.get("carriageways") or 0),
+                "runs": int(cw.get("runs") or 0),
+                "pieces": int(cw.get("pieces") or 0),
+                "length_m": float(cw.get("length_m") or 0.0),
+                "cut_by_junctions": int(cw.get("cut_by_junctions") or 0),
+                "cut_by_decks": int(cw.get("cut_by_decks") or 0),
+                "cut_by_osm_rails": int(cw.get("cut_by_osm_rails") or 0),
+            },
+        }
+
+    # ------------------------------------------------------------------
+    # #467: street lights, yard lights, guard rails along dual carriageways
+    # ------------------------------------------------------------------
+
+    def _road_tag(self, road: dict, key: str) -> str:
+        """An OSM tag of a written road (#467), from the ways it was built
+        from: ``lit`` is ``yes`` when any way says so and ``no`` when every
+        one does; ``oneway`` holds when every way says the same."""
+        ids = [i for i in (road.get("osm_ids") or [road.get("osm_id")]) if i is not None]
+        values = [str((self.road_tags.get(i) or self.road_tags.get(str(i)) or {}).get(key) or "")
+                  for i in ids]
+        if not values:
+            return ""
+        if key == "lit":
+            if "yes" in values:
+                return "yes"
+            return "no" if all(v == "no" for v in values) else ""
+        return values[0] if all(v == values[0] for v in values) else ""
+
+    def _written_roads(self) -> list[tuple[dict, list[tuple[float, float]], float]]:
+        """``(road, centre line as written, half built width)`` per road,
+        in terrain metres: what Workbench builds (#389's reckoning of the
+        width)."""
+        out = []
+        for road, coords in self._road_lines_written:
+            if len(coords) < 2:
+                continue
+            half = max(float(road.get("width_m") or 4.0), float(road.get("built_width_m") or 0.0)) / 2.0
+            out.append((road, coords, half))
+        return out
+
+    def _carriageway_roads(self) -> list:
+        """The roads that may be a dual carriageway's (#467), as
+        ``services.barriers.CarriagewayRoad``."""
+        from shapely.geometry import LineString
+
+        from services.barriers import CarriagewayRoad, is_carriageway_candidate
+
+        out = []
+        for road, coords, half in self._written_roads():
+            if road.get("is_tunnel"):
+                continue
+            cw = CarriagewayRoad(LineString(coords), half, road.get("highway_type") or "",
+                                 self._road_tag(road, "oneway"), road.get("osm_id"))
+            if is_carriageway_candidate(cw):
+                out.append(cw)
+        return out
+
+    def _plan_carriageway_rails(self, carriageways: list, heights, keep_out: list, osm_runs: list) -> dict:
+        from shapely.geometry import LineString
+
+        from services.barriers import plan_carriageway_rails
+
+        all_roads = [(LineString(coords), half, road.get("highway_type") or "")
+                     for road, coords, half in self._written_roads()]
+        decks = []
+        if self.road_bridges:
+            from services.road_bridges import _footprint
+
+            decks = [_footprint(p) for p in self.road_bridges if p.height_a is not None]
+        osm_rails = [LineString([(p[0], p[2]) for p in r.points]) for r in osm_runs
+                     if r.kind == "guard_rail" and len(r.points) >= 2]
+        return plan_carriageway_rails(
+            carriageways, heights, (self.terrain_width, self.terrain_depth),
+            all_roads=all_roads, keep_out=keep_out, decks=decks, osm_rails=osm_rails,
+            salt=self.map_name,
+        )
+
+    def _light_inputs(self) -> tuple[list, list, list, list]:
+        """Roads, buildings, land use and what no lamp stands on, for
+        ``services.street_lights`` (#467), in terrain metres."""
+        from shapely.geometry import LineString, Point, Polygon, shape
+
+        from config.street_lights import (
+            LAMP_BARRIER_CLEAR_M, LAMP_BUILDING_CLEAR_M, LAMP_DECK_CLEAR_M, LAMP_POLE_CLEAR_M,
+        )
+        from services.street_lights import LightBuilding, LightRoad
+
+        roads = [
+            LightRoad(LineString(coords), half, road.get("highway_type") or "",
+                      self._road_tag(road, "lit"), self._road_tag(road, "oneway"),
+                      road.get("osm_id"), bool(road.get("is_tunnel")))
+            for road, coords, half in self._written_roads()
+        ]
+        buildings = []
+        for b in (self.building_data or {}).get("buildings") or []:
+            if not b.get("enfusion_prefab") or not b.get("geometry"):
+                continue
+            try:
+                local = self._local_polygon(shape(b["geometry"]))
+            except Exception:  # noqa: BLE001 - one bad footprint costs nothing
+                local = None
+            if local is None or local.is_empty:
+                continue
+            if local.geom_type != "Polygon":
+                local = max(getattr(local, "geoms", [local]), key=lambda g: g.area)
+            buildings.append(LightBuilding(
+                local, str(b.get("building_type") or ""), str(b.get("lm_purpose") or ""),
+                float(b.get("footprint_area_m2") or local.area)))
+        land_use = []
+        for f in (self.land_use_features or {}).get("features") or []:
+            props = f.get("properties") or {}
+            kind = props.get("type") or props.get("landuse") or ""
+            if not kind or not f.get("geometry"):
+                continue
+            try:
+                local = self._local_polygon(shape(f["geometry"]))
+            except Exception:  # noqa: BLE001
+                local = None
+            if local is not None and not local.is_empty:
+                land_use.append((local, kind))
+        keep_out = [b.poly.buffer(LAMP_BUILDING_CLEAR_M) for b in buildings]
+        keep_out += [Polygon(ring).buffer(LAMP_BUILDING_CLEAR_M) for ring in self._building_boxes]
+        for run in (self.barrier_result or {}).get("runs") or []:
+            if len(run.points) >= 2:
+                keep_out.append(LineString([(p[0], p[2]) for p in run.points]).buffer(LAMP_BARRIER_CLEAR_M))
+        for pole in (self.power_result or {}).get("poles") or []:
+            x, _, z = pole["coords"]
+            keep_out.append(Point(x, z).buffer(LAMP_POLE_CLEAR_M))
+        if self.road_bridges:
+            from services.road_bridges import _footprint
+
+            keep_out += [_footprint(p).buffer(LAMP_DECK_CLEAR_M)
+                         for p in self.road_bridges if p.height_a is not None]
+        # Standing water, the railway beds and the decks, as the barriers
+        # keep off them.
+        keep_out += self._barrier_keep_out()
+        return roads, buildings, land_use, keep_out
+
+    def _generate_lights_layer(self) -> Optional[str]:
+        """Street lights where the houses are and a light on each farm's
+        yard (#467, ``services.street_lights``), or ``None`` when no lamp is
+        placed. Every lamp is a RELATIVE_Y base-game ``GenericEntity``
+        written at y 0 with ``angleY``, its arm over the road (or the
+        yard)."""
+        self.light_result = None
+        if self.transformer is None or not self._road_lines_written:
+            return None
+        from config.street_lights import LAMP_TREE_CLEARANCE_M
+        from services.street_lights import plan_lights
+
+        try:
+            roads, buildings, land_use, keep_out = self._light_inputs()
+            result = plan_lights(roads, buildings, land_use, keep_out,
+                                 (self.terrain_width, self.terrain_depth))
+        except Exception:  # noqa: BLE001 - lights must never cost the map
+            logger.warning("Planning the street lights failed", exc_info=True)
+            self.light_result = {"failed": True, "lamps": [], "stats": {}}
+            return None
+        self.light_result = result
+        lamps = result["lamps"]
+        if not lamps:
+            return None
+        header = (
+            "// Lights layer: street lights along the streets with houses and in\n"
+            "// villages, and a light on each farm's yard (services/street_lights.py,\n"
+            "// config/street_lights.py, issue #467). Base-game lamps, RELATIVE_Y\n"
+            "// (y = height above the ground) and turned with angleY, the arm over\n"
+            "// the road. No generator: nothing rebuilds or moves them.\n"
+        )
+        lines = []
+        from shapely.geometry import Point
+
+        for n, lamp in enumerate(lamps):
+            label = (f"Lamp_{n + 1:05d} | {lamp.kind} | {lamp.prefab.key}"
+                     + (f" | osm way {lamp.osm_id}" if lamp.osm_id is not None else ""))
+            lines.append(self._render_prefab_instance(
+                cls=lamp.prefab.cls, guid=lamp.prefab.guid, path=lamp.prefab.path,
+                coords=(lamp.x, 0.0, lamp.z), inline_comment=label,
+                extra_lines=[f" angleY {lamp.yaw:.3f}"],
+            ).rstrip("\n"))
+            self._keep_clear(Point(lamp.x, lamp.z).buffer(LAMP_TREE_CLEARANCE_M))
+        return header + "\n".join(lines) + "\n"
+
+    def lights_block(self) -> dict:
+        """The ``street_lights`` block of the metadata and the import
+        manifest (#467)."""
+        result = self.light_result or {}
+        stats = dict(result.get("stats") or {})
+        lamps = result.get("lamps") or []
+        return {
+            "failed": bool(result.get("failed")),
+            "lamps": len(lamps),
+            "street_lamps": sum(1 for lamp in lamps if lamp.kind == "street"),
+            "yard_lamps": sum(1 for lamp in lamps if lamp.kind == "yard"),
             "stats": stats,
         }
 

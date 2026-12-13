@@ -159,14 +159,59 @@ def powerlines_block(osm_data: dict, job, enfusion_gen=None) -> dict:
 def barriers_block(osm_data: dict, enfusion_gen) -> dict:
     """#389: the ``barriers`` block of the metadata and the manifest.
     ``{"detected": false}`` on a map without a mapped fence, wall,
-    retaining wall or guard rail."""
+    retaining wall or guard rail, and no dual carriageway to rail (#467)."""
     feats = (osm_data.get("barriers") or {}).get("features") or []
     ways = sum(1 for f in feats if (f.get("properties") or {}).get("type") != "opening")
     laid = enfusion_gen.barriers_block()
-    # #466: the fences round house plots are laid with no OSM way.
-    if not ways and not laid.get("runs"):
+    rails = laid.get("carriageway_rails") or {}
+    # #466: the fences round house plots are laid with no OSM way; #467:
+    # nor are the rails along the dual carriageways.
+    if not ways and not laid.get("runs") and not rails.get("failed"):
         return {"detected": False}
     return {"detected": True, "ways": ways, **laid}
+
+
+def road_tags_by_way(road_features: Optional[dict]) -> dict:
+    """#467: ``{osm way id: {"oneway", "lit"}}`` from the OSM road features,
+    for the tags the road classifier does not carry."""
+    out: dict = {}
+    for f in (road_features or {}).get("features") or []:
+        props = f.get("properties") or {}
+        way = props.get("osm_id")
+        if way is None:
+            continue
+        tags = {k: str(props.get(k) or "") for k in ("oneway", "lit") if props.get(k)}
+        if tags:
+            out[way] = tags
+    return out
+
+
+def carriageway_rails_log(block: dict) -> Optional[tuple[str, str]]:
+    """#467: the job-log line for the guard rails along the dual
+    carriageways, or None when there is none."""
+    rails = (block or {}).get("carriageway_rails") or {}
+    if rails.get("failed"):
+        return ("Guard rails: planning the rails along the dual carriageways failed; "
+                "none was laid", "warning")
+    if not rails.get("runs"):
+        return None
+    return (f"Guard rails: {rails['length_m']:g} m along the outer edges of "
+            f"{rails['carriageways']} dual-carriageway way(s), {rails['pieces']} pieces on "
+            f"{rails['runs']} line(s); gaps at junctions and slip roads and at "
+            f"{rails.get('cut_by_decks', 0)} bridge(s)", "success")
+
+
+def lights_log(block: dict) -> Optional[tuple[str, str]]:
+    """#467: the job-log line for the street and yard lights, or None."""
+    if (block or {}).get("failed"):
+        return ("Street lights: planning failed; no lamp was placed", "warning")
+    if not (block or {}).get("lamps"):
+        return None
+    stats = block.get("stats") or {}
+    return (f"Street lights: {block['street_lamps']} lamp(s) along "
+            f"{stats.get('roads_lit', 0)} street(s) with houses "
+            f"({stats.get('lit_m', 0) / 1000:.1f} km lit), and {block['yard_lamps']} yard "
+            f"light(s) on {stats.get('farms_lit', 0)} farm(s)", "success")
 
 
 def barriers_log(block: dict) -> Optional[tuple[str, str]]:
@@ -2932,6 +2977,7 @@ async def _run_pipeline(job: MapGenerationJob):
             road_bridge_seat_stats=(heightmap_result.get("road_bed") or {}).get("bridges"),
             landmark_features=osm_data.get("landmarks"),
             blockig_polygons=blockig_local,
+            road_tags=road_tags_by_way(osm_data.get("roads")),
         )
         # generate_all is pure CPU + file IO (shapely unions, RDP, layer
         # writing) and used to run inline on the event loop. On a large map
@@ -3020,6 +3066,14 @@ async def _run_pipeline(job: MapGenerationJob):
         barriers_msg = barriers_log(metadata["barriers"])
         if barriers_msg:
             job.add_log(*barriers_msg)
+        rails_msg = carriageway_rails_log(metadata["barriers"])
+        if rails_msg:
+            job.add_log(*rails_msg)
+        # #467: the street lights and yard lights placed.
+        metadata["street_lights"] = enfusion_gen.lights_block()
+        lights_msg = lights_log(metadata["street_lights"])
+        if lights_msg:
+            job.add_log(*lights_msg)
         with open(output_dir / "metadata.json", "w") as f:
             json.dump(metadata, f, indent=2)
 
