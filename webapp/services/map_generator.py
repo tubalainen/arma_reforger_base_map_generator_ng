@@ -162,9 +162,11 @@ def barriers_block(osm_data: dict, enfusion_gen) -> dict:
     retaining wall or guard rail."""
     feats = (osm_data.get("barriers") or {}).get("features") or []
     ways = sum(1 for f in feats if (f.get("properties") or {}).get("type") != "opening")
-    if not ways:
+    laid = enfusion_gen.barriers_block()
+    # #466: the fences round house plots are laid with no OSM way.
+    if not ways and not laid.get("runs"):
         return {"detected": False}
-    return {"detected": True, "ways": ways, **enfusion_gen.barriers_block()}
+    return {"detected": True, "ways": ways, **laid}
 
 
 def barriers_log(block: dict) -> Optional[tuple[str, str]]:

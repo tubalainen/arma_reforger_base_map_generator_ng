@@ -317,7 +317,8 @@ class TestOnAMap:
         assert "Gardens round houses (#466)" in layers["vegetation"]
         by_kind = gen.barrier_result["stats"]["by_kind"]
         assert by_kind["garden_fence"]["pieces"] > 0
-        assert "GardenFence" in layers["barriers"] or "garden" in layers["barriers"].lower()
+        assert "GardenFence" in layers["barriers"]
+        assert "// garden id:9" in layers["barriers"] and "osm way garden" not in layers["barriers"]
 
     @pytest.mark.parametrize("outbuilding", ["barn", "shed"])
     def test_nothing_grows_on_an_outbuilding_in_the_lawn(self, tmp_path, monkeypatch, outbuilding):
@@ -353,6 +354,19 @@ class TestOnAMap:
         assert gen.garden_counts["nettles"] > 0        # the house's own walls are not kept clear
         for p in plants:
             assert not shapely.contains_xy(keep_off, p.x, p.z).any()
+
+    def test_the_metadata_and_the_guide_say_so(self, generated):
+        from services.map_generator import barriers_block
+        from services.setup_guide_generator import SetupGuideGenerator
+
+        gen, _ = generated
+        block = barriers_block({}, gen)          # no OSM barrier at all
+        assert block["detected"] and block["ways"] == 0 and block["pieces"] > 0
+        assert "garden_fence" in block["stats"]["by_kind"]
+        guide = SetupGuideGenerator("T", {"forest_trees": gen.tree_summary()})
+        sentence = guide._garden_sentence()
+        assert sentence.startswith("\n\n5 houses have a garden")
+        assert SetupGuideGenerator("T", {"forest_trees": {}})._garden_sentence() == ""
 
     def test_counted_in_the_tree_total_and_the_summary(self, generated):
         gen, _ = generated

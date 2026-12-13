@@ -3766,8 +3766,10 @@ class EnfusionProjectGenerator:
                 f"     angles {piece.pitch:.3f} {piece.yaw:.3f} 0\n"
                 f"    }}"
             )
+        source = (str(run.osm_id) if str(run.osm_id).startswith("garden ")   # #466
+                  else f"osm way {run.osm_id}")
         return (
-            f"PolylineShapeEntity {name} {{ // osm way {run.osm_id} | {run.kind}\n"
+            f"PolylineShapeEntity {name} {{ // {source} | {run.kind}\n"
             f" coords {o[0]:.3f} {o[1]:.3f} {o[2]:.3f}\n"
             f" Points {{\n{point_defs}\n }}\n"
             f" {{\n"

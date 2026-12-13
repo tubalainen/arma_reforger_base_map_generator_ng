@@ -1432,6 +1432,20 @@ generated maps (2 494 and 280 roads):
             "top-level trees in `vegetation.layer`; no generator rebuilds them."
         )
 
+    def _garden_sentence(self) -> str:
+        """#466: said only when houses got gardens."""
+        g = self.forest_trees.get("gardens") or {}
+        if not g.get("plots"):
+            return ""
+        return (
+            f"\n\n{g['plots']} houses have a garden in their lawn: {g.get('fruit_trees', 0)} apple and\n"
+            f"plum trees, {g.get('bushes', 0)} bushes, {g.get('yard_trees', 0)} birches and rowans, "
+            f"{g.get('nettles', 0)} nettles\nby the walls and {g.get('vegetables', 0)} kitchen-garden plants. "
+            f"{g.get('fenced_plots', 0)} plots are fenced\n(in `barriers.layer`) and {g.get('hedged_plots', 0)} "
+            "hedged, with a gate gap towards the road.\nThey are top-level trees in `vegetation.layer`; "
+            "no generator rebuilds them."
+        )
+
     def _vegetation_next_step(self) -> str:
         if self.tree_count:
             return (
@@ -2193,7 +2207,7 @@ Mapped tree rows and hedges are lines with a vanilla line generator
 (`PrefabGeneratorEntity`) and their plants inside it. Mapped single trees
 and orchard trees stand on their own; orchards are planted in rows and the
 ground under them stays painted as farmland. Bogs, fens, marshes, reed
-beds, wet meadows and salt marshes are kept free of trees.{self._forest_edge_sentence()}
+beds, wet meadows and salt marshes are kept free of trees.{self._forest_edge_sentence()}{self._garden_sentence()}
 
 > The table lives in `webapp/config/forests.py`: `KNOWN_FOREST_PREFABS`
 > maps a forest type to a generator, and `FOREST_PREFAB_GUIDS` holds each
