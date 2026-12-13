@@ -93,7 +93,7 @@ def no_gap_read(monkeypatch):
 
 @pytest.fixture
 def no_cap(monkeypatch):
-    monkeypatch.setattr(road_bridges, "_cap_slope", lambda plan: False)
+    monkeypatch.setattr(road_bridges, "_cap_slope", lambda *a, **k: False)
 
 
 @pytest.fixture
@@ -189,12 +189,26 @@ class TestCarriagewaysLevel:
         assert groups[0][1][1] is True
         assert pair_step_m(groups[0]) <= BRIDGE_PAIR_LEVEL_OK_M
         assert stats["pairs_unlevel"] == 0
-        # Lifted together.
-        a, b = (p for p, _ in groups[0])
-        assert a.lift_m == pytest.approx(b.lift_m)
+        # Both clear the road under them at the shared height.
+        from config.bridges import BRIDGE_DECK_DEPTH_M, BRIDGE_ROAD_CLEARANCE_M
+        for plan, _ in groups[0]:
+            for u in plan.under:
+                if "below_m" in u:
+                    assert (float(plan.deck_y(u["s"])) - BRIDGE_DECK_DEPTH_M - u["below_m"]
+                            >= BRIDGE_ROAD_CLEARANCE_M - 1e-6)
 
     @pytest.mark.parametrize("window", WINDOWS)
-    def test_unpaired_they_differ(self, transformer, window, no_pairing):
+    def test_level_even_on_the_ends_v1_37_read(self, transformer, window, no_gap_read, no_cap):
+        """The ends read in the hole, as v1.37.0 did: the pairing alone
+        still sets both carriageways at one height."""
+        plans, _, stats = _seat(transformer, window)
+        assert stats["pairs_unlevel"] == 0
+        assert pair_step_m(carriageway_pairs(plans)[0]) <= BRIDGE_PAIR_LEVEL_OK_M
+
+    @pytest.mark.parametrize("window", WINDOWS)
+    def test_unpaired_they_differ(self, transformer, window, no_gap_read, no_cap, no_pairing):
+        """The same with the pairing off: the carriageways split (by 1.4 m
+        in the north window)."""
         plans, _, stats = _seat(transformer, window)
         assert stats["pairs_unlevel"] == 1
         assert stats["max_pair_step_m"] > BRIDGE_PAIR_LEVEL_OK_M

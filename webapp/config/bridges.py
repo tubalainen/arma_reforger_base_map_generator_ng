@@ -253,7 +253,10 @@ BRIDGE_UNCAPPED_CLASSES = frozenset({
 # ground an approach starts on there is the side of the cutting, not the
 # embankment. An end's height is also read from the approach's own ground
 # this far out, a straight line fitted over the next BRIDGE_SEAT_READ_LEN_M
-# and carried back to the end; the higher of the two seats the deck.
+# and carried back to the end. It seats the deck where the end lies more than
+# BRIDGE_END_STEP_OK_M under it and the line is no steeper than
+# BRIDGE_RAMP_GRADE: on a hillside the road's own climb is not a hole
+# (Lillehammer, ungated: a path's end raised 4.5 m, its deck 8 -> 26 degrees).
 BRIDGE_SEAT_READ_FROM_M = 6.0
 BRIDGE_SEAT_READ_LEN_M = 10.0
 # #427: the two carriageways of one road crossing on decks of their own:
@@ -262,6 +265,15 @@ BRIDGE_SEAT_READ_LEN_M = 10.0
 # side. Their ends are set to one height, the higher, and they are lifted
 # together (owner, 2026-12-13: the two sit at the same height).
 BRIDGE_PAIR_MAX_GAP_M = 20.0
+# Only the road classes that are built as divided carriageways pair, and
+# only ways of comparable length (the shorter at least this share of the
+# longer): two track bridges 16 m apart on Lillehammer (12.7 m and 5.1 m)
+# are two crossings, not one.
+BRIDGE_PAIR_CLASSES = frozenset({
+    "motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link",
+    "secondary", "secondary_link", "tertiary", "tertiary_link",
+})
+BRIDGE_PAIR_MIN_LENGTH_SHARE = 0.5
 # Two paired decks whose ends still differ by more than this are counted
 # (``pairs_unlevel``) and told in the job log.
 BRIDGE_PAIR_LEVEL_OK_M = 0.05
