@@ -170,6 +170,9 @@ def _run(tmp_path, osm, elevation=None, sea_mask=None, country="SE"):
         elevation=elevation, osm_data=data, bounds=BOUNDS, cell_size_m=CELL,
         output_dir=tmp_path, country_code=country, heightmap_dimensions=(W, H),
         sea_mask=sea_mask,
+        # #449's patches and dry slopes have tests of their own
+        # (test_grass_variety); here each land cover paints its one surface.
+        grass_variety=False,
     )
     masks = {
         name: np.asarray(Image.open(tmp_path / f"surface_{name}.png"), dtype=np.int32)
@@ -318,8 +321,7 @@ def test_osm_coastline_line_alone_paints_no_sand(tmp_path):
 def test_inland_map_has_no_sand(tmp_path):
     _, masks = _run(tmp_path, {})
     assert masks["sand"].max() == 0
-    # Open land, all of it one grass or another (#449 varies it).
-    assert ((masks["grass"] + masks["meadow"] + masks["fell"]) == 255).all()
+    assert (masks["grass"] == 255).all()
 
 
 def test_a_shore_mapped_as_bare_rock_gets_no_sand(tmp_path):
