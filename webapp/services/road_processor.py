@@ -25,22 +25,27 @@ from config.roads import (
     aeroway_prefab,
     ROAD_SIDEWALK_BUILT_UP_BUILDING_M,
     PREFAB_SURFACE,
+    ROAD_BUILT_WIDTH_PROP,
     ROAD_ASPHALT_MAIN_MIN_WIDTH_M,
     ROAD_ASPHALT_MAIN_PREFAB,
     ROAD_ASPHALT_MINOR_PREFAB,
     ROAD_CLIP_MARGIN_M,
+    ROAD_LANES_SHOULDER_M,
+    ROAD_TAGGED_WIDTH_FLOOR_M,
     ROAD_PREFAB_BY_CLASS,
     road_built_width_m,
     road_width_for,
     ROAD_DITCH_CLASSES,
     ROAD_DITCH_COUNTRIES,
     ROAD_DITCH_PROP,
+    ROAD_STUB_PAINT_ONLY_CLASSES,
+    ROAD_STUB_PAINT_ONLY_MAX_M,
     ROAD_SURFACE_PROP,
     ROAD_WIDTH_PROP,
     URBAN_LAND_USE_TYPES,
 )
 from services.road_bridges import is_deck_bridge
-from services.road_topology import build_road_network
+from services.road_topology import build_road_network, metres_between
 
 logger = logging.getLogger(__name__)
 
@@ -137,11 +142,18 @@ def infer_road_width(
     osm_lanes: str,
     surface: str,
 ) -> float:
-    """Infer road width in meters."""
+    """Infer road width in meters.
+
+    A ``width`` tag wins, then ``lanes``, then the class default. A width from
+    ``lanes`` gets the class's shoulder allowance, and a width from either tag
+    is held at the class's floor (#426), so ``lanes=1`` on a main road builds
+    a lane with shoulders, not a 3.5 m strip.
+    """
+    floor = ROAD_TAGGED_WIDTH_FLOOR_M.get(highway_type, 0.0)
     # Use explicit width if available
     if osm_width:
         try:
-            return float(osm_width.replace("m", "").strip())
+            return max(floor, float(osm_width.replace("m", "").strip()))
         except ValueError:
             pass
 
@@ -150,7 +162,8 @@ def infer_road_width(
         try:
             lanes = int(osm_lanes)
             lane_width = 3.5 if surface == "asphalt" else 2.5
-            return lanes * lane_width
+            shoulder = ROAD_LANES_SHOULDER_M.get(highway_type, 0.0)
+            return max(floor, lanes * lane_width + shoulder)
         except ValueError:
             pass
 
@@ -225,6 +238,17 @@ def road_may_have_ditch(props: dict, country_code: str) -> bool:
         if props.get(key) not in (None, "", "no", False):
             return False
     return True
+
+
+def is_road_tunnel(props: dict) -> bool:
+    """A road way in a tunnel (``tunnel=yes``), which the map cannot hold
+    (#396): a heightfield has no tunnel, so its spline would be draped over
+    the hill above and its paint would run across the hilltop. The road
+    ends at the portals. One predicate for the splines and the masks.
+
+    Only ``yes``: a ``building_passage`` runs through a building at ground
+    level, and ``culvert`` is water under the road, not a road."""
+    return str((props or {}).get("tunnel") or "").strip().lower() == "yes"
 
 
 def feature_built_width_m(feature: dict) -> float:
@@ -397,6 +421,9 @@ def classify_road_features(
             part_props = dict(props)
             part_props[ROAD_SURFACE_PROP] = surface
             part_props[ROAD_WIDTH_PROP] = width
+            part_props[ROAD_BUILT_WIDTH_PROP] = road_width_for(
+                select_road_prefab(highway, surface, width), width,
+            )
             part_props[ROAD_DITCH_PROP] = road_may_have_ditch(props, country_code)
             classified.append({
                 "type": "Feature",
@@ -449,6 +476,49 @@ def build_network(
         ROAD_NETWORK_FLAG: True,
         "topology_stats": stats,
         ROAD_SIDEWALK_STATS: classified.get(ROAD_SIDEWALK_STATS),
+    }
+
+
+def paint_only_stubs(features: list[dict]) -> set[int]:
+    """Indices of the network roads that are painted but not built (#420):
+    a road of ``ROAD_STUB_PAINT_ONLY_CLASSES`` with a free end (no other
+    road has a vertex there), shorter than ``ROAD_STUB_PAINT_ONLY_MAX_M``,
+    not on a bridge. Only whole roads are left out, so no other road's centre
+    line, junction or split changes."""
+    def key(c):
+        return (round(float(c[0]), 7), round(float(c[1]), 7))
+
+    candidates = []
+    for i, f in enumerate(features):
+        props = f.get("properties") or {}
+        geom = f.get("geometry") or {}
+        coords = geom.get("coordinates") or []
+        if (geom.get("type") != "LineString" or len(coords) < 2
+                or props.get("highway") not in ROAD_STUB_PAINT_ONLY_CLASSES
+                or props.get("bridge") not in (None, "", "no", False)):
+            continue
+        length = sum(metres_between(a, b) for a, b in zip(coords, coords[1:]))
+        if length < ROAD_STUB_PAINT_ONLY_MAX_M:
+            candidates.append(i)
+    if not candidates:
+        return set()
+    ends = {}
+    for i in candidates:
+        coords = features[i]["geometry"]["coordinates"]
+        ends[i] = (key(coords[0]), key(coords[-1]))
+    wanted = {k for pair in ends.values() for k in pair}
+    owners: dict[tuple, set] = {k: set() for k in wanted}
+    for j, f in enumerate(features):
+        geom = f.get("geometry") or {}
+        if geom.get("type") != "LineString":
+            continue
+        for c in geom.get("coordinates") or []:
+            k = key(c)
+            if k in owners:
+                owners[k].add(j)
+    return {
+        i for i, (a, b) in ends.items()
+        if owners[a] <= {i} or owners[b] <= {i}
     }
 
 
@@ -509,12 +579,20 @@ def process_roads(
         )
 
     processed = []
+    tunnels_left_out = 0
+    stubs = paint_only_stubs(source_features)
 
-    for feature in source_features:
+    for index, feature in enumerate(source_features):
         props = feature.get("properties", {})
         geom = feature.get("geometry", {})
 
         if geom.get("type") != "LineString":
+            continue
+
+        # #396: no spline through a tunnel. The way stays in the network, so
+        # nothing is stitched or snapped across a portal; it is only not built.
+        if is_road_tunnel(props):
+            tunnels_left_out += 1
             continue
 
         coords = geom.get("coordinates", [])
@@ -524,7 +602,7 @@ def process_roads(
         highway_type = props["highway"]
         # #375: the one predicate the deck planner and the masks read too.
         is_bridge = is_deck_bridge(props)
-        is_tunnel = props.get("tunnel", "no") == "yes"
+        is_tunnel = False  # #396: tunnels are left out above
 
         # Surface and width come from the one classifier the masks also read
         # (#265) — never inferred again here.
@@ -557,10 +635,27 @@ def process_roads(
             "is_bridge": is_bridge,
             "is_tunnel": is_tunnel,
             "enfusion_prefab": prefab,
+            # #420: painted, bedded and kept clear, but no spline is written.
+            "paint_only": index in stubs,
             "spline_points": spline_points,
             "point_count": len(spline_points),
         }
         processed.append(road_data)
+
+    if tunnels_left_out:
+        logger.info(f"Left out {tunnels_left_out} road(s) in a tunnel: the road ends at the portals")
+        if job:
+            job.add_log(
+                f"{tunnels_left_out} road(s) in a tunnel left out: the road "
+                f"ends at the portals instead of running over the hill"
+            )
+    if stubs:
+        logger.info(f"{len(stubs)} short service stub(s) painted, not built (#420)")
+        if job:
+            job.add_log(
+                f"{len(stubs)} short service stub(s) (driveways, parking spurs) "
+                f"are painted on the ground without a road spline"
+            )
 
     # Built from the processed list, not accumulated in the loop, so that
     # clip_roads_to_terrain() can rebuild it from the clipped list (#268).
@@ -707,6 +802,7 @@ def export_roads_geojson(processed_roads: dict) -> dict:
                 "width_m": road["width_m"],
                 "is_bridge": road["is_bridge"],
                 "is_tunnel": road["is_tunnel"],
+                "paint_only": road.get("paint_only", False),
                 "enfusion_prefab": road["enfusion_prefab"],
             },
         }
@@ -795,6 +891,7 @@ def export_roads_geojson_local(processed_roads: dict, transformer) -> dict:
                 "width_m": road["width_m"],
                 "is_bridge": road["is_bridge"],
                 "is_tunnel": road["is_tunnel"],
+                "paint_only": road.get("paint_only", False),
                 "enfusion_prefab": road["enfusion_prefab"],
                 "coordinate_system": "enfusion_local_metres",
             },

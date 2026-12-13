@@ -89,3 +89,32 @@ LAND_COVER_GRASS: frozenset[str] = frozenset({
 def land_cover_types_for(surface: str) -> list[str]:
     """The land-cover types that paint ``surface``, sorted."""
     return sorted(t for t, s in LAND_COVER_SURFACES.items() if s == surface)
+
+
+# ---------------------------------------------------------------------------
+# #430: the grass strip between a crop field and a forest edge or a road.
+#
+# A cultivated field never reaches the trees or the road: there is always a
+# strip of grass between (owner, 2026-12-12). Measured on Hammarö, Uppsala
+# and Söderslätt (2026-12-13): Jordbruksverket's crop parcels meet the
+# Marktäcke forest outline at about 0 m (medians +0.8 and -0.6 m), so the
+# sources cannot give the forest width; the parcels stop a median 1.3-5.9 m
+# past the built road edge. Owner's numbers, 2026-12-13:
+#
+# * forest: 4 m of grass from the forest outline (the trunk line). The
+#   forest-edge shrubs (#392) stay inside it where the open ground is a field.
+# * road: no crop on the road's level bed and its ditch (#332), and 2 m of
+#   grass beyond them; a road without a ditch gets the 2 m from its bed.
+# * the strip is the base grass (Grass_01), the complement of the masks, so
+#   it adds no surface to a block (5 per block).
+# * every crop field, whatever its source; a field that would lose more than
+#   FIELD_MARGIN_MAX_LOSS of its area keeps its outline, so a narrow parcel
+#   does not vanish.
+# ---------------------------------------------------------------------------
+FIELD_MARGIN_FOREST_M = 4.0
+FIELD_MARGIN_ROAD_M = 2.0
+FIELD_MARGIN_MAX_LOSS = 0.5
+# Only a field this big is kept whole. Smaller patches of crop are specks the
+# rasterising leaves between outlines (1708 of 1864 crop patches on Hammarö
+# were under 100 m2); in the strip they turn to grass like the rest of it.
+FIELD_MARGIN_MIN_FIELD_M2 = 500.0

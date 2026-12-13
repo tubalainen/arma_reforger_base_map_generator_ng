@@ -29,7 +29,13 @@ from scipy import ndimage
 from config import TREELINE_ELEVATION
 from config.forest_trees import WETLAND_KEPT_OPEN
 from config.jordbruksverket import FIELD_CLASSES, FIELD_LEVELS, field_type
-from config.surfaces import land_cover_types_for
+from config.surfaces import (
+    FIELD_MARGIN_FOREST_M,
+    FIELD_MARGIN_MAX_LOSS,
+    FIELD_MARGIN_MIN_FIELD_M2,
+    FIELD_MARGIN_ROAD_M,
+    land_cover_types_for,
+)
 from config.enfusion import (
     BLOCK_FACE_SIZE,
     BLOCK_VERTEX_SIZE,
@@ -40,11 +46,28 @@ from config.enfusion import (
     SURFACE_MATERIAL_MAP,
     SURFACE_IMPORT_ORDER,
 )
-from services.heightmap_generator import rasterize_features_to_mask
-from config.roads import ROAD_PAINT_FADE_PX, ROAD_SURFACE_PROP
+from config.lakes import LAKE_SHORE_BLEND_PX
+from services.heightmap_generator import (
+    FLOW_BANK_PX,
+    STANDING_WATER_TAGS,
+    _rasterize_flowing_area_mask,
+    _rasterize_river_mask,
+    rasterize_features_to_mask,
+)
+from config.roads import (
+    ROAD_BED_MARGIN_M,
+    ROAD_DITCH_BOTTOM_M,
+    ROAD_DITCH_INNER_M,
+    ROAD_DITCH_OUTER_M,
+    ROAD_DITCH_PROP,
+    ROAD_PAINT_FADE_PX,
+    ROAD_SURFACE_PROP,
+)
 from services.road_bridges import is_deck_bridge
 from services.road_bed import half_width_px
-from services.road_processor import classify_road_features, feature_built_width_m
+from services.road_processor import (
+    classify_road_features, feature_built_width_m, is_road_tunnel,
+)
 from services.utils.parallel import parallel_gaussian_filter, parallel_edt
 from services.utils.rasterize import rasterize_lines_per_feature_width
 
@@ -513,23 +536,31 @@ SEA_SAND_FADE_M = 10.0
 
 
 def _sea_to_faces(sea_mask: np.ndarray | None, shape: tuple[int, int]) -> np.ndarray:
-    """The heightmap step's sea mask at the masks' face resolution.
+    """The heightmap step's sea mask at the masks' face resolution: a face is
+    sea when at least two of its four corners are."""
+    return _vertices_to_faces(sea_mask, shape, min_corners=2)
+
+
+def _vertices_to_faces(
+    mask: np.ndarray | None, shape: tuple[int, int], min_corners: int,
+) -> np.ndarray:
+    """A mask of the heightmap step at the masks' face resolution.
 
     It comes at vertex resolution (N+1), the shape of the elevation array;
-    a face is sea when at least two of its four corners are. Any other shape
-    is resampled nearest-neighbour.
+    a face is set when at least ``min_corners`` of its four corners are. Any
+    other shape is resampled nearest-neighbour.
     """
     h, w = shape
-    if sea_mask is None:
+    if mask is None:
         return np.zeros((h, w), dtype=bool)
-    sea = np.asarray(sea_mask).astype(bool)
+    sea = np.asarray(mask).astype(bool)
     if sea.shape == (h, w):
         return sea
     if sea.shape == (h + 1, w + 1):
         corners = (
             sea[:-1, :-1].astype(np.uint8) + sea[1:, :-1] + sea[:-1, 1:] + sea[1:, 1:]
         )
-        return corners >= 2
+        return corners >= min_corners
     zoomed = ndimage.zoom(
         sea.astype(np.uint8), (h / sea.shape[0], w / sea.shape[1]), order=0,
     )
@@ -614,6 +645,69 @@ def field_surfaces(
     return crop, row_crop
 
 
+def road_margin_width_m(feature: dict) -> float:
+    """Full width, centre line to centre line of the strip, of the ground a
+    crop field keeps off along a road (#430): the built road, its level bed,
+    its ditch where it has one (#332), and FIELD_MARGIN_ROAD_M of grass."""
+    props = feature.get("properties") or {}
+    side = ROAD_BED_MARGIN_M + FIELD_MARGIN_ROAD_M
+    if props.get(ROAD_DITCH_PROP):
+        side += ROAD_DITCH_INNER_M + ROAD_DITCH_BOTTOM_M + ROAD_DITCH_OUTER_M
+    return feature_built_width_m(feature) + 2.0 * side
+
+
+def field_margin(
+    crop: np.ndarray,
+    row_crop: np.ndarray,
+    forest: np.ndarray,
+    road_zone: np.ndarray,
+    cell_size_m: float,
+) -> tuple[np.ndarray, np.ndarray, dict]:
+    """Take the grass strip off the crop fields (#430).
+
+    No crop within FIELD_MARGIN_FOREST_M of a forest pixel, nor in
+    ``road_zone`` (the road, its bed and ditch and the road strip, drawn by
+    the caller with ``road_margin_width_m``). The pixels taken become grass:
+    grass is the complement of the masks. A field (a connected patch of crop
+    and row crop) of at least FIELD_MARGIN_MIN_FIELD_M2 that would lose more
+    than FIELD_MARGIN_MAX_LOSS of its area keeps its whole outline.
+
+    Returns the new ``(crop, row_crop)`` and the numbers for metadata.json.
+    """
+    fields = crop | row_crop
+    stats = {
+        "forest_m": FIELD_MARGIN_FOREST_M,
+        "road_m": FIELD_MARGIN_ROAD_M,
+        "crop_px_before": int(fields.sum()),
+        "crop_px_after": int(fields.sum()),
+        "area_lost_m2": 0.0,
+        "fields_kept_whole": 0,
+    }
+    if not fields.any():
+        return crop, row_crop, stats
+    margin = road_zone.astype(bool).copy()
+    forest_distance = _distance_to(forest)
+    if forest_distance is not None:
+        margin |= forest_distance <= FIELD_MARGIN_FOREST_M / cell_size_m
+    lost = fields & margin
+    if lost.any():
+        labels, n = ndimage.label(fields)
+        size = np.bincount(labels.ravel(), minlength=n + 1)
+        gone = np.bincount(labels[lost], minlength=n + 1)
+        whole = (gone > FIELD_MARGIN_MAX_LOSS * np.maximum(size, 1)) & (
+            size * cell_size_m ** 2 >= FIELD_MARGIN_MIN_FIELD_M2
+        )
+        whole[0] = False
+        stats["fields_kept_whole"] = int(whole.sum())
+        take = lost & ~whole[labels]
+        crop = crop & ~take
+        row_crop = row_crop & ~take
+    after = int((crop | row_crop).sum())
+    stats["crop_px_after"] = after
+    stats["area_lost_m2"] = round((stats["crop_px_before"] - after) * cell_size_m ** 2, 1)
+    return crop, row_crop, stats
+
+
 def _wetland_polygons(water: dict | None, kept_open_only: bool = False) -> dict:
     """Wetland areas (OSM natural=wetland, Lantmäteriet sankmark). With
     ``kept_open_only``, only the subtypes kept free of trees (#316)."""
@@ -631,6 +725,43 @@ def _wetland_polygons(water: dict | None, kept_open_only: bool = False) -> dict:
     }
 
 
+def carved_water_banks(
+    water: dict | None,
+    bounds: tuple[float, float, float, float],
+    width: int,
+    height: int,
+    cell_size_m: float,
+) -> np.ndarray:
+    """The ground the water levelling carved, with its banks (#411).
+
+    The heightmap step lowers every lake, pond, reservoir and wetland polygon
+    into a bowl and blends ``LAKE_SHORE_BLEND_PX`` of land beyond it toward
+    the water surface; it cuts rivers and streams with a bank of
+    ``FLOW_BANK_PX``. Those walls are 25-58 degrees on flat farmland, steep
+    enough for the slope-rock rule, and they are the pipeline's own work, not
+    a cliff. The same polygons and lines as the heightmap step, widened by
+    the wider of the two banks plus one pixel for the half-pixel offset
+    between the heightmap's vertices and the masks' faces.
+    """
+    water = water or {"type": "FeatureCollection", "features": []}
+    if not water.get("features"):
+        return np.zeros((height, width), dtype=bool)
+    carved = (
+        rasterize_features_to_mask(
+            water, width, height, bounds, filter_tags=STANDING_WATER_TAGS,
+        ).astype(bool)
+        | rasterize_features_to_mask(
+            water, width, height, bounds, filter_tags={"water_type": ["wetland"]},
+        ).astype(bool)
+        | _rasterize_flowing_area_mask(water, width, height, bounds)
+        | _rasterize_river_mask(water, width, height, bounds, cell_size_m).astype(bool)
+    )
+    if not carved.any():
+        return carved
+    bank_px = max(LAKE_SHORE_BLEND_PX, FLOW_BANK_PX) + 1
+    return ndimage.binary_dilation(carved, iterations=bank_px)
+
+
 # ---------------------------------------------------------------------------
 # Main generation function
 # ---------------------------------------------------------------------------
@@ -646,6 +777,7 @@ def generate_surface_masks(
     job=None,
     centre_lat: Optional[float] = None,
     sea_mask: Optional[np.ndarray] = None,
+    road_bed_reshaped: Optional[np.ndarray] = None,
 ) -> dict:
     """
     Generate all surface masks for Enfusion.
@@ -656,6 +788,9 @@ def generate_surface_masks(
     rock, beaches paint sand, and the sea's shore gets a sand ring.
     ``sea_mask`` is the open sea the heightmap step carved, at elevation
     resolution; nothing is painted on it, as on lakes.
+    ``road_bed_reshaped`` is the ground the road bed step moved (bed,
+    shoulders, ditches, fills), at elevation resolution: it is the
+    pipeline's own earthwork, and no slope rock is painted on it (#434).
 
     Since #394 (C2) Jordbruksverket's parcels and blocks decide the fields
     of a Swedish map (``field_surfaces``): two field materials, crop and
@@ -914,6 +1049,9 @@ def generate_surface_masks(
         props = feature.get("properties") or {}
         if is_deck_bridge(props):
             return None
+        # #396: nor is a road in a tunnel: the ground above it is a hill.
+        if is_road_tunnel(props):
+            return None
         return props.get(ROAD_SURFACE_PROP)
 
     def _feature_buffer_px(feature: dict) -> int:
@@ -975,6 +1113,27 @@ def generate_surface_masks(
         )
         logger.info(f"Railway ballast: {int(ballast_binary.sum())} pixels painted as gravel")
 
+    # #430: a field stops short of the forest and the road, and the strip
+    # between is grass. The road zone is every road the paint paints, at
+    # its built width plus its bed, its ditch and the strip.
+    road_margin_zone = rasterize_lines_per_feature_width(
+        roads_collection,
+        width=w,
+        height=h,
+        bbox_wgs84=bounds,
+        buffer_px_fn=lambda f: half_width_px(road_margin_width_m(f), cell_size_m),
+        filter_fn=lambda f: _road_surface(f) is not None,
+    ).astype(bool)
+    farmland_binary, row_crop_binary, field_margin_stats = field_margin(
+        farmland_binary, row_crop_binary, forest_binary, road_margin_zone, cell_size_m,
+    )
+    if field_margin_stats["crop_px_before"]:
+        logger.info(
+            f"Field margin: {field_margin_stats['area_lost_m2'] / 1e4:.1f} ha of crop "
+            f"turned to grass along forests and roads "
+            f"({field_margin_stats['fields_kept_whole']} small field(s) kept whole)"
+        )
+
     # =========================================================================
     # Step 3: Compute soft-edge float masks [0.0, 1.0]
     # =========================================================================
@@ -1010,8 +1169,22 @@ def generate_surface_masks(
     # scipy.ndimage operations (distance_transform_edt, gaussian_filter)
     # release the GIL, so threads achieve true parallelism for these.
 
+    # #411: the banks the water levelling carved are not rock. Taken out of
+    # the slope rule before the blur, so a carved wall does not bleed rock
+    # onto the land beside it either; the shore's sand and water-edge rings
+    # (or the wetland, or grass) take the share. Mapped rock and the treeline
+    # still paint rock there.
+    carved_banks = carved_water_banks(osm_data.get("water"), bounds, w, h, cell_size_m)
+    # #434: so are the road bed's own earthworks: its fills, shoulders and
+    # ditch walls. One pixel wider, so the blur of a wall does not reach
+    # past it either.
+    bed_faces = _vertices_to_faces(road_bed_reshaped, (h, w), min_corners=1)
+    if bed_faces.any():
+        carved_banks = carved_banks | ndimage.binary_dilation(bed_faces, iterations=1)
+
     def _compute_rock():
         rock = slope_ramp_mask(slope, start_deg=25.0, full_deg=40.0)
+        rock[carved_banks] = 0.0
         rock = np.maximum(rock, treeline_mask * (1.0 - cover_claim))
         rock = ndimage.gaussian_filter(rock, sigma=sigma)
         # Bare rock, scree and quarries (#391), at full weight.
@@ -1503,6 +1676,7 @@ def generate_surface_masks(
         "surfaces_present": surfaces_present,
         "skipped_surfaces": skipped_surfaces,
         "coverage": coverage_stats,
+        "field_margin": field_margin_stats,
         "block_saturation": {
             "violations": saturation_final["violations"],
             "total_blocks": saturation_final["total_blocks"],

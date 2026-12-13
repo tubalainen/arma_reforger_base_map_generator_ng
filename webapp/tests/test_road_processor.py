@@ -83,6 +83,74 @@ class TestInferRoadWidth:
         result = infer_road_width("track", "", "1", "gravel")
         assert result == 2.5  # 1 * 2.5
 
+    # #426: a one-lane main carriageway is a lane plus shoulders, and no tag
+    # makes a main road narrower than its class floor.
+    @pytest.mark.parametrize("highway,width,lanes,surface,expected", [
+        ("primary", "", "1", "asphalt", 5.0),        # 3.5 + 1.5 (road 61)
+        ("primary_link", "", "1", "asphalt", 5.0),
+        ("trunk", "", "1", "asphalt", 5.0),
+        ("primary", "", "2", "asphalt", 8.5),
+        ("motorway", "", "2", "asphalt", 10.0),      # 7 + 3.0
+        ("motorway_link", "", "1", "asphalt", 5.0),
+        ("tertiary", "", "1", "asphalt", 4.5),       # floor, no shoulder
+        ("secondary", "", "1", "asphalt", 4.5),
+        ("tertiary", "", "2", "asphalt", 7.0),
+        ("primary", "3", "", "asphalt", 5.0),        # width tag held at floor
+        ("tertiary", "6", "", "asphalt", 6.0),       # above the floor: kept
+        ("unclassified", "", "1", "asphalt", 3.5),   # lower class: unchanged
+        ("residential", "", "1", "asphalt", 3.5),
+    ])
+    def test_tagged_width_shoulder_and_floor(self, highway, width, lanes, surface, expected):
+        from services.road_processor import infer_road_width
+        assert infer_road_width(highway, width, lanes, surface) == expected
+
+    @pytest.mark.parametrize("highway,lanes,built,prefab_main", [
+        ("primary", "1", 5.0, False),
+        ("tertiary", "1", 4.5, False),
+        ("primary", "2", 8.0, False),   # 8.5 capped at the 8 m prefab
+        ("motorway", "2", 12.0, True),  # 10 m: the 12 m main prefab
+        ("unclassified", "1", 3.5, False),
+    ])
+    def test_built_width_follows_the_tagged_width(self, highway, lanes, built, prefab_main):
+        """The width the road bed, the paint and the layer read (#426)."""
+        from config.roads import ROAD_ASPHALT_MAIN_PREFAB
+        from services.road_processor import (
+            classify_road_features, feature_built_width_m, select_road_prefab,
+        )
+        fc = {"type": "FeatureCollection", "features": [{
+            "type": "Feature",
+            "geometry": {"type": "LineString", "coordinates": [[13.5, 59.4], [13.501, 59.4]]},
+            "properties": {"highway": highway, "lanes": lanes, "surface": "asphalt"},
+        }]}
+        feature = classify_road_features(fc, None, "SE")["features"][0]
+        assert feature_built_width_m(feature) == built
+        props = feature["properties"]
+        prefab = select_road_prefab(highway, "asphalt", props["inferred_width_m"])
+        assert (prefab == ROAD_ASPHALT_MAIN_PREFAB) == prefab_main
+
+    def test_fragments_built_at_different_widths_stay_apart(self):
+        """#426: a stitched spline kept its first fragment's width, so road
+        61's one-lane side was built 8 m where it joined a two-lane stretch.
+        Fragments built alike (8.5 m and a 9 m tag, both 8 m) still join."""
+        from services.road_processor import build_network
+
+        def way(osm_id, a, b, **tags):
+            return {"type": "Feature",
+                    "geometry": {"type": "LineString", "coordinates": [a, b]},
+                    "properties": {"osm_id": osm_id, "highway": "primary",
+                                   "surface": "asphalt", **tags}}
+        p0, p1, p2, p3 = [13.5, 59.4], [13.502, 59.4], [13.504, 59.4], [13.506, 59.4]
+        fc = {"type": "FeatureCollection", "features": [
+            way(1, p0, p1, lanes="1"),
+            way(2, p1, p2, lanes="2"),
+            way(3, p2, p3, width="9"),
+        ]}
+        roads = build_network(fc, None, "SE")["features"]
+        assert len(fc["features"]) == 3
+        by_ids = {tuple(sorted(r["properties"]["osm_ids"])): r["properties"]["built_width_m"]
+                  for r in roads}
+        assert by_ids == {(1,): 5.0, (2, 3): 8.0}
+
     def test_default_width_motorway(self):
         from services.road_processor import infer_road_width
         result = infer_road_width("motorway", "", "", "asphalt")

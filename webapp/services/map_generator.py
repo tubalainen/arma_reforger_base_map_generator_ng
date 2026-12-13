@@ -1329,11 +1329,14 @@ def step_generate_surface_masks(
     job: Optional[MapGenerationJob] = None,
     transformer=None,
     sea_mask=None,
+    road_bed_reshaped=None,
 ) -> dict:
     """Step 5: Generate surface masks using the elevation array from step 4.
 
     ``sea_mask`` is the open sea the heightmap step carved (#391), the shape
-    of ``elevation_array``; its shore gets the sea's sand ring."""
+    of ``elevation_array``; its shore gets the sea's sand ring.
+    ``road_bed_reshaped`` is the ground the road bed step moved (#434), the
+    same shape; no slope rock is painted on it."""
     from services.heightmap_generator import project_features_to_terrain
     from services.surface_mask_generator import generate_surface_masks
 
@@ -1362,6 +1365,7 @@ def step_generate_surface_masks(
         heightmap_dimensions=heightmap_dimensions,
         job=job,
         sea_mask=sea_mask,
+        road_bed_reshaped=road_bed_reshaped,
     )
 
 
@@ -1418,6 +1422,39 @@ def step_process_roads(
         f.write(reference_csv)
 
     return road_result
+
+
+def warp_satellite_to_terrain(
+    satellite_path: Path,
+    transformer,
+    fetch_bbox: dict,
+    crs: str,
+    target_size: tuple[int, int],
+    job: Optional[MapGenerationJob] = None,
+) -> bool:
+    """Step 7b: warp the WGS84 satellite image onto the terrain rectangle.
+
+    The destination is ``transformer.terrain_bounds_projected``: the drawn
+    extent *plus* the snap-up margin, the one rectangle the heightmap, the
+    surface masks and every spline resolve against (#203). The Terrain Tool
+    stretches the image over the whole terrain, so warping it to the drawn
+    extent instead scaled it about the map centre and slid it off the roads by
+    up to the margin at the edges (#423). The fetch already covers this
+    rectangle (#274).
+    """
+    from services.satellite_service import reproject_satellite_to_terrain_crs
+
+    return reproject_satellite_to_terrain_crs(
+        satellite_path=satellite_path,
+        src_bbox=(
+            fetch_bbox["west"], fetch_bbox["south"],
+            fetch_bbox["east"], fetch_bbox["north"],
+        ),
+        dst_crs=crs,
+        dst_bounds=transformer.terrain_bounds_projected,
+        target_size=target_size,
+        job=job,
+    )
 
 
 async def step_fetch_satellite_imagery(
@@ -1777,6 +1814,8 @@ def build_metadata(
             "format": "8-bit grayscale PNG",
             "coverage": coverage,
             "block_saturation": surface_result.get("block_saturation", {}),
+            # #430: the crop taken off along forest edges and roads.
+            "field_margin": surface_result.get("field_margin"),
         },
         "roads": {
             "total_segments": road_result.get("stats", {}).get("total", 0),
@@ -2455,6 +2494,7 @@ async def _run_pipeline(job: MapGenerationJob):
             job=job,
             transformer=transformer,
             sea_mask=heightmap_result.get("_sea_mask"),
+            road_bed_reshaped=heightmap_result.get("_road_bed_reshaped"),
         )
 
         job.progress = 75
@@ -2599,29 +2639,16 @@ async def _run_pipeline(job: MapGenerationJob):
             satellite_result.get("success")
             and transformer._use_pyproj
         ):
-            from services.satellite_service import reproject_satellite_to_terrain_crs
-
             satellite_path = output_dir / "satellite_map.png"
             if satellite_path.exists():
-                dst_bounds = (
-                    transformer._sw_projected[0],
-                    transformer._sw_projected[1],
-                    transformer._ne_projected[0],
-                    transformer._ne_projected[1],
-                )
                 reproject_ok = await asyncio.to_thread(
-                    reproject_satellite_to_terrain_crs,
-                    satellite_path=satellite_path,
-                    src_bbox=(
-                        sat_fetch_bbox["west"],
-                        sat_fetch_bbox["south"],
-                        sat_fetch_bbox["east"],
-                        sat_fetch_bbox["north"],
-                    ),
-                    dst_crs=country_info["crs"],
-                    dst_bounds=dst_bounds,
-                    target_size=(sat_target_x, sat_target_z),
-                    job=job,
+                    warp_satellite_to_terrain,
+                    satellite_path,
+                    transformer,
+                    sat_fetch_bbox,
+                    country_info["crs"],
+                    (sat_target_x, sat_target_z),
+                    job,
                 )
                 if reproject_ok:
                     job.add_log(
@@ -2822,6 +2849,7 @@ async def _run_pipeline(job: MapGenerationJob):
             forest_features=osm_data.get("forests"),
             tree_features=osm_data.get("trees"),
             land_use_features=osm_data.get("land_use"),
+            field_features=osm_data.get("fields"),
             water_features=osm_data.get("water"),
             building_data=features.get("buildings"),
             country_codes=country_info.get("countries", []),
@@ -2841,7 +2869,6 @@ async def _run_pipeline(job: MapGenerationJob):
             road_bridge_plan_stats=heightmap_result.get("_road_bridge_plan_stats"),
             road_bridge_seat_stats=(heightmap_result.get("road_bed") or {}).get("bridges"),
             landmark_features=osm_data.get("landmarks"),
-            field_features=osm_data.get("fields"),
             blockig_polygons=blockig_local,
         )
         # generate_all is pure CPU + file IO (shapely unions, RDP, layer

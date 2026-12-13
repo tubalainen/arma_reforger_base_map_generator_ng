@@ -40,7 +40,7 @@ OFF_LOOP_CALLEES = {
     "step_classify_roads",
     "step_generate_surface_masks",
     "step_extract_features",
-    "reproject_satellite_to_terrain_crs",
+    "warp_satellite_to_terrain",
     "validate_and_harden_rasters",
     "organize_export_structure",
     "_write_zip_archive",

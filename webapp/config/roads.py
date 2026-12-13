@@ -310,6 +310,36 @@ OSM_ROAD_TAGS: dict[str, dict] = {
     "bridleway":     {"width": 2,   "surface": "dirt",        "enfusion_prefab": "RG_TrailDirt_01"},
 }
 
+# --- Widths read from a `lanes` or `width` tag (#426) -------------------------
+#
+# A width from `lanes` is the lanes alone (`lanes x 3.5` on asphalt). A main
+# road's carriageway also has shoulders: Trafikverket's 2+1 example section is
+# 0.75 shoulder + 3.25 + 3.25 + 1.5 median + 3.5 + 0.75 shoulder (13.0 m), so
+# its one-lane side is 0.75 + 3.5 + 0.75 = 5.0 m. Before #426 that side was
+# built 3.5 m (road 61 north of Karlstad: 17 splines, 5.5 km). The owner's
+# numbers, 2026-12-13: 0.75 m per side, more on a motorway's own carriageway
+# (its outer shoulder is wide). Applied to every such way, one-way or not.
+ROAD_LANES_SHOULDER_M: dict[str, float] = {
+    "motorway": 3.0,
+    "motorway_link": 1.5,
+    "trunk": 1.5,
+    "trunk_link": 1.5,
+    "primary": 1.5,
+    "primary_link": 1.5,
+}
+# No tag makes a road narrower than this (owner, 2026-12-13). Main roads: the
+# one-lane side above. Secondary and tertiary: the vanilla forest road
+# (RG_Road_Forest_01 and RG_Road_Dirt_02 are built 4.5 m on Everon and
+# Arland), so a `lanes=1` tag cannot make one narrower than a forest road.
+# Lower classes keep the asphalt minimum, ROAD_WIDTH_OVERRIDE_MIN_M.
+ROAD_TAGGED_WIDTH_FLOOR_M: dict[str, float] = {
+    "motorway": 5.0, "motorway_link": 5.0,
+    "trunk": 5.0, "trunk_link": 5.0,
+    "primary": 5.0, "primary_link": 5.0,
+    "secondary": 4.5, "secondary_link": 4.5,
+    "tertiary": 4.5, "tertiary_link": 4.5,
+}
+
 # Derived dicts for backward compatibility with road_processor.
 ROAD_DEFAULT_WIDTH: dict[str, dict[str, float]] = {
     k: {"width": v["width"]} for k, v in OSM_ROAD_TAGS.items()
@@ -332,6 +362,9 @@ ROAD_ENFUSION_PREFAB: dict[str, str] = {
 # splines over gravel paint.
 ROAD_SURFACE_PROP = "inferred_surface"
 ROAD_WIDTH_PROP = "inferred_width_m"
+# The width the generator builds along the road (road_width_for), stamped by
+# the classifier so the stitch can key on it (#426).
+ROAD_BUILT_WIDTH_PROP = "built_width_m"
 
 # Land-use polygon types that make a road "urban" for surface inference: a road
 # is urban when the middle vertex of its line lies inside one of them.
@@ -473,14 +506,29 @@ def validate_road_prefab(name: str) -> str:
 # either side of a residential boundary share every tag above but are
 # classified differently, and the masks paint them differently. Welding them
 # would give one spline a surface the masks only paint on half of it.
-# The inferred width is deliberately not in the key: fragments that differ
-# only in a width or lanes tag were stitched before #265 and still are (the
-# spline keeps the first fragment's width), so #161's continuous roads are
-# unchanged.
+# The built width is in the key too (#426). Until then fragments that
+# differed only in a width or lanes tag were stitched and the spline kept the
+# first fragment's width: on the Karlstad control 3.4 km of road 61's
+# one-lane carriageway was built 8 m wide and 419 m of its two-lane side 5 m.
+# The inferred width is not in the key: fragments whose tags differ but which
+# are built alike (9 m and 8.5 m, both 8 m) are still one road.
 ROAD_MERGE_KEY_PROPS: tuple[str, ...] = (
     "highway", "surface", "bridge", "tunnel", "ref", "name",
-    ROAD_SURFACE_PROP,
+    ROAD_SURFACE_PROP, ROAD_BUILT_WIDTH_PROP,
 )
+
+# --- Short service stubs: painted, not built (#420) --------------------------
+#
+# Lillehammer (v1.37.0) wrote 9,877 road splines, 5,142 of them `service`, and
+# Workbench's road build took ~18 of the import's 43 minutes. Chaining ways
+# cannot bring the count down much (3-8 %: a stub has nothing to chain to).
+# The owner's rule, 2026-12-13: a service way with a free end (an end no other
+# road shares: a driveway, a parking spur) shorter than this, not on a bridge,
+# gets no road spline. It keeps its paint, its road bed and its tree
+# clearance, so it is still a driveway on the map. Lillehammer: 2,798 stubs,
+# 67 of 977 km of road.
+ROAD_STUB_PAINT_ONLY_CLASSES: frozenset[str] = frozenset({"service"})
+ROAD_STUB_PAINT_ONLY_MAX_M = 50.0
 
 # Importance ranking — lower wins. A "huvudled" (main road) keeps its geometry
 # and side roads are snapped onto it, never the other way round.
@@ -692,6 +740,11 @@ ROAD_BED_JUNCTION_BLEND_M = 15.0
 # The bed keeps this far from water (and its banks) before it has full
 # strength, so a road meets a carved stream without a step. Bridges are not built yet.
 ROAD_BED_WATER_FEATHER_M = 6.0
+
+# Ground the bed step moved by more than this (bed, shoulders, ditches, fills)
+# is the pipeline's own earthwork: the surface masks paint no slope rock on
+# it (#434).
+ROAD_BED_RESHAPED_MIN_M = 0.05
 
 # --- Ditches beside rural roads (services/road_bed.py, #332) -----------------
 #

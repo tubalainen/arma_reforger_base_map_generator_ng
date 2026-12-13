@@ -300,6 +300,10 @@ class EnfusionProjectGenerator:
         self.tree_features = tree_features
         # #316: land use areas; orchards are planted from them.
         self.land_use_features = land_use_features
+        # #430: Jordbruksverket's parcels and blocks (osm_data["fields"]), or
+        # None; with the land use they say where a crop field is, which the
+        # forest-edge shrubs keep out of beyond the field margin.
+        self.field_features = field_features
         # #389: fences, walls, retaining walls, guard rails and the gates in
         # them (WGS84, osm_service "barriers"), or None.
         self.barrier_features = barrier_features
@@ -358,10 +362,9 @@ class EnfusionProjectGenerator:
         self.landmark_features = landmark_features
         self.landmark_counts: dict[str, int] = {}
         self.landmark_stats: dict[str, int] = {}
-        # #422: Jordbruksverket's fields (Sweden, WGS84), which decide
-        # where a grass field gets stones, and Lantmäteriet's Blockig mark
-        # polygons in terrain metres (the operator's file), or None.
-        self.field_features = field_features
+        # #422: the fields above also decide where a grass field gets
+        # stones; Lantmäteriet's Blockig mark polygons in terrain metres (the
+        # operator's file), or None.
         self.blockig_polygons = list(blockig_polygons or [])
         self._reset_stone_state()
         self.road_points_on_decks = 0
@@ -400,6 +403,8 @@ class EnfusionProjectGenerator:
         self.generator_children: dict[str, int] = {}
         # #353: road splines written with their RoadEntity (the road built).
         self.roads_built: int = 0
+        # #420: short service stubs kept clear and painted but not written.
+        self.road_stubs_paint_only: int = 0
         # #308: the forests are planted here. See _plant_forests.
         self.plant_trees: bool = FOREST_PLANT_TREES
         self._reset_tree_state()
@@ -445,6 +450,7 @@ class EnfusionProjectGenerator:
         # layer is not a built forest.
         self.generator_children: dict[str, int] = {}
         self.roads_built = 0
+        self.road_stubs_paint_only = 0
         self.surface_assignments = {}
         self.road_splines = []
         self._road_lines_written = []
@@ -1641,6 +1647,11 @@ class EnfusionProjectGenerator:
                 self._keep_clear_line(
                     local_points, carriageway_m / 2.0 + TREE_ROAD_CLEARANCE_M,
                 )
+                # #420: a short service stub keeps its clear ground (above),
+                # its paint and its bed, but gets no spline.
+                if road.get("paint_only"):
+                    self.road_stubs_paint_only += 1
+                    continue
 
                 # #386: Workbench's road flatter levels the ground to the
                 # spline out to RoadWidth/2 + FalloffStartWidth, blending
@@ -1823,6 +1834,11 @@ class EnfusionProjectGenerator:
             logger.info(f"Skipped {skipped} road segments with < 2 points")
         if clipped > 0:
             logger.info(f"Clipped {clipped} road segments outside terrain bounds")
+        if self.road_stubs_paint_only:
+            logger.info(
+                f"{self.road_stubs_paint_only} short service stub(s) painted, "
+                f"not written as splines (#420)"
+            )
         if chunked > 0:
             logger.info(
                 f"Split {chunked} long road(s) into point-capped parts that "
@@ -2340,6 +2356,65 @@ class EnfusionProjectGenerator:
                 out.append(local)
         return out
 
+    def _crop_fields_local(self) -> list:
+        """The crop fields as the masks paint them (#430), as polygons in
+        terrain metres: a crop parcel, a crop block where no parcel is, and
+        the mapped farmland where neither is (``field_surfaces``' order)."""
+        import shapely
+        from shapely.geometry import shape
+
+        from config.jordbruksverket import FIELD_CLASSES, FIELD_LEVELS, field_type
+        from config.surfaces import land_cover_types_for
+
+        if not self.transformer:
+            return []
+
+        def polygons(collection, types) -> list:
+            out = []
+            for feature in (collection or {}).get("features", []) or []:
+                if (feature.get("properties") or {}).get("type") not in types:
+                    continue
+                if (feature.get("geometry") or {}).get("type") not in ("Polygon", "MultiPolygon"):
+                    continue
+                try:
+                    local = self._local_polygon(shape(feature["geometry"]))
+                except Exception:  # noqa: BLE001 - one bad outline must not cost the rest
+                    logger.warning("Could not read a field outline for the forest edges",
+                                   exc_info=True)
+                    continue
+                if local is not None and not local.is_empty:
+                    out.append(local)
+            return out
+
+        crop_types = ("crop", "row_crop")
+        crops, claimed = [], None
+        for level in FIELD_LEVELS:
+            mine = polygons(self.field_features, {field_type(level, c) for c in crop_types})
+            if claimed is not None:
+                mine = [p.difference(claimed) for p in mine]
+            crops += mine
+            every = polygons(self.field_features, {field_type(level, c) for c in FIELD_CLASSES})
+            if every:
+                every = shapely.union_all(every)
+                claimed = every if claimed is None else claimed.union(every)
+        farmland = polygons(self.land_use_features, set(land_cover_types_for("crop")))
+        if claimed is not None:
+            farmland = [p.difference(claimed) for p in farmland]
+        return [p for p in crops + farmland if not p.is_empty]
+
+    @staticmethod
+    def _crop_beyond_margin(forest, crops, crop_index, around) -> list:
+        """The crop near ``forest`` that lies past its field margin (#430)."""
+        from config.surfaces import FIELD_MARGIN_FOREST_M
+
+        if crop_index is None:
+            return []
+        near = [crops[j] for j in crop_index.query(around)]
+        if not near:
+            return []
+        strip = forest.buffer(FIELD_MARGIN_FOREST_M)
+        return [g for g in (p.difference(strip) for p in near) if not g.is_empty]
+
     def _plant_forest_edges(self, pending, heights, terrain, clear, index, water_beds):
         """Plant the shrub band in front of every planted forest where it
         meets open ground (#392). Returns the shrubs of all forests as one
@@ -2368,6 +2443,10 @@ class EnfusionProjectGenerator:
         # band, and so does built-up and planted land.
         closed = polys + self._edge_closed_land()
         closed_index = STRtree(closed)
+        # #430: a crop field is open ground, but only its grass strip along
+        # the forest is: past FIELD_MARGIN_FOREST_M the band stops.
+        crops = self._crop_fields_local()
+        crop_index = STRtree(crops) if crops else None
         rival_index = STRtree([polys[i] for i in banded])
         reach = EDGE_BAND_WIDTH_M + 1.0
 
@@ -2390,7 +2469,10 @@ class EnfusionProjectGenerator:
                     per_100m=EDGE_SHRUBS_PER_100M,
                     grain_m=EDGE_PATCH_M,
                     gap_share=EDGE_GAP_SHARE,
-                    closed=union([closed[j] for j in closed_index.query(around) if j != i]),
+                    closed=union(
+                        [closed[j] for j in closed_index.query(around) if j != i]
+                        + self._crop_beyond_margin(forest, crops, crop_index, around)
+                    ),
                     blocked=union(
                         [clear[j] for j in index.query(around)] if index is not None else []
                     ),
