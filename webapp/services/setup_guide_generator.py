@@ -223,13 +223,10 @@ class SetupGuideGenerator:
         return f"""
 > **⚠ This map's satellite image has a gap.** {void:.0%} of
 > `satellite_map.png` is solid black — no imagery source covered that part of
-> the area. It will import fine and the terrain, surfaces and roads are
-> unaffected, but that area will be black on the ground.
->
-> **Regenerating will not fix it** — the gap is in the source data, so a
-> fresh run produces the same result. Either shift or shrink your selection so
-> it avoids the uncovered area, or import as-is and patch it by hand in the
-> Terrain Tool.
+> the area. The picture is only a reference now (the import below takes
+> `colour_map.png`), so nothing in game is black, and the terrain, surfaces
+> and roads are unaffected. Shift or shrink your selection if you want the
+> reference picture whole.
 """
 
     @property
@@ -494,10 +491,12 @@ class SetupGuideGenerator:
             )
         mat_table = "\n".join(mat_rows)
 
+        # #448: the colour map, never the photo (it turns grass white in game).
         sat_line = (
-            f"`Sourcefiles/satellite_map.png` — {self.satellite.get('source', 'Sentinel-2')}"
-            if self.satellite.get("file")
-            else "*not generated for this area*"
+            "`Sourcefiles/colour_map.png` — the terrain's colour map, painted from the "
+            "surfaces (not `satellite_map.png`: a photo turns grass and wheat white in game)"
+            if self.surf.get("colour_map")
+            else "*no colour map for this map — skip this import*"
         )
 
         height_scale_note = (
@@ -589,7 +588,8 @@ Import order is in `surface_assignments.json` (`surface_import_order`). Per Atla
 | `Worlds/{self.map_name}.ent` | Open this world for all terrain work |
 | `Worlds/{SCENARIO_WORLD_PREFIX}{self.map_name}.ent` | The Game Master scenario on top of it: open this one to play and to build the navmesh |
 | `Sourcefiles/heightmap.asc` | Heightmap import (16-bit `.png` alternative present) |
-| `Sourcefiles/satellite_map.png` | Sat map import |
+| `Sourcefiles/colour_map.png` | Sat map import (the terrain's colour map) |
+| `Sourcefiles/satellite_map.png` | Reference picture only, never imported |
 | `Sourcefiles/surface_*.png` | Per-material masks |
 | `Sourcefiles/heightmap_preview.png` | Visual sanity-check before/after import |
 | `surface_assignments.json` | Mask → material map + Atlas 2 import order |
@@ -660,7 +660,7 @@ If anything in this section is unclear, the step-by-step phases below have the l
 3. **Create terrain** (right-click **Terrain** in hierarchy): grid `{self.face_x}×{self.face_z}`{'' if self.is_square else ' (turn off the width/height sync button first — this terrain is rectangular)'}, cell `{cell_size}m`, height scale `{height_scale:.6g}` (default)
 4. **Import heightmap**: `Sourcefiles/heightmap.asc` — ✓ Invert Z axis, ✗ Resample heights, leave Disable blocks under height → **OK** → **Nonundoable action** (if asked): **Yes** → **Generate Normal/Vegetation Map** opens by itself: **OK** → **File > Save World** → reopen
 5. **Paint surfaces** (Terrain Tool → Paint tab): drag each surface's `.emat` from the Resource Browser into the surface layer list; right-click the base surface's layer → **Fill Surface Layer (clear others)**; for every other surface right-click its layer → **Priority Surface Mask Import from...** → pick `Sourcefiles/surface_<name>.png`
-6. **Import satellite**: `Sourcefiles/satellite_map.png` — turn **off** Linear Color Space → **File > Save World** → reopen
+6. **Import colour map**: Manage tab → **Import satellite map...** → `Sourcefiles/colour_map.png` (not the satellite photo: it turns grass white in game) — turn **off** Linear Color Space → **File > Save World** → reopen
 7. **Roads**: {self._roads_overview_line()}
 8. **Play**: save, open `Worlds/{SCENARIO_WORLD_PREFIX}{self.map_name}.ent` (the Game Master scenario), press F5
 9. **Navmesh** (last, in the scenario): **Navmesh Tool** → `Generate` → Soldiers, BTRlike, LowRes → `Save Navmesh` → `Other`, into `Worlds/Navmeshes/` of this project (the dialog opens in the game folder) → name each file in `SCR_AIWorld`'s `NavmeshFile`
@@ -1051,23 +1051,45 @@ To check manually:
         return f"{pct}% coverage"
 
     def _phase_satellite_map(self) -> str:
-        if not self.satellite.get("file"):
-            return """## Phase 5: Satellite Map (Skipped)
+        """Phase 5: import the colour map, not the photo (#448).
 
-No satellite imagery was available for this region. You can add satellite imagery
-manually later via Terrain Tool (Ctrl+T) > Manage tab > **Import satellite map...**."""
+        Enfusion tints the surfaces' plants and the distant ground with the
+        map this dialog imports; vanilla paints it per surface, and a photo
+        there renders grass and wheat grey-white and shows its shapes in game.
+        """
+        if not self.surf.get("colour_map"):
+            return """## Phase 5: Colour Map (Skipped)
 
-        return f"""## Phase 5: Satellite Map (5 minutes)
+No colour map was generated for this map. Do **not** import
+`satellite_map.png` in its place: the game tints grass, wheat and the distant
+ground with whatever this import holds, and a photo turns grass grey-white."""
+
+        reference = ""
+        if self.satellite.get("file"):
+            reference = f"""
+> `Sourcefiles/satellite_map.png` ({self.satellite.get('source', 'Sentinel-2 Cloudless')},
+> {self.satellite.get('dimensions', 'unknown')} pixels) is a reference picture only, for
+> checking the surfaces and roads against reality. Do not import it here."""
+
+        return f"""## Phase 5: Colour Map (5 minutes)
 {self.satellite_void_note}
-### Step 4.1: Import Satellite Image
+### Step 4.1: Import the Colour Map
 
 1. With the terrain entity selected, open the **Terrain Tool** _(Ctrl+T)_
 2. Go to the **Manage** tab
 3. Click **Import satellite map...**
-4. Navigate to: `{self.map_name}/Sourcefiles/satellite_map.png`
+4. Navigate to: `{self.map_name}/Sourcefiles/colour_map.png`
 5. **Turn OFF "Linear Color Space"** — the PNG is already in sRGB, so leaving
-   this on darkens the imagery. (If it still looks too dark, re-import with it on.)
+   this on darkens it.
 6. Click **Import**
+
+> **Why not the satellite photo?** The game tints every surface's grass blades
+> and wheat, and the ground in the distance, with the map this dialog imports.
+> The vanilla maps paint it as one muted colour per surface, and so does
+> `colour_map.png` (painted from the same surface masks you imported). A
+> satellite photo there turns grass and wheat grey-white, forest-floor plants
+> blue-grey, and shows the photo's field and lawn shapes in game.
+{reference}
 
 > **CRITICAL — Save and reopen before doing anything else:** Atlas 2 (p.8)
 > requires this after a satellite import.
@@ -1078,18 +1100,10 @@ manually later via Terrain Tool (Ctrl+T) > Manage tab > **Import satellite map..
 > satellite state — re-baking the terrain in that state has been a source of
 > Workbench crashes on the first paint stroke.
 
-### Step 4.2: Verify Alignment
+### Step 4.2: Verify
 
-The satellite image should align with your terrain features:
-- Roads visible in the satellite should match the terrain surface masks
-- Water bodies should align with terrain low points
-- Forest areas should match the forest floor surface mask
-
-> **Tip (Atlas 2 p.21):** to see the satellite imagery up close instead of only
-> from altitude, select the **Terrain** entity and turn its **Middle Distance
-> Max** all the way down in Object Properties.
-
-> **Source**: {self.satellite.get('source', 'Sentinel-2 Cloudless')} imagery ({self.satellite.get('dimensions', 'unknown')} pixels)"""
+Seen from above, the terrain should show muted green grass, darker forest
+floors and tan fields, in the same shapes as the surface masks."""
 
     def _phase_roads(self) -> str:
         road_count = self.roads.get("total_segments", 0)
@@ -2610,7 +2624,8 @@ area, so expect a long build on a big map.
 | `Sourcefiles/heightmap.asc` | Primary heightmap (ESRI ASCII Grid) — **use this** |
 | `Sourcefiles/heightmap.png` | Alternative heightmap (16-bit PNG) |
 | `Sourcefiles/heightmap_preview.png` | Visual preview of elevation |
-| `Sourcefiles/satellite_map.png` | {self.satellite.get('source', 'Sentinel-2')} satellite imagery |
+| `Sourcefiles/colour_map.png` | Terrain colour map painted from the surfaces: the satellite-map import |
+| `Sourcefiles/satellite_map.png` | {self.satellite.get('source', 'Sentinel-2')} satellite imagery, a reference picture |
 | `Sourcefiles/surface_grass.png` | Surface mask: grass/meadow (always present) |
 {self._surface_mask_file_table()}| `Sourcefiles/surface_preview.png` | Combined surface preview |
 

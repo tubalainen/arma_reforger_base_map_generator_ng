@@ -1640,6 +1640,23 @@ def generate_surface_masks(
     )
 
     # =========================================================================
+    # Step 8b: The colour map the satellite-map import takes (#448)
+    # =========================================================================
+    colour_map_path = None
+    try:
+        from services.colour_map import write_colour_map
+        colour_map_path = str(write_colour_map(
+            {name: mask_arrays[name] for name in masks},
+            coverage_stats["recommended_default"],
+            output_dir,
+            cell_size_m,
+        ))
+    except Exception as e:
+        logger.error(f"Failed to write the colour map: {e}", exc_info=True)
+        if job:
+            job.add_log(f"Could not write colour_map.png: {e}", "warning")
+
+    # =========================================================================
     # Step 9: Generate combined preview
     # =========================================================================
     try:
@@ -1719,6 +1736,7 @@ def generate_surface_masks(
         "surfaces": list(mask_arrays.keys()),
         "surfaces_present": surfaces_present,
         "skipped_surfaces": skipped_surfaces,
+        "colour_map": colour_map_path,
         "coverage": coverage_stats,
         "field_margin": field_margin_stats,
         # #428: how many lawns and yards were painted, by surface.

@@ -112,7 +112,8 @@ The ZIP is a pre-configured Enfusion project. The high-level workflow:
 2. Open the `.gproj` — the terrain entity and world layers are already configured
 3. Import `heightmap.asc` via Terrain Tools → Import Heightmap
 4. Batch-import the `surface_*.png` masks via Terrain Tools → Import Surface Mask
-5. Import `satellite_map.png` as the satellite texture overlay
+5. Import `colour_map.png` via Terrain Tools → Import Satellite Map (not `satellite_map.png`:
+   the game tints grass and wheat with that map, and a photo turns them white)
 6. Drag a Lake Generator (`LG_*`) onto each lake spline. Every road spline already carries its
    road generator with the road built under it, so the roads are there when the map opens (see
    the guide, Phase 6). The forests are already planted and stand on the ground once the
