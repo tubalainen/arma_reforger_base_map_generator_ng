@@ -205,6 +205,92 @@ def rasterize_lines_per_feature_width(
     return (np.array(line_img) > 0).astype(np.uint8)
 
 
+def rasterize_lines_coverage(
+    geojson: dict,
+    width: int,
+    height: int,
+    bbox_wgs84: tuple[float, float, float, float],
+    half_width_px_fn: Callable[[dict], float],
+    margin_px: float = 0.0,
+    filter_fn: Callable[[dict], bool] | None = None,
+    min_edge_px: float = 0.0,
+) -> np.ndarray:
+    """Paint weight of LineString / MultiLineString features by exact cover
+    (#464): each cell gets ``clip(half + margin - d + 0.5, 0, 1)``, where
+    ``d`` is the distance in cells from the cell centre to the feature's
+    real centre line and ``half`` is ``half_width_px_fn(feature)`` (float).
+
+    ``rasterize_lines_per_feature_width`` draws each segment of a line on
+    its own, on whole-pixel vertices, at a whole number of cells: a road's
+    paint came out 6 to 8.25 m wide for a 6 m road depending on its angle,
+    its edges stepped by a cell, and a densified line cracked at its joins.
+    Here the 50 % edge runs straight, ``margin`` outside the built edge, at
+    any angle, and the paint ramps over one cell across it. Where features
+    overlap a cell takes the strongest.
+
+    ``min_edge_px`` keeps the 50 % edge at least that far from the centre
+    line. A cell centre can lie half a cell off the line, so 1.0 is the
+    least that puts full weight on every cross-section: a road narrower
+    than a cell is otherwise only blended in (owner, 2026-12-13: a trail
+    gets a minimum width and full dirt).
+
+    Returns float32 weights in [0, 1].
+    """
+    out = np.zeros((height, width), dtype=np.float32)
+    west, south, east, north = bbox_wgs84
+    if east <= west or north <= south:
+        return out
+    sx = width / (east - west)
+    sy = height / (north - south)
+
+    def lines_of(geom):
+        kind = geom.get("type", "")
+        coords = geom.get("coordinates") or []
+        if kind == "LineString":
+            return [coords]
+        if kind == "MultiLineString":
+            return list(coords)
+        return []
+
+    for feature in geojson.get("features", []):
+        if filter_fn is not None and not filter_fn(feature):
+            continue
+        half = float(half_width_px_fn(feature))
+        if half <= 0:
+            continue
+        # The 50 % edge, then weight is 0 half a cell beyond it.
+        reach = max(half + margin_px, min_edge_px) + 0.5
+        for line in lines_of(feature.get("geometry") or {}):
+            pts = np.array(
+                [(float(c[0]), float(c[1])) for c in line
+                 if isinstance(c, (list, tuple)) and len(c) >= 2],
+                dtype=np.float64,
+            )
+            if len(pts) < 2:
+                continue
+            px = (pts[:, 0] - west) * sx
+            py = (north - pts[:, 1]) * sy
+            for x0, y0, x1, y1 in zip(px[:-1], py[:-1], px[1:], py[1:]):
+                c0 = max(0, int(math.floor(min(x0, x1) - reach)))
+                c1 = min(width, int(math.ceil(max(x0, x1) + reach)) + 1)
+                r0 = max(0, int(math.floor(min(y0, y1) - reach)))
+                r1 = min(height, int(math.ceil(max(y0, y1) + reach)) + 1)
+                if c0 >= c1 or r0 >= r1:
+                    continue
+                cx = np.arange(c0, c1, dtype=np.float64) + 0.5
+                cy = np.arange(r0, r1, dtype=np.float64)[:, None] + 0.5
+                dx, dy = x1 - x0, y1 - y0
+                L2 = dx * dx + dy * dy
+                if L2 > 0:
+                    t = np.clip(((cx - x0) * dx + (cy - y0) * dy) / L2, 0.0, 1.0)
+                else:
+                    t = np.zeros((r1 - r0, c1 - c0))
+                d = np.hypot(cx - (x0 + t * dx), cy - (y0 + t * dy))
+                wgt = np.clip(reach - d, 0.0, 1.0).astype(np.float32)
+                np.maximum(out[r0:r1, c0:c1], wgt, out=out[r0:r1, c0:c1])
+    return out
+
+
 def _composite_polygon_with_holes(
     accumulator: Image.Image,
     rings: list,

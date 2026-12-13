@@ -371,7 +371,7 @@ class TestRunwayBed:
 
 def _fresh(tmp_path):
     out = tmp_path / "again"
-    out.mkdir()
+    out.mkdir(parents=True)
     return out
 
 
@@ -389,7 +389,8 @@ class TestPaint:
 
     def test_a_runway_is_painted_concrete_across_its_built_width(self, tmp_path):
         """On the mask generator's 1 m test grid a 20 m taxiway is full
-        concrete weight across 20 cells (#425), and none of it is asphalt."""
+        concrete weight across 20 cells (#425; #464: its exact width, where
+        the line paint drew 21), and none of it is asphalt."""
         from tests.test_surface_mask_generator import _road_feature, _run_and_load
 
         taxiway = _road_feature(15.001, 58.0015, 15.004, "taxiway")
@@ -397,8 +398,7 @@ class TestPaint:
         osm = self._osm(taxiway)
         concrete = _run_and_load(osm, tmp_path, "concrete")
         column = concrete[:, concrete.shape[1] // 2]
-        # 10 cells each side of the centre cell: the paint's own rounding.
-        assert int((column == 255).sum()) == 21
+        assert int((column == 255).sum()) == 20
         asphalt = _run_and_load(osm, _fresh(tmp_path), "asphalt")
         assert int(asphalt.max()) == 0
 
@@ -414,34 +414,186 @@ class TestPaint:
         assert concrete is None or int(concrete.max()) == 0
 
 
-class TestSplitAirfieldConcrete:
-    def test_moves_the_asphalt_on_the_airfield_and_its_fringe_only(self):
-        from services.surface_mask_generator import split_airfield_concrete
+class TestStampAirfieldConcrete:
+    def test_paves_the_airfield_and_gives_its_fringe_back(self):
+        """Inside the airfield: concrete 255 and nothing else, whatever was
+        there (#464). The road paint's fade beside it goes back to the grass
+        there, not to the project's default surface; a road's own fade
+        stays. Outside the airfield every pixel sums to what it did."""
+        from services.surface_mask_generator import stamp_airfield_concrete
 
         asphalt = np.zeros((9, 20), np.uint8)
         asphalt[:, 2:18] = 255          # a road across, and on into the airfield
         asphalt[:, 1] = asphalt[:, 18] = 128   # its one-cell fade
-        grass = (255 - asphalt).astype(np.uint8)
+        asphalt[4, 12] = 128            # a crack in the old line paint...
+        meadow = np.zeros_like(asphalt)
+        meadow[4, 12] = 127             # ...with grass through it
+        grass = (255 - asphalt - meadow).astype(np.uint8)
         airfield = np.zeros_like(asphalt, bool)
         airfield[:, 10:18] = True
-        masks = {"asphalt": asphalt.copy(), "grass": grass}
-        concrete = split_airfield_concrete(masks, airfield)
-        # The airfield and the fade cell beside it are concrete...
-        assert (concrete[:, 10:18] == 255).all() and (concrete[:, 18] == 128).all()
-        # ...the road outside it is still asphalt...
-        assert (masks["asphalt"][:, 2:9] == 255).all() and (masks["asphalt"][:, 1] == 128).all()
-        assert (concrete[:, :9] == 0).all() and (masks["asphalt"][:, 10:] == 0).all()
-        # ...and every pixel sums to what it did.
-        total = masks["asphalt"].astype(int) + concrete + grass
+        road = np.zeros_like(asphalt, bool)
+        road[:, 1:10] = True            # the road's paint, fade included
+        masks = {"asphalt": asphalt.copy(), "grass": grass.copy(), "meadow": meadow.copy()}
+        concrete = stamp_airfield_concrete(masks, airfield, keep_asphalt=road)
+        assert (concrete[:, 10:18] == 255).all() and (concrete[:, :10] == 0).all()
+        assert (concrete[:, 18:] == 0).all()
+        for name in masks:
+            assert int(masks[name][:, 10:18].max()) == 0, name
+        # The road and its fade are asphalt still...
+        assert (masks["asphalt"][:, 2:10] == 255).all() and (masks["asphalt"][:, 1] == 128).all()
+        # ...the airfield's fade is grass now.
+        assert int(masks["asphalt"][:, 18].max()) == 0 and (masks["grass"][:, 18] == 255).all()
+        total = sum(m.astype(int) for m in masks.values()) + concrete
         assert (total == 255).all()
 
     def test_no_airfield_changes_nothing(self):
-        from services.surface_mask_generator import split_airfield_concrete
+        from services.surface_mask_generator import stamp_airfield_concrete
 
         asphalt = np.full((4, 4), 200, np.uint8)
-        masks = {"asphalt": asphalt.copy()}
-        concrete = split_airfield_concrete(masks, np.zeros((4, 4), bool))
+        masks = {"asphalt": asphalt.copy(), "grass": np.full((4, 4), 55, np.uint8)}
+        concrete = stamp_airfield_concrete(masks, np.zeros((4, 4), bool))
         assert int(concrete.max()) == 0 and (masks["asphalt"] == asphalt).all()
+
+    def test_the_block_merge_never_takes_the_concrete(self):
+        """A block over the five-surface limit drops a weaker surface; the
+        concrete is weakest there (one cell of it), and still stays."""
+        from services.surface_mask_generator import auto_merge_violations
+
+        masks = {n: np.zeros((8, 8), np.uint8) for n in
+                 ("grass", "concrete", "asphalt", "meadow", "crop", "dirt", "rock")}
+        masks["grass"][:] = 100
+        masks["concrete"][0, 0] = 60
+        for i, n in enumerate(("asphalt", "meadow", "crop", "dirt", "rock")):
+            masks[n][1 + i, :] = 200
+        auto_merge_violations(masks, block_size=8, threshold=1, default_surface="grass")
+        assert int(masks["concrete"][0, 0]) == 60
+        assert sum(int(masks[n].max()) == 0 for n in ("asphalt", "meadow", "crop", "dirt", "rock")) == 1
+
+
+def _line(coords, highway, width=None):
+    props = {"highway": highway}
+    if width:
+        props["width"] = width
+    return {"type": "Feature", "properties": props,
+            "geometry": {"type": "LineString", "coordinates": coords}}
+
+
+class TestAirfieldZone:
+    """services.airfield_paint on a 600 x 600 px grid of 2 m cells."""
+    BBOX = (0.0, 0.0, 1.0, 1.0)
+    N = 600
+
+    def _runway(self, segments):
+        t = np.linspace(0.0, 1.0, segments + 1)
+        return _line([[0.15 + 0.6 * a, 0.2 + 0.37 * a] for a in t], "runway")
+
+    def _zone(self, lines=(), aprons=(), width_m=46.0):
+        from services.airfield_paint import airfield_zone
+        return airfield_zone(list(lines), list(aprons), self.BBOX, self.N, self.N, 2.0,
+                             lambda f: width_m)
+
+    @staticmethod
+    def _holes(mask):
+        from scipy import ndimage
+        core = ndimage.binary_erosion(ndimage.binary_closing(mask, iterations=2), iterations=2)
+        return int((core & ~mask).sum())
+
+    def test_a_densified_runway_has_no_cracks(self):
+        """A runway of 40 short segments, diagonal. The road paint's line
+        drawing leaves cracks across it at the joins (the control: the test
+        sees them); the airfield shape has none."""
+        from services.road_bed import half_width_px
+        from services.utils.rasterize import rasterize_lines_per_feature_width
+
+        runway = self._runway(40)
+        lines = rasterize_lines_per_feature_width(
+            {"features": [runway]}, self.N, self.N, self.BBOX,
+            lambda f: half_width_px(46.0, 2.0),
+        ).astype(bool)
+        assert self._holes(lines) > 0
+        zone = self._zone([runway])
+        assert zone.sum() > 0 and self._holes(zone) == 0
+
+    def test_edges_are_straight(self):
+        """Each edge of the diagonal runway stays within a cell of the line
+        it should follow, and the width is the built width."""
+        zone = self._zone([self._runway(40)])
+        # Across the runway, column by column in its middle: the top and the
+        # bottom painted row of each column.
+        top, bottom = [], []
+        for c in range(220, 400):
+            rows = np.nonzero(zone[:, c])[0]
+            top.append(rows.min())
+            bottom.append(rows.max())
+        for edge in (np.array(top), np.array(bottom)):
+            x = np.arange(len(edge))
+            resid = edge - np.polyval(np.polyfit(x, edge, 1), x)
+            assert np.abs(resid).max() <= 1.0
+        # 46 m across the line = 23 cells perpendicular; vertically more.
+        slope = 0.37 / 0.6
+        assert abs(np.median(np.array(bottom) - np.array(top) + 1) - 23 * np.hypot(1, slope)) <= 1.5
+
+    def test_a_runway_end_is_square_and_a_taxiway_end_round(self):
+        from shapely.geometry import box
+        from services.airfield_paint import airfield_geometry
+
+        rw = _line([[0.2, 0.5], [0.8, 0.5]], "runway")
+        tw = _line([[0.2, 0.3], [0.8, 0.3]], "taxiway")
+        g = airfield_geometry([rw], [], self.BBOX, self.N, self.N, 2.0, lambda f: 46.0)
+        # Ends at x = 120 and 480 px: square, nothing beyond.
+        assert g.bounds[0] == pytest.approx(120, abs=0.01) and g.bounds[2] == pytest.approx(480, abs=0.01)
+        assert g.intersection(box(118, 280, 121, 320)).area == pytest.approx(1 * 23, rel=0.05)
+        t = airfield_geometry([tw], [], self.BBOX, self.N, self.N, 2.0, lambda f: 46.0)
+        assert t.bounds[0] < 110
+
+    def test_a_small_grass_island_is_paved_and_an_infield_kept(self):
+        """A taxiway loop round 20 x 20 m of grass (a hole like the two at
+        the owner's runway ends, 487 and 614 m^2) is paved; one round
+        100 x 100 m is an infield, as Arland has, and stays grass."""
+        def loop(x0, y0, side_px):
+            d = side_px / self.N
+            pts = [[x0, y0], [x0 + d, y0], [x0 + d, y0 + d], [x0, y0 + d], [x0, y0]]
+            return _line(pts, "taxiway")
+
+        small = loop(0.2, 0.2, 10 + 10)     # 20 px between centre lines; 10 m wide
+        big = loop(0.5, 0.5, 60)            # 60 px = 120 m between centre lines
+        zone = self._zone([small, big], width_m=10.0)
+        # Row 0 is north: (x, y) = (0.2, 0.2) is row 480, column 120.
+        assert zone[480 - 10, 120 + 10]       # paved
+        assert not zone[300 - 30, 300 + 30]   # grass
+
+    def test_an_apron_is_paved(self):
+        apron = {"type": "Feature", "properties": {"aeroway": "apron"},
+                 "geometry": {"type": "Polygon", "coordinates": [[
+                     [0.1, 0.1], [0.2, 0.1], [0.2, 0.2], [0.1, 0.2], [0.1, 0.1]]]}}
+        zone = self._zone([], [apron])
+        assert zone[510, 90] and int(zone.sum()) == pytest.approx(60 * 60, rel=0.02)
+
+    def test_nothing_to_pave(self):
+        assert not self._zone().any()
+
+
+class TestPavedRunwayInTheMasks:
+    def test_a_diagonal_runway_is_solid_hard_edged_concrete(self, tmp_path):
+        """Through the whole mask generator: a densified diagonal runway is
+        concrete 255 on every cell it covers and 0 off it (#464), and no other
+        surface shows anywhere on it."""
+        from tests.test_surface_mask_generator import _run_and_load
+        from scipy import ndimage
+
+        t = np.linspace(0.0, 1.0, 31)
+        runway = _line([[15.0005 + 0.004 * a, 58.0005 + 0.002 * a] for a in t], "runway", "30")
+        runway["properties"]["aeroway"] = "runway"
+        osm = TestPaint._osm(runway)
+        concrete = _run_and_load(osm, tmp_path, "concrete")
+        assert int((concrete == 255).sum()) > 2000
+        assert set(np.unique(concrete).tolist()) <= {0, 255}
+        paved = concrete == 255
+        core = ndimage.binary_erosion(ndimage.binary_closing(paved, iterations=3), iterations=3)
+        assert int((core & ~paved).sum()) == 0
+        for surface in ("grass", "asphalt", "meadow", "pine_floor"):
+            other = _run_and_load(osm, _fresh(tmp_path / surface), surface)
+            assert int(other[paved].max()) == 0, surface
 
 
 class TestTaxiwayMeetsRunway:

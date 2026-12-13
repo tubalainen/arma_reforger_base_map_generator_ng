@@ -152,18 +152,17 @@ def test_road_owns_its_centreline_outright(masks, span):
 
 def test_road_keeps_its_soft_edge_pixels_too(masks):
     """
-    A road edge pixel is an exact 0.5/0.5 split with whatever the road clears
-    there. Rounded to uint8 one of the two gets 128 and the other 127 (#270);
-    it has to be the road, or the road loses every edge pixel of its footprint
-    to grass by one count.
+    A road edge pixel is shared with whatever the road clears there, by the
+    road's cover of it (#464; an exact 0.5/0.5 split before). Rounded to
+    uint8 a tie gives one of the two 128 and the other 127 (#270); it has to
+    be the road, or the road loses its edge pixels to grass by one count.
     """
     c0, c1 = OPEN[0] + 2, OPEN[1] - 2
-    gravel = masks["gravel"][:, c0:c1]
-    grass = masks["grass"][:, c0:c1]
+    gravel = masks["gravel"][:, c0:c1].astype(int)
+    grass = masks["grass"][:, c0:c1].astype(int)
     edge = (gravel > 0) & (gravel < 255)
     # Presence: the open-ground stretch has soft-edge pixels shared with grass.
     assert edge.sum() >= 2 * (c1 - c0)
     assert (grass[edge] > 0).all()
-    assert (gravel[edge] >= grass[edge]).all(), (
-        f"grass outweighs the road on {int((gravel[edge] < grass[edge]).sum())} edge pixels"
-    )
+    assert (gravel[edge] + grass[edge] == 255).all()
+    assert not ((grass[edge] - gravel[edge]) == 1).any(), "the road lost a tie to grass"

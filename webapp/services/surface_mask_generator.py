@@ -80,7 +80,10 @@ from services.road_processor import (
     classify_road_features, feature_built_width_m, is_road_tunnel,
 )
 from services.utils.parallel import parallel_gaussian_filter, parallel_edt
-from services.utils.rasterize import rasterize_lines_per_feature_width
+from services.airfield_paint import airfield_zone
+from services.utils.rasterize import (
+    rasterize_lines_coverage, rasterize_lines_per_feature_width,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -89,23 +92,51 @@ logger = logging.getLogger(__name__)
 # Soft edge utilities
 # ---------------------------------------------------------------------------
 
-def split_airfield_concrete(
-    mask_arrays: dict[str, np.ndarray], airfield_binary: np.ndarray,
+def stamp_airfield_concrete(
+    mask_arrays: dict[str, np.ndarray], zone: np.ndarray,
+    keep_asphalt: np.ndarray | None = None,
     fade_px: int = ROAD_PAINT_FADE_PX,
 ) -> np.ndarray:
-    """Move the asphalt paint of the airfield (#425) to its own mask and
-    return it: every asphalt weight on ``airfield_binary``, or within the
-    road paint's ``fade_px`` of it, becomes concrete and leaves the asphalt
-    mask. The masks still sum to what they did on every pixel. A map
-    without an airfield gets an empty concrete mask and the same asphalt.
+    """Pave the airfield (#425, #464) and return its concrete mask: every
+    cell of ``zone`` (services.airfield_paint.airfield_zone) is concrete at
+    full weight and every other mask is cleared there, so no grass, land
+    cover or block merge shows through. Hard-edged, as on Arland: no cell is
+    part concrete.
+
+    The road paint faded the airfield out over ``fade_px`` cells beyond it;
+    that asphalt is given back to the strongest other surface on its cell
+    (grass where there is none), so the edge is not a ring of the project's
+    default surface. Asphalt that a road or a yard paints there
+    (``keep_asphalt``) stays. The masks still sum to what they did on every
+    cell outside the airfield. A map without an airfield gets an empty
+    concrete mask and the same masks.
     """
-    asphalt = mask_arrays["asphalt"]
-    zone = airfield_binary.astype(bool)
-    if fade_px > 0 and zone.any():
-        zone = ndimage.binary_dilation(zone, iterations=fade_px)
-    concrete = np.where(zone, asphalt, 0).astype(asphalt.dtype)
-    mask_arrays["asphalt"] = np.where(zone, 0, asphalt).astype(asphalt.dtype)
-    return concrete
+    zone = zone.astype(bool)
+    shape = next(iter(mask_arrays.values())).shape
+    if not zone.any():
+        return np.zeros(shape, dtype=np.uint8)
+    for name in mask_arrays:
+        mask_arrays[name] = np.where(zone, 0, mask_arrays[name]).astype(np.uint8)
+    if fade_px > 0:
+        ring = ndimage.binary_dilation(zone, iterations=fade_px) & ~zone
+        if keep_asphalt is not None:
+            ring &= ~keep_asphalt.astype(bool)
+        asphalt = mask_arrays["asphalt"]
+        give = np.where(ring, asphalt, 0).astype(np.int32)
+        if give.any():
+            others = [n for n in mask_arrays if n != "asphalt"]
+            stack = np.stack([mask_arrays[n] for n in others])
+            best = stack.argmax(axis=0)
+            best = np.where(stack.max(axis=0) > 0, best, others.index("grass"))
+            ys, xs = np.nonzero(give)
+            for i, name in enumerate(others):
+                sel = best[ys, xs] == i
+                if sel.any():
+                    m = mask_arrays[name].astype(np.int32)
+                    m[ys[sel], xs[sel]] += give[ys[sel], xs[sel]]
+                    mask_arrays[name] = np.clip(m, 0, 255).astype(np.uint8)
+            mask_arrays["asphalt"] = np.where(ring, 0, asphalt).astype(np.uint8)
+    return np.where(zone, 255, 0).astype(np.uint8)
 
 
 def road_paint_mask(
@@ -396,6 +427,23 @@ def check_block_saturation(
     }
 
 
+# How far outside a road's built edge its paint's 50 % edge runs (#464, the
+# owner's choice 2026-12-13): the paint reaches full weight at about the edge
+# of the road mesh, so no grass grows through it, and fades over one cell
+# beyond.
+ROAD_PAINT_MARGIN_M = 0.5
+# A road or trail narrower than a mask cell still gets full weight down its
+# middle (owner, 2026-12-13): its paint edge stays at least one cell from the
+# centre line, which is what full weight on every cross-section takes.
+ROAD_PAINT_MIN_EDGE_CELLS = 1.0
+
+# Surfaces the block merge never takes out of a block (#464): the airfield's
+# concrete is the ground under the runway decal, and grass through it reads as
+# a hole in the runway. Its cells hold nothing else, so a block over the limit
+# drops one of the surfaces beside it instead.
+MERGE_PROTECTED_SURFACES = ("concrete",)
+
+
 def auto_merge_violations(
     masks: dict[str, np.ndarray],
     block_size: int = BLOCK_FACE_SIZE,
@@ -408,7 +456,8 @@ def auto_merge_violations(
     Auto-merge surfaces in blocks that exceed the 5-surface limit.
 
     In each violating block, the surface with the lowest maximum coverage
-    is merged into the default surface.
+    is merged into the default surface; never one of
+    ``MERGE_PROTECTED_SURFACES``.
 
     Args:
         masks: Dict mapping surface name to uint8 mask array.
@@ -444,7 +493,7 @@ def auto_merge_violations(
         min_surface = None
 
         for name in detail["surface_names"]:
-            if name == default_surface:
+            if name == default_surface or name in MERGE_PROTECTED_SURFACES:
                 continue
             if block_max is not None and name in order:
                 max_val = int(
@@ -1175,37 +1224,34 @@ def generate_surface_masks(
         # the road. A narrow asphalt road is now built at its own width.
         return half_width_px(feature_built_width_m(feature), cell_size_m)
 
-    asphalt_binary = rasterize_lines_per_feature_width(
+    # The asphalt roads. The airfield is added to the paint below as one solid
+    # shape, not drawn line by line with them (#464).
+    asphalt_roads_binary = rasterize_lines_per_feature_width(
         roads_collection,
         width=w,
         height=h,
         bbox_wgs84=bounds,
         buffer_px_fn=_feature_buffer_px,
-        # #390: a runway or taxiway is paved like a road; #425 repaints its
-        # share as concrete below (airfield_binary).
-        filter_fn=lambda f: _road_surface(f) in ("asphalt", "concrete"),
+        filter_fn=lambda f: _road_surface(f) == "asphalt",
     ).astype(bool)
     # #425: the airfield's paved ground, runways and taxiways at their built
     # width and the aprons. The runway decal (RunwayConcrete_01, AlphaBlend,
     # ~38 % opacity) is drawn over the terrain, so the terrain under it must
     # be concrete: Arland lays all 21 of its 20/40 m runway and taxiway pieces
     # on Concrete_02 at their own width, Everon its runway on Concrete_01.
-    airfield_binary = rasterize_lines_per_feature_width(
-        roads_collection,
-        width=w,
-        height=h,
-        bbox_wgs84=bounds,
-        buffer_px_fn=_feature_buffer_px,
-        filter_fn=lambda f: _road_surface(f) == "concrete",
-    ).astype(bool)
-    # #425: the aprons (services.aeroways.apron_features), the paved ground
-    # where aircraft stand, painted like the runways that end on them.
+    # #464: built as geometry (services.airfield_paint) so it is solid and
+    # straight-edged; it is painted concrete over everything after rounding.
     aprons = osm_data.get("aprons")
-    if aprons and aprons.get("features"):
-        apron_binary = _rasterize_polygons(aprons, bounds, w, h)
-        asphalt_binary = asphalt_binary | apron_binary
-        airfield_binary = airfield_binary | apron_binary
-        logger.info(f"Aprons: {int(apron_binary.sum())} px painted as concrete")
+    airfield_binary = airfield_zone(
+        [f for f in roads_collection.get("features", []) if _road_surface(f) == "concrete"],
+        (aprons or {}).get("features") or [],
+        bounds, w, h, cell_size_m, feature_built_width_m,
+    )
+    if airfield_binary.any():
+        logger.info(f"Airfield: {int(airfield_binary.sum())} px paved as concrete")
+    # #390: a runway or taxiway is paved like a road (the road bed, the verge,
+    # the land cover cleared under it).
+    asphalt_binary = asphalt_roads_binary | airfield_binary
 
     gravel_binary = rasterize_lines_per_feature_width(
         roads_collection,
@@ -1225,6 +1271,25 @@ def generate_surface_masks(
         filter_fn=lambda f: _road_surface(f) == "dirt",
     ).astype(bool)
 
+    # #464: the road paint itself is each road's exact cover, its 50 % edge
+    # ROAD_PAINT_MARGIN_M outside the built edge (owner, 2026-12-13), straight
+    # at any angle. The binaries above still mark where a road is (the verge,
+    # the field margin, the ballast...); they stepped by a cell and drew a
+    # 6 m road 6 to 8.25 m wide depending on its angle.
+    def _road_cover(surface: str) -> np.ndarray:
+        return rasterize_lines_coverage(
+            roads_collection, width=w, height=h, bbox_wgs84=bounds,
+            half_width_px_fn=lambda f: feature_built_width_m(f) / 2.0 / cell_size_m,
+            margin_px=ROAD_PAINT_MARGIN_M / cell_size_m,
+            min_edge_px=ROAD_PAINT_MIN_EDGE_CELLS,
+            filter_fn=lambda f: _road_surface(f) == surface,
+        )
+
+    asphalt_cover = _road_cover("asphalt")
+    gravel_cover = _road_cover("gravel")
+    dirt_cover = _road_cover("dirt")
+    gravel_line_binary = np.zeros_like(gravel_binary)
+
     # #355: the ballast on top of a track bed, painted as gravel
     # (Pebbles_01.emat), the width of the bed's top. Not on a bridge, in a
     # tunnel or on an old bed, and not where a road is: at a level crossing
@@ -1243,9 +1308,8 @@ def generate_surface_masks(
                 bed_width_m(f.get("properties") or {}), cell_size_m,
             ),
         ).astype(bool)
-        gravel_binary = gravel_binary | (
-            ballast_binary & ~asphalt_binary & ~dirt_roads_binary
-        )
+        gravel_line_binary = ballast_binary & ~asphalt_binary & ~dirt_roads_binary
+        gravel_binary = gravel_binary | gravel_line_binary
         logger.info(f"Railway ballast: {int(ballast_binary.sum())} pixels painted as gravel")
 
     # #430: a field stops short of the forest and the road, and the strip
@@ -1383,7 +1447,9 @@ def generate_surface_masks(
         return pine
 
     def _compute_asphalt():
-        return road_paint_mask(asphalt_binary)
+        # The airfield at full weight; services.airfield_paint shapes it and
+        # stamp_airfield_concrete paints it concrete after rounding.
+        return np.maximum(asphalt_cover, airfield_binary.astype(np.float32))
 
     def _compute_gravel():
         """Gravel/unpaved roads.
@@ -1393,7 +1459,8 @@ def generate_surface_masks(
         80/20 blend with grass on its own centreline. The soft edge is
         soft_edge_mask's job.
         """
-        return road_paint_mask(gravel_binary)
+        # The railway ballast is still drawn as lines (#355).
+        return np.maximum(gravel_cover, road_paint_mask(gravel_line_binary))
 
     def _compute_crop():
         """Agricultural land: farmland polygons (farmland, farmyard, allotments, orchard)."""
@@ -1407,9 +1474,7 @@ def generate_surface_masks(
 
     def _compute_dirt():
         """Dirt roads and paths only (farmland is now classified as crop)."""
-        if np.any(dirt_roads_binary):
-            return road_paint_mask(dirt_roads_binary)
-        return np.zeros((h, w), dtype=np.float32)
+        return dirt_cover
 
     def _compute_sand():
         """Sandy shoreline transition zone around water polygons.
@@ -1698,7 +1763,13 @@ def generate_surface_masks(
         tie_order, quantize_masks_to_uint8([mask_floats[n] for n in tie_order]),
     ))
     mask_arrays = {name: rounded[name] for name in mask_floats}
-    mask_arrays["concrete"] = split_airfield_concrete(mask_arrays, airfield_binary)
+    mask_arrays["concrete"] = stamp_airfield_concrete(
+        mask_arrays, airfield_binary,
+        keep_asphalt=(
+            (asphalt_cover > 0) | (yard_asphalt_float > 0)
+            if airfield_binary.any() else None
+        ),
+    )
 
     # =========================================================================
     # Step 6: Block saturation check and auto-merge

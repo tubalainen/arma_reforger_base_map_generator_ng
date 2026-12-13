@@ -331,10 +331,13 @@ def test_no_lawn_on_the_water(scene):
 
 def test_a_road_through_a_lawn_keeps_its_surface(scene, bare):
     lawn_zone = _distance_to_box(scene, 9) < lawn_reach_m(_by_id(scene, 9)) - CELL
-    road = (_mask(bare, "dirt") >= 250) & lawn_zone
+    # #464: a road's paint is its cover, so a narrow track is full weight
+    # on few cells; what is checked is that the lawn takes none of it.
+    road = (_mask(bare, "dirt") >= 128) & lawn_zone
     assert road.sum() > 10
-    assert (_mask(scene, "dirt")[road] >= 250).all()
-    assert (_mask(scene, "lawn")[road] == 0).all()
+    assert (_mask(scene, "dirt")[road] == _mask(bare, "dirt")[road]).all()
+    full = (_mask(bare, "dirt") == 255) & lawn_zone
+    assert full.sum() > 0 and (_mask(scene, "lawn")[full] == 0).all()
     # Beside the road, the lawn.
     assert ((_mask(scene, "lawn") >= 250) & lawn_zone).sum() > 20
 
@@ -343,9 +346,13 @@ def test_the_shop_yard_is_asphalt_and_its_road_stays_gravel(scene, bare):
     dist = _distance_to_box(scene, 2)
     yard = dist < 10.0 - CELL
     gravel = _mask(scene, "gravel") >= 250
-    assert (gravel & yard).sum() > 10                       # the road crosses the yard
+    road = _mask(bare, "gravel") >= 128
+    assert (road & yard).sum() > 10                         # the road crosses the yard
+    # The yard takes none of the road's weight (#464: by cover, not >= 250).
+    assert (_mask(scene, "gravel")[yard] == _mask(bare, "gravel")[yard]).all()
     assert (_mask(scene, "asphalt")[yard & ~gravel & (_mask(bare, "gravel") == 0)] >= 250).all()
-    assert (_mask(scene, "asphalt")[gravel & yard] == 0).all()
+    full = _mask(scene, "gravel") == 255
+    assert (full & yard).sum() > 0 and (_mask(scene, "asphalt")[full & yard] == 0).all()
     assert np.array_equal(_mask(scene, "gravel") >= 250, _mask(bare, "gravel") >= 250)
     assert (_mask(scene, "asphalt")[dist > 10.0 + YARD_EDGE_M + CELL] == 0).all()
 
