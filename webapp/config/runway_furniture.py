@@ -48,16 +48,27 @@ RUNWAY_FURNITURE: dict[str, FurniturePrefab] = {
     "threshold_light": FurniturePrefab(_LIGHT + "LightRunway_01_green_red.et", "C1873CADC253F79B",
                                        "StaticModelEntity", 0.376, 0.376),
 }
-# Digits 0-9: about 3 x 9 m, long along local Z.
-_DIGIT_GUIDS = (
-    "B716516F961C0FF7", "528A1D969AF9989C", "3EDE2976263D17B2", "DB42658F2AD880D9",
-    "E67640B75FB409EE", "03EA0C4E53519E85", "6FBE38AEEF9511AB", "8A227457E37086C0",
-    "15D672DE054C03C5", "F04A3E2709A994AE",
+# Digits 0-9: (GUID, X, Z) measured, about 3 x 9 m, long along local Z.
+_DIGITS = (
+    ("B716516F961C0FF7", 3.075, 9.077),
+    ("528A1D969AF9989C", 1.171, 9.070),
+    ("3EDE2976263D17B2", 3.076, 9.079),
+    ("DB42658F2AD880D9", 3.072, 9.087),
+    ("E67640B75FB409EE", 4.345, 9.071),
+    ("03EA0C4E53519E85", 3.072, 9.086),
+    ("6FBE38AEEF9511AB", 3.072, 9.043),
+    ("8A227457E37086C0", 3.533, 9.067),
+    ("15D672DE054C03C5", 3.082, 9.084),
+    ("F04A3E2709A994AE", 3.071, 9.042),
 )
 RUNWAY_DIGITS: tuple[FurniturePrefab, ...] = tuple(
-    FurniturePrefab(_MARK + f"Runway_Num{d}.et", guid, "GenericEntity", 3.1, 9.1)
-    for d, guid in enumerate(_DIGIT_GUIDS)
+    FurniturePrefab(_MARK + f"Runway_Num{d}.et", guid, "GenericEntity", x, z)
+    for d, (guid, x, z) in enumerate(_DIGITS)
 )
+# The number painted is the runway's own when OSM gives it (ref "08/26",
+# a suffix L/C/R dropped: the base game has no letter decals) and it agrees
+# with the heading within this many tens of degrees; otherwise the heading's.
+RUNWAY_REF_TOLERANCE = 3
 
 # Height above the built ground (metres): vanilla's.
 RUNWAY_DECAL_LIFT_M = 0.01
@@ -77,6 +88,9 @@ RUNWAY_KEYS_ACROSS_SHARE = 0.47
 RUNWAY_EDGE_LIGHT_OUTSIDE_M = 0.5
 RUNWAY_THRESHOLD_LIGHT_INSIDE_M = 2.0
 RUNWAY_DIGIT_ACROSS_M = 2.5
+# The piano keys are a pair from this built width up (Everon's 40 m runway
+# carries a pair, overlapping), one in the middle below it.
+RUNWAY_KEYS_PAIR_MIN_WIDTH_M = 36.0
 # A runway shorter than this gets edge lights only: no keys, digits or dashes.
 RUNWAY_MARKED_MIN_LENGTH_M = 300.0
 # An end this close to the terrain's edge was cut by it: no threshold there.

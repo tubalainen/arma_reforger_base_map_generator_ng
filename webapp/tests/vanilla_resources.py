@@ -256,6 +256,13 @@ def collect_config_references() -> dict[str, str | None]:
     for prefab in stones.STONE_PREFABS.values():
         add(prefab.path, prefab.guid)
 
+    # #425: runway markings and lights.
+    from config import runway_furniture
+
+    for piece in (*runway_furniture.RUNWAY_FURNITURE.values(),
+                  *runway_furniture.RUNWAY_DIGITS):
+        add(piece.path, piece.guid)
+
     # Forest generators (#308): every catalogued file with its GUID, and
     # every path a forest type maps to, which must be one of them.
     for path, guid in forests.FOREST_PREFAB_GUIDS.items():

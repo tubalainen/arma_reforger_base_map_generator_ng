@@ -967,6 +967,14 @@ class EnfusionProjectGenerator:
                 layers_dir / "landmarks.layer", landmarks_layer,
             )
 
+        # #425: airfield.layer exists only when a runway gets its markings
+        # and lights; it reads the runways the roads layer wrote.
+        airfield_layer = self._generate_airfield_layer()
+        if airfield_layer is not None:
+            files["airfield.layer"] = self._write_file(
+                layers_dir / "airfield.layer", airfield_layer,
+            )
+
         # #422: stones.layer exists only when a stone is placed. Written
         # before the trees, which keep off the large ones.
         stones_layer = self._generate_stones_layer()
@@ -3244,6 +3252,48 @@ class EnfusionProjectGenerator:
         self.trees_kept_off_stones += int((~ok).sum())
         return PlantedForest(*(getattr(trees, f)[ok] for f in (
             "kind", "x", "y", "z", "pitch", "yaw", "roll", "scale")))
+
+    def _generate_airfield_layer(self) -> Optional[str]:
+        """Runway markings and lights (#425, services.runway_furniture):
+        threshold lights, piano keys, the designator, the centre line and
+        the edge lights, on every runway roads.layer wrote, as the base
+        game's runways carry them. ``None`` when no runway is written."""
+        self.airfield_counts = {}
+        runways = [
+            (points, float(road.get("built_width_m") or road.get("width_m") or 40.0),
+             road.get("runway_ref"))
+            for road, points in getattr(self, "_road_lines_written", [])
+            if road.get("highway_type") == "runway"
+        ]
+        if not runways:
+            return None
+        from services.runway_furniture import furniture_entities, plan_runway_furniture
+
+        try:
+            items, stats = plan_runway_furniture(
+                runways, (self.terrain_width, self.terrain_depth),
+            )
+            entities = furniture_entities(items, self._built_ground()[0])
+        except Exception:  # noqa: BLE001 - a map without them is still a map
+            logger.warning("Runway markings and lights were not placed", exc_info=True)
+            self.airfield_counts = {"failed": 1}
+            return None
+        self.airfield_counts = stats
+        if not entities:
+            return None
+        lines = [
+            "// Airfield layer: runway markings and lights (issue #425,",
+            "// services/runway_furniture.py, config/runway_furniture.py),",
+            "// laid as the base game's own runways carry them.",
+        ]
+        for ent in entities:
+            item = ent["item"]
+            lines.append(self._render_prefab_instance(
+                cls=item.cls, guid=item.guid, path=item.path, coords=ent["coords"],
+                inline_comment=item.kind,
+                extra_lines=[f" angles 0 {item.yaw:.2f} 0"] if round(item.yaw, 2) else None,
+            ).rstrip("\n"))
+        return "\n".join(lines) + "\n"
 
     def _generate_railways_layer(self) -> Optional[str]:
         """Rail Enfusion Redux track along the OSM main lines (#355 step 2,

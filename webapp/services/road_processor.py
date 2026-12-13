@@ -625,6 +625,9 @@ def process_roads(
             # sign on any of them finds the road's built width (#323).
             "osm_ids": props.get("osm_ids") or None,
             "name": props.get("name", ""),
+            # A runway's designator ("08/26"), for its markings (#425). Kept
+            # apart from "ref": the entity namer would rename numbered roads.
+            "runway_ref": props.get("ref", "") if props.get("aeroway") == "runway" else "",
             "highway_type": highway_type,
             "surface": surface,
             "width_m": width,

@@ -2991,6 +2991,18 @@ async def _run_pipeline(job: MapGenerationJob):
         landmarks_message = landmarks_log(metadata["landmarks"])
         if landmarks_message:
             job.add_log(landmarks_message, "success")
+        # #425: the runway markings and lights laid.
+        airfield = dict(getattr(enfusion_gen, "airfield_counts", None) or {})
+        if airfield:
+            metadata["airfield"] = airfield
+            if airfield.get("runways"):
+                job.add_log(
+                    f"Runway furniture: {airfield.get('threshold', 0)} threshold(s) with "
+                    f"keys and numbers, {airfield.get('dash', 0)} centre-line dashes, "
+                    f"{airfield.get('edge_light', 0) + airfield.get('threshold_light', 0)} lights "
+                    f"on {airfield['runways']} runway(s)",
+                    "success",
+                )
         # #361: the power lines written, or why none were.
         metadata["powerlines"] = powerlines_block(osm_data, job, enfusion_gen)
         power_ok, power_warn = power_lines_log(metadata["powerlines"])
