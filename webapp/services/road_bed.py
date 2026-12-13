@@ -1167,6 +1167,15 @@ def _rail_stats(rails, roads, cells, before, after) -> dict:
     }
 
 
+def reshaped_ground(before: np.ndarray, after: np.ndarray) -> np.ndarray:
+    """The cells the bed step moved by more than ``ROAD_BED_RESHAPED_MIN_M``:
+    the bed, its shoulders, the ditches and the fills (#434). The surface
+    masks paint no slope rock there; these are earthworks, not cliffs."""
+    from config.roads import ROAD_BED_RESHAPED_MIN_M
+
+    return np.abs(np.asarray(after) - np.asarray(before)) > ROAD_BED_RESHAPED_MIN_M
+
+
 def build_road_bed(
     elevation: np.ndarray,
     road_features: Optional[dict],
