@@ -29,6 +29,8 @@ from config.roads import (
     ROAD_ASPHALT_MAIN_PREFAB,
     ROAD_ASPHALT_MINOR_PREFAB,
     ROAD_CLIP_MARGIN_M,
+    ROAD_LANES_SHOULDER_M,
+    ROAD_TAGGED_WIDTH_FLOOR_M,
     ROAD_PREFAB_BY_CLASS,
     road_built_width_m,
     road_width_for,
@@ -137,11 +139,18 @@ def infer_road_width(
     osm_lanes: str,
     surface: str,
 ) -> float:
-    """Infer road width in meters."""
+    """Infer road width in meters.
+
+    A ``width`` tag wins, then ``lanes``, then the class default. A width from
+    ``lanes`` gets the class's shoulder allowance, and a width from either tag
+    is held at the class's floor (#426), so ``lanes=1`` on a main road builds
+    a lane with shoulders, not a 3.5 m strip.
+    """
+    floor = ROAD_TAGGED_WIDTH_FLOOR_M.get(highway_type, 0.0)
     # Use explicit width if available
     if osm_width:
         try:
-            return float(osm_width.replace("m", "").strip())
+            return max(floor, float(osm_width.replace("m", "").strip()))
         except ValueError:
             pass
 
@@ -150,7 +159,8 @@ def infer_road_width(
         try:
             lanes = int(osm_lanes)
             lane_width = 3.5 if surface == "asphalt" else 2.5
-            return lanes * lane_width
+            shoulder = ROAD_LANES_SHOULDER_M.get(highway_type, 0.0)
+            return max(floor, lanes * lane_width + shoulder)
         except ValueError:
             pass
 

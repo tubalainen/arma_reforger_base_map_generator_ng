@@ -310,6 +310,36 @@ OSM_ROAD_TAGS: dict[str, dict] = {
     "bridleway":     {"width": 2,   "surface": "dirt",        "enfusion_prefab": "RG_TrailDirt_01"},
 }
 
+# --- Widths read from a `lanes` or `width` tag (#426) -------------------------
+#
+# A width from `lanes` is the lanes alone (`lanes x 3.5` on asphalt). A main
+# road's carriageway also has shoulders: Trafikverket's 2+1 example section is
+# 0.75 shoulder + 3.25 + 3.25 + 1.5 median + 3.5 + 0.75 shoulder (13.0 m), so
+# its one-lane side is 0.75 + 3.5 + 0.75 = 5.0 m. Before #426 that side was
+# built 3.5 m (road 61 north of Karlstad: 17 splines, 5.5 km). The owner's
+# numbers, 2026-12-13: 0.75 m per side, more on a motorway's own carriageway
+# (its outer shoulder is wide). Applied to every such way, one-way or not.
+ROAD_LANES_SHOULDER_M: dict[str, float] = {
+    "motorway": 3.0,
+    "motorway_link": 1.5,
+    "trunk": 1.5,
+    "trunk_link": 1.5,
+    "primary": 1.5,
+    "primary_link": 1.5,
+}
+# No tag makes a road narrower than this (owner, 2026-12-13). Main roads: the
+# one-lane side above. Secondary and tertiary: the vanilla forest road
+# (RG_Road_Forest_01 and RG_Road_Dirt_02 are built 4.5 m on Everon and
+# Arland), so a `lanes=1` tag cannot make one narrower than a forest road.
+# Lower classes keep the asphalt minimum, ROAD_WIDTH_OVERRIDE_MIN_M.
+ROAD_TAGGED_WIDTH_FLOOR_M: dict[str, float] = {
+    "motorway": 5.0, "motorway_link": 5.0,
+    "trunk": 5.0, "trunk_link": 5.0,
+    "primary": 5.0, "primary_link": 5.0,
+    "secondary": 4.5, "secondary_link": 4.5,
+    "tertiary": 4.5, "tertiary_link": 4.5,
+}
+
 # Derived dicts for backward compatibility with road_processor.
 ROAD_DEFAULT_WIDTH: dict[str, dict[str, float]] = {
     k: {"width": v["width"]} for k, v in OSM_ROAD_TAGS.items()
