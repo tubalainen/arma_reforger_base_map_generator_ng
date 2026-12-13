@@ -88,6 +88,14 @@ LANDMARK_PREFABS: dict[str, LandmarkPrefab] = {
         cls="SCR_IndestructibleEnvironmentalEntity", size_x=3.597,
         size_z=3.324, height=2.324, centre_x=-0.128, centre_z=-0.121,
         relative_y=True),
+    # #424: an airfield control tower mapped as a point (aeroway=tower, or
+    # man_made=tower + service=aircraft_control). The Workbench probe,
+    # 2026-12-13: mins (-8.520, -4.865, -5.896), maxs (10.287, 24.073, 11.102).
+    "ControlTower_01": LandmarkPrefab(
+        path="Prefabs/Structures/Airport/ControlTower_01/ControlTower_01.et",
+        guid="9CEC8BB63429FF28", cls="SCR_DestructibleBuildingEntity",
+        size_x=18.807, size_z=16.998, height=24.073, centre_x=0.884,
+        centre_z=2.603, relative_y=True),
 }
 
 # A mast or communication tower by its `height` tag: the shortest
@@ -119,9 +127,9 @@ LANDMARK_SKIPPED: dict[str, str] = {
     "man_made=chimney|silo|storage_tank": "usually part of a building",
     "man_made=antenna": "rare (one per map); not in this step",
     "man_made=tower (other tower:type)": "no base-game match",
-    "aeroway=apron": "an area; no object, only paint, not in this step",
-    "aeroway=helipad|hangar|terminal|windsock|…": "not in this step; hangars "
-                                                  "and terminals are buildings",
+    "aeroway=apron": "an area: painted as paved ground (#425), no object",
+    "aeroway=helipad|windsock|…": "not in this step; hangars and terminals are "
+                                  "buildings, a control tower point is placed (#424)",
     "aeroway=runway|taxiway (unpaved)": "the base game has concrete runways "
                                         "only; a grass strip is not drawn",
     "aeroway=runway|taxiway (area=yes)": "an outline, not a centre line",

@@ -783,6 +783,37 @@ for _path, (_guid, _size, _centre, _foundation) in _HALL_ROWS.items():
     BUILDING_PREFAB_FOUNDATION_M[_path] = _foundation
 del _path, _guid, _size, _centre, _foundation
 
+
+# ---------------------------------------------------------------------------
+# Airfields (issue #424)
+# ---------------------------------------------------------------------------
+# Hangars, terminals and control towers were barns and houses. The owner's
+# choices 2026-12-13: a hangar is the base game's Hangar_01, a big one a row
+# of them; the terminal is ControlTower_01 (the base game has no terminal),
+# and without a tower mapped of its own the largest terminal of each
+# aerodrome stands as the tower (services.aeroways.mark_airfield_buildings);
+# a mapped control tower is ControlTower_01 too.
+#
+# Provenance: GUIDs from the game's resourceDatabase.rdb; class, RELATIVE_Y,
+# box, box centre and foundation from the Workbench prefab probe of
+# 2026-12-13, control House_Village_E_1I01 reproduced (raw rows:
+# tests/fixtures/airfield_buildings_424_measured.jsonl). Hangar_01's box is
+# also the one a census of Everon and Arland read off the placed hangars.
+_HANGAR = "Prefabs/Structures/Airport/Hangar_01/Hangar_01.et"
+_CONTROL_TOWER = "Prefabs/Structures/Airport/ControlTower_01/ControlTower_01.et"
+_AIRFIELD_ROWS: dict[str, tuple[str, tuple[float, float], tuple[float, float], float]] = {
+    _HANGAR: ("CEB1F71D46592F3C", (44.4, 38.3), (0.01, 3.75), 3.35),
+    _CONTROL_TOWER: ("9CEC8BB63429FF28", (18.8, 17.0), (0.88, 2.60), 4.87),
+}
+for _path, (_guid, _size, _centre, _foundation) in _AIRFIELD_ROWS.items():
+    BUILDING_PREFAB_GUIDS[_path] = _guid
+    BUILDING_PREFAB_CLASS[_path] = "SCR_DestructibleBuildingEntity"  # measured
+    BUILDING_PREFAB_RELATIVE_Y[_path] = True                         # measured
+    BUILDING_PREFAB_FOOTPRINT_M[_path] = _size
+    BUILDING_PREFAB_CENTRE_M[_path] = _centre
+    BUILDING_PREFAB_FOUNDATION_M[_path] = _foundation
+del _path, _guid, _size, _centre, _foundation
+
 KNOWN_BUILDING_PREFABS["Building_Hall"] = _GYM
 # Not a size ladder: all three box at 790-1030 m², so a hall is the stock
 # member closest in shape (long and short side), the factory hall included.
@@ -792,6 +823,34 @@ BUILDING_SHAPE_STOCK: dict[str, tuple[str, ...]] = {"Building_Hall": BUILDING_HA
 BUILDING_SMALL_PUBLIC_CATEGORIES = BUILDING_SMALL_PUBLIC_CATEGORIES | {"Building_Hall"}
 BUILDING_TYPE_CATEGORY["sports_hall"] = "Building_Hall"
 BUILDING_TYPE_CATEGORY["sports_centre"] = "Building_Hall"
+
+
+KNOWN_BUILDING_PREFABS["Building_Hangar"] = _HANGAR
+KNOWN_BUILDING_PREFABS["Building_Terminal"] = _CONTROL_TOWER
+KNOWN_BUILDING_PREFABS["Building_ControlTower"] = _CONTROL_TOWER
+BUILDING_TYPE_CATEGORY["hangar"] = "Building_Hangar"
+BUILDING_TYPE_CATEGORY["terminal"] = "Building_Terminal"
+BUILDING_TYPE_CATEGORY["control_tower"] = "Building_ControlTower"
+# A hangar under half Hangar_01's box is a small private one: the generic
+# ladder (a garage, a barn) suits it better than a 44 m hall.
+BUILDING_SMALL_PUBLIC_CATEGORIES = BUILDING_SMALL_PUBLIC_CATEGORIES | {"Building_Hangar"}
+
+
+def hangar_row(box_long: float, box_short: float) -> tuple[int, bool]:
+    """``(n, x_along)``: how many Hangar_01 side by side fill a hangar box
+    ``box_long`` x ``box_short`` metres, and whether each lies with its own
+    X (44.4 m) along the row (else its Z, 38.3 m). The owner's choice
+    2026-12-13: a big hangar is a row of them. Of the two ways to lay them,
+    the one whose single hangar is closest in shape to the box's share."""
+    width, depth = BUILDING_PREFAB_FOOTPRINT_M[_HANGAR]
+    best = None
+    for along, across, x_along in ((width, depth, True), (depth, width, False)):
+        n = max(1, round(float(box_long) / along))
+        error = (abs(math.log(float(box_long) / n / along))
+                 + abs(math.log(max(float(box_short), 1e-6) / across)))
+        if best is None or error < best[0]:
+            best = (error, n, x_along)
+    return best[1], best[2]
 
 
 # ---------------------------------------------------------------------------

@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class LandmarkSpot:
-    kind: str          # "tower" or "stone"
+    kind: str          # "tower", "stone" or "control_tower" (#424)
     prefab: str        # a key of LANDMARK_PREFABS
     osm_id: int
     osm_type: str
@@ -69,6 +69,10 @@ def landmark_kind(props: dict) -> tuple[Optional[str], str]:
     if props.get("building"):
         return None, "building"
     man_made = props.get("man_made") or ""
+    # #424: an airfield control tower.
+    if (props.get("aeroway") or "") == "tower" or (
+            man_made == "tower" and (props.get("service") or "") == "aircraft_control"):
+        return "control_tower", ""
     if man_made == "mast":
         return "tower", ""
     if man_made == "tower":
@@ -118,7 +122,9 @@ def plan_landmarks(
             count("off_terrain")
             continue
         osm_id = int(props.get("osm_id") or 0)
-        if kind == "tower":
+        if kind == "control_tower":
+            prefab = "ControlTower_01"
+        elif kind == "tower":
             prefab = tower_prefab(props.get("height"))
         else:
             prefab = LANDMARK_STONES[osm_id % len(LANDMARK_STONES)]
