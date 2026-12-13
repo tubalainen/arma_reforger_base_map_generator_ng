@@ -40,7 +40,14 @@ from config.enfusion import (
     SURFACE_MATERIAL_MAP,
     SURFACE_IMPORT_ORDER,
 )
-from services.heightmap_generator import rasterize_features_to_mask
+from config.lakes import LAKE_SHORE_BLEND_PX
+from services.heightmap_generator import (
+    FLOW_BANK_PX,
+    STANDING_WATER_TAGS,
+    _rasterize_flowing_area_mask,
+    _rasterize_river_mask,
+    rasterize_features_to_mask,
+)
 from config.roads import ROAD_PAINT_FADE_PX, ROAD_SURFACE_PROP
 from services.road_bridges import is_deck_bridge
 from services.road_bed import half_width_px
@@ -631,6 +638,43 @@ def _wetland_polygons(water: dict | None, kept_open_only: bool = False) -> dict:
     }
 
 
+def carved_water_banks(
+    water: dict | None,
+    bounds: tuple[float, float, float, float],
+    width: int,
+    height: int,
+    cell_size_m: float,
+) -> np.ndarray:
+    """The ground the water levelling carved, with its banks (#411).
+
+    The heightmap step lowers every lake, pond, reservoir and wetland polygon
+    into a bowl and blends ``LAKE_SHORE_BLEND_PX`` of land beyond it toward
+    the water surface; it cuts rivers and streams with a bank of
+    ``FLOW_BANK_PX``. Those walls are 25-58 degrees on flat farmland, steep
+    enough for the slope-rock rule, and they are the pipeline's own work, not
+    a cliff. The same polygons and lines as the heightmap step, widened by
+    the wider of the two banks plus one pixel for the half-pixel offset
+    between the heightmap's vertices and the masks' faces.
+    """
+    water = water or {"type": "FeatureCollection", "features": []}
+    if not water.get("features"):
+        return np.zeros((height, width), dtype=bool)
+    carved = (
+        rasterize_features_to_mask(
+            water, width, height, bounds, filter_tags=STANDING_WATER_TAGS,
+        ).astype(bool)
+        | rasterize_features_to_mask(
+            water, width, height, bounds, filter_tags={"water_type": ["wetland"]},
+        ).astype(bool)
+        | _rasterize_flowing_area_mask(water, width, height, bounds)
+        | _rasterize_river_mask(water, width, height, bounds, cell_size_m).astype(bool)
+    )
+    if not carved.any():
+        return carved
+    bank_px = max(LAKE_SHORE_BLEND_PX, FLOW_BANK_PX) + 1
+    return ndimage.binary_dilation(carved, iterations=bank_px)
+
+
 # ---------------------------------------------------------------------------
 # Main generation function
 # ---------------------------------------------------------------------------
@@ -1010,8 +1054,16 @@ def generate_surface_masks(
     # scipy.ndimage operations (distance_transform_edt, gaussian_filter)
     # release the GIL, so threads achieve true parallelism for these.
 
+    # #411: the banks the water levelling carved are not rock. Taken out of
+    # the slope rule before the blur, so a carved wall does not bleed rock
+    # onto the land beside it either; the shore's sand and water-edge rings
+    # (or the wetland, or grass) take the share. Mapped rock and the treeline
+    # still paint rock there.
+    carved_banks = carved_water_banks(osm_data.get("water"), bounds, w, h, cell_size_m)
+
     def _compute_rock():
         rock = slope_ramp_mask(slope, start_deg=25.0, full_deg=40.0)
+        rock[carved_banks] = 0.0
         rock = np.maximum(rock, treeline_mask * (1.0 - cover_claim))
         rock = ndimage.gaussian_filter(rock, sigma=sigma)
         # Bare rock, scree and quarries (#391), at full weight.

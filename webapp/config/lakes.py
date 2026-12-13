@@ -33,6 +33,11 @@ LAKE_MAX_DEPTH_M = 15.0
 # 8 m. At 0.5 m/m a 30 m-wide pond reaches 7.5 m at its centre.
 LAKE_SHORE_SLOPE_M_PER_M = 0.5
 
+# Land this many pixels beyond a lake, pond or wetland polygon is blended
+# toward the water surface by the levelling. The surface masks paint no slope
+# rock on that carved bank (#411).
+LAKE_SHORE_BLEND_PX = 3
+
 # ---------------------------------------------------------------------------
 # Sea / ocean bathymetry (issue #193)
 # ---------------------------------------------------------------------------
