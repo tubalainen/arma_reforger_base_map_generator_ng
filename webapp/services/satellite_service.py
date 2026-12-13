@@ -673,8 +673,9 @@ def reproject_satellite_to_terrain_crs(
         src_bbox: WGS84 bounding box (west, south, east, north).
         dst_crs: Target CRS string, e.g. "EPSG:3006".
         dst_bounds: Bounding box in dst_crs (min_x, min_y, max_x, max_y).
-            These are the _sw_projected and _ne_projected values from
-            CoordinateTransformer.
+            Pass ``CoordinateTransformer.terrain_bounds_projected``: the
+            terrain rectangle, snap margin included, which the Terrain Tool
+            stretches the image over (#423).
         target_size: Output pixel dimensions as (width, height). For backwards
             compatibility a scalar is also accepted and produces a square output.
 
