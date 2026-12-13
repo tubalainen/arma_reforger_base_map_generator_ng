@@ -105,7 +105,7 @@ class TestActivityLogWiring:
         stuck with no way to retry.
         """
         block = app_js[app_js.index("} else if (job.status === 'failed')"):]
-        block = block[: block.index("        } catch (err)")]
+        block = block[: block.index("} else {")]
         assert "hideProgress()" not in block
         assert "btn-generate" in block and "disabled = false" in block
 
@@ -125,6 +125,43 @@ class TestActivityLogWiring:
         instead of the escape, which still parsed but produced a stray blank.
         """
         assert r".join('\n')" in app_js
+
+
+class TestStatusPolling:
+    """#418: one /status request in flight at a time, and a slow or failed
+    poll never ends the polling."""
+
+    @pytest.fixture
+    def poller(self, app_js):
+        block = app_js[app_js.index("function startPolling(jobId)"):]
+        return block[: block.index("\n}\n") + 3]
+
+    def test_no_fixed_interval_poll(self, app_js):
+        # setInterval fires whether or not the last request answered; the
+        # piled-up requests all carried the same cursor and duplicated the log.
+        assert "setInterval(" not in app_js[
+            app_js.index("function startPolling"): app_js.index("// Console logging")
+        ]
+
+    def test_next_poll_is_scheduled_after_the_answer(self, poller):
+        assert "setTimeout(poll, POLL_DELAY_MS)" in poller
+        assert poller.index("await resp.json()") < poller.index("updateProgress(job)")
+
+    def test_a_failed_poll_schedules_the_next_one(self, poller):
+        catch = poller[poller.index("} catch (err)"):]
+        catch = catch[: catch.index("return;")]
+        assert "schedule()" in catch
+
+    def test_a_request_that_never_answers_is_aborted(self, poller):
+        # With one request in flight, a fetch that never settles would end
+        # the polling for good; the abort lands in the catch, which reschedules.
+        assert "new AbortController()" in poller
+        assert "signal: abort.signal" in poller
+        assert "abort.abort()" in poller
+
+    def test_a_running_job_keeps_polling(self, poller):
+        tail = poller[poller.index("} else if (job.status === 'failed')"):]
+        assert "} else {" in tail and "schedule()" in tail[tail.index("} else {"):]
 
 
 class TestCacheBusting:
