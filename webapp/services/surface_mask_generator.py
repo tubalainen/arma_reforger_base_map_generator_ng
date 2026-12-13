@@ -51,7 +51,9 @@ from services.heightmap_generator import (
 from config.roads import ROAD_PAINT_FADE_PX, ROAD_SURFACE_PROP
 from services.road_bridges import is_deck_bridge
 from services.road_bed import half_width_px
-from services.road_processor import classify_road_features, feature_built_width_m
+from services.road_processor import (
+    classify_road_features, feature_built_width_m, is_road_tunnel,
+)
 from services.utils.parallel import parallel_gaussian_filter, parallel_edt
 from services.utils.rasterize import rasterize_lines_per_feature_width
 
@@ -957,6 +959,9 @@ def generate_surface_masks(
         # painted as road.
         props = feature.get("properties") or {}
         if is_deck_bridge(props):
+            return None
+        # #396: nor is a road in a tunnel: the ground above it is a hill.
+        if is_road_tunnel(props):
             return None
         return props.get(ROAD_SURFACE_PROP)
 

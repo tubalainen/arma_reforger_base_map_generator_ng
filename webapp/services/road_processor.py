@@ -238,6 +238,17 @@ def road_may_have_ditch(props: dict, country_code: str) -> bool:
     return True
 
 
+def is_road_tunnel(props: dict) -> bool:
+    """A road way in a tunnel (``tunnel=yes``), which the map cannot hold
+    (#396): a heightfield has no tunnel, so its spline would be draped over
+    the hill above and its paint would run across the hilltop. The road
+    ends at the portals. One predicate for the splines and the masks.
+
+    Only ``yes``: a ``building_passage`` runs through a building at ground
+    level, and ``culvert`` is water under the road, not a road."""
+    return str((props or {}).get("tunnel") or "").strip().lower() == "yes"
+
+
 def feature_built_width_m(feature: dict) -> float:
     """Width of the road that will be built along a classified road feature.
 
@@ -523,12 +534,19 @@ def process_roads(
         )
 
     processed = []
+    tunnels_left_out = 0
 
     for feature in source_features:
         props = feature.get("properties", {})
         geom = feature.get("geometry", {})
 
         if geom.get("type") != "LineString":
+            continue
+
+        # #396: no spline through a tunnel. The way stays in the network, so
+        # nothing is stitched or snapped across a portal; it is only not built.
+        if is_road_tunnel(props):
+            tunnels_left_out += 1
             continue
 
         coords = geom.get("coordinates", [])
@@ -538,7 +556,7 @@ def process_roads(
         highway_type = props["highway"]
         # #375: the one predicate the deck planner and the masks read too.
         is_bridge = is_deck_bridge(props)
-        is_tunnel = props.get("tunnel", "no") == "yes"
+        is_tunnel = False  # #396: tunnels are left out above
 
         # Surface and width come from the one classifier the masks also read
         # (#265) — never inferred again here.
@@ -575,6 +593,14 @@ def process_roads(
             "point_count": len(spline_points),
         }
         processed.append(road_data)
+
+    if tunnels_left_out:
+        logger.info(f"Left out {tunnels_left_out} road(s) in a tunnel: the road ends at the portals")
+        if job:
+            job.add_log(
+                f"{tunnels_left_out} road(s) in a tunnel left out: the road "
+                f"ends at the portals instead of running over the hill"
+            )
 
     # Built from the processed list, not accumulated in the loop, so that
     # clip_roads_to_terrain() can rebuild it from the clipped list (#268).
