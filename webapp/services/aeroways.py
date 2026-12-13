@@ -68,6 +68,10 @@ def merge_aeroways_into_roads(osm_data: dict, job=None) -> dict:
     airfield = mark_airfield_buildings(osm_data, aerodrome_polygons(collection), job)
     if airfield["aerodromes"]:
         stats["airfield"] = airfield
+    # #452: every hangar's doors face the nearest runway, taxiway or apron.
+    doors = mark_hangar_doors(osm_data, features, apron_features(collection))
+    if doors:
+        stats["hangar_doors"] = doors
     if job is not None:
         job.aeroway_stats = stats
     if not features and not any(stats.values()):
@@ -85,6 +89,81 @@ def merge_aeroways_into_roads(osm_data: dict, job=None) -> dict:
     if job is not None:
         job.add_log(message, "info")
     return stats
+
+
+def apron_features(collection: Optional[dict]) -> list[dict]:
+    """The paved aprons of ``collection`` (osm_service ``aeroways``):
+    polygon features tagged ``aeroway=apron`` whose surface, when tagged, is
+    one a runway may have (untagged counts as paved)."""
+    out: list[dict] = []
+    for feature in (collection or {}).get("features") or []:
+        props = feature.get("properties") or {}
+        geom = feature.get("geometry") or {}
+        if props.get("aeroway") != "apron" or geom.get("type") not in ("Polygon", "MultiPolygon"):
+            continue
+        if (props.get("surface") or "").lower() not in AEROWAY_PAVED_SURFACES:
+            continue
+        out.append(feature)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Hangar doors (#452)
+# ---------------------------------------------------------------------------
+
+def mark_hangar_doors(osm_data: dict, lines: list[dict], aprons: list[dict]) -> int:
+    """Give every building that may become a hangar (a ``hangar`` building,
+    or any building inside an aerodrome, #424) ``door_bearing_deg``: the
+    compass bearing from its centre to the nearest point of the built
+    runways and taxiways (``lines``, road features) and the paved
+    ``aprons``. feature_extractor turns the hangar so its doors face it.
+    Returns how many were given one; none without any pavement."""
+    import math
+
+    import shapely
+    from shapely.geometry import shape
+    from shapely.ops import nearest_points, unary_union
+
+    buildings = (osm_data.get("buildings") or {}).get("features") or []
+    wanted = [f for f in buildings
+              if (f.get("properties") or {}).get("building_type") == "hangar"
+              or (f.get("properties") or {}).get("in_aerodrome")]
+    if not wanted:
+        return 0
+    parts = []
+    for feature in [*lines, *aprons]:
+        try:
+            geom = shape(feature["geometry"])
+        except Exception:  # noqa: BLE001 - one bad way costs only itself
+            continue
+        if not geom.is_empty:
+            parts.append(geom if geom.is_valid else geom.buffer(0))
+    if not parts:
+        return 0
+    pavement = unary_union(parts)
+    lat0 = pavement.centroid.y
+    m_lon, m_lat = 111320.0 * math.cos(math.radians(lat0)), 110540.0
+    scale = [m_lon, m_lat]  # local metres: enough for a bearing
+
+    def to_m(geom):
+        return shapely.transform(geom, lambda xy: xy * scale)
+
+    pavement_m = to_m(pavement)
+    count = 0
+    for feature in wanted:
+        try:
+            centre = to_m(shape(feature["geometry"]).centroid)
+        except Exception:  # noqa: BLE001
+            continue
+        if centre.is_empty:
+            continue
+        _, near = nearest_points(centre, pavement_m)
+        dx, dy = near.x - centre.x, near.y - centre.y
+        if math.hypot(dx, dy) < 1e-6:
+            continue  # on the pavement itself: no side to face
+        feature["properties"]["door_bearing_deg"] = round(math.degrees(math.atan2(dx, dy)) % 360.0, 2)
+        count += 1
+    return count
 
 
 # ---------------------------------------------------------------------------

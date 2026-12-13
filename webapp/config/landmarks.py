@@ -31,7 +31,9 @@ from dataclasses import dataclass
 AEROWAY_WAY_VALUES: tuple[str, ...] = ("runway", "taxiway")
 # #424: the aerodrome outline (ways and multipolygons), which decides what is
 # an airfield building (services.aeroways.mark_airfield_buildings).
-AEROWAY_AREA_VALUES: tuple[str, ...] = ("aerodrome",)
+# #452: aprons, the paved ground a hangar's doors open onto (ways and
+# multipolygons; services.aeroways.mark_hangar_doors).
+AEROWAY_AREA_VALUES: tuple[str, ...] = ("aerodrome", "apron")
 # #424: a control tower mapped as a point (a node, or a way without a
 # building tag); one on a building outline is the buildings layer's.
 LANDMARK_AEROWAY_VALUES: tuple[str, ...] = ("tower",)
@@ -127,7 +129,7 @@ LANDMARK_SKIPPED: dict[str, str] = {
     "man_made=chimney|silo|storage_tank": "usually part of a building",
     "man_made=antenna": "rare (one per map); not in this step",
     "man_made=tower (other tower:type)": "no base-game match",
-    "aeroway=apron": "an area; no object, only paint, not in this step",
+    "aeroway=apron": "an area; no object: hangar doors face it (#452), no paint in this step",
     "aeroway=helipad|windsock|…": "not in this step; hangars and terminals are "
                                   "buildings, a control tower point is placed (#424)",
     "aeroway=runway|taxiway (unpaved)": "the base game has concrete runways "

@@ -842,15 +842,60 @@ def hangar_row(box_long: float, box_short: float) -> tuple[int, bool]:
     X (44.4 m) along the row (else its Z, 38.3 m). The owner's choice
     2026-12-13: a big hangar is a row of them. Of the two ways to lay them,
     the one whose single hangar is closest in shape to the box's share."""
+    best = min(hangar_row_fits(box_long, box_short))
+    return best[1], best[2]
+
+
+def hangar_row_fits(box_long: float, box_short: float) -> list[tuple[float, int, bool]]:
+    """``(error, n, x_along)`` for both ways of laying Hangar_01 in a hangar
+    box (hangar_row takes the smaller error): the error is how far, in log
+    units, one hangar's share of the box is from the hangar's own size."""
     width, depth = BUILDING_PREFAB_FOOTPRINT_M[_HANGAR]
-    best = None
+    out = []
     for along, across, x_along in ((width, depth, True), (depth, width, False)):
         n = max(1, round(float(box_long) / along))
         error = (abs(math.log(float(box_long) / n / along))
                  + abs(math.log(max(float(box_short), 1e-6) / across)))
-        if best is None or error < best[0]:
-            best = (error, n, x_along)
-    return best[1], best[2]
+        out.append((error, n, x_along))
+    return out
+
+
+# #452: Hangar_01's doors are on its local +Z side: placed with yaw t, they
+# open towards compass bearing t (local_to_world puts +Z at (sin t, cos t)).
+# Measured: the base game's Eden hangar (4931, 11762) stands with its +Z to
+# the west, towards runway 18/36 160 m away; see docs in the #452 PR.
+HANGAR_DOOR_BEARING_OFFSET_DEG = 0.0
+
+
+# #452: a single hangar whose box fits Hangar_01 about as well either way
+# round (hangar_row_fits errors within this, log units: ~5 % in size) may
+# also take the quarter turn that opens its doors towards the pavement. A box
+# smaller than the hangar on both sides is always such a tie: both errors are
+# log(44.4 * 38.3 / (long * short)), so which way round it came out before
+# was float noise. On the owner's ESOK map that is 7 of the 9 hangars.
+HANGAR_FIT_TIE = 0.05
+
+
+def hangar_door_yaw(yaw_deg: float, door_bearing_deg: float | None,
+                    quarter_turns: bool = False) -> float:
+    """Of ``yaw_deg`` and its half turn (or, with ``quarter_turns``, all four
+    quarter turns), the one that opens a hangar's doors
+    (HANGAR_DOOR_BEARING_OFFSET_DEG) closest to ``door_bearing_deg`` (#452).
+    A half turn keeps the footprint. ``yaw_deg`` when no bearing."""
+    if door_bearing_deg is None:
+        return yaw_deg
+
+    def miss(yaw: float) -> float:
+        d = (yaw + HANGAR_DOOR_BEARING_OFFSET_DEG - float(door_bearing_deg)) % 360.0
+        return min(d, 360.0 - d)
+
+    steps = (0.0, 90.0, 180.0, 270.0) if quarter_turns else (0.0, 180.0)
+    best = float(yaw_deg)
+    for step in steps[1:]:
+        turned = round((float(yaw_deg) + step) % 360.0, 2)
+        if miss(turned) < miss(best) - 1e-9:
+            best = turned
+    return best
 
 
 # ---------------------------------------------------------------------------
