@@ -604,3 +604,51 @@ class TestBlocksAndGuide:
         assert "lights.layer" in text and "**4** street lamps" in text and "**1** yard lights" in text
         guide.metadata = {}
         assert guide._lights_section() == ""
+
+
+class TestGenerateAll:
+    def test_lights_layer_follows_the_layers_it_keeps_off(self, transformer, tmp_path):
+        """generate_all writes lights.layer after barriers.layer, and the
+        lamps keep off the fence that layer laid along the verge."""
+        from services.enfusion_project_generator import EnfusionProjectGenerator
+
+        ll = lambda x, z: transformer.local_to_wgs84(x, z)  # noqa: E731
+
+        def ring(x, z, h=5.0):
+            pts = [ll(x - h, z - h), ll(x + h, z - h), ll(x + h, z + h), ll(x - h, z + h)]
+            return {"type": "Polygon", "coordinates": [[list(p) for p in pts + pts[:1]]]}
+
+        houses = [{"osm_id": 100 + k, "building_type": "house", "center": list(ll(x, 1025.0)),
+                   "enfusion_prefab": "Prefabs/Structures/Houses/Village/House_Village_E_1I01/House_Village_E_1I01.et",
+                   "rotation_deg": 0.0, "footprint_area_m2": 100.0, "geometry": ring(x, 1025.0)}
+                  for k, x in enumerate(range(540, 880, 40))]
+        spline = [{"x": lon, "y": lat, "z": 0} for lon, lat in (ll(x, 1000.0) for x in range(480, 940, 20))]
+        # A fence along the north verge, right where the lamps would stand.
+        fence = {"type": "Feature", "properties": {"osm_id": 900, "type": "fence", "barrier": "fence", "fence_type": "", "wall": "", "material": "", "height": "", "name": ""},
+                 "geometry": {"type": "LineString",
+                              "coordinates": [list(ll(x, 1004.3)) for x in (600.0, 800.0)]}}
+        g = np.full((N, N), 40.0, dtype=np.float32)
+        g[0, 0] = 0.0
+        gen = EnfusionProjectGenerator(
+            map_name="T",
+            metadata={"heightmap": {"dimensions": f"{N}x{N}", "grid_cell_size_m": CELL},
+                      "elevation": {"min_elevation_m": 0, "max_elevation_m": 100}},
+            transformer=transformer, elevation_array=g,
+            road_data={"roads": [{"osm_id": 7, "name": "", "highway_type": "residential",
+                                  "surface": "asphalt", "width_m": 5.0, "is_bridge": False,
+                                  "is_tunnel": False, "enfusion_prefab": "RG_Road_Asphalt_E_01_DashedLine",
+                                  "spline_points": spline, "point_count": len(spline)}]},
+            building_data={"buildings": houses},
+            barrier_features={"type": "FeatureCollection", "features": [fence]},
+        )
+        files = gen.generate_all(tmp_path)
+        assert "barriers.layer" in files and "lights.layer" in files
+        lamps = [(float(m[2]), float(m[4])) for m in _LAMP.findall(
+            (tmp_path / "Worlds" / "T_Layers" / "lights.layer").read_text(encoding="utf-8"))]
+        assert len(lamps) >= 5
+        runs = gen.barrier_result["runs"]
+        assert runs
+        rail = LineString([(600.0, 1004.3), (800.0, 1004.3)])
+        # (Mutation-checked: without the barrier keep-out a lamp stands on the fence.)
+        for x, z in lamps:
+            assert rail.distance(Point(x, z)) >= cfg.LAMP_BARRIER_CLEAR_M - 0.05
