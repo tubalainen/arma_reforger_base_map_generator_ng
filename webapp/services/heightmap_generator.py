@@ -2305,6 +2305,7 @@ def generate_heightmap(
     street_bed: np.ndarray | None = None
     ditch_mask: np.ndarray | None = None
     ditch_entrances: list = []
+    bed_reshaped: np.ndarray | None = None
     before_bed: np.ndarray | None = None
     buildings = (building_features or {}).get("buildings")
     stream_crossings: list = []
@@ -2338,6 +2339,11 @@ def generate_heightmap(
             bridges=bridges,
         )
         del open_mask
+        if bed_stats is not None:
+            # #434: what the bed moved, for the surface masks.
+            from services.road_bed import reshaped_ground
+
+            bed_reshaped = reshaped_ground(before_bed, elevation)
         if bed_stats is None:
             # No embankment over the streams, so nothing for a pipe to run
             # under.
@@ -2476,6 +2482,10 @@ def generate_heightmap(
         # #332: bool, the shape of _elevation_array, the vertices cut as a
         # ditch beside a road; None without one. The forests keep off it.
         "_ditch_mask": ditch_mask,
+        # #434: bool, the shape of _elevation_array, the vertices the road
+        # bed step moved (bed, shoulders, ditches, fills); None without one.
+        # The surface masks paint no slope rock on it.
+        "_road_bed_reshaped": bed_reshaped,
         "_ditch_entrances": ditch_entrances,
         # #336: the road/stream crossings the bed was laid over, where the
         # culverts go (``stream_crossings.find_stream_crossings``).

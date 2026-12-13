@@ -728,6 +728,11 @@ ROAD_BED_JUNCTION_BLEND_M = 15.0
 # strength, so a road meets a carved stream without a step. Bridges are not built yet.
 ROAD_BED_WATER_FEATHER_M = 6.0
 
+# Ground the bed step moved by more than this (bed, shoulders, ditches, fills)
+# is the pipeline's own earthwork: the surface masks paint no slope rock on
+# it (#434).
+ROAD_BED_RESHAPED_MIN_M = 0.05
+
 # --- Ditches beside rural roads (services/road_bed.py, #332) -----------------
 #
 # Rural roads in the Nordic countries run between ditches. The ditch is cut

@@ -522,23 +522,31 @@ SEA_SAND_FADE_M = 10.0
 
 
 def _sea_to_faces(sea_mask: np.ndarray | None, shape: tuple[int, int]) -> np.ndarray:
-    """The heightmap step's sea mask at the masks' face resolution.
+    """The heightmap step's sea mask at the masks' face resolution: a face is
+    sea when at least two of its four corners are."""
+    return _vertices_to_faces(sea_mask, shape, min_corners=2)
+
+
+def _vertices_to_faces(
+    mask: np.ndarray | None, shape: tuple[int, int], min_corners: int,
+) -> np.ndarray:
+    """A mask of the heightmap step at the masks' face resolution.
 
     It comes at vertex resolution (N+1), the shape of the elevation array;
-    a face is sea when at least two of its four corners are. Any other shape
-    is resampled nearest-neighbour.
+    a face is set when at least ``min_corners`` of its four corners are. Any
+    other shape is resampled nearest-neighbour.
     """
     h, w = shape
-    if sea_mask is None:
+    if mask is None:
         return np.zeros((h, w), dtype=bool)
-    sea = np.asarray(sea_mask).astype(bool)
+    sea = np.asarray(mask).astype(bool)
     if sea.shape == (h, w):
         return sea
     if sea.shape == (h + 1, w + 1):
         corners = (
             sea[:-1, :-1].astype(np.uint8) + sea[1:, :-1] + sea[:-1, 1:] + sea[1:, 1:]
         )
-        return corners >= 2
+        return corners >= min_corners
     zoomed = ndimage.zoom(
         sea.astype(np.uint8), (h / sea.shape[0], w / sea.shape[1]), order=0,
     )
@@ -692,6 +700,7 @@ def generate_surface_masks(
     job=None,
     centre_lat: Optional[float] = None,
     sea_mask: Optional[np.ndarray] = None,
+    road_bed_reshaped: Optional[np.ndarray] = None,
 ) -> dict:
     """
     Generate all surface masks for Enfusion.
@@ -702,6 +711,9 @@ def generate_surface_masks(
     rock, beaches paint sand, and the sea's shore gets a sand ring.
     ``sea_mask`` is the open sea the heightmap step carved, at elevation
     resolution; nothing is painted on it, as on lakes.
+    ``road_bed_reshaped`` is the ground the road bed step moved (bed,
+    shoulders, ditches, fills), at elevation resolution: it is the
+    pipeline's own earthwork, and no slope rock is painted on it (#434).
 
     Since #394 (C2) Jordbruksverket's parcels and blocks decide the fields
     of a Swedish map (``field_surfaces``): two field materials, crop and
@@ -1065,6 +1077,12 @@ def generate_surface_masks(
     # (or the wetland, or grass) take the share. Mapped rock and the treeline
     # still paint rock there.
     carved_banks = carved_water_banks(osm_data.get("water"), bounds, w, h, cell_size_m)
+    # #434: so are the road bed's own earthworks: its fills, shoulders and
+    # ditch walls. One pixel wider, so the blur of a wall does not reach
+    # past it either.
+    bed_faces = _vertices_to_faces(road_bed_reshaped, (h, w), min_corners=1)
+    if bed_faces.any():
+        carved_banks = carved_banks | ndimage.binary_dilation(bed_faces, iterations=1)
 
     def _compute_rock():
         rock = slope_ramp_mask(slope, start_deg=25.0, full_deg=40.0)

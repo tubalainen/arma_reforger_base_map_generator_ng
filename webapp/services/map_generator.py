@@ -1260,11 +1260,14 @@ def step_generate_surface_masks(
     job: Optional[MapGenerationJob] = None,
     transformer=None,
     sea_mask=None,
+    road_bed_reshaped=None,
 ) -> dict:
     """Step 5: Generate surface masks using the elevation array from step 4.
 
     ``sea_mask`` is the open sea the heightmap step carved (#391), the shape
-    of ``elevation_array``; its shore gets the sea's sand ring."""
+    of ``elevation_array``; its shore gets the sea's sand ring.
+    ``road_bed_reshaped`` is the ground the road bed step moved (#434), the
+    same shape; no slope rock is painted on it."""
     from services.heightmap_generator import project_features_to_terrain
     from services.surface_mask_generator import generate_surface_masks
 
@@ -1293,6 +1296,7 @@ def step_generate_surface_masks(
         heightmap_dimensions=heightmap_dimensions,
         job=job,
         sea_mask=sea_mask,
+        road_bed_reshaped=road_bed_reshaped,
     )
 
 
@@ -2419,6 +2423,7 @@ async def _run_pipeline(job: MapGenerationJob):
             job=job,
             transformer=transformer,
             sea_mask=heightmap_result.get("_sea_mask"),
+            road_bed_reshaped=heightmap_result.get("_road_bed_reshaped"),
         )
 
         job.progress = 75
