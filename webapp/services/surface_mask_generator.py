@@ -81,7 +81,9 @@ from services.road_processor import (
 )
 from services.utils.parallel import parallel_gaussian_filter, parallel_edt
 from services.airfield_paint import airfield_zone
-from services.utils.rasterize import rasterize_lines_per_feature_width
+from services.utils.rasterize import (
+    rasterize_lines_coverage, rasterize_lines_per_feature_width,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -424,6 +426,12 @@ def check_block_saturation(
         "surface_order": names,
     }
 
+
+# How far outside a road's built edge its paint's 50 % edge runs (#464, the
+# owner's choice 2026-12-13): the paint reaches full weight at about the edge
+# of the road mesh, so no grass grows through it, and fades over one cell
+# beyond.
+ROAD_PAINT_MARGIN_M = 0.5
 
 # Surfaces the block merge never takes out of a block (#464): the airfield's
 # concrete is the ground under the runway decal, and grass through it reads as
@@ -1259,6 +1267,24 @@ def generate_surface_masks(
         filter_fn=lambda f: _road_surface(f) == "dirt",
     ).astype(bool)
 
+    # #464: the road paint itself is each road's exact cover, its 50 % edge
+    # ROAD_PAINT_MARGIN_M outside the built edge (owner, 2026-12-13), straight
+    # at any angle. The binaries above still mark where a road is (the verge,
+    # the field margin, the ballast...); they stepped by a cell and drew a
+    # 6 m road 6 to 8.25 m wide depending on its angle.
+    def _road_cover(surface: str) -> np.ndarray:
+        return rasterize_lines_coverage(
+            roads_collection, width=w, height=h, bbox_wgs84=bounds,
+            half_width_px_fn=lambda f: feature_built_width_m(f) / 2.0 / cell_size_m,
+            margin_px=ROAD_PAINT_MARGIN_M / cell_size_m,
+            filter_fn=lambda f: _road_surface(f) == surface,
+        )
+
+    asphalt_cover = _road_cover("asphalt")
+    gravel_cover = _road_cover("gravel")
+    dirt_cover = _road_cover("dirt")
+    gravel_line_binary = np.zeros_like(gravel_binary)
+
     # #355: the ballast on top of a track bed, painted as gravel
     # (Pebbles_01.emat), the width of the bed's top. Not on a bridge, in a
     # tunnel or on an old bed, and not where a road is: at a level crossing
@@ -1277,9 +1303,8 @@ def generate_surface_masks(
                 bed_width_m(f.get("properties") or {}), cell_size_m,
             ),
         ).astype(bool)
-        gravel_binary = gravel_binary | (
-            ballast_binary & ~asphalt_binary & ~dirt_roads_binary
-        )
+        gravel_line_binary = ballast_binary & ~asphalt_binary & ~dirt_roads_binary
+        gravel_binary = gravel_binary | gravel_line_binary
         logger.info(f"Railway ballast: {int(ballast_binary.sum())} pixels painted as gravel")
 
     # #430: a field stops short of the forest and the road, and the strip
@@ -1417,7 +1442,9 @@ def generate_surface_masks(
         return pine
 
     def _compute_asphalt():
-        return road_paint_mask(asphalt_binary)
+        # The airfield at full weight; services.airfield_paint shapes it and
+        # stamp_airfield_concrete paints it concrete after rounding.
+        return np.maximum(asphalt_cover, airfield_binary.astype(np.float32))
 
     def _compute_gravel():
         """Gravel/unpaved roads.
@@ -1427,7 +1454,8 @@ def generate_surface_masks(
         80/20 blend with grass on its own centreline. The soft edge is
         soft_edge_mask's job.
         """
-        return road_paint_mask(gravel_binary)
+        # The railway ballast is still drawn as lines (#355).
+        return np.maximum(gravel_cover, road_paint_mask(gravel_line_binary))
 
     def _compute_crop():
         """Agricultural land: farmland polygons (farmland, farmyard, allotments, orchard)."""
@@ -1441,9 +1469,7 @@ def generate_surface_masks(
 
     def _compute_dirt():
         """Dirt roads and paths only (farmland is now classified as crop)."""
-        if np.any(dirt_roads_binary):
-            return road_paint_mask(dirt_roads_binary)
-        return np.zeros((h, w), dtype=np.float32)
+        return dirt_cover
 
     def _compute_sand():
         """Sandy shoreline transition zone around water polygons.
@@ -1735,7 +1761,7 @@ def generate_surface_masks(
     mask_arrays["concrete"] = stamp_airfield_concrete(
         mask_arrays, airfield_binary,
         keep_asphalt=(
-            (road_paint_mask(asphalt_roads_binary) > 0) | (yard_asphalt_float > 0)
+            (asphalt_cover > 0) | (yard_asphalt_float > 0)
             if airfield_binary.any() else None
         ),
     )

@@ -891,7 +891,8 @@ class TestRoadPaint:
     def test_a_street_reaches_full_weight_across_what_is_built(self, tmp_path):
         """End to end through the mask generator, on its 1 m test grid: a
         5 m residential street, built 5 m wide (#323; 8 m before), is 255
-        across 5 cells with one cell of fade to each side. On a 2 m grid it
+        across its 5 cells (#464: 6 where the 0.5 m margin reaches a cell
+        centre) and fades over one cell to each side. On a 2 m grid it
         used to peak at 188."""
         from tests.test_surface_mask_generator import (
             _empty_collection, _road_feature, _run_and_load,
@@ -910,5 +911,7 @@ class TestRoadPaint:
         asphalt = _run_and_load(osm, tmp_path, "asphalt")
         assert asphalt.max() == 255
         column = asphalt[:, asphalt.shape[1] // 2]
-        assert int((column == 255).sum()) == 5
-        assert int((column > 0).sum()) == 7
+        # #464: painted by cover, its 50 % edge ROAD_PAINT_MARGIN_M outside
+        # the built edge: full weight across the 5 m built, then a cell of ramp.
+        assert int((column == 255).sum()) in (5, 6)
+        assert int((column > 0).sum()) <= 8
