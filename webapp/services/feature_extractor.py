@@ -441,6 +441,15 @@ def extract_building_features(
             from config.buildings import lm_size_fallback
             prefab_category = lm_size_fallback(prefab_category, footprint_bbox)
 
+        if props.get("in_aerodrome") and prefab_category in ("Building_Generic", "Building_Outbuilding"):
+            # #424: a building on an aerodrome big enough for the large
+            # stock (a cowshed, the factory hall) is a hangar there.
+            from config.buildings import building_catalogue, select_building_prefab as _pick
+            large = building_catalogue(object_pack)[2].get(prefab_category, ())
+            if _pick(prefab_category, footprint_bbox, (box_long, box_short),
+                     pack=object_pack) in large:
+                prefab_category = "Building_Hangar"
+
         # Look up the verified Enfusion prefab path, by category and size
         # (#214): within a category that has a size class, the prefab whose
         # measured footprint is closest; otherwise the category's one
@@ -458,7 +467,7 @@ def extract_building_features(
         # their local X and some along Z.
         rotation = building_yaw_deg(validated_prefab, bearing) if box_long else 0.0
 
-        buildings.append({
+        entry = {
             "osm_id": props.get("osm_id"),
             "osm_type": props.get("osm_type", "way"),
             # #397: the Lantmäteriet register's purpose, when that is the source.
@@ -476,7 +485,14 @@ def extract_building_features(
             "prefab_category": prefab_category,
             "enfusion_prefab": validated_prefab,
             "geometry": geom,
-        })
+        }
+        from config.buildings import KNOWN_BUILDING_PREFABS
+        hangar = KNOWN_BUILDING_PREFABS["Building_Hangar"]
+        if prefab_category == "Building_Hangar" and box_long and validated_prefab == hangar:
+            # #424: a big hangar is a row of Hangar_01 (the owner's choice).
+            buildings.extend(_hangar_row_entries(entry, hangar))
+        else:
+            buildings.append(entry)
 
     stats = {
         "total": len(buildings),
@@ -505,6 +521,53 @@ def extract_building_features(
         "buildings": buildings,
         "stats": stats,
     }
+
+
+def _hangar_row_entries(entry: dict, hangar: str) -> list[dict]:
+    """#424: a hangar box filled with a row of ``hangar`` side by side
+    (config.buildings.hangar_row), one entry per hangar. Each has its own
+    centre, a box of its share and the outline of that share, so the pad,
+    the clear ground and the emitter see one hangar each."""
+    import math
+
+    from config.buildings import BUILDING_PREFAB_FOOTPRINT_M, hangar_row
+
+    box_long, box_short = entry["footprint_box_m"]
+    n, x_along = hangar_row(box_long, box_short)
+    bearing = float(entry["footprint_bearing_deg"])
+    # The prefab's yaw: its X along the row (yaw = bearing - 90) or its Z.
+    yaw = round((bearing - 90.0) % 180.0 if x_along else bearing % 180.0, 2) % 180.0
+    if n == 1:
+        return [{**entry, "rotation_deg": yaw}]
+    lon0, lat0 = entry["center"]
+    m_lon = 111320.0 * math.cos(math.radians(lat0))
+    m_lat = 110540.0
+    t = math.radians(bearing)
+    ux, uz = math.sin(t), math.cos(t)          # along the row (east, north)
+    vx, vz = uz, -ux                           # across it
+    step = box_long / n
+    width, depth = BUILDING_PREFAB_FOOTPRINT_M[hangar]
+    out = []
+    for k in range(n):
+        d = (k - (n - 1) / 2.0) * step
+        cx, cz = ux * d, uz * d
+        corners = []
+        for sa, sc in ((-1, -1), (1, -1), (1, 1), (-1, 1), (-1, -1)):
+            ex = cx + sa * step / 2 * ux + sc * box_short / 2 * vx
+            nz = cz + sa * step / 2 * uz + sc * box_short / 2 * vz
+            corners.append([lon0 + ex / m_lon, lat0 + nz / m_lat])
+        out.append({
+            **entry,
+            "row_index": k,
+            "row_count": n,
+            "center": [lon0 + cx / m_lon, lat0 + cz / m_lat],
+            "rotation_deg": yaw,
+            "footprint_area_m2": entry["footprint_area_m2"] / n,
+            "footprint_bbox_m2": step * box_short,
+            "footprint_box_m": [max(step, box_short), min(step, box_short)],
+            "geometry": {"type": "Polygon", "coordinates": [corners]},
+        })
+    return out
 
 
 def _footprint_box(poly_m) -> tuple[float, float, float, float]:
