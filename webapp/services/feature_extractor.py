@@ -542,8 +542,12 @@ def _hangar_row_entries(entry: dict, hangar: str) -> list[dict]:
     yaw = round((bearing - 90.0) % 180.0 if x_along else bearing % 180.0, 2) % 180.0
     # #452: the half turn that opens the doors towards the pavement; the row
     # and its spacing are the same either way.
-    from config.buildings import hangar_door_yaw
-    yaw = hangar_door_yaw(yaw, entry.get("door_bearing_deg"))
+    # A single hangar that fits about as well either way round may take the
+    # quarter turn too.
+    from config.buildings import HANGAR_FIT_TIE, hangar_door_yaw, hangar_row_fits
+    fits = hangar_row_fits(box_long, box_short)
+    tie = n == 1 and all(f[1] == 1 for f in fits) and abs(fits[0][0] - fits[1][0]) < HANGAR_FIT_TIE
+    yaw = hangar_door_yaw(yaw, entry.get("door_bearing_deg"), quarter_turns=tie)
     if n == 1:
         return [{**entry, "rotation_deg": yaw}]
     lon0, lat0 = entry["center"]

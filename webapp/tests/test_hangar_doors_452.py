@@ -163,3 +163,27 @@ def test_only_would_be_hangars_get_a_bearing():
     osm = {"buildings": {"type": "FeatureCollection", "features": [house]}}
     assert mark_hangar_doors(osm, [_taxiway(110.0, 80.0)], []) == 0
     assert "door_bearing_deg" not in house["properties"]
+
+
+# --- a hangar that fits either way round may take the quarter turn ----------------
+
+def test_a_square_hangar_turns_a_quarter_to_its_taxiway():
+    # 36.3 x 35.8 m (the owner's ESOK, osm f4672532): both layouts fit equally.
+    fits = B.hangar_row_fits(36.3, 35.8)
+    assert abs(fits[0][0] - fits[1][0]) < B.HANGAR_FIT_TIE
+    for side in (20.0, 110.0, 200.0, 290.0):
+        got, _ = _run([_box(5, 36.3, 35.8)], [_taxiway(side, 80.0, along=side + 90.0)])
+        assert len(got) == 1
+        assert _towards(got[0], side) > 0.99, side
+
+
+def test_a_long_hangar_never_turns_across_its_footprint():
+    # 45 x 38 m: X along the long side. Pavement off its short end: the doors
+    # may only take one of the two long-side yaws.
+    got, _ = _run([_box(6, 45.0, 38.0)], [_taxiway(20.0, 80.0, along=110.0)])
+    assert got[0]["rotation_deg"] % 180.0 == pytest.approx((20.0 - 90.0) % 180.0)
+
+
+def test_quarter_turns_only_when_asked():
+    assert B.hangar_door_yaw(0.0, 90.0) == pytest.approx(0.0)
+    assert B.hangar_door_yaw(0.0, 90.0, quarter_turns=True) == pytest.approx(90.0)
