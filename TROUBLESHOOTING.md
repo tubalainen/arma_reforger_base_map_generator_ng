@@ -281,6 +281,25 @@ Versions before v1.20.5 searched without a collection filter. Lantmäteriet's ca
 
 **Solution**: If you need more current imagery, you can disable Lantmäteriet credentials temporarily (remove from `.env`) and the application will use Sentinel-2 Cloudless 2021 imagery instead (lower resolution but more current).
 
+### Issue: Swedish block fields (Blockig mark) not used
+
+The Activity Log of a Swedish map says what became of Lantmäteriet's
+`mark_sverige.zip` (setup: [docs/setup.md](docs/setup.md#optional-swedish-block-fields-of-stones-lantmäteriet-blockig-mark)).
+The map is always built; only the dense block fields of stones are missing.
+
+| The log says | Cause | Fix |
+|---|---|---|
+| *not used, no file in the user geodata folder* | The folder is empty, or not mounted (`USER_GEODATA_DIR` unset). | Put the file in the folder. With an older `docker-compose.yml` there is no mount: take the current one (see the upgrade table in setup.md), then `docker compose up -d`. |
+| *looked for …/mark_sverige.gpkg or mark_sverige.zip and found neither* | The folder has other files, or the file was renamed. | Keep Lantmäteriet's names: `mark_sverige.zip` or `mark_sverige.gpkg`. |
+| *… is not Topografi 50's mark file* | Another theme (e.g. `vagar_sverige.zip`) renamed, another product, or a zip without a GeoPackage. | Download the theme *Mark* of Topografi 50 Nedladdning, vektor, GeoPackage, Sverige. |
+| *… could not be read* (the map is also flagged as degraded) | A truncated download, a file the app may not read, or too little space to unpack the zip (about 6 GB needed once). | Check `ls -l` (size about 2.5 GB, readable by others: `chmod a+r`), free space in the output volume, and `docker compose logs arma-map-generator` for the error. Download it again if it is damaged. |
+
+Check from the host that the container sees the file:
+
+```bash
+docker compose exec arma-map-generator ls -l /app/user_geodata
+```
+
 ### Issue: Overpass API returning 504 timeout errors
 
 **Symptoms**: Logs show timeouts or errors cycling through multiple endpoints, or map features (roads, water, forests, buildings) are missing from the output.

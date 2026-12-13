@@ -188,7 +188,7 @@ def test_fetch_never_raises_and_marks_the_run(monkeypatch):
 
 # --- vectorising and OSM winning ------------------------------------------------------
 
-def _square_world(code, lon_a=6.004, lon_b=6.012, lat_a=51.002, lat_b=51.008, rest=30):
+def _square_world(code, lon_a=6.004, lon_b=6.012, lat_a=51.002, lat_b=51.008, rest=50):
     c_a, c_b = round((lon_a + 180) * 12000), round((lon_b + 180) * 12000)
     r_a, r_b = round((90 - lat_b) * 12000), round((90 - lat_a) * 12000)
     return _fake_world(lambda r, c: np.where(
@@ -238,10 +238,18 @@ def test_a_patch_under_half_a_hectare_is_merged_away():
     assert len(wc.build_fill(BBOX, {}, reader=big)["forests"]) == 1
 
 
-def test_grass_built_and_water_add_nothing():
-    for code in (30, 50, 80):
+def test_built_and_water_add_nothing():
+    for code in (50, 80):
         fill = wc.build_fill(BBOX, {}, reader=_square_world(code, rest=code))
         assert not any(fill[k] for k in ("forests", "land_use", "water")), code
+
+
+def test_grassland_becomes_grassland_in_the_gap():
+    # #422: WorldCover grassland carries the sparse stones of open grass; it
+    # paints the base grass as before (LAND_COVER_GRASS).
+    fill = wc.build_fill(BBOX, {}, reader=_square_world(30))
+    assert [f["properties"]["type"] for f in fill["land_use"]] == ["grassland"]
+    assert not fill["forests"] and not fill["water"]
 
 
 def test_merge_appends_to_the_collections():

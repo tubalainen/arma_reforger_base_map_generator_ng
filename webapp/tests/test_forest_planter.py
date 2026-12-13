@@ -835,9 +835,18 @@ class TestTreesKeepOffAllTheWaterOfTheMap:
         # sideways would have cleared that instead.
         sideways = (SEA[1], SEA[0], SEA[3], SEA[2])
         assert _within(trees, *sideways).sum() == _within(free, *sideways).sum() > 200
-        # Away from the bed, and the one cell around it, it is the same forest.
+        # Away from the bed, the one cell around it and the shore band whose
+        # stones keep trees off (#422), it is the same forest.
+        from config.stones import (
+            STONE_PREFABS, STONE_RECIPES, STONE_SHORE_LAND_M,
+            STONE_TREE_CLEARANCE_M,
+        )
+        reach = CELL + STONE_SHORE_LAND_M + STONE_TREE_CLEARANCE_M + max(
+            STONE_PREFABS[k.prefab].radius_m * k.scale_max
+            for r in STONE_RECIPES.values() for k in r.kinds
+        )
         x0, z0, x1, z1 = SEA
-        rim = (x0 - CELL, z0 - CELL, x1 + CELL, z1 + CELL)
+        rim = (x0 - reach, z0 - reach, x1 + reach, z1 + reach)
         # (The layer groups trees by species, so compare them as sets.)
         def standing(t):
             xz = t[~_within(t, *rim)][:, [0, 2]]

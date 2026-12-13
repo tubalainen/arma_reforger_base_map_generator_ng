@@ -1,0 +1,547 @@
+"""Scatters stones over the map by land class (issue #422).
+
+Pure geometry and numpy, like the forest planter: the project generator hands
+over the land cover as polygons in terrain-local metres, the water it knows,
+the ground that must stay clear and a seed; it gets back where each stone lies.
+The same inputs always give the same stones.
+
+How:
+1. A class raster over the terrain (config.stones.STONE_CLASS_CODES), painted
+   in a fixed order so the more specific ground wins: the land classes
+   (grass < forest < fell < rock), then the Jordbruksverket fields (block,
+   then parcel), then the "no" land (cropland, ley, built-up land), then the
+   shore band around the water, then Blockig mark. "No" land is never
+   overwritten by the shore or Blockig mark.
+2. Per class, its density times its area, thinned to the map's budget
+   (Blockig mark first). Each class is a Poisson process per 256 m tile with
+   its own random stream, kept where its cell has that class: a stone depends
+   only on the map, its seed and the ground where it lies.
+3. Stones on the clear ground (roads, buildings, landmarks, railways, water
+   outside the shore band) or too close to another stone are dropped.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import zlib
+from dataclasses import dataclass
+from typing import Iterable, Optional, Sequence
+
+import numpy as np
+
+from config.stones import (
+    STONE_CLASS_CODES,
+    STONE_CLEARANCE_M,
+    STONE_MAX_OBJECTS,
+    STONE_MIN_SPACING_M,
+    STONE_PREFABS,
+    STONE_RASTER_MAX_CELLS,
+    STONE_SHORE_LAND_M,
+    STONE_SHORE_WATER_M,
+    STONE_UPRIGHT_TILT_DEG,
+    StoneRecipe,
+)
+
+logger = logging.getLogger(__name__)
+
+_TILE_M = 256.0
+_NONE = STONE_CLASS_CODES["none"]
+_OPEN = STONE_CLASS_CODES["open"]
+_SHORE = STONE_CLASS_CODES["shore"]
+_BLOCKIG = STONE_CLASS_CODES["blockig"]
+
+
+@dataclass(frozen=True)
+class ClassRaster:
+    """One class code per cell. Row 0 is the north edge (z = depth)."""
+    codes: np.ndarray      # uint8, (rows, cols)
+    cell_m: float
+    width_m: float
+    depth_m: float
+
+    def cell_area_m2(self) -> float:
+        return self.cell_m * self.cell_m
+
+    def counts(self) -> dict[int, int]:
+        out: dict[int, int] = {}
+        for r0 in range(0, self.codes.shape[0], 4096):
+            hist = np.bincount(self.codes[r0:r0 + 4096].ravel(), minlength=256)
+            for code in np.flatnonzero(hist):
+                out[int(code)] = out.get(int(code), 0) + int(hist[code])
+        return out
+
+
+@dataclass(frozen=True)
+class Stones:
+    """Where each stone lies, as parallel arrays. ``prefab`` holds keys of
+    STONE_PREFABS, ``cls`` the class code it was scattered for. ``y`` is the
+    height above the terrain (0: on the ground)."""
+    prefab: np.ndarray
+    cls: np.ndarray
+    x: np.ndarray
+    y: np.ndarray
+    z: np.ndarray
+    pitch: np.ndarray
+    yaw: np.ndarray
+    roll: np.ndarray
+    scale: np.ndarray
+
+    def __len__(self) -> int:
+        return int(self.x.size)
+
+    def take(self, keep: np.ndarray) -> "Stones":
+        return Stones(*(getattr(self, f)[keep] for f in _FIELDS))
+
+    def radius(self) -> np.ndarray:
+        """Each stone's reach on the ground at its scale (metres)."""
+        r = np.array([STONE_PREFABS[p].radius_m for p in self.prefab], dtype=np.float64)
+        return r * self.scale
+
+
+_FIELDS = ("prefab", "cls", "x", "y", "z", "pitch", "yaw", "roll", "scale")
+
+
+def empty_stones() -> Stones:
+    return Stones(
+        np.zeros(0, dtype=object), np.zeros(0, dtype=np.uint8),
+        *(np.zeros(0) for _ in range(7)),
+    )
+
+
+def raster_cell(width_m: float, depth_m: float, terrain_cell_m: float) -> float:
+    """The class raster's cell: the terrain's, or coarser on a wide terrain."""
+    longest = max(width_m, depth_m) / terrain_cell_m
+    factor = max(1, math.ceil(longest / STONE_RASTER_MAX_CELLS))
+    return terrain_cell_m * factor
+
+
+def _transform(cell_m: float, depth_m: float):
+    from rasterio.transform import Affine
+    # Column 0 at x = 0, row 0 at z = depth (north), z grows north.
+    return Affine(cell_m, 0.0, 0.0, 0.0, -cell_m, depth_m)
+
+
+def _paint(codes: np.ndarray, shapes: Iterable, value: int, cell_m: float, depth_m: float,
+           keep: Optional[np.ndarray] = None) -> None:
+    """Set ``value`` on every cell whose centre is inside one of ``shapes``,
+    except where ``keep`` (a bool array) is True."""
+    from rasterio.features import rasterize
+
+    geoms = [g for g in shapes if g is not None and not g.is_empty]
+    if not geoms:
+        return
+    mask = rasterize(
+        ((g, 1) for g in geoms), out_shape=codes.shape, transform=_transform(cell_m, depth_m),
+        fill=0, dtype="uint8",
+    ).astype(bool)
+    if keep is not None:
+        mask &= ~keep
+    codes[mask] = value
+
+
+def build_class_raster(
+    width_m: float,
+    depth_m: float,
+    cell_m: float,
+    land: dict[str, Sequence],
+    no_land: Sequence = (),
+    water: Optional[np.ndarray] = None,
+    water_shapes: Sequence = (),
+    blockig: Sequence = (),
+    paint_order: Sequence[str] = (),
+) -> ClassRaster:
+    """The class raster.
+
+    ``land``: class name -> polygons (terrain-local metres), painted in
+    ``paint_order``, later over earlier; ``"none"`` among them paints "no"
+    ground at its place in the order. ``no_land``: polygons painted "none"
+    last of the land (cropland, ley, built-up land). ``water``: a bool array
+    of the raster's shape (sea and lake beds), with ``water_shapes`` painted
+    into it too. ``blockig``: Blockig mark polygons.
+    """
+    rows = max(1, int(math.ceil(depth_m / cell_m)))
+    cols = max(1, int(math.ceil(width_m / cell_m)))
+    codes = np.full((rows, cols), _OPEN, dtype=np.uint8)
+    for name in paint_order:
+        _paint(codes, land.get(name) or (), STONE_CLASS_CODES[name], cell_m, depth_m)
+    _paint(codes, no_land, _NONE, cell_m, depth_m)
+    # Jordbruksverket's fields decide over Marktäcke and OSM: the blocks,
+    # then the parcels over them (config.jordbruksverket.FIELD_LEVELS).
+    fields = land.get("fields") or ()
+    for level in (0, 1):
+        for name in ("grass", "none"):
+            _paint(codes, [g for lv, cls, g in fields if lv == level and cls == name],
+                   STONE_CLASS_CODES[name], cell_m, depth_m)
+    no = codes == _NONE
+
+    wet = np.zeros_like(no) if water is None else np.asarray(water, dtype=bool).copy()
+    if wet.shape != codes.shape:
+        raise ValueError(f"water mask {wet.shape} is not the raster's {codes.shape}")
+    if water_shapes:
+        tmp = np.zeros(codes.shape, dtype=np.uint8)
+        _paint(tmp, water_shapes, 1, cell_m, depth_m)
+        wet |= tmp.astype(bool)
+    if wet.any():
+        from scipy import ndimage
+
+        up = max(1, int(round(STONE_SHORE_LAND_M / cell_m)))
+        out = max(1, int(round(STONE_SHORE_WATER_M / cell_m)))
+        land_band = ndimage.binary_dilation(wet, iterations=up) & ~wet
+        water_band = wet & ndimage.binary_dilation(~wet, iterations=out)
+        # The water itself has no stones; the band at its edge does.
+        codes[wet & ~no] = _OPEN
+        codes[(land_band | water_band) & ~no] = _SHORE
+        no |= wet & ~water_band
+    if blockig:
+        _paint(codes, blockig, _BLOCKIG, cell_m, depth_m, keep=no)
+    return ClassRaster(codes, float(cell_m), float(width_m), float(depth_m))
+
+
+def resample_vertex_mask(mask: np.ndarray, cell_m: float, terrain_cell_m: float,
+                         shape: tuple[int, int]) -> np.ndarray:
+    """A terrain vertex mask (rows = vertices, row 0 north) at the class
+    raster's cells: a cell is set when any vertex in it is."""
+    mask = np.asarray(mask, dtype=bool)
+    step = max(1, int(round(cell_m / terrain_cell_m)))
+    faces = mask[:-1, :-1] | mask[1:, :-1] | mask[:-1, 1:] | mask[1:, 1:]
+    rows, cols = shape
+    out = np.zeros(shape, dtype=bool)
+    if step == 1:
+        r, c = min(rows, faces.shape[0]), min(cols, faces.shape[1])
+        out[:r, :c] = faces[:r, :c]
+        return out
+    r_full, c_full = faces.shape[0] // step * step, faces.shape[1] // step * step
+    blocks = faces[:r_full, :c_full].reshape(r_full // step, step, c_full // step, step).any(axis=(1, 3))
+    r, c = min(rows, blocks.shape[0]), min(cols, blocks.shape[1])
+    out[:r, :c] = blocks[:r, :c]
+    return out
+
+
+def budget(raster: ClassRaster, recipes: dict[int, StoneRecipe],
+           max_objects: int = STONE_MAX_OBJECTS) -> tuple[dict[int, float], dict[int, float]]:
+    """``(wanted, factor)`` per class code: the stones its area asks for, and
+    the share kept so the map stays within ``max_objects``. Blockig mark is
+    thinned first, then every class by one factor."""
+    counts = raster.counts()
+    area_ha = raster.cell_area_m2() / 1e4
+    wanted = {
+        code: recipe.per_ha * counts.get(code, 0) * area_ha
+        for code, recipe in recipes.items()
+    }
+    factor = {code: 1.0 for code in recipes}
+    total = sum(wanted.values())
+    if total <= max_objects:
+        return wanted, factor
+    block = wanted.get(_BLOCKIG, 0.0)
+    rest = total - block
+    if rest < max_objects and block > 0:
+        factor[_BLOCKIG] = (max_objects - rest) / block
+    else:
+        for code in factor:
+            factor[code] = 0.0 if code == _BLOCKIG else max_objects / max(rest, 1e-9)
+    return wanted, factor
+
+
+def _tile_rng(seed: int, code: int, ti: int, tj: int) -> np.random.Generator:
+    return np.random.default_rng([seed & 0xFFFFFFFF, code, ti, tj])
+
+
+def scatter(
+    raster: ClassRaster,
+    recipes: dict[int, StoneRecipe],
+    seed: int,
+    factor: Optional[dict[int, float]] = None,
+    inset_m: float = 1.0,
+) -> Stones:
+    """Stones over the raster's classes, ``recipes[code].per_ha`` per hectare
+    of each, times ``factor[code]``.
+
+    Local by construction: each class has its own Poisson process per
+    ``_TILE_M`` tile, drawn from the tile's own random stream over the whole
+    tile, and a point is kept where its cell has that class. A change of class
+    in one place adds or removes stones there and nowhere else (a stone never
+    moves because ground far away changed), and the share kept is a separate
+    draw, so thinning keeps a subset of the same stones."""
+    codes = raster.codes
+    rows, cols = codes.shape
+    cell = raster.cell_m
+    tile_cells = max(1, int(round(_TILE_M / cell)))
+    tile_m = tile_cells * cell
+    tile_ha = tile_m * tile_m / 1e4
+    parts: dict[str, list] = {f: [] for f in _FIELDS}
+    for code, recipe in recipes.items():
+        if recipe.per_ha <= 0 or not recipe.kinds:
+            continue
+        share = 1.0 if factor is None else float(factor.get(code, 1.0))
+        if share <= 0:
+            continue
+        weights = np.array([k.weight for k in recipe.kinds], dtype=np.float64)
+        weights /= weights.sum()
+        lo_k = np.array([k.scale_min for k in recipe.kinds])
+        hi_k = np.array([k.scale_max for k in recipe.kinds])
+        names_k = np.array([k.prefab for k in recipe.kinds], dtype=object)
+        upright_k = np.array([STONE_PREFABS[k.prefab].upright for k in recipe.kinds], dtype=bool)
+        present = codes == code
+        for tj, r0 in enumerate(range(0, rows, tile_cells)):
+            band = present[r0:r0 + tile_cells]
+            if not band.any():
+                continue
+            for ti, c0 in enumerate(range(0, cols, tile_cells)):
+                if not band[:, c0:c0 + tile_cells].any():
+                    continue
+                rng = _tile_rng(seed, code, ti, tj)
+                n = int(rng.poisson(recipe.per_ha * tile_ha))
+                if n <= 0:
+                    continue
+                # Every draw is made for all n points, kept or not, so the
+                # stream does not depend on the classes.
+                x = (c0 + rng.uniform(0.0, tile_cells, n)) * cell
+                z = raster.depth_m - (r0 + rng.uniform(0.0, tile_cells, n)) * cell
+                keep_u = rng.uniform(0.0, 1.0, n)
+                kind = rng.choice(len(recipe.kinds), size=n, p=weights)
+                scale = rng.uniform(lo_k[kind], hi_k[kind])
+                yaw = rng.uniform(-180.0, 180.0, n)
+                free_pitch = rng.uniform(-90.0, 90.0, n)
+                free_roll = rng.uniform(-180.0, 180.0, n)
+                lean_p = rng.uniform(-STONE_UPRIGHT_TILT_DEG, STONE_UPRIGHT_TILT_DEG, n)
+                lean_r = rng.uniform(-STONE_UPRIGHT_TILT_DEG, STONE_UPRIGHT_TILT_DEG, n)
+                r = ((raster.depth_m - z) / cell).astype(np.int64)
+                c = (x / cell).astype(np.int64)
+                ok = (r >= 0) & (r < rows) & (c >= 0) & (c < cols) & (keep_u < share)
+                ok[ok] = codes[r[ok], c[ok]] == code
+                if not ok.any():
+                    continue
+                k = kind[ok]
+                upright = upright_k[k]
+                parts["prefab"].append(names_k[k])
+                parts["cls"].append(np.full(int(ok.sum()), code, dtype=np.uint8))
+                parts["x"].append(x[ok])
+                parts["y"].append(np.zeros(int(ok.sum())))
+                parts["z"].append(z[ok])
+                parts["pitch"].append(np.where(upright, lean_p[ok], free_pitch[ok]))
+                parts["yaw"].append(yaw[ok])
+                parts["roll"].append(np.where(upright, lean_r[ok], free_roll[ok]))
+                parts["scale"].append(scale[ok])
+    if not parts["x"]:
+        return empty_stones()
+    stones = Stones(*(np.concatenate(parts[f]) for f in _FIELDS))
+    inside = (
+        (stones.x >= inset_m) & (stones.z >= inset_m)
+        & (stones.x <= raster.width_m - inset_m) & (stones.z <= raster.depth_m - inset_m)
+    )
+    return stones.take(inside)
+
+
+def drop_on_clear_ground(stones: Stones, clear: Sequence, water_ids: set,
+                         keep_off=None) -> tuple[Stones, int]:
+    """The stones that reach none of ``clear`` (shapely geometries, local
+    metres) and are not on ``keep_off`` (a forest_planter.GroundMask of the
+    water beds). Shore stones ignore the water: ``water_ids`` are the ids of
+    the clear-ground shapes that are water, and the bed mask. Returns the
+    stones kept and how many were dropped."""
+    import shapely
+    from shapely.strtree import STRtree
+
+    n = len(stones)
+    if not n:
+        return stones, 0
+    keep = np.ones(n, dtype=bool)
+    shore = stones.cls == _SHORE
+    reach = stones.radius() + STONE_CLEARANCE_M
+    points = shapely.points(stones.x, stones.z)
+    for subset, shapes in (
+        (~shore, [g for g in clear if g is not None and not g.is_empty]),
+        (shore, [g for g in clear if g is not None and not g.is_empty and id(g) not in water_ids]),
+    ):
+        idx = np.flatnonzero(subset)
+        if not idx.size or not shapes:
+            continue
+        tree = STRtree(shapes)
+        hit_pts, _ = tree.query(points[idx], predicate="dwithin", distance=reach[idx])
+        keep[idx[np.unique(hit_pts)]] = False
+    if keep_off is not None:
+        dry = ~keep_off.touches(stones.x, stones.z)
+        keep &= dry | shore
+    return stones.take(keep), int(n - keep.sum())
+
+
+def space_out(stones: Stones, min_spacing_m: float = STONE_MIN_SPACING_M) -> Stones:
+    """Of two stones closer than ``min_spacing_m``, the later one goes."""
+    if len(stones) < 2 or min_spacing_m <= 0:
+        return stones
+    from scipy.spatial import cKDTree
+
+    pairs = cKDTree(np.column_stack([stones.x, stones.z])).query_pairs(
+        min_spacing_m, output_type="ndarray",
+    )
+    if not pairs.size:
+        return stones
+    keep = np.ones(len(stones), dtype=bool)
+    keep[np.max(pairs, axis=1)] = False
+    return stones.take(keep)
+
+
+def local_geometry_fn(transformer, width_m: float, depth_m: float, pad_m: float = 50.0):
+    """A function: lon/lat shapely geometry -> terrain-local polygons, cut to
+    the terrain (plus ``pad_m``), valid; None when nothing is left."""
+    import shapely
+    from shapely.geometry import box
+
+    frame = box(-pad_m, -pad_m, width_m + pad_m, depth_m + pad_m)
+
+    arrays = getattr(transformer, "wgs84_to_local_arrays", None)
+
+    def project(xy: np.ndarray) -> np.ndarray:
+        if arrays is not None:
+            x, z = arrays(xy[:, 0], xy[:, 1])
+            return np.column_stack([x, z])
+        # Any transformer has transform_points (lon/lat dicts -> x/z dicts).
+        pts = transformer.transform_points(
+            [{"x": float(lon), "y": float(lat)} for lon, lat in xy]
+        )
+        return np.array([[p["x"], p["z"]] for p in pts], dtype=float).reshape(-1, 2)
+
+    def convert(geometry):
+        if geometry is None or geometry.is_empty:
+            return None
+        local = shapely.transform(geometry, project)
+        if not local.intersects(frame):
+            return None
+        if not local.is_valid:
+            local = shapely.make_valid(local)
+        local = local.intersection(frame)
+        polys = [g for g in getattr(local, "geoms", [local])
+                 if g.geom_type in ("Polygon", "MultiPolygon") and not g.is_empty]
+        if not polys:
+            return None
+        return polys[0] if len(polys) == 1 else shapely.union_all(polys)
+
+    return convert
+
+
+def _field_class(props: dict) -> str:
+    """A Jordbruksverket field feature's stone class (owner 2026-12-13)."""
+    from config.stones import STONE_FIELD_GROUPS_GRASS, STONE_FIELD_LAND_TYPES_GRASS
+
+    t = props.get("type") or ""
+    if not t.endswith("_grass"):
+        return "none"                                  # crop, row_crop
+    if props.get("crop_group") is not None:
+        return "grass" if props["crop_group"] in STONE_FIELD_GROUPS_GRASS else "none"
+    return "grass" if props.get("land_type") in STONE_FIELD_LAND_TYPES_GRASS else "none"
+
+
+def collect_land(
+    to_local,
+    forest_features: Optional[dict] = None,
+    land_use_features: Optional[dict] = None,
+    field_features: Optional[dict] = None,
+    water_features: Optional[dict] = None,
+) -> tuple[dict[str, list], list, list, dict[str, int]]:
+    """``(land, no_land, water_shapes, unknown)``: the polygons of each stone
+    class in terrain metres, the "no" ground (cropland, ley, built-up land,
+    painted over the classes), the standing water and sea, and the land-cover
+    types met that config.stones does not know (counted, left out)."""
+    from shapely.geometry import shape
+
+    from config.forests import forest_type_from_osm
+    from config.stones import STONE_LAND_CLASS
+    from services.heightmap_generator import STANDING_WATER_TAGS
+    from services.utils.rasterize import feature_matches_tags
+
+    land: dict[str, list] = {}
+    no_land: list = []
+    water: list = []
+    unknown: dict[str, int] = {}
+
+    def polygons(collection):
+        for feature in (collection or {}).get("features", []) or []:
+            geometry = feature.get("geometry") or {}
+            if geometry.get("type") not in ("Polygon", "MultiPolygon"):
+                continue
+            try:
+                local = to_local(shape(geometry))
+            except Exception:  # noqa: BLE001 - one bad outline must not cost the stones
+                logger.warning("Could not read an outline for the stones", exc_info=True)
+                continue
+            if local is not None:
+                yield feature.get("properties") or {}, feature, local
+
+    for collection, default in ((forest_features, "forest"), (land_use_features, "")):
+        for props, _, local in polygons(collection):
+            # A polygon in the forest collection is a forest unless it says
+            # otherwise (scrub, heath).
+            t = props.get("type") or default
+            cls = STONE_LAND_CLASS.get(t)
+            if cls is None:
+                unknown[t] = unknown.get(t, 0) + 1
+                continue
+            if cls == "forest":
+                ft = forest_type_from_osm(props)
+                cls = "fell" if ft in ("scrub", "heath") else f"forest_{ft}"
+            if cls == "field":
+                cls = _field_class(props)
+            if cls == "none":
+                no_land.append(local)
+            elif cls != "open":
+                land.setdefault(cls, []).append(local)
+
+    # Fields: a block, then a parcel over it (FIELD_LEVELS: parcel decides).
+    fields: list = []
+    for props, _, local in polygons(field_features):
+        level = 1 if "_parcel_" in (props.get("type") or "") else 0
+        fields.append((level, _field_class(props), local))
+    land["fields"] = fields
+
+    for props, feature, local in polygons(water_features):
+        if props.get("water_type") == "coastline" or feature_matches_tags(feature, STANDING_WATER_TAGS):
+            water.append(local)
+    return land, no_land, water, unknown
+
+
+def stone_seed(map_name: str) -> int:
+    return zlib.crc32(f"stones|{map_name}".encode("utf-8"))
+
+
+def render_stones(stones: Stones, class_names: dict[int, str]) -> list[str]:
+    """One top-level entity per stone, in the form landmarks.layer writes a
+    boulder: ``coords`` Y is the height above the terrain (RELATIVE_Y), so 0
+    lies it on the ground."""
+    out: list[str] = []
+    if not len(stones):
+        return out
+    order = np.lexsort((stones.x, stones.z, stones.cls))
+    for i in order:
+        p = STONE_PREFABS[stones.prefab[i]]
+        out.append(
+            f'{p.cls} : "{p.reference}" {{\n'
+            f" coords {stones.x[i]:.3f} {stones.y[i]:.3f} {stones.z[i]:.3f}\n"
+            f" angles {stones.pitch[i]:.2f} {stones.yaw[i]:.2f} {stones.roll[i]:.2f}\n"
+            f" scale {stones.scale[i]:.3f}\n"
+            "}"
+        )
+    return out
+
+
+def large_stones(stones: Stones, min_radius_m: float) -> tuple[np.ndarray, np.ndarray]:
+    """``(xz, radius)`` of the stones a tree keeps off."""
+    r = stones.radius()
+    big = r >= min_radius_m
+    return np.column_stack([stones.x[big], stones.z[big]]), r[big]
+
+
+def trees_clear_of_stones(x: np.ndarray, z: np.ndarray, xz: np.ndarray, radius: np.ndarray,
+                          margin_m: float) -> np.ndarray:
+    """True for each tree at ``(x, z)`` that stands outside every large
+    stone's radius plus ``margin_m``."""
+    if not xz.size or not x.size:
+        return np.ones(x.size, dtype=bool)
+    from scipy.spatial import cKDTree
+
+    trees = cKDTree(np.column_stack([x, z]))
+    ok = np.ones(x.size, dtype=bool)
+    for near in trees.query_ball_point(xz, radius + margin_m):
+        if near:
+            ok[near] = False
+    return ok

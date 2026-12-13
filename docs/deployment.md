@@ -43,6 +43,23 @@ FORWARDED_ALLOW_IPS=127.0.0.1
 LOG_LEVEL=INFO
 ```
 
+## Files you supply (user geodata)
+
+Some data is free but cannot ship in the image, either because it is too large or because each
+operator orders it. Such files go in one folder on the host, mounted read-only into the
+container (`docker-compose.yml`):
+
+```bash
+# .env — the folder on the host (default ./user-geodata next to docker-compose.yml)
+USER_GEODATA_HOST_DIR=/srv/arma/user-geodata
+```
+
+Today it holds one optional file, Lantmäteriet's `mark_sverige.zip` for the Swedish block
+fields of stones: [setup](setup.md#optional-swedish-block-fields-of-stones-lantmäteriet-blockig-mark).
+The app builds a small cache from it under `.user_geodata_cache` in the output volume. The
+output clean-up leaves that cache alone, and the app rebuilds it when the file changes. Files must
+be readable by the container's non-root user (`chmod a+r`).
+
 # Reverse Proxy Setup (nginx + Cloudflare)
 
 For production deployment behind nginx and Cloudflare:

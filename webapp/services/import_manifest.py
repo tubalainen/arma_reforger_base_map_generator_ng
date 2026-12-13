@@ -410,7 +410,15 @@ def build_import_manifest(
         "landmarks": _landmarks(metadata.get("landmarks")),
         # #375: the road bridges' decks, and the ground cut under them.
         "road_bridges": _road_bridges(metadata.get("bridges")),
+        # #422: the stones scattered over the land (base game).
+        "stones": _stones(metadata.get("stones")),
     }
+
+
+def _stones(block: Optional[dict]) -> dict:
+    """#422: ``detected`` is true when stones.layer holds a stone."""
+    block = dict(block or {})
+    return {"detected": bool(block.get("stone_count")), **block}
 
 
 def _landmarks(block: Optional[dict]) -> dict:

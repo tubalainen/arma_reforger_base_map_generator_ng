@@ -262,6 +262,8 @@ class EnfusionProjectGenerator:
         road_bridge_seat_stats: Optional[dict] = None,
         barrier_features: Optional[dict] = None,
         landmark_features: Optional[dict] = None,
+        field_features: Optional[dict] = None,
+        blockig_polygons: Optional[list] = None,
     ):
         """
         Initialize the project generator.
@@ -356,6 +358,12 @@ class EnfusionProjectGenerator:
         self.landmark_features = landmark_features
         self.landmark_counts: dict[str, int] = {}
         self.landmark_stats: dict[str, int] = {}
+        # #422: Jordbruksverket's fields (Sweden, WGS84), which decide
+        # where a grass field gets stones, and Lantmäteriet's Blockig mark
+        # polygons in terrain metres (the operator's file), or None.
+        self.field_features = field_features
+        self.blockig_polygons = list(blockig_polygons or [])
+        self._reset_stone_state()
         self.road_points_on_decks = 0
         # #386: bridge roads written with AdjustHeightMap 0.
         self.roads_on_decks_unflattened = 0
@@ -443,6 +451,21 @@ class EnfusionProjectGenerator:
         self._building_boxes = []
         self.forest_splines = []
         self._reset_tree_state()
+        self._reset_stone_state()
+
+    def _reset_stone_state(self) -> None:
+        # #422: the stones stones.layer holds (services.stones.Stones), what
+        # was asked for and kept per class, and why none were placed.
+        self.stones = None
+        self.stone_counts: dict[str, int] = {}
+        self.stone_prefab_counts: dict[str, int] = {}
+        self.stone_wanted: dict[str, float] = {}
+        self.stone_factor: dict[str, float] = {}
+        self.stone_dropped_clear_ground: int = 0
+        self.stone_unknown_types: dict[str, int] = {}
+        self.stones_failed: bool = False
+        self.trees_kept_off_stones: int = 0
+        self._water_layer_ids: set = set()
 
     def _reset_tree_state(self) -> None:
         # Ground the trees keep off: shapely geometries in terrain-local
@@ -857,10 +880,14 @@ class EnfusionProjectGenerator:
         # reserved here so the returned dict keeps its order.
         files["vegetation.layer"] = ""
 
+        water_first = len(self._clear_ground)
         files["water.layer"] = self._write_file(
             layers_dir / "water.layer",
             self._generate_water_layer()
         )
+        # #422: the ground the water layer keeps clear is water; the shore
+        # stones may lie in it.
+        self._water_layer_ids = {id(g) for g in self._clear_ground[water_first:]}
 
         files["buildings.layer"] = self._write_file(
             layers_dir / "buildings.layer",
@@ -902,6 +929,20 @@ class EnfusionProjectGenerator:
         if landmarks_layer is not None:
             files["landmarks.layer"] = self._write_file(
                 layers_dir / "landmarks.layer", landmarks_layer,
+            )
+
+        # #422: stones.layer exists only when a stone is placed. Written
+        # before the trees, which keep off the large ones.
+        stones_layer = self._generate_stones_layer()
+        if stones_layer is not None:
+            files["stones.layer"] = self._write_file(
+                layers_dir / "stones.layer", stones_layer,
+            )
+        if job and self.stones is not None and len(self.stones):
+            job.add_log(
+                f"Scattered {len(self.stones)} stones by land class "
+                f"({', '.join(f'{k} {v}' for k, v in sorted(self.stone_counts.items()))})",
+                "success",
             )
 
         files["vegetation.layer"] = self._write_file(
@@ -2249,6 +2290,7 @@ class EnfusionProjectGenerator:
                     self.tree_density_factor,
                     keep_off=water_beds,
                 )
+                trees = self._keep_trees_off_stones(trees)
                 if not len(trees):
                     continue
                 text = "\n".join(render_trees(
@@ -2951,6 +2993,134 @@ class EnfusionProjectGenerator:
             ).rstrip("\n"))
             self._keep_clear(footprint(spot))
         return "\n".join(lines) + "\n"
+
+    def _generate_stones_layer(self) -> Optional[str]:
+        """Granite stones scattered by land class (#422, services.stones):
+        forest, fell, heath, scrub, bare rock, uncultivated grass, the shore
+        band, and Lantmäteriet's Blockig mark where the operator supplied it.
+        Clear of the roads, buildings, landmarks, railways and water already
+        written (a shore stone may lie at the water line). ``None`` when no
+        stone is placed."""
+        self._reset_stone_state_counts()
+        from config.stones import STONE_PREFABS, STONE_RECIPES
+
+        if self.transformer is None or not STONE_PREFABS or not STONE_RECIPES:
+            return None
+        from config.stones import STONE_CLASS_CODES, STONE_PAINT_ORDER
+        from services.stones import (
+            budget, build_class_raster, collect_land, drop_on_clear_ground,
+            local_geometry_fn, raster_cell, render_stones, resample_vertex_mask,
+            scatter, space_out, stone_seed,
+        )
+
+        names = {code: name for name, code in STONE_CLASS_CODES.items()}
+        try:
+            width, depth = float(self.terrain_width), float(self.terrain_depth)
+            self._keep_clear_mapped_water()
+            self._keep_clear_railways()
+            to_local = local_geometry_fn(self.transformer, width, depth)
+            land, no_land, water_shapes, unknown = collect_land(
+                to_local, self.forest_features, self.land_use_features,
+                self.field_features, self.water_features,
+            )
+            self.stone_unknown_types = unknown
+            cell = raster_cell(width, depth, self.cell_size)
+            shape = (int(math.ceil(depth / cell)), int(math.ceil(width / cell)))
+            beds = self._terrain_mask(self.water_bed_mask, "Water-bed")
+            water = (
+                resample_vertex_mask(beds, cell, self.cell_size, shape)
+                if beds is not None else None
+            )
+            raster = build_class_raster(
+                width, depth, cell, land, no_land, water, water_shapes,
+                self.blockig_polygons, STONE_PAINT_ORDER,
+            )
+            recipes = {STONE_CLASS_CODES[k]: r for k, r in STONE_RECIPES.items()}
+            wanted, factor = budget(raster, recipes)
+            stones = scatter(
+                raster, recipes, stone_seed(self.map_name), factor,
+                inset_m=TREE_TERRAIN_INSET_M,
+            )
+            stones = space_out(stones)
+            water_ids = {id(g) for g in self._water_ground} | self._water_layer_ids
+            stones, dropped = drop_on_clear_ground(
+                stones, self._clear_ground, water_ids, keep_off=self._water_beds(),
+            )
+        except Exception:  # noqa: BLE001 - a map without stones is still a map
+            logger.warning("Stones were not scattered", exc_info=True)
+            self.stones_failed = True
+            return None
+        self.stones = stones
+        self.stone_wanted = {names[c]: round(v, 1) for c, v in wanted.items()}
+        self.stone_factor = {names[c]: round(v, 4) for c, v in factor.items()}
+        self.stone_dropped_clear_ground = dropped
+        for code in stones.cls:
+            key = names[int(code)]
+            self.stone_counts[key] = self.stone_counts.get(key, 0) + 1
+        for p in stones.prefab:
+            self.stone_prefab_counts[p] = self.stone_prefab_counts.get(p, 0) + 1
+        if not len(stones):
+            return None
+        header = [
+            "// Stones layer: granite stones scattered by land class (issue #422,",
+            "// services/stones.py, config/stones.py): forest, fell, heath, scrub,",
+            "// bare rock, uncultivated grass, the shore band, and Lantmateriet's",
+            "// Blockig mark where its file was supplied. None on cropland or ley.",
+            "// coords Y is the height above the terrain (RELATIVE_Y).",
+            f"// {len(stones)} stones.",
+        ]
+        return "\n".join(header + render_stones(stones, names)) + "\n"
+
+    def _reset_stone_state_counts(self) -> None:
+        self.stones = None
+        self.stone_counts = {}
+        self.stone_prefab_counts = {}
+        self.stone_wanted = {}
+        self.stone_factor = {}
+        self.stone_dropped_clear_ground = 0
+        self.stone_unknown_types = {}
+        self.stones_failed = False
+        self.__dict__.pop("_large_stones_cache", None)
+
+    def stone_summary(self) -> dict:
+        """What stones.layer holds, for metadata.json. Valid after
+        ``generate_all``."""
+        from config.stones import STONE_MAX_OBJECTS
+
+        count = len(self.stones) if self.stones is not None else 0
+        return {
+            "stone_count": int(count),
+            "by_class": dict(sorted(self.stone_counts.items())),
+            "by_prefab": dict(sorted(self.stone_prefab_counts.items())),
+            "wanted_by_class": dict(sorted(self.stone_wanted.items())),
+            "factor_by_class": dict(sorted(self.stone_factor.items())),
+            "thinned": any(v < 1.0 for v in self.stone_factor.values()),
+            "max_objects": STONE_MAX_OBJECTS,
+            "dropped_on_clear_ground": int(self.stone_dropped_clear_ground),
+            "trees_kept_off_stones": int(self.trees_kept_off_stones),
+            "unknown_land_types": dict(sorted(self.stone_unknown_types.items())),
+            "blockig_polygons_on_map": len(self.blockig_polygons),
+            "failed": bool(self.stones_failed),
+        }
+
+    def _keep_trees_off_stones(self, trees):
+        """``trees`` (a PlantedForest) without the trees that stand on a
+        large stone (#422)."""
+        if self.stones is None or not len(self.stones) or not len(trees):
+            return trees
+        from config.stones import STONE_TREE_CLEARANCE_M, STONE_TREE_KEEP_OFF_RADIUS_M
+        from services.forest_planter import PlantedForest
+        from services.stones import large_stones, trees_clear_of_stones
+
+        if not hasattr(self, "_large_stones_cache"):
+            self._large_stones_cache = large_stones(self.stones, STONE_TREE_KEEP_OFF_RADIUS_M)
+        xz, radius = self._large_stones_cache
+        ok = trees_clear_of_stones(trees.x, trees.z, xz, radius, STONE_TREE_CLEARANCE_M)
+        if ok.all():
+            return trees
+        self.trees_kept_off_stones += int((~ok).sum())
+        return PlantedForest(*(getattr(trees, f)[ok] for f in (
+            "kind", "x", "y", "z", "pitch", "yaw", "roll", "scale")))
 
     def _generate_railways_layer(self) -> Optional[str]:
         """Rail Enfusion Redux track along the OSM main lines (#355 step 2,

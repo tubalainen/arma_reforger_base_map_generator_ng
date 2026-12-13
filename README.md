@@ -78,6 +78,10 @@ Full walkthrough, upgrades and image tags: **[docs/setup.md](docs/setup.md)**.
   fetched live) and Sweden's from Lantmäteriet Topografi 50, version 2026.05 (CC0), bundled in
   the image: no key or order needed. Provenance in
   [webapp/data/README.md](webapp/data/README.md).
+- **Stones** — granite stones scattered over forest, fell, heath, bare rock, meadow and the
+  shore, none on cropland or ley (base game, `stones.layer`). In Sweden, Lantmäteriet's Blockig
+  mark adds dense block fields when you put its free file in a folder on the server:
+  [setup](docs/setup.md#optional-swedish-block-fields-of-stones-lantmäteriet-blockig-mark).
 - **Multi-user ready** — per-session job isolation, rate limiting, and a live activity log.
 
 ## Supported countries

@@ -1099,10 +1099,10 @@ The satellite image should align with your terrain features:
 
 **Roads could not be downloaded for this map.** Every OpenStreetMap mirror
 failed for the road query, so there are no road splines — this does not mean
-the area has no roads. Regenerate the map to try again."""
+the area has no roads. Regenerate the map to try again.""" + self._stones_section()
             return """## Phase 6: Roads (Skipped)
 
-No roads were found in the selected area."""
+No roads were found in the selected area.""" + self._stones_section()
 
         by_surface = self.roads.get("by_surface", {})
         surface_str = ", ".join(f"{k}: {v}" for k, v in by_surface.items())
@@ -1163,7 +1163,7 @@ Bohemia moved the files and kept the GUIDs, so both spellings resolve.)
    Bridges, tunnels, roads at the water's edge and the ground under
    buildings are left as they are. A wider prefab than the suggested
    one reaches past the levelled strip.
-{self._ditch_note()}{self._stream_crossing_note()}{self._bridge_note()}{self._railways_section()}{self._powerlines_section()}{self._barriers_section()}{self._landmarks_section()}
+{self._ditch_note()}{self._stream_crossing_note()}{self._bridge_note()}{self._railways_section()}{self._powerlines_section()}{self._barriers_section()}{self._landmarks_section()}{self._stones_section()}
 ### Step 5.2: {step}
 
 {self._road_build_steps()}
@@ -1770,6 +1770,47 @@ with one of Bohemia's `PG_PowerLine_*` generators
             lines.append("* Left out: " + ", ".join(
                 f"{n} ({why.replace('_', ' ')})" for why, n in sorted(left.items())) + ".")
         return "\n### Step 5.1e: Airfields, masts and boulders (base game)\n\n" + "\n".join(lines) + "\n"
+
+    def _stones_section(self) -> str:
+        """#422: the stones scattered over the land, and Lantmäteriet's
+        Blockig mark when the operator supplied it. Empty on a map without
+        stones."""
+        block = self.metadata.get("stones") or {}
+        count = int(block.get("stone_count") or 0)
+        lines = []
+        if count:
+            labels = {
+                "forest_coniferous": "coniferous forest", "forest_deciduous": "deciduous forest",
+                "forest_mixed": "mixed forest", "fell": "fell, heath and scrub",
+                "rock": "bare rock and scree", "grass": "meadow and grassland",
+                "shore": "the shore band", "blockig": "block fields (Blockig mark)",
+            }
+            by = block.get("by_class") or {}
+            detail = ", ".join(
+                f"{n} in {labels.get(name, name)}" for name, n in sorted(by.items()) if n
+            )
+            lines.append(
+                f"* `stones.layer` holds **{count}** granite stones (base game): {detail}. "
+                "None on cropland, ley or built-up land. They lie on the ground "
+                "(height above terrain), keep off roads, buildings and water, and the "
+                "trees keep off the large ones.")
+            if block.get("thinned"):
+                lines.append(
+                    "* The land would hold more stones than a project is given "
+                    f"({int(block.get('max_objects') or 0)}), so they were thinned, the "
+                    "block fields first.")
+        blockig = block.get("blockig_mark") or {}
+        if blockig.get("used"):
+            lines.append(
+                f"* Lantmäteriet's Blockig mark (Topografi 50, CC0) gave "
+                f"{int(blockig.get('polygons') or 0)} block field(s) on this map.")
+        elif blockig.get("status") in ("missing", "invalid", "unreadable"):
+            lines.append(
+                "* Lantmäteriet's Blockig mark file was not usable "
+                f"({blockig.get('status')}): no dense block fields. See docs/setup.md.")
+        if not lines:
+            return ""
+        return "\n### Step 5.1f: Stones (base game)\n\n" + "\n".join(lines) + "\n"
 
     def _rail_track_note(self, track: dict, ruins: int = 0) -> str:
         """#355 step 2: what was laid of Rail Enfusion Redux track, or why
