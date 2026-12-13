@@ -115,7 +115,11 @@ SURFACE_MATERIAL_BASE = "ArmaReforger/Terrains/Common/Surfaces"
 # crashes resolving them on world reopen (the "can't reopen" symptom in #151
 # and a likely contributor to #138). Fixing the names is the proper cure.
 SURFACE_MATERIAL_MAP = {
-    "grass":        f"{SURFACE_MATERIAL_BASE}/Grass_01.emat",
+    # #428 (owner 2026-12-13): the base grass is Grass_02, as the open land of
+    # the vanilla maps (Everon: Grass_03 17 %, Grass_02 4 %, Grass_01 0.3 %).
+    # Grass_01 is vanilla's lawn: 26 % of the ground within 6 m of a house.
+    "grass":        f"{SURFACE_MATERIAL_BASE}/Grass_02.emat",
+    "lawn":         f"{SURFACE_MATERIAL_BASE}/Grass_01.emat",
     "forest_floor": f"{SURFACE_MATERIAL_BASE}/ForestDeciduous_01_Base.emat",
     "pine_floor":   f"{SURFACE_MATERIAL_BASE}/ForestPine_01_Base.emat",
     "asphalt":      f"{SURFACE_MATERIAL_BASE}/Asphalt_01.emat",
@@ -149,10 +153,13 @@ SURFACE_MATERIAL_VERIFIED: frozenset[str] = frozenset(SURFACE_MATERIAL_MAP.keys(
 # inventory as SURFACE_MATERIAL_MAP — no fabricated names.
 SURFACE_MATERIAL_ALTERNATIVES = {
     "grass": [
-        f"{SURFACE_MATERIAL_BASE}/Grass_02.emat",
+        f"{SURFACE_MATERIAL_BASE}/Grass_01.emat",
         f"{SURFACE_MATERIAL_BASE}/Grass_03.emat",
         f"{SURFACE_MATERIAL_BASE}/Grass_03_coastal.emat",
         f"{SURFACE_MATERIAL_BASE}/MountainGrass_01.emat",
+    ],
+    "lawn": [
+        f"{SURFACE_MATERIAL_BASE}/Grass_03.emat",
     ],
     "forest_floor": [
         f"{SURFACE_MATERIAL_BASE}/ForestDeciduous_02.emat",
@@ -278,6 +285,8 @@ SURFACE_IMPORT_ORDER = [
     # #391: grass-type surfaces after the dirt-type ones (Atlas 2), before
     # the base grass.
     "heath", "fell", "wetland", "meadow",
+    # #428: the lawn round the houses, the last grass on top.
+    "lawn",
 ]
 
 # The base surface. Deliberately NOT in SURFACE_IMPORT_ORDER: it covers 100%

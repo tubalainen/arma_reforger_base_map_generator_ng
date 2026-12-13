@@ -34,6 +34,7 @@ from config.surfaces import (
     FIELD_MARGIN_MAX_LOSS,
     FIELD_MARGIN_MIN_FIELD_M2,
     FIELD_MARGIN_ROAD_M,
+    YARD_EDGE_M,
     land_cover_types_for,
 )
 from config.enfusion import (
@@ -460,7 +461,7 @@ def compute_coverage_stats(masks: dict[str, np.ndarray]) -> dict:
         "per_surface": coverage,
         "recommended_default": recommended_default,
         "recommended_default_material": SURFACE_MATERIAL_MAP.get(
-            recommended_default, "Grass_01.emat"
+            recommended_default, "Grass_02.emat"
         ),
     }
 
@@ -1134,6 +1135,23 @@ def generate_surface_masks(
             f"({field_margin_stats['fields_kept_whole']} small field(s) kept whole)"
         )
 
+    # #428: the ground round the buildings, a lawn round a house and a yard
+    # of asphalt or dirt round a shop, a works, a garage or a barn
+    # (services.building_yards, in the masks' CRS). Full weight to the reach,
+    # fading over YARD_EDGE_M beyond.
+    yards = osm_data.get("yards") or {}
+    yard_fade_px = max(1, int(round(YARD_EDGE_M / cell_size_m)))
+
+    def _yard_float(kind: str) -> np.ndarray:
+        binary = _rasterize_polygons(yards.get(kind), bounds, w, h)
+        if not binary.any():
+            return np.zeros((h, w), dtype=np.float32)
+        return road_paint_mask(binary, fade_px=yard_fade_px)
+
+    lawn_float = _yard_float("lawn")
+    yard_asphalt_float = _yard_float("asphalt")
+    yard_dirt_float = _yard_float("dirt")
+
     # =========================================================================
     # Step 3: Compute soft-edge float masks [0.0, 1.0]
     # =========================================================================
@@ -1327,8 +1345,19 @@ def generate_surface_masks(
         rock_float, forest_float, pine_float, asphalt_float, gravel_float,
         crop_float, dirt_float, sand_float, water_edge_float,
         heath_float, fell_float, meadow_float, wetland_float, row_crop_float,
+        lawn_float, yard_asphalt_float, yard_dirt_float,
     ):
         cover[water_mask_bool] = 0
+
+    # #428: a yard is the building's, but a road keeps its own surface
+    # through it: an asphalt yard does not repaint a gravel or a dirt road,
+    # nor a dirt yard an asphalt or gravel one. What is left of the yard is
+    # added to the road surface of its kind, so it wins its ground over the
+    # land cover below just as a road does (#271), and over a lawn.
+    yard_asphalt_float *= 1.0 - np.maximum(gravel_float, dirt_float)
+    yard_dirt_float *= 1.0 - np.maximum(asphalt_float, gravel_float)
+    asphalt_float = np.maximum(asphalt_float, yard_asphalt_float)
+    dirt_float = np.maximum(dirt_float, yard_dirt_float)
 
     # Roads win their own footprint (#271). Land cover is cleared under a road
     # in proportion to the road's weight there, before the normalisation
@@ -1343,14 +1372,27 @@ def generate_surface_masks(
     for cover in (
         rock_float, forest_float, pine_float, crop_float, sand_float, water_edge_float,
         heath_float, fell_float, meadow_float, wetland_float, row_crop_float,
+        lawn_float,
     ):
         cover *= under_road
+
+    # #428: the lawn wins its ground over the land cover (a forest, a field
+    # or a meadow mapped up to the house) as a road does; the road and the
+    # yards have already taken theirs from it.
+    if lawn_float.any():
+        under_lawn = 1.0 - lawn_float
+        for cover in (
+            rock_float, forest_float, pine_float, crop_float, sand_float, water_edge_float,
+            heath_float, fell_float, meadow_float, wetland_float, row_crop_float,
+        ):
+            cover *= under_lawn
 
     # Stack all non-grass masks
     mask_stack = np.stack([
         rock_float, forest_float, pine_float, asphalt_float,
         gravel_float, crop_float, dirt_float, sand_float, water_edge_float,
         heath_float, fell_float, meadow_float, wetland_float, row_crop_float,
+        lawn_float,
     ], axis=-1)
 
     # Total of all non-grass masks at each pixel
@@ -1387,6 +1429,7 @@ def generate_surface_masks(
     meadow_float = mask_stack[..., 11]
     wetland_float = mask_stack[..., 12]
     row_crop_float = mask_stack[..., 13]
+    lawn_float = mask_stack[..., 14]
 
     # =========================================================================
     # Step 5: Convert to uint8 and save
@@ -1415,13 +1458,14 @@ def generate_surface_masks(
         "heath": heath_float,
         "fell": fell_float,
         "meadow": meadow_float,
+        "lawn": lawn_float,
     }
     # Ties between equal fractional parts go to the earlier mask, so the order
     # is a priority: roads first — a road edge pixel is an exact 0.5/0.5 split
     # with the cover beside it, and the road keeps its footprint (#271) — and
     # grass, the complement, last.
     tie_order = [
-        "asphalt", "gravel", "dirt", "rock", "forest_floor", "pine_floor",
+        "asphalt", "gravel", "dirt", "lawn", "rock", "forest_floor", "pine_floor",
         "wetland", "heath", "fell", "meadow",
         "crop", "row_crop", "sand", "water_edge", "grass",
     ]
@@ -1677,6 +1721,9 @@ def generate_surface_masks(
         "skipped_surfaces": skipped_surfaces,
         "coverage": coverage_stats,
         "field_margin": field_margin_stats,
+        # #428: how many lawns and yards were painted, by surface.
+        "yards": {kind: len((yards.get(kind) or {}).get("features") or [])
+                  for kind in ("lawn", "asphalt", "dirt")},
         "block_saturation": {
             "violations": saturation_final["violations"],
             "total_blocks": saturation_final["total_blocks"],

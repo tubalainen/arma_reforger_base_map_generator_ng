@@ -1,0 +1,146 @@
+"""The ground round a building (#428): a lawn round a house, a yard of
+asphalt or dirt round a shop, a works, a garage or a barn.
+
+The owner's table is in ``config.surfaces`` (``LAWN_CATEGORIES``,
+``LAWN_REACH_M``, ``YARD_SURFACES``), measured on Everon and Arland. This
+module turns the map's placed buildings into polygons: each building's
+measured box, turned as the layer turns it, grown by its reach. The surface
+masks rasterise them on the same grid as every other feature, and the tree
+planter keeps its trees off them.
+
+A building's use is read from its ``building_type`` (the owner's table is
+by use), not from ``prefab_category``, which a size rule may have changed:
+a Lantmäteriet shop too big for the shop prefab is placed from the generic
+ladder and still gets its asphalt.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+from typing import Optional
+
+from config.buildings import (
+    BUILDING_PREFAB_FOOTPRINT_M,
+    BUILDING_SIZE_CLASSES,
+    BUILDING_TYPE_CATEGORY,
+    local_to_world,
+    select_building_prefab,
+)
+from config.surfaces import LAWN_CATEGORIES, LAWN_REACH_M, YARD_SURFACES
+
+logger = logging.getLogger(__name__)
+
+# The base game's house prefabs: what the size ladder makes of a house-sized
+# building, tagged or not.
+_HOUSE_PREFABS: frozenset[str] = frozenset(BUILDING_SIZE_CLASSES["Building_House"])
+
+# The emitter's box for a prefab that was never measured
+# (enfusion_project_generator, #308).
+_UNMEASURED_BOX_M = (12.0, 12.0)
+
+# The surfaces a yard can be.
+YARD_KINDS = ("lawn", "asphalt", "dirt")
+
+
+def use_category(building: dict) -> str:
+    """The building's category by its use: ``BUILDING_TYPE_CATEGORY`` of its
+    type, ``Building_Generic`` for a type the table does not know."""
+    return BUILDING_TYPE_CATEGORY.get(building.get("building_type") or "yes", "Building_Generic")
+
+
+def placed_as_house(building: dict) -> bool:
+    """Whether the base game's size ladder makes this generic building a
+    house (the village or the town house). Read from the base ladder, not
+    from the prefab the building got, so an object pack does not change
+    which buildings have a lawn."""
+    area = building.get("footprint_bbox_m2") or 0.0
+    sides = building.get("footprint_box_m") or None
+    if not area or area <= 0:
+        return False
+    prefab = select_building_prefab(
+        "Building_Generic", area, tuple(sides) if sides and sides[0] else None,
+    )
+    return prefab in _HOUSE_PREFABS
+
+
+def lawn_reach_m(building: dict) -> float:
+    """How far a house's lawn reaches from its walls: its own value in
+    ``LAWN_REACH_M``, the same every run. Seeded by the building's id, or
+    by its centre when it has none."""
+    key = building.get("osm_id")
+    if key is None:
+        centre = building.get("center") or (0.0, 0.0)
+        key = f"{float(centre[0]):.6f},{float(centre[1]):.6f}"
+    digest = hashlib.sha256(f"lawn:{key}".encode()).digest()
+    share = int.from_bytes(digest[:8], "big") / float(1 << 64)
+    low, high = LAWN_REACH_M
+    return low + (high - low) * share
+
+
+def yard_of(building: dict) -> Optional[tuple[str, float]]:
+    """``(surface, reach in metres from the walls)`` of the ground round
+    ``building``, or ``None`` when it keeps the ground it stands on."""
+    category = use_category(building)
+    if category in YARD_SURFACES:
+        return YARD_SURFACES[category]
+    if category in LAWN_CATEGORIES or (
+        category == "Building_Generic" and placed_as_house(building)
+    ):
+        return "lawn", lawn_reach_m(building)
+    return None
+
+
+def building_box_ring(placed, prefab: Optional[str]) -> list[tuple[float, float]]:
+    """The building's box as the layer places it, as four terrain-local
+    (x, z) corners: the measured box of its prefab, turned by its yaw."""
+    box_w, box_d = BUILDING_PREFAB_FOOTPRINT_M.get(prefab or "", _UNMEASURED_BOX_M)
+    return [
+        (placed.centre_x + east, placed.centre_z + north)
+        for east, north in (
+            local_to_world(sx * box_w / 2.0, sz * box_d / 2.0, placed.yaw_deg)
+            for sx, sz in ((-1, -1), (1, -1), (1, 1), (-1, 1))
+        )
+    ]
+
+
+def yard_features(buildings: Optional[list[dict]], transformer) -> dict[str, dict]:
+    """The lawns and yards of a map's buildings, as one FeatureCollection per
+    surface (``YARD_KINDS``), in the transformer's projected CRS: the frame
+    the surface masks rasterise in (``terrain_bounds_projected``).
+
+    Only buildings the layer places: a building without a prefab gets
+    nothing. Empty collections without a projected transformer.
+    """
+    from shapely.geometry import Polygon, mapping
+
+    from services.building_pads import place_building
+
+    out = {kind: {"type": "FeatureCollection", "features": []} for kind in YARD_KINDS}
+    if not buildings or transformer is None or not getattr(transformer, "_use_pyproj", False):
+        return out
+    origin_x, origin_z = transformer._origin
+    for building in buildings:
+        prefab = building.get("enfusion_prefab")
+        if not prefab:
+            continue
+        yard = yard_of(building)
+        if yard is None:
+            continue
+        surface, reach = yard
+        placed = place_building(building, transformer)
+        if placed is None:
+            continue
+        ring = [(x + origin_x, z + origin_z) for x, z in building_box_ring(placed, prefab)]
+        area = Polygon(ring).buffer(reach, quad_segs=4)
+        if area.is_empty:
+            continue
+        out[surface]["features"].append({
+            "type": "Feature",
+            "geometry": mapping(area),
+            "properties": {"surface": surface, "reach_m": round(reach, 2),
+                           "osm_id": building.get("osm_id")},
+        })
+    counts = {kind: len(fc["features"]) for kind, fc in out.items()}
+    logger.info(f"Ground round buildings (#428): {counts}")
+    return out
