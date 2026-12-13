@@ -76,11 +76,12 @@ class TestFetch:
             _way(2, "taxiway", [(16.0, 59.0), (16.01, 59.0)]),
             _way(3, "apron", [(16.0, 59.0), (16.01, 59.0)]),
             {"type": "node", "id": 4, "tags": {"aeroway": "runway"}, "lat": 59, "lon": 16},
+            _way(5, "hangar", [(16.0, 59.0), (16.01, 59.0)]),
             {"type": "relation", "id": 6, "tags": {"aeroway": "apron"}, "members": []},
             {"type": "node", "id": 7, "tags": {"aeroway": "apron"}, "lat": 59, "lon": 16},
         ]
         buckets = split_elements_by_category(elements, ("aeroways", "roads"))
-        # #452: aprons too, as ways and relations, never as nodes.
+        # #452/#425: aprons too, as ways and relations, never as nodes.
         assert [e["id"] for e in buckets["aeroways"]] == [1, 2, 3, 6]
         assert buckets["roads"] == []
 
@@ -183,12 +184,92 @@ class TestClassification:
         assert PREFAB_GUIDS["RG_Runway_20m"] == "97AE0665F9C51CB9"
         assert PREFAB_GUIDS["RG_Runway_60m"] == "809E3A39348EE6DC"
 
-    def test_written_as_generator_only(self):
-        assert road_entity_lines("RG_Runway_40m", ["0 0 0", "100 0 0"], 40.0, "R") is None
+    def test_written_built_like_a_road(self):
+        """#425: the form an importer-built layer saved (golden Karlstad,
+        Workbench 1.9.0.42): the prefab child's ID, every point named anew."""
+        lines = road_entity_lines("RG_Runway_40m", ["0 0 0", "100 0 0"], 40.0, "R")
+        assert lines is not None
+        text = "\n".join(lines)
+        assert 'ID "54C4E8573F9B873B"' in text
+        assert text.count("ShapePoint") == 2
+        assert "Width 40" in text
+        lines20 = road_entity_lines("RG_Runway_20m", ["0 0 0", "50 0 0"], 20.0, "T")
+        assert 'ID "54C4E85735D57C97"' in "\n".join(lines20)
+
+    def test_60m_runway_still_generator_only(self):
+        # Its child carries coords and angles of its own; no saved build seen.
+        assert road_entity_lines("RG_Runway_60m", ["0 0 0", "100 0 0"], 60.0, "R") is None
 
     def test_aeroway_prefab_ignores_nonsense(self):
         assert aeroway_prefab("wide") == "RG_Runway_40m"
         assert aeroway_prefab(float("nan")) == "RG_Runway_40m"
+
+
+# ---------------------------------------------------------------------------
+# Aprons (#425)
+# ---------------------------------------------------------------------------
+
+_SQUARE = [(16.0, 59.0), (16.002, 59.0), (16.002, 59.001), (16.0, 59.001), (16.0, 59.0)]
+
+
+class TestAprons:
+    def test_closed_way_becomes_a_polygon(self):
+        feats = _process_aeroway_elements([_way(8, "apron", _SQUARE, surface="concrete")])
+        assert len(feats) == 1
+        assert feats[0]["geometry"]["type"] == "Polygon"
+        assert feats[0]["properties"]["aeroway"] == "apron"
+
+    def test_open_way_is_dropped(self):
+        assert _process_aeroway_elements([_way(9, "apron", _SQUARE[:-1])]) == []
+
+    def test_merge_keeps_paved_aprons_apart_from_the_roads(self):
+        feats = _process_aeroway_elements([
+            _way(10, "apron", _SQUARE),
+            _way(11, "apron", _SQUARE, surface="grass"),
+            _way(12, "runway", [(16.0, 59.0), (16.01, 59.0)]),
+        ])
+        osm = {"aeroways": _fc(*feats), "roads": _fc()}
+        stats = merge_aeroways_into_roads(osm)
+        assert stats["apron"] == 1 and stats["runway"] == 1
+        assert [f["properties"]["osm_id"] for f in osm["aprons"]["features"]] == [10]
+        assert all(f["properties"].get("highway") == "runway" for f in osm["roads"]["features"])
+
+    def test_no_apron_leaves_no_category(self):
+        osm = {"aeroways": _fc(*_process_aeroway_elements([
+            _way(12, "runway", [(16.0, 59.0), (16.01, 59.0)]),
+        ])), "roads": _fc()}
+        merge_aeroways_into_roads(osm)
+        assert "aprons" not in osm
+
+    def test_aprons_are_painted_paved(self, tmp_path):
+        """The asphalt mask covers an apron, and is empty without it (the
+        guard is checked against the populated case first)."""
+        from services.surface_mask_generator import generate_surface_masks
+
+        bounds = (16.0, 59.0, 16.004, 59.002)
+        elevation = np.full((65, 65), 50.0)
+        apron = _process_aeroway_elements([_way(13, "apron", [
+            (16.001, 59.0005), (16.003, 59.0005), (16.003, 59.0015),
+            (16.001, 59.0015), (16.001, 59.0005),
+        ])])
+
+        def asphalt(osm):
+            out = tmp_path / str(len(list(tmp_path.iterdir())))
+            out.mkdir()
+            result = generate_surface_masks(
+                elevation, osm, bounds, cell_size_m=2.0, output_dir=out,
+                country_code="SE", centre_lat=59.0,
+            )
+            return result
+
+        with_apron = asphalt({"aprons": _fc(*apron)})
+        without = asphalt({})
+        assert with_apron is not None and without is not None
+        def pct(result):
+            return result["coverage"]["per_surface"].get("asphalt", {}).get("any_coverage_pct", 0)
+
+        assert pct(with_apron) > 20.0
+        assert pct(without) == 0
 
 
 # ---------------------------------------------------------------------------

@@ -253,6 +253,7 @@ class EnfusionProjectGenerator:
         stream_crossings=None,
         rail_features: Optional[dict] = None,
         rail_track: bool = False,
+        apron_features: Optional[dict] = None,
         rail_crossings: Optional[list] = None,
         power_features: Optional[dict] = None,
         power_lines: bool = False,
@@ -326,6 +327,10 @@ class EnfusionProjectGenerator:
         # #355: the railways on the terrain (WGS84, osm_service "railways"),
         # or None. Trees, scrub and hedges keep off their beds.
         self.rail_features = rail_features
+        # #425: the paved aprons (WGS84, services.aeroways.apron_features), or
+        # None. No tree stands on one.
+        self.apron_features = apron_features
+        self._aprons_kept = False
         # #355 step 2: lay Rail Enfusion Redux track on the main lines, with
         # the level crossings (``[lon, lat]``) the road network shares.
         self.rail_track = bool(rail_track)
@@ -641,6 +646,31 @@ class EnfusionProjectGenerator:
                 self._keep_clear(line.buffer(reach))
         except Exception:  # noqa: BLE001 - the trees are planted all the same
             logger.warning("Could not keep the trees off the railways", exc_info=True)
+
+    def _keep_clear_aprons(self) -> None:
+        """Trees keep off the paved aprons (#425), by the road clearance."""
+        if self._aprons_kept:
+            return
+        self._aprons_kept = True
+        if not (self.apron_features or {}).get("features") or self.transformer is None:
+            return
+
+        def local(ring) -> list[tuple[float, float]]:
+            points = [{"x": float(p[0]), "y": float(p[1])} for p in ring or [] if len(p) >= 2]
+            return [(q["x"], q["z"]) for q in self.transformer.transform_points(points)] if points else []
+
+        for feature in self.apron_features["features"]:
+            geometry = feature.get("geometry") or {}
+            coords = geometry.get("coordinates") or []
+            try:
+                for rings in ([coords] if geometry.get("type") == "Polygon" else coords):
+                    if rings:
+                        self._keep_clear_ring(
+                            local(rings[0]), TREE_ROAD_CLEARANCE_M,
+                            holes=[local(hole) for hole in rings[1:]],
+                        )
+            except Exception:  # noqa: BLE001 - one bad apron must not cost the forests
+                logger.warning("Could not keep the trees off an apron", exc_info=True)
 
     def _keep_clear_mapped_water(self) -> None:
         """Trees keep off every water body in the map's data, whether or
@@ -2250,6 +2280,7 @@ class EnfusionProjectGenerator:
             return {}
         self._keep_clear_mapped_water()
         self._keep_clear_railways()
+        self._keep_clear_aprons()
         water_beds = self._water_beds()
 
         inset = TREE_TERRAIN_INSET_M
@@ -3054,6 +3085,7 @@ class EnfusionProjectGenerator:
             )
             self._keep_clear_mapped_water()
             self._keep_clear_railways()
+            self._keep_clear_aprons()
             spots = keep_off_taken_ground(spots, list(self._clear_ground), stats)
             entities = landmark_entities(spots, self._built_ground()[0])
         except Exception:  # noqa: BLE001 - a map without them is still a map
@@ -3531,6 +3563,7 @@ class EnfusionProjectGenerator:
         # layers were written, the railways' beds, and the mapped water.
         self._keep_clear_mapped_water()
         self._keep_clear_railways()
+        self._keep_clear_aprons()
         water_ids = {id(g) for g in self._water_ground}
         keep_out = [g for g in self._clear_ground if id(g) not in water_ids]
         water = [g for g in self._water_ground if id(g) not in self._wetland_ids]

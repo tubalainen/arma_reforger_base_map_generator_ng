@@ -32,7 +32,8 @@ AEROWAY_WAY_VALUES: tuple[str, ...] = ("runway", "taxiway")
 # #424: the aerodrome outline (ways and multipolygons), which decides what is
 # an airfield building (services.aeroways.mark_airfield_buildings).
 # #452: aprons, the paved ground a hangar's doors open onto (ways and
-# multipolygons; services.aeroways.mark_hangar_doors).
+# multipolygons; services.aeroways.mark_hangar_doors); #425 also paints them
+# as paved ground (services.aeroways.apron_features).
 AEROWAY_AREA_VALUES: tuple[str, ...] = ("aerodrome", "apron")
 # #424: a control tower mapped as a point (a node, or a way without a
 # building tag); one on a building outline is the buildings layer's.

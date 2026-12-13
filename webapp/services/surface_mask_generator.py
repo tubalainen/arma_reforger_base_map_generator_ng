@@ -1072,6 +1072,14 @@ def generate_surface_masks(
         # nearest paved ground the masks have.
         filter_fn=lambda f: _road_surface(f) in ("asphalt", "concrete"),
     ).astype(bool)
+    # #425: the aprons (services.aeroways.apron_features), the paved ground
+    # where aircraft stand, painted like the runways that end on them. A map
+    # without any is painted exactly as before.
+    aprons = osm_data.get("aprons")
+    if aprons and aprons.get("features"):
+        apron_binary = _rasterize_polygons(aprons, bounds, w, h)
+        asphalt_binary = asphalt_binary | apron_binary
+        logger.info(f"Aprons: {int(apron_binary.sum())} px painted as asphalt")
 
     gravel_binary = rasterize_lines_per_feature_width(
         roads_collection,

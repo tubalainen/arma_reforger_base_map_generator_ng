@@ -7,6 +7,10 @@ generator, the road bed levels it (with a runway's long grade), the masks
 paint it, and roads.layer writes it. Nothing downstream needs to know it
 was a runway, except where it says so (junction snapping, the bed's grade).
 
+Aprons (#425, ``aeroway=apron``) are areas, not lines: they are kept apart in
+``osm_data["aprons"]``, painted as paved ground by the surface masks, and kept
+clear of trees. Unpaved aprons are left out like unpaved strips.
+
 Left out, and counted: unpaved strips (the base game has concrete runways
 only) and runways mapped as an outline (``area=yes``), which have no centre
 line.
@@ -58,41 +62,8 @@ def aeroway_road_features(collection: Optional[dict]) -> tuple[list[dict], dict]
     return out, stats
 
 
-def merge_aeroways_into_roads(osm_data: dict, job=None) -> dict:
-    """Move the built runways and taxiways of ``osm_data["aeroways"]`` into
-    ``osm_data["roads"]`` and drop the category. Returns the counts (also
-    kept on ``job.aeroway_stats``). A map without any is left as it was."""
-    collection = osm_data.pop("aeroways", None)
-    features, stats = aeroway_road_features(collection)
-    # #424: hangars, terminals and the control tower, by the aerodrome.
-    airfield = mark_airfield_buildings(osm_data, aerodrome_polygons(collection), job)
-    if airfield["aerodromes"]:
-        stats["airfield"] = airfield
-    # #452: every hangar's doors face the nearest runway, taxiway or apron.
-    doors = mark_hangar_doors(osm_data, features, apron_features(collection))
-    if doors:
-        stats["hangar_doors"] = doors
-    if job is not None:
-        job.aeroway_stats = stats
-    if not features and not any(stats.values()):
-        return stats
-    roads = osm_data.get("roads") or {"type": "FeatureCollection", "features": []}
-    osm_data["roads"] = {**roads, "features": list(roads.get("features") or []) + features}
-    left = stats["unpaved"] + stats["area"]
-    message = (
-        f"Runways and taxiways: {stats['runway']} runway and {stats['taxiway']} "
-        f"taxiway ways built as concrete runways"
-        + (f"; {stats['unpaved']} unpaved and {stats['area']} mapped as an "
-           f"outline left out" if left else "")
-    )
-    logger.info(message)
-    if job is not None:
-        job.add_log(message, "info")
-    return stats
-
-
 def apron_features(collection: Optional[dict]) -> list[dict]:
-    """The paved aprons of ``collection`` (osm_service ``aeroways``):
+    """The paved aprons (#425 paints them, #452 aims hangar doors at them) of ``collection`` (osm_service ``aeroways``):
     polygon features tagged ``aeroway=apron`` whose surface, when tagged, is
     one a runway may have (untagged counts as paved)."""
     out: list[dict] = []
@@ -105,6 +76,45 @@ def apron_features(collection: Optional[dict]) -> list[dict]:
             continue
         out.append(feature)
     return out
+
+
+def merge_aeroways_into_roads(osm_data: dict, job=None) -> dict:
+    """Move the built runways and taxiways of ``osm_data["aeroways"]`` into
+    ``osm_data["roads"]``, the paved aprons into ``osm_data["aprons"]`` (#425),
+    and drop the category. Returns the counts (also kept on
+    ``job.aeroway_stats``). A map without any is left as it was."""
+    collection = osm_data.pop("aeroways", None)
+    features, stats = aeroway_road_features(collection)
+    # #424: hangars, terminals and the control tower, by the aerodrome.
+    airfield = mark_airfield_buildings(osm_data, aerodrome_polygons(collection), job)
+    if airfield["aerodromes"]:
+        stats["airfield"] = airfield
+    aprons = apron_features(collection)
+    stats["apron"] = len(aprons)
+    if aprons:
+        osm_data["aprons"] = {"type": "FeatureCollection", "features": aprons}
+    # #452: every hangar's doors face the nearest runway, taxiway or apron.
+    doors = mark_hangar_doors(osm_data, features, aprons)
+    if doors:
+        stats["hangar_doors"] = doors
+    if job is not None:
+        job.aeroway_stats = stats
+    if not features and not any(stats.values()):
+        return stats
+    roads = osm_data.get("roads") or {"type": "FeatureCollection", "features": []}
+    osm_data["roads"] = {**roads, "features": list(roads.get("features") or []) + features}
+    left = stats["unpaved"] + stats["area"]
+    message = (
+        f"Runways and taxiways: {stats['runway']} runway and {stats['taxiway']} "
+        f"taxiway ways built as concrete runways"
+        + (f", {stats['apron']} apron(s) painted" if stats["apron"] else "")
+        + (f"; {stats['unpaved']} unpaved and {stats['area']} mapped as an "
+           f"outline left out" if left else "")
+    )
+    logger.info(message)
+    if job is not None:
+        job.add_log(message, "info")
+    return stats
 
 
 # ---------------------------------------------------------------------------

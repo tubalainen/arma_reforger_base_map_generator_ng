@@ -234,15 +234,25 @@ ROAD_ENTITY_CHILD: dict[str, tuple[str, tuple[str, str]]] = {
     "RG_Road_Forest_01":               ("55F85D16D1C7EB8E", ("556C65561A62B78A", "556C65561A62EBA9")),
     "RG_TrailDirt_01":                 ("526283EEB3C31502", ("5256E6ED186CB7B5", "5256E6ED186CB58D")),
     "RG_TrailGravel_01":               ("5262CB47BB2B3833", ("5256DA7852E4536F", "5256DA7852E450A5")),
+    # #425: the runways. Their base prefab's RoadEntity child has an ID but no
+    # ShapePoints (Prefabs/WEGenerators/Roads/Concrete/RG_Runway_*.et, 1.9), so
+    # every point of a built runway gets a name of its own. Read off the game
+    # data and confirmed by the importer-built Karlstad layer (golden
+    # SE_59N_13E_v1.37.0, Workbench 1.9.0.42): 12 runway/taxiway blocks, each
+    # keyed by exactly these IDs.
+    "RG_Runway_20m":                   ("54C4E85735D57C97", ()),
+    "RG_Runway_40m":                   ("54C4E8573F9B873B", ()),
 }
 
 
-# #390: generators written without the built RoadEntity under them. The
-# runway prefabs' own RoadEntity child has no ShapePoints to keep the names
-# of (Prefabs/WEGenerators/Roads/Concrete/RG_Runway_*.et, 1.9), so the form
-# a build saves is not known; Workbench builds them (OnShapeChanged, 11.22).
+# Generators written without the built RoadEntity under them; Workbench
+# builds them (OnShapeChanged, 11.22). #390 wrote every runway so, because the
+# form a build saves was unknown; #425 read it off an importer-built layer
+# (the 20 m and 40 m runways above). The 60 m prefab's child carries its own
+# coords and angles (1098.05 0.132 -536.312, yaw -105), and no saved 60 m
+# runway has been seen to say what a build writes over them.
 ROAD_GENERATOR_ONLY: frozenset[str] = frozenset({
-    "RG_Runway_20m", "RG_Runway_40m", "RG_Runway_60m",
+    "RG_Runway_60m",
 })
 
 

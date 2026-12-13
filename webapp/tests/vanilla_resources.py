@@ -433,7 +433,9 @@ def road_entity_children(game_dir: Path | str, prefabs: dict[str, str]) -> dict:
         child = root_text[at:] if at >= 0 else ""
         ident = re.search(r'ID "([0-9A-F]{16})"', child)
         names = re.findall(r'ShapePoint "\{([0-9A-F]{16})\}"', child)
-        if not ident or len(names) < 2:
+        # A runway's child (#425) has an ID and no points at all; any other
+        # road's has two, whose names the built road keeps.
+        if not ident or len(names) == 1:
             out[name] = f"{base[name]} has no RoadEntity child with an ID and two points"
             continue
         out[name] = (ident.group(1), tuple(names[:2]))

@@ -2916,6 +2916,7 @@ async def _run_pipeline(job: MapGenerationJob):
             stream_crossings=heightmap_result.get("_stream_crossings"),
             rail_features=road_osm_data.get("railways"),
             rail_track=rail_track,
+            apron_features=osm_data.get("aprons"),
             rail_crossings=_rail_crossings(road_osm_data) if rail_track else None,
             power_features=osm_data.get("power"),
             power_lines=power_lines_requested(job.options),
