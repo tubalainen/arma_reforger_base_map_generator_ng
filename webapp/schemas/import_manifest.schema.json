@@ -400,12 +400,26 @@
       }
     },
     "barriers": {
-      "description": "Fences, walls, retaining walls and guard rails (#389): base-game wall pieces along the OpenStreetMap barrier ways, in barriers.layer. detected is false on a map without a mapped fence, wall, retaining wall or guard rail. Otherwise: the OSM ways; each laid line is a PolylineShapeEntity with a vanilla wall generator (Prefabs/WEGenerators/Walls) as a child and its pieces built inside it; the pieces per wall family; and the stats: lines and pieces by kind, the gaps cut by roads and by mapped gates, the guard rails moved out to the road's edge, and the ways dropped (too short, off the terrain, no family). failed: planning raised and nothing was laid.",
+      "description": "Fences, walls, retaining walls and guard rails (#389): base-game wall pieces along the OpenStreetMap barrier ways, in barriers.layer. detected is false on a map without a mapped fence, wall, retaining wall or guard rail and without a dual carriageway to rail (#467). Otherwise: the OSM ways; each laid line is a PolylineShapeEntity with a vanilla wall generator (Prefabs/WEGenerators/Walls) as a child and its pieces built inside it; the pieces per wall family; and the stats: lines and pieces by kind, the gaps cut by roads and by mapped gates, the guard rails moved out to the road's edge, and the ways dropped (too short, off the terrain, no family). failed: planning raised and nothing was laid.",
       "type": "object",
       "required": [
         "detected"
       ],
       "properties": {
+        "carriageway_rails": {
+          "description": "#467: guard rails (CrashBarrier_01) laid along the outer edges of the dual carriageways, 0.5 m outside the built edge, cut at junctions, slip roads, bridge decks and OSM-mapped guard rails; no median rail. carriageways counts the one-way ways that have their twin alongside; runs, pieces and length_m what was laid.",
+          "type": "object",
+          "properties": {
+            "failed": { "type": "boolean" },
+            "carriageways": { "type": "integer", "minimum": 0 },
+            "runs": { "type": "integer", "minimum": 0 },
+            "pieces": { "type": "integer", "minimum": 0 },
+            "length_m": { "type": "number", "minimum": 0 },
+            "cut_by_junctions": { "type": "integer", "minimum": 0 },
+            "cut_by_decks": { "type": "integer", "minimum": 0 },
+            "cut_by_osm_rails": { "type": "integer", "minimum": 0 }
+          }
+        },
         "detected": {
           "type": "boolean"
         },
@@ -600,6 +614,20 @@
         "aeroways": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
         "placed": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
         "left_out": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } }
+      }
+    },
+    "street_lights": {
+      "description": "Street lights and farm yard lights in lights.layer (#467): base-game LampStreet_E_0x GenericEntity prefabs, RELATIVE_Y (coords Y 0 lies on the ground), turned with angleY. street_lamps stand along the streets with houses, yard_lamps on the farms' yards; stats say how many roads were lit and why (OSM lit=yes, residential land use, houses along it), the metres lit, the lamps by prefab, the lamps left out for want of room, and the farms found, lit and without a driveway. failed: planning raised and nothing was placed. detected is false when no lamp was placed.",
+      "type": "object",
+      "required": ["detected"],
+      "additionalProperties": false,
+      "properties": {
+        "detected": { "type": "boolean" },
+        "failed": { "type": "boolean" },
+        "lamps": { "type": "integer", "minimum": 0 },
+        "street_lamps": { "type": "integer", "minimum": 0 },
+        "yard_lamps": { "type": "integer", "minimum": 0 },
+        "stats": { "type": "object" }
       }
     },
     "stones": {

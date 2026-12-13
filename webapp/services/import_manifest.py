@@ -412,7 +412,15 @@ def build_import_manifest(
         "road_bridges": _road_bridges(metadata.get("bridges")),
         # #422: the stones scattered over the land (base game).
         "stones": _stones(metadata.get("stones")),
+        # #467: the street lights and farm yard lights placed (base game).
+        "street_lights": _street_lights(metadata.get("street_lights")),
     }
+
+
+def _street_lights(block: Optional[dict]) -> dict:
+    """#467: ``detected`` is true when lights.layer holds a lamp."""
+    block = dict(block or {})
+    return {"detected": bool(block.get("lamps")), **block}
 
 
 def _stones(block: Optional[dict]) -> dict:

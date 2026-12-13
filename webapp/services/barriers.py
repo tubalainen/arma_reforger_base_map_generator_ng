@@ -308,6 +308,52 @@ def _empty_stats() -> dict:
     }
 
 
+def _lay_parts(parts, kind: str, family: WallFamily, osm_id, heights, road_lines, road_tree,
+               salt: str, stats: dict, runs: list, pushed: float = 0.0, face_roads=None,
+               seed_key=None) -> None:
+    """Lay each line of ``parts`` as a run of ``family`` (#389): turned so
+    a guard rail's beam faces its road, densified, set on the ground and
+    laid as the vanilla wall generator lays it. ``face_roads``: the roads a
+    rail faces, in place of the nearest of ``road_lines``."""
+    for k, part in enumerate(parts):
+        if part.is_empty or part.geom_type != "LineString":
+            continue
+        if part.length < max(BARRIER_MIN_RUN_M, family.groups[0].length):
+            stats["dropped_short"] += 1
+            continue
+        if face_roads is not None:
+            part = _face_road(part, face_roads)
+        elif kind == "guard_rail" and road_tree is not None:
+            part = _face_road(part, [road_lines[i] for i in road_tree.query(part.buffer(30.0))])
+        flat = _densify(list(part.coords), BARRIER_DENSIFY_M)
+        ys = heights.at([p[0] for p in flat], [p[1] for p in flat])
+        if not np.all(np.isfinite(ys)):
+            stats["outside"] += 1
+            continue
+        pts = [(x, float(y), z) for (x, z), y in zip(flat, ys)]
+        o = np.asarray(pts[0])
+        rel = [tuple(np.asarray(p) - o) for p in pts]
+        seed = zlib.crc32(f"{salt}|{seed_key if seed_key is not None else osm_id}|{k}".encode("utf-8"))
+        pieces = lay_wall(rel, family, seed)
+        if not pieces:
+            stats["dropped_short"] += 1
+            continue
+        # Origins on the ground, not on the chord between two points.
+        gy = heights.at([o[0] + p.x for p in pieces], [o[2] + p.z for p in pieces])
+        for p, y in zip(pieces, gy):
+            if np.isfinite(y):
+                p.y = float(y) - float(o[1])
+        run = BarrierRun(osm_id, kind, family, pts, pieces, pushed)
+        runs.append(run)
+        stats["runs"] += 1
+        stats["pieces"] += len(pieces)
+        stats["length_m"] += run.length_m
+        by = stats["by_kind"].setdefault(kind, {"runs": 0, "pieces": 0, "length_m": 0.0})
+        by["runs"] += 1
+        by["pieces"] += len(pieces)
+        by["length_m"] = round(by["length_m"] + run.length_m, 1)
+
+
 def plan_barriers(features, transformer, heights, bounds, roads=(), keep_out=(),
                   salt: str = "", extra=()) -> dict:
     """Plan every barrier run.
@@ -396,40 +442,237 @@ def plan_barriers(features, transformer, heights, bounds, roads=(), keep_out=(),
         if geom.geom_type == "MultiLineString":
             geom = shapely.line_merge(geom)
             parts = [geom] if geom.geom_type == "LineString" else list(getattr(geom, "geoms", []))
-        for k, part in enumerate(parts):
-            if part.is_empty or part.geom_type != "LineString":
-                continue
-            if part.length < max(BARRIER_MIN_RUN_M, family.groups[0].length):
-                stats["dropped_short"] += 1
-                continue
-            if kind == "guard_rail" and road_tree is not None:
-                part = _face_road(part, [road_lines[i] for i in road_tree.query(part.buffer(30.0))])
-            flat = _densify(list(part.coords), BARRIER_DENSIFY_M)
-            ys = heights.at([p[0] for p in flat], [p[1] for p in flat])
-            if not np.all(np.isfinite(ys)):
-                stats["outside"] += 1
-                continue
-            pts = [(x, float(y), z) for (x, z), y in zip(flat, ys)]
-            o = np.asarray(pts[0])
-            rel = [tuple(np.asarray(p) - o) for p in pts]
-            seed = zlib.crc32(f"{salt}|{osm_id}|{k}".encode("utf-8"))
-            pieces = lay_wall(rel, family, seed)
-            if not pieces:
-                stats["dropped_short"] += 1
-                continue
-            # Origins on the ground, not on the chord between two points.
-            gy = heights.at([o[0] + p.x for p in pieces], [o[2] + p.z for p in pieces])
-            for p, y in zip(pieces, gy):
-                if np.isfinite(y):
-                    p.y = float(y) - float(o[1])
-            run = BarrierRun(osm_id, kind, family, pts, pieces, pushed)
-            runs.append(run)
-            stats["runs"] += 1
-            stats["pieces"] += len(pieces)
-            stats["length_m"] += run.length_m
-            by = stats["by_kind"].setdefault(kind, {"runs": 0, "pieces": 0, "length_m": 0.0})
-            by["runs"] += 1
-            by["pieces"] += len(pieces)
-            by["length_m"] = round(by["length_m"] + run.length_m, 1)
+        _lay_parts(parts, kind, family, osm_id, heights, road_lines, road_tree,
+                   salt, stats, runs, pushed)
     stats["length_m"] = round(stats["length_m"], 1)
     return {"runs": runs, "stats": stats}
+
+
+# ---------------------------------------------------------------------------
+# Guard rails along dual carriageways (#467)
+# ---------------------------------------------------------------------------
+
+@dataclass
+class CarriagewayRoad:
+    """A road as written for the carriageway rails: its centre line in
+    terrain metres (in the direction of travel when one-way), half its built
+    width, its OSM class and ``oneway``."""
+
+    line: object
+    half: float
+    highway: str
+    oneway: str = ""
+    osm_id: Optional[int] = None
+
+
+_ONEWAY_FORWARD = ("yes", "true", "1")
+
+
+def is_carriageway_candidate(road: CarriagewayRoad) -> bool:
+    """One way of a dual carriageway's class: a one-way trunk, primary or
+    secondary, or any motorway (#467)."""
+    from config.street_lights import CARRIAGEWAY_CLASSES
+
+    if road.highway not in CARRIAGEWAY_CLASSES:
+        return False
+    return road.highway == "motorway" or road.oneway in _ONEWAY_FORWARD or road.oneway == "-1"
+
+
+def _travel_line(road: CarriagewayRoad):
+    from shapely.geometry import LineString
+
+    if road.oneway == "-1":
+        return LineString(list(road.line.coords)[::-1])
+    return road.line
+
+
+def _unit_tangent(line, s: float) -> tuple[float, float]:
+    a = line.interpolate(max(0.0, s - 2.0))
+    b = line.interpolate(min(line.length, s + 2.0))
+    tx, tz = b.x - a.x, b.y - a.y
+    n = math.hypot(tx, tz) or 1.0
+    return tx / n, tz / n
+
+
+def carriageway_stretches(roads: Sequence[CarriagewayRoad]) -> list[dict]:
+    """Where each carriageway has its twin alongside: ``{"road", "line"
+    (travel direction), "s0", "s1", "outer" (+1 left / -1 right of travel),
+    "twins" (indices)}`` per stretch of at least CARRIAGEWAY_MIN_RUN_M."""
+    import shapely
+    from shapely.geometry import Point
+
+    from config.street_lights import (
+        CARRIAGEWAY_MIN_RUN_M, CARRIAGEWAY_STEP_M, CARRIAGEWAY_TWIN_ANGLE_DEG,
+        CARRIAGEWAY_TWIN_MAX_M, CARRIAGEWAY_TWIN_MIN_M,
+    )
+
+    cands = [r for r in roads if r.line is not None and not r.line.is_empty and is_carriageway_candidate(r)]
+    if len(cands) < 2:
+        return []
+    lines = [_travel_line(r) for r in cands]
+    tree = shapely.STRtree(lines)
+    cos_max = math.cos(math.radians(CARRIAGEWAY_TWIN_ANGLE_DEG))
+    out = []
+    for i, (road, line) in enumerate(zip(cands, lines)):
+        length = line.length
+        n = max(2, int(math.ceil(length / CARRIAGEWAY_STEP_M)) + 1)
+        marks = []
+        for k in range(n):
+            s = length * k / (n - 1)
+            p = line.interpolate(s)
+            tx, tz = _unit_tangent(line, s)
+            side = 0
+            twin = None
+            for j in tree.query(p.buffer(CARRIAGEWAY_TWIN_MAX_M)):
+                if j == i:
+                    continue
+                other = lines[j]
+                d = other.distance(p)
+                if not (CARRIAGEWAY_TWIN_MIN_M <= d <= CARRIAGEWAY_TWIN_MAX_M):
+                    continue
+                so = other.project(p)
+                if so <= 0.5 or so >= other.length - 0.5:
+                    continue                            # past the twin's end: not alongside
+                ox, oz = _unit_tangent(other, so)
+                if -(tx * ox + tz * oz) < cos_max:      # not running the other way
+                    continue
+                foot = other.interpolate(so)
+                cross = tx * (foot.y - p.y) - tz * (foot.x - p.x)
+                if twin is None or d < twin[0]:
+                    twin = (d, int(j), 1 if cross > 0 else -1)
+            if twin is not None:
+                side = twin[2]
+            marks.append((s, side, twin[1] if twin else None))
+        k = 0
+        while k < len(marks):
+            if marks[k][1] == 0:
+                k += 1
+                continue
+            j = k
+            while j + 1 < len(marks) and marks[j + 1][1] == marks[k][1]:
+                j += 1
+            s0, s1 = marks[k][0], marks[j][0]
+            if s1 - s0 >= CARRIAGEWAY_MIN_RUN_M:
+                twins = sorted({m[2] for m in marks[k:j + 1] if m[2] is not None})
+                out.append({"road": road, "line": line, "s0": s0, "s1": s1,
+                            "outer": -marks[k][1], "twins": [cands[t] for t in twins]})
+            k = j + 1
+    return out
+
+
+def _offset_line(line, s0: float, s1: float, side: int, reach: float):
+    """The line ``reach`` to the ``side`` (+1 left) of ``line`` between
+    stations ``s0`` and ``s1``, sampled every 2.5 m."""
+    from shapely.geometry import LineString
+
+    n = max(2, int(math.ceil((s1 - s0) / 2.5)) + 1)
+    pts = []
+    for k in range(n):
+        s = s0 + (s1 - s0) * k / (n - 1)
+        tx, tz = _unit_tangent(line, s)
+        p = line.interpolate(s)
+        pts.append((p.x - tz * side * reach, p.y + tx * side * reach))
+    return LineString(pts)
+
+
+def plan_carriageway_rails(roads: Sequence[CarriagewayRoad], heights, bounds, all_roads=(),
+                           keep_out=(), decks=(), osm_rails=(), salt: str = "") -> dict:
+    """Guard rails along the outer edges of every dual carriageway (#467),
+    laid as the #389 guard rails are (CrashBarrier_01, GUARD_RAIL_EDGE_M
+    outside the built edge). Gaps where another road meets or crosses it
+    (a junction, a slip road), at bridge decks, and where OSM maps a guard
+    rail already. No median rail: vanilla has none to copy.
+
+    ``all_roads``: ``(LineString, half, highway)`` of every road as built.
+    ``keep_out``: what no rail stands on (buildings, water, rail beds),
+    grown by its margin. ``decks``: the bridge decks' footprints.
+    ``osm_rails``: the lines of the guard rails already laid from OSM.
+    Returns ``{"runs": [BarrierRun], "stats": {...}}``."""
+    import shapely
+    from shapely.geometry import box
+
+    from config.barriers import FAMILIES
+    from config.street_lights import (
+        CARRIAGEWAY_DECK_GAP_M, CARRIAGEWAY_JUNCTION_GAP_M, CARRIAGEWAY_MIN_RAIL_M,
+        CARRIAGEWAY_OSM_RAIL_M, CARRIAGEWAY_RAIL_FAMILY,
+    )
+
+    stats = _empty_stats()
+    stats.update({"carriageways": 0, "stretches": 0, "cut_by_junctions": 0,
+                  "cut_by_decks": 0, "cut_by_osm_rails": 0})
+    runs: list[BarrierRun] = []
+    stretches = carriageway_stretches(roads)
+    stats["stretches"] = len(stretches)
+    stats["carriageways"] = len({id(st["road"]) for st in stretches})
+    if not stretches:
+        return {"runs": runs, "stats": stats}
+    family = FAMILIES[CARRIAGEWAY_RAIL_FAMILY]
+    width, depth = bounds
+    terrain = box(BARRIER_TERRAIN_INSET_M, BARRIER_TERRAIN_INSET_M,
+                  width - BARRIER_TERRAIN_INSET_M, depth - BARRIER_TERRAIN_INSET_M)
+    others = [(r[0], float(r[1])) for r in all_roads if r[0] is not None and not r[0].is_empty]
+    other_class = [r[2] if len(r) > 2 else "" for r in all_roads if r[0] is not None and not r[0].is_empty]
+    other_tree = shapely.STRtree([line for line, _ in others]) if others else None
+    blocked = shapely.union_all(list(keep_out)) if keep_out else None
+    deck_area = shapely.union_all([d.buffer(CARRIAGEWAY_DECK_GAP_M) for d in decks]) if decks else None
+    osm_area = shapely.union_all([r.buffer(CARRIAGEWAY_OSM_RAIL_M) for r in osm_rails]) if osm_rails else None
+    cos_par = math.cos(math.radians(30.0))
+    for n_st, st in enumerate(stretches):
+        road, line = st["road"], st["line"]
+        reach = road.half + GUARD_RAIL_EDGE_M
+        rail = _offset_line(line, st["s0"], st["s1"], st["outer"], reach)
+        geom = rail.intersection(terrain)
+        if geom.is_empty:
+            stats["outside"] += 1
+            continue
+        # Junctions and slip roads: every other road near the rail cuts it,
+        # but not the carriageway's own pieces nor its twins (they run
+        # alongside: a piece of the same carriageway, or the other one).
+        cuts = []
+        if other_tree is not None:
+            for j in other_tree.query(geom.buffer(CARRIAGEWAY_JUNCTION_GAP_M + 30.0)):
+                oline, ohalf = others[j]
+                if _runs_alongside(oline, other_class[j], line, geom, cos_par):
+                    continue
+                cuts.append(oline.buffer(ohalf + CARRIAGEWAY_JUNCTION_GAP_M))
+        if cuts:
+            cut = shapely.union_all(cuts)
+            if geom.intersects(cut):
+                stats["cut_by_junctions"] += 1
+                geom = geom.difference(cut)
+        if deck_area is not None and geom.intersects(deck_area):
+            stats["cut_by_decks"] += 1
+            geom = geom.difference(deck_area)
+        if osm_area is not None and geom.intersects(osm_area):
+            stats["cut_by_osm_rails"] += 1
+            geom = geom.difference(osm_area)
+        if blocked is not None and geom.intersects(blocked):
+            geom = geom.difference(blocked)
+        if geom.geom_type == "MultiLineString":
+            geom = shapely.line_merge(geom)
+        parts = [geom] if geom.geom_type == "LineString" else list(getattr(geom, "geoms", []))
+        short = [p for p in parts if p.length < CARRIAGEWAY_MIN_RAIL_M]
+        stats["dropped_short"] += len(short)
+        parts = [p for p in parts if p.length >= CARRIAGEWAY_MIN_RAIL_M]
+        _lay_parts(parts, "carriageway_rail", family, road.osm_id, heights, others, other_tree,
+                   salt, stats, runs, face_roads=[(road.line, road.half)],
+                   seed_key=f"cw{road.osm_id}|{n_st}")
+    stats["length_m"] = round(stats["length_m"], 1)
+    return {"runs": runs, "stats": stats}
+
+
+def _runs_alongside(other, highway: str, line, rail, cos_par: float) -> bool:
+    """``other`` runs along the carriageway where it comes nearest the rail:
+    a piece of the same carriageway or of its twin (a road of a dual
+    carriageway's class, parallel there), not a road that meets or crosses
+    it. A slip road (``*_link``) or any lesser road always meets it."""
+    from shapely.ops import nearest_points
+
+    from config.street_lights import CARRIAGEWAY_CLASSES
+
+    if highway not in CARRIAGEWAY_CLASSES:
+        return False
+    p_other, p_rail = nearest_points(other, rail)
+    ox, oz = _unit_tangent(other, other.project(p_other))
+    tx, tz = _unit_tangent(line, line.project(p_rail))
+    return abs(ox * tx + oz * tz) >= cos_par

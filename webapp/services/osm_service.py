@@ -934,6 +934,10 @@ def _process_road_elements(elements: list) -> list:
                 # are built as roads (road_processor.unpaved_road_kind).
                 "tracktype": tags.get("tracktype", ""),
                 "service": tags.get("service", ""),
+                # #467: a dual carriageway's ways are one-way; a lit street
+                # says so. Read by the street lights and the guard rails.
+                "oneway": tags.get("oneway", ""),
+                "lit": tags.get("lit", ""),
             },
         }
         features.append(feature)
