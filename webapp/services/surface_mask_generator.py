@@ -32,6 +32,7 @@ from config.jordbruksverket import FIELD_CLASSES, FIELD_LEVELS, field_type
 from config.surfaces import (
     FIELD_MARGIN_FOREST_M,
     FIELD_MARGIN_MAX_LOSS,
+    FIELD_MARGIN_MIN_FIELD_M2,
     FIELD_MARGIN_ROAD_M,
     land_cover_types_for,
 )
@@ -660,8 +661,8 @@ def field_margin(
     ``road_zone`` (the road, its bed and ditch and the road strip, drawn by
     the caller with ``road_margin_width_m``). The pixels taken become grass:
     grass is the complement of the masks. A field (a connected patch of crop
-    and row crop) that would lose more than FIELD_MARGIN_MAX_LOSS of its
-    area keeps its whole outline.
+    and row crop) of at least FIELD_MARGIN_MIN_FIELD_M2 that would lose more
+    than FIELD_MARGIN_MAX_LOSS of its area keeps its whole outline.
 
     Returns the new ``(crop, row_crop)`` and the numbers for metadata.json.
     """
@@ -685,7 +686,9 @@ def field_margin(
         labels, n = ndimage.label(fields)
         size = np.bincount(labels.ravel(), minlength=n + 1)
         gone = np.bincount(labels[lost], minlength=n + 1)
-        whole = gone > FIELD_MARGIN_MAX_LOSS * np.maximum(size, 1)
+        whole = (gone > FIELD_MARGIN_MAX_LOSS * np.maximum(size, 1)) & (
+            size * cell_size_m ** 2 >= FIELD_MARGIN_MIN_FIELD_M2
+        )
         whole[0] = False
         stats["fields_kept_whole"] = int(whole.sum())
         take = lost & ~whole[labels]

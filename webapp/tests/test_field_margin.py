@@ -238,3 +238,24 @@ def test_field_margin_with_nothing_beside_changes_nothing():
     c, rc, stats = field_margin(crop, np.zeros_like(crop), np.zeros_like(crop),
                                 np.zeros_like(crop), cell_size_m=2.0)
     assert np.array_equal(c, crop) and stats["area_lost_m2"] == 0
+
+
+def test_a_speck_of_crop_in_the_strip_is_not_a_field():
+    """Rasterising leaves specks of crop between outlines; one in the strip
+    is grass like the rest of the strip, not a small field kept whole. The
+    control: a field just as narrow but big enough is kept."""
+    from config.surfaces import FIELD_MARGIN_MIN_FIELD_M2
+
+    forest = np.zeros((60, 200), bool)
+    forest[:, 0:10] = True
+    speck = np.zeros_like(forest)
+    speck[20:23, 10:13] = True                   # 9 m2, all inside the 4 m strip
+    c, _, stats = field_margin(speck, np.zeros_like(speck), forest,
+                               np.zeros_like(speck), cell_size_m=1.0)
+    assert not c.any() and stats["fields_kept_whole"] == 0
+    narrow = np.zeros_like(forest)
+    narrow[0:60, 10:13] = True                   # 6 m wide at 2 m cells: would lose 2/3
+    assert narrow.sum() * 4.0 >= FIELD_MARGIN_MIN_FIELD_M2
+    c, _, stats = field_margin(narrow, np.zeros_like(narrow), forest,
+                               np.zeros_like(narrow), cell_size_m=2.0)
+    assert np.array_equal(c, narrow) and stats["fields_kept_whole"] == 1

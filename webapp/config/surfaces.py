@@ -114,3 +114,7 @@ def land_cover_types_for(surface: str) -> list[str]:
 FIELD_MARGIN_FOREST_M = 4.0
 FIELD_MARGIN_ROAD_M = 2.0
 FIELD_MARGIN_MAX_LOSS = 0.5
+# Only a field this big is kept whole. Smaller patches of crop are specks the
+# rasterising leaves between outlines (1708 of 1864 crop patches on Hammarö
+# were under 100 m2); in the strip they turn to grass like the rest of it.
+FIELD_MARGIN_MIN_FIELD_M2 = 500.0
