@@ -171,7 +171,8 @@ def test_splines_get_the_forest_surface_and_a_dirt_prefab(tmp_path):
     emitted = step_process_roads(_osm(roads, forests), "EE", tmp_path)["roads"]
     by_name = {r["name"]: r for r in emitted}
     assert by_name["inside"]["surface"] == "dirt"
-    assert by_name["inside"]["enfusion_prefab"] == "RG_TrailDirt_01"
+    # #465: a forest track is a road (a dirt one here), not a trail.
+    assert by_name["inside"]["enfusion_prefab"] == "RG_Road_Dirt_01"
     assert by_name["outside"]["surface"] == "gravel"
 
 

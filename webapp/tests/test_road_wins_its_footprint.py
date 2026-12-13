@@ -75,7 +75,8 @@ def masks(tmp_path_factory) -> dict[str, np.ndarray]:
             [_lng((ROAD_COLS[0] + ROAD_COLS[1]) / 2), _lat(ROAD_ROW)],
             [_lng(ROAD_COLS[1]), _lat(ROAD_ROW)],
         ]},
-        "properties": {"highway": "track", "osm_id": 1},
+        # A trail (#465: a rough track), so no verge covers the land covers.
+        "properties": {"highway": "track", "tracktype": "grade5", "osm_id": 1},
     }
     osm = {
         "roads": _fc([road]),

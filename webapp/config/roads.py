@@ -312,8 +312,8 @@ OSM_ROAD_TAGS: dict[str, dict] = {
     "service":       {"width": 3.5, "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
     "living_street": {"width": 4,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
     "cycleway":      {"width": 2,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
-    # --- Tracks: gravel forest road by default ---
-    "track":         {"width": 3,   "surface": "gravel",      "enfusion_prefab": "RG_TrailGravel_01"},
+    # --- Tracks: gravel forest road by default (#465: a road, not a trail) ---
+    "track":         {"width": 4.5, "surface": "gravel",      "enfusion_prefab": "RG_Road_Forest_01"},
     # --- Trails: dirt footpath ---
     "path":          {"width": 1.5, "surface": "dirt",        "enfusion_prefab": "RG_TrailDirt_01"},
     "footway":       {"width": 1.5, "surface": "dirt",        "enfusion_prefab": "RG_TrailDirt_01"},
@@ -349,6 +349,33 @@ ROAD_TAGGED_WIDTH_FLOOR_M: dict[str, float] = {
     "secondary": 4.5, "secondary_link": 4.5,
     "tertiary": 4.5, "tertiary_link": 4.5,
 }
+
+# --- Tracks and unpaved service ways: a road or a trail (#465) ---------------
+#
+# The owner's E2E of v1.39.0 (SE_59N_13E): a forest road, a bare
+# `highway=track`, was built as the 1.75 m RG_TrailGravel_01, a narrow grey
+# strip with no verge. Every untagged track (41 ways, 17.9 km on that map) and
+# every rural gravel `service` way (its 3.5 m default is under the 4 m
+# "medium" class) was. The owner's rules, 2026-12-13:
+# * a track is a road, unless tagged a rough one (tracktype grade4/grade5);
+# * an unpaved service way is a road, unless it is a driveway or a parking
+#   aisle;
+# * the road is RG_Road_Forest_01 at its own 4.5 m (RG_Road_Dirt_01 where
+#   the road is dirt), with the ditches and #453 verge of any road that wide.
+# Everon builds 120 km of RG_Road_Dirt_01 at 4 m and 55 km of
+# RG_TrailGravel_01 at 1.75 m; vanilla has both, so which way a track goes is
+# the owner's call, not a vanilla rule.
+ROAD_TRAIL_TRACKTYPES: frozenset[str] = frozenset({"grade4", "grade5"})
+ROAD_TRAIL_SERVICE_KINDS: frozenset[str] = frozenset({"driveway", "parking_aisle"})
+# Width of such a road without a width tag, and the narrowest a width or
+# lanes tag can make it (the "medium" class, so it stays a road).
+ROAD_UNPAVED_ROAD_WIDTH_M = 4.5
+ROAD_UNPAVED_ROAD_MIN_WIDTH_M = 4.0
+# Default width of a track built as a trail (the pre-#465 track default).
+ROAD_TRAIL_TRACK_WIDTH_M = 3.0
+# Highway types whose prefab always follows the road's (surface, width class),
+# never OSM_ROAD_TAGS: a track is a road or a trail by its width.
+ROAD_PREFAB_BY_WIDTH_HIGHWAYS: frozenset[str] = frozenset({"track"})
 
 # Derived dicts for backward compatibility with road_processor.
 ROAD_DEFAULT_WIDTH: dict[str, dict[str, float]] = {

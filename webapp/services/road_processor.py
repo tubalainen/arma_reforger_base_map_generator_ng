@@ -33,6 +33,12 @@ from config.roads import (
     ROAD_LANES_SHOULDER_M,
     ROAD_TAGGED_WIDTH_FLOOR_M,
     ROAD_PREFAB_BY_CLASS,
+    ROAD_PREFAB_BY_WIDTH_HIGHWAYS,
+    ROAD_TRAIL_SERVICE_KINDS,
+    ROAD_TRAIL_TRACK_WIDTH_M,
+    ROAD_TRAIL_TRACKTYPES,
+    ROAD_UNPAVED_ROAD_MIN_WIDTH_M,
+    ROAD_UNPAVED_ROAD_WIDTH_M,
     road_built_width_m,
     road_width_for,
     ROAD_DITCH_CLASSES,
@@ -136,11 +142,32 @@ def infer_road_surface(
     return "gravel"
 
 
+def unpaved_road_kind(
+    highway_type: str, surface: str, tracktype: str = "", service: str = "",
+) -> Optional[str]:
+    """Whether a track or an unpaved service way is built as a ``"road"`` or
+    a ``"trail"`` (#465); ``None`` for any other way.
+
+    A track is a road unless it is tagged a rough one (grade4/5). An unpaved
+    service way is a road unless it is a driveway or a parking aisle. The
+    owner's rules, 2026-12-13 (config.roads, ROAD_TRAIL_TRACKTYPES).
+    """
+    tracktype = (tracktype or "").strip().lower()
+    service = (service or "").strip().lower()
+    if highway_type == "track":
+        return "trail" if tracktype in ROAD_TRAIL_TRACKTYPES else "road"
+    if highway_type == "service" and surface in ("gravel", "dirt"):
+        return "trail" if service in ROAD_TRAIL_SERVICE_KINDS else "road"
+    return None
+
+
 def infer_road_width(
     highway_type: str,
     osm_width: str,
     osm_lanes: str,
     surface: str,
+    tracktype: str = "",
+    service: str = "",
 ) -> float:
     """Infer road width in meters.
 
@@ -148,8 +175,19 @@ def infer_road_width(
     ``lanes`` gets the class's shoulder allowance, and a width from either tag
     is held at the class's floor (#426), so ``lanes=1`` on a main road builds
     a lane with shoulders, not a 3.5 m strip.
+
+    A track or unpaved service way that is a road (#465,
+    :func:`unpaved_road_kind`) is 4.5 m by default and never narrower than
+    4 m, so it is built as a road; a trail one keeps the trail's width.
     """
     floor = ROAD_TAGGED_WIDTH_FLOOR_M.get(highway_type, 0.0)
+    kind = unpaved_road_kind(highway_type, surface, tracktype, service)
+    if kind == "road":
+        floor = max(floor, ROAD_UNPAVED_ROAD_MIN_WIDTH_M)
+        if not osm_width and not osm_lanes:
+            return ROAD_UNPAVED_ROAD_WIDTH_M
+    elif kind == "trail" and highway_type == "track" and not osm_width and not osm_lanes:
+        return ROAD_TRAIL_TRACK_WIDTH_M
     # Use explicit width if available
     if osm_width:
         try:
@@ -207,7 +245,7 @@ def select_road_prefab(highway_type: str, surface: str, width: float) -> str:
     if highway_type in AEROWAY_ROAD_CLASSES:
         return aeroway_prefab(width)
     prefab = ROAD_ENFUSION_PREFAB.get(highway_type)
-    if PREFAB_SURFACE.get(prefab) != surface:
+    if PREFAB_SURFACE.get(prefab) != surface or highway_type in ROAD_PREFAB_BY_WIDTH_HIGHWAYS:
         prefab = ROAD_PREFAB_BY_CLASS.get((surface, get_width_class(width)))
     # Snap to a known-good Atlas 2 prefab so we never write a fabricated
     # name that fails to resolve in Workbench.
@@ -417,6 +455,8 @@ def classify_road_features(
             )
             width = infer_road_width(
                 highway, props.get("width") or "", props.get("lanes") or "", surface,
+                tracktype=props.get("tracktype") or "",
+                service=props.get("service") or "",
             )
             part_props = dict(props)
             part_props[ROAD_SURFACE_PROP] = surface

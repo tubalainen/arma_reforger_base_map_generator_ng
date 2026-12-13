@@ -80,7 +80,8 @@ class TestInferRoadWidth:
 
     def test_width_from_lanes_gravel(self):
         from services.road_processor import infer_road_width
-        result = infer_road_width("track", "", "1", "gravel")
+        # #465: a track is a road (held at 4 m); a rough one keeps the lane.
+        result = infer_road_width("track", "", "1", "gravel", tracktype="grade5")
         assert result == 2.5  # 1 * 2.5
 
     # #426: a one-lane main carriageway is a lane plus shoulders, and no tag
@@ -159,7 +160,7 @@ class TestInferRoadWidth:
     def test_default_width_track(self):
         from services.road_processor import infer_road_width
         result = infer_road_width("track", "", "", "gravel")
-        assert result == 3.0
+        assert result == 4.5  # #465: a forest road, not a trail
 
     def test_default_width_unknown_type(self):
         from services.road_processor import infer_road_width
