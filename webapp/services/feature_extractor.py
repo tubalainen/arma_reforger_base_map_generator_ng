@@ -486,6 +486,9 @@ def extract_building_features(
             "enfusion_prefab": validated_prefab,
             "geometry": geom,
         }
+        if props.get("door_bearing_deg") is not None:
+            # #452: where a hangar's doors should face (services.aeroways).
+            entry["door_bearing_deg"] = props["door_bearing_deg"]
         from config.buildings import KNOWN_BUILDING_PREFABS
         hangar = KNOWN_BUILDING_PREFABS["Building_Hangar"]
         if prefab_category == "Building_Hangar" and box_long and validated_prefab == hangar:
@@ -537,6 +540,10 @@ def _hangar_row_entries(entry: dict, hangar: str) -> list[dict]:
     bearing = float(entry["footprint_bearing_deg"])
     # The prefab's yaw: its X along the row (yaw = bearing - 90) or its Z.
     yaw = round((bearing - 90.0) % 180.0 if x_along else bearing % 180.0, 2) % 180.0
+    # #452: the half turn that opens the doors towards the pavement; the row
+    # and its spacing are the same either way.
+    from config.buildings import hangar_door_yaw
+    yaw = hangar_door_yaw(yaw, entry.get("door_bearing_deg"))
     if n == 1:
         return [{**entry, "rotation_deg": yaw}]
     lon0, lat0 = entry["center"]

@@ -853,6 +853,28 @@ def hangar_row(box_long: float, box_short: float) -> tuple[int, bool]:
     return best[1], best[2]
 
 
+# #452: Hangar_01's doors are on its local +Z side: placed with yaw t, they
+# open towards compass bearing t (local_to_world puts +Z at (sin t, cos t)).
+# Measured: the base game's Eden hangar (4931, 11762) stands with its +Z to
+# the west, towards runway 18/36 160 m away; see docs in the #452 PR.
+HANGAR_DOOR_BEARING_OFFSET_DEG = 0.0
+
+
+def hangar_door_yaw(yaw_deg: float, door_bearing_deg: float | None) -> float:
+    """``yaw_deg`` or the half turn from it, whichever opens a hangar's doors
+    (HANGAR_DOOR_BEARING_OFFSET_DEG) closer to ``door_bearing_deg`` (#452).
+    The footprint is the same either way. ``yaw_deg`` when no bearing."""
+    if door_bearing_deg is None:
+        return yaw_deg
+
+    def miss(yaw: float) -> float:
+        d = (yaw + HANGAR_DOOR_BEARING_OFFSET_DEG - float(door_bearing_deg)) % 360.0
+        return min(d, 360.0 - d)
+
+    flipped = round((float(yaw_deg) + 180.0) % 360.0, 2)
+    return flipped if miss(flipped) < miss(float(yaw_deg)) else yaw_deg
+
+
 # ---------------------------------------------------------------------------
 # Object pack: SFP Objects (issue #309)
 # ---------------------------------------------------------------------------

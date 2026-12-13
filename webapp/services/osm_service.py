@@ -198,7 +198,7 @@ CATEGORY_SELECTORS: dict[str, list[str]] = {
     # (services.aeroways); dropped like the railways when empty.
     "aeroways": [
         f'way["aeroway"~"^({_AEROWAY_VALUES})$"];',
-        # #424: the aerodrome outline, as an area.
+        # #424: the aerodrome outline; #452: aprons. Both as areas.
         f'way["aeroway"~"^({_AEROWAY_AREA_VALUES})$"];',
         f'relation["aeroway"~"^({_AEROWAY_AREA_VALUES})$"];',
     ],
@@ -1379,8 +1379,8 @@ def _process_aeroway_elements(elements: list) -> list:
 
 
 def _aeroway_area_feature(elem: dict, tags: dict) -> Optional[dict]:
-    """An ``aeroway`` area (#424: the aerodrome) as a Polygon or
-    MultiPolygon feature, or None when it does not close."""
+    """An ``aeroway`` area (#424: the aerodrome; #452: an apron) as a
+    Polygon or MultiPolygon feature, or None when it does not close."""
     if elem.get("type") == "way" and "geometry" in elem:
         coords = extract_coords_from_geometry(elem["geometry"])
         if len(coords) < 4 or coords[0] != coords[-1]:

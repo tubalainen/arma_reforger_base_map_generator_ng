@@ -76,15 +76,18 @@ class TestFetch:
             _way(2, "taxiway", [(16.0, 59.0), (16.01, 59.0)]),
             _way(3, "apron", [(16.0, 59.0), (16.01, 59.0)]),
             {"type": "node", "id": 4, "tags": {"aeroway": "runway"}, "lat": 59, "lon": 16},
+            {"type": "relation", "id": 6, "tags": {"aeroway": "apron"}, "members": []},
+            {"type": "node", "id": 7, "tags": {"aeroway": "apron"}, "lat": 59, "lon": 16},
         ]
         buckets = split_elements_by_category(elements, ("aeroways", "roads"))
-        assert [e["id"] for e in buckets["aeroways"]] == [1, 2]
+        # #452: aprons too, as ways and relations, never as nodes.
+        assert [e["id"] for e in buckets["aeroways"]] == [1, 2, 3, 6]
         assert buckets["roads"] == []
 
-    def test_selector_asks_for_the_aerodrome_as_an_area(self):
+    def test_selector_asks_for_the_aerodrome_and_aprons_as_areas(self):
         body = " ".join(CATEGORY_SELECTORS["aeroways"])
-        assert 'way["aeroway"~"^(aerodrome)$"]' in body
-        assert 'relation["aeroway"~"^(aerodrome)$"]' in body
+        assert 'way["aeroway"~"^(aerodrome|apron)$"]' in body
+        assert 'relation["aeroway"~"^(aerodrome|apron)$"]' in body
 
     def test_processed_as_lines_with_the_deciding_tags(self):
         feats = _process_aeroway_elements([
