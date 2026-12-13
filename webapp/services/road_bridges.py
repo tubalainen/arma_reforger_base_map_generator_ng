@@ -850,8 +850,8 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
             stats["slope_capped"] += 1
         # --- lifted as a whole to clear what passes under
         lift = need(plan)
+        plan.lift_m = max(lift, 0.0)      # set afresh: the bed is laid more than once
         if lift > 0.0:
-            plan.lift_m = lift
             plan.height_a += lift
             plan.height_b += lift
         hold(plan, heights)

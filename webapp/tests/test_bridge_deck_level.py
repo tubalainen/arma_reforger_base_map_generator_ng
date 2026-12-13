@@ -374,3 +374,18 @@ class TestTold:
         job = Job()
         note_bridges(job, {}, {**summary, "decks_too_steep": 0, "pairs_unlevel": 0})
         assert not [t for level, t in job.logs if level == "warning"]
+
+
+class TestLaidAgain:
+    @pytest.mark.parametrize("window", WINDOWS)
+    def test_a_second_bed_on_the_same_plans_seats_them_the_same(self, transformer, window):
+        """The pipeline lays the bed again round the buildings it would
+        harm, on the same plans: the decks come out at the same heights."""
+        roads = _roads(transformer, window)
+        plans, _ = plan_bridges(roads, transformer)
+        build_road_bed(_ground(window), roads, transformer, CELL, bridges=plans)
+        first = [(p.height_a, p.height_b, p.lift_m) for p in plans]
+        build_road_bed(_ground(window), roads, transformer, CELL, bridges=plans)
+        again = [(p.height_a, p.height_b, p.lift_m) for p in plans]
+        for x, y in zip(again, first):
+            assert x == pytest.approx(y, abs=1e-6)
