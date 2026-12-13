@@ -566,9 +566,8 @@ async def step_fetch_osm(
         await fetch_all_features(bbox, job, country)
     ))))
 
-    for name, data in osm_data.items():
-        with open(output_dir / f"osm_{name}.geojson", "w") as f:
-            json.dump(data, f)
+    # Tens of MB of GeoJSON on a large map: written off the event loop (#418).
+    await asyncio.to_thread(_write_osm_geojson, osm_data, output_dir)
 
     if job is not None:
         osm_label = _osm_source_label(job)
@@ -576,6 +575,12 @@ async def step_fetch_osm(
             job.feature_sources[category] = osm_label
 
     return osm_data
+
+
+def _write_osm_geojson(osm_data: dict, output_dir: Path) -> None:
+    for name, data in osm_data.items():
+        with open(output_dir / f"osm_{name}.geojson", "w") as f:
+            json.dump(data, f)
 
 
 def landmarks_block(job, enfusion_gen) -> dict:
@@ -999,8 +1004,9 @@ async def _fetch_features_sweden(
     sources["roads"] = osm_label
 
     # --- Buildings: Lantmäteriet Byggnader primary, OSM fallback (#397) ---
-    result["buildings"], sources["buildings"] = _sweden_buildings(
-        lm_buildings, osm_buildings, osm_label, job, bbox,
+    # The merge with OSM is a second of shapely work: off the loop (#418).
+    result["buildings"], sources["buildings"] = await asyncio.to_thread(
+        _sweden_buildings, lm_buildings, osm_buildings, osm_label, job, bbox,
     )
 
     # --- Single trees, tree rows, hedges: always OSM ---
@@ -1081,10 +1087,9 @@ async def _fetch_features_sweden(
             if sources["water"] == "Lantmäteriet Hydrografi":
                 sources["water"] = "Lantmäteriet Hydrografi + Marktäcke"
 
-    # Save GeoJSON files (same naming as OSM path for downstream compatibility)
-    for name, data in result.items():
-        with open(output_dir / f"osm_{name}.geojson", "w") as f:
-            json.dump(data, f)
+    # Save GeoJSON files (same naming as OSM path for downstream compatibility),
+    # off the event loop (#418).
+    await asyncio.to_thread(_write_osm_geojson, result, output_dir)
 
     if job is not None:
         job.feature_sources = sources
@@ -1489,6 +1494,43 @@ def warp_satellite_to_terrain(
     )
 
 
+def _write_satellite_png(satellite_data: bytes, satellite_path: Path, width: int, height: int) -> str:
+    """Write the fetched imagery as the satellite PNG; returns its "WxH"."""
+    # Validate and convert to proper PNG — WMS may return JPEG
+    # despite FORMAT=image/png request.
+    # Also ensure correct dimensions and DPI metadata for Enfusion import.
+    try:
+        from PIL import Image
+        import io
+
+        img = Image.open(io.BytesIO(satellite_data))
+        original_format = img.format  # e.g. "JPEG", "PNG"
+        if img.mode != "RGB":
+            img = img.convert("RGB")
+
+        # Resize to match heightmap dimensions if different
+        if img.size != (width, height):
+            logger.info(
+                f"Resizing satellite image from {img.size[0]}x{img.size[1]} "
+                f"to {width}x{height} to match heightmap"
+            )
+            img = img.resize((width, height), Image.LANCZOS)
+
+        # Save with DPI metadata (required by Enfusion Workbench for import)
+        img.save(str(satellite_path), format="PNG", dpi=(96, 96))
+        actual_dims = f"{img.size[0]}x{img.size[1]}"
+        logger.info(
+            f"Saved satellite image as PNG ({actual_dims}, dpi=96, "
+            f"original format: {original_format})"
+        )
+    except Exception as e:
+        logger.warning(f"Failed to validate/convert satellite image: {e}, saving raw bytes")
+        with open(satellite_path, "wb") as f:
+            f.write(satellite_data)
+        actual_dims = f"{width}x{height}"
+    return actual_dims
+
+
 async def step_fetch_satellite_imagery(
     bbox: dict,
     target_size_x: int,
@@ -1519,39 +1561,12 @@ async def step_fetch_satellite_imagery(
 
     if satellite_data:
         satellite_path = output_dir / "satellite_map.png"
-
-        # Validate and convert to proper PNG — WMS may return JPEG
-        # despite FORMAT=image/png request.
-        # Also ensure correct dimensions and DPI metadata for Enfusion import.
-        try:
-            from PIL import Image
-            import io
-
-            img = Image.open(io.BytesIO(satellite_data))
-            original_format = img.format  # e.g. "JPEG", "PNG"
-            if img.mode != "RGB":
-                img = img.convert("RGB")
-
-            # Resize to match heightmap dimensions if different
-            if img.size != (width, height):
-                logger.info(
-                    f"Resizing satellite image from {img.size[0]}x{img.size[1]} "
-                    f"to {width}x{height} to match heightmap"
-                )
-                img = img.resize((width, height), Image.LANCZOS)
-
-            # Save with DPI metadata (required by Enfusion Workbench for import)
-            img.save(str(satellite_path), format="PNG", dpi=(96, 96))
-            actual_dims = f"{img.size[0]}x{img.size[1]}"
-            logger.info(
-                f"Saved satellite image as PNG ({actual_dims}, dpi=96, "
-                f"original format: {original_format})"
-            )
-        except Exception as e:
-            logger.warning(f"Failed to validate/convert satellite image: {e}, saving raw bytes")
-            with open(satellite_path, "wb") as f:
-                f.write(satellite_data)
-            actual_dims = f"{width}x{height}"
+        # Decoding, resizing and PNG-encoding a full-size image takes ~20 s
+        # on a large map: run it in a thread, or the event loop stops
+        # answering /status meanwhile (#418).
+        actual_dims = await asyncio.to_thread(
+            _write_satellite_png, satellite_data, satellite_path, width, height
+        )
 
         return {
             "success": True,
@@ -2727,8 +2742,10 @@ async def _run_pipeline(job: MapGenerationJob):
         logger.info(f"[{job.job_id}] Step 8: Road processing")
         job.add_log("Processing road network and classifying road types...")
 
-        road_result = step_process_roads(
-            road_osm_data, primary_country, output_dir,
+        # Pure CPU + file IO (classify, clip, four exports): in a thread,
+        # or /status stops answering for ~20 s on a large map (#418).
+        road_result = await asyncio.to_thread(
+            step_process_roads, road_osm_data, primary_country, output_dir,
             transformer=transformer,
             elevation_array=heightmap_result.get("_elevation_array"),
             job=job,

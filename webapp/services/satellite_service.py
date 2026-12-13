@@ -348,7 +348,11 @@ async def fetch_sentinel2_cloudless(
         return None
 
     try:
-        stitched = _stitch_tiles(tiles, x_ranges, y_ranges, width, height)
+        # Decode + paste + PNG-encode of the whole mosaic: off the event
+        # loop, or /status stalls meanwhile (#418).
+        stitched = await asyncio.to_thread(
+            _stitch_tiles, tiles, x_ranges, y_ranges, width, height
+        )
     except Exception as e:
         logger.error(f"Failed to stitch Sentinel-2 tiles: {e}")
         return None

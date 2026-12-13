@@ -1308,3 +1308,24 @@ class TestDeckLookupsNearAndCached:
         assert hold_on_decks(pts, [plan], None)[1] == 0
         moved = [dict(p, z=100.0) for p in pts]
         assert hold_on_decks(moved, [plan], None)[1] == 3
+
+
+class TestProjectMany:
+    """#418: ``_project_many`` replaced ~300 000 single-point ``_project``
+    calls in the bridge planner; it must give the very same numbers."""
+
+    def test_same_values_as_project_point_by_point(self):
+        from services.road_bridges import _project, _project_many
+
+        rng = np.random.default_rng(418)
+        for n_joints in (2, 3, 5, 9, 17):
+            line = np.cumsum(rng.normal(0, 20, size=(n_joints, 2)), axis=0)
+            # A repeated joint gives a zero-length segment (the 1e-12 floor).
+            if n_joints > 3:
+                line[2] = line[1]
+            xs = rng.uniform(line[:, 0].min() - 30, line[:, 0].max() + 30, 200)
+            zs = rng.uniform(line[:, 1].min() - 30, line[:, 1].max() + 30, 200)
+            s_many, d_many = _project_many(line, xs, zs)
+            for i, (x, z) in enumerate(zip(xs, zs)):
+                s, d = _project(line, float(x), float(z))
+                assert s_many[i] == s and d_many[i] == d

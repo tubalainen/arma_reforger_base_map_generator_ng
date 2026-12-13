@@ -225,13 +225,16 @@ def _composite_polygon_with_holes(
     """
     if not rings:
         return accumulator
+    from services.utils.pil_offload import draw_polygon
+
     feature_img = Image.new("L", (width, height), 0)
-    feature_draw = ImageDraw.Draw(feature_img)
     for i, ring in enumerate(rings):
         pixels = _coords_to_pixels(ring, west, north, lng_range, lat_range, width, height)
         if len(pixels) >= 3:
             fill = 255 if i == 0 else 0
-            feature_draw.polygon(pixels, fill=fill)
+            # A huge ring (a whole Vänern, #318) is drawn in a child process,
+            # or it holds the GIL for seconds (#418).
+            feature_img = draw_polygon(feature_img, pixels, fill)
     return ImageChops.lighter(accumulator, feature_img)
 
 

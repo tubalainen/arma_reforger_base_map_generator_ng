@@ -291,6 +291,28 @@ def _project(polyline: np.ndarray, x: float, z: float) -> tuple[float, float]:
     return s, float(dist[k])
 
 
+def _project_many(polyline: np.ndarray, xs: np.ndarray, zs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """``_project`` for many points at once: ``(s, distance)`` arrays, the
+    same values point by point. #418: one call per sample point (296 539 on
+    Lillehammer) kept a worker thread in 12 s of tiny numpy calls, and the
+    web server's event loop could not get the GIL for seconds meanwhile."""
+    a = polyline[:-1]
+    d = np.diff(polyline, axis=0)
+    ll = np.maximum((d * d).sum(axis=1), 1e-12)
+    x = np.asarray(xs, dtype=float)[:, None]
+    z = np.asarray(zs, dtype=float)[:, None]
+    t = np.clip(((x - a[:, 0]) * d[:, 0] + (z - a[:, 1]) * d[:, 1]) / ll, 0.0, 1.0)
+    px = a[:, 0] + d[:, 0] * t
+    pz = a[:, 1] + d[:, 1] * t
+    dist = np.hypot(px - x, pz - z)
+    k = np.argmin(dist, axis=1)
+    seg_len = np.sqrt(ll)
+    # The prefix sums exactly as _project takes them (seg_len[:k].sum()).
+    prefix = np.array([seg_len[:i].sum() for i in range(len(seg_len))])
+    rows = np.arange(len(k))
+    return prefix[k] + seg_len[k] * t[rows, k], dist[rows, k]
+
+
 def _run_projection(plan: BridgePlan, x: float, z: float) -> tuple[float, float]:
     """``(s along the way from A, distance from the spans' centre line)``."""
     s_run, dist = _project(plan.joints, x, z)
@@ -441,13 +463,9 @@ def _shared_host(plans: list[BridgePlan], line: np.ndarray, length: float,
     zs = np.interp(s, cum, line[:, 1])
     for plan in plans:
         reach = plan.half_width_m + BRIDGE_SHARED_MARGIN_M if reach_m is None else reach_m
-        on = 0
-        for x, z in zip(xs, zs):
-            s_run, dist = _project(plan.joints, x, z)
-            if dist <= reach and -0.5 <= s_run <= float(
-                np.hypot(*np.diff(plan.joints, axis=0).T).sum()
-            ) + 0.5:
-                on += 1
+        run = float(np.hypot(*np.diff(plan.joints, axis=0).T).sum())
+        s_run, dist = _project_many(plan.joints, xs, zs)
+        on = int(np.count_nonzero((dist <= reach) & (s_run >= -0.5) & (s_run <= run + 0.5)))
         if on / n >= BRIDGE_SHARED_SHARE:
             return plan
     return None
@@ -458,16 +476,17 @@ def drop_crossings_under(crossings: list, plans: list[BridgePlan]) -> tuple[list
     under a bridge). Returns ``(kept, dropped)``."""
     if not plans or not crossings:
         return crossings, 0
-    kept = []
-    for crossing in crossings:
-        under = False
-        for plan in plans:
-            s, dist = _run_projection(plan, crossing["x"], crossing["z"])
-            if dist <= plan.half_width_m + 2.0 and plan.joint_s[0] - 2.0 <= s <= plan.joint_s[-1] + 2.0:
-                under = True
-                break
-        if not under:
-            kept.append(crossing)
+    xs = np.array([float(c["x"]) for c in crossings])
+    zs = np.array([float(c["z"]) for c in crossings])
+    under = np.zeros(len(crossings), dtype=bool)
+    for plan in plans:
+        s, dist = _project_many(plan.joints, xs, zs)
+        s = s + float(plan.joint_s[0])
+        under |= (
+            (dist <= plan.half_width_m + 2.0)
+            & (s >= plan.joint_s[0] - 2.0) & (s <= plan.joint_s[-1] + 2.0)
+        )
+    kept = [c for c, u in zip(crossings, under) if not u]
     return kept, len(crossings) - len(kept)
 
 

@@ -41,6 +41,7 @@ OFF_LOOP_CALLEES = {
     "step_generate_surface_masks",
     "step_extract_features",
     "warp_satellite_to_terrain",
+    "step_process_roads",
     "validate_and_harden_rasters",
     "organize_export_structure",
     "_write_zip_archive",
@@ -144,3 +145,69 @@ class TestHeavyStepsRunOffTheLoop:
                 "zipfile.ZipFile is opened inline in run_generation — "
                 "pack via _write_zip_archive in a worker thread instead"
             )
+
+
+# #418: the same rule inside the async steps the pipeline awaits. Measured on
+# a real 8 x 8 km Lillehammer run, these held the event loop for 20 s at a
+# time (/status max 18.8 s): the satellite PNG write, step_process_roads, the
+# Overpass JSON parse and cache write, the OSM geometry building and the
+# GeoJSON writes.
+# (async function, file, sync worker that must go through to_thread)
+ASYNC_STEP_WORKERS = [
+    ("step_fetch_osm", "map_generator.py", "_write_osm_geojson"),
+    ("_fetch_features_sweden", "map_generator.py", "_write_osm_geojson"),
+    ("_fetch_features_sweden", "map_generator.py", "_sweden_buildings"),
+    ("step_fetch_satellite_imagery", "map_generator.py", "_write_satellite_png"),
+    ("fetch_sentinel2_cloudless", "satellite_service.py", "_stitch_tiles"),
+    ("_fetch_category", "osm_service.py", "_build_feature_collection"),
+    ("fetch_categories", "osm_service.py", "build"),
+    ("_try_endpoint", "osm_service.py", "json"),
+    ("_run_overpass_query", "osm_service.py", "store"),
+    ("_run_overpass_query", "osm_service.py", "load"),
+    ("fetch_ogc_collection", "lantmateriet/ogc_features_client.py", "json"),
+]
+
+
+def _async_fn(filename: str, name: str) -> ast.AsyncFunctionDef:
+    tree = ast.parse((WEBAPP_DIR / "services" / filename).read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == name:
+            return node
+    pytest.fail(f"async def {name} not found in {filename}")
+
+
+def _own_body(fn: ast.AST):
+    """The nodes of ``fn`` itself, not of the functions nested in it (a sync
+    helper defined inside the coroutine runs wherever it is called from)."""
+    stack = list(ast.iter_child_nodes(fn))
+    while stack:
+        node = stack.pop()
+        yield node
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            stack.extend(ast.iter_child_nodes(node))
+
+
+class TestAsyncStepsKeepTheirWorkOffTheLoop:
+    @pytest.mark.parametrize("fn,filename,worker", ASYNC_STEP_WORKERS)
+    def test_worker_runs_in_a_thread(self, fn, filename, worker):
+        node = _async_fn(filename, fn)
+        assert worker in _to_thread_targets(node), (
+            f"{fn} must run {worker} through `await asyncio.to_thread(...)`; "
+            "inline it blocks the event loop and /status stops answering (#418)"
+        )
+
+    @pytest.mark.parametrize("fn,filename,worker", ASYNC_STEP_WORKERS)
+    def test_worker_is_not_called_inline(self, fn, filename, worker):
+        own = [n for n in _own_body(_async_fn(filename, fn)) if isinstance(n, ast.Call)]
+        calls = set()
+        inside = set()
+        for call in own:
+            f = call.func
+            if isinstance(f, ast.Attribute) and f.attr == "to_thread":
+                inside.update(id(a) for a in call.args)
+        for call in own:
+            if id(call.func) in inside:
+                continue
+            f = call.func
+            calls.add(f.id if isinstance(f, ast.Name) else getattr(f, "attr", None))
+        assert worker not in calls, f"{fn} still calls {worker} on the event loop"
