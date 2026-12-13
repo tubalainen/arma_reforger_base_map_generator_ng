@@ -1578,13 +1578,15 @@ def generate_surface_masks(
     ) | _rasterize_polygons(
         osm_data.get("aeroways"), bounds, w, h, filter_tags={"aeroway": ["aerodrome"]},
     )
-    varied = ~kept_short & ~water_mask_bool
+    # The road zone (#453's verge: the road, its bed and ditch and the grass
+    # strip) stays the mown base grass, as a crop field stops short of it (#430).
+    varied = ~kept_short & ~water_mask_bool & ~verge_zone
     if not grass_variety:
         varied[:] = False
     dry = dry_slope_weight(elevation, cell_size_m)
     dry[~varied | carved_banks] = 0.0
     tall_field = soft_edge_mask(tall_field_binary, transition_px=cover_transition_px)
-    tall_field[water_mask_bool] = 0.0
+    tall_field[water_mask_bool | verge_zone] = 0.0
     patches = grass_patch_weight(grass_float, varied, bounds, cell_size_m)
     # Optional, so they give way: a dry slope or a patch adds its surface only
     # to a block that holds it already or has room for it. A block already at

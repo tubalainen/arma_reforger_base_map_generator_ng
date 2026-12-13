@@ -320,3 +320,29 @@ def test_a_ley_parcel_gives_way_in_a_full_block(tmp_path):
     assert m["meadow"][r0 + 60:r0 + 160, 470:540].min() == 255
     assert m["meadow"][r0:r0 + 32].max() == 0
     assert result["block_saturation"]["violations_before_merge"] == 0
+
+
+def test_the_road_zone_stays_short_grass(tmp_path):
+    """#453 paints the road zone (the road, its bed and the grass strip) as a
+    mown Grass_02 verge. Neither a tall-grass patch nor a ley parcel reaches
+    into it: the road runs right across the map and through the ley parcel."""
+    from services.road_processor import classify_road_features
+    from services.surface_mask_generator import road_margin_width_m
+    row = 500
+    road = {"type": "Feature", "properties": {"highway": "tertiary", "osm_id": 7},
+            "geometry": {"type": "LineString",
+                         "coordinates": [[_lng(0), _lat(row)], [_lng(W), _lat(row)]]}}
+    roads = classify_road_features(_fc([road]), None, "SE", None)
+    road = roads["features"][0]
+    osm = _scene()
+    osm["roads"] = roads
+    result, m = _run(tmp_path, osm)
+    half = int(road_margin_width_m(road) / 2 / CELL)
+    assert half >= 3
+    zone = slice(row - half + 1, row + half)
+    assert m["meadow"][zone].max() == 0
+    # The control: the ley parcel is tall just beyond the zone, and patches
+    # still cover open grass elsewhere along the road.
+    assert m["meadow"][row + half + 10, 470:530].min() == 255
+    assert (m["meadow"][row - 60:row - 20] > 128).any()
+    assert result["grass_variety"]["patch_px"] > 0
