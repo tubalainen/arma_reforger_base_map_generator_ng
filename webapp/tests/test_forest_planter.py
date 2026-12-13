@@ -660,6 +660,26 @@ class TestTreesKeepClear:
         assert near_a_house(unobstructed["trees"]).sum() > 10
         assert near_a_house(planted["trees"]).sum() == 0
 
+    def test_off_every_lawn(self, planted, unobstructed):
+        """#428: nor on the house's lawn, its own reach from the box."""
+        from config.buildings import BUILDING_PREFAB_FOOTPRINT_M
+        from services.building_yards import lawn_reach_m
+
+        buildings = _buildings()
+        reaches = [lawn_reach_m(b) for b in buildings]
+        assert max(reaches) > TREE_BUILDING_CLEARANCE_M + 3.0
+
+        def on_a_lawn(trees):
+            hits = np.zeros(len(trees), dtype=bool)
+            for building, reach, (lon, lat) in zip(buildings, reaches, BUILDINGS_AT):
+                width, depth = BUILDING_PREFAB_FOOTPRINT_M[building["enfusion_prefab"]]
+                radius = min(width, depth) / 2.0 + reach - 0.01
+                hits |= np.hypot(trees[:, 0] - lon * 1000, trees[:, 2] - lat * 1000) < radius
+            return hits
+
+        assert on_a_lawn(unobstructed["trees"]).sum() > 30
+        assert on_a_lawn(planted["trees"]).sum() == 0
+
     def test_of_the_terrain_edge(self, tmp_path):
         # A forest that runs off the south-west corner of the map.
         gen, layers = _generate(

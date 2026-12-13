@@ -32,7 +32,9 @@ SURFACES = ("grass", "forest_floor", "pine_floor", "asphalt", "gravel", "crop",
             # #391
             "wetland", "heath", "fell", "meadow",
             # #394 C2
-            "row_crop")
+            "row_crop",
+            # #428
+            "lawn")
 
 
 def _random_weights(shape, n, seed, zero_share=0.5):
@@ -153,6 +155,8 @@ def generated(tmp_path_factory):
         "buildings": _fc([]),
         # #394 C2: a Jordbruksverket potato parcel in the top of the field.
         "fields": _fc([_rect(240, 20, 320, 120, {"type": "sjv_parcel_row_crop"})]),
+        # #428: a lawn, as step_generate_surface_masks hands it over.
+        "yards": {"lawn": _fc([_rect(326, 270, 400, 330, {"surface": "lawn"})])},
     }
     out = tmp_path_factory.mktemp("sum255")
     result = generate_surface_masks(
