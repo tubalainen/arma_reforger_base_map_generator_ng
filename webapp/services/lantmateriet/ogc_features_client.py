@@ -136,7 +136,8 @@ async def fetch_ogc_collection(
                     return PartialFetch(all_features)
                 return None
 
-            data = response.json()
+            # A page of a few MB: parsed off the event loop (#418).
+            data = await asyncio.to_thread(response.json)
             features = data.get("features", [])
             number_returned = data.get("numberReturned", len(features))
             number_matched = data.get("numberMatched")

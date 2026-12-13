@@ -322,8 +322,11 @@ class TestPipelineClassifiesOnceForBoth:
     def test_splines_get_the_classified_roads(self, pipeline):
         name = self._classified_name(pipeline)
         for call in (n for n in ast.walk(pipeline) if isinstance(n, ast.Call)):
-            if isinstance(call.func, ast.Name) and call.func.id == "step_process_roads":
-                assert isinstance(call.args[0], ast.Name)
-                assert call.args[0].id == name
+            # Called through asyncio.to_thread (#418): the step is its first
+            # argument and the classified roads its second.
+            if call.args and isinstance(call.args[0], ast.Name) \
+                    and call.args[0].id == "step_process_roads":
+                assert isinstance(call.args[1], ast.Name)
+                assert call.args[1].id == name
                 return
         pytest.fail("step_process_roads call not found")

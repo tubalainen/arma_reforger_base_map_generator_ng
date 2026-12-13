@@ -705,51 +705,126 @@ async function startGeneration() {
     }
 }
 
-function startPolling(jobId) {
-    if (pollInterval) clearInterval(pollInterval);
+// One /status request in flight at a time (#418). The old setInterval fired
+// every 500 ms whatever happened, so when the server was slow the requests
+// queued up, all carrying the same log cursor, and each answer appended the
+// same log lines again. Now the next poll is scheduled only once the last one
+// has answered, and a slow or failed poll never ends the polling: the job
+// keeps running on the server, so we keep asking.
+const POLL_DELAY_MS = 500;
+const POLL_SLOW_NOTICE_MS = 15000;
+// A request that never settles must not end the polling: it is aborted and
+// the next poll scheduled as for any failed one.
+const POLL_TIMEOUT_MS = 60000;
+let pollGeneration = 0;
 
-    pollInterval = setInterval(async () => {
+function stopPolling() {
+    pollGeneration++;
+    if (pollInterval) clearTimeout(pollInterval);
+    pollInterval = null;
+}
+
+function startPolling(jobId) {
+    stopPolling();
+    const generation = pollGeneration;
+    let lastAnswerAt = Date.now();
+    let slowNoticeShown = false;
+
+    const schedule = () => {
+        if (generation === pollGeneration) {
+            pollInterval = setTimeout(poll, POLL_DELAY_MS);
+        }
+    };
+
+    const noteNoAnswer = () => {
+        const waited = Date.now() - lastAnswerAt;
+        if (!slowNoticeShown && waited >= POLL_SLOW_NOTICE_MS) {
+            slowNoticeShown = true;
+            addConsoleLog(
+                `Server has not answered for ${Math.round(waited / 1000)} s — still waiting, the job keeps running`,
+                'warning',
+            );
+        }
+    };
+
+    const poll = async () => {
+        if (generation !== pollGeneration) return;
+        // Show the notice while a request is still hanging, not only after it fails.
+        const slowTimer = setTimeout(noteNoAnswer, POLL_SLOW_NOTICE_MS);
+        const abort = new AbortController();
+        const abortTimer = setTimeout(() => abort.abort(), POLL_TIMEOUT_MS);
+        let job;
         try {
             // Use public status endpoint that doesn't require auth.
             // Pass the log cursor so the server only returns new entries.
-            const resp = await fetch(`/status/${jobId}?since=${logsSinceCursor}`);
-            const job = await resp.json();
-
-            updateProgress(job);
-
-            if (job.status === 'completed') {
-                const problems = degradationsOf(job);
-                if (problems.length) {
-                    addConsoleLog(
-                        `⚠ Map generation finished with ${problems.length} problem(s) — see the results panel`,
-                        'warning',
-                    );
-                } else {
-                    addConsoleLog('✓ Map generation completed successfully!', 'success');
-                }
-                clearInterval(pollInterval);
-                pollInterval = null;
-                // Carry the log across to the results panel BEFORE hiding the
-                // overlay, so it stays readable (#175).
-                moveConsoleTo('results-log-slot');
-                hideProgress();
-                showResults(job);
-            } else if (job.status === 'failed') {
-                const errorMsg = job.errors.join('; ') || 'Unknown error';
-                addConsoleLog(`✗ Generation failed: ${errorMsg}`, 'error');
-                clearInterval(pollInterval);
-                pollInterval = null;
-                // A failed run is exactly when the log matters most, so leave
-                // the overlay open instead of hiding it. The Generate button
-                // is re-enabled so the user is not stuck.
+            const resp = await fetch(
+                `/status/${jobId}?since=${logsSinceCursor}`,
+                { signal: abort.signal },
+            );
+            if (resp.status === 404) {
+                clearTimeout(slowTimer);
+                clearTimeout(abortTimer);
+                if (generation !== pollGeneration) return;
+                stopPolling();
+                addConsoleLog('✗ The server no longer knows this job (was it restarted?)', 'error');
                 document.getElementById('btn-generate').disabled = false;
                 document.getElementById('progress-step').textContent =
-                    'Generation failed — see the Activity Log below.';
+                    'Job lost — the server no longer has it. Please generate again.';
+                return;
             }
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            job = await resp.json();
         } catch (err) {
+            clearTimeout(slowTimer);
+            clearTimeout(abortTimer);
             console.error('Polling error:', err);
+            noteNoAnswer();
+            schedule();
+            return;
         }
-    }, 500);
+        clearTimeout(slowTimer);
+        clearTimeout(abortTimer);
+        if (generation !== pollGeneration) return;
+        if (slowNoticeShown) {
+            addConsoleLog('Server is answering again', 'info');
+        }
+        lastAnswerAt = Date.now();
+        slowNoticeShown = false;
+
+        updateProgress(job);
+
+        if (job.status === 'completed') {
+            const problems = degradationsOf(job);
+            if (problems.length) {
+                addConsoleLog(
+                    `⚠ Map generation finished with ${problems.length} problem(s) — see the results panel`,
+                    'warning',
+                );
+            } else {
+                addConsoleLog('✓ Map generation completed successfully!', 'success');
+            }
+            stopPolling();
+            // Carry the log across to the results panel BEFORE hiding the
+            // overlay, so it stays readable (#175).
+            moveConsoleTo('results-log-slot');
+            hideProgress();
+            showResults(job);
+        } else if (job.status === 'failed') {
+            const errorMsg = job.errors.join('; ') || 'Unknown error';
+            addConsoleLog(`✗ Generation failed: ${errorMsg}`, 'error');
+            stopPolling();
+            // A failed run is exactly when the log matters most, so leave
+            // the overlay open instead of hiding it. The Generate button
+            // is re-enabled so the user is not stuck.
+            document.getElementById('btn-generate').disabled = false;
+            document.getElementById('progress-step').textContent =
+                'Generation failed — see the Activity Log below.';
+        } else {
+            schedule();
+        }
+    };
+
+    poll();
 }
 
 // ===========================================================================

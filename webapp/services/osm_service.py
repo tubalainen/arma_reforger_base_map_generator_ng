@@ -722,7 +722,9 @@ async def _try_endpoint(
             return None, False
 
         try:
-            result = resp.json()
+            # A large area's answer is tens of MB: parse it off the event
+            # loop, or /status stalls meanwhile (#418).
+            result = await asyncio.to_thread(resp.json)
         except json.JSONDecodeError as json_err:
             logger.error(f"Overpass [{label}] returned invalid JSON: {json_err}")
             logger.debug(f"Response preview: {resp.text[:500]}")
@@ -797,7 +799,8 @@ async def _run_overpass_query(
         http_timeout: httpx client timeout for each attempt.
         query_type: what the query is fetching, for log lines.
     """
-    cached = overpass_cache.load(query)
+    # Gzip + JSON of tens of MB: off the event loop (#418).
+    cached = await asyncio.to_thread(overpass_cache.load, query)
     if cached is not None:
         if job:
             job.add_log("Reusing cached OpenStreetMap data for this area")
@@ -826,7 +829,7 @@ async def _run_overpass_query(
                     client, endpoint, query, query_type, timeout, job
                 )
                 if result is not None:
-                    overpass_cache.store(query, result)
+                    await asyncio.to_thread(overpass_cache.store, query, result)
                     return result
                 if not retryable:
                     dead.add(endpoint["url"])
@@ -870,7 +873,7 @@ async def _run_overpass_query(
                     client, endpoint, query, query_type, http_timeout, job
                 )
                 if result is not None:
-                    overpass_cache.store(query, result)
+                    await asyncio.to_thread(overpass_cache.store, query, result)
                     return result
 
     logger.error("All Overpass endpoints failed after all retries - continuing with partial data")
@@ -1547,7 +1550,11 @@ async def _fetch_category(
     )
 
     if result and "elements" in result:
-        return _build_feature_collection(category, result["elements"], job)
+        # Building the geometries is seconds of CPU on a large area: off the
+        # event loop (#418).
+        return await asyncio.to_thread(
+            _build_feature_collection, category, result["elements"], job
+        )
 
     logger.warning(f"No {category.replace('_', ' ')} data returned from Overpass API")
     # Every mirror failed (or answered with no usable payload) for the last
@@ -1633,11 +1640,15 @@ async def fetch_categories(
     )
 
     if result and "elements" in result:
-        buckets = split_elements_by_category(result["elements"], categories)
-        return {
-            category: _build_feature_collection(category, elements, job)
-            for category, elements in buckets.items()
-        }
+        def build() -> dict:
+            buckets = split_elements_by_category(result["elements"], categories)
+            return {
+                category: _build_feature_collection(category, elements, job)
+                for category, elements in buckets.items()
+            }
+
+        # Seconds of shapely work on a large area: off the event loop (#418).
+        return await asyncio.to_thread(build)
 
     logger.warning(
         "Merged Overpass query failed — falling back to one query per category"
