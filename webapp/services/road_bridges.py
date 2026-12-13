@@ -624,9 +624,9 @@ def _ramp_limit(arriving: list, over: float, others: list) -> Optional[float]:
     deck's overhang (``over`` metres past the way's end), on a ramp of
     ``BRIDGE_RAMP_GRADE``, to the first road it meets that is laid over it
     (#447, owner: option 2): a road of its rank or above whose centre line
-    comes within ``_JUNCTION_M`` of the approach's. The ramp must reach the
-    approach's own profile, or that road's height, before that road's bed
-    takes the ground over (:func:`_taken_over`). ``others``: ``(piece,
+    comes within ``_JUNCTION_M`` of the approach's. The ramp must reach that
+    road's height before its bed takes the ground over
+    (:func:`_taken_over`), unless it meets the approach's own profile first. ``others``: ``(piece,
     bounds, line)`` of every road. ``None`` where no such road is met."""
     import shapely
 
@@ -662,11 +662,12 @@ def _ramp_limit(arriving: list, over: float, others: list) -> Optional[float]:
             h = float(np.interp(at, other.s, other.profile))
             free = float(t[k]) - _taken_over(other)       # where its bed takes over
             h += BRIDGE_RAMP_GRADE * max(free - over, 0.0)
-            # Or on the approach's own profile, short of that, where the
-            # road itself is steeper than the ramp.
+            # The ramp meets the approach's own profile short of that road
+            # (a road steeper than the ramp by itself): the room is there,
+            # and the junction asks nothing of the deck.
             run = (t >= over) & (t <= free)
-            if run.any():
-                h = max(h, float(np.max(profile[run] + BRIDGE_RAMP_GRADE * (t[run] - over))))
+            if run.any() and float(np.max(profile[run] + BRIDGE_RAMP_GRADE * (t[run] - over))) >= h:
+                continue
             limit = h if limit is None else min(limit, h)
     return limit
 
@@ -674,9 +675,9 @@ def _ramp_limit(arriving: list, over: float, others: list) -> Optional[float]:
 def _overhang_limit(plan: BridgePlan, side: str, over: float, arriving: list,
                     others: list) -> Optional[float]:
     """The height of the lowest road whose bed takes over the ground under
-    the deck's overhang at ``side`` (#447): a road with a bed, of the rank
-    of the roads ``arriving`` there or above, within :func:`_taken_over` of
-    the deck's line between the way's end and the deck's (an approach that
+    the deck's end at ``side`` (#447): a road with a bed, of the rank of the
+    roads ``arriving`` there or above, within :func:`_taken_over` of the
+    deck's end joint, past an overhang of ``over`` metres (an approach that
     turns away at the bridge leaves the overhang over the road it meets).
     ``None`` where none does."""
     import shapely
@@ -685,11 +686,8 @@ def _overhang_limit(plan: BridgePlan, side: str, over: float, arriving: list,
         return None
     own = {id(a[2]) for a in arriving}
     mine = max((_rank(a[2]) for a in arriving), default=None)
-    s0, s1 = (-over, 0.0) if side == "a" else (plan.length_m, plan.length_m + over)
-    ss = np.linspace(s0, s1, max(int(math.ceil(over / 0.5)) + 1, 2))
-    js = np.asarray(plan.joint_s, dtype=np.float64)
-    x = np.interp(ss, js, plan.joints[:, 0])
-    z = np.interp(ss, js, plan.joints[:, 1])
+    end = plan.joints[0] if side == "a" else plan.joints[-1]
+    x, z = np.array([float(end[0])]), np.array([float(end[1])])
     points = shapely.points(x, z)
     low = None
     for other, (bx0, bz0, bx1, bz1), line in others:

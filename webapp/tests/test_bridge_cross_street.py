@@ -48,11 +48,13 @@ def _road(transformer, oid, highway, points, bridge=False):
             "geometry": {"type": "LineString", "coordinates": coords}}
 
 
-def _map(transformer, stub, deck_class="service", under=False, steep=False, turn=False):
+def _map(transformer, stub, deck_class="service", under=False, steep=False, turn=False,
+         far_road=True):
     """``(roads, ground)``. ``under``: a track in the dip, under the deck.
     ``steep``: no terrace; the stub climbs the whole way at 10 %. ``turn``:
     the approach leaves the bridge's end northwards, away from the street
-    ``stub`` metres west, which the deck's overhang runs on to."""
+    ``stub`` metres west, which the deck's overhang runs on to.
+    ``far_road``: the service road on east of the bridge."""
     street = DECK_A_X - stub
     approach = ([(DECK_A_X, 64.0), (DECK_A_X + 4.0, 90.0), (DECK_A_X + 4.0, 118.0)] if turn
                 else [(street, 64.0), (DECK_A_X, 64.0)])
@@ -60,8 +62,9 @@ def _map(transformer, stub, deck_class="service", under=False, steep=False, turn
         _road(transformer, 1, "residential", [(street, 10.0), (street, 64.0), (street, 118.0)]),
         _road(transformer, 2, deck_class, approach),
         _road(transformer, 3, deck_class, [(DECK_A_X, 64.0), (DECK_B_X, 64.0)], bridge=True),
-        _road(transformer, 4, "service", [(DECK_B_X, 64.0), (118.0, 64.0)]),
     ]
+    if far_road:
+        feats.append(_road(transformer, 4, "service", [(DECK_B_X, 64.0), (118.0, 64.0)]))
     if under:
         feats.append(_road(transformer, 5, "track", [(64.0, 10.0), (64.0, 118.0)]))
     x = np.tile(np.arange(N) * CELL, (N, 1))
@@ -76,6 +79,41 @@ def _map(transformer, stub, deck_class="service", under=False, steep=False, turn
     ground[(x > DECK_A_X + 1.0) & (x < DECK_B_X - 1.0)] = DIP
     roads = classify_road_features({"type": "FeatureCollection", "features": feats}, None, "")
     return roads, ground
+
+
+def _two_bridges(transformer, lifted=False, street=54.0):
+    """Two 8 m bridges 12 m apart on one service road, the street crossing
+    the road between them at ``street`` (x): ``(roads, ground)``.
+    ``lifted``: a track under the first, which lifts it."""
+    feats = [
+        _road(transformer, 1, "residential", [(street, 10.0), (street, 118.0)]),
+        _road(transformer, 7, "service", [(10.0, 64.0), (40.0, 64.0)]),
+        _road(transformer, 6, "service", [(40.0, 64.0), (48.0, 64.0)], bridge=True),
+        _road(transformer, 2, "service", [(48.0, 64.0), (60.0, 64.0)]),
+        _road(transformer, 3, "service", [(60.0, 64.0), (68.0, 64.0)], bridge=True),
+        _road(transformer, 4, "service", [(68.0, 64.0), (118.0, 64.0)]),
+    ]
+    if lifted:
+        feats.append(_road(transformer, 5, "track", [(44.0, 10.0), (44.0, 118.0)]))
+    x = np.tile(np.arange(N) * CELL, (N, 1))
+    ground = np.full((N, N), TOP, dtype=np.float32)
+    ground[(x > max(street - 5.0, 49.0)) & (x < min(street + 5.0, 59.0))] = TERRACE
+    for a, b in ((40.0, 48.0), (60.0, 68.0)):
+        ground[(x > a + 1.0) & (x < b - 1.0)] = DIP
+    roads = classify_road_features({"type": "FeatureCollection", "features": feats}, None, "")
+    return roads, ground
+
+
+def _steps(plans, bedded):
+    heights = TerrainHeights(bedded, CELL)
+    out = {}
+    for p in plans:
+        ys = p.joint_heights()
+        out[p.osm_ids[0]] = [
+            float(np.asarray(heights.at(np.array([e[0]]), np.array([e[1]])))[0]) - float(y)
+            for e, y in ((p.joints[0], ys[0]), (p.joints[-1], ys[-1]))
+        ]
+    return out
 
 
 def _seat(transformer, **kw):
@@ -135,10 +173,9 @@ class TestCrossStreet:
         """A road steeper than the ramp by itself, a long way to its street
         (v1.38.0 Lillehammer, a residential deck): it is no junction to
         come down to."""
-        deck, steps, _, _ = _seat(transformer, stub=45.0, steep=True)
-        # At most down to its own ground under the overhang (2.5 m at 10 %),
-        # not the street's 4.5 m down.
-        assert deck.height_a > TOP - 0.5
+        deck, steps, stats, _ = _seat(transformer, stub=45.0, steep=True)
+        assert stats["ends_to_junction"] == 0
+        assert deck.height_a == pytest.approx(TOP, abs=1e-6)
         assert max(abs(s) for s in steps) <= BRIDGE_END_STEP_OK_M
 
     def test_an_overhang_on_the_street_comes_down_to_it(self, transformer, monkeypatch):
@@ -152,6 +189,27 @@ class TestCrossStreet:
         assert abs(steps[0]) <= BRIDGE_END_STEP_OK_M
         assert stats["ends_to_junction"] == 1
 
+    def test_a_street_by_the_node_but_clear_of_the_end_asks_nothing(self, transformer):
+        """A street ends 5 m north of the bridge's end, on lower ground, clear
+        of the deck's end past the overhang (v1.38.0 Lillehammer 230913420,
+        flush, would have come down 1.6 m)."""
+        feats = [
+            _road(transformer, 1, "residential", [(62.0, 69.0), (62.0, 118.0)]),
+            _road(transformer, 2, "service", [(10.0, 64.0), (DECK_A_X, 64.0)]),
+            _road(transformer, 3, "service", [(DECK_A_X, 64.0), (DECK_B_X, 64.0)], bridge=True),
+            _road(transformer, 4, "service", [(DECK_B_X, 64.0), (118.0, 64.0)]),
+        ]
+        x = np.tile(np.arange(N) * CELL, (N, 1))
+        z = ((N - 1) - np.tile(np.arange(N)[:, None], (1, N))) * CELL
+        ground = np.full((N, N), TOP, dtype=np.float32)
+        ground[(np.abs(x - 62.0) <= 4.0) & (z >= 67.0)] = TERRACE
+        ground[(x > DECK_A_X + 1.0) & (x < DECK_B_X - 1.0) & (z < 67.0)] = DIP
+        roads = classify_road_features({"type": "FeatureCollection", "features": feats}, None, "")
+        plans, _ = plan_bridges(roads, transformer)
+        _, stats = build_road_bed(ground, roads, transformer, CELL, bridges=plans)
+        assert stats["bridges"]["ends_to_junction"] == 0
+        assert plans[0].height_a == pytest.approx(TOP, abs=0.05)
+
     def test_a_footbridge_keeps_its_seat(self, transformer):
         deck, _, stats, _ = _seat(transformer, stub=3.0, deck_class="footway")
         assert stats["ends_to_junction"] == 0
@@ -163,6 +221,50 @@ class TestCrossStreet:
         deck, _, stats, _ = _seat(transformer, stub=3.0, under=True)
         assert deck.lift_m > 0.0
         assert stats["ends_to_junction"] == 0
+
+
+class TestGuards:
+    def test_a_deck_one_end_of_which_no_road_meets_keeps_its_seat(self, transformer, monkeypatch):
+        roads, ground = _map(transformer, stub=3.0, far_road=False)
+        plans, _ = plan_bridges(roads, transformer)
+        build_road_bed(ground, roads, transformer, CELL, bridges=plans)
+        seat = (plans[0].height_a, plans[0].height_b)
+        with monkeypatch.context() as m:
+            m.setattr(road_bridges, "_ramp_limit", lambda *a, **k: None)
+            m.setattr(road_bridges, "_overhang_limit", lambda *a, **k: None)
+            shipped, _ = plan_bridges(roads, transformer)
+            build_road_bed(ground, roads, transformer, CELL, bridges=shipped)
+        assert seat == pytest.approx((shipped[0].height_a, shipped[0].height_b), abs=1e-6)
+
+    @pytest.mark.parametrize("lifted,street", [(False, 54.0), (True, 54.0), (True, 58.0)])
+    def test_a_road_between_two_bridges_is_not_pulled_from_under_the_first(
+            self, transformer, monkeypatch, lifted, street):
+        """The street crosses the short road between two bridges. The first
+        deck comes down to it, or (``lifted`` over a track) keeps its seat;
+        the second, whose end that road is too, does not pull it down from
+        under the first's end (v1.38.0 Lillehammer, 3.9 m)."""
+        roads, ground = _two_bridges(transformer, lifted, street)
+        plans, _ = plan_bridges(roads, transformer)
+        bedded, _ = build_road_bed(ground, roads, transformer, CELL, bridges=plans)
+        steps = _steps(plans, bedded)
+        with monkeypatch.context() as m:
+            m.setattr(road_bridges, "_ramp_limit", lambda *a, **k: None)
+            m.setattr(road_bridges, "_overhang_limit", lambda *a, **k: None)
+            shipped_plans, _ = plan_bridges(roads, transformer)
+            shipped_bed, _ = build_road_bed(ground, roads, transformer, CELL, bridges=shipped_plans)
+        shipped = _steps(shipped_plans, shipped_bed)
+        for key in steps:
+            for new, old in zip(steps[key], shipped[key]):
+                assert abs(new) <= abs(old) + 0.05, (key, steps, shipped)
+
+    def test_laid_again_it_comes_down_the_same(self, transformer):
+        roads, ground = _map(transformer, stub=3.0)
+        plans, _ = plan_bridges(roads, transformer)
+        build_road_bed(ground, roads, transformer, CELL, bridges=plans)
+        first = (plans[0].height_a, plans[0].height_b, plans[0].lift_m)
+        build_road_bed(ground, roads, transformer, CELL, bridges=plans)
+        assert (plans[0].height_a, plans[0].height_b, plans[0].lift_m) == pytest.approx(first, abs=1e-6)
+        assert first[0] < TOP - 1.0
 
 
 class TestCounted:
