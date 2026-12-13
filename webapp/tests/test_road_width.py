@@ -99,7 +99,8 @@ def _osm(transformer):
         way(2, 300.0, "service", surface="asphalt"),                    # 3.5 m
         way(3, 450.0, "cycleway", surface="asphalt", width="2"),        # 3.5 m, floor
         way(4, 600.0, "primary", surface="asphalt", width="14"),        # 12 m prefab
-        way(5, 750.0, "track", surface="gravel"),                       # trail, no override
+        # #465: a rough track is still a trail.
+        way(5, 750.0, "track", surface="gravel", tracktype="grade5"),   # trail, no override
     ]}
 
 

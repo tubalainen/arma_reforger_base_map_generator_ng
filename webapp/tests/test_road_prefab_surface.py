@@ -102,11 +102,11 @@ def test_class_choice_survives_when_the_surface_agrees(emitted):
     # ("Almas väg", "Lötviksvägen") were asphalt with dashed centre lines.
     ("residential", "unpaved", "RG_Road_Forest_01"),
     ("unclassified", "unpaved", "RG_Road_Forest_01"),
-    # Narrow gravel stays a trail.
-    ("service", "unpaved", "RG_TrailGravel_01"),
-    ("track", "gravel", "RG_TrailGravel_01"),
+    # #465: an unpaved service way and a track are roads, not trails.
+    ("service", "unpaved", "RG_Road_Forest_01"),
+    ("track", "gravel", "RG_Road_Forest_01"),
     # Both directions of the dirt/gravel swap the issue reported.
-    ("track", "dirt", "RG_TrailDirt_01"),
+    ("track", "dirt", "RG_Road_Dirt_01"),
     ("path", "gravel", "RG_TrailGravel_01"),
     ("bridleway", "unpaved", "RG_TrailGravel_01"),
 ])
