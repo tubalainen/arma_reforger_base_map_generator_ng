@@ -92,28 +92,42 @@ def grass_patch_weight(
     bounds: tuple[float, float, float, float],
     cell_size_m: float,
     share: float = GRASS_PATCH_SHARE,
+    room: np.ndarray | None = None,
 ) -> np.ndarray:
     """The tall-grass patch weight, 0..1, on ``eligible`` cells only.
 
-    The noise is thresholded at the quantile that leaves ``share`` of the
-    eligible open grass (``open_grass`` at least half the pixel) inside a
-    patch; the patch then fades out over GRASS_PATCH_EDGE_M on its inside."""
+    ``share`` is of the eligible open grass (``open_grass`` at least half the
+    pixel). The noise is cut so that much of it ends up mostly tall grass:
+    where only the cells in ``room`` may take a patch (the blocks with room
+    for one more surface), the cut is made over those, at the higher share
+    that keeps the whole at ``share``; and it is corrected once for the
+    GRASS_PATCH_EDGE_M fade on a patch's inside."""
     h, w = eligible.shape
-    weight = np.zeros((h, w), dtype=np.float32)
     sample = eligible & (open_grass >= 0.5)
-    if share <= 0 or not sample.any():
-        return weight
+    usable = sample if room is None else sample & room
+    if share <= 0 or not usable.any():
+        return np.zeros((h, w), dtype=np.float32)
     xs, ys = raster_axes_m(bounds, w, h, cell_size_m)
     noise = value_noise(xs, ys, GRASS_PATCH_WAVELENGTH_M, GRASS_PATCH_SEED)
     noise += GRASS_PATCH_DETAIL_WEIGHT * value_noise(
         xs, ys, GRASS_PATCH_DETAIL_M, GRASS_PATCH_SEED + "/detail",
     )
-    cut = float(np.quantile(noise[sample], 1.0 - share))
-    inside = noise > cut
+    values = noise[usable]
+    target = min(0.9, share * sample.sum() / usable.sum())
     edge_px = max(1.0, GRASS_PATCH_EDGE_M / cell_size_m)
-    depth = ndimage.distance_transform_edt(inside)
-    weight = np.clip(depth / edge_px, 0.0, 1.0).astype(np.float32)
+
+    def cut_at(s: float) -> np.ndarray:
+        inside = noise > float(np.quantile(values, 1.0 - min(0.95, s)))
+        return np.clip(ndimage.distance_transform_edt(inside) / edge_px, 0.0, 1.0)
+
+    weight = cut_at(target)
+    got = float((weight[usable] >= 0.5).mean())
+    if got > 0:
+        weight = cut_at(target * target / got)
+    weight = weight.astype(np.float32)
     weight[~eligible] = 0.0
+    if room is not None:
+        weight[~room] = 0.0
     return weight
 
 

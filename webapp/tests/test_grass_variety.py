@@ -122,7 +122,7 @@ def test_patches_take_about_the_share_of_the_open_grass(scene):
     tall = (m["meadow"][open_] > 128).mean()
     # Presence first, then the size.
     assert result["grass_variety"]["patch_px"] > 0
-    assert GRASS_PATCH_SHARE - 0.08 < tall < GRASS_PATCH_SHARE + 0.05
+    assert GRASS_PATCH_SHARE - 0.04 < tall < GRASS_PATCH_SHARE + 0.05
     # The rest of the open land is the base grass.
     assert (m["grass"][open_] > 128).mean() > 1 - GRASS_PATCH_SHARE - 0.08
 
@@ -255,3 +255,52 @@ def test_no_dry_grass_on_grass_kept_short(tmp_path):
     _, m = _run(tmp_path, osm, elevation=_tilted(18, "south"))
     assert _box(m["fell"], RESIDENTIAL).max() == 0
     assert _box(m["grass"], RESIDENTIAL).min() == 255
+
+
+# --- the block limit -----------------------------------------------------------------
+
+def test_an_optional_grass_gives_way_in_a_full_block():
+    """Five surfaces in the left block already: a patch may not add a sixth
+    there, but it may go where its surface already is (the middle block) and
+    where there is room (the right block)."""
+    from services.surface_mask_generator import _room_in_blocks
+
+    b = 32
+    one = np.zeros((b, 3 * b), np.float32)
+
+    def block(i):
+        m = one.copy()
+        m[:, i * b:(i + 1) * b] = 1.0
+        return m
+
+    present = [block(0) for _ in range(5)] + [block(1) for _ in range(5)]
+    meadow = block(1)
+    patch = np.ones_like(one)
+    (room,) = _room_in_blocks(present, [(patch, meadow)])
+    assert not room[:, :b].any()
+    assert room[:, b:].all()
+    # A second addition counts the first one's room as taken.
+    (first, second) = _room_in_blocks(present[:4], [(block(0), one), (block(0), one)])
+    assert first[:, :b].all() and not second[:, :b].any()
+
+
+@pytest.mark.parametrize("fourth", ["heath", "fell"])
+def test_patches_add_no_block_over_the_limit(tmp_path, fourth):
+    """A band of blocks already holding five surfaces (four land covers in
+    thin strips, and the grass between them) across the whole map: the
+    patches stay out of it, so the block merge has nothing more to do. With
+    a fell strip the band holds a surface the dry slopes paint, which counts
+    like any other."""
+    r0 = 19 * 32  # one row of blocks
+    strips = [_rect(0, r0 + 2 + 7 * i, W, r0 + 6 + 7 * i, {"type": t})
+              for i, t in enumerate(("farmland", "bare_rock", "beach", fourth))]
+    osm = _osm(land_use=_fc(strips))
+    (tmp_path / "on").mkdir()
+    (tmp_path / "off").mkdir()
+    on, m = _run(tmp_path / "on", osm)
+    off, _ = _run(tmp_path / "off", osm, grass_variety=False)
+    # Presence: the patches are on the map, and the band is full.
+    assert on["grass_variety"]["patch_px"] > 0
+    assert off["block_saturation"]["violations_before_merge"] == 0
+    assert m["meadow"][r0:r0 + 32].max() == 0
+    assert on["block_saturation"]["violations_before_merge"] == 0

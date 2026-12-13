@@ -302,6 +302,38 @@ def _block_max(mask: np.ndarray, block_size: int) -> np.ndarray:
     return mask.reshape(n_by, block_size, n_bx, block_size).max(axis=(1, 3))
 
 
+def _room_in_blocks(
+    present: list[np.ndarray],
+    additions: list[tuple[np.ndarray, np.ndarray]],
+    block_size: int = BLOCK_FACE_SIZE,
+    threshold: int = BLOCK_SURFACE_THRESHOLD,
+) -> list[np.ndarray]:
+    """#449: where an optional surface may go without crowding a block.
+
+    ``present`` are the 0..1 masks already in place; ``additions`` are
+    ``(addition, surface)`` pairs in order of priority: the 0..1 share an
+    optional rule would add, and the mask it adds to. An addition may go into
+    a block that already holds its surface, or that has room for one more
+    (MAX_SURFACES_PER_BLOCK); there it takes the room. Returns, per addition,
+    a pixel mask of the blocks it may use, so an optional grass gives way
+    instead of the block merge taking out a road or a rock."""
+    if not additions:
+        return []
+    h, w = additions[0][0].shape
+    level = threshold / 255.0
+    counts = sum((_block_max(m, block_size) > level).astype(np.int32) for m in present)
+    allowed_px = []
+    for addition, surface in additions:
+        has_surface = _block_max(surface, block_size) > level
+        wants = _block_max(addition, block_size) > level
+        allowed = has_surface | (counts < MAX_SURFACES_PER_BLOCK)
+        counts = counts + (allowed & wants & ~has_surface)
+        allowed_px.append(
+            np.repeat(np.repeat(allowed, block_size, axis=0), block_size, axis=1)[:h, :w]
+        )
+    return allowed_px
+
+
 def check_block_saturation(
     masks: dict[str, np.ndarray],
     block_size: int = BLOCK_FACE_SIZE,
@@ -1549,15 +1581,35 @@ def generate_surface_masks(
         varied[:] = False
     dry = dry_slope_weight(elevation, cell_size_m)
     dry[~varied | carved_banks] = 0.0
+    patches = grass_patch_weight(grass_float, varied, bounds, cell_size_m)
+    # Optional, so they give way: a dry slope or a patch adds its surface only
+    # to a block that holds it already or has room for it. A block already at
+    # five surfaces keeps its road, rock and crop rather than the merge taking
+    # one of them out for a grass. Grass counts as present throughout.
+    present = [
+        rock_float, forest_float, pine_float, asphalt_float, gravel_float, crop_float,
+        dirt_float, sand_float, water_edge_float, heath_float, fell_float, meadow_float,
+        wetland_float, row_crop_float, lawn_float, np.ones_like(grass_float),
+    ]
+    if dry.any() or patches.any():
+        dry_room, patch_room = _room_in_blocks(present, [
+            (grass_float * dry, fell_float),
+            (grass_float * (1.0 - dry) * patches, meadow_float),
+        ])
+        dry *= dry_room
+        # Cut again over the blocks with room, so the patches still take
+        # their share of the open grass as a whole.
+        patches = grass_patch_weight(
+            grass_float * (1.0 - dry), varied, bounds, cell_size_m, room=patch_room,
+        )
     take = grass_float * dry
     fell_float = fell_float + take
     grass_float = grass_float - take
-    patches = grass_patch_weight(grass_float, varied, bounds, cell_size_m)
+    variety["dry_slope_px"] = int((take >= 0.5).sum())
     take = grass_float * patches
     meadow_float = meadow_float + take
     grass_float = grass_float - take
-    variety["dry_slope_px"] = int((dry >= 0.5).sum())
-    variety["patch_px"] = int((patches >= 0.5).sum())
+    variety["patch_px"] = int((take >= 0.5).sum())
     logger.info(
         f"Grass variety: {variety['dry_slope_px']} px dry hillside, "
         f"{variety['patch_px']} px tall-grass patches"
