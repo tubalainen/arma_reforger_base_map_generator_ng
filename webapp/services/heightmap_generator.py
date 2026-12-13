@@ -35,6 +35,7 @@ from services.utils.parallel import (
 from config.enfusion import snap_to_tile_multiple, pick_clean_height_scale
 from config.lakes import (
     LAKE_MAX_DEPTH_M,
+    LAKE_SHORE_BLEND_PX,
     LAKE_SHORE_SLOPE_M_PER_M,
     SEA_DROPOFF_SLOPE_M_PER_M,
     SEA_FULL_DEPTH_DISTANCE_M,
@@ -2283,7 +2284,7 @@ def generate_heightmap(
                 elevation = flatten_water_in_heightmap(
                     elevation,
                     mask,
-                    transition_px=3,
+                    transition_px=LAKE_SHORE_BLEND_PX,
                     pixel_size_m=target_resolution_m,
                     max_depth_m=max_depth,
                     shore_slope_m_per_m=slope,
