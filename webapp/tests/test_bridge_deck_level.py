@@ -5,7 +5,7 @@ under them keeps its bed (issue #427).
 The fixture is real: road 61 north of Karlstad (the owner's SE_59N_13E map),
 two crossings where the road's two one-way carriageways each cross a road on
 a deck of their own (``fixtures/bridges_karlstad.json``). The roads are the
-OSM ways as the pipeline's network gives them; the ground is the pipeline's
+OSM ways as the pipeline's network gives them (with #426's widths); the ground is the pipeline's
 own elevation raster round each crossing (Lantmäteriet's 1 m model on the
 2 m grid), with the bridge taken out of it: its hole reaches 4-5 m past one
 end of every bridge way, which is what tilted the decks 4.6-8.1 degrees in
