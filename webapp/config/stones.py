@@ -175,9 +175,11 @@ _BLOCKIG_KINDS: tuple[StoneKind, ...] = (
 # class name -> what it is scattered with (owner 2026-12-13: the forest as the
 # engine does it, the rest provisional, adjusted to Arland where it differs a
 # lot). Arland, census 2026-12-13: about 24 small stones per ha of forest and
-# about 2 per ha of open land, in line with these; its shore holds about 650
-# per km of coast (17 500 stones within 3 m of sea level along ~27 km), so the
-# 10 m shore band gets 600 per ha (~600 per km), not the 50 first guessed.
+# about 2 per ha of open land, in line with these. Its shore (~27 km) holds
+# ~240 stones per km above the water, ~200 in shallow water (to 2 m deep) and
+# ~210 deeper; the band here (8 m of land, 2 m of water) takes the first two:
+# 400 per ha, ~440 per km (owner 2026-12-13), the same on the sea, lakes and
+# rivers drawn as areas.
 STONE_RECIPES: dict[str, StoneRecipe] = {
     "forest_coniferous": StoneRecipe(10.9, _FOREST_KINDS),
     "forest_deciduous": StoneRecipe(4.8, _FOREST_KINDS),
@@ -185,7 +187,7 @@ STONE_RECIPES: dict[str, StoneRecipe] = {
     "fell": StoneRecipe(20.0, _OPEN_KINDS),
     "rock": StoneRecipe(100.0, _ROCK_KINDS),
     "grass": StoneRecipe(3.0, _GRASS_KINDS),
-    "shore": StoneRecipe(600.0, _SHORE_KINDS),
+    "shore": StoneRecipe(400.0, _SHORE_KINDS),
     "blockig": StoneRecipe(500.0, _BLOCKIG_KINDS),
 }
 
@@ -267,11 +269,15 @@ STONE_MIN_SPACING_M = 1.2
 # road's carriageway, a building's box, a landmark, water outside the shore
 # band). The clear ground already carries the trees' clearance.
 STONE_CLEARANCE_M = 0.0
-# A tree keeps off a stone this big (radius at its scale) and this far
-# beyond it: small stones lie between the trees, as in the engine's forests
-# (a tree 0.9 m from a stone there at the closest).
+# A tree keeps off a stone this big (radius at its scale): small stones lie
+# between the trees, as in the engine's forests. It keeps off the stone's core,
+# CORE_SHARE of that radius plus the clearance: the radius is half the side of
+# the prefab's box, wider than an irregular stone, and the engine's own forests
+# stand trees 0.86 m from a stone's centre at the closest (1.28 m p5; forest308
+# bake). The whole box kept nearly every tree out of a Blockig block field.
 STONE_TREE_KEEP_OFF_RADIUS_M = 1.0
-STONE_TREE_CLEARANCE_M = 0.5
+STONE_TREE_CORE_SHARE = 0.6
+STONE_TREE_CLEARANCE_M = 0.0
 # Upright rocks lean at most this much; single stones are turned every way.
 STONE_UPRIGHT_TILT_DEG = 8.0
 

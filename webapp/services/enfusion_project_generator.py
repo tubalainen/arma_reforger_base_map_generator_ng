@@ -2417,6 +2417,7 @@ class EnfusionProjectGenerator:
         the form measured for single trees, #316). Returns how many."""
         if not len(edges):
             return 0
+        edges = self._keep_trees_off_stones(edges)     # #422
         keep = np.ones(len(edges), dtype=bool)
         if stands:
             from scipy.spatial import cKDTree
@@ -3108,14 +3109,17 @@ class EnfusionProjectGenerator:
         large stone (#422)."""
         if self.stones is None or not len(self.stones) or not len(trees):
             return trees
-        from config.stones import STONE_TREE_CLEARANCE_M, STONE_TREE_KEEP_OFF_RADIUS_M
+        from config.stones import (
+            STONE_TREE_CLEARANCE_M, STONE_TREE_CORE_SHARE, STONE_TREE_KEEP_OFF_RADIUS_M,
+        )
         from services.forest_planter import PlantedForest
         from services.stones import large_stones, trees_clear_of_stones
 
         if not hasattr(self, "_large_stones_cache"):
             self._large_stones_cache = large_stones(self.stones, STONE_TREE_KEEP_OFF_RADIUS_M)
         xz, radius = self._large_stones_cache
-        ok = trees_clear_of_stones(trees.x, trees.z, xz, radius, STONE_TREE_CLEARANCE_M)
+        ok = trees_clear_of_stones(trees.x, trees.z, xz, radius * STONE_TREE_CORE_SHARE,
+                                   STONE_TREE_CLEARANCE_M)
         if ok.all():
             return trees
         self.trees_kept_off_stones += int((~ok).sum())

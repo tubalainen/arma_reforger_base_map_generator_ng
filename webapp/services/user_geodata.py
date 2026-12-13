@@ -161,7 +161,7 @@ def _check_gpkg(con: sqlite3.Connection) -> None:
 def _build_cache_from_gpkg(gpkg: Path, cache: Path, stamp: str) -> int:
     """Copy the Blockig mark polygons of ``gpkg`` into ``cache``; their count."""
     try:
-        src = sqlite3.connect(f"file:{gpkg.as_posix()}?mode=ro", uri=True)
+        src = sqlite3.connect(f"file:{gpkg.as_posix()}?mode=ro&immutable=1", uri=True)
     except sqlite3.Error as exc:
         raise BlockigUnreadable("cannot open") from exc
     tmp = cache.with_name(cache.name + ".building")
