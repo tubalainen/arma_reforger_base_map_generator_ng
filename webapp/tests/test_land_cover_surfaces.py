@@ -114,7 +114,7 @@ class TestInventory:
     def test_owner_materials(self):
         """Chosen by the owner on 2026-12-12."""
         expected = {
-            "wetland": "Grass_03.emat", "meadow": "Grass_02.emat",
+            "wetland": "Grass_03.emat", "meadow": "Grass_03.emat",  # meadow: #449
             "heath": "Heather_01.emat", "fell": "MountainGrass_01.emat",
             "sand": "BeachGrass_01.emat",
         }
@@ -170,6 +170,9 @@ def _run(tmp_path, osm, elevation=None, sea_mask=None, country="SE"):
         elevation=elevation, osm_data=data, bounds=BOUNDS, cell_size_m=CELL,
         output_dir=tmp_path, country_code=country, heightmap_dimensions=(W, H),
         sea_mask=sea_mask,
+        # #449's patches and dry slopes have tests of their own
+        # (test_grass_variety); here each land cover paints its one surface.
+        grass_variety=False,
     )
     masks = {
         name: np.asarray(Image.open(tmp_path / f"surface_{name}.png"), dtype=np.int32)

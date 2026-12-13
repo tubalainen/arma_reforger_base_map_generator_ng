@@ -28,8 +28,14 @@ from scipy import ndimage
 
 from config import TREELINE_ELEVATION
 from config.forest_trees import WETLAND_KEPT_OPEN
-from config.jordbruksverket import FIELD_CLASSES, FIELD_LEVELS, field_type
+from config.jordbruksverket import (
+    FIELD_CLASSES,
+    FIELD_LEVELS,
+    TALL_GRASS_CROP_GROUPS,
+    field_type,
+)
 from config.surfaces import (
+    GRASS_VARIETY_EXCLUDED,
     FIELD_MARGIN_FOREST_M,
     FIELD_MARGIN_MAX_LOSS,
     FIELD_MARGIN_MIN_FIELD_M2,
@@ -49,6 +55,7 @@ from config.enfusion import (
     SURFACE_IMPORT_ORDER,
 )
 from config.lakes import LAKE_SHORE_BLEND_PX
+from services.grass_variety import dry_slope_weight, grass_patch_weight
 from services.heightmap_generator import (
     FLOW_BANK_PX,
     STANDING_WATER_TAGS,
@@ -293,6 +300,38 @@ def _block_max(mask: np.ndarray, block_size: int) -> np.ndarray:
     if pad_y or pad_x:
         mask = np.pad(mask, ((0, pad_y), (0, pad_x)))
     return mask.reshape(n_by, block_size, n_bx, block_size).max(axis=(1, 3))
+
+
+def _room_in_blocks(
+    present: list[np.ndarray],
+    additions: list[tuple[np.ndarray, np.ndarray]],
+    block_size: int = BLOCK_FACE_SIZE,
+    threshold: int = BLOCK_SURFACE_THRESHOLD,
+) -> list[np.ndarray]:
+    """#449: where an optional surface may go without crowding a block.
+
+    ``present`` are the 0..1 masks already in place; ``additions`` are
+    ``(addition, surface)`` pairs in order of priority: the 0..1 share an
+    optional rule would add, and the mask it adds to. An addition may go into
+    a block that already holds its surface, or that has room for one more
+    (MAX_SURFACES_PER_BLOCK); there it takes the room. Returns, per addition,
+    a pixel mask of the blocks it may use, so an optional grass gives way
+    instead of the block merge taking out a road or a rock."""
+    if not additions:
+        return []
+    h, w = additions[0][0].shape
+    level = threshold / 255.0
+    counts = sum((_block_max(m, block_size) > level).astype(np.int32) for m in present)
+    allowed_px = []
+    for addition, surface in additions:
+        has_surface = _block_max(surface, block_size) > level
+        wants = _block_max(addition, block_size) > level
+        allowed = has_surface | (counts < MAX_SURFACES_PER_BLOCK)
+        counts = counts + (allowed & wants & ~has_surface)
+        allowed_px.append(
+            np.repeat(np.repeat(allowed, block_size, axis=0), block_size, axis=1)[:h, :w]
+        )
+    return allowed_px
 
 
 def check_block_saturation(
@@ -814,6 +853,7 @@ def generate_surface_masks(
     centre_lat: Optional[float] = None,
     sea_mask: Optional[np.ndarray] = None,
     road_bed_reshaped: Optional[np.ndarray] = None,
+    grass_variety: bool = True,
 ) -> dict:
     """
     Generate all surface masks for Enfusion.
@@ -824,6 +864,8 @@ def generate_surface_masks(
     rock, beaches paint sand, and the sea's shore gets a sand ring.
     ``sea_mask`` is the open sea the heightmap step carved, at elevation
     resolution; nothing is painted on it, as on lakes.
+    ``grass_variety`` (#449) varies the open grass by place; tests of other
+    rules turn it off so their base grass is all one surface.
     ``road_bed_reshaped`` is the ground the road bed step moved (bed,
     shoulders, ditches, fills), at elevation resolution: it is the
     pipeline's own earthwork, and no slope rock is painted on it (#434).
@@ -993,6 +1035,13 @@ def generate_surface_masks(
     heath_binary = _land_cover_binary("heath")
     fell_binary = _land_cover_binary("fell")
     meadow_binary = _land_cover_binary("meadow")
+    # #449: meadow and ley parcels (Jordbruksverket) are tall grass too. They
+    # are grass fields, so the grass gives way to them below, like the
+    # patches: in a block with no room for another surface they stay the base.
+    tall_field_binary = _rasterize_polygons(
+        osm_data.get("fields"), bounds, w, h,
+        filter_tags={"crop_group": sorted(TALL_GRASS_CROP_GROUPS)},
+    )
     rock_cover_binary = _land_cover_binary("rock")
     sand_cover_binary = _land_cover_binary("sand")
     wetland_binary = _rasterize_polygons(
@@ -1020,7 +1069,7 @@ def generate_surface_masks(
     # A wooded wetland (swamp, or a wetland with no subtype, which the
     # planter fills with trees) keeps its forest floor.
     not_forest = (
-        heath_binary | fell_binary | meadow_binary | rock_cover_binary
+        heath_binary | fell_binary | meadow_binary | tall_field_binary | rock_cover_binary
         | sand_cover_binary | wetland_open_binary
     )
     forest_binary &= ~not_forest
@@ -1515,6 +1564,69 @@ def generate_surface_masks(
     row_crop_float = mask_stack[..., 13]
     lawn_float = mask_stack[..., 14]
 
+    # #449: the open grass varied by place (services.grass_variety). Each is a
+    # share of the base grass handed to another grass surface, so the masks
+    # still sum to one: dry south-facing hillsides to the fell surface, then
+    # tall-grass patches to the meadow surface. Neither reaches the grass that
+    # is grass on purpose (built-up land, parks, pasture...) nor an airfield.
+    variety = {"dry_slope_px": 0, "tall_field_px": 0, "patch_px": 0}
+    kept_short = _rasterize_polygons(
+        land_use, bounds, w, h, filter_tags={"type": sorted(GRASS_VARIETY_EXCLUDED)},
+    ) | _rasterize_polygons(
+        osm_data.get("fields"), bounds, w, h,
+        filter_tags={"type": sorted(GRASS_VARIETY_EXCLUDED)},
+    ) | _rasterize_polygons(
+        osm_data.get("aeroways"), bounds, w, h, filter_tags={"aeroway": ["aerodrome"]},
+    )
+    # The road zone (#453's verge: the road, its bed and ditch and the grass
+    # strip) stays the mown base grass, as a crop field stops short of it (#430).
+    varied = ~kept_short & ~water_mask_bool & ~verge_zone
+    if not grass_variety:
+        varied[:] = False
+    dry = dry_slope_weight(elevation, cell_size_m)
+    dry[~varied | carved_banks] = 0.0
+    tall_field = soft_edge_mask(tall_field_binary, transition_px=cover_transition_px)
+    tall_field[water_mask_bool | verge_zone] = 0.0
+    patches = grass_patch_weight(grass_float, varied, bounds, cell_size_m)
+    # Optional, so they give way: a dry slope or a patch adds its surface only
+    # to a block that holds it already or has room for it. A block already at
+    # five surfaces keeps its road, rock and crop rather than the merge taking
+    # one of them out for a grass. Grass counts as present throughout.
+    present = [
+        rock_float, forest_float, pine_float, asphalt_float, gravel_float, crop_float,
+        dirt_float, sand_float, water_edge_float, heath_float, fell_float, meadow_float,
+        wetland_float, row_crop_float, lawn_float, np.ones_like(grass_float),
+    ]
+    if dry.any() or patches.any() or tall_field.any():
+        dry_room, field_room, patch_room = _room_in_blocks(present, [
+            (grass_float * dry, fell_float),
+            (grass_float * (1.0 - dry) * tall_field, meadow_float),
+            (grass_float * (1.0 - dry) * patches, meadow_float),
+        ])
+        dry *= dry_room
+        tall_field *= field_room
+        # Cut again over the blocks with room, so the patches still take
+        # their share of the open grass as a whole.
+        patches = grass_patch_weight(
+            grass_float * (1.0 - dry), varied, bounds, cell_size_m, room=patch_room,
+        )
+    take = grass_float * dry
+    fell_float = fell_float + take
+    grass_float = grass_float - take
+    variety["dry_slope_px"] = int((take >= 0.5).sum())
+    take = grass_float * tall_field
+    meadow_float = meadow_float + take
+    grass_float = grass_float - take
+    variety["tall_field_px"] = int((take >= 0.5).sum())
+    take = grass_float * patches
+    meadow_float = meadow_float + take
+    grass_float = grass_float - take
+    variety["patch_px"] = int((take >= 0.5).sum())
+    logger.info(
+        f"Grass variety: {variety['dry_slope_px']} px dry hillside, "
+        f"{variety['patch_px']} px tall-grass patches"
+    )
+
     # =========================================================================
     # Step 5: Convert to uint8 and save
     # =========================================================================
@@ -1825,6 +1937,8 @@ def generate_surface_masks(
         "coverage": coverage_stats,
         "field_margin": field_margin_stats,
         "road_verge": road_verge_stats,
+        # #449: how much of the open grass the dry slopes and patches took.
+        "grass_variety": variety,
         # #428: how many lawns and yards were painted, by surface.
         "yards": {kind: len((yards.get(kind) or {}).get("features") or [])
                   for kind in ("lawn", "asphalt", "dirt")},

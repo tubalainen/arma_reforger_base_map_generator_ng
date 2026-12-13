@@ -169,6 +169,9 @@ def generated(tmp_path_factory):
     result = generate_surface_masks(
         elevation=elevation, osm_data=osm, bounds=BOUNDS, cell_size_m=1.0,
         output_dir=out, country_code="SE", heightmap_dimensions=(W, H),
+        # #449's patches would add a surface to some blocks and the merge
+        # would take a share; this fixture is about the rounding.
+        grass_variety=False,
     )
     stack = np.stack([
         np.asarray(Image.open(out / f"surface_{s}.png"), dtype=np.int32)
