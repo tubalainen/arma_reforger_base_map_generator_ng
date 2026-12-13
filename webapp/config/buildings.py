@@ -869,10 +869,10 @@ HANGAR_DOOR_BEARING_OFFSET_DEG = 0.0
 
 # #452: a single hangar whose box fits Hangar_01 about as well either way
 # round (hangar_row_fits errors within this, log units: ~5 % in size) may
-# also take the quarter turn that opens its doors towards the pavement. On
-# the owner's ESOK map two of nine hangars were such ties (36.3 x 35.8 m and
-# 25.4 x 11.6 m, errors equal to 0.001), and which way round they came out
-# was float noise.
+# also take the quarter turn that opens its doors towards the pavement. A box
+# smaller than the hangar on both sides is always such a tie: both errors are
+# log(44.4 * 38.3 / (long * short)), so which way round it came out before
+# was float noise. On the owner's ESOK map that is 7 of the 9 hangars.
 HANGAR_FIT_TIE = 0.05
 
 

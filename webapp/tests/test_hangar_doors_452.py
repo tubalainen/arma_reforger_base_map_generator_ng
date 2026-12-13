@@ -187,3 +187,12 @@ def test_a_long_hangar_never_turns_across_its_footprint():
 def test_quarter_turns_only_when_asked():
     assert B.hangar_door_yaw(0.0, 90.0) == pytest.approx(0.0)
     assert B.hangar_door_yaw(0.0, 90.0, quarter_turns=True) == pytest.approx(90.0)
+
+
+def test_a_small_long_hangar_is_a_tie_and_turns_a_quarter_too():
+    # 35 x 25 m, smaller than Hangar_01 both ways: both fits are the same number.
+    fits = B.hangar_row_fits(35.0, 25.0)
+    assert fits[0][0] == pytest.approx(fits[1][0])
+    for side in (20.0, 110.0, 200.0, 290.0):
+        got, _ = _run([_box(7, 35.0, 25.0)], [_taxiway(side, 80.0, along=side + 90.0)])
+        assert _towards(got[0], side) > 0.99, side
