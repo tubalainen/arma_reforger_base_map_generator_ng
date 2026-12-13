@@ -432,6 +432,10 @@ def check_block_saturation(
 # of the road mesh, so no grass grows through it, and fades over one cell
 # beyond.
 ROAD_PAINT_MARGIN_M = 0.5
+# A road or trail narrower than a mask cell still gets full weight down its
+# middle (owner, 2026-12-13): its paint edge stays at least one cell from the
+# centre line, which is what full weight on every cross-section takes.
+ROAD_PAINT_MIN_EDGE_CELLS = 1.0
 
 # Surfaces the block merge never takes out of a block (#464): the airfield's
 # concrete is the ground under the runway decal, and grass through it reads as
@@ -1277,6 +1281,7 @@ def generate_surface_masks(
             roads_collection, width=w, height=h, bbox_wgs84=bounds,
             half_width_px_fn=lambda f: feature_built_width_m(f) / 2.0 / cell_size_m,
             margin_px=ROAD_PAINT_MARGIN_M / cell_size_m,
+            min_edge_px=ROAD_PAINT_MIN_EDGE_CELLS,
             filter_fn=lambda f: _road_surface(f) == surface,
         )
 

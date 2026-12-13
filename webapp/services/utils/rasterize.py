@@ -213,6 +213,7 @@ def rasterize_lines_coverage(
     half_width_px_fn: Callable[[dict], float],
     margin_px: float = 0.0,
     filter_fn: Callable[[dict], bool] | None = None,
+    min_edge_px: float = 0.0,
 ) -> np.ndarray:
     """Paint weight of LineString / MultiLineString features by exact cover
     (#464): each cell gets ``clip(half + margin - d + 0.5, 0, 1)``, where
@@ -226,6 +227,12 @@ def rasterize_lines_coverage(
     Here the 50 % edge runs straight, ``margin`` outside the built edge, at
     any angle, and the paint ramps over one cell across it. Where features
     overlap a cell takes the strongest.
+
+    ``min_edge_px`` keeps the 50 % edge at least that far from the centre
+    line. A cell centre can lie half a cell off the line, so 1.0 is the
+    least that puts full weight on every cross-section: a road narrower
+    than a cell is otherwise only blended in (owner, 2026-12-13: a trail
+    gets a minimum width and full dirt).
 
     Returns float32 weights in [0, 1].
     """
@@ -251,7 +258,8 @@ def rasterize_lines_coverage(
         half = float(half_width_px_fn(feature))
         if half <= 0:
             continue
-        reach = half + margin_px + 0.5   # weight is 0 beyond this distance
+        # The 50 % edge, then weight is 0 half a cell beyond it.
+        reach = max(half + margin_px, min_edge_px) + 0.5
         for line in lines_of(feature.get("geometry") or {}):
             pts = np.array(
                 [(float(c[0]), float(c[1])) for c in line

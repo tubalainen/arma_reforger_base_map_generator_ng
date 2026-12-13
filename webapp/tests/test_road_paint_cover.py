@@ -7,7 +7,9 @@ import pytest
 from scipy.ndimage import map_coordinates
 
 from services.road_bed import half_width_px
-from services.surface_mask_generator import ROAD_PAINT_MARGIN_M, road_paint_mask
+from services.surface_mask_generator import (
+    ROAD_PAINT_MARGIN_M, ROAD_PAINT_MIN_EDGE_CELLS, road_paint_mask,
+)
 from services.utils.rasterize import (
     rasterize_lines_coverage, rasterize_lines_per_feature_width,
 )
@@ -46,10 +48,10 @@ def _edges(weights, pts):
     return left, right, w
 
 
-def _cover(feature, width_m):
+def _cover(feature, width_m, min_edge_px=ROAD_PAINT_MIN_EDGE_CELLS):
     return rasterize_lines_coverage(
         {"features": [feature]}, N, N, BBOX, lambda f: width_m / 2 / CELL,
-        margin_px=ROAD_PAINT_MARGIN_M / CELL,
+        margin_px=ROAD_PAINT_MARGIN_M / CELL, min_edge_px=min_edge_px,
     )
 
 
@@ -122,3 +124,63 @@ def test_the_mask_generator_paints_roads_by_cover(tmp_path, highway, tags, surfa
     assert int((mask == 255).sum()) > 100
     edge = mask[(mask > 0) & (mask < 255)]
     assert len(np.unique(edge)) > 10
+
+
+# A trail narrower than a cell (owner, 2026-12-13): a minimum paint width and
+# full dirt down its middle, its edge still straight.
+@pytest.mark.parametrize("deg", [0, 17, 31, 45])
+@pytest.mark.parametrize("width_m", [1.0, 1.75, 2.5])
+def test_a_narrow_trail_is_full_weight_down_its_middle(deg, width_m):
+    pts, road = _road(deg)
+    weights = _cover(road, width_m)
+    left, right, w = _edges(weights, pts)
+    # Every cross-section has a cell of full weight.
+    a, b = pts[3], pts[-4]
+    u = (b - a) / np.linalg.norm(b - a)
+    for s in np.arange(0, np.linalg.norm(b - a), 1.0):
+        p = a + s * u
+        r = int((SIZE - p[1]) / CELL)
+        c = int(p[0] / CELL)
+        assert weights[max(r - 1, 0):r + 2, max(c - 1, 0):c + 2].max() == 1.0, (s, deg)
+    # The minimum width: the 50 % edge one cell out from the centre line.
+    width = right - left
+    edge = max(width_m / 2 + ROAD_PAINT_MARGIN_M, ROAD_PAINT_MIN_EDGE_CELLS * CELL)
+    assert abs(np.median(width) - 2 * edge) <= 0.5, (deg, np.median(width))
+    assert np.abs(left - left.mean()).max() <= 0.3 and np.abs(right - right.mean()).max() <= 0.3
+
+
+def test_without_the_minimum_a_narrow_trail_is_only_blended_in():
+    """Control for the test above: with no minimum, a 1.75 m trail on 2 m
+    cells never reaches full weight."""
+    _, road = _road(0)
+    assert _cover(road, 1.75, min_edge_px=0.0).max() < 0.75
+    assert _cover(road, 1.75).max() == 1.0
+
+
+def test_the_minimum_leaves_a_wide_road_alone():
+    _, road = _road(17)
+    assert np.array_equal(_cover(road, 6.0), _cover(road, 6.0, min_edge_px=0.0))
+
+
+def test_the_mask_generator_keeps_the_minimum_width(tmp_path, monkeypatch):
+    """Wired in: the minimum edge reaches the masks. The test grid's cells are
+    1 m, where a path is already wider than a cell, so raise the minimum and
+    watch the path's band widen."""
+    import services.surface_mask_generator as smg
+    from tests.test_surface_mask_generator import _empty_collection, _run_and_load
+
+    road = {"type": "Feature", "properties": {"highway": "path", "surface": "dirt"},
+            "geometry": {"type": "LineString",
+                         "coordinates": [[15.0005, 58.0015], [15.0045, 58.0015]]}}
+    osm = {"roads": {"type": "FeatureCollection", "features": [road]},
+           "water": _empty_collection(), "forests": _empty_collection(),
+           "buildings": _empty_collection(), "land_use": _empty_collection()}
+
+    def full_rows(out):
+        (tmp_path / out).mkdir()
+        mask = _run_and_load(osm, tmp_path / out, "dirt")
+        return int((mask[:, mask.shape[1] // 2] == 255).sum())
+
+    narrow = full_rows("a")
+    monkeypatch.setattr(smg, "ROAD_PAINT_MIN_EDGE_CELLS", 4.0)
+    assert full_rows("b") >= narrow + 4
