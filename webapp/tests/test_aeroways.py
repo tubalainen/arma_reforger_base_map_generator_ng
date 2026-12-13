@@ -76,11 +76,12 @@ class TestFetch:
             _way(2, "taxiway", [(16.0, 59.0), (16.01, 59.0)]),
             _way(3, "apron", [(16.0, 59.0), (16.01, 59.0)]),
             {"type": "node", "id": 4, "tags": {"aeroway": "runway"}, "lat": 59, "lon": 16},
+            _way(5, "hangar", [(16.0, 59.0), (16.01, 59.0)]),
             {"type": "relation", "id": 6, "tags": {"aeroway": "apron"}, "members": []},
             {"type": "node", "id": 7, "tags": {"aeroway": "apron"}, "lat": 59, "lon": 16},
         ]
         buckets = split_elements_by_category(elements, ("aeroways", "roads"))
-        # #452: aprons too, as ways and relations, never as nodes.
+        # #452/#425: aprons too, as ways and relations, never as nodes.
         assert [e["id"] for e in buckets["aeroways"]] == [1, 2, 3, 6]
         assert buckets["roads"] == []
 
@@ -145,12 +146,15 @@ class TestWhichAreBuilt:
 # ---------------------------------------------------------------------------
 
 class TestClassification:
-    @pytest.mark.parametrize("width,prefab", [
-        ("", "RG_Runway_40m"), ("23", "RG_Runway_20m"), ("29.9", "RG_Runway_20m"),
-        ("30", "RG_Runway_40m"), ("45", "RG_Runway_40m"), ("60", "RG_Runway_60m"),
-        ("75", "RG_Runway_60m"),
+    # #425: width from the tag. The 20 or 40 m prefab, built at the tagged
+    # width within its range (AEROWAY_WIDTH_RANGE_M); never the 60 m one.
+    @pytest.mark.parametrize("width,prefab,built", [
+        ("", "RG_Runway_40m", 40.0), ("23", "RG_Runway_20m", 23.0),
+        ("29.9", "RG_Runway_20m", 29.9), ("30", "RG_Runway_40m", 30.0),
+        ("45", "RG_Runway_40m", 45.0), ("60", "RG_Runway_40m", 60.0),
+        ("75", "RG_Runway_40m", 60.0), ("8", "RG_Runway_20m", 10.0),
     ])
-    def test_runway_prefab_by_width(self, transformer, width, prefab):
+    def test_runway_prefab_by_width(self, transformer, width, prefab, built):
         feats, _ = aeroway_road_features(_fc(_runway_feature(
             transformer, [(100.0, 100.0), (900.0, 100.0)], width=width,
         )))
@@ -158,7 +162,7 @@ class TestClassification:
         props = classified["properties"]
         assert props[ROAD_SURFACE_PROP] == "concrete"
         assert select_road_prefab("runway", "concrete", props[ROAD_WIDTH_PROP]) == prefab
-        assert feature_built_width_m(classified) == ROAD_PREFAB_GEOMETRY[prefab]["width"]
+        assert feature_built_width_m(classified) == pytest.approx(built)
 
     def test_taxiway_defaults_to_twenty_metres(self, transformer):
         feats, _ = aeroway_road_features(_fc(_runway_feature(
@@ -183,12 +187,104 @@ class TestClassification:
         assert PREFAB_GUIDS["RG_Runway_20m"] == "97AE0665F9C51CB9"
         assert PREFAB_GUIDS["RG_Runway_60m"] == "809E3A39348EE6DC"
 
-    def test_written_as_generator_only(self):
-        assert road_entity_lines("RG_Runway_40m", ["0 0 0", "100 0 0"], 40.0, "R") is None
+    def test_written_built_like_a_road(self):
+        """#425: the form an importer-built layer saved (golden Karlstad,
+        Workbench 1.9.0.42): the prefab child's ID, every point named anew."""
+        lines = road_entity_lines("RG_Runway_40m", ["0 0 0", "100 0 0"], 40.0, "R")
+        assert lines is not None
+        text = "\n".join(lines)
+        assert 'ID "54C4E8573F9B873B"' in text
+        assert text.count("ShapePoint") == 2
+        assert "Width 40" in text
+        lines20 = road_entity_lines("RG_Runway_20m", ["0 0 0", "50 0 0"], 20.0, "T")
+        assert 'ID "54C4E85735D57C97"' in "\n".join(lines20)
+
+    def test_60m_runway_still_generator_only(self):
+        # Its child carries coords and angles of its own; no saved build seen.
+        assert road_entity_lines("RG_Runway_60m", ["0 0 0", "100 0 0"], 60.0, "R") is None
+
+    def test_tagged_width_is_written_as_road_width_wider_or_narrower(self):
+        # #425, vanilla's own practice (Arland: RG_Runway_40m at RoadWidth 43).
+        from config.roads import road_width_override_m
+        assert road_width_override_m("RG_Runway_40m", 45.0) == 45.0
+        assert road_width_override_m("RG_Runway_40m", 30.0) == 30.0
+        assert road_width_override_m("RG_Runway_40m", 40.0) is None
+        assert road_width_override_m("RG_Runway_20m", 23.0) == 23.0
+        lines = road_entity_lines("RG_Runway_40m", ["0 0 0", "100 0 0"], 45.0, "R")
+        assert "Width 45" in "\n".join(lines)
 
     def test_aeroway_prefab_ignores_nonsense(self):
         assert aeroway_prefab("wide") == "RG_Runway_40m"
         assert aeroway_prefab(float("nan")) == "RG_Runway_40m"
+
+
+# ---------------------------------------------------------------------------
+# Aprons (#425)
+# ---------------------------------------------------------------------------
+
+_SQUARE = [(16.0, 59.0), (16.002, 59.0), (16.002, 59.001), (16.0, 59.001), (16.0, 59.0)]
+
+
+class TestAprons:
+    def test_closed_way_becomes_a_polygon(self):
+        feats = _process_aeroway_elements([_way(8, "apron", _SQUARE, surface="concrete")])
+        assert len(feats) == 1
+        assert feats[0]["geometry"]["type"] == "Polygon"
+        assert feats[0]["properties"]["aeroway"] == "apron"
+
+    def test_open_way_is_dropped(self):
+        assert _process_aeroway_elements([_way(9, "apron", _SQUARE[:-1])]) == []
+
+    def test_merge_keeps_paved_aprons_apart_from_the_roads(self):
+        feats = _process_aeroway_elements([
+            _way(10, "apron", _SQUARE),
+            _way(11, "apron", _SQUARE, surface="grass"),
+            _way(12, "runway", [(16.0, 59.0), (16.01, 59.0)]),
+        ])
+        osm = {"aeroways": _fc(*feats), "roads": _fc()}
+        stats = merge_aeroways_into_roads(osm)
+        assert stats["apron"] == 1 and stats["runway"] == 1
+        assert [f["properties"]["osm_id"] for f in osm["aprons"]["features"]] == [10]
+        assert all(f["properties"].get("highway") == "runway" for f in osm["roads"]["features"])
+
+    def test_no_apron_leaves_no_category(self):
+        osm = {"aeroways": _fc(*_process_aeroway_elements([
+            _way(12, "runway", [(16.0, 59.0), (16.01, 59.0)]),
+        ])), "roads": _fc()}
+        merge_aeroways_into_roads(osm)
+        assert "aprons" not in osm
+
+    def test_aprons_are_painted_concrete(self, tmp_path):
+        """The concrete mask covers an apron (#425), and is empty without it
+        (the guard is checked against the populated case first). No apron
+        pixel is left as asphalt."""
+        from services.surface_mask_generator import generate_surface_masks
+
+        bounds = (16.0, 59.0, 16.004, 59.002)
+        elevation = np.full((65, 65), 50.0)
+        apron = _process_aeroway_elements([_way(13, "apron", [
+            (16.001, 59.0005), (16.003, 59.0005), (16.003, 59.0015),
+            (16.001, 59.0015), (16.001, 59.0005),
+        ])])
+
+        def run(osm):
+            out = tmp_path / str(len(list(tmp_path.iterdir())))
+            out.mkdir()
+            return generate_surface_masks(
+                elevation, osm, bounds, cell_size_m=2.0, output_dir=out,
+                country_code="SE", centre_lat=59.0,
+            )
+
+        with_apron = run({"aprons": _fc(*apron)})
+        without = run({})
+        assert with_apron is not None and without is not None
+
+        def pct(result, surface):
+            return result["coverage"]["per_surface"].get(surface, {}).get("any_coverage_pct", 0)
+
+        assert pct(with_apron, "concrete") > 20.0
+        assert pct(with_apron, "asphalt") == 0
+        assert pct(without, "concrete") == 0
 
 
 # ---------------------------------------------------------------------------
@@ -273,27 +369,79 @@ class TestRunwayBed:
 # Painted
 # ---------------------------------------------------------------------------
 
-class TestPaint:
-    def test_a_runway_is_painted_paved_across_its_built_width(self, tmp_path):
-        """On the mask generator's 1 m test grid a 20 m taxiway is full
-        asphalt weight across 20 cells: concrete has no mask of its own."""
-        from tests.test_surface_mask_generator import (
-            _empty_collection, _road_feature, _run_and_load,
-        )
+def _fresh(tmp_path):
+    out = tmp_path / "again"
+    out.mkdir()
+    return out
 
-        taxiway = _road_feature(15.001, 58.0015, 15.004, "taxiway")
-        taxiway["properties"]["aeroway"] = "taxiway"
-        osm = {
-            "roads": {"type": "FeatureCollection", "features": [taxiway]},
+
+class TestPaint:
+    @staticmethod
+    def _osm(*roads):
+        from tests.test_surface_mask_generator import _empty_collection
+        return {
+            "roads": {"type": "FeatureCollection", "features": list(roads)},
             "water": _empty_collection(),
             "forests": _empty_collection(),
             "buildings": _empty_collection(),
             "land_use": _empty_collection(),
         }
-        asphalt = _run_and_load(osm, tmp_path, "asphalt")
-        column = asphalt[:, asphalt.shape[1] // 2]
+
+    def test_a_runway_is_painted_concrete_across_its_built_width(self, tmp_path):
+        """On the mask generator's 1 m test grid a 20 m taxiway is full
+        concrete weight across 20 cells (#425), and none of it is asphalt."""
+        from tests.test_surface_mask_generator import _road_feature, _run_and_load
+
+        taxiway = _road_feature(15.001, 58.0015, 15.004, "taxiway")
+        taxiway["properties"]["aeroway"] = "taxiway"
+        osm = self._osm(taxiway)
+        concrete = _run_and_load(osm, tmp_path, "concrete")
+        column = concrete[:, concrete.shape[1] // 2]
         # 10 cells each side of the centre cell: the paint's own rounding.
         assert int((column == 255).sum()) == 21
+        asphalt = _run_and_load(osm, _fresh(tmp_path), "asphalt")
+        assert int(asphalt.max()) == 0
+
+    def test_a_road_stays_asphalt(self, tmp_path):
+        """The control: the same line as a road is asphalt, and no concrete."""
+        from tests.test_surface_mask_generator import _road_feature, _run_and_load
+
+        road = _road_feature(15.001, 58.0015, 15.004, "primary")
+        osm = self._osm(road)
+        asphalt = _run_and_load(osm, tmp_path, "asphalt")
+        assert int((asphalt[:, asphalt.shape[1] // 2] == 255).sum()) > 0
+        concrete = _run_and_load(osm, _fresh(tmp_path), "concrete")
+        assert concrete is None or int(concrete.max()) == 0
+
+
+class TestSplitAirfieldConcrete:
+    def test_moves_the_asphalt_on_the_airfield_and_its_fringe_only(self):
+        from services.surface_mask_generator import split_airfield_concrete
+
+        asphalt = np.zeros((9, 20), np.uint8)
+        asphalt[:, 2:18] = 255          # a road across, and on into the airfield
+        asphalt[:, 1] = asphalt[:, 18] = 128   # its one-cell fade
+        grass = (255 - asphalt).astype(np.uint8)
+        airfield = np.zeros_like(asphalt, bool)
+        airfield[:, 10:18] = True
+        masks = {"asphalt": asphalt.copy(), "grass": grass}
+        concrete = split_airfield_concrete(masks, airfield)
+        # The airfield and the fade cell beside it are concrete...
+        assert (concrete[:, 10:18] == 255).all() and (concrete[:, 18] == 128).all()
+        # ...the road outside it is still asphalt...
+        assert (masks["asphalt"][:, 2:9] == 255).all() and (masks["asphalt"][:, 1] == 128).all()
+        assert (concrete[:, :9] == 0).all() and (masks["asphalt"][:, 10:] == 0).all()
+        # ...and every pixel sums to what it did.
+        total = masks["asphalt"].astype(int) + concrete + grass
+        assert (total == 255).all()
+
+    def test_no_airfield_changes_nothing(self):
+        from services.surface_mask_generator import split_airfield_concrete
+
+        asphalt = np.full((4, 4), 200, np.uint8)
+        masks = {"asphalt": asphalt.copy()}
+        concrete = split_airfield_concrete(masks, np.zeros((4, 4), bool))
+        assert int(concrete.max()) == 0 and (masks["asphalt"] == asphalt).all()
 
 
 class TestTaxiwayMeetsRunway:
@@ -415,3 +563,14 @@ class TestTaxiwayMeetsRunway:
             zs = np.arange(zc - 15.0, zc + 16.0, 1.0)
             along = sample_surface_local(after, np.full_like(zs, 1000.0), zs, SIZE)
             assert np.abs(np.diff(along)).max() < 0.1, zc
+
+
+def test_the_concrete_mask_is_imported():
+    """#425: a written surface_concrete.png reaches the import manifest; it
+    was in the ZIP and imported by nothing before it had an import slot."""
+    from config.enfusion import SURFACE_MATERIAL_MAP, mask_import_order, surface_colour
+
+    order = mask_import_order({"grass", "asphalt", "concrete"})
+    assert "concrete" in order
+    assert SURFACE_MATERIAL_MAP["concrete"].endswith("/Concrete_02.emat")
+    assert surface_colour(SURFACE_MATERIAL_MAP["concrete"]) == (86, 83, 79)

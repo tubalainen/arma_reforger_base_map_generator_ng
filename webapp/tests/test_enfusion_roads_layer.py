@@ -526,10 +526,11 @@ class TestRoadEntityLines:
         load empty again: the two tables must cover the same prefabs."""
         from config.roads import PREFAB_GUIDS, ROAD_ENTITY_CHILD, ROAD_GENERATOR_ONLY
 
-        # The runways (#390) are written as generators only, on purpose.
-        assert ROAD_GENERATOR_ONLY <= set(PREFAB_GUIDS)
+        # Only the 60 m runway is written as a generator alone (#425).
+        assert ROAD_GENERATOR_ONLY == {"RG_Runway_60m"}
         assert set(ROAD_ENTITY_CHILD) == set(PREFAB_GUIDS) - ROAD_GENERATOR_ONLY
+        # A runway child has no points of its own to keep the names of.
         assert all(
-            len(cid) == 16 and len(names) == 2
-            for cid, names in ROAD_ENTITY_CHILD.values()
+            len(cid) == 16 and len(names) == (0 if name.startswith("RG_Runway_") else 2)
+            for name, (cid, names) in ROAD_ENTITY_CHILD.items()
         )

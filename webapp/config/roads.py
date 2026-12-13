@@ -234,15 +234,25 @@ ROAD_ENTITY_CHILD: dict[str, tuple[str, tuple[str, str]]] = {
     "RG_Road_Forest_01":               ("55F85D16D1C7EB8E", ("556C65561A62B78A", "556C65561A62EBA9")),
     "RG_TrailDirt_01":                 ("526283EEB3C31502", ("5256E6ED186CB7B5", "5256E6ED186CB58D")),
     "RG_TrailGravel_01":               ("5262CB47BB2B3833", ("5256DA7852E4536F", "5256DA7852E450A5")),
+    # #425: the runways. Their base prefab's RoadEntity child has an ID but no
+    # ShapePoints (Prefabs/WEGenerators/Roads/Concrete/RG_Runway_*.et, 1.9), so
+    # every point of a built runway gets a name of its own. Read off the game
+    # data and confirmed by the importer-built Karlstad layer (golden
+    # SE_59N_13E_v1.37.0, Workbench 1.9.0.42): 12 runway/taxiway blocks, each
+    # keyed by exactly these IDs.
+    "RG_Runway_20m":                   ("54C4E85735D57C97", ()),
+    "RG_Runway_40m":                   ("54C4E8573F9B873B", ()),
 }
 
 
-# #390: generators written without the built RoadEntity under them. The
-# runway prefabs' own RoadEntity child has no ShapePoints to keep the names
-# of (Prefabs/WEGenerators/Roads/Concrete/RG_Runway_*.et, 1.9), so the form
-# a build saves is not known; Workbench builds them (OnShapeChanged, 11.22).
+# Generators written without the built RoadEntity under them; Workbench
+# builds them (OnShapeChanged, 11.22). #390 wrote every runway so, because the
+# form a build saves was unknown; #425 read it off an importer-built layer
+# (the 20 m and 40 m runways above). The 60 m prefab's child carries its own
+# coords and angles (1098.05 0.132 -536.312, yaw -105), and no saved 60 m
+# runway has been seen to say what a build writes over them.
 ROAD_GENERATOR_ONLY: frozenset[str] = frozenset({
-    "RG_Runway_20m", "RG_Runway_40m", "RG_Runway_60m",
+    "RG_Runway_60m",
 })
 
 
@@ -697,6 +707,15 @@ def road_width_for(prefab_name: str, width_m: float) -> float:
     """
     prefab = validate_road_prefab(prefab_name)
     default = road_built_width_m(prefab)
+    if prefab in AEROWAY_WIDTH_RANGE_M:
+        low, high = AEROWAY_WIDTH_RANGE_M[prefab]
+        try:
+            width = float(width_m)
+        except (TypeError, ValueError):
+            return default
+        if width != width or width <= 0:  # NaN, or no width
+            return default
+        return min(high, max(low, width))
     if prefab not in ROAD_WIDTH_OVERRIDE_PREFABS:
         return default
     try:
@@ -714,6 +733,9 @@ def road_width_override_m(prefab_name: str, built_width_m: float) -> float | Non
     own width is the one built."""
     default = road_built_width_m(prefab_name)
     built = float(built_width_m)
+    if prefab_name in AEROWAY_WIDTH_RANGE_M:
+        # A runway may be built wider than its prefab too (#425).
+        return built if abs(built - default) > 1e-6 else None
     return built if built < default else None
 
 
@@ -874,9 +896,15 @@ ROAD_PAINT_FADE_PX = 1
 # own class (`highway` set to the aeroway value, `aeroway` kept): they are
 # classified, bedded, painted and written as road generators like any road.
 # The generators are the base game's concrete runways (Type Runway), which
-# exist at 20, 40 and 60 m (10 m only outside PrefabLibrary, not used). Their
-# RoadWidth is not overridden: the runway materials are drawn for their width,
-# and an override was only measured on two asphalt prefabs (#323).
+# exist at 20, 40 and 60 m (10 m only outside PrefabLibrary, not used).
+#
+# Width from the tag (#425): the base game widens a runway with RoadWidth on
+# the generator. Arland has an RG_Runway_40m at RoadWidth 43 whose RoadEntity
+# is built 43 wide, and Everon an RG_Runway_10m at 12.75 (census of both
+# worlds, 2026-12-13). So a runway is the 20 m or the 40 m prefab, both
+# written built (§11.41), at its tagged width within the range below. The
+# 60 m prefab's built form was never read off a saved layer, so it is
+# no longer chosen.
 AEROWAY_ROAD_CLASSES: tuple[str, ...] = ("runway", "taxiway")
 # Width without a `width` tag. 40 m is a regional airfield's runway; a
 # taxiway is rarely wider than 23 m.
@@ -885,9 +913,15 @@ AEROWAY_DEFAULT_WIDTH_M: dict[str, float] = {"runway": 40.0, "taxiway": 20.0}
 # the paved strip by more than half the gap to the next.
 AEROWAY_PREFAB_BY_WIDTH: tuple[tuple[float, str], ...] = (
     (30.0, "RG_Runway_20m"),
-    (50.0, "RG_Runway_40m"),
-    (float("inf"), "RG_Runway_60m"),
+    (float("inf"), "RG_Runway_40m"),
 )
+# The widths each runway prefab is built at (RoadWidth), metres: from half
+# to one and a half times its own, so the drawn markings are never squeezed
+# or stretched further than that. A wider tag gets the upper bound.
+AEROWAY_WIDTH_RANGE_M: dict[str, tuple[float, float]] = {
+    "RG_Runway_20m": (10.0, 30.0),
+    "RG_Runway_40m": (30.0, 60.0),
+}
 # A runway is concrete; a grass or gravel strip is not, and the concrete
 # mesh would draw a paved runway where there is none. Such a strip is left
 # out (no generator, no bed, no paint). Untagged counts as paved.

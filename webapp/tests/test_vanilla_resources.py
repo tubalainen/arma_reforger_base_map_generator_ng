@@ -264,7 +264,7 @@ class TestAgainstInstalledGame:
             name: fully_qualified_road_prefab(name).split("}", 1)[1]
             for name in ROAD_ENTITY_CHILD
         }
-        assert len(prefabs) == 11
+        assert len(prefabs) == 13  # 11 roads + the 20 m and 40 m runways (#425)
         game = vr.road_entity_children(GAME_DIR, prefabs)
         wrong = {
             name: (game[name], ROAD_ENTITY_CHILD[name])
