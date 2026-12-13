@@ -338,6 +338,36 @@ class TestOpenGroundOnly:
         assert len(shrubs) > 0 and (shrubs[:, 0] > 1201.0).sum() == 0
         assert gen.edge_forests == 1               # scrub and heath grow no band of their own
 
+    def test_a_field_keeps_the_band_inside_its_margin(self, tmp_path):
+        """#430: over a crop field the band stops at the field margin; the
+        control is the same edge with no field, which holds shrubs past it."""
+        from config.surfaces import FIELD_MARGIN_FOREST_M
+
+        _, _, free = self._east(tmp_path / "free")
+        assert (free[:, 0] > 1200.0 + FIELD_MARGIN_FOREST_M).sum() > 0
+        farmland = _collection(_poly(self.BESIDE, type="farmland"))
+        _, _, east = self._east(tmp_path / "farm", land_use=farmland)
+        assert len(east) > 0
+        assert (east[:, 0] > 1200.0 + FIELD_MARGIN_FOREST_M).sum() == 0
+
+    def test_a_crop_parcel_keeps_the_band_inside_its_margin(self, tmp_path):
+        from config.surfaces import FIELD_MARGIN_FOREST_M
+
+        fields = _collection(_poly(self.BESIDE, type="sjv_parcel_crop"))
+        _, _, east = self._east(tmp_path, fields=fields)
+        assert len(east) > 0
+        assert (east[:, 0] > 1200.0 + FIELD_MARGIN_FOREST_M).sum() == 0
+
+    def test_a_ley_parcel_on_mapped_farmland_takes_the_whole_band(self, tmp_path):
+        """A ley parcel decides over the mapped farmland (field_surfaces):
+        it is grass, so the band reaches its full width there."""
+        from config.surfaces import FIELD_MARGIN_FOREST_M
+
+        farmland = _collection(_poly(self.BESIDE, type="farmland"))
+        fields = _collection(_poly(self.BESIDE, type="sjv_parcel_grass"))
+        _, _, east = self._east(tmp_path, land_use=farmland, fields=fields)
+        assert (east[:, 0] > 1200.0 + FIELD_MARGIN_FOREST_M).sum() > 0
+
     def test_water_takes_none_and_nothing_beyond_it(self, tmp_path):
         lake = _ring(1.2005, 0.8, 1.4, 1.2)          # 0.5 m off the forest
         water = _collection(_poly(lake, water_type="lake"))

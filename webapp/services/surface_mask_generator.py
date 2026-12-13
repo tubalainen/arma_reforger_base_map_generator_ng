@@ -29,7 +29,12 @@ from scipy import ndimage
 from config import TREELINE_ELEVATION
 from config.forest_trees import WETLAND_KEPT_OPEN
 from config.jordbruksverket import FIELD_CLASSES, FIELD_LEVELS, field_type
-from config.surfaces import land_cover_types_for
+from config.surfaces import (
+    FIELD_MARGIN_FOREST_M,
+    FIELD_MARGIN_MAX_LOSS,
+    FIELD_MARGIN_ROAD_M,
+    land_cover_types_for,
+)
 from config.enfusion import (
     BLOCK_FACE_SIZE,
     BLOCK_VERTEX_SIZE,
@@ -48,7 +53,15 @@ from services.heightmap_generator import (
     _rasterize_river_mask,
     rasterize_features_to_mask,
 )
-from config.roads import ROAD_PAINT_FADE_PX, ROAD_SURFACE_PROP
+from config.roads import (
+    ROAD_BED_MARGIN_M,
+    ROAD_DITCH_BOTTOM_M,
+    ROAD_DITCH_INNER_M,
+    ROAD_DITCH_OUTER_M,
+    ROAD_DITCH_PROP,
+    ROAD_PAINT_FADE_PX,
+    ROAD_SURFACE_PROP,
+)
 from services.road_bridges import is_deck_bridge
 from services.road_bed import half_width_px
 from services.road_processor import (
@@ -623,6 +636,67 @@ def field_surfaces(
     return crop, row_crop
 
 
+def road_margin_width_m(feature: dict) -> float:
+    """Full width, centre line to centre line of the strip, of the ground a
+    crop field keeps off along a road (#430): the built road, its level bed,
+    its ditch where it has one (#332), and FIELD_MARGIN_ROAD_M of grass."""
+    props = feature.get("properties") or {}
+    side = ROAD_BED_MARGIN_M + FIELD_MARGIN_ROAD_M
+    if props.get(ROAD_DITCH_PROP):
+        side += ROAD_DITCH_INNER_M + ROAD_DITCH_BOTTOM_M + ROAD_DITCH_OUTER_M
+    return feature_built_width_m(feature) + 2.0 * side
+
+
+def field_margin(
+    crop: np.ndarray,
+    row_crop: np.ndarray,
+    forest: np.ndarray,
+    road_zone: np.ndarray,
+    cell_size_m: float,
+) -> tuple[np.ndarray, np.ndarray, dict]:
+    """Take the grass strip off the crop fields (#430).
+
+    No crop within FIELD_MARGIN_FOREST_M of a forest pixel, nor in
+    ``road_zone`` (the road, its bed and ditch and the road strip, drawn by
+    the caller with ``road_margin_width_m``). The pixels taken become grass:
+    grass is the complement of the masks. A field (a connected patch of crop
+    and row crop) that would lose more than FIELD_MARGIN_MAX_LOSS of its
+    area keeps its whole outline.
+
+    Returns the new ``(crop, row_crop)`` and the numbers for metadata.json.
+    """
+    fields = crop | row_crop
+    stats = {
+        "forest_m": FIELD_MARGIN_FOREST_M,
+        "road_m": FIELD_MARGIN_ROAD_M,
+        "crop_px_before": int(fields.sum()),
+        "crop_px_after": int(fields.sum()),
+        "area_lost_m2": 0.0,
+        "fields_kept_whole": 0,
+    }
+    if not fields.any():
+        return crop, row_crop, stats
+    margin = road_zone.astype(bool).copy()
+    forest_distance = _distance_to(forest)
+    if forest_distance is not None:
+        margin |= forest_distance <= FIELD_MARGIN_FOREST_M / cell_size_m
+    lost = fields & margin
+    if lost.any():
+        labels, n = ndimage.label(fields)
+        size = np.bincount(labels.ravel(), minlength=n + 1)
+        gone = np.bincount(labels[lost], minlength=n + 1)
+        whole = gone > FIELD_MARGIN_MAX_LOSS * np.maximum(size, 1)
+        whole[0] = False
+        stats["fields_kept_whole"] = int(whole.sum())
+        take = lost & ~whole[labels]
+        crop = crop & ~take
+        row_crop = row_crop & ~take
+    after = int((crop | row_crop).sum())
+    stats["crop_px_after"] = after
+    stats["area_lost_m2"] = round((stats["crop_px_before"] - after) * cell_size_m ** 2, 1)
+    return crop, row_crop, stats
+
+
 def _wetland_polygons(water: dict | None, kept_open_only: bool = False) -> dict:
     """Wetland areas (OSM natural=wetland, Lantmäteriet sankmark). With
     ``kept_open_only``, only the subtypes kept free of trees (#316)."""
@@ -1023,6 +1097,27 @@ def generate_surface_masks(
             ballast_binary & ~asphalt_binary & ~dirt_roads_binary
         )
         logger.info(f"Railway ballast: {int(ballast_binary.sum())} pixels painted as gravel")
+
+    # #430: a field stops short of the forest and the road, and the strip
+    # between is grass. The road zone is every road the paint paints, at
+    # its built width plus its bed, its ditch and the strip.
+    road_margin_zone = rasterize_lines_per_feature_width(
+        roads_collection,
+        width=w,
+        height=h,
+        bbox_wgs84=bounds,
+        buffer_px_fn=lambda f: half_width_px(road_margin_width_m(f), cell_size_m),
+        filter_fn=lambda f: _road_surface(f) is not None,
+    ).astype(bool)
+    farmland_binary, row_crop_binary, field_margin_stats = field_margin(
+        farmland_binary, row_crop_binary, forest_binary, road_margin_zone, cell_size_m,
+    )
+    if field_margin_stats["crop_px_before"]:
+        logger.info(
+            f"Field margin: {field_margin_stats['area_lost_m2'] / 1e4:.1f} ha of crop "
+            f"turned to grass along forests and roads "
+            f"({field_margin_stats['fields_kept_whole']} small field(s) kept whole)"
+        )
 
     # =========================================================================
     # Step 3: Compute soft-edge float masks [0.0, 1.0]
@@ -1560,6 +1655,7 @@ def generate_surface_masks(
         "surfaces_present": surfaces_present,
         "skipped_surfaces": skipped_surfaces,
         "coverage": coverage_stats,
+        "field_margin": field_margin_stats,
         "block_saturation": {
             "violations": saturation_final["violations"],
             "total_blocks": saturation_final["total_blocks"],

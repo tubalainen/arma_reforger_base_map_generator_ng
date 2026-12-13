@@ -1741,6 +1741,8 @@ def build_metadata(
             "format": "8-bit grayscale PNG",
             "coverage": coverage,
             "block_saturation": surface_result.get("block_saturation", {}),
+            # #430: the crop taken off along forest edges and roads.
+            "field_margin": surface_result.get("field_margin"),
         },
         "roads": {
             "total_segments": road_result.get("stats", {}).get("total", 0),
@@ -2760,6 +2762,7 @@ async def _run_pipeline(job: MapGenerationJob):
             forest_features=osm_data.get("forests"),
             tree_features=osm_data.get("trees"),
             land_use_features=osm_data.get("land_use"),
+            field_features=osm_data.get("fields"),
             water_features=osm_data.get("water"),
             building_data=features.get("buildings"),
             country_codes=country_info.get("countries", []),

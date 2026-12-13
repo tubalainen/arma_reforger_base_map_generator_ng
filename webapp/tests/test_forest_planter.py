@@ -446,7 +446,7 @@ def _buildings():
 def _generate(tmp_path, *, forest=None, obstacles=True, elevation="plane",
               dims="2049x2049", map_name="TestMap", plant=None, name="p",
               water=None, water_bed_mask=None, road=None, ditch_mask=None,
-              trees=None, land_use=None):
+              trees=None, land_use=None, fields=None):
     """Run the whole project generation and return (generator, layers)."""
     from services.enfusion_project_generator import EnfusionProjectGenerator
 
@@ -471,6 +471,7 @@ def _generate(tmp_path, *, forest=None, obstacles=True, elevation="plane",
         ditch_mask=ditch_mask,
         tree_features=trees,
         land_use_features=land_use,
+        field_features=fields,
     )
     if plant is not None:
         gen.plant_trees = plant

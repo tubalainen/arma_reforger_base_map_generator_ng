@@ -994,8 +994,8 @@ Import masks in this specific order (most specific surfaces first).
             "heath": "Heath should show heather",
             "fell": "Open fell above the forest should show mountain grass",
             "meadow": "Meadows should show taller grass than the surrounding lawn",
-            "crop": "Cereal, oilseed and pulse fields should show the first field texture",
-            "row_crop": "Potato, beet, vegetable, orchard and energy-wood fields should show the second field texture",
+            "crop": "Cereal, oilseed and pulse fields should show the first field texture, stopping short of forests (4 m) and roads (past the road bed and ditch, then 2 m) with a strip of grass between",
+            "row_crop": "Potato, beet, vegetable, orchard and energy-wood fields should show the second field texture, with the same grass strip as the crop fields",
         }
 
         for i, surface_name in enumerate(present_ordered, 1):
