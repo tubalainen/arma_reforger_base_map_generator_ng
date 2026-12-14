@@ -14,6 +14,8 @@ from scipy.spatial import cKDTree
 from shapely.geometry import LineString, Point, box
 
 from config.shrub_lines import (
+    POND_PROFILE,
+    POND_SPECIES,
     POLE_RADIUS_M,
     POLE_SHRUBS_PER_POLE,
     RAIL_SLOPE_MAX_DEG,
@@ -264,10 +266,18 @@ class TestRings:
         pond = Point(0, 0).buffer(30.0, 64)
         for ring in (np.asarray(pond.exterior.coords), np.asarray(pond.exterior.coords)[::-1]):
             e = Edge(ring, start_m=0.0, sides=outside_sides(ring))
-            p = plant_lines([e], ROAD_PROFILE, ROAD_SPECIES, None, 1)
+            p = plant_lines([e], POND_PROFILE, POND_SPECIES, None, 1)
             r = np.hypot(p.x, p.z)
-            assert len(p) > 5
-            assert (r >= 30.0 + 0.9).all()
+            assert len(p) > 2
+            assert (r >= 30.0 + 0.9).all() and (r <= 30.0 + POND_PROFILE.reach_m + 0.1).all()
+
+    def test_pond_rate_is_the_measured_one(self):
+        pond = Point(0, 0).buffer(40.0, 128)
+        ring = np.asarray(pond.exterior.coords)
+        n = [len(plant_lines([Edge(ring, sides=outside_sides(ring))], POND_PROFILE, POND_SPECIES, None, s))
+             for s in range(200)]
+        want = POND_PROFILE.per_100m * pond.length / 100
+        assert 0.6 * want < np.mean(n) < 1.3 * want
 
 
 # ---------------------------------------------------------------------------
@@ -359,6 +369,24 @@ class TestOnAMap:
         assert north.sum() > 15                                      # presence
         z1 = T.ROAD_Z + T.ROAD_WIDTH / 2 + 10.0
         assert (shrubs[north, 2] >= z1).all()
+
+    def test_a_small_pond_gets_its_line_a_big_lake_none(self, tmp_path):
+        # A 0.36 ha pond south of the road and the fixture's 1.44 ha lake.
+        pond = box(1100, 900, 1160, 960)
+        water = T._collection(
+            T._poly(T._ring(1.10, 0.90, 1.16, 0.96), water_type="pond", natural="water"),
+            T._poly(T.LAKE, water_type="lake", natural="water"),
+        )
+        gen, layers = T._generate(tmp_path, forest=[], shrub_lines=True, water=water)
+        shrubs = _lines(layers["vegetation"])
+        pts = [Point(x, z) for x, _, z in shrubs]
+        d = np.array([pond.distance(q) for q in pts])
+        ring = (d > 0) & (d <= POND_PROFILE.reach_m + 0.5)
+        assert ring.sum() >= 3 and gen.shrub_line_counts["ponds"] >= 3        # presence
+        assert not any(pond.buffer(1.0 - 1e-6).contains(q) for q in pts)
+        lake = box(860, 860, 980, 980)
+        # (the road's own line reaches the lake's north shore: look south of it)
+        assert not any(lake.buffer(POND_PROFILE.reach_m).contains(q) and q.y < 965 for q in pts)
 
     def test_off_switch(self, tmp_path):
         gen, layers = T._generate(tmp_path, forest=[], shrub_lines=False)

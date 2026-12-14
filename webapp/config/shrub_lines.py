@@ -19,9 +19,10 @@ distance from the edge; the "excess" is that minus the same ground's density
 200 m) is flat: 26 to 40 per hectare in every band.
 
 Vanilla writes none of this as a generator: Everon's are baked single
-objects in the static file, and Arland's are single entities with no line
-generator over them (contract §11.57). So they are written as single trees,
-like the #392 forest-edge shrubs.
+objects in the static file, and Arland's 120 667 vegetation entities all
+stand alone, with no generator over them (the #480 census; contract
+§11.58). So they are written as single trees, like the #392 forest-edge
+shrubs.
 """
 
 from __future__ import annotations
@@ -202,11 +203,49 @@ POLE_RADIUS_M: tuple[float, float] = (1.0, 6.0)
 
 # --- Ponds and small lakes -------------------------------------------------------
 #
-# Filled in from the lake census (see below).
-POND_LINES_ENABLED = False
-POND_MAX_AREA_M2 = 0.0
-POND_PROFILE = EdgeProfile(bands=((0.0, 1.0, 0.0),), grain_m=18.0, gap_share=0.6)
-POND_SPECIES: tuple[TreeKind, ...] = ()
+# Measured round every closed lake shape of both islands (a lake generator
+# under it: Everon 59, Arland 22, the census in output/tmp/480/census) of at
+# most 1 ha: Everon 55 lakes with 7.4 km of shore, Arland 21 with 3.8 km.
+# Open ground only, excess over the same ground 30 to 40 m out, weighted by
+# shore length, per hectare by distance from the shore (m):
+#   0-1 59, 1-2 31, 2-3 51, 3-4 39, 4-6 23, 6-8 25, 8-10 22, 10-12 5, past 12 under 6.
+# The water keeps 1 m of clear ground, so the bands below are those moved
+# 1 m out from the shore. Bigger lakes (1 to 21 ha, Everon 4) show no line above
+# the background, so the rule stops at 1 ha. Reed (phragmites) is not placed:
+# the issue asks for bushes and small trees.
+POND_LINES_ENABLED = True
+POND_MAX_AREA_M2 = 10_000.0
+POND_PROFILE = EdgeProfile(
+    bands=((1.0, 2.0, 59.0), (2.0, 3.0, 31.0), (3.0, 4.0, 51.0), (4.0, 5.0, 39.0),
+           (5.0, 7.0, 23.0), (7.0, 9.0, 25.0), (9.0, 11.0, 22.0), (11.0, 13.0, 5.0)),
+    grain_m=18.0, gap_share=0.6,
+)
+# Within 8 m of those shores on open ground (697 objects; the 95 % most
+# common), with their 5th to 95th percentile scale. Grey willow leads.
+POND_SPECIES: tuple[TreeKind, ...] = (
+    TreeKind("932E56F57F6F0C9A", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_salix_cinerea_1w.et", 20.4, 0.73, 1.20),
+    TreeKind("79545A04A5051E53", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_salix_cinerea_0.et", 12.6, 0.80, 1.18),
+    TreeKind("B1062DFA6850D829", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_juniperus_communis_2w.et", 7.0, 0.80, 1.23),
+    TreeKind("A35E15EBC6033C07", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_1.et", 6.3, 0.53, 1.20),
+    TreeKind("3B137DBFF3AF57C6", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_juniperus_communis_0.et", 6.3, 0.85, 1.19),
+    TreeKind("CF0A210B7AC7B329", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_2.et", 5.6, 0.65, 1.10),
+    TreeKind("DA7492F3E6B63251", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_1l.et", 5.5, 0.78, 1.15),
+    TreeKind("9CC816FDA9E08938", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_salix_cinerea_1.et", 5.2, 0.80, 1.18),
+    TreeKind("407A7B6D0444D05B", "PrefabLibrary/DefaultLibrary/Vegetation/Plants/b_urtica_dioica_0s.et", 4.4, 0.88, 1.22),
+    TreeKind("B48B7DD4E1C5FE40", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_0.et", 4.3, 0.41, 0.67),
+    TreeKind("1F1980176A5052DC", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_rosa_canina_0s.et", 3.0, 0.90, 1.20),
+    TreeKind("6813E89F9EF2BDAC", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_rosa_canina_1s.et", 2.3, 0.78, 1.24),
+    TreeKind("425761285F36BF16", "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_1s.et", 1.9, 0.72, 1.15),
+    TreeKind("AD7EFA7B1214DD21", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_0l.et", 1.7, 0.47, 0.71),
+    TreeKind("5D1A7A4A41161E8A", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_rubus_idaeus_0s.et", 1.7, 0.89, 1.33),
+    TreeKind("2A1012C2B5B4F1FA", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_rubus_idaeus_1s.et", 1.6, 0.91, 1.27),
+    TreeKind("960EA50FD57CD7D5", "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_1sw.et", 1.4, 0.91, 1.24),
+    TreeKind("053196EF2505964A", "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_picea_abies_0.et", 1.3, 0.82, 1.17),
+    TreeKind("0A56ED2CC73ABB23", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_sambucus_nigra_2.et", 0.9, 0.73, 1.23),
+    TreeKind("7D5C8883A0DF9D96", "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_picea_abies_1f.et", 0.7, 0.68, 1.10),
+    TreeKind("99D77B10B980D106", "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_carpinus_betulus_1f.et", 0.7, 0.67, 0.91),
+    TreeKind("797885BBBC1FEFA0", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_juniperus_communis_1s.et", 0.7, 0.76, 1.17),
+)
 
 
 # Land use the lines do not grow into: the forest edge's list (#392), which
