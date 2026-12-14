@@ -1,0 +1,210 @@
+"""
+Shrub lines along roads, ponds, railways and power-line poles (#480).
+
+Open ground in a generated map ran straight to the road, the pond and the
+track with nothing on it (the owner's E2E of v1.40.0 on SE_59N_13E). Vanilla
+does not: bushes and young trees gather along its edges. Every number here
+was measured on the base game's own islands, never guessed; the owner chose
+vanilla density, not more (2026-12-14).
+
+How it was measured (output/tmp/480 on the dev host): every static object of
+Everon (worlds/Eden/Eden.wst, 1.11 M objects, read headless as for #392) and
+every vegetation entity of Arland (a read-only Workbench dump), against the
+islands' road centre lines (RoadEntity points and widths), lake outlines and
+power poles. Only open ground counts: not forest (or within 15 m of it), not
+the coast, not within 40 m of a garden crop or an orchard tree (a village).
+Densities are bushes plus young trees (growth stage 0 or 1) per hectare, by
+distance from the edge; the "excess" is that minus the same ground's density
+30 to 40 m away, which is what the edge adds. The control (every road moved
+200 m) is flat: 26 to 40 per hectare in every band.
+
+Vanilla writes none of this as a generator: Everon's are baked single
+objects in the static file, and Arland's are single entities with no line
+generator over them (contract §11.57). So they are written as single trees,
+like the #392 forest-edge shrubs.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from config.forest_trees import TreeKind
+
+# Off: no shrub lines anywhere (the map is as before #480).
+SHRUB_LINES_ENABLED = True
+
+
+@dataclass(frozen=True)
+class EdgeProfile:
+    """How many shrubs stand at each distance outside an edge.
+
+    ``bands`` are ``(from_m, to_m, per_ha)``: the excess density between
+    those distances from the edge, per hectare of that ground. The line is
+    then broken into clumps and gaps by a smooth random field of grain
+    ``grain_m`` that leaves ``gap_share`` of it empty (the count is kept).
+    """
+    bands: tuple[tuple[float, float, float], ...]
+    grain_m: float
+    gap_share: float
+
+    @property
+    def reach_m(self) -> float:
+        return max(b[1] for b in self.bands)
+
+    @property
+    def per_100m(self) -> float:
+        """Shrubs per 100 m of edge, on one side."""
+        return sum((b - a) * d for a, b, d in self.bands) / 100.0
+
+
+# --- Roads ------------------------------------------------------------------
+#
+# Excess bushes and young trees per hectare by distance from the carriageway
+# edge (the generator's width). Eden asphalt (78.6 km of road on open
+# ground), Eden dirt roads (135.7 km), Arland dirt roads (26.1 km):
+#
+#   m        1-2  2-3  3-4  4-5  5-6  6-8  8-10 10-12 12-15 15-20 20-25
+#   Eden A    38  100  138  133  109   73   62    38    26    19     8
+#   Eden D    30   74   98   91   79   55   36    30    21    12     9
+#   Arland D  93  141  170  137  105   70   47    33    22     3    13
+#
+# 10.8, 7.8 and 10.9 per 100 m of road per side. The profile is their mean.
+# Nothing in the first metre (0 to 2 per hectare).
+#
+# Clumps: windows 10 m along the road, 5 m round a point 4.5 m outside the
+# edge, hold 0.83 shrubs on average (Eden asphalt) and 71 % of them none,
+# where shrubs scattered at random would leave 43 % empty. Eden dirt 0.72 and
+# 72 % (49 %), Arland 0.56 to 1.09 and 60 to 81 %. The grain and gap share
+# below give the same on a straight test road (tests/test_shrub_lines.py).
+ROAD_PROFILE = EdgeProfile(
+    bands=(
+        (1.0, 2.0, 54.0),
+        (2.0, 3.0, 105.0),
+        (3.0, 4.0, 135.0),
+        (4.0, 5.0, 120.0),
+        (5.0, 6.0, 98.0),
+        (6.0, 8.0, 66.0),
+        (8.0, 10.0, 48.0),
+        (10.0, 12.0, 34.0),
+        (12.0, 15.0, 23.0),
+        (15.0, 20.0, 11.0),
+        (20.0, 25.0, 10.0),
+    ),
+    grain_m=18.0,
+    gap_share=0.6,
+)
+
+# Trails (RG_Trail*: paths, footways, tracks built as trails). Eden 129.3 km,
+# Arland 11.1 km; both 3.6 per 100 m per side.
+#
+#   m        2-3  3-4  4-5  5-6  6-8  8-10 10-12 12-15 15-20
+#   Eden      49   61   46   31   21   18    15    11     4
+#   Arland     8   58   67   49   31    5    19    10     5
+TRAIL_PROFILE = EdgeProfile(
+    bands=(
+        (1.0, 2.0, 3.0),
+        (2.0, 3.0, 29.0),
+        (3.0, 4.0, 60.0),
+        (4.0, 5.0, 57.0),
+        (5.0, 6.0, 40.0),
+        (6.0, 8.0, 26.0),
+        (8.0, 10.0, 12.0),
+        (10.0, 12.0, 17.0),
+        (12.0, 15.0, 11.0),
+        (15.0, 20.0, 5.0),
+    ),
+    grain_m=18.0,
+    gap_share=0.6,
+)
+
+# A prefab whose name has this in it is a trail.
+TRAIL_PREFAB_MARK = "Trail"
+
+# Where a road runs between ditches (#332) vanilla has no counterpart: its
+# roads have none. The edge is then the ditch's outer side, so the bottom
+# stays clear and the line stands along the ditch's top, as along Swedish
+# roads. A ditch is the ground the heightmap cut, read off its mask; the
+# line looks this far out from the carriageway edge for it.
+ROAD_DITCH_SEARCH_M = 12.0
+
+# Roads that get no line: on a deck or in a tunnel there is no verge, and a
+# runway is not a road.
+NO_LINE_HIGHWAYS: tuple[str, ...] = ("runway", "taxiway", "apron")
+
+# Bushes and young trees within 1 to 12 m of Eden's roads on open ground
+# (10 689 objects), with their 5th to 95th percentile scale. GUIDs and paths
+# as the static file's prefab table spells them; every one is in the game's
+# resource database (tests/test_vanilla_resources.py). Under 1 % left out.
+ROAD_SPECIES: tuple[TreeKind, ...] = (
+    TreeKind("A35E15EBC6033C07", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_1.et", 10.3, 0.70, 1.20),
+    TreeKind("DA7492F3E6B63251", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_1l.et", 9.3, 0.70, 1.15),
+    TreeKind("CF0A210B7AC7B329", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_2.et", 8.2, 0.66, 1.20),
+    TreeKind("6602D9CC7BFE340D", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_sambucus_nigra_1.et", 8.0, 0.80, 1.15),
+    TreeKind("932E56F57F6F0C9A", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_salix_cinerea_1w.et", 7.4, 0.68, 1.21),
+    TreeKind("B48B7DD4E1C5FE40", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_0.et", 5.9, 0.41, 0.70),
+    TreeKind("0A56ED2CC73ABB23", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_sambucus_nigra_2.et", 5.8, 0.75, 1.25),
+    TreeKind("1F1980176A5052DC", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_rosa_canina_0s.et", 4.5, 0.91, 1.24),
+    TreeKind("407A7B6D0444D05B", "PrefabLibrary/DefaultLibrary/Vegetation/Plants/b_urtica_dioica_0s.et", 4.3, 0.87, 1.27),
+    TreeKind("79BC4FC331405E37", "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_carpinus_betulus_0.et", 3.7, 0.79, 1.20),
+    TreeKind("AD7EFA7B1214DD21", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_0l.et", 3.6, 0.45, 0.70),
+    TreeKind("5D51E831072581F3", "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_carpinus_betulus_0s.et", 3.5, 0.75, 1.20),
+    TreeKind("79545A04A5051E53", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_salix_cinerea_0.et", 3.1, 0.78, 1.23),
+    TreeKind("839E9535771BA366", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_sambucus_nigra_0.et", 2.9, 0.86, 1.15),
+    TreeKind("2A1012C2B5B4F1FA", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_rubus_idaeus_1s.et", 2.5, 0.81, 1.28),
+    TreeKind("6813E89F9EF2BDAC", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_rosa_canina_1s.et", 2.2, 0.80, 1.25),
+    TreeKind("9CC816FDA9E08938", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_salix_cinerea_1.et", 1.9, 0.77, 1.18),
+    TreeKind("CED0732AEAD82213", "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_picea_abies_1s.et", 1.6, 0.66, 1.17),
+    TreeKind("425761285F36BF16", "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_1s.et", 1.5, 0.67, 1.15),
+    TreeKind("5D1A7A4A41161E8A", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_rubus_idaeus_0s.et", 1.3, 0.83, 1.19),
+    TreeKind("053196EF2505964A", "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_picea_abies_0.et", 1.3, 0.69, 1.20),
+    TreeKind("531BB93086610CA1", "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_0.et", 1.2, 0.64, 1.30),
+    TreeKind("960EA50FD57CD7D5", "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_1sw.et", 1.2, 0.80, 1.25),
+    TreeKind("B1062DFA6850D829", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_juniperus_communis_2w.et", 1.1, 0.80, 1.20),
+    TreeKind("7D5C8883A0DF9D96", "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_picea_abies_1f.et", 0.8, 0.64, 1.21),
+)
+
+
+# --- Railways ----------------------------------------------------------------
+#
+# Neither Everon nor Arland has a railway (rail survey, docs/plans/
+# RAILWAY_PLAN.md), so there is nothing to measure. The rule, until the
+# owner says otherwise: the road profile and species, its edge the track's
+# clear ground (RAIL_CLEARANCE_LINE_M from the centre line, which keeps the
+# catenary masts and the rail clearance free), and nothing on ground steeper
+# than RAIL_SLOPE_MAX_DEG: the embankment's own sides are 1:1.5 (34 degrees),
+# so the line stands at its foot, outside it.
+RAIL_LINES_ENABLED = True
+RAIL_PROFILE = ROAD_PROFILE
+RAIL_SLOPE_MAX_DEG = 25.0
+
+
+# --- Power-line poles ----------------------------------------------------------
+#
+# 200 of Everon's poles stand on open ground more than 30 m from a road (all
+# families). Bushes and young trees per hectare by distance from the pole:
+#
+#   m      0-1  1-2  2-3  3-4  4-6  6-10 10-20 20-40
+#           64   30   70   60   60   50    42    31
+#
+# 12 % of the poles have one within 3 m (0.18 on average). Vanilla plants no
+# clump at a pole's foot: the excess over the background, 1 to 6 m out, is
+# about one shrub for every three poles. No grown tree stands within 6 m of a
+# pole (0 to 3 per hectare): the wires stay clear. That is the rule here:
+# bushes and young trees only (ROAD_SPECIES), POLE_SHRUBS_PER_POLE of them on
+# average between the two radii.
+POLE_SHRUBS_PER_POLE = 0.33
+POLE_RADIUS_M: tuple[float, float] = (1.0, 6.0)
+
+
+# --- Ponds and small lakes -------------------------------------------------------
+#
+# Filled in from the lake census (see below).
+POND_LINES_ENABLED = False
+POND_MAX_AREA_M2 = 0.0
+POND_PROFILE = EdgeProfile(bands=((0.0, 1.0, 0.0),), grain_m=18.0, gap_share=0.6)
+POND_SPECIES: tuple[TreeKind, ...] = ()
+
+
+# Land use the lines do not grow into: the forest edge's list (#392), which
+# also keeps them out of towns, gardens, yards and fields' own crops.
+SHRUB_LINE_SEED = "shrub-lines-480"

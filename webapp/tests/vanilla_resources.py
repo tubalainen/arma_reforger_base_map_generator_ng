@@ -319,6 +319,12 @@ def collect_config_references() -> dict[str, str | None]:
     ):
         add(kind.path, kind.guid)
 
+    # #480: the shrub lines along roads, ponds, railways and poles.
+    from config import shrub_lines
+
+    for kind in (*shrub_lines.ROAD_SPECIES, *shrub_lines.POND_SPECIES):
+        add(kind.path, kind.guid)
+
     # #389: the wall generators and every piece they lay.
     from config import barriers
 

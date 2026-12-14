@@ -1,0 +1,419 @@
+"""Shrub lines along roads, ponds and railways, and at the foot of poles (#480).
+
+Presence first, on populated input: every guard below is only worth something
+once the same fixture is shown to plant a line where nothing is in the way.
+"""
+
+from __future__ import annotations
+
+import re
+
+import numpy as np
+import pytest
+from scipy.spatial import cKDTree
+from shapely.geometry import LineString, Point, box
+
+from config.shrub_lines import (
+    POLE_RADIUS_M,
+    POLE_SHRUBS_PER_POLE,
+    RAIL_SLOPE_MAX_DEG,
+    ROAD_PROFILE,
+    ROAD_SPECIES,
+    TRAIL_PROFILE,
+    EdgeProfile,
+)
+from services.forest_planter import GroundMask, TerrainHeights
+from services.shrub_line_planting import POLE_SPECIES, SHRUB_LINE_SPECIES
+from services.shrub_lines import (
+    Edge,
+    Ground,
+    ditch_shift,
+    outside_sides,
+    plant_lines,
+    plant_round_points,
+)
+from tests import test_forest_planter as T
+
+CELL = 2.0
+L = 4000.0          # a long straight test road, along +x at z = 0
+HALF = 3.0          # half its width
+
+
+def _road(length=L, half=HALF, z=0.0, key="r"):
+    return Edge(np.array([[0.0, z], [length, z]]), start_m=half, key=key)
+
+
+def _offsets(planted, z=0.0, half=HALF):
+    """Distance of each shrub from the road edge, and its side."""
+    d = planted.z - z
+    return np.abs(d) - half, np.sign(d)
+
+
+def _windows(planted, length=L, out=4.5 + HALF, step=10.0, r=5.0):
+    st = np.arange(step / 2, length, step)
+    centres = np.r_[np.c_[st, np.full(st.size, out)], np.c_[st, np.full(st.size, -out)]]
+    tree = cKDTree(np.c_[planted.x, planted.z])
+    return np.array([len(v) for v in tree.query_ball_point(centres, r)])
+
+
+# ---------------------------------------------------------------------------
+# The profile: count, distance from the edge, clumps
+# ---------------------------------------------------------------------------
+
+class TestRoadLine:
+    @pytest.fixture(scope="class")
+    def line(self):
+        return plant_lines([_road()], ROAD_PROFILE, ROAD_SPECIES, None, 7)
+
+    def test_a_line_is_planted_on_both_sides(self, line):
+        d, side = _offsets(line)
+        assert len(line) > 300
+        assert (side > 0).sum() > 0.4 * len(line) and (side < 0).sum() > 0.4 * len(line)
+
+    def test_count_is_vanilla_density(self, line):
+        # Measured 7.8 to 10.9 per 100 m per side; the profile's own figure,
+        # less what the 1.2 m spacing and the clumps' cap drop.
+        per_100m = len(line) / (2 * L / 100.0)
+        assert 0.85 * ROAD_PROFILE.per_100m <= per_100m <= 1.02 * ROAD_PROFILE.per_100m
+        assert 7.0 <= per_100m <= 11.0
+
+    def test_the_line_peaks_three_to_five_metres_out(self, line):
+        d, _ = _offsets(line)
+        assert d.min() >= 1.0 - 1e-6           # nothing on the first metre (vanilla 0 to 2 /ha)
+        assert d.max() <= ROAD_PROFILE.reach_m + 1e-6
+        dens = [((d >= a) & (d < b)).sum() / (b - a) for a, b in ((1, 2), (3, 4), (10, 12), (20, 25))]
+        assert dens[1] == max(dens)
+        # profile 135 against 34 per ha; spacing and clumps thin the peak most
+        assert dens[1] > 2 * dens[2] > 0 and dens[2] > dens[3]
+
+    def test_it_stands_in_clumps_with_gaps(self, line):
+        cnt = _windows(line)
+        empty = (cnt == 0).mean()
+        poisson = np.exp(-cnt.mean())
+        # Everon: 71 % empty against 43 % for scatter; Arland 60 to 81 %.
+        assert 0.60 <= empty <= 0.82
+        assert empty > poisson + 0.1
+        assert np.percentile(cnt, 99) >= 4
+
+    def test_bushes_and_young_trees_only(self, line):
+        paths = {ROAD_SPECIES[k].path for k in set(line.kind.tolist())}
+        assert any("/Bushes/" in p for p in paths)
+        for p in paths:
+            name = p.rsplit("/", 1)[-1]
+            assert "/Bushes/" in p or "/Plants/" in p or re.match(r"t_[a-z_]+?_[01]", name), p
+
+    def test_same_seed_same_line(self, line):
+        again = plant_lines([_road()], ROAD_PROFILE, ROAD_SPECIES, None, 7)
+        assert np.array_equal(again.x, line.x) and np.array_equal(again.kind, line.kind)
+
+    def test_trails_get_a_thinner_line(self):
+        trail = plant_lines([_road()], TRAIL_PROFILE, ROAD_SPECIES, None, 7)
+        road = plant_lines([_road()], ROAD_PROFILE, ROAD_SPECIES, None, 7)
+        assert 0 < len(trail) < 0.5 * len(road)
+
+
+# ---------------------------------------------------------------------------
+# What stays clear
+# ---------------------------------------------------------------------------
+
+def _mask_strip(z0, z1, length=L, margin=200.0):
+    """A ground mask (one flag per vertex) over x 0..length, z0..z1, on a
+    terrain that reaches ``margin`` past the road on every side."""
+    w = length + 2 * margin
+    cols = int(w / CELL) + 1
+    rows = int(2 * margin / CELL) + 1
+    grid = np.zeros((rows, cols), dtype=bool)
+    # the terrain's z runs from -margin to +margin: shift everything by margin
+    north = (rows - 1) - int((z1 + margin) / CELL)
+    south = (rows - 1) - int((z0 + margin) / CELL)
+    grid[north:south + 1, int(margin / CELL):int((margin + length) / CELL) + 1] = True
+    return GroundMask(grid, CELL), margin
+
+
+class TestDitchedRoad:
+    """#332: a rural road between ditches. The bottom stays clear and the
+    line stands along the ditch's outer side."""
+
+    # The ditch on the north side: from the bed's edge (half + 2 m) out 8 m.
+    D0, D1 = HALF + 2.0, HALF + 10.0
+
+    @pytest.fixture(scope="class")
+    def planted(self):
+        mask, m = _mask_strip(self.D0, self.D1)
+        e = Edge(np.array([[m, m], [m + L, m]]), start_m=HALF)   # shifted frame
+        both = plant_lines([e], ROAD_PROFILE, ROAD_SPECIES, None, 3,
+                           Ground(keep_off=mask), ditches=mask, ditch_search_m=12.0)
+        return both, mask, m
+
+    def test_presence_on_both_sides(self, planted):
+        p, _, m = planted
+        north = (p.z - m) > 0
+        assert north.sum() > 300 and (~north).sum() > 300
+        # the ditched side keeps its density (moved out, not dropped)
+        assert north.sum() > 0.8 * (~north).sum()
+
+    def test_nothing_in_the_ditch(self, planted):
+        p, mask, m = planted
+        assert not mask.touches(p.x, p.z).any()
+        north = (p.z - m) > 0
+        assert ((p.z - m)[north]).min() >= self.D1
+
+    def test_the_line_follows_the_ditch_top(self, planted):
+        p, _, m = planted
+        d = p.z - m
+        north = d[d > 0] - self.D1
+        south = -d[d < 0] - HALF
+        # the same profile, from the ditch's outer side on the ditched side
+        assert abs(np.median(north) - np.median(south)) < 2.5
+
+    def test_ditch_shift_reads_the_mask(self):
+        mask, m = _mask_strip(self.D0, self.D1)
+        px = np.array([m + 100.0, m + 100.0])
+        pz = np.array([m, m])
+        s = ditch_shift(mask, px, pz, np.zeros(2), np.array([1.0, -1.0]), HALF, 12.0)
+        assert s[0] >= self.D1 - HALF - 1.0 and s[1] == 0.0
+
+
+class TestClearGround:
+    def test_presence_then_nothing_in_blocked_shapes(self):
+        e = _road(length=1000.0)
+        free = plant_lines([e], ROAD_PROFILE, ROAD_SPECIES, None, 5)
+        assert len(free) > 100
+        cuts = [box(200, -30, 400, 30), Point(700, 8).buffer(10)]
+        p = plant_lines([e], ROAD_PROFILE, ROAD_SPECIES, None, 5, Ground(clear=cuts))
+        assert len(p) > 50
+        for c in cuts:
+            assert not any(c.contains(Point(x, z)) for x, z in zip(p.x, p.z))
+        # and only those were dropped
+        inside = sum(any(c.contains(Point(x, z)) for c in cuts) for x, z in zip(free.x, free.z))
+        assert len(p) >= len(free) - inside - 5
+
+    def test_closed_land_gets_no_line(self):
+        e = _road(length=1000.0)
+        town = box(0, -40, 500, 40)
+        p = plant_lines([e], ROAD_PROFILE, ROAD_SPECIES, None, 5, Ground(closed=[town]))
+        assert ((p.x > 520)).sum() > 50
+        assert not ((p.x < 500) & (np.abs(p.z) < 40)).any()
+
+    def test_outside_the_terrain_nothing(self):
+        e = _road(length=1000.0)
+        p = plant_lines([e], ROAD_PROFILE, ROAD_SPECIES, None, 5, Ground(terrain=(0, -5.5, 1000, 1000)))
+        assert (p.z > 0).sum() > 50
+        assert (p.z >= -5.5).all()
+
+
+class TestTwoRoads:
+    def test_parallel_roads_share_the_ground_between(self):
+        # 16 m apart, edge to edge 10 m: the strip between is split, not
+        # planted twice.
+        a, b = _road(1000.0, z=0.0, key="a"), _road(1000.0, z=16.0, key="b")
+        one = plant_lines([a], ROAD_PROFILE, ROAD_SPECIES, None, 9)
+        two = plant_lines([a, b], ROAD_PROFILE, ROAD_SPECIES, None, 9)
+        between = (two.z > HALF) & (two.z < 16.0 - HALF)
+        assert between.sum() > 10                                      # presence
+        single = ((one.z > HALF) & (one.z < 16.0 - HALF)).sum()
+        assert between.sum() < 1.6 * single
+        # nothing nearer to one road than its own line would put it
+        da, db = np.abs(two.z) - HALF, np.abs(two.z - 16.0) - HALF
+        assert (np.minimum(da, db)[between] >= 1.0 - 1e-6 - 1.0).all()
+
+    def test_a_trail_beside_a_road_is_the_road_s_ground(self):
+        road, trail = _road(1000.0, key="road"), _road(1000.0, half=1.0, z=9.0, key="trail")
+        alone = plant_lines([road], ROAD_PROFILE, ROAD_SPECIES, None, 9)
+        shared = plant_lines([road], ROAD_PROFILE, ROAD_SPECIES, None, 9, others=[trail])
+        near_trail = lambda p: (np.abs(p.z - 9.0) < 2.0).sum()
+        assert near_trail(alone) > 5
+        assert near_trail(shared) < near_trail(alone)
+
+
+class TestRailway:
+    def test_presence_then_none_on_the_embankment(self):
+        # Ground that rises 1:1.5 (34 degrees) from 8 to 14 m north of the
+        # track, flat beyond and on the south side.
+        n = 201
+        xs = np.arange(n) * CELL - 200.0       # local -200..200
+        cols = rows = n
+        zz = (np.arange(rows)[::-1] * CELL) - 200.0   # row 0 is the north edge
+        h = np.clip((zz - 8.0) / 1.5, 0.0, 6.0 / 1.5)
+        grid = np.tile(h[:, None], (1, cols))
+        heights = TerrainHeights(grid, CELL)
+        e = Edge(np.array([[210.0, 200.0], [390.0, 200.0]]), start_m=8.0)  # terrain frame (+200)
+        flat = plant_lines([e], ROAD_PROFILE, ROAD_SPECIES, heights, 4)
+        assert ((flat.z - 200.0 > 8.0) & (flat.z - 200.0 < 14.0)).sum() > 3    # presence
+        p = plant_lines([e], ROAD_PROFILE, ROAD_SPECIES, heights, 4, max_slope_deg=RAIL_SLOPE_MAX_DEG)
+        on_slope = (p.z - 200.0 > 9.0) & (p.z - 200.0 < 13.0)
+        assert not on_slope.any()
+        assert (p.z < 200.0).sum() > 10                                       # the flat side keeps its line
+        assert (np.abs(p.z - 200.0) >= 8.0 + 1.0 - 1e-6).all()                # the clearance stays clear
+
+
+class TestPoles:
+    def test_about_one_shrub_for_three_poles(self):
+        poles = np.c_[np.arange(3000) * 40.0, np.zeros(3000)]
+        p = plant_round_points(poles, POLE_SHRUBS_PER_POLE, POLE_RADIUS_M, POLE_SPECIES, None, 2)
+        assert 0.8 * POLE_SHRUBS_PER_POLE * 3000 <= len(p) <= 1.2 * POLE_SHRUBS_PER_POLE * 3000
+        d = cKDTree(poles).query(np.c_[p.x, p.z])[0]
+        assert d.min() >= POLE_RADIUS_M[0] - 1e-6 and d.max() <= POLE_RADIUS_M[1] + 1e-6
+
+    def test_no_tree_under_the_wires(self):
+        assert POLE_SPECIES and all("/Trees/" not in k.path for k in POLE_SPECIES)
+
+
+class TestRings:
+    def test_a_pond_gets_its_line_outside_only(self):
+        pond = Point(0, 0).buffer(30.0, 64)
+        for ring in (np.asarray(pond.exterior.coords), np.asarray(pond.exterior.coords)[::-1]):
+            e = Edge(ring, start_m=0.0, sides=outside_sides(ring))
+            p = plant_lines([e], ROAD_PROFILE, ROAD_SPECIES, None, 1)
+            r = np.hypot(p.x, p.z)
+            assert len(p) > 5
+            assert (r >= 30.0 + 0.9).all()
+
+
+# ---------------------------------------------------------------------------
+# Through the project generator
+# ---------------------------------------------------------------------------
+
+_SECTION = "// Shrub lines (#480)"
+_TOP_TREE = re.compile(r'^Tree : "(\{[0-9A-F]{16}\}[^"]+)" \{\n coords (\S+) (\S+) (\S+)$', re.M)
+REFS = {k.reference for k in SHRUB_LINE_SPECIES}
+
+
+def _lines(veg: str) -> np.ndarray:
+    """The shrubs of the #480 section: its header comment lines, then Tree
+    blocks up to the next comment line (or the end)."""
+    if _SECTION not in veg:
+        return np.zeros((0, 3))
+    rest = veg.split(_SECTION, 1)[1].split("\n")
+    body = []
+    for line in rest[1:]:
+        if line.startswith("//"):
+            if body:
+                break
+            continue
+        body.append(line)
+    found = _TOP_TREE.findall("\n".join(body))
+    assert found and all(ref in REFS for ref, *_ in found)
+    return np.array([[float(x), float(y), float(z)] for _, x, y, z in found]).reshape(-1, 3)
+
+
+@pytest.fixture(scope="module")
+def mapped(tmp_path_factory):
+    """test_forest_planter's map with no forest: a 600 m primary road along
+    z = 1000 (x 700..1300), a lake with an island, a river, five houses."""
+    tmp = tmp_path_factory.mktemp("lines")
+    return T._generate(tmp, forest=[], shrub_lines=True)
+
+
+@pytest.fixture(scope="module")
+def ditched(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("ditched")
+    z0, z1 = T.ROAD_Z + T.ROAD_WIDTH / 2 + 2.0, T.ROAD_Z + T.ROAD_WIDTH / 2 + 10.0
+    return T._generate(tmp, forest=[], shrub_lines=True, ditch_mask=T._bed(700.0, z0, 1300.0, z1))
+
+
+class TestOnAMap:
+    def test_the_road_gets_a_line(self, mapped):
+        gen, layers = mapped
+        shrubs = _lines(layers["vegetation"])
+        near_road = (np.abs(shrubs[:, 2] - T.ROAD_Z) < 30) & (shrubs[:, 0] > 700) & (shrubs[:, 0] < 1300)
+        assert near_road.sum() > 40
+        assert gen.shrub_line_counts["roads"] > 40
+        assert gen.shrub_line_counts["written"] == len(shrubs)
+
+    def test_written_at_y0_and_counted(self, mapped, tmp_path):
+        gen, layers = mapped
+        shrubs = _lines(layers["vegetation"])
+        assert (shrubs[:, 1] == 0.0).all()
+        off, _ = T._generate(tmp_path, forest=[], shrub_lines=False)
+        assert gen.tree_count - off.tree_count == len(shrubs)
+
+    def test_nothing_on_the_road_or_its_shoulder(self, mapped):
+        _, layers = mapped
+        shrubs = _lines(layers["vegetation"])
+        on_road = (np.abs(shrubs[:, 2] - T.ROAD_Z) < T.ROAD_WIDTH / 2 + 1.5) & \
+                  (shrubs[:, 0] > 700) & (shrubs[:, 0] < 1300)
+        assert not on_road.any()
+
+    def test_nothing_in_the_water(self, mapped):
+        _, layers = mapped
+        shrubs = _lines(layers["vegetation"])
+        lake = box(860, 860, 980, 980)
+        river = LineString([(700, T.RIVER_Z), (1300, T.RIVER_Z)])
+        assert not any(lake.contains(Point(x, z)) for x, _, z in shrubs)
+        assert all(river.distance(Point(x, z)) > 1.0 for x, _, z in shrubs)
+
+    def test_houses_keep_their_gardens(self, mapped):
+        gen, layers = mapped
+        shrubs = _lines(layers["vegetation"])
+        from shapely.geometry import Polygon
+        for ring in gen._building_boxes:
+            around = Polygon(ring).buffer(15.0 - 0.01)
+            assert not any(around.contains(Point(x, z)) for x, _, z in shrubs)
+
+    def test_the_ditch_bottom_stays_clear(self, ditched):
+        gen, layers = ditched
+        shrubs = _lines(layers["vegetation"])
+        north = (shrubs[:, 2] > T.ROAD_Z) & (shrubs[:, 2] < T.ROAD_Z + 40) & \
+                (shrubs[:, 0] > 720) & (shrubs[:, 0] < 1280)
+        assert north.sum() > 15                                      # presence
+        z1 = T.ROAD_Z + T.ROAD_WIDTH / 2 + 10.0
+        assert (shrubs[north, 2] >= z1).all()
+
+    def test_off_switch(self, tmp_path):
+        gen, layers = T._generate(tmp_path, forest=[], shrub_lines=False)
+        assert _SECTION not in layers["vegetation"]
+        assert not gen.shrub_line_counts.get("written")
+
+
+def test_species_are_vanilla_references():
+    for k in SHRUB_LINE_SPECIES:
+        assert re.fullmatch(r"\{[0-9A-F]{16}\}.+\.et", k.reference), k
+        assert k.weight > 0 and 0.3 <= k.scale_min <= k.scale_max <= 2.0
+
+
+def test_profiles_are_sane():
+    for prof in (ROAD_PROFILE, TRAIL_PROFILE):
+        assert isinstance(prof, EdgeProfile)
+        assert all(a < b and d >= 0 for a, b, d in prof.bands)
+        assert 0 < prof.gap_share < 1 and prof.grain_m > 0
+
+
+class TestGuardsAlone:
+    """Each guard where it is the only thing between a shrub and the ground."""
+
+    def test_raster_ground_alone(self):
+        # A water bed known only as a raster, 3 to 7 m north of the edge,
+        # with no ditch search: the mask is all that keeps it clear.
+        mask, m = _mask_strip(HALF + 3.0, HALF + 7.0, length=1000.0)
+        e = Edge(np.array([[m, m], [m + 1000.0, m]]), start_m=HALF)
+        free = plant_lines([e], ROAD_PROFILE, ROAD_SPECIES, None, 6)
+        strip = lambda p: ((p.z - m > HALF + 3.0) & (p.z - m < HALF + 7.0)).sum()
+        assert strip(free) > 20                                             # presence
+        p = plant_lines([e], ROAD_PROFILE, ROAD_SPECIES, None, 6, Ground(keep_off=mask))
+        assert not mask.touches(p.x, p.z).any()
+        assert (p.z - m < 0).sum() > 50
+
+    def test_land_use_closes_the_line(self, tmp_path):
+        # residential land over the west half of the road
+        town = T._poly(T._ring(0.69, 0.95, 1.0, 1.05), type="residential")
+        gen, layers = T._generate(tmp_path, forest=[], shrub_lines=True,
+                                  land_use=T._collection(town))
+        shrubs = _lines(layers["vegetation"])
+        near = np.abs(shrubs[:, 2] - T.ROAD_Z) < 30
+        assert (near & (shrubs[:, 0] > 1010)).sum() > 15                    # presence east
+        assert not (near & (shrubs[:, 0] > 700) & (shrubs[:, 0] < 990)).any()
+
+    def test_a_house_by_the_road_keeps_its_ground(self, tmp_path, monkeypatch):
+        # Three houses 18 m north of the road's centre line.
+        monkeypatch.setattr(T, "BUILDINGS_AT", [(0.90, 1.018), (1.00, 1.018), (1.10, 1.018)])
+        gen, layers = T._generate(tmp_path, forest=[], shrub_lines=True)
+        shrubs = _lines(layers["vegetation"])
+        from shapely.geometry import Polygon
+        boxes = [Polygon(r) for r in gen._building_boxes]
+        assert len(boxes) == 3
+        near = (np.abs(shrubs[:, 2] - T.ROAD_Z) < 30)
+        assert near.sum() > 20                                              # presence
+        for b in boxes:
+            ring = b.buffer(15.0 - 0.01)
+            assert not any(ring.contains(Point(x, z)) for x, _, z in shrubs)
