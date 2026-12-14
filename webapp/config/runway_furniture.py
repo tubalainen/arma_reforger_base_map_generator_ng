@@ -135,6 +135,10 @@ RUNWAY_BORDER_SIMPLIFY_M = 0.3
 RUNWAY_BORDER_LOOP_GAP_M = 0.05
 # A piece of outline shorter than this is not written.
 RUNWAY_BORDER_MIN_LENGTH_M = 2.0
+# Longest gap between two points of a line. Two points 2.4 km apart were
+# built but drew nothing in Workbench (ESOK, #462); Everon's line has 61
+# points over 2077 m.
+RUNWAY_BORDER_MAX_SEGMENT_M = 20.0
 
 # --- Skid marks (#462, the owner's choice 2026-12-14: light and dark, as on Everon) ---
 # RG_SkidMarks_01 (dark) and _Light: spline decal generators down the centre

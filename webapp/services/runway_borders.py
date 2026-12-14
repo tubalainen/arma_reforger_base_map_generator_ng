@@ -68,6 +68,21 @@ def _bracket_corners(points: list[tuple[float, float]]) -> list[tuple[float, flo
     return out
 
 
+def _densify(points, step: float) -> list[tuple[float, float]]:
+    """Points added along every segment longer than ``step`` so no gap
+    exceeds it. A decal spline with segments hundreds of metres long is
+    built but does not draw (ESOK, #462); Everon's line has a point every
+    ~34 m."""
+    out = [points[0]]
+    for a, b in zip(points, points[1:]):
+        n = int(math.ceil(math.hypot(b[0] - a[0], b[1] - a[1]) / step))
+        for k in range(1, n):
+            t = k / n
+            out.append((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t))
+        out.append(b)
+    return out
+
+
 def _length(points) -> float:
     return sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(points, points[1:]))
 
@@ -159,7 +174,7 @@ def plan_runway_borders(lines, aprons, bounds, max_points: int = 200) -> tuple[l
                 if kind == "edge":
                     stats["map_edge_runs"] = stats.get("map_edge_runs", 0) + 1
                     continue
-                points = _bracket_corners(points)
+                points = _densify(_bracket_corners(points), cfg.RUNWAY_BORDER_MAX_SEGMENT_M)
                 if _length(points) < cfg.RUNWAY_BORDER_MIN_LENGTH_M:
                     stats["short"] = stats.get("short", 0) + 1
                     continue

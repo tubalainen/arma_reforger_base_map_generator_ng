@@ -86,6 +86,19 @@ def test_corners_are_bracketed_not_pointed():
         assert nearest == pytest.approx(cfg.RUNWAY_BORDER_CORNER_BRACKET_M, abs=0.2), corner
 
 
+def test_no_gap_between_points_is_longer_than_the_limit():
+    # A two-point line 2.4 km long was built but drew nothing in Workbench
+    # (ESOK); Everon's has a point every ~34 m.
+    pieces, _ = plan_runway_borders([(RUNWAY, 40.0, True), (TAXIWAY, 20.0, False)], [], BOUNDS)
+    assert pieces
+    for piece in pieces:
+        assert len(piece.points) >= 2
+        gaps = [math.dist(a, b) for a, b in zip(piece.points, piece.points[1:])]
+        assert max(gaps) <= min(cfg.RUNWAY_BORDER_MAX_SEGMENT_M, 34.0) + 1e-6
+    runway = max(_runway_lines(pieces), key=lambda p: len(p.points))
+    assert len(runway.points) >= 2077 / 34          # at least Everon's density
+
+
 def test_a_loop_stops_just_short_of_its_start():
     (piece,) = plan_runway_borders([(RUNWAY, 40.0, True)], [], BOUNDS)[0]
     first, last = piece.points[0], piece.points[-1]
