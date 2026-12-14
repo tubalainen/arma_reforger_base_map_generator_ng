@@ -181,6 +181,137 @@ ROAD_SPECIES: tuple[TreeKind, ...] = (
 )
 
 
+# --- Roads through forest (#487) ----------------------------------------------
+#
+# Vanilla's roads through forest have a band of bushes and young trees inside
+# the trees, denser than the forest further in. Measured 2026-12-14
+# (output/tmp/487): Everon's static file and #480's Workbench dump of Arland,
+# against the same road centre lines, on ground INSIDE forest (at least four
+# grown trees within 12 m, patches of 0.5 ha or more, closed across the road;
+# not the coast, not villages). Bushes plus young trees (growth stage 0 or 1)
+# per hectare by distance from the carriageway edge, each object counted for
+# its nearest road; the excess is that minus the same forest 30 to 40 m in:
+#
+#   m           1-2  2-3  3-4  4-5  5-6  6-8  8-10 10-12 12-15 15-20  30-40 (base)
+#   Eden A       27   31   21   75  109  158  132   143   109    51    125
+#   Eden D      -66   -9   60  103  129  127  124    81    55    21    149
+#   Arland D    -47  -17   28   56   46   72   47    17     3     1     95
+#   Arland A    -54    4   39   32   25   34   46     6    -7     0    115
+#
+# (Eden asphalt 78.6 km, dirt 135.7 km; Arland dirt 26.1 km, asphalt 9.2 km.)
+# The control, every road moved 200 m, is flat inside forest (Eden 140 to
+# 200, Arland 90 to 130 per hectare in every band). Grown trees thin out
+# towards the road the same way (Eden dirt 67 per hectare at 1-2 m, 170 at
+# 30-40 m); that is not copied here (#487 is the shrubs).
+#
+# The profile is the mean of the same three roads as ROAD_PROFILE (Eden
+# asphalt, Eden dirt, Arland dirt), negative bands as nothing: the forest
+# keeps its own density there. 11.0 per 100 m per side.
+#
+# Where the road has a ditch (#332) its cut is kept free of forest trees, so
+# the forest starts at the ditch's top: the band is measured from there, as
+# the open-ground line is.
+FOREST_ROAD_LINES_ENABLED = True
+FOREST_ROAD_PROFILE = EdgeProfile(
+    bands=(
+        (2.0, 3.0, 2.0),
+        (3.0, 4.0, 36.0),
+        (4.0, 5.0, 78.0),
+        (5.0, 6.0, 95.0),
+        (6.0, 8.0, 119.0),
+        (8.0, 10.0, 101.0),
+        (10.0, 12.0, 80.0),
+        (12.0, 15.0, 56.0),
+        (15.0, 20.0, 24.0),
+    ),
+    grain_m=18.0,
+    gap_share=0.6,
+)
+
+# Trails through forest (Eden 129.3 km, Arland 11.1 km), the same way; their
+# band lies nearer the path. The mean of the two; 4.7 per 100 m per side.
+#
+#   m           1-2  2-3  3-4  4-5  5-6  6-8  8-10 10-12   30-40 (base)
+#   Eden         55  106   98   66   87   61   41     7     165
+#   Arland      -17   84   76   33   73   28   12   -17     111
+FOREST_TRAIL_PROFILE = EdgeProfile(
+    bands=(
+        (1.0, 2.0, 19.0),
+        (2.0, 3.0, 95.0),
+        (3.0, 4.0, 87.0),
+        (4.0, 5.0, 50.0),
+        (5.0, 6.0, 80.0),
+        (6.0, 8.0, 44.0),
+        (8.0, 10.0, 26.0),
+    ),
+    grain_m=18.0,
+    gap_share=0.6,
+)
+
+# The band stands among the forest's own trees, and a shrub within
+# TREE_MIN_SPACING_M of one is dropped when the lines are written. On Karlstad
+# (SE_59N_13E, 476 objects per hectare in its forests) that is 21 % of the
+# band (roads 21.7 %, trails 20.9 %; a random scatter would lose 19 %). The
+# profiles above are what the band should ADD, so it is planted that much
+# denser.
+# Owner 2026-12-14 (#487, option b): beside a ditch the band starts at the
+# ditch's outer edge as the mask has it, not one terrain cell past it as the
+# #480 open line does; the keep-off of the ditch mask (one cell) still holds
+# both the band and the forest trees back, so the band meets the tree line.
+FOREST_ROAD_DITCH_EXACT = True
+
+FOREST_TREE_SPACING_LOSS = 0.21
+
+
+def planted_profile(profile: EdgeProfile, loss: float = FOREST_TREE_SPACING_LOSS) -> EdgeProfile:
+    """``profile`` planted so that ``1 - loss`` of it is what stays."""
+    return EdgeProfile(
+        bands=tuple((a, b, d / (1.0 - loss)) for a, b, d in profile.bands),
+        grain_m=profile.grain_m, gap_share=profile.gap_share,
+    )
+
+
+# What the band adds: per prefab, its density 2 to 15 m from Eden's roads in
+# forest less its density 25 to 40 m in (1 to 10 m for trails), as a share of
+# the whole excess (102 per hectare for roads, 81 for trails); 5th to 95th
+# percentile scale of those in the band. Hazel leads, then young birch and
+# hornbeam; elder, which leads on open ground (ROAD_SPECIES), is 2 % here.
+# Arland's excess has the same order (hazel 61 %, young birch 20 %). Under
+# 1 % left out.
+FOREST_ROAD_SPECIES: tuple[TreeKind, ...] = (
+    TreeKind("DA7492F3E6B63251", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_1l.et", 25.6, 0.78, 1.18),
+    TreeKind("CF0A210B7AC7B329", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_2.et", 11.9, 0.80, 1.18),
+    TreeKind("A35E15EBC6033C07", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_1.et", 10.9, 0.78, 1.19),
+    TreeKind("425761285F36BF16", "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_1s.et", 9.3, 0.71, 1.17),
+    TreeKind("79BC4FC331405E37", "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_carpinus_betulus_0.et", 7.0, 0.73, 1.20),
+    TreeKind("960EA50FD57CD7D5", "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_1sw.et", 6.1, 0.82, 1.18),
+    TreeKind("99D77B10B980D106", "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_carpinus_betulus_1f.et", 4.6, 0.66, 1.34),
+    TreeKind("F1DB9A8115310093", "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_1f.et", 3.7, 0.81, 1.18),
+    TreeKind("B48B7DD4E1C5FE40", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_0.et", 3.1, 0.48, 1.16),
+    TreeKind("531BB93086610CA1", "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_0.et", 2.5, 0.81, 1.19),
+    TreeKind("2A1012C2B5B4F1FA", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_rubus_idaeus_1s.et", 2.3, 0.79, 1.24),
+    TreeKind("168F4536FBB8FC36", "Prefabs/Vegetation/Tree/t_carpinus_betulus/t_carpinus_betulus_0s.et", 2.3, 0.82, 1.16),
+    TreeKind("5D1A7A4A41161E8A", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_rubus_idaeus_0s.et", 2.0, 0.83, 1.18),
+    TreeKind("AD7EFA7B1214DD21", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_0l.et", 1.9, 0.61, 1.16),
+    TreeKind("0A56ED2CC73ABB23", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_sambucus_nigra_2.et", 1.7, 0.78, 1.25),
+    TreeKind("79545A04A5051E53", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_salix_cinerea_0.et", 1.1, 0.83, 1.20),
+)
+FOREST_TRAIL_SPECIES: tuple[TreeKind, ...] = (
+    TreeKind("DA7492F3E6B63251", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_1l.et", 29.8, 0.78, 1.18),
+    TreeKind("2A1012C2B5B4F1FA", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_rubus_idaeus_1s.et", 11.1, 0.90, 1.27),
+    TreeKind("960EA50FD57CD7D5", "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_1sw.et", 8.9, 0.81, 1.18),
+    TreeKind("CF0A210B7AC7B329", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_2.et", 8.3, 0.81, 1.18),
+    TreeKind("A35E15EBC6033C07", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_1.et", 8.0, 0.81, 1.18),
+    TreeKind("F1DB9A8115310093", "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_1f.et", 7.4, 0.79, 1.17),
+    TreeKind("B48B7DD4E1C5FE40", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_0.et", 7.3, 0.45, 1.12),
+    TreeKind("425761285F36BF16", "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_1s.et", 4.4, 0.66, 1.16),
+    TreeKind("531BB93086610CA1", "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_betula_pendula_0.et", 4.0, 0.81, 1.20),
+    TreeKind("2FE01B5E743D5205", "PrefabLibrary/DefaultLibrary/Vegetation/Trees/t_pinus_sylvestris_1s.et", 3.9, 0.73, 1.17),
+    TreeKind("AD7EFA7B1214DD21", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_corylus_avellana_0l.et", 2.5, 0.81, 1.18),
+    TreeKind("5D1A7A4A41161E8A", "PrefabLibrary/DefaultLibrary/Vegetation/Bushes/b_rubus_idaeus_0s.et", 1.1, 0.86, 1.17),
+)
+
+
 # --- Railways ----------------------------------------------------------------
 #
 # Neither Everon nor Arland has a railway (rail survey, docs/plans/

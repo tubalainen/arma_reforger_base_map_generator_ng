@@ -2499,16 +2499,17 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
         )
         return planted
 
-    def _edge_closed_land(self) -> list:
+    def _edge_closed_land(self, skip: tuple = ()) -> list:
         """Land use the forest-edge band does not grow into (#392), as
-        polygons in terrain metres."""
+        polygons in terrain metres; types in ``skip`` left out."""
         from shapely.geometry import shape
 
         out = []
         if not self.transformer:
             return out
         for feature in (self.land_use_features or {}).get("features", []) or []:
-            if (feature.get("properties") or {}).get("type") not in EDGE_BAND_NO_LAND_USE:
+            kind = (feature.get("properties") or {}).get("type")
+            if kind not in EDGE_BAND_NO_LAND_USE or kind in skip:
                 continue
             if (feature.get("geometry") or {}).get("type") not in ("Polygon", "MultiPolygon"):
                 continue

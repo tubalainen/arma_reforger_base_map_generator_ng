@@ -21,6 +21,13 @@ from config.shrub_lines import (
     POLE_SHRUBS_PER_POLE,
     FIELD_STRIP_LINES_ENABLED,
     FIELD_STRIP_PROFILE,
+    FOREST_ROAD_DITCH_EXACT,
+    FOREST_ROAD_LINES_ENABLED,
+    FOREST_ROAD_PROFILE,
+    FOREST_ROAD_SPECIES,
+    FOREST_TRAIL_PROFILE,
+    FOREST_TRAIL_SPECIES,
+    planted_profile,
     POND_LINES_ENABLED,
     POND_MAX_AREA_M2,
     POND_BED_SEARCH_M,
@@ -51,9 +58,14 @@ BUILDING_SURROUND_M = 15.0     # round a building's box: its garden (#466) or ya
 ENTRANCE_GAP_HALF_M = 5.0
 ENTRANCE_GAP_REACH_M = 22.0
 
+# Land use that is forest: open to the forest band (#487), though the
+# #392 list closes it to everything else.
+FOREST_LAND_USE = ("forest", "wood")
+
 # One species table for every line, so a planted object's kind indexes it.
 SHRUB_LINE_SPECIES = tuple(
-    {k.guid: k for k in ROAD_SPECIES + POND_SPECIES}.values()
+    {k.guid: k for k in ROAD_SPECIES + POND_SPECIES + FOREST_ROAD_SPECIES
+     + FOREST_TRAIL_SPECIES}.values()
 )
 # Along a ditch between two crop fields (#488): the road kinds of the genera
 # vanilla's field-boundary bushes are.
@@ -292,6 +304,8 @@ class ShrubLinePlanting:
         poles_clear = [g for g in clear if id(g) not in corridors] + extra
 
         closed = []
+        woods = []          # planted forests (#487), raw outlines
+        scrub = []          # every other forest outline
         for forest in pending or []:
             try:
                 poly = Polygon(forest["ring"], [h for h in forest["holes"] if len(h) >= 4])
@@ -300,9 +314,12 @@ class ShrubLinePlanting:
                 # The #392 band in front of a planted forest is that forest's.
                 grow = EDGE_BAND_WIDTH_M if forest.get("generator") in EDGE_FOREST_GENERATORS else 0.0
                 closed.append(poly.buffer(grow) if grow else poly)
+                (woods if grow else scrub).append(poly)
             except Exception:  # noqa: BLE001
                 continue
+        n_forest = len(closed)
         closed += self._edge_closed_land()
+        n_land = len(closed)
         crops = []
         try:
             crops = [c for c in self._crop_fields_local() if c is not None and not c.is_empty]
@@ -312,7 +329,16 @@ class ShrubLinePlanting:
         for ring in getattr(self, "_building_boxes", []) or []:
             if len(ring) >= 3:
                 closed.append(Polygon(ring).buffer(BUILDING_SURROUND_M))
+        # #487: the band inside a planted forest along its roads. Its ground
+        # is the open line's, but the planted forests are open to it (scrub
+        # and heath stay closed: shrubland already); the caller keeps only
+        # what stands inside a planted forest, not its #392 band outside.
+        # Forest or wood mapped as land use is the band's own ground; the
+        # rest of that list (towns, yards, scrub...) stays closed to it.
+        not_forest = (scrub + self._edge_closed_land(skip=FOREST_LAND_USE)
+                      + closed[n_land:])
         closed = [g for g in closed if g is not None and not g.is_empty]
+        not_forest = [g for g in not_forest if g is not None and not g.is_empty]
         no_crops = list(closed)
         closed += crops
         # A ley is mown up to the road, not into the pond's wet margin.
@@ -330,6 +356,9 @@ class ShrubLinePlanting:
         # it stands only beside a crop field, which the caller checks.
         self._shrub_strip_ground = (ground(lines_clear, no_crops + mown),
                                     shapely.union_all(crops) if crops else None)
+        woods = [g for g in woods if g is not None and not g.is_empty]
+        self._shrub_forest_ground = (ground(lines_clear, not_forest + crops + mown),
+                                     shapely.union_all(woods) if woods else None)
         # #488: the hedgerow beside a ditch between two fields. Its 3 m verge
         # is crop-free in the surface masks and unmown (a ley's too), though
         # inside both fields' outlines: everything but the crop and the ley
@@ -392,13 +421,14 @@ class ShrubLinePlanting:
         def step(what, fn, species):
             try:
                 planted = fn()
+                remapped = _remap(planted, species) if len(planted) else planted
             except Exception:  # noqa: BLE001 - one kind of line must not cost the others
                 logger.warning(f"Shrub lines: the {what} lines were skipped", exc_info=True)
                 counts[what] = 0
                 return
             counts[what] = len(planted)
             if len(planted):
-                parts.append(_remap(planted, species))
+                parts.append(remapped)
 
         # Ponds first (the owner's order), then roads, railways, poles.
         ponds = self._shrub_pond_edges()
@@ -414,6 +444,28 @@ class ShrubLinePlanting:
         step("trails", lambda: plant_lines(
             trails, TRAIL_PROFILE, ROAD_SPECIES, heights, seed("trails"), lines_ground,
             others=everything), ROAD_SPECIES)
+        forest_ground, wood_union = getattr(self, "_shrub_forest_ground", (None, None))
+        if FOREST_ROAD_LINES_ENABLED and wood_union is not None and not wood_union.is_empty:
+            import shapely
+
+            from services.enfusion_project_generator import _subset_planted
+
+            shapely.prepare(wood_union)
+
+            def in_forest(planted):
+                # only inside a planted forest (#487): its trees are written
+                # before the lines, which keep TREE_MIN_SPACING_M off them
+                if not len(planted):
+                    return planted
+                return _subset_planted(planted, shapely.contains_xy(wood_union, planted.x, planted.z))
+            step("forest_roads", lambda: in_forest(plant_lines(
+                roads, planted_profile(FOREST_ROAD_PROFILE), FOREST_ROAD_SPECIES, heights, seed("forest roads"),
+                forest_ground, ditches=ditch_mask, ditch_search_m=ROAD_DITCH_SEARCH_M,
+                ditch_exact=FOREST_ROAD_DITCH_EXACT,
+                others=everything)), FOREST_ROAD_SPECIES)
+            step("forest_trails", lambda: in_forest(plant_lines(
+                trails, planted_profile(FOREST_TRAIL_PROFILE), FOREST_TRAIL_SPECIES, heights, seed("forest trails"),
+                forest_ground, others=everything)), FOREST_TRAIL_SPECIES)
         strip_ground, crop_union = getattr(self, "_shrub_strip_ground", (None, None))
         if FIELD_STRIP_LINES_ENABLED and crop_union is not None and not crop_union.is_empty:
             def strip_line():
@@ -495,7 +547,8 @@ class ShrubLinePlanting:
         self.shrub_line_counts = {**(self.shrub_line_counts or {}), "written": len(shrubs)}
         self._extras_text += (
             "\n// Shrub lines (#480): bushes and young trees along roads, ponds and\n"
-            "// railways, ditches between fields and at the foot of power-line poles.\n"
+            "// railways, ditches between fields and at the foot of power-line poles,\n"
+            "// and along roads through forest (#487).\n"
             + self._single_tree_blocks(shrubs, SHRUB_LINE_SPECIES) + "\n"
         )
         return len(shrubs)

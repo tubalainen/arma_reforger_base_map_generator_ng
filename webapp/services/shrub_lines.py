@@ -96,17 +96,20 @@ def _draw_offsets(profile: EdgeProfile, n: int, rng) -> np.ndarray:
     return rng.uniform(bands[b, 0], bands[b, 1])
 
 
-def ditch_shift(mask: Optional[GroundMask], px, pz, nx, nz, start, search_m: float) -> np.ndarray:
+def ditch_shift(mask: Optional[GroundMask], px, pz, nx, nz, start, search_m: float,
+                exact: bool = False) -> np.ndarray:
     """How far past the carriageway edge the ditch beside it reaches, at each
     station and side (0 where there is none): probe outwards along the normal
     every metre up to ``search_m``; the shift is one metre past the last
-    probe on the ditch."""
+    probe on the ditch. ``exact`` reads the ditch itself (``GroundMask.on``)
+    rather than with the cell of margin ``touches`` adds (#487)."""
     px = np.asarray(px, dtype=np.float64)
     if mask is None or not px.size or search_m <= 0:
         return np.zeros(px.size)
     shift = np.zeros(px.size)
     for d in np.arange(1.0, search_m + 0.5, 1.0):
-        on = mask.touches(px + nx * (start + d), pz + nz * (start + d))
+        q = (px + nx * (start + d), pz + nz * (start + d))
+        on = mask.on(*q) if exact else mask.touches(*q)
         shift = np.where(on, d + 1.0, shift)
     return shift
 
@@ -199,6 +202,7 @@ def plant_lines(
     *,
     ditches: Optional[GroundMask] = None,
     ditch_search_m: float = 0.0,
+    ditch_exact: bool = False,
     ditch_fixed: Optional[tuple[float, float]] = None,
     max_slope_deg: Optional[float] = None,
     others: Sequence[Edge] = (),
@@ -232,7 +236,7 @@ def plant_lines(
                                    e.start_m, *ditch_fixed)
             else:
                 shift = ditch_shift(ditches, p[:, 0], p[:, 1], nrm[:, 0], nrm[:, 1],
-                                    e.start_m, ditch_search_m)
+                                    e.start_m, ditch_search_m, exact=ditch_exact)
             r = e.start_m + shift + o
             xs.append(p[:, 0] + nrm[:, 0] * r)
             zs.append(p[:, 1] + nrm[:, 1] * r)
