@@ -437,6 +437,98 @@ ROAD_PAINT_MARGIN_M = 0.5
 # centre line, which is what full weight on every cross-section takes.
 ROAD_PAINT_MIN_EDGE_CELLS = 1.0
 
+# The strip between two one-way carriageways is paved when their built edges
+# are at most this far apart (#477). Rv 61 at Karlstad is a 2+1 road drawn in
+# OSM as two one-way ways, 8 m and 5 m built, centre lines ~7 m apart: the
+# edges lie 0-1 m apart on most of it and up to 3 m on ~5 %. Each road's
+# paint fades over its last half metre and overlapping roads take the
+# strongest weight, not the sum, so the seam kept ~15 % grass and the
+# importer grew grass blades along the middle of the road. A wider median is
+# a real one (a motorway's grass strip) and stays grass.
+CARRIAGEWAY_MEDIAN_MAX_GAP_M = 3.0
+_ONEWAY_VALUES = frozenset({"yes", "true", "1", "-1"})
+
+
+def is_one_way_road(feature: dict) -> bool:
+    """A carriageway of a road drawn as one way per direction: a one-way way
+    or any motorway (OSM motorways are one-way by default)."""
+    props = feature.get("properties") or {}
+    oneway = str(props.get("oneway") or "").strip().lower()
+    return oneway in _ONEWAY_VALUES or props.get("highway") == "motorway"
+
+
+def carriageway_median_cover(
+    roads: dict,
+    width: int,
+    height: int,
+    bbox_wgs84: tuple[float, float, float, float],
+    half_width_px_fn,
+    max_gap_px: float,
+    margin_px: float = 0.0,
+    filter_fn=None,
+) -> np.ndarray:
+    """Full-weight paint (0/1 float32) of the selected roads taken as one
+    surface, with the strip between them filled where their built edges are
+    at most ``max_gap_px`` apart (#477).
+
+    Each road's paint (``rasterize_lines_coverage``) is full weight to
+    ``half + margin - 0.5`` cells from its centre line and fades beyond, and
+    roads that overlap take the strongest weight, not the sum. Where two
+    carriageways touch or nearly touch, the cells on the seam are inside
+    both fades and neither reaches full weight. Here the roads' footprints
+    (centre line buffered by the half width, in cells) are unioned, closed
+    by ``max_gap_px / 2`` so a narrower gap is filled and a wider one is not,
+    and taken in to where the paint is full weight. Its outer edge is the
+    paint's own; only the seams and the gaps gain weight. Same pixel space
+    as ``rasterize_lines_coverage``.
+    """
+    out = np.zeros((height, width), dtype=np.float32)
+    west, south, east, north = bbox_wgs84
+    if east <= west or north <= south or max_gap_px <= 0:
+        return out
+    from shapely.geometry import LineString
+    from shapely.ops import unary_union
+
+    sx = width / (east - west)
+    sy = height / (north - south)
+    footprints = []
+    for feature in roads.get("features", []):
+        if filter_fn is not None and not filter_fn(feature):
+            continue
+        half = float(half_width_px_fn(feature))
+        if half <= 0:
+            continue
+        geom = feature.get("geometry") or {}
+        kind = geom.get("type", "")
+        coords = geom.get("coordinates") or []
+        lines = [coords] if kind == "LineString" else (
+            list(coords) if kind == "MultiLineString" else []
+        )
+        for line in lines:
+            pts = [
+                ((float(c[0]) - west) * sx, (north - float(c[1])) * sy)
+                for c in line if isinstance(c, (list, tuple)) and len(c) >= 2
+            ]
+            if len(pts) >= 2:
+                footprints.append(LineString(pts).buffer(half))
+    # One road alone is painted full by its own cover already.
+    if len(footprints) < 2:
+        return out
+    r = max_gap_px / 2.0
+    full = unary_union(footprints).buffer(r).buffer(-r + margin_px - 0.5)
+    if full.is_empty:
+        return out
+    from rasterio.features import rasterize
+    from rasterio.transform import Affine
+
+    burnt = rasterize(
+        [(full, 1)], out_shape=(height, width), transform=Affine.identity(),
+        fill=0, dtype="uint8",
+    )
+    out[burnt > 0] = 1.0
+    return out
+
+
 # Surfaces the block merge never takes out of a block (#464): the airfield's
 # concrete is the ground under the runway decal, and grass through it reads as
 # a hole in the runway. Its cells hold nothing else, so a block over the limit
@@ -1286,6 +1378,22 @@ def generate_surface_masks(
         )
 
     asphalt_cover = _road_cover("asphalt")
+    # #477: a dual carriageway's two ways are paved as one road, the seam
+    # between them full weight and a gap up to CARRIAGEWAY_MEDIAN_MAX_GAP_M
+    # filled.
+    median_cover = carriageway_median_cover(
+        roads_collection, width=w, height=h, bbox_wgs84=bounds,
+        half_width_px_fn=lambda f: feature_built_width_m(f) / 2.0 / cell_size_m,
+        max_gap_px=CARRIAGEWAY_MEDIAN_MAX_GAP_M / cell_size_m,
+        margin_px=ROAD_PAINT_MARGIN_M / cell_size_m,
+        filter_fn=lambda f: _road_surface(f) == "asphalt" and is_one_way_road(f),
+    )
+    median_gain = int((median_cover > asphalt_cover).sum())
+    if median_gain:
+        logger.info(
+            f"Dual carriageways: {median_gain} px of seam and median paved as asphalt"
+        )
+    asphalt_cover = np.maximum(asphalt_cover, median_cover)
     gravel_cover = _road_cover("gravel")
     dirt_cover = _road_cover("dirt")
     gravel_line_binary = np.zeros_like(gravel_binary)
