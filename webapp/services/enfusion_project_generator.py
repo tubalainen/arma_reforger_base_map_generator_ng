@@ -3725,6 +3725,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
         each runway's sides and the skid marks (services.runway_furniture). ``None`` when no runway
         or taxiway is written."""
         self.airfield_counts = {}
+        # Every road generator this layer carries, by spline name: the import
+        # manifest's `airfield` block, so the importer knows how many roads
+        # Workbench builds beyond roads.layer's (importer #21).
+        self.airfield_road_generators = []
         self.runway_border_counts = {}
         self.skid_mark_counts = {}
         self.edge_line_counts = {}
@@ -3770,6 +3774,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
         borders += self._edge_line_blocks([r[:2] for r in runways], heights)
         borders += self._skid_mark_blocks([r[:2] for r in runways], heights)
         if not entities and not borders:
+            self.airfield_road_generators = []
             return None
         lines = [
             "// Airfield layer: runway markings and lights (issue #425,",
@@ -3874,6 +3879,12 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
         extra = [" AdjustHeightMap 0", f" RoadWidth {width:g}"]
         extra += [f" {line}" for line in entity_lines or []]
         instance = self._render_prefab_instance(cls=cls, guid=guid, path=path, extra_lines=extra)
+        if cls == "RoadGeneratorEntity":
+            self.airfield_road_generators.append({
+                "entity": name,
+                "prefab": Path(path).stem,
+                "prefab_fq": f"{{{guid}}}{path}",
+            })
         shape_points = "\n".join(
             f"   ShapePoint sp_{j} {{\n    Position {pos}\n   }}"
             for j, pos in enumerate(positions)
