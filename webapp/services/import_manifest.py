@@ -262,6 +262,22 @@ def build_import_manifest(
             "paved_m2": paved_mask.get("paved_m2"),
         }
 
+    # --- airfield road generators (importer #21) ---------------------------
+    # The edge band, edge lines and skid marks are RoadGeneratorEntity
+    # splines in airfield.layer, not in roads.layer. An importer that builds
+    # every road generator builds these too, so their count and names are
+    # stated here; it expects roads.spline_count + road_generator_count.
+    # null when airfield.layer carries none.
+    airfield_gens = list(metadata.get("airfield_road_generators") or [])
+    airfield_block = None
+    if airfield_gens:
+        airfield_block = {
+            "layer": f"Worlds/{map_name}_Layers/airfield.layer",
+            "generator_entity_class": "RoadGeneratorEntity",
+            "road_generator_count": len(airfield_gens),
+            "road_generators": airfield_gens,
+        }
+
     # --- roads -----------------------------------------------------------
     splines = list(road_splines or [])
     # #314: each spline whose prefab has a known GUID carries its
@@ -409,6 +425,7 @@ def build_import_manifest(
         "satellite": satellite_block,
         "paved": paved_block,
         "roads": roads,
+        "airfield": airfield_block,
         "forests": forests,
         "verification": verification,
         "navmesh": navmesh,

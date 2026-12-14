@@ -97,6 +97,11 @@ already knows. Notes for anyone writing such a tool:
 - **`prefab_fq` is `null` when the prefab's GUID is not catalogued.** A bare resource path silently
   resolves to nothing in Workbench, so fall back to a Resource Browser search rather than pasting a
   path that will fail quietly.
+- **`airfield` lists the road generators that are not roads** (importer #21). The runway edge band,
+  edge lines and skid marks are `RoadGeneratorEntity` splines in `airfield.layer`, outside
+  `roads.splines`. A tool that builds or counts every road generator in the world finds
+  `roads.spline_count` + `airfield.road_generator_count` of them; `airfield.road_generators` names
+  each one's spline (`entity`) and prefab. `null` when `airfield.layer` carries none.
 - **`railways` is always present.** `{"detected": false}` on a map without rail. On a map with
   rail it lists the ways and kilometres on the terrain, the bridges and tunnels left to you, the
   level crossings, the ballast mask and material, and the track bed's numbers. Step 1 of #355 lays

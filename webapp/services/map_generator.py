@@ -3066,6 +3066,11 @@ async def _run_pipeline(job: MapGenerationJob):
                     f"on {airfield['runways']} runway(s)",
                     "success",
                 )
+        # Importer #21: the airfield's road generators (edge band, edge lines,
+        # skid marks), which Workbench builds along with roads.layer's.
+        metadata["airfield_road_generators"] = list(
+            getattr(enfusion_gen, "airfield_road_generators", None) or []
+        )
         # #462: the edge band round the paved airfield.
         # #462: where the airfield is paved, for the colour map's alpha.
         paved_mask = getattr(enfusion_gen, "paved_mask_info", None)

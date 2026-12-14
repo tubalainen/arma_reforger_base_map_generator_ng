@@ -184,6 +184,33 @@
         { "type": "null" }
       ]
     },
+    "airfield": {
+      "description": "Importer #21: the road generators in airfield.layer (runway edge band, edge lines, skid marks), which are not among roads.splines. Workbench builds them with the roads, so an importer that counts built road generators expects roads.spline_count + road_generator_count. Each entry names the SplineShapeEntity the generator sits under. null when airfield.layer carries none.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["layer", "generator_entity_class", "road_generator_count", "road_generators"],
+          "properties": {
+            "layer": { "$ref": "#/$defs/packagePath" },
+            "generator_entity_class": { "const": "RoadGeneratorEntity" },
+            "road_generator_count": { "type": "integer", "minimum": 1 },
+            "road_generators": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["entity", "prefab_fq"],
+                "properties": {
+                  "entity": { "type": "string" },
+                  "prefab": { "type": "string" },
+                  "prefab_fq": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        { "type": "null" }
+      ]
+    },
     "roads": {
       "type": "object",
       "required": ["generator_entity_class", "spline_count", "splines"],
