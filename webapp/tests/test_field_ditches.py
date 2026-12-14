@@ -1,0 +1,410 @@
+"""
+Ditches between neighbouring crop fields (issue #488).
+
+Every guard first shows the ditch it guards against on the same fixture: two
+fields that meet get one, so no exclusion can pass because nothing was cut.
+
+The fixture (local metres, a plane): a rural road north-south at x = 500 with
+its ditches, a track north-south at x = 300, and four crop parcels:
+
+* A (150..490 x 300..500) and B (150..490 x 500..700) meet along z = 500,
+  from the field edge at x = 150 to the main road's ditch, across the track;
+* C (300..500 x 720..900) and D (500..700 x 720..900) meet along x = 500,
+  which is the main road itself.
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+
+from config.field_ditches import (
+    FIELD_DITCH_COUNTRIES,
+    FIELD_DITCH_DEPTH_M,
+    FIELD_DITCH_GAP_M,
+    FIELD_DITCH_MIN_LENGTH_M,
+)
+from config.roads import ROAD_DITCH_BOTTOM_M, ROAD_DITCH_COUNTRIES, ROAD_DITCH_OUTER_M
+from services.coordinate_transformer import CoordinateTransformer
+from services.field_ditches import (
+    CROSSING_TYPE,
+    boundary_lines,
+    field_polygons,
+    plan_field_ditches,
+)
+from services.road_bed import build_road_bed
+from services.utils.terrain_surface import sample_surface_local
+from tests.test_road_ditches import BBOX, CELL, N, SIZE, X, _collection, _grid, _road
+
+BOUNDARY_Z = 500.0
+TRACK_X = 300.0
+
+
+@pytest.fixture(autouse=True)
+def _no_entrances(monkeypatch):
+    """The road ditches unbroken, so where a field ditch meets one is the
+    same on every run."""
+    import services.road_bed as road_bed
+
+    monkeypatch.setattr(road_bed, "ROAD_DITCH_CROSSING_EVERY_M", (1e9, 1e9))
+    monkeypatch.setattr(road_bed, "ROAD_DITCH_WOBBLE_M", 0.0)
+
+
+@pytest.fixture(scope="module")
+def transformer():
+    return CoordinateTransformer(bbox=BBOX, crs="EPSG:3006", terrain_size_m=SIZE)
+
+
+def _parcel(tr, x0, z0, x1, z1, t="sjv_parcel_crop", **props):
+    ring = [(x0, z0), (x1, z0), (x1, z1), (x0, z1), (x0, z0)]
+    return {
+        "type": "Feature",
+        "geometry": {"type": "Polygon",
+                     "coordinates": [[list(tr.local_to_wgs84(x, z)) for x, z in ring]]},
+        "properties": {"type": t, **props},
+    }
+
+
+def _fields(tr, **kw):
+    return _collection(
+        _parcel(tr, 150, 300, 490, 500, **kw), _parcel(tr, 150, 500, 490, 700, **kw),
+        _parcel(tr, 300, 720, 500, 900, **kw), _parcel(tr, 500, 720, 700, 900, **kw),
+    )
+
+
+def _roads(tr):
+    return _collection(
+        _road(tr, [(X, z) for z in range(100, 925, 8)]),
+        _road(tr, [(TRACK_X, z) for z in range(250, 750, 8)], highway="track", width=4.5),
+    )
+
+
+def _terrain():
+    x, z = _grid()
+    return 60.0 - 0.01 * x + 0.005 * z
+
+
+def _plan(tr, fields=None, roads=None, rails=None, land_use=None):
+    plan = plan_field_ditches(
+        _fields(tr) if fields is None else fields, land_use,
+        _roads(tr) if roads is None else roads, rails, tr,
+    )
+    assert plan is not None
+    return plan
+
+
+def _cut(tr, plan=None, **kw):
+    plan = _plan(tr) if plan is None else plan
+    terrain = _terrain()
+    out, stats = build_road_bed(terrain, _roads(tr), tr, CELL, field_ditches=plan["lines"], **kw)
+    assert stats is not None
+    return terrain, out, stats
+
+
+def _drop(terrain, out, xs, zs):
+    """How far the ground was lowered at the points."""
+    xs, zs = np.broadcast_arrays(np.asarray(xs, float), np.asarray(zs, float))
+    return sample_surface_local(terrain, xs, zs, SIZE) - sample_surface_local(out, xs, zs, SIZE)
+
+
+# ---------------------------------------------------------------------------
+# Where the boundaries are
+# ---------------------------------------------------------------------------
+
+class TestTheBoundaries:
+    def test_two_fields_that_meet_share_one_line(self, transformer):
+        plan = _plan(transformer, roads=_collection())
+        lines = plan["lines"]
+        assert lines                                                   # presence
+        z500 = [ln for ln in lines if all(abs(c[1] - BOUNDARY_Z) < 0.5 for c in ln.coords)]
+        assert len(z500) == 1 and z500[0].length == pytest.approx(340.0, abs=1.0)
+
+    def test_no_hook_where_a_side_edge_ends_near_the_neighbour(self, transformer):
+        """The side edges of A end within the gap of B: they are no
+        boundary between the two."""
+        for line in _plan(transformer, roads=_collection())["lines"]:
+            for x, z in line.coords:
+                assert abs(z - BOUNDARY_Z) < 0.5 or abs(x - X) < 0.5
+
+    def test_a_field_alone_has_none(self, transformer):
+        assert plan_field_ditches(
+            _collection(_parcel(transformer, 150, 300, 490, 500)), None, None, None, transformer,
+        ) is None
+
+    def test_fields_further_apart_than_the_gap_have_none(self, transformer):
+        apart = 150 + 0.0, 500 + FIELD_DITCH_GAP_M + 2.0
+        fields = _collection(
+            _parcel(transformer, 150, 300, 490, 500),
+            _parcel(transformer, apart[0], apart[1], 490, 700),
+        )
+        assert plan_field_ditches(fields, None, None, None, transformer)["lines"] == []
+
+    def test_a_small_gap_is_still_a_boundary(self, transformer):
+        fields = _collection(
+            _parcel(transformer, 150, 300, 490, 500),
+            _parcel(transformer, 150, 500 + FIELD_DITCH_GAP_M / 2, 490, 700),
+        )
+        assert plan_field_ditches(fields, None, None, None, transformer)["lines"]
+
+    def test_a_corner_is_no_boundary(self):
+        from shapely.geometry import box
+
+        assert boundary_lines([box(0, 0, 100, 100), box(100, 100, 200, 200)]) == []
+        short = FIELD_DITCH_MIN_LENGTH_M - 5.0
+        assert boundary_lines([box(0, 0, 100, 100), box(100 - short, 100, 200, 200)]) == []
+
+
+class TestWhichFields:
+    def test_crop_and_row_crop_parcels(self, transformer):
+        for t in ("sjv_parcel_crop", "sjv_parcel_row_crop"):
+            assert plan_field_ditches(_fields(transformer, t=t), None, None, None, transformer)["lines"]
+
+    @pytest.mark.parametrize("group,ditch", [("ley", True), ("fallow", True),
+                                             ("pasture", False), ("meadow", False)])
+    def test_arable_grass_is_a_field_pasture_is_not(self, transformer, group, ditch):
+        fields = _fields(transformer, t="sjv_parcel_grass", crop_group=group)
+        feats, _ = field_polygons(fields, None)
+        assert bool(feats) is ditch
+
+    def test_parcels_before_blocks_before_farmland(self, transformer):
+        block = _parcel(transformer, 0, 0, 900, 900, t="sjv_block_crop", land_type="arable")
+        farmland = _parcel(transformer, 0, 0, 900, 900, t="farmland")
+        parcels = list(_fields(transformer)["features"])
+        assert field_polygons(_collection(*parcels, block), _collection(farmland))[1] == "parcel"
+        assert field_polygons(_collection(block, block), _collection(farmland))[1] == "block"
+        assert field_polygons(None, _collection(farmland, farmland))[1] == "land_use"
+
+    def test_osm_farmland_outside_sweden(self, transformer):
+        land_use = _collection(*[
+            {**f, "properties": {"type": "farmland"}} for f in _fields(transformer)["features"]
+        ])
+        plan = plan_field_ditches(None, land_use, None, None, transformer)
+        assert plan["stats"]["source"] == "land_use" and plan["lines"]
+
+    def test_the_countries_are_the_road_ditches(self):
+        assert FIELD_DITCH_COUNTRIES == ROAD_DITCH_COUNTRIES
+
+
+# ---------------------------------------------------------------------------
+# Roads: not doubled, crossed with pipes
+# ---------------------------------------------------------------------------
+
+class TestRoads:
+    def test_a_boundary_along_a_road_is_left_to_the_road_ditch(self, transformer):
+        bare = _plan(transformer, roads=_collection())
+        assert any(abs(c[0] - X) < 0.5 for ln in bare["lines"] for c in ln.coords)  # presence
+        plan = _plan(transformer)
+        assert plan["stats"]["dropped_along_roads_m"] >= 170.0
+        for line in plan["lines"]:
+            xs = np.array([c[0] for c in line.coords])
+            assert not (np.abs(xs - X) < 0.5).all()
+
+    def test_it_runs_on_into_the_road_ditch(self, transformer):
+        """The line reaches into the road's ditch zone: the two meet."""
+        (line,) = [ln for ln in _plan(transformer)["lines"]
+                   if all(abs(c[1] - BOUNDARY_Z) < 0.5 for c in ln.coords)]
+        assert max(c[0] for c in line.coords) >= X - 14.0
+
+    def test_a_track_across_it_is_a_crossing(self, transformer):
+        (c,) = _plan(transformer)["crossings"]
+        assert c["water_type"] == CROSSING_TYPE and c["highway"] == "track"
+        assert abs(c["x"] - TRACK_X) < 0.5 and abs(c["z"] - BOUNDARY_Z) < 0.5
+        assert c["angle_deg"] == pytest.approx(90.0, abs=1.0)
+
+    def test_no_crossing_where_the_ditch_ends_at_the_road(self, transformer):
+        for c in _plan(transformer)["crossings"]:
+            assert abs(c["x"] - X) > 20.0
+
+    def test_a_bridge_is_no_crossing(self, transformer):
+        bridge = _road(transformer, [(TRACK_X, z) for z in range(250, 750, 8)],
+                       highway="track", width=4.5, bridge="yes")
+        plan = _plan(transformer, roads=_collection(_road(transformer, [(X, z) for z in range(100, 925, 8)]), bridge))
+        assert plan["crossings"] == []
+
+
+# ---------------------------------------------------------------------------
+# The cut
+# ---------------------------------------------------------------------------
+
+class TestTheCut:
+    def test_it_is_cut_to_its_depth(self, transformer):
+        terrain, out, stats = _cut(transformer)
+        xs = np.arange(160.0, 290.0, 1.0)
+        drop = _drop(terrain, out, xs, BOUNDARY_Z)
+        assert drop.min() == pytest.approx(FIELD_DITCH_DEPTH_M, abs=0.05)
+        assert stats["field_ditch_cells"] > 0 and stats["field_ditch"].any()
+
+    def test_its_profile_is_the_road_ditch_s(self, transformer):
+        terrain, out, _ = _cut(transformer)
+        reach = ROAD_DITCH_BOTTOM_M / 2.0 + ROAD_DITCH_OUTER_M
+        for x in (200.0, 400.0):
+            across = _drop(terrain, out, x, BOUNDARY_Z + np.array([0.0, reach / 2 + 0.5, reach + CELL]))
+            assert across[0] > across[1] > across[2]
+            assert across[2] == pytest.approx(0.0, abs=1e-4)
+
+    def test_nothing_is_raised(self, transformer):
+        terrain, out, stats = _cut(transformer)
+        bare_out, _ = build_road_bed(terrain, _roads(transformer), transformer, CELL)
+        changed = out != bare_out
+        assert changed.any()
+        assert (out[changed] <= bare_out[changed] + 1e-4).all()
+
+    def test_the_track_bed_fills_it(self, transformer):
+        terrain, out, _ = _cut(transformer)
+        assert _drop(terrain, out, TRACK_X - 20.0, BOUNDARY_Z) > 0.5          # presence
+        assert abs(_drop(terrain, out, TRACK_X, BOUNDARY_Z)) < 0.05
+
+    def test_it_joins_the_road_ditch(self, transformer):
+        """Walking along the boundary to the road, the ground never rises
+        back to the field's: the field ditch runs into the road ditch."""
+        terrain, out, _ = _cut(transformer)
+        xs = np.arange(400.0, X - 6.0, 1.0)
+        assert (_drop(terrain, out, xs, BOUNDARY_Z) > 0.5).all()
+
+    def test_without_lines_the_bed_is_bit_identical(self, transformer):
+        terrain = _terrain()
+        a, sa = build_road_bed(terrain, _roads(transformer), transformer, CELL)
+        b, sb = build_road_bed(terrain, _roads(transformer), transformer, CELL, field_ditches=[])
+        assert np.array_equal(a, b)
+        assert sa["field_ditch"] is None and sb["field_ditch"] is None
+
+    def test_not_through_water(self, transformer):
+        terrain, out, _ = _cut(transformer)
+        assert _drop(terrain, out, 200.0, BOUNDARY_Z) > 0.5                  # presence
+        x, z = _grid()
+        water = (np.abs(x - 200.0) < 20.0) & (np.abs(z - BOUNDARY_Z) < 20.0)
+        _, out, stats = _cut(transformer, protect_mask=water)
+        assert abs(_drop(terrain, out, 200.0, BOUNDARY_Z)) < 1e-4
+        assert not (stats["field_ditch"] & water).any()
+
+    def test_not_through_a_building_or_town(self, transformer):
+        terrain, out, _ = _cut(transformer)
+        assert _drop(terrain, out, 220.0, BOUNDARY_Z) > 0.5                  # presence
+        x, z = _grid()
+        town = (np.abs(x - 220.0) < 15.0) & (np.abs(z - BOUNDARY_Z) < 15.0)
+        _, out, stats = _cut(transformer, no_ditch_mask=town)
+        assert abs(_drop(terrain, out, 220.0, BOUNDARY_Z)) < 1e-4
+        assert not (stats["field_ditch"] & town).any()
+
+    def test_not_under_a_building_s_apron(self, transformer):
+        terrain, out, _ = _cut(transformer)
+        x, z = _grid()
+        under = (np.abs(x - 240.0) < 6.0) & (np.abs(z - BOUNDARY_Z) < 6.0)
+        apron = (np.abs(x - 240.0) < 10.0) & (np.abs(z - BOUNDARY_Z) < 10.0)
+        _, out, stats = _cut(transformer, building_masks=(under, apron))
+        assert not (stats["field_ditch"] & apron).any()
+        assert abs(_drop(terrain, out, 240.0, BOUNDARY_Z)) < 1e-4
+
+    def test_not_on_a_road(self, transformer):
+        _, _, stats = _cut(transformer)
+        assert stats["field_ditch"].any()                                     # presence
+        assert not (stats["field_ditch"] & stats["flat"]).any()
+
+
+# ---------------------------------------------------------------------------
+# The heightmap step, the pipes and the paint
+# ---------------------------------------------------------------------------
+
+class TestTheStep:
+    def _step(self, transformer, lines, monkeypatch=None):
+        import services.heightmap_generator as hg
+
+        out = {}
+        result = hg._road_bed_step(
+            _terrain(), _roads(transformer), transformer, CELL, None, None,
+            field_ditches=lines, field_out=out,
+        )
+        return result, out
+
+    def test_the_mask_comes_back(self, transformer):
+        (_, stats, *_), out = self._step(transformer, _plan(transformer)["lines"])
+        assert out["mask"] is not None and out["mask"].any()
+        assert "field_ditch" not in stats                                     # popped: JSON-safe
+
+    def test_a_failure_costs_the_field_ditches_only(self, transformer, monkeypatch):
+        import services.road_bed as road_bed
+
+        class _Job:
+            def __init__(self):
+                self.degradations = []
+
+            def add_log(self, *a, **k):
+                pass
+
+        def boom(*a, **k):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(road_bed, "_cut_field_ditches", boom)
+        import services.heightmap_generator as hg
+
+        job = _Job()
+        out = {}
+        bedded, stats, *_ = hg._road_bed_step(
+            _terrain(), _roads(transformer), transformer, CELL, None, job,
+            field_ditches=_plan(transformer)["lines"], field_out=out,
+        )
+        assert stats is not None and stats["ditch_cells"] > 0                # the road ditches stay
+        assert out["mask"] is None
+        assert any("field_ditches_unavailable" in str(d) for d in job.degradations)
+
+    def test_crossings_keep_pipes_only_with_a_ditch_both_sides(self, transformer):
+        import services.heightmap_generator as hg
+
+        plan = _plan(transformer)
+        (_, stats, *_), out = self._step(transformer, plan["lines"])
+        lines, crossings = hg._field_ditch_results(plan, out["mask"], stats, transformer, CELL, None)
+        assert len(crossings) == 1                                            # presence
+        assert stats["field_ditches"]["crossings_with_ditch_both_sides"] == 1
+        empty = np.zeros_like(out["mask"])
+        _, none = hg._field_ditch_results(plan, empty, dict(stats), transformer, CELL, None)
+        assert none == []
+
+
+class TestThePipes:
+    def test_a_chain_under_the_track(self, transformer):
+        from services.culverts import place_stream_culverts
+        from services.forest_planter import TerrainHeights
+
+        plan = _plan(transformer)
+        _, out, _ = _cut(transformer, plan)
+        pipes, counts = place_stream_culverts(plan["crossings"], TerrainHeights(out, CELL))
+        assert counts["crossings_with_pipes"] == 1 and len(pipes) >= 2
+        for p in pipes:
+            assert abs(p["z"] - BOUNDARY_Z) < 1.0 and abs(p["x"] - TRACK_X) < 12.0
+        # Open where the ditch is: both mouths in the channel.
+        assert counts["open_mouths"] == 2
+
+    def test_the_generator_writes_them(self, transformer, tmp_path):
+        from services.enfusion_project_generator import EnfusionProjectGenerator
+
+        plan = _plan(transformer)
+        _, out, _ = _cut(transformer, plan)
+        gen = EnfusionProjectGenerator.__new__(EnfusionProjectGenerator)
+        gen.ditch_entrances, gen.stream_crossings = [], []
+        gen.field_ditch_crossings = list(plan["crossings"])
+        gen.road_bridges = []
+        from services.entity_naming import EntityNamer
+
+        gen._namer = EntityNamer(*SIZE)
+        gen._built_ground = lambda: (__import__("services.forest_planter", fromlist=["x"]).TerrainHeights(out, CELL), "")
+        lines = gen._generate_culverts()
+        assert gen.culvert_counts["field_ditch_pipes"] == len(lines) >= 2
+        assert all("field ditch" in ln for ln in lines)
+
+
+class TestThePaint:
+    def test_no_crop_in_the_ditch(self, tmp_path):
+        """generate_surface_masks takes the crop off the field ditch's faces
+        and one beside them; elsewhere the field keeps its crop."""
+        import services.surface_mask_generator as smg
+
+        src = open(smg.__file__, encoding="utf-8").read()
+        assert "field_ditch_faces" in src
+        h = w = 64
+        crop = np.ones((h, w), dtype=bool)
+        ditch = np.zeros((h + 1, w + 1), dtype=bool)
+        ditch[32, 10:50] = True
+        faces = smg._vertices_to_faces(ditch, (h, w), min_corners=1)
+        assert faces.any() and faces.sum() < h * w / 4

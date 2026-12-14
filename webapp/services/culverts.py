@@ -206,6 +206,14 @@ def place_stream_culverts(crossings, heights) -> tuple[list[dict], dict]:
         # Against the mean of the banks: on a hillside the bank below the
         # stream may lie lower than its bed.
         is_open = mouth[:, 0] <= mouth[:, 1:].mean(axis=1) - STREAM_CULVERT_CHANNEL_M
+        below = crossing.get("mouth_below_road_m")
+        if below is not None:
+            # A ditch between fields (#488) ends in the road's own ditches,
+            # which run along the banks: its mouth is open where it lies in
+            # a ditch below the road, as an entrance's pipe (#334).
+            road_y = heights.at(np.array([x0]), np.array([z0]))[0]
+            if np.isfinite(road_y):
+                is_open = mouth[:, 0] <= road_y - float(below)
         counts["open_mouths"] += int(is_open.sum())
         counts["buried_ends"] += int((~is_open).sum())
         at_end = np.where(is_open, mouth[:, 0] - ROAD_CULVERT_SINK_M, mouth[:, 0] - cover)

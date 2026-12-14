@@ -986,6 +986,104 @@ def _cut_ditches(work, pieces, lines_of, keep, apron, allowed, size, cell_size_m
     return owner, cut, crossing, len(members)
 
 
+def _cut_field_ditches(work, lines, keep, apron, allowed, size, cell_size_m, touched):
+    """Cut a ditch along each of ``lines`` (#488, ``field_ditches``: shapely
+    LineStrings in local terrain metres) into ``work``, after the road ditches
+    and before any bed, so a bed laid afterwards fills it where a road
+    crosses it, and it meets a road ditch by the lower of the two.
+
+    The profile across is the road ditch's, centred on the line: a bottom
+    ``ROAD_DITCH_BOTTOM_M`` wide, ``FIELD_DITCH_DEPTH_M`` below the natural
+    ground smoothed along the line (``FIELD_DITCH_SMOOTH_M``), and a slope of
+    ``ROAD_DITCH_OUTER_M`` up to the ground at each side. Nothing is ever
+    raised. Water and its feather (``keep``), a building's apron, urban land
+    and the ground near buildings (``allowed``, which fades it out over
+    ``ROAD_DITCH_FADE_M``) take the depth away, in proportion, as they do
+    from a road ditch.
+
+    Returns the cells cut at least ``ROAD_DITCH_MIN_CUT_M`` (``None``
+    without a line).
+    """
+    from config.field_ditches import (
+        FIELD_DITCH_DEPTH_M, FIELD_DITCH_SMOOTH_M, FIELD_DITCH_STATION_M,
+    )
+
+    shape = work.shape
+    rows, cols = shape
+    width_m, depth_m = size
+    sx, sz, low = [], [], []
+    for line in lines or []:
+        length = float(line.length)
+        if length <= 0.0:
+            continue
+        n = max(2, int(math.ceil(length / FIELD_DITCH_STATION_M)) + 1)
+        along = np.linspace(0.0, length, n)
+        pts = np.array([line.interpolate(a).coords[0] for a in along], dtype=np.float64)
+        ground = sample_surface_local(work, pts[:, 0], pts[:, 1], size)
+        ok = np.isfinite(ground)
+        if not ok.any():
+            continue
+        ground = np.where(ok, ground, np.nanmean(ground[ok]))
+        step = length / (n - 1)
+        ground = ndimage.gaussian_filter1d(ground, FIELD_DITCH_SMOOTH_M / step, mode="nearest")
+        sx.append(pts[:, 0])
+        sz.append(pts[:, 1])
+        low.append(ground - FIELD_DITCH_DEPTH_M)
+    if not sx:
+        return None
+    sx, sz, low = np.concatenate(sx), np.concatenate(sz), np.concatenate(low)
+    floor, wall = ROAD_DITCH_BOTTOM_M / 2.0, ROAD_DITCH_OUTER_M
+    reach = floor + wall
+    # The cells near a station, then each one's distance to the nearest.
+    near = np.zeros(shape, dtype=bool)
+    col = np.rint(sx / width_m * (cols - 1)).astype(np.int64)
+    row = np.rint((rows - 1) - sz / depth_m * (rows - 1)).astype(np.int64)
+    inside = (col >= 0) & (col < cols) & (row >= 0) & (row < rows)
+    near[row[inside], col[inside]] = True
+    near = ndimage.binary_dilation(near, iterations=int(math.ceil(reach / cell_size_m)) + 1)
+    if keep is not None:
+        near &= keep > 0
+    if allowed is not None:
+        near &= allowed > 0
+    if apron is not None:
+        near &= ~apron
+    cut = np.zeros(shape, dtype=bool)
+    if not near.any():
+        return cut
+    tree = cKDTree(np.column_stack([sx, sz]))
+    for top in range(0, rows, _BAND_ROWS):
+        band = slice(top, min(top + _BAND_ROWS, rows))
+        rr, cc = np.nonzero(near[band])
+        if not rr.size:
+            continue
+        rr += top
+        points = np.column_stack([
+            cc * (width_m / (cols - 1)),
+            ((rows - 1) - rr) * (depth_m / (rows - 1)),
+        ])
+        dist, station = tree.query(points, distance_upper_bound=reach, workers=-1)
+        hit = np.isfinite(dist)
+        if not hit.any():
+            continue
+        rr, cc, station, dist = rr[hit], cc[hit], station[hit], dist[hit]
+        ground = work[rr, cc].astype(np.float64)
+        bottom = low[station]
+        target = np.where(dist <= floor, bottom, bottom + (ground - bottom) * ((dist - floor) / wall))
+        target = np.minimum(target, ground)
+        depth = np.ones(len(rr))
+        if keep is not None:
+            depth *= keep[rr, cc]
+        if allowed is not None:
+            depth *= allowed[rr, cc]
+        final = ground + (target - ground) * depth
+        dug = final < ground
+        rr, cc, final, ground = rr[dug], cc[dug], final[dug], ground[dug]
+        work[rr, cc] = final.astype(np.float32)
+        touched[rr, cc] = True
+        cut[rr, cc] = (ground - final) >= ROAD_DITCH_MIN_CUT_M
+    return cut
+
+
 def _keep_off(protect_mask, cell_size_m) -> Optional[np.ndarray]:
     """How much of the bed each cell takes near water: 0 on the water and
     ``ROAD_BED_WATER_FEATHER_M`` round it, fading in over two more cells,
@@ -1186,6 +1284,7 @@ def build_road_bed(
     no_ditch_mask: Optional[np.ndarray] = None,
     open_mask: Optional[np.ndarray] = None,
     bridges: Optional[list] = None,
+    field_ditches: Optional[list] = None,
 ) -> tuple[np.ndarray, Optional[dict]]:
     """Level the ground under the roads of ``road_features``.
 
@@ -1222,6 +1321,12 @@ def build_road_bed(
             arrive at them, after the junctions are joined, and those roads
             are held on the deck's line under its overhang, so the bed meets
             the deck. ``stats["bridges"]`` holds the numbers.
+        field_ditches: the ditches between crop fields (#488,
+            ``field_ditches.plan_field_ditches``' ``lines``), cut after the
+            road ditches and before any bed (``_cut_field_ditches``), kept
+            off water, buildings and urban land as a road ditch is
+            (``no_ditch_mask``). ``stats["field_ditch"]`` is the cells cut
+            and not filled again by a bed, to pop like ``ditch``.
 
     Returns ``(elevation, stats)``. ``stats`` is ``None`` when there was
     nothing to do, and then ``elevation`` is the array that was passed in.
@@ -1299,10 +1404,20 @@ def build_road_bed(
     # --- 2a. ditches, before any bed, so that every bed fills them ---------
     owner = cut = crossing = None
     ditch_roads = 0
+    allowed = (
+        _ditch_allowance(no_ditch_mask, shape, cell_size_m)
+        if field_ditches or any(piece.ditch for piece in pieces) else None
+    )
     if any(piece.ditch for piece in pieces):
         owner, cut, crossing, ditch_roads = _cut_ditches(
-            work, pieces, lines_of, keep, apron,
-            _ditch_allowance(no_ditch_mask, shape, cell_size_m),
+            work, pieces, lines_of, keep, apron, allowed,
+            size, cell_size_m, touched,
+        )
+    # --- 2b. ditches between fields (#488), after the road ditches ---------
+    field_cut = None
+    if field_ditches:
+        field_cut = _cut_field_ditches(
+            work, field_ditches, keep, apron, allowed,
             size, cell_size_m, touched,
         )
     tiers: dict[tuple[int, bool, float], list[_Piece]] = {}
@@ -1450,11 +1565,20 @@ def build_road_bed(
         "street_flat": street_flat,
         "ditch": None,
         "entrances": [],
+        "field_ditch_cells": 0,
+        "field_ditch": None,
     }
     if rail_cells is not None:
         stats["rail"] = _rail_stats(
             [p for p in pieces if p.rail], roads, rail_cells, elevation, result,
         )
+    if field_cut is not None:
+        # #488: as the road ditches, less what a bed was laid over.
+        field = field_cut & ~flat
+        if rail_cells is not None:
+            field &= ~rail_cells["touched"]
+        stats["field_ditch_cells"] = int(field.sum())
+        stats["field_ditch"] = field
     if cut is not None:
         # A ditch a crossing road's bed was laid over is no ditch any more.
         ditch = cut & ~flat

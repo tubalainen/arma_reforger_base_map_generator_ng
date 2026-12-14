@@ -252,6 +252,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
         tree_features: Optional[dict] = None,
         land_use_features: Optional[dict] = None,
         stream_crossings=None,
+        field_ditch_crossings=None,
+        field_ditch_lines=None,
         rail_features: Optional[dict] = None,
         rail_track: bool = False,
         apron_features: Optional[dict] = None,
@@ -331,6 +333,11 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
         # (stream_crossings.find_stream_crossings records); a pipe goes
         # under each.
         self.stream_crossings = list(stream_crossings or [])
+        # #488: where a ditch between two fields passes under a road (the
+        # same records, ``field_ditches.plan_field_ditches``), and the
+        # ditches' lines (shapely, local metres).
+        self.field_ditch_crossings = list(field_ditch_crossings or [])
+        self.field_ditch_lines = list(field_ditch_lines or [])
         # #355: the railways on the terrain (WGS84, osm_service "railways"),
         # or None. Trees, scrub and hedges keep off their beds.
         self.rail_features = rail_features
@@ -2065,7 +2072,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
         self.culvert_count = 0
         self.culvert_counts = {}
         self.culverts_failed = False
-        if not self.ditch_entrances and not self.stream_crossings:
+        if not self.ditch_entrances and not self.stream_crossings and not self.field_ditch_crossings:
             return []
         try:
             from services.culverts import place_culverts, place_stream_culverts
@@ -2079,6 +2086,12 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
                 self.stream_crossings, heights,
             )
             counts.update(stream_counts)
+            # #488: and under the roads a ditch between fields passes under.
+            field_pipes, field_counts = place_stream_culverts(
+                self.field_ditch_crossings, heights,
+            )
+            counts["field_ditch_crossings"] = field_counts["crossings"]
+            counts["field_ditch_pipes"] = field_counts["stream_pipes"]
             if self.road_bridges:
                 # #375: no pipe under a bridge deck (a ditch beside an
                 # approach under the deck's overhang, a chain running in).
@@ -2088,12 +2101,15 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
                 kept = [p for p in stream_pipes if not under_a_deck(self.road_bridges, p["x"], p["z"])]
                 counts["stream_pipes"] -= len(stream_pipes) - len(kept)
                 stream_pipes = kept
+                kept = [p for p in field_pipes if not under_a_deck(self.road_bridges, p["x"], p["z"])]
+                counts["field_ditch_pipes"] -= len(field_pipes) - len(kept)
+                field_pipes = kept
             # #480: no shrub line at a pipe's end.
-            self._culvert_xz = [(p["x"], p["z"]) for p in pipes + stream_pipes]
+            self._culvert_xz = [(p["x"], p["z"]) for p in pipes + stream_pipes + field_pipes]
             out = []
             for pipe, what in [(p, "a ditch entrance") for p in pipes] + [
                 (p, "a road over a stream") for p in stream_pipes
-            ]:
+            ] + [(p, "a road over a field ditch") for p in field_pipes]:
                 name = self._namer.make_name(
                     "Culvert", properties={}, x_local=pipe["x"], z_local=pipe["z"],
                 )
@@ -2118,7 +2134,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
             f"{counts['entrances']} ditch entrance(s); {counts['no_ditch']} had "
             f"no ditch to drain, {counts['off_terrain']} were off the terrain; "
             f"{counts['stream_pipes']} pipe(s) under {counts['crossings']} road(s) "
-            f"over a stream"
+            f"over a stream; {counts['field_ditch_pipes']} under "
+            f"{counts['field_ditch_crossings']} road(s) over a field ditch"
         )
         return out
 
