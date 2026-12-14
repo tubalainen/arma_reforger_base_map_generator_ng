@@ -515,34 +515,39 @@ class TestThePipeline:
 class TestTheShrubs:
     """test_forest_planter's map (a 6 m road along z = 1000, x 700..1300):
     two crop fields north of it, one over the other, with a ditch between
-    them along z = 1050 (x 720..940). The ditch's shrubs are the ones a run
-    with the ditch has and the same run without it has not."""
+    them along z = 1050 (x 720..1280), its cut in the ditch mask as the
+    heightmap step returns it. The ditch's shrubs are the ones a run with the
+    ditch has and the same run without it has not."""
 
     DITCH_Z = 1050.0
+    CUT_M = 3.5       # how far from its line the cut reaches (the 4 m wall's last centimetres are not cut)
 
-    def _run(self, tmp_path, lines, name):
-        from shapely.geometry import LineString  # noqa: F401
+    def _run(self, tmp_path, lines, name, *, kind="sjv_parcel_crop", group=None, mask=True, road=None):
         import tests.test_forest_planter as T
         from tests.test_shrub_lines import _lines
 
+        props = {"type": kind, **({"crop_group": group} if group else {})}
         fields = T._collection(
-            T._poly(T._ring(0.70, 1.01, 0.96, 1.05), type="sjv_parcel_crop"),
-            T._poly(T._ring(0.70, 1.05, 0.96, 1.09), type="sjv_parcel_crop"),
+            T._poly(T._ring(0.70, 1.01, 1.30, 1.05), **props),
+            T._poly(T._ring(0.70, 1.05, 1.30, 1.09), **props),
         )
+        cut = None
+        if lines and mask:
+            cut = T._bed(720.0, self.DITCH_Z - self.CUT_M, 1280.0, self.DITCH_Z + self.CUT_M)
         gen, layers = T._generate(tmp_path, name=name, forest=[], shrub_lines=True, fields=fields,
-                                  field_ditch_lines=lines)
+                                  field_ditch_lines=lines, ditch_mask=cut, field_ditch_mask=cut,
+                                  road=road)
         return gen, _lines(layers["vegetation"])
+
+    @staticmethod
+    def _along():
+        from shapely.geometry import LineString
+        return [LineString([(720.0, TestTheShrubs.DITCH_Z), (1280.0, TestTheShrubs.DITCH_Z)])]
 
     @pytest.fixture(scope="class")
     def runs(self, tmp_path_factory):
-        from shapely.geometry import LineString
-
         tmp = tmp_path_factory.mktemp("fdshrubs")
-        along = LineString([(720.0, self.DITCH_Z), (940.0, self.DITCH_Z)])
-        across = LineString([(1150.0, 960.0), (1150.0, 1040.0)])   # over the road
-        base = self._run(tmp, None, "base")
-        ditched = self._run(tmp, [along, across], "ditched")
-        return base, ditched
+        return self._run(tmp, None, "base"), self._run(tmp, self._along(), "ditched")
 
     @staticmethod
     def _new(runs):
@@ -553,26 +558,63 @@ class TestTheShrubs:
     def test_presence_on_both_sides(self, runs):
         gen, new = self._new(runs)
         assert gen.shrub_line_counts["field_ditches"] > 0
-        on = (new[:, 0] > 720) & (new[:, 0] < 940) & (np.abs(new[:, 2] - self.DITCH_Z) < 10)
+        on = (new[:, 0] > 720) & (new[:, 0] < 1280) & (np.abs(new[:, 2] - self.DITCH_Z) < 10)
         assert (new[on, 2] > self.DITCH_Z).sum() >= 2 and (new[on, 2] < self.DITCH_Z).sum() >= 2
+
+    def test_its_own_cut_does_not_push_it_off_the_verge(self, runs, tmp_path):
+        # The ditch's cut is in the mask the planter keeps off (road ditches,
+        # water): it must not take the verge's first metres from the line.
+        _, (gen, _) = runs
+        free, _ = self._run(tmp_path, self._along(), "nomask", mask=False)
+        assert gen.shrub_line_counts["field_ditches"] >= 0.8 * free.shrub_line_counts["field_ditches"] > 5
+
+    def test_a_road_ditch_still_keeps_it_off(self, tmp_path):
+        # The same ground as a road's ditch (in the ditch mask, not the field
+        # ditches'): no shrub of the line on it.
+        import tests.test_forest_planter as T
+        from tests.test_shrub_lines import _lines
+
+        cut = T._bed(720.0, self.DITCH_Z - 8.0, 1280.0, self.DITCH_Z + 8.0)
+        fields = T._collection(T._poly(T._ring(0.70, 1.01, 1.30, 1.09), type="sjv_parcel_crop"))
+        gen, layers = T._generate(tmp_path, forest=[], shrub_lines=True, fields=fields,
+                                  field_ditch_lines=self._along(), ditch_mask=cut, field_ditch_mask=None)
+        new = _lines(layers["vegetation"])
+        assert not ((np.abs(new[:, 2] - self.DITCH_Z) < 7.0) & (new[:, 0] > 722) & (new[:, 0] < 1278)).any()
 
     def test_on_the_verge_never_in_the_ditch_nor_the_crop(self, runs):
         from config.field_ditches import FIELD_DITCH_VERGE_M
         from config.roads import ROAD_DITCH_BOTTOM_M, ROAD_DITCH_OUTER_M
 
         _, new = self._new(runs)
-        on = (new[:, 0] > 715) & (new[:, 0] < 945) & (np.abs(new[:, 2] - self.DITCH_Z) < 20)
+        on = (new[:, 0] > 715) & (new[:, 0] < 1285) & (np.abs(new[:, 2] - self.DITCH_Z) < 20)
         d = np.abs(new[on, 2] - self.DITCH_Z)
         top = ROAD_DITCH_BOTTOM_M / 2.0 + ROAD_DITCH_OUTER_M
         assert d.size and (d >= top).all() and (d <= top + FIELD_DITCH_VERGE_M + 0.01).all()
 
-    def test_none_on_the_road_it_crosses(self, runs):
+    def test_a_ditch_between_two_leys_gets_its_line(self, tmp_path):
+        # A ley is mown to its edge (#480), but not the ditch's verge.
+        gen, _ = self._run(tmp_path, self._along(), "ley", kind="sjv_parcel_grass", group="ley")
+        assert gen.shrub_line_counts["field_ditches"] > 5
+
+    @pytest.mark.parametrize("track", [False, True])
+    def test_a_gap_where_it_crosses_a_road_or_track(self, tmp_path, track):
+        # 19 ditches across the road (or a 4.5 m track in its place): shrubs
+        # beside it, none on it or its shoulder.
+        from shapely.geometry import LineString
         import tests.test_forest_planter as T
 
-        _, new = self._new(runs)
-        near = np.abs(new[:, 0] - 1150.0) < 10
-        # the road's own ground (its half width and bed margin) stays clear
-        assert not (near & (np.abs(new[:, 2] - T.ROAD_Z) < T.ROAD_WIDTH / 2 + 2.0)).any()
+        road, half = None, T.ROAD_WIDTH / 2
+        if track:
+            road = {**T._road(), "highway_type": "track", "surface": "unpaved", "width_m": 4.5,
+                    "enfusion_prefab": "RG_Road_Dirt_Forest_01"}
+            half = 4.5 / 2
+        lines = [LineString([(x, 940.0), (x, 1060.0)]) for x in np.arange(730.0, 1280.0, 30.0)]
+        base = self._run(tmp_path, None, "b", road=road, mask=False)
+        ditched = self._run(tmp_path, lines, "d", road=road, mask=False)
+        _, new = self._new((base, ditched))
+        d = np.abs(new[:, 2] - T.ROAD_Z)
+        assert ((d > half + 2.0) & (d < half + 15.0)).sum() >= 5                # presence beside it
+        assert not (d < half + 1.5).any()
 
     def test_a_house_by_the_ditch_keeps_its_garden(self, tmp_path, monkeypatch):
         # A house 10 m north of the ditch's middle: its garden (#480's 15 m

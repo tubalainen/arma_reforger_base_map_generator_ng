@@ -254,6 +254,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
         stream_crossings=None,
         field_ditch_crossings=None,
         field_ditch_lines=None,
+        field_ditch_mask=None,
         rail_features: Optional[dict] = None,
         rail_track: bool = False,
         apron_features: Optional[dict] = None,
@@ -335,9 +336,11 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
         self.stream_crossings = list(stream_crossings or [])
         # #488: where a ditch between two fields passes under a road (the
         # same records, ``field_ditches.plan_field_ditches``), and the
-        # ditches' lines (shapely, local metres).
+        # ditches' lines (shapely, local metres) and the cells they cut (a
+        # vertex mask like ``ditch_mask``, which holds them too).
         self.field_ditch_crossings = list(field_ditch_crossings or [])
         self.field_ditch_lines = list(field_ditch_lines or [])
+        self.field_ditch_mask = field_ditch_mask
         # #355: the railways on the terrain (WGS84, osm_service "railways"),
         # or None. Trees, scrub and hedges keep off their beds.
         self.rail_features = rail_features

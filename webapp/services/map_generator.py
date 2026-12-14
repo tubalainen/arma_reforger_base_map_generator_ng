@@ -2989,6 +2989,7 @@ async def _run_pipeline(job: MapGenerationJob):
             stream_crossings=heightmap_result.get("_stream_crossings"),
             field_ditch_crossings=heightmap_result.get("_field_ditch_crossings"),
             field_ditch_lines=heightmap_result.get("_field_ditch_lines"),
+            field_ditch_mask=heightmap_result.get("_field_ditch_mask"),
             rail_features=road_osm_data.get("railways"),
             rail_track=rail_track,
             apron_features=osm_data.get("aprons"),

@@ -330,8 +330,35 @@ class ShrubLinePlanting:
         # it stands only beside a crop field, which the caller checks.
         self._shrub_strip_ground = (ground(lines_clear, no_crops + mown),
                                     shapely.union_all(crops) if crops else None)
+        # #488: the hedgerow beside a ditch between two fields. Its 3 m verge
+        # is crop-free in the surface masks and unmown (a ley's too), though
+        # inside both fields' outlines: everything but the crop and the ley
+        # stays closed. It keeps off water and the road ditches, not its own
+        # ditch: the line starts at that ditch's top, and the planter's mask
+        # reaches a cell past what it flags.
+        import dataclasses
+        self._shrub_ditch_ground = dataclasses.replace(
+            ground(lines_clear, no_crops), keep_off=self._field_ditch_keep_off(water_beds))
         return (ground(lines_clear, closed + mown), ground(poles_clear, closed + mown),
                 ground(lines_clear, closed))
+
+    def _field_ditch_keep_off(self, water_beds):
+        """``water_beds`` without the cells the field ditches cut (#488)."""
+        if getattr(self, "field_ditch_mask", None) is None:
+            return water_beds
+        own = self._terrain_mask(self.field_ditch_mask, "Field-ditch")
+        if own is None or not own.any():
+            return water_beds
+        from services.forest_planter import GroundMask
+
+        beds = self._terrain_mask(getattr(self, "water_bed_mask", None), "Water-bed")
+        ditches = self._terrain_mask(getattr(self, "ditch_mask", None), "Ditch")
+        mask = None if ditches is None else (ditches & ~own)
+        if beds is not None:
+            mask = beds if mask is None else (mask | beds)
+        if mask is None or not mask.any():
+            return None
+        return GroundMask(mask, self.cell_size)
 
     # --- planting and writing ---------------------------------------------
 
@@ -417,12 +444,10 @@ class ShrubLinePlanting:
 
             profile = EdgeProfile(bands=FIELD_DITCH_SHRUB_BANDS, grain_m=FIELD_DITCH_SHRUB_GRAIN_M,
                                   gap_share=FIELD_DITCH_SHRUB_GAP_SHARE)
-            # #488: the grass verge beside a ditch between two crop fields is
-            # crop-free in the surface masks but inside both fields' outlines,
-            # so the ground is the #430 strip's (all closed but the crop): a
-            # road or track the ditch meets keeps its clear ground, a pipe end
-            # its ring (``_culvert_xz``), a house its garden.
-            ditch_ground = strip_ground if strip_ground is not None else lines_ground
+            # #488: the ground is _shrub_line_ground's for these lines: a road
+            # or track the ditch meets keeps its clear ground, a pipe end its
+            # ring (``_culvert_xz``), a house its garden.
+            ditch_ground = getattr(self, "_shrub_ditch_ground", None) or lines_ground
             step("field_ditches", lambda: plant_lines(
                 field_ditches, profile, FIELD_DITCH_SPECIES, heights, seed("field ditches"),
                 ditch_ground), FIELD_DITCH_SPECIES)
