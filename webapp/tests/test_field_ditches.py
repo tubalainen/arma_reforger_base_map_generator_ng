@@ -395,6 +395,8 @@ class TestThePipes:
         lines = gen._generate_culverts()
         assert gen.culvert_counts["field_ditch_pipes"] == len(lines) >= 2
         assert all("field ditch" in ln for ln in lines)
+        # #480's shrub lines keep a clear ring round every pipe end: these too.
+        assert len(gen._culvert_xz) == len(lines)
 
 
 class TestThePaint:
@@ -504,3 +506,109 @@ class TestThePipeline:
     def test_no_fields_no_ditches(self, pipeline):
         bare = pipeline["se_bare"]
         assert bare["_field_ditch_mask"] is None and bare["_field_ditch_crossings"] == []
+
+
+# ---------------------------------------------------------------------------
+# The hedgerow along the ditch (#480's planner)
+# ---------------------------------------------------------------------------
+
+class TestTheShrubs:
+    """test_forest_planter's map (a 6 m road along z = 1000, x 700..1300):
+    two crop fields north of it, one over the other, with a ditch between
+    them along z = 1050 (x 720..940). The ditch's shrubs are the ones a run
+    with the ditch has and the same run without it has not."""
+
+    DITCH_Z = 1050.0
+
+    def _run(self, tmp_path, lines, name):
+        from shapely.geometry import LineString  # noqa: F401
+        import tests.test_forest_planter as T
+        from tests.test_shrub_lines import _lines
+
+        fields = T._collection(
+            T._poly(T._ring(0.70, 1.01, 0.96, 1.05), type="sjv_parcel_crop"),
+            T._poly(T._ring(0.70, 1.05, 0.96, 1.09), type="sjv_parcel_crop"),
+        )
+        gen, layers = T._generate(tmp_path, name=name, forest=[], shrub_lines=True, fields=fields,
+                                  field_ditch_lines=lines)
+        return gen, _lines(layers["vegetation"])
+
+    @pytest.fixture(scope="class")
+    def runs(self, tmp_path_factory):
+        from shapely.geometry import LineString
+
+        tmp = tmp_path_factory.mktemp("fdshrubs")
+        along = LineString([(720.0, self.DITCH_Z), (940.0, self.DITCH_Z)])
+        across = LineString([(1150.0, 960.0), (1150.0, 1040.0)])   # over the road
+        base = self._run(tmp, None, "base")
+        ditched = self._run(tmp, [along, across], "ditched")
+        return base, ditched
+
+    @staticmethod
+    def _new(runs):
+        (_, a), (gen, b) = runs
+        old = {tuple(np.round(r, 2)) for r in a}
+        return gen, np.array([r for r in b if tuple(np.round(r, 2)) not in old]).reshape(-1, 3)
+
+    def test_presence_on_both_sides(self, runs):
+        gen, new = self._new(runs)
+        assert gen.shrub_line_counts["field_ditches"] > 0
+        on = (new[:, 0] > 720) & (new[:, 0] < 940) & (np.abs(new[:, 2] - self.DITCH_Z) < 10)
+        assert (new[on, 2] > self.DITCH_Z).sum() >= 2 and (new[on, 2] < self.DITCH_Z).sum() >= 2
+
+    def test_on_the_verge_never_in_the_ditch_nor_the_crop(self, runs):
+        from config.field_ditches import FIELD_DITCH_VERGE_M
+        from config.roads import ROAD_DITCH_BOTTOM_M, ROAD_DITCH_OUTER_M
+
+        _, new = self._new(runs)
+        on = (new[:, 0] > 715) & (new[:, 0] < 945) & (np.abs(new[:, 2] - self.DITCH_Z) < 20)
+        d = np.abs(new[on, 2] - self.DITCH_Z)
+        top = ROAD_DITCH_BOTTOM_M / 2.0 + ROAD_DITCH_OUTER_M
+        assert d.size and (d >= top).all() and (d <= top + FIELD_DITCH_VERGE_M + 0.01).all()
+
+    def test_none_on_the_road_it_crosses(self, runs):
+        import tests.test_forest_planter as T
+
+        _, new = self._new(runs)
+        near = np.abs(new[:, 0] - 1150.0) < 10
+        # the road's own ground (its half width and bed margin) stays clear
+        assert not (near & (np.abs(new[:, 2] - T.ROAD_Z) < T.ROAD_WIDTH / 2 + 2.0)).any()
+
+    def test_vanilla_count_and_clumps(self):
+        from config.field_ditches import (
+            FIELD_DITCH_SHRUB_BANDS, FIELD_DITCH_SHRUB_GAP_SHARE, FIELD_DITCH_SHRUB_GRAIN_M,
+            FIELD_DITCH_SHRUBS_PER_100M,
+        )
+        from config.shrub_lines import EdgeProfile
+        from services.shrub_lines import Edge, plant_lines
+        from services.shrub_line_planting import FIELD_DITCH_SPECIES
+
+        profile = EdgeProfile(bands=FIELD_DITCH_SHRUB_BANDS, grain_m=FIELD_DITCH_SHRUB_GRAIN_M,
+                              gap_share=FIELD_DITCH_SHRUB_GAP_SHARE)
+        assert abs(profile.per_100m - FIELD_DITCH_SHRUBS_PER_100M) < 0.01
+        length = 20_000.0
+        edge = Edge(np.array([[0.0, 0.0], [length, 0.0]]), start_m=4.0, key="d")
+        planted = plant_lines([edge], profile, FIELD_DITCH_SPECIES, None, 7)
+        per = len(planted) / 2 / (length / 100.0)
+        assert 0.8 * FIELD_DITCH_SHRUBS_PER_100M < per < 1.1 * FIELD_DITCH_SHRUBS_PER_100M
+        # clumped: most 10 m stretches of one side hold none
+        north = np.sort(planted.x[planted.z > 0])
+        held = np.unique((north // 10).astype(int)).size
+        assert held / (length / 10) < 0.5
+
+    def test_species_are_the_boundary_genera(self):
+        from config.field_ditches import FIELD_DITCH_SHRUB_GENERA
+        from services.shrub_line_planting import FIELD_DITCH_SPECIES, SHRUB_LINE_SPECIES
+
+        assert len(FIELD_DITCH_SPECIES) >= 8
+        assert {g for g in FIELD_DITCH_SHRUB_GENERA if any(g in k.path for k in FIELD_DITCH_SPECIES)} \
+            == set(FIELD_DITCH_SHRUB_GENERA)
+        assert {k.guid for k in FIELD_DITCH_SPECIES} <= {k.guid for k in SHRUB_LINE_SPECIES}
+
+    def test_off_switch(self, tmp_path, monkeypatch):
+        from shapely.geometry import LineString
+        import config.field_ditches as C
+
+        monkeypatch.setattr(C, "FIELD_DITCH_SHRUBS_ENABLED", False)
+        gen, _ = self._run(tmp_path, [LineString([(720.0, self.DITCH_Z), (940.0, self.DITCH_Z)])], "off")
+        assert "field_ditches" not in gen.shrub_line_counts

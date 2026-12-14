@@ -69,3 +69,26 @@ FIELD_DITCH_LAND_USE: frozenset[str] = frozenset({"farmland"})
 #   fills it (as at a junction), and where the ditch goes on beyond the road
 #   a chain of pipes takes it under (#336's, culverts.place_stream_culverts).
 FIELD_DITCH_ALONG_ROAD_DEG = 25.0
+
+# --- The hedgerow along the ditch ---------------------------------------------
+#
+# Vanilla's bushes between two Everon fields stand within 3 m of the boundary
+# (excess over the background 17 per ha: 289, 184, 61 per ha at 0-1, 1-2,
+# 2-3 m), 3.1 per 100 m per side in all, clumped: 58 % of 5 m windows on the
+# line hold none. Our boundary holds the ditch, so the line starts at its top
+# (FIELD_DITCH_EDGE_M from the centre) and stands on the grass verge beyond
+# (FIELD_DITCH_VERGE_M), with vanilla's shape across the verge and its count.
+FIELD_DITCH_SHRUBS_ENABLED = True
+FIELD_DITCH_SHRUBS_PER_100M = 3.1
+_SHAPE = ((0.3, 1.0, 289.0), (1.0, 2.0, 184.0), (2.0, 3.0, 61.0))
+_SCALE = FIELD_DITCH_SHRUBS_PER_100M * 100.0 / sum((b - a) * d for a, b, d in _SHAPE)
+FIELD_DITCH_SHRUB_BANDS: tuple[tuple[float, float, float], ...] = tuple(
+    (a, b, round(d * _SCALE, 1)) for a, b, d in _SHAPE)
+# Clumps: the road lines' grain (#480) with vanilla's share of empty windows.
+FIELD_DITCH_SHRUB_GRAIN_M = 18.0
+FIELD_DITCH_SHRUB_GAP_SHARE = 0.58
+# The genera of Everon's field-boundary bushes (hazel 45 %, elder 28 %, young
+# hornbeam 12 %, grey willow 5 %, young birch): the road lines' kinds of
+# those genera (#480's table, checked against the game's resource database).
+FIELD_DITCH_SHRUB_GENERA: tuple[str, ...] = (
+    "corylus_avellana", "sambucus_nigra", "carpinus_betulus", "salix_cinerea", "betula_pendula")

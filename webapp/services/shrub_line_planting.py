@@ -55,6 +55,15 @@ ENTRANCE_GAP_REACH_M = 22.0
 SHRUB_LINE_SPECIES = tuple(
     {k.guid: k for k in ROAD_SPECIES + POND_SPECIES}.values()
 )
+# Along a ditch between two crop fields (#488): the road kinds of the genera
+# vanilla's field-boundary bushes are.
+def _field_ditch_species():
+    from config.field_ditches import FIELD_DITCH_SHRUB_GENERA
+
+    return tuple(k for k in ROAD_SPECIES if any(g in k.path for g in FIELD_DITCH_SHRUB_GENERA))
+
+
+FIELD_DITCH_SPECIES = _field_ditch_species()
 # Under the wires at a pole's foot: bushes only, no young tree.
 POLE_SPECIES = tuple(k for k in ROAD_SPECIES if "/Trees/" not in k.path)
 
@@ -88,6 +97,7 @@ class ShrubLinePlanting:
             or (getattr(self, "rail_features", None) or {}).get("features")
             or (getattr(self, "power_result", None) or {}).get("poles")
             or (POND_LINES_ENABLED and (getattr(self, "water_features", None) or {}).get("features"))
+            or getattr(self, "field_ditch_lines", None)
         )
 
     # --- what the lines grow along -------------------------------------
@@ -182,6 +192,25 @@ class ShrubLinePlanting:
                 continue
             ring = np.asarray(poly.exterior.coords)[:, :2]
             out.append(Edge(ring, start_m=0.0, sides=outside_sides(ring), key=f"pond{len(out)}"))
+        return out
+
+    def _field_ditch_edges(self) -> list:
+        """One edge per ditch between two crop fields (#488): its centre line,
+        ``start_m`` the ditch's top (the road ditch's profile, #332), so the
+        line stands on the grass verge beside it, never in the ditch."""
+        from config.field_ditches import FIELD_DITCH_SHRUBS_ENABLED
+        from config.roads import ROAD_DITCH_BOTTOM_M, ROAD_DITCH_OUTER_M
+        from services.shrub_lines import Edge
+
+        if not FIELD_DITCH_SHRUBS_ENABLED:
+            return []
+        top = ROAD_DITCH_BOTTOM_M / 2.0 + ROAD_DITCH_OUTER_M
+        out = []
+        for line in getattr(self, "field_ditch_lines", None) or []:
+            for part in getattr(line, "geoms", [line]):
+                coords = np.asarray(part.coords, dtype=np.float64)[:, :2]
+                if len(coords) >= 2:
+                    out.append(Edge(coords, start_m=top, key=f"fieldditch{len(out)}"))
         return out
 
     # --- what they keep off ---------------------------------------------
@@ -379,6 +408,24 @@ class ShrubLinePlanting:
                 # point is inside the raw field, which the strip was cut from
                 return _subset_planted(planted, shapely.contains_xy(crop_union, planted.x, planted.z))
             step("field_strips", strip_line, ROAD_SPECIES)
+        field_ditches = self._field_ditch_edges()
+        if field_ditches:
+            from config.field_ditches import (
+                FIELD_DITCH_SHRUB_BANDS, FIELD_DITCH_SHRUB_GAP_SHARE, FIELD_DITCH_SHRUB_GRAIN_M,
+            )
+            from config.shrub_lines import EdgeProfile
+
+            profile = EdgeProfile(bands=FIELD_DITCH_SHRUB_BANDS, grain_m=FIELD_DITCH_SHRUB_GRAIN_M,
+                                  gap_share=FIELD_DITCH_SHRUB_GAP_SHARE)
+            # #488: the grass verge beside a ditch between two crop fields is
+            # crop-free in the surface masks but inside both fields' outlines,
+            # so the ground is the #430 strip's (all closed but the crop). A
+            # road the ditch meets keeps its own ground (``others``), and its
+            # pipe ends their clear ring (``_culvert_xz``).
+            ditch_ground = strip_ground if strip_ground is not None else lines_ground
+            step("field_ditches", lambda: plant_lines(
+                field_ditches, profile, FIELD_DITCH_SPECIES, heights, seed("field ditches"),
+                ditch_ground, others=everything), FIELD_DITCH_SPECIES)
         rails = self._shrub_rail_edges()
         step("railways", lambda: plant_lines(
             rails, RAIL_PROFILE, ROAD_SPECIES, heights, seed("railways"), lines_ground,
@@ -423,7 +470,7 @@ class ShrubLinePlanting:
         self.shrub_line_counts = {**(self.shrub_line_counts or {}), "written": len(shrubs)}
         self._extras_text += (
             "\n// Shrub lines (#480): bushes and young trees along roads, ponds and\n"
-            "// railways and at the foot of power-line poles, at vanilla density.\n"
+            "// railways, ditches between fields and at the foot of power-line poles.\n"
             + self._single_tree_blocks(shrubs, SHRUB_LINE_SPECIES) + "\n"
         )
         return len(shrubs)
