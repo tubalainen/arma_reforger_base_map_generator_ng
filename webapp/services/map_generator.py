@@ -733,8 +733,8 @@ def note_stones(job, metadata: dict, summary: dict, blockig: Optional[dict]) -> 
 def _drop_empty_landmarks(osm_data: dict) -> dict:
     """#390: a map without runways, masts, towers or boulders is left
     exactly as it was: the empty ``aeroways`` and ``landmarks`` categories
-    are dropped as soon as they are fetched."""
-    for category in ("aeroways", "landmarks"):
+    are dropped as soon as they are fetched (and ``places``, #490)."""
+    for category in ("aeroways", "landmarks", "places"):
         collection = osm_data.get(category)
         if collection is not None and not collection.get("features"):
             osm_data.pop(category)
@@ -774,6 +774,67 @@ async def step_fetch_national_power(osm_data: dict, bbox: dict, countries, outpu
             json.dump({"type": "FeatureCollection", "features": feats}, f)
     except OSError:
         logger.warning("Could not write national_power.geojson", exc_info=True)
+
+
+async def step_place_names(osm_data: dict, country: Optional[str], transformer, job=None):
+    """#490: the place names for the map, as ``(places, block)``: the
+    country's national gazetteer where one is integrated and answers
+    (config.place_names.NATIONAL_PLACE_SOURCES), else OSM's ``places``.
+    ``block`` is the metadata block (source, why a national source was not
+    used). Never raises: no names is still a map."""
+    from config.place_names import NATIONAL_PLACE_SOURCES, PLACE_SOURCE_ATTRIBUTION
+    from services.national_place_names import fetch_national_places
+    from services.place_names import places_from_osm
+
+    block: dict = {}
+    places = None
+    if transformer is not None and (country or "").upper() in NATIONAL_PLACE_SOURCES:
+        try:
+            w, s_, e, n = transformer.wgs84_envelope_of_terrain()
+            envelope = {"west": w, "south": s_, "east": e, "north": n}
+        except Exception:  # noqa: BLE001 - the national source is skipped
+            envelope = None
+        if envelope is not None:
+            places, source, status = await fetch_national_places(country, envelope, transformer)
+            block["national_source"] = source
+            block["national_status"] = status
+            if places:
+                block["source"] = source
+    if not places:
+        try:
+            places = places_from_osm(osm_data.get("places"))
+        except Exception:  # noqa: BLE001 - no names is still a map
+            logger.warning("OSM place names could not be read", exc_info=True)
+            places = []
+        block["source"] = "osm"
+    block["attribution"] = PLACE_SOURCE_ATTRIBUTION.get(block["source"], "")
+    block["candidates"] = len(places)
+    if job is not None and isinstance(getattr(job, "feature_sources", None), dict):
+        labels = {"topografi50": "Lantmäteriet Topografi 50 (place names)",
+                  "kartverket": "Kartverket Stedsnavn (place names)",
+                  "nls": "NLS geographic names (place names)"}
+        job.feature_sources["place_names"] = labels.get(
+            block["source"], job.feature_sources.get("places") or "OpenStreetMap")
+    if job is not None and block.get("national_source") and block["source"] == "osm":
+        job.add_log(
+            f"Place names: the national gazetteer ({block['national_source']}) gave none "
+            f"({block.get('national_status')}); OpenStreetMap's names are used",
+            "warning" if block.get("national_status") in ("failed", "unreadable") else "info",
+        )
+    return places, block
+
+
+def place_names_log(block: dict) -> Optional[str]:
+    """One activity-log line for the names placed, or None."""
+    placed = block.get("placed") or {}
+    total = sum(placed.values())
+    if not total:
+        return None
+    names = {"osm": "OpenStreetMap", "topografi50": "Lantmäteriet Topografi 50",
+             "kartverket": "Kartverket Stedsnavn", "nls": "NLS geographic names"}
+    detail = ", ".join(f"{k}: {v}" for k, v in sorted(placed.items(), key=lambda kv: -kv[1]))
+    return (f"✓ Place names: {total} on the map from "
+            f"{names.get(block.get('source'), block.get('source'))} ({detail})")
 
 
 def _drop_empty_power(osm_data: dict) -> dict:
@@ -1019,7 +1080,7 @@ async def _fetch_features_sweden(
     # everywhere too.
     osm_task = fetch_categories(
         bbox, ["roads", "buildings", "trees", "railways", "power", "barriers", "aeroways",
-               "landmarks"],
+               "landmarks", "places"],
         job, overpass_endpoints,
     )
 
@@ -1040,7 +1101,8 @@ async def _fetch_features_sweden(
             mark_category_unavailable(job, "buildings")
         from services.osm_service import note_unfetched
         note_unfetched(job, "roads")
-        for _category in ("trees", "railways", "power", "barriers", "aeroways", "landmarks"):
+        for _category in ("trees", "railways", "power", "barriers", "aeroways", "landmarks",
+                          "places"):
             mark_category_unavailable(job, _category)
             note_unfetched(job, _category)
         osm_features = {}
@@ -1083,8 +1145,9 @@ async def _fetch_features_sweden(
     if osm_barriers and osm_barriers.get("features"):
         result["barriers"] = osm_barriers
         sources["barriers"] = osm_label
-    # --- Runways, masts, towers, boulders (#390): OSM, only when any ---
-    for _category in ("aeroways", "landmarks"):
+    # --- Runways, masts, towers, boulders (#390), place names (#490):
+    # OSM, only when any ---
+    for _category in ("aeroways", "landmarks", "places"):
         _collection = osm_features.get(_category)
         if _collection and _collection.get("features"):
             result[_category] = _collection
@@ -2969,6 +3032,11 @@ async def _run_pipeline(job: MapGenerationJob):
             if blockig_result.polygons else []
         )
 
+        # #490: the place names (national gazetteer, else OSM).
+        place_names, place_block = await step_place_names(
+            osm_data, primary_country, transformer, job,
+        )
+
         enfusion_gen = EnfusionProjectGenerator(
             map_name=sanitized_name,
             metadata=metadata,
@@ -3002,6 +3070,7 @@ async def _run_pipeline(job: MapGenerationJob):
             road_bridge_plan_stats=heightmap_result.get("_road_bridge_plan_stats"),
             road_bridge_seat_stats=(heightmap_result.get("road_bed") or {}).get("bridges"),
             landmark_features=osm_data.get("landmarks"),
+            place_names=place_names,
             blockig_polygons=blockig_local,
             road_tags=road_tags_by_way(osm_data.get("roads")),
         )
@@ -3070,6 +3139,13 @@ async def _run_pipeline(job: MapGenerationJob):
             "placed": dict(getattr(enfusion_gen, "bale_counts", None) or {}),
             **dict(getattr(enfusion_gen, "bale_stats", None) or {}),
         }
+        # #490: the names on the map.
+        place_block["placed"] = dict(getattr(enfusion_gen, "place_counts", None) or {})
+        place_block["left_out"] = dict(getattr(enfusion_gen, "place_stats", None) or {})
+        metadata["place_names"] = place_block
+        place_message = place_names_log(place_block)
+        if place_message:
+            job.add_log(place_message, "success")
         landmarks_message = landmarks_log(metadata["landmarks"])
         if landmarks_message:
             job.add_log(landmarks_message, "success")
