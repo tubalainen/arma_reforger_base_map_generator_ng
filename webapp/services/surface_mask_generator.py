@@ -1463,14 +1463,21 @@ def generate_surface_masks(
         return np.maximum(gravel_cover, road_paint_mask(gravel_line_binary))
 
     def _compute_crop():
-        """Agricultural land: farmland polygons (farmland, farmyard, allotments, orchard)."""
-        return soft_edge_mask(farmland_binary, transition_px=8) * 0.7
+        """Agricultural land: farmland polygons (farmland, farmyard, allotments, orchard).
+
+        Full weight inside the field (#481). It used to be scaled by 0.7, so
+        every field was a 70/30 blend with grass, and the engine draws a
+        surface's procedural plants (cp_wheat_01) in proportion to its layer
+        weight: the wheat stood short and sparse where Everon's, at full
+        weight, stands tall. The soft edge is soft_edge_mask's job.
+        """
+        return soft_edge_mask(farmland_binary, transition_px=8)
 
     def _compute_row_crop():
         """Row crops, vegetables, orchards, energy wood (#394 C2): as crop."""
         if not row_crop_binary.any():
             return np.zeros((h, w), dtype=np.float32)
-        return soft_edge_mask(row_crop_binary, transition_px=8) * 0.7
+        return soft_edge_mask(row_crop_binary, transition_px=8)
 
     def _compute_dirt():
         """Dirt roads and paths only (farmland is now classified as crop)."""
