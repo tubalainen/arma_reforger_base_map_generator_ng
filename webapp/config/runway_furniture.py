@@ -192,6 +192,15 @@ SKID_MARKS_CLASS = "RoadGeneratorEntity"
 # dark 98-230, Arland's 138-230 and 185-286), and the second (Arland's
 # 337-458) on a runway at least SKID_MARKS_SECOND_MIN_LENGTH_M long.
 SKID_MARKS_ZONE_M = (120.0, 220.0)
+# Everon's own first zones, per decal (#462 follow-up, owner 2026-12-14: the
+# light zones read too faint). Light 124-208 m in, dark 98-230 m in, and each
+# narrower than the runway: light 35 m and dark 38 m on its 40 m runway. The
+# light emat is the dark one's opacity map at AlphaMul 0.4 (black), the same
+# on Everon: its light zone measures the same contrast as ours in Workbench
+# (luminance std 11.2 vs 10.0 at 120 m), so this matches Everon's layout, it
+# does not darken the decal.
+SKID_MARKS_FIRST_ZONE_M = {"light": (124.0, 208.0), "dark": (98.0, 230.0)}
+SKID_MARKS_WIDTH_SHARE = {"light": 35.0 / 40.0, "dark": 38.0 / 40.0}
 SKID_MARKS_SECOND_ZONE_M = (340.0, 440.0)
 SKID_MARKS_SECOND_MIN_LENGTH_M = 1200.0
 # Landing bearings (degrees, [from, to), clockwise, may wrap past 360) whose

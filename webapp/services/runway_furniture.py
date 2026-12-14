@@ -245,7 +245,7 @@ def _section(line: _Line, s0: float, s1: float) -> list[tuple[float, float]]:
 
 def plan_skid_marks(runways, bounds) -> tuple[list[SkidZone], dict]:
     """Touchdown-zone skid marks (#462) on ``runways`` (as for
-    ``plan_runway_furniture``): at every real end a zone ``SKID_MARKS_ZONE_M``
+    ``plan_runway_furniture``): at every real end a zone ``SKID_MARKS_FIRST_ZONE_M``
     in from it, dark at the end landed on heading north and light at the
     other, as Everon pairs them; a second light zone further in on a runway
     as long as Arland's. A short strip, and an end cut by the map or joined
@@ -274,11 +274,12 @@ def plan_skid_marks(runways, bounds) -> tuple[list[SkidZone], dict]:
             landing = bearing_deg(ux * sign, uz * sign)
             inside = (lo <= landing < hi) if lo <= hi else (landing >= lo or landing < hi)
             kind = "dark" if inside else "light"
-            spans = [(cfg.SKID_MARKS_ZONE_M, kind)]
+            spans = [(cfg.SKID_MARKS_FIRST_ZONE_M[kind], kind)]
             if second:
                 spans.append((cfg.SKID_MARKS_SECOND_ZONE_M, "light"))
             for (a, b), k in spans:
-                zones.append(SkidZone(k, _section(line, s0 + sign * a, s0 + sign * b), width))
+                zones.append(SkidZone(k, _section(line, s0 + sign * a, s0 + sign * b),
+                                      round(width * cfg.SKID_MARKS_WIDTH_SHARE[k], 2)))
                 stats[k] = stats.get(k, 0) + 1
     return zones, stats
 

@@ -263,9 +263,11 @@ def test_each_runway_end_gets_one_zone_dark_where_landing_heads_north():
     assert len(zones) == 2 and stats == {"light": 1, "dark": 1}
     by_kind = {z.kind: z for z in zones}
     # Landing at the south end heads north (36): dark there, as on Everon.
-    assert _zone_span(by_kind["dark"], (1000.0, 200.0), 0.0, 1.0) == pytest.approx(cfg.SKID_MARKS_ZONE_M)
-    assert _zone_span(by_kind["light"], (1000.0, 1200.0), 0.0, -1.0) == pytest.approx(cfg.SKID_MARKS_ZONE_M)
-    assert all(z.width == 40.0 for z in zones)
+    # Everon's own spans and widths: dark 98-230 m in, 38 m wide; light
+    # 124-208 m in, 35 m wide, on its 40 m runway.
+    assert _zone_span(by_kind["dark"], (1000.0, 200.0), 0.0, 1.0) == pytest.approx((98.0, 230.0))
+    assert _zone_span(by_kind["light"], (1000.0, 1200.0), 0.0, -1.0) == pytest.approx((124.0, 208.0))
+    assert by_kind["dark"].width == 38.0 and by_kind["light"].width == 35.0
     assert all(abs(x - 1000.0) < 1e-6 for z in zones for x, _ in z.points)   # on the centre line
 
 
@@ -274,7 +276,7 @@ def test_an_arland_length_runway_gets_a_second_light_zone_each_end():
     assert len(zones) == 4 and stats["light"] == 3 and stats["dark"] == 1
     # West-east: the east end is landed on heading 270, in the north half: dark there.
     dark = [z for z in zones if z.kind == "dark"]
-    assert _zone_span(dark[0], (1450.0, 1000.0), -1.0, 0.0) == pytest.approx(cfg.SKID_MARKS_ZONE_M)
+    assert _zone_span(dark[0], (1450.0, 1000.0), -1.0, 0.0) == pytest.approx(cfg.SKID_MARKS_FIRST_ZONE_M["dark"])
     seconds = [z for z in zones if z.kind == "light" and
                (_zone_span(z, (200.0, 1000.0), 1.0, 0.0) == pytest.approx(cfg.SKID_MARKS_SECOND_ZONE_M)
                 or _zone_span(z, (1450.0, 1000.0), -1.0, 0.0) == pytest.approx(cfg.SKID_MARKS_SECOND_ZONE_M))]
@@ -304,7 +306,8 @@ def test_a_mapped_runway_gets_its_skid_marks_written_built():
         path, guid, child_id, _ = cfg.SKID_MARKS_PREFABS[kind]
         assert text.count(f'{cfg.SKID_MARKS_CLASS} : "{{{guid}}}{path}"') == 1
         assert f'ID "{child_id}"' in text
-    assert "RoadWidth 40" in text and "  Width 40\n" in text
+    assert "RoadWidth 38" in text and "  Width 38\n" in text      # dark, Everon's 38 of 40
+    assert "RoadWidth 35" in text and "  Width 35\n" in text      # light, Everon's 35 of 40
 
 
 # --- the white edge line (RG_Runway_Line80_01, as on Everon) -------------------

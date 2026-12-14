@@ -10,7 +10,15 @@ line of #462 drew nothing).
 
 The mask is 8-bit grayscale, row 0 north like the surface masks, 255 where the
 ground is paved (runways, taxiways, aprons: ``airfield_paint.paved_shape``,
-the same outline the edge band follows) and 0 elsewhere. A pixel is at most
+the same outline the edge band follows) and 0 elsewhere, with an anti-aliased
+edge whose half-way point lies ``PAVED_MASK_EDGE_OUT_M`` outside the paved
+outline. Everon's colour-map alpha (Eden_2218, bilinear) is 0 up to 1 m inside
+its concrete edge, 25 at 0.55 m inside, 77 on the edge and half-way (128)
+about 0.4 m outside it. That matters for the white edge line
+(Runway_Line80_01, 1 m inside the edge, 0.9 m wide): its emat has AlphaTest
+0.98, so alpha left under its outer half cuts it into holes. A hard 1 m
+raster stair-steps along a diagonal runway and left up to 96 there (ESOK,
+2026-12-14), against Everon's 25. A pixel is at most
 ``PAVED_MASK_MAX_M`` metres and the raster at most ``PAVED_MASK_MAX_PX`` a
 side. Optional in the import contract: an importer that does not know it, and
 a map without an airfield, leave the alpha as it was.
@@ -30,6 +38,7 @@ logger = logging.getLogger(__name__)
 PAVED_MASK_FILE = "paved_mask.png"
 PAVED_MASK_MAX_M = 1.0
 PAVED_MASK_MAX_PX = 8192
+PAVED_MASK_EDGE_OUT_M = 0.4
 
 
 def mask_size(width_m: float, depth_m: float) -> tuple[int, int]:
@@ -41,16 +50,32 @@ def mask_size(width_m: float, depth_m: float) -> tuple[int, int]:
 
 def rasterise(paved, width_m: float, depth_m: float) -> np.ndarray:
     """``paved`` (terrain-local metres, z north) as a uint8 (rows, cols) array,
-    row 0 north, 255 inside: a pixel is in when its centre is."""
+    row 0 north: 255 well inside, 0 well outside, and along the outline the
+    share of each pixel inside the outline moved ``PAVED_MASK_EDGE_OUT_M``
+    out (from the signed distance of its centre), so the edge follows the
+    true outline whatever its angle to the grid."""
+    import shapely
     from rasterio.features import rasterize
     from rasterio.transform import from_bounds
+    from scipy.ndimage import binary_dilation, binary_erosion
 
     cols, rows = mask_size(width_m, depth_m)
     if paved is None or paved.is_empty:
         return np.zeros((rows, cols), np.uint8)
+    grown = paved.buffer(PAVED_MASK_EDGE_OUT_M)
     transform = from_bounds(0.0, 0.0, width_m, depth_m, cols, rows)
-    return rasterize([(paved, 255)], out_shape=(rows, cols), transform=transform,
-                     fill=0, dtype="uint8")
+    arr = rasterize([(grown, 255)], out_shape=(rows, cols), transform=transform,
+                    fill=0, dtype="uint8")
+    inside = arr > 0
+    edge = binary_dilation(inside, iterations=2) & ~binary_erosion(inside, iterations=2)
+    r, c = np.nonzero(edge)
+    if r.size:
+        px, pz = width_m / cols, depth_m / rows
+        xs, zs = (c + 0.5) * px, depth_m - (r + 0.5) * pz
+        dist = shapely.distance(grown.boundary, shapely.points(xs, zs))
+        signed = np.where(inside[r, c], -dist, dist) / min(px, pz)
+        arr[r, c] = np.round(255.0 * np.clip(0.5 - signed, 0.0, 1.0)).astype(np.uint8)
+    return arr
 
 
 def write_paved_mask(paved, width_m: float, depth_m: float, output_dir: Path) -> dict:
