@@ -224,3 +224,60 @@ def furniture_entities(items: list[FurnitureItem], heights) -> list[dict]:
         if math.isfinite(y):
             out.append({"item": item, "coords": (item.x, y + item.lift, item.z)})
     return out
+
+
+@dataclass
+class SkidZone:
+    kind: str                          # "light" or "dark" (config SKID_MARKS_PREFABS)
+    points: list[tuple[float, float]]  # centre line of the zone, terrain-local metres, from the end inwards
+    width: float                       # the runway's built width
+
+
+def _section(line: _Line, s0: float, s1: float) -> list[tuple[float, float]]:
+    """The centre line between arc lengths ``s0`` and ``s1`` (either order),
+    with the line's own vertices in between."""
+    a, b = sorted((s0, s1))
+    pts = [line.at(a)[:2]]
+    pts += [p for p, s in zip(line.points, line.cum) if a < s < b]
+    pts.append(line.at(b)[:2])
+    return pts if s0 <= s1 else pts[::-1]
+
+
+def plan_skid_marks(runways, bounds) -> tuple[list[SkidZone], dict]:
+    """Touchdown-zone skid marks (#462) on ``runways`` (as for
+    ``plan_runway_furniture``): at every real end a zone ``SKID_MARKS_ZONE_M``
+    in from it, dark at the end landed on heading north and light at the
+    other, as Everon pairs them; a second light zone further in on a runway
+    as long as Arland's. A short strip, and an end cut by the map or joined
+    to another runway, gets none."""
+    stats: dict[str, int] = {}
+    lines = [(_Line(r[0]), float(r[1])) for r in runways if len(r[0]) >= 2]
+    lines = [entry for entry in lines if entry[0].length > 0]
+    zones: list[SkidZone] = []
+    lo, hi = cfg.SKID_MARKS_DARK_LANDING_DEG
+    for index, (line, width) in enumerate(lines):
+        far = max(cfg.SKID_MARKS_ZONE_M[1], cfg.SKID_MARKS_SECOND_ZONE_M[1])
+        if line.length < cfg.RUNWAY_MARKED_MIN_LENGTH_M or line.length < 2 * cfg.SKID_MARKS_ZONE_M[1]:
+            stats["short"] = stats.get("short", 0) + 1
+            continue
+        second = (line.length >= cfg.SKID_MARKS_SECOND_MIN_LENGTH_M and line.length >= 2 * far)
+        other_ends = [
+            pt for j, (other, _) in enumerate(lines) if j != index
+            for pt in (other.points[0], other.points[-1])
+        ]
+        for s0, sign in ((0.0, 1.0), (line.length, -1.0)):
+            end = line.points[0] if sign > 0 else line.points[-1]
+            if _end_reason(end, other_ends, width, bounds):
+                stats["no_threshold"] = stats.get("no_threshold", 0) + 1
+                continue
+            _, _, ux, uz = line.at(s0)
+            landing = bearing_deg(ux * sign, uz * sign)
+            inside = (lo <= landing < hi) if lo <= hi else (landing >= lo or landing < hi)
+            kind = "dark" if inside else "light"
+            spans = [(cfg.SKID_MARKS_ZONE_M, kind)]
+            if second:
+                spans.append((cfg.SKID_MARKS_SECOND_ZONE_M, "light"))
+            for (a, b), k in spans:
+                zones.append(SkidZone(k, _section(line, s0 + sign * a, s0 + sign * b), width))
+                stats[k] = stats.get(k, 0) + 1
+    return zones, stats

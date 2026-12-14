@@ -135,3 +135,37 @@ RUNWAY_BORDER_SIMPLIFY_M = 0.3
 RUNWAY_BORDER_LOOP_GAP_M = 0.05
 # A piece of outline shorter than this is not written.
 RUNWAY_BORDER_MIN_LENGTH_M = 2.0
+
+# --- Skid marks (#462, the owner's choice 2026-12-14: light and dark, as on Everon) ---
+# RG_SkidMarks_01 (dark) and _Light: spline decal generators down the centre
+# line, as wide as the runway. Census of 2026-12-14 (output/tmp/462/findings.md):
+#   Everon 18/36 (1000 m, 40 m): Light 124-208 m in from the north end; dark
+#     98-230 m in from the south end, where landings head north (36): one end
+#     dark, the other light.
+#   Arland 08/26 (1217 m, 60 m): Light 138-230 and 356-458 m in from the west
+#     end, 185-286 and 337-439 m from the east end (two zones per end).
+# Rule: every real end (one with a threshold) gets a touchdown zone; the end
+# landed on heading north (landing bearing 270-90, Everon's 36 end) gets the
+# dark decal, the other the light one, as Everon pairs them. Only Everon has a
+# dark one, so its orientation is the whole basis: no wind data behind it. A
+# runway as long as Arland's main one gets a second, light zone further in at
+# each end.
+# GUIDs from the game's resourceDatabase.rdb; child IDs and ShapePoint names
+# from the prefab files (data007.pak).
+SKID_MARKS_PREFABS: dict[str, tuple[str, str, str, tuple[str, str]]] = {
+    # kind: (path, GUID, RoadEntity child ID, its two ShapePoint names)
+    "dark": ("Prefabs/WEGenerators/Decals/Runway/RG_SkidMarks_01.et", "84B8E06FB235058C",
+             "5688A250F8A13691", ("5688A25092765CA0", "5688A25092765B03")),
+    "light": ("Prefabs/WEGenerators/Decals/Runway/RG_SkidMarks_01_Light.et", "4C02871815ED50DE",
+              "5688A250E979A34A", ("5688A25092765CA0", "5688A25092765B03")),
+}
+SKID_MARKS_CLASS = "RoadGeneratorEntity"
+# Metres in from the runway's end: the first zone (Everon's light 124-208 and
+# dark 98-230, Arland's 138-230 and 185-286), and the second (Arland's
+# 337-458) on a runway at least SKID_MARKS_SECOND_MIN_LENGTH_M long.
+SKID_MARKS_ZONE_M = (120.0, 220.0)
+SKID_MARKS_SECOND_ZONE_M = (340.0, 440.0)
+SKID_MARKS_SECOND_MIN_LENGTH_M = 1200.0
+# Landing bearings (degrees, [from, to), clockwise, may wrap past 360) whose
+# end gets the dark decal.
+SKID_MARKS_DARK_LANDING_DEG = (270.0, 90.0)

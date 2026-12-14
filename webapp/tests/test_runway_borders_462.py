@@ -214,8 +214,9 @@ def test_a_mapped_runway_gets_its_edge_line_written_built():
     assert f'ID "{cfg.RUNWAY_BORDER_CHILD_ID}"' in text
     assert "RoadWidth 1.5" in text and "Width 1.5" in text
     assert "RoadWidth 1" in text and "  Width 1\n" in text
-    assert text.count("AdjustHeightMap 0") == text.count(head)
-    assert text.count("SplineShapeEntity ") == text.count(head)
+    splines = text.count(head) + gen.skid_mark_counts.get("written", 0)
+    assert text.count("AdjustHeightMap 0") == splines
+    assert text.count("SplineShapeEntity ") == splines
     # The spline sits on the ground (55 m flat).
     import re
     ys = [float(m) for m in re.findall(r"^ coords [-\d.]+ ([-\d.]+) [-\d.]+$", text, re.M)]
@@ -227,3 +228,64 @@ def test_a_taxiway_alone_is_still_lined():
     text = gen._generate_airfield_layer()
     assert text is not None and cfg.RUNWAY_BORDER_GUID in text
     assert "Runway_CrossWalk" not in text
+
+
+# --- skid marks (#462, the owner's choice: light and dark, as on Everon) -------
+
+from services.runway_furniture import plan_skid_marks  # noqa: E402
+
+
+def _zone_span(zone, start, ux, uz):
+    """(from, to) of the zone, metres along the runway from ``start``."""
+    s = [(x - start[0]) * ux + (z - start[1]) * uz for x, z in zone.points]
+    return min(s), max(s)
+
+
+def test_each_runway_end_gets_one_zone_dark_where_landing_heads_north():
+    # 1000 m north-south, like Everon's 18/36.
+    zones, stats = plan_skid_marks([([(1000.0, 200.0), (1000.0, 1200.0)], 40.0)], BOUNDS)
+    assert len(zones) == 2 and stats == {"light": 1, "dark": 1}
+    by_kind = {z.kind: z for z in zones}
+    # Landing at the south end heads north (36): dark there, as on Everon.
+    assert _zone_span(by_kind["dark"], (1000.0, 200.0), 0.0, 1.0) == pytest.approx(cfg.SKID_MARKS_ZONE_M)
+    assert _zone_span(by_kind["light"], (1000.0, 1200.0), 0.0, -1.0) == pytest.approx(cfg.SKID_MARKS_ZONE_M)
+    assert all(z.width == 40.0 for z in zones)
+    assert all(abs(x - 1000.0) < 1e-6 for z in zones for x, _ in z.points)   # on the centre line
+
+
+def test_an_arland_length_runway_gets_a_second_light_zone_each_end():
+    zones, stats = plan_skid_marks([([(200.0, 1000.0), (1450.0, 1000.0)], 60.0)], BOUNDS)
+    assert len(zones) == 4 and stats["light"] == 3 and stats["dark"] == 1
+    # West-east: the east end is landed on heading 270, in the north half: dark there.
+    dark = [z for z in zones if z.kind == "dark"]
+    assert _zone_span(dark[0], (1450.0, 1000.0), -1.0, 0.0) == pytest.approx(cfg.SKID_MARKS_ZONE_M)
+    seconds = [z for z in zones if z.kind == "light" and
+               (_zone_span(z, (200.0, 1000.0), 1.0, 0.0) == pytest.approx(cfg.SKID_MARKS_SECOND_ZONE_M)
+                or _zone_span(z, (1450.0, 1000.0), -1.0, 0.0) == pytest.approx(cfg.SKID_MARKS_SECOND_ZONE_M))]
+    assert len(seconds) == 2
+
+
+def test_no_skid_marks_on_a_short_strip_or_at_a_cut_end():
+    assert plan_skid_marks([([(500.0, 500.0), (500.0, 750.0)], 20.0)], BOUNDS)[0] == []
+    zones, stats = plan_skid_marks([([(500.0, -100.0), (500.0, 900.0)], 40.0)], BOUNDS)
+    assert len(zones) == 1 and stats["no_threshold"] == 1
+    assert min(z for _, z in zones[0].points) >= 900.0 - cfg.SKID_MARKS_ZONE_M[1] - 1e-6
+
+
+def test_the_skid_guids_are_in_the_game_database():
+    from tests.vanilla_resources import load_snapshot
+    resources = load_snapshot()["resources"]
+    for path, guid, _, _ in cfg.SKID_MARKS_PREFABS.values():
+        assert resources.get(path) == guid, path
+
+
+def test_a_mapped_runway_gets_its_skid_marks_written_built():
+    gen = _generator([(7, "runway", [(700.0, 400.0), (700.0, 1500.0)], 40)])
+    text = gen._generate_airfield_layer()
+    assert text is not None
+    assert gen.skid_mark_counts["written"] == 2
+    for kind in ("dark", "light"):
+        path, guid, child_id, _ = cfg.SKID_MARKS_PREFABS[kind]
+        assert text.count(f'{cfg.SKID_MARKS_CLASS} : "{{{guid}}}{path}"') == 1
+        assert f'ID "{child_id}"' in text
+    assert "RoadWidth 40" in text and "  Width 40\n" in text

@@ -3078,6 +3078,15 @@ async def _run_pipeline(job: MapGenerationJob):
                 )
             elif borders.get("failed"):
                 job.add_log("Airfield edge lines were not laid (see the server log)", "warning")
+        skids = dict(getattr(enfusion_gen, "skid_mark_counts", None) or {})
+        if skids:
+            metadata["skid_marks"] = skids
+            if skids.get("written"):
+                job.add_log(
+                    f"Runway skid marks: {skids.get('dark', 0)} dark and "
+                    f"{skids.get('light', 0)} light touchdown zone(s)",
+                    "success",
+                )
         # #361: the power lines written, or why none were.
         metadata["powerlines"] = powerlines_block(osm_data, job, enfusion_gen)
         power_ok, power_warn = power_lines_log(metadata["powerlines"])
