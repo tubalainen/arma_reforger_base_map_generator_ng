@@ -115,6 +115,7 @@ from config.forest_trees import (
 )
 from config.lakes import LAKE_RING_BUFFER_M, validate_lake_prefab
 from services.entity_naming import EntityNamer, expected_surface
+from services.shrub_line_planting import ShrubLinePlanting
 from services.spline_cleanup import (
     CLIP_PAD_M,
     ElevationIndex,
@@ -224,7 +225,7 @@ def _is_open_wetland(feature: dict) -> bool:
     return (props.get("wetland") or "") in WETLAND_KEPT_OPEN
 
 
-class EnfusionProjectGenerator:
+class EnfusionProjectGenerator(ShrubLinePlanting):
     """
     Generates all Enfusion Workbench project files from map generation metadata.
 
@@ -426,6 +427,8 @@ class EnfusionProjectGenerator:
         self.plant_hay_bales: bool = True
         self.bale_counts: dict[str, int] = {}
         self.bale_stats: dict = {}
+        # #480: shrub lines along roads, ponds, railways and poles.
+        self.plant_shrub_lines: bool = True
         self._reset_tree_state()
         # Object pack key -> number of its prefabs written to a layer (#309).
         # Filled by the buildings layer; the project's dependency list is
@@ -526,6 +529,10 @@ class EnfusionProjectGenerator:
         self._yard_sites = None
         # #392: the shrubs in front of the forests' open-facing edges.
         self.edge_shrub_count: int = 0
+        # #480: shrubs per kind of line, and how many were written.
+        self.shrub_line_counts: dict = {}
+        self._power_corridor_ids: set[int] = set()
+        self._culvert_xz: list = []
         self.edge_length_m: float = 0.0
         self.edge_forests: int = 0
         # Forests whose planting raised: logged and left empty, so one bad
@@ -1200,6 +1207,8 @@ class EnfusionProjectGenerator:
             "orchard_tree_count": sum(int(r["tree_count"]) for r in self.orchards),
             # #392: the shrubs in front of the forests (in tree_count too).
             "edge_shrub_count": int(self.edge_shrub_count),
+            # #480: shrub lines along roads, ponds, railways and poles.
+            "shrub_lines": dict(self.shrub_line_counts),
             "edge_length_m": round(float(self.edge_length_m), 1),
             "edge_forests": int(self.edge_forests),
             "forests_failed": int(self.forests_failed),
@@ -2079,6 +2088,8 @@ class EnfusionProjectGenerator:
                 kept = [p for p in stream_pipes if not under_a_deck(self.road_bridges, p["x"], p["z"])]
                 counts["stream_pipes"] -= len(stream_pipes) - len(kept)
                 stream_pipes = kept
+            # #480: no shrub line at a pipe's end.
+            self._culvert_xz = [(p["x"], p["z"]) for p in pipes + stream_pipes]
             out = []
             for pipe, what in [(p, "a ditch entrance") for p in pipes] + [
                 (p, "a road over a stream") for p in stream_pipes
@@ -2279,7 +2290,7 @@ class EnfusionProjectGenerator:
         """
         pending = self._pending_forests
         if (not pending and not self._tree_extras_wanted() and not self._gardens_wanted()
-                and not self._yards_wanted()):
+                and not self._yards_wanted() and not self._shrub_lines_wanted()):
             return body
         planted: dict[str, str] = {}
         try:
@@ -2360,6 +2371,10 @@ class EnfusionProjectGenerator:
             pending, heights, terrain, clear, index, water_beds,
         )
         extra_count += len(edges)
+        # #480: shrub lines along roads, ponds and railways and at the foot
+        # of poles, planted with the extras (never thinned).
+        shrub_lines = self._plant_shrub_lines(pending, heights, terrain, clear, water_beds)
+        extra_count += len(shrub_lines)
         # #466: gardens round houses, planted with the extras (never
         # thinned) and written after the forests, off their trees.
         gardens = self._plant_gardens(heights, clear, index, water_beds)
@@ -2426,10 +2441,13 @@ class EnfusionProjectGenerator:
         if pending and self.forests_failed >= len(pending):
             # Not one forest planted: the whole step failed, as before.
             raise RuntimeError(f"all {len(pending)} forest(s) failed to plant")
+        # #480 before #392's: no line grows in a forest's edge band.
+        shrub_line_count = self._write_shrub_lines(shrub_lines, stands)
         edge_count = self._write_forest_edges(edges, stands)
         garden_count = self._write_gardens(gardens, stands)
         yard_count = self._write_yard_planting(yards, stands)
         self.tree_count = (total + extra_count - len(edges) + edge_count
+                           - len(shrub_lines) + shrub_line_count
                            - garden_planned + garden_count - yard_planned + yard_count)
         logger.info(
             f"Planted {total} trees and bushes in {len(planted)} of "
@@ -4499,6 +4517,8 @@ class EnfusionProjectGenerator:
                 cuts = [line.buffer(half) for line, half in result["corridors"]]
                 for cut in cuts:
                     self._keep_clear(cut)
+                # #480: the shrubs at a pole's foot stand in its corridor.
+                self._power_corridor_ids = {id(cut) for cut in cuts}
                 corridor_area = unary_union(cuts).area
             except Exception:  # noqa: BLE001
                 logger.warning("Could not record the power line corridors", exc_info=True)

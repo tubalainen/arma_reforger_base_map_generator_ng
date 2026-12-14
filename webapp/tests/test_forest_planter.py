@@ -446,10 +446,12 @@ def _buildings():
 def _generate(tmp_path, *, forest=None, obstacles=True, elevation="plane",
               dims="2049x2049", map_name="TestMap", plant=None, name="p",
               water=None, water_bed_mask=None, road=None, ditch_mask=None,
-              trees=None, land_use=None, fields=None, gardens=False):
+              trees=None, land_use=None, fields=None, gardens=False,
+              shrub_lines=False):
     """Run the whole project generation and return (generator, layers).
-    The houses' gardens (#466) are left out unless ``gardens``: these tests
-    count the forest's own trees; tests/test_gardens.py plants them."""
+    The houses' gardens (#466) and the shrub lines (#480) are left out unless
+    ``gardens`` / ``shrub_lines``: these tests count the forest's own trees;
+    tests/test_gardens.py and tests/test_shrub_lines.py plant them."""
     from services.enfusion_project_generator import EnfusionProjectGenerator
 
     vertex_x, vertex_z = (int(v) for v in dims.split("x"))
@@ -478,6 +480,7 @@ def _generate(tmp_path, *, forest=None, obstacles=True, elevation="plane",
     if plant is not None:
         gen.plant_trees = plant
     gen.plant_gardens = gardens
+    gen.plant_shrub_lines = shrub_lines
     out = tmp_path / name
     gen.generate_all(out)
     layers = {p.stem: p.read_text(encoding="utf-8") for p in out.rglob("*.layer")}

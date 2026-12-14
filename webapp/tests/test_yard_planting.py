@@ -291,6 +291,7 @@ class TestOnAMap:
             building_data={"buildings": farm},
         )
         gen.plant_gardens = False
+        gen.plant_shrub_lines = False  # #480: these tests count the yards alone
         gen.generate_all(tmp / "p")
         layers = {p.stem: p.read_text(encoding="utf-8") for p in (tmp / "p").rglob("*.layer")}
         return gen, layers
@@ -337,6 +338,7 @@ class TestOnAMap:
             building_data={"buildings": farm},
         )
         gen.plant_gardens = False
+        gen.plant_shrub_lines = False  # #480: these tests count the yards alone
         gen.plant_yards = False
         gen.generate_all(tmp_path / "p")
         assert gen.yard_planting_counts == {}
