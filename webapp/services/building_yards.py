@@ -112,6 +112,10 @@ def yard_of(building: dict) -> Optional[tuple[str, float]]:
     """``(surface, reach in metres from the walls)`` of the ground round
     ``building``, or ``None`` when it keeps the ground it stands on."""
     category = use_category(building)
+    # #479, owner 2026-12-14: a shop drawn as a house is a house on the map
+    # and gets a house's lawn; a works drawn as a house keeps its paved yard.
+    if category == "Building_Commercial" and drawn_as_house(building):
+        return "lawn", lawn_reach_m(building)
     if category in YARD_SURFACES:
         return YARD_SURFACES[category]
     if category in LAWN_CATEGORIES or (
@@ -119,8 +123,7 @@ def yard_of(building: dict) -> Optional[tuple[str, float]]:
     ):
         return "lawn", lawn_reach_m(building)
     # #479: a building with no yard of its own (a public building, a
-    # museum cottage) that is drawn as a house gets a house's lawn. A shop
-    # or a works drawn as a house keeps its paved yard (#428).
+    # museum cottage) that is drawn as a house gets a house's lawn.
     if drawn_as_house(building):
         return "lawn", lawn_reach_m(building)
     return None

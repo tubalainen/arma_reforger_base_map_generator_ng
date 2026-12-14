@@ -63,20 +63,25 @@ class TestEveryHouseHasAGarden:
         assert skipped == []
         assert all(yard_of(b)[0] == "lawn" for b in houses)
 
-    def test_a_shop_or_works_drawn_as_a_house_keeps_its_paved_yard(self):
-        # #428: commercial and industrial keep their asphalt; a works gets
-        # the works' planting instead of a garden.
+    def test_a_shop_drawn_as_a_house_gets_a_garden_a_works_its_planting(self):
         # On a Lantmäteriet map a small shop or works takes the generic
-        # ladder (#397) and is drawn as the pack's cottage.
+        # ladder (#397) and is drawn as the pack's cottage. Owner 2026-12-14:
+        # a shop drawn as a house gets the house's lawn and garden; a works
+        # keeps its asphalt (#428) and gets the works' planting instead.
         cottage = "Prefabs/Structures/Houses/BIS_Retex/SFP_Retex_House_Wooden_E_1I01.et"
         shop, works = (dict(b, enfusion_prefab=cottage)
                        for b in _drawn_as_houses(["commercial", "industrial"]))
-        for b in (shop, works):
-            assert drawn_as_house(b)
-            assert yard_of(b)[0] == "asphalt"
-            assert not has_garden(b)
-        assert yard_class(works) == "industrial"
+        assert drawn_as_house(shop) and drawn_as_house(works)
+        assert yard_of(shop)[0] == "lawn" and has_garden(shop)
         assert yard_class(shop) is None
+        assert yard_of(works)[0] == "asphalt" and not has_garden(works)
+        assert yard_class(works) == "industrial"
+
+    def test_a_shop_drawn_as_a_shop_keeps_its_paved_yard(self):
+        shop = dict(_drawn_as_houses(["commercial"])[0],
+                    enfusion_prefab="Prefabs/Structures/Commercial/Shop_E_01.et")
+        assert not drawn_as_house(shop)
+        assert yard_of(shop)[0] == "asphalt" and not has_garden(shop)
 
     def test_flats_are_still_left_out(self):
         assert not has_garden(_drawn_as_houses(["apartments"])[0])
