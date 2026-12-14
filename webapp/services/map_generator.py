@@ -3039,6 +3039,11 @@ async def _run_pipeline(job: MapGenerationJob):
                 )
         # #390: runways and taxiways built, masts, towers and boulders placed.
         metadata["landmarks"] = landmarks_block(job, enfusion_gen)
+        # #481 B: hay bales on cut stubble fields.
+        metadata["hay_bales"] = {
+            "placed": dict(getattr(enfusion_gen, "bale_counts", None) or {}),
+            **dict(getattr(enfusion_gen, "bale_stats", None) or {}),
+        }
         landmarks_message = landmarks_log(metadata["landmarks"])
         if landmarks_message:
             job.add_log(landmarks_message, "success")
