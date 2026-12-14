@@ -280,6 +280,73 @@ class TestRings:
         assert 0.6 * want < np.mean(n) < 1.3 * want
 
 
+class _Ident:
+    def wgs84_to_local_arrays(self, lon, lat):
+        return np.asarray(lon, float), np.asarray(lat, float)
+
+
+class _Plan:
+    """A seated road deck from x 100 to 140 along z 0, 4 m half width."""
+    height_a = 1.0
+    half_width_m = 4.0
+    joints = np.array([[100.0, 0.0], [120.0, 0.0], [140.0, 0.0]])
+
+
+def _stub(culverts=(), bridges=(), rail=None):
+    from services.shrub_line_planting import ShrubLinePlanting
+
+    class Stub(ShrubLinePlanting):
+        transformer = _Ident()
+        _power_corridor_ids = set()
+        _building_boxes = []
+
+        def _edge_closed_land(self):
+            return []
+
+        def _crop_fields_local(self):
+            return []
+
+        def _mown_grass_local(self):
+            return []
+
+    g = Stub()
+    g._culvert_xz = list(culverts)
+    g.road_bridges = list(bridges)
+    g.rail_features = rail
+    return g
+
+
+class TestStructureEnds:
+    """Culvert mouths and the ends of road and rail bridges stay clear."""
+
+    def _allows(self, gen, x, z):
+        lines, _, _ = gen._shrub_line_ground([], [], None, None)
+        return lines.allows(np.array([x], float), np.array([z], float))[0]
+
+    def test_culvert_mouth(self):
+        assert self._allows(_stub(), 3.0, 0.0)                                   # presence
+        g = _stub(culverts=[(0.0, 0.0)])
+        assert not self._allows(g, 3.0, 0.0)
+        assert self._allows(g, 4.5, 0.0)
+
+    def test_road_bridge_ends(self):
+        assert self._allows(_stub(), 100.0, 9.0)                                 # presence
+        g = _stub(bridges=[_Plan()])
+        assert not self._allows(g, 100.0, 9.0) and not self._allows(g, 140.0, -11.0)
+        assert self._allows(g, 120.0, 13.0)
+
+    def test_rail_bridge_ends(self):
+        bridge = {"type": "Feature", "properties": {"railway": "rail", "bridge": "yes"},
+                  "geometry": {"type": "LineString", "coordinates": [[0.0, 500.0], [60.0, 500.0]]}}
+        ground = dict(bridge, properties={"railway": "rail"},
+                      geometry={"type": "LineString", "coordinates": [[60.0, 500.0], [400.0, 500.0]]})
+        rail = {"type": "FeatureCollection", "features": [bridge, ground]}
+        assert self._allows(_stub(), 60.0, 512.0)                                # presence
+        g = _stub(rail=rail)
+        assert not self._allows(g, 60.0, 512.0) and not self._allows(g, 0.0, 488.0)
+        assert self._allows(g, 200.0, 512.0)
+
+
 # ---------------------------------------------------------------------------
 # Through the project generator
 # ---------------------------------------------------------------------------
@@ -371,10 +438,10 @@ class TestOnAMap:
         assert (shrubs[north, 2] >= z1).all()
 
     def test_a_small_pond_gets_its_line_a_big_lake_none(self, tmp_path):
-        # A 0.36 ha pond south of the road and the fixture's 1.44 ha lake.
-        pond = box(1100, 900, 1160, 960)
+        # A 0.9 ha pond south of the road and the fixture's 1.44 ha lake.
+        pond = box(1100, 860, 1200, 950)
         water = T._collection(
-            T._poly(T._ring(1.10, 0.90, 1.16, 0.96), water_type="pond", natural="water"),
+            T._poly(T._ring(1.10, 0.86, 1.20, 0.95), water_type="pond", natural="water"),
             T._poly(T.LAKE, water_type="lake", natural="water"),
         )
         gen, layers = T._generate(tmp_path, forest=[], shrub_lines=True, water=water)
@@ -387,6 +454,16 @@ class TestOnAMap:
         lake = box(860, 860, 980, 980)
         # (the road's own line reaches the lake's north shore: look south of it)
         assert not any(lake.buffer(POND_PROFILE.reach_m).contains(q) and q.y < 965 for q in pts)
+
+    def test_a_pond_drawn_twice_is_one_shore(self, tmp_path):
+        ring = T._ring(1.10, 0.90, 1.16, 0.96)
+        once = T._collection(T._poly(ring, water_type="pond", natural="water"))
+        twice = T._collection(T._poly(ring, water_type="pond", natural="water"),
+                              T._poly(ring, water_type="reservoir", natural="water"))
+        a, _ = T._generate(tmp_path / "a", forest=[], shrub_lines=True, water=once)
+        b, _ = T._generate(tmp_path / "b", forest=[], shrub_lines=True, water=twice)
+        assert a.shrub_line_counts["ponds"] >= 3                                 # presence
+        assert b.shrub_line_counts["ponds"] == a.shrub_line_counts["ponds"]
 
     def test_off_switch(self, tmp_path):
         gen, layers = T._generate(tmp_path, forest=[], shrub_lines=False)
@@ -445,6 +522,19 @@ class TestGuardsAlone:
         assert (north & (shrubs[:, 0] > 1060) & (shrubs[:, 0] < 1290)).sum() > 10  # pasture
         assert (shrubs[:, 2] < T.ROAD_Z)[(shrubs[:, 0] > 710) & (shrubs[:, 0] < 940)].sum() > 4  # south: presence
         assert not (north & (shrubs[:, 0] > 710) & (shrubs[:, 0] < 940)).any()
+
+    def test_a_pond_in_a_ley_keeps_its_line(self, tmp_path):
+        # A 0.9 ha pond inside a ley parcel, away from the road: the parcel
+        # closes the roads' lines, not the pond's wet margin.
+        pond = box(1100, 860, 1200, 950)
+        ley = T._poly(T._ring(1.05, 0.82, 1.25, 0.99), type="sjv_parcel_grass", crop_group="ley")
+        water = T._collection(T._poly(T._ring(1.10, 0.86, 1.20, 0.95), water_type="pond",
+                                      natural="water"))
+        gen, layers = T._generate(tmp_path, forest=[], shrub_lines=True, water=water,
+                                  fields=T._collection(ley))
+        shrubs = _lines(layers["vegetation"])
+        d = np.array([pond.distance(Point(x, z)) for x, _, z in shrubs])
+        assert ((d > 0) & (d <= POND_PROFILE.reach_m + 0.5)).sum() >= 3
 
     def test_a_house_by_the_road_keeps_its_ground(self, tmp_path, monkeypatch):
         # Three houses 18 m north of the road's centre line.

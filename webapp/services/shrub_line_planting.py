@@ -117,7 +117,31 @@ class ShrubLinePlanting:
                     out.append(Edge(coords, start_m=float(reach), key=f"rail{len(out)}"))
         return out
 
+    def _rail_structure_ends(self) -> list:
+        """Both ends of every railway bridge and tunnel, ``(x, z, reach)``:
+        the abutment or the portal stays clear like a road deck's end."""
+        if not (getattr(self, "rail_features", None) or {}).get("features"):
+            return []
+        from config.railways import RAIL_CLEARANCE_LINE_M
+        from services.railways import _features, _local_line, is_structure
+
+        out = []
+        for feature in _features(self.rail_features):
+            if not is_structure(feature.get("properties") or {}):
+                continue
+            try:
+                line = _local_line(feature, self.transformer)
+            except Exception:  # noqa: BLE001
+                continue
+            for part in getattr(line, "geoms", [line]) if line is not None else []:
+                coords = np.asarray(part.coords)
+                if len(coords) >= 2:
+                    for end in (coords[0], coords[-1]):
+                        out.append((float(end[0]), float(end[1]), RAIL_CLEARANCE_LINE_M))
+        return out
+
     def _shrub_pond_edges(self):
+        import shapely
         from shapely.geometry import Polygon, shape
 
         from services.heightmap_generator import STANDING_WATER_TAGS
@@ -126,7 +150,7 @@ class ShrubLinePlanting:
 
         if not POND_LINES_ENABLED or not self.water_features or POND_MAX_AREA_M2 <= 0:
             return []
-        out = []
+        polys = []
         for feature in self.water_features.get("features", []) or []:
             geometry = feature.get("geometry") or {}
             if geometry.get("type") not in ("Polygon", "MultiPolygon"):
@@ -137,13 +161,19 @@ class ShrubLinePlanting:
                 local = self._local_polygon(shape(geometry))
             except Exception:  # noqa: BLE001 - one bad pond must not cost the rest
                 continue
-            if local is None or local.is_empty:
+            if local is not None and not local.is_empty:
+                polys.append(shapely.make_valid(local))
+        if not polys:
+            return []
+        # One pond drawn twice (a lake and a reservoir over it, OSM and the
+        # national map) is one shore.
+        merged = shapely.union_all(polys)
+        out = []
+        for poly in getattr(merged, "geoms", [merged]):
+            if not isinstance(poly, Polygon) or not 0 < poly.area <= POND_MAX_AREA_M2:
                 continue
-            for poly in getattr(local, "geoms", [local]):
-                if not isinstance(poly, Polygon) or not 0 < poly.area <= POND_MAX_AREA_M2:
-                    continue
-                ring = np.asarray(poly.exterior.coords)[:, :2]
-                out.append(Edge(ring, start_m=0.0, sides=outside_sides(ring), key=f"pond{len(out)}"))
+            ring = np.asarray(poly.exterior.coords)[:, :2]
+            out.append(Edge(ring, start_m=0.0, sides=outside_sides(ring), key=f"pond{len(out)}"))
         return out
 
     # --- what they keep off ---------------------------------------------
@@ -186,6 +216,8 @@ class ShrubLinePlanting:
                 continue
             for end in (plan.joints[0], plan.joints[-1]):
                 extra.append(Point(end[0], end[-1]).buffer(plan.half_width_m + DECK_END_CLEAR_M))
+        for x, z, reach in self._rail_structure_ends():
+            extra.append(Point(x, z).buffer(reach + DECK_END_CLEAR_M))
         corridors = getattr(self, "_power_corridor_ids", set())
         lines_clear = list(clear) + extra
         # A pole's foot is inside its own line's corridor: the bushes there
@@ -208,22 +240,23 @@ class ShrubLinePlanting:
             closed += self._crop_fields_local()
         except Exception:  # noqa: BLE001 - the lines just grow into the fields
             logger.warning("Could not read the fields for the shrub lines", exc_info=True)
-        closed += self._mown_grass_local()
         for ring in getattr(self, "_building_boxes", []) or []:
             if len(ring) >= 3:
                 closed.append(Polygon(ring).buffer(BUILDING_SURROUND_M))
         closed = [g for g in closed if g is not None and not g.is_empty]
+        # A ley is mown up to the road, not into the pond's wet margin.
+        mown = [g for g in self._mown_grass_local() if g is not None and not g.is_empty]
 
         bounds = terrain.bounds if terrain is not None else None
-        closed_tree = shapely.STRtree(closed) if closed else None
 
-        def ground(shapes):
+        def ground(shapes, closed):
             return Ground(
                 clear=shapes, clear_tree=shapely.STRtree(shapes) if shapes else None,
-                closed=closed, closed_tree=closed_tree,
+                closed=closed, closed_tree=shapely.STRtree(closed) if closed else None,
                 keep_off=water_beds, terrain=bounds,
             )
-        return ground(lines_clear), ground(poles_clear)
+        return (ground(lines_clear, closed + mown), ground(poles_clear, closed + mown),
+                ground(lines_clear, closed))
 
     # --- planting and writing ---------------------------------------------
 
@@ -240,7 +273,8 @@ class ShrubLinePlanting:
         parts = []
         counts = {}
         try:
-            lines_ground, poles_ground = self._shrub_line_ground(pending, clear, water_beds, terrain)
+            lines_ground, poles_ground, ponds_ground = self._shrub_line_ground(
+                pending, clear, water_beds, terrain)
         except Exception:  # noqa: BLE001
             logger.warning("Shrub lines: could not gather the ground to keep off", exc_info=True)
             return _EMPTY
@@ -267,7 +301,7 @@ class ShrubLinePlanting:
         # Ponds first (the owner's order), then roads, railways, poles.
         ponds = self._shrub_pond_edges()
         step("ponds", lambda: plant_lines(ponds, POND_PROFILE, POND_SPECIES, heights,
-                                          seed("ponds"), lines_ground), POND_SPECIES)
+                                          seed("ponds"), ponds_ground), POND_SPECIES)
         roads, trails = self._shrub_road_edges()
         everything = roads + trails
         step("roads", lambda: plant_lines(
