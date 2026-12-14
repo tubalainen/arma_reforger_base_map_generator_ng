@@ -75,8 +75,8 @@ YARD_PLANT_WALL_M: tuple[float, float] = (0.3, 2.0)
 YARD_PLANT_SPACING_M = 0.6
 
 # Vanilla leaves whole sides bare (about half the 45-degree sectors round a
-# farm have no woody object): the clumps stand in one arc of the ring, this
-# wide, centred on the side away from the road (or a side of its own when
+# farm have no woody object): the clumps stand in one half of the ring (an arc
+# of YARD_PLANTED_ARC_DEG), centred on the side away from the road (or a side of its own when
 # no road is near).
 YARD_PLANTED_ARC_DEG = 180.0
 
@@ -163,4 +163,3 @@ YARD_PLANT_SPECIES: dict[str, tuple[TreeKind, ...]] = {
     "industrial": _weighted((_NETTLE,), 75.0) + _weighted((_THISTLE,), 20.0) + _weighted((_MUGWORT,), 5.0),
 }
 
-YARD_SEED = "yard-479"
