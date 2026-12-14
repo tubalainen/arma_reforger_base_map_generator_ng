@@ -55,6 +55,15 @@ ENTRANCE_GAP_REACH_M = 22.0
 SHRUB_LINE_SPECIES = tuple(
     {k.guid: k for k in ROAD_SPECIES + POND_SPECIES}.values()
 )
+# Along a ditch between two crop fields (#488): the road kinds of the genera
+# vanilla's field-boundary bushes are.
+def _field_ditch_species():
+    from config.field_ditches import FIELD_DITCH_SHRUB_GENERA
+
+    return tuple(k for k in ROAD_SPECIES if any(g in k.path for g in FIELD_DITCH_SHRUB_GENERA))
+
+
+FIELD_DITCH_SPECIES = _field_ditch_species()
 # Under the wires at a pole's foot: bushes only, no young tree.
 POLE_SPECIES = tuple(k for k in ROAD_SPECIES if "/Trees/" not in k.path)
 
@@ -88,6 +97,7 @@ class ShrubLinePlanting:
             or (getattr(self, "rail_features", None) or {}).get("features")
             or (getattr(self, "power_result", None) or {}).get("poles")
             or (POND_LINES_ENABLED and (getattr(self, "water_features", None) or {}).get("features"))
+            or getattr(self, "field_ditch_lines", None)
         )
 
     # --- what the lines grow along -------------------------------------
@@ -182,6 +192,25 @@ class ShrubLinePlanting:
                 continue
             ring = np.asarray(poly.exterior.coords)[:, :2]
             out.append(Edge(ring, start_m=0.0, sides=outside_sides(ring), key=f"pond{len(out)}"))
+        return out
+
+    def _field_ditch_edges(self) -> list:
+        """One edge per ditch between two crop fields (#488): its centre line,
+        ``start_m`` the ditch's top (the road ditch's profile, #332), so the
+        line stands on the grass verge beside it, never in the ditch."""
+        from config.field_ditches import FIELD_DITCH_SHRUBS_ENABLED
+        from config.roads import ROAD_DITCH_BOTTOM_M, ROAD_DITCH_OUTER_M
+        from services.shrub_lines import Edge
+
+        if not FIELD_DITCH_SHRUBS_ENABLED:
+            return []
+        top = ROAD_DITCH_BOTTOM_M / 2.0 + ROAD_DITCH_OUTER_M
+        out = []
+        for line in getattr(self, "field_ditch_lines", None) or []:
+            for part in getattr(line, "geoms", [line]):
+                coords = np.asarray(part.coords, dtype=np.float64)[:, :2]
+                if len(coords) >= 2:
+                    out.append(Edge(coords, start_m=top, key=f"fieldditch{len(out)}"))
         return out
 
     # --- what they keep off ---------------------------------------------
@@ -301,8 +330,35 @@ class ShrubLinePlanting:
         # it stands only beside a crop field, which the caller checks.
         self._shrub_strip_ground = (ground(lines_clear, no_crops + mown),
                                     shapely.union_all(crops) if crops else None)
+        # #488: the hedgerow beside a ditch between two fields. Its 3 m verge
+        # is crop-free in the surface masks and unmown (a ley's too), though
+        # inside both fields' outlines: everything but the crop and the ley
+        # stays closed. It keeps off water and the road ditches, not its own
+        # ditch: the line starts at that ditch's top, and the planter's mask
+        # reaches a cell past what it flags.
+        import dataclasses
+        self._shrub_ditch_ground = dataclasses.replace(
+            ground(lines_clear, no_crops), keep_off=self._field_ditch_keep_off(water_beds))
         return (ground(lines_clear, closed + mown), ground(poles_clear, closed + mown),
                 ground(lines_clear, closed))
+
+    def _field_ditch_keep_off(self, water_beds):
+        """``water_beds`` without the cells the field ditches cut (#488)."""
+        if getattr(self, "field_ditch_mask", None) is None:
+            return water_beds
+        own = self._terrain_mask(self.field_ditch_mask, "Field-ditch")
+        if own is None or not own.any():
+            return water_beds
+        from services.forest_planter import GroundMask
+
+        beds = self._terrain_mask(getattr(self, "water_bed_mask", None), "Water-bed")
+        ditches = self._terrain_mask(getattr(self, "ditch_mask", None), "Ditch")
+        mask = None if ditches is None else (ditches & ~own)
+        if beds is not None:
+            mask = beds if mask is None else (mask | beds)
+        if mask is None or not mask.any():
+            return None
+        return GroundMask(mask, self.cell_size)
 
     # --- planting and writing ---------------------------------------------
 
@@ -379,6 +435,22 @@ class ShrubLinePlanting:
                 # point is inside the raw field, which the strip was cut from
                 return _subset_planted(planted, shapely.contains_xy(crop_union, planted.x, planted.z))
             step("field_strips", strip_line, ROAD_SPECIES)
+        field_ditches = self._field_ditch_edges()
+        if field_ditches:
+            from config.field_ditches import (
+                FIELD_DITCH_SHRUB_BANDS, FIELD_DITCH_SHRUB_GAP_SHARE, FIELD_DITCH_SHRUB_GRAIN_M,
+            )
+            from config.shrub_lines import EdgeProfile
+
+            profile = EdgeProfile(bands=FIELD_DITCH_SHRUB_BANDS, grain_m=FIELD_DITCH_SHRUB_GRAIN_M,
+                                  gap_share=FIELD_DITCH_SHRUB_GAP_SHARE)
+            # #488: the ground is _shrub_line_ground's for these lines: a road
+            # or track the ditch meets keeps its clear ground, a pipe end its
+            # ring (``_culvert_xz``), a house its garden.
+            ditch_ground = getattr(self, "_shrub_ditch_ground", None) or lines_ground
+            step("field_ditches", lambda: plant_lines(
+                field_ditches, profile, FIELD_DITCH_SPECIES, heights, seed("field ditches"),
+                ditch_ground), FIELD_DITCH_SPECIES)
         rails = self._shrub_rail_edges()
         step("railways", lambda: plant_lines(
             rails, RAIL_PROFILE, ROAD_SPECIES, heights, seed("railways"), lines_ground,
@@ -423,7 +495,7 @@ class ShrubLinePlanting:
         self.shrub_line_counts = {**(self.shrub_line_counts or {}), "written": len(shrubs)}
         self._extras_text += (
             "\n// Shrub lines (#480): bushes and young trees along roads, ponds and\n"
-            "// railways and at the foot of power-line poles, at vanilla density.\n"
+            "// railways, ditches between fields and at the foot of power-line poles.\n"
             + self._single_tree_blocks(shrubs, SHRUB_LINE_SPECIES) + "\n"
         )
         return len(shrubs)

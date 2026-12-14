@@ -514,7 +514,8 @@ def note_culverts(job, metadata: dict, summary: dict) -> None:
     """
     from services.degraded_run import mark
 
-    if not summary.get("entrances") and not summary.get("crossings") and not summary.get("failed"):
+    if (not summary.get("entrances") and not summary.get("crossings")
+            and not summary.get("field_ditch_crossings") and not summary.get("failed")):
         return
     metadata["culverts"] = dict(summary)
     if summary.get("failed"):
@@ -1160,8 +1161,12 @@ def step_generate_heightmap(
     building_features: Optional[dict] = None,
     road_flatten: bool = True,
     rail_track: bool = False,
+    primary_country: str = "",
 ) -> dict:
     """Step 4: Generate heightmap with road flattening and water leveling.
+
+    On a map whose country has ditches (``FIELD_DITCH_COUNTRIES``) the crop
+    fields that meet are kept apart by a ditch (#488), cut with the road bed.
 
     The railways of ``osm_data`` (#355) get a track bed on the same terms as
     the roads: none with ``road_flatten`` off.
@@ -1177,6 +1182,7 @@ def step_generate_heightmap(
     Returns result dict including '_elevation_array' and '_dem_metadata'
     for reuse in step 5 (avoids re-parsing the DEM).
     """
+    from config.field_ditches import FIELD_DITCH_COUNTRIES
     from services.heightmap_generator import generate_heightmap
 
     if not road_flatten:
@@ -1199,6 +1205,8 @@ def step_generate_heightmap(
         building_features=building_features,
         land_use_features=osm_data.get("land_use"),
         rail_features=_rail_bed_features(osm_data, rail_track) if road_flatten else None,
+        field_features=osm_data.get("fields"),
+        field_ditches=(primary_country or "").upper() in FIELD_DITCH_COUNTRIES,
     )
 
 
@@ -1411,8 +1419,12 @@ def step_generate_surface_masks(
     sea_mask=None,
     road_bed_reshaped=None,
     building_features: Optional[dict] = None,
+    field_ditch_mask=None,
 ) -> dict:
     """Step 5: Generate surface masks using the elevation array from step 4.
+
+    ``field_ditch_mask``: the ditches cut between crop fields (#488), the
+    shape of ``elevation_array``; no crop is painted in them.
 
     ``sea_mask`` is the open sea the heightmap step carved (#391), the shape
     of ``elevation_array``; its shore gets the sea's sand ring.
@@ -1462,6 +1474,7 @@ def step_generate_surface_masks(
         job=job,
         sea_mask=sea_mask,
         road_bed_reshaped=road_bed_reshaped,
+        field_ditch_mask=field_ditch_mask,
     )
 
 
@@ -2479,6 +2492,7 @@ async def _run_pipeline(job: MapGenerationJob):
                 building_features=building_features,
                 road_flatten=road_flatten,
                 rail_track=rail_track,
+                primary_country=primary_country,
             )
         except ElevationTruncatedError as e:
             # The national WCS source returned truncated data.
@@ -2535,6 +2549,7 @@ async def _run_pipeline(job: MapGenerationJob):
                     building_features=building_features,
                     road_flatten=road_flatten,
                     rail_track=rail_track,
+                    primary_country=primary_country,
                 )
             except ElevationTruncatedError as e2:
                 # Fallback also looks truncated — most likely a coastal/ocean
@@ -2605,6 +2620,7 @@ async def _run_pipeline(job: MapGenerationJob):
             transformer=transformer,
             sea_mask=heightmap_result.get("_sea_mask"),
             road_bed_reshaped=heightmap_result.get("_road_bed_reshaped"),
+            field_ditch_mask=heightmap_result.get("_field_ditch_mask"),
             building_features=building_features,
         )
 
@@ -2971,6 +2987,9 @@ async def _run_pipeline(job: MapGenerationJob):
             ditch_entrances=heightmap_result.get("_ditch_entrances"),
             road_signs=road_signs,
             stream_crossings=heightmap_result.get("_stream_crossings"),
+            field_ditch_crossings=heightmap_result.get("_field_ditch_crossings"),
+            field_ditch_lines=heightmap_result.get("_field_ditch_lines"),
+            field_ditch_mask=heightmap_result.get("_field_ditch_mask"),
             rail_features=road_osm_data.get("railways"),
             rail_track=rail_track,
             apron_features=osm_data.get("aprons"),

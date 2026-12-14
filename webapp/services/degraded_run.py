@@ -214,6 +214,11 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "The step that cuts ditches beside rural roads failed, so the ground "
         "under roads was levelled without them. Regenerate to try again.",
     ),
+    "field_ditches_unavailable": (
+        "Crop fields have no ditches between them — regenerate",
+        "The step that cuts ditches between neighbouring crop fields failed, "
+        "so the fields meet without one. Regenerate to try again.",
+    ),
     "stream_culverts_unavailable": (
         "Roads dip into the streams they cross — regenerate",
         "The step that finds where roads cross ditches and streams failed, so "

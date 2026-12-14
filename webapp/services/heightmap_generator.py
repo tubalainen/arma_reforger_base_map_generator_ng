@@ -1568,17 +1568,18 @@ def _no_ditch_land_mask(road_features_wgs84, land_use_features, transformer, met
 
 def _lay_road_bed(
     elevation, roads, transformer, cell_size_m, water_mask_union, buildings, no_ditch,
-    open_mask=None, bridges=None,
+    open_mask=None, bridges=None, field_ditches=None,
 ):
     """The bed, laid again around the buildings it would harm. Returns
     ``(bedded, stats)`` as ``build_road_bed`` does. ``open_mask``: the water
-    the bed is laid over all the same (the stream crossings, #336)."""
+    the bed is laid over all the same (the stream crossings, #336).
+    ``field_ditches``: the lines of the ditches between fields (#488)."""
     from services.road_bed import build_road_bed
 
     bedded, stats = build_road_bed(
         elevation, roads, transformer, cell_size_m,
         protect_mask=water_mask_union, no_ditch_mask=no_ditch,
-        open_mask=open_mask, bridges=bridges,
+        open_mask=open_mask, bridges=bridges, field_ditches=field_ditches,
     )
     # A building keeps the ground it stands on (#309's promise). Most have
     # foundation to spare and are left to the bed; the ones it would
@@ -1616,6 +1617,7 @@ def _lay_road_bed(
                 elevation, roads, transformer, cell_size_m,
                 protect_mask=water_mask_union, building_masks=masks,
                 no_ditch_mask=no_ditch, open_mask=open_mask, bridges=bridges,
+                field_ditches=field_ditches,
             )
             kept_buildings = len(theirs)
             if stats is None:
@@ -1744,9 +1746,16 @@ def _plan_bridges_step(road_features_wgs84, transformer, job):
 def _road_bed_step(
     elevation, road_features_wgs84, transformer, cell_size_m, water_mask_union, job,
     buildings=None, no_ditch_land=None, open_mask=None, rail_features=None, bridges=None,
+    field_ditches=None, field_out: Optional[dict] = None,
 ):
     """Step 5a of ``generate_heightmap``: the road bed (#317), with ditches
-    beside rural roads on Nordic maps (#332).
+    beside rural roads on Nordic maps (#332), and between crop fields (#488).
+
+    ``field_ditches`` are the lines of the field ditches
+    (``field_ditches.plan_field_ditches``); the cells cut for them come back
+    in ``field_out["mask"]`` (``None`` without). A failure in them costs them
+    alone: the bed is laid again without and the run flagged
+    ``field_ditches_unavailable``.
 
     Returns ``(elevation, stats, flat, street_flat, ditch, entrances)``: the
     terrain, the bed's numbers for the metadata (``None`` when no bed was
@@ -1786,12 +1795,25 @@ def _road_bed_step(
         try:
             no_ditch = (
                 _no_ditch_mask(no_ditch_land, buildings, transformer, elevation.shape, cell_size_m)
-                if _has_ditches(roads) else None
+                if _has_ditches(roads) or field_ditches else None
             )
-            bedded, stats = _lay_road_bed(
-                elevation, _with_rails(roads), transformer, cell_size_m, water_mask_union,
-                buildings, no_ditch, open_mask, bridges,
-            )
+            try:
+                bedded, stats = _lay_road_bed(
+                    elevation, _with_rails(roads), transformer, cell_size_m, water_mask_union,
+                    buildings, no_ditch, open_mask, bridges, field_ditches,
+                )
+            except Exception:  # noqa: BLE001 - the field ditches must not cost the rest
+                if not field_ditches:
+                    raise
+                logger.warning("Cutting ditches between fields failed", exc_info=True)
+                from services.degraded_run import mark as _mark_degraded
+
+                _mark_degraded(job, "field_ditches_unavailable")
+                field_ditches = None
+                bedded, stats = _lay_road_bed(
+                    elevation, _with_rails(roads), transformer, cell_size_m, water_mask_union,
+                    buildings, no_ditch, open_mask, bridges,
+                )
         except Exception:  # noqa: BLE001 - the ditches must not cost the bed
             if not _has_ditches(roads):
                 raise
@@ -1821,6 +1843,9 @@ def _road_bed_step(
     street_flat = stats.pop("street_flat")
     ditch = stats.pop("ditch", None)
     entrances = stats.pop("entrances", [])
+    field_mask = stats.pop("field_ditch", None)
+    if field_out is not None:
+        field_out["mask"] = field_mask
     logger.info(
         f"Road bed: {stats['roads']} roads joined at "
         f"{stats['junctions_joined']} junctions, {stats['structures_skipped']} "
@@ -1862,6 +1887,11 @@ def _road_bed_step(
             job.add_log(
                 f"Cut ditches beside {stats['ditch_roads']} rural roads "
                 f"({stats['ditch_cells'] * cell_size_m * cell_size_m / 10000:.1f} ha)"
+            )
+        if stats.get("field_ditch_cells"):
+            job.add_log(
+                f"Cut ditches between crop fields "
+                f"({stats['field_ditch_cells'] * cell_size_m * cell_size_m / 10000:.1f} ha)"
             )
     return bedded, stats, flat, street_flat, ditch, entrances
 
@@ -1968,6 +1998,68 @@ def _seat_buildings_step(
     return elevation, None
 
 
+def _field_ditch_plan_step(fields, land_use, roads, rails, transformer, job) -> Optional[dict]:
+    """Where the ditches between crop fields go (#488,
+    ``field_ditches.plan_field_ditches``). ``None`` when there are none, or
+    when planning them failed: that is logged and flagged
+    ``field_ditches_unavailable``, and the rest of the step goes on."""
+    try:
+        from services.field_ditches import plan_field_ditches
+
+        plan = plan_field_ditches(fields, land_use, roads, rails, transformer)
+    except Exception:  # noqa: BLE001 - the field ditches must not cost the heightmap
+        logger.warning("Planning the ditches between fields failed", exc_info=True)
+        from services.degraded_run import mark as _mark_degraded
+
+        _mark_degraded(job, "field_ditches_unavailable")
+        return None
+    if plan is None:
+        return None
+    st = plan["stats"]
+    logger.info(
+        f"Field ditches: {st['fields']} field(s) ({st['source']}), "
+        f"{st['shared_km']:.1f} km shared boundary; {st['km']:.1f} km in "
+        f"{st['lines']} line(s) after {st['dropped_along_roads_m']:.0f} m along roads were "
+        f"left to the road ditches; {st['crossings']} road crossing(s)"
+    )
+    return plan if plan["lines"] else None
+
+
+def _field_ditch_results(plan, mask, bed_stats, transformer, cell_size_m, job):
+    """``(lines, crossings)`` of the field ditches as cut (#488), and their
+    numbers into ``bed_stats["field_ditches"]``. A crossing keeps its pipes
+    only where the ditch was really cut on both sides of the road (water, a
+    building or town can take it away)."""
+    lines = list(plan["lines"])
+    crossings = []
+    size = getattr(transformer, "terrain_size_m", None)
+    if mask is not None and mask.any() and size:
+        from config.roads import ROAD_BED_SHOULDER_M, ROAD_CULVERT_MOUTH_OUT_M
+
+        rows, cols = mask.shape
+        width_m, depth_m = size
+        near = ndimage.binary_dilation(mask, iterations=1)
+        for c in plan["crossings"]:
+            wx, wz = c["water_dir"]
+            sin = max(math.sin(math.radians(c["angle_deg"])), 1e-3)
+            out = (c["road_half_m"] + ROAD_BED_SHOULDER_M) / sin + ROAD_CULVERT_MOUTH_OUT_M + 1.0
+            ok = True
+            for sign in (-1.0, 1.0):
+                x, z = c["x"] + sign * wx * out, c["z"] + sign * wz * out
+                col = int(round(x / width_m * (cols - 1)))
+                row = int(round((rows - 1) - z / depth_m * (rows - 1)))
+                if not (0 <= row < rows and 0 <= col < cols) or not near[row, col]:
+                    ok = False
+            if ok:
+                crossings.append(c)
+    st = dict(plan["stats"])
+    st["cells"] = int(bed_stats.get("field_ditch_cells", 0))
+    st["ha"] = round(st["cells"] * cell_size_m * cell_size_m / 10000.0, 2)
+    st["crossings_with_ditch_both_sides"] = len(crossings)
+    bed_stats["field_ditches"] = st
+    return lines, crossings
+
+
 def generate_heightmap(
     dem_bytes: bytes,
     road_features: Optional[dict] = None,
@@ -1980,6 +2072,8 @@ def generate_heightmap(
     building_features: Optional[dict] = None,
     land_use_features: Optional[dict] = None,
     rail_features: Optional[dict] = None,
+    field_features: Optional[dict] = None,
+    field_ditches: bool = False,
 ) -> dict:
     """
     Main heightmap generation pipeline.
@@ -2002,6 +2096,11 @@ def generate_heightmap(
         rail_features: the railway pieces that get a bed
             (``railways.bed_features``, WGS84, #355). Laid with the road bed
             on the warped terrain raster; ``None`` or empty changes nothing.
+        field_features: Jordbruksverket's fields (#394, WGS84), for the
+            ditches between crop fields (#488).
+        field_ditches: cut those ditches (the map's country has ditches,
+            ``FIELD_DITCH_COUNTRIES``). They are cut with the road bed, so
+            only where there is one.
 
     Returns:
         Dict with heightmap data and metadata
@@ -2305,6 +2404,10 @@ def generate_heightmap(
     street_bed: np.ndarray | None = None
     ditch_mask: np.ndarray | None = None
     ditch_entrances: list = []
+    # #488: the ditches between crop fields (cells, lines, crossings).
+    field_ditch_mask: np.ndarray | None = None
+    field_ditch_lines: list = []
+    field_ditch_crossings: list = []
     bed_reshaped: np.ndarray | None = None
     before_bed: np.ndarray | None = None
     buildings = (building_features or {}).get("buildings")
@@ -2326,6 +2429,13 @@ def generate_heightmap(
                 rail_features=rail_features if bed_rails else None,
                 bridges=bridges,
             )
+        field_plan = (
+            _field_ditch_plan_step(
+                field_features, land_use_features, road_features_wgs84 if bed_roads else None,
+                rail_features if bed_rails else None, transformer, job,
+            ) if field_ditches and bed_roads else None
+        )
+        field_out: dict = {}
         before_bed = elevation
         elevation, bed_stats, road_mask, street_bed, ditch_mask, ditch_entrances = _road_bed_step(
             elevation, road_features_wgs84 if bed_roads else None, transformer,
@@ -2337,8 +2447,18 @@ def generate_heightmap(
             open_mask=open_mask,
             rail_features=rail_features if bed_rails else None,
             bridges=bridges,
+            field_ditches=(field_plan or {}).get("lines") or None,
+            field_out=field_out,
         )
         del open_mask
+        field_ditch_mask = field_out.get("mask")
+        if field_plan is not None and bed_stats is not None:
+            field_ditch_lines, field_ditch_crossings = _field_ditch_results(
+                field_plan, field_ditch_mask, bed_stats, transformer, target_resolution_m, job,
+            )
+            if field_ditch_mask is not None and field_ditch_mask.any():
+                # Trees and shrubs keep off it as off a road ditch.
+                ditch_mask = field_ditch_mask if ditch_mask is None else (ditch_mask | field_ditch_mask)
         if bed_stats is not None:
             # #434: what the bed moved, for the surface masks.
             from services.road_bed import reshaped_ground
@@ -2494,5 +2614,12 @@ def generate_heightmap(
         # datum), for the roads layer, and the planning numbers.
         "_road_bridges": bridges,
         "_road_bridge_plan_stats": bridge_plan_stats,
+        # #488: bool, the shape of _elevation_array, the vertices cut as a
+        # ditch between two crop fields (also in _ditch_mask); None without.
+        "_field_ditch_mask": field_ditch_mask,
+        # #488: the field ditches' lines (shapely, local metres) and the
+        # roads they pass under (stream-crossing records, for the pipes).
+        "_field_ditch_lines": field_ditch_lines,
+        "_field_ditch_crossings": field_ditch_crossings,
         **height_info,
     }

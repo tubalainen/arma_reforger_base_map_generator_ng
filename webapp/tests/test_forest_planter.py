@@ -447,7 +447,7 @@ def _generate(tmp_path, *, forest=None, obstacles=True, elevation="plane",
               dims="2049x2049", map_name="TestMap", plant=None, name="p",
               water=None, water_bed_mask=None, road=None, ditch_mask=None,
               trees=None, land_use=None, fields=None, gardens=False,
-              shrub_lines=False):
+              shrub_lines=False, field_ditch_lines=None, field_ditch_mask=None):
     """Run the whole project generation and return (generator, layers).
     The houses' gardens (#466) and the shrub lines (#480) are left out unless
     ``gardens`` / ``shrub_lines``: these tests count the forest's own trees;
@@ -476,6 +476,8 @@ def _generate(tmp_path, *, forest=None, obstacles=True, elevation="plane",
         tree_features=trees,
         land_use_features=land_use,
         field_features=fields,
+        field_ditch_lines=field_ditch_lines,
+        field_ditch_mask=field_ditch_mask,
     )
     if plant is not None:
         gen.plant_trees = plant
