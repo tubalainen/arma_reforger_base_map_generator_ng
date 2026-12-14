@@ -778,6 +778,25 @@
           "type": "array",
           "items": { "type": "string", "enum": ["Soldiers", "BTRlike", "LowRes"] },
           "minItems": 1
+        },
+        "files": {
+          "description": "Since #496 (missing on older packages): the navmesh file each project's NavmeshWorldComponent names, one entry per project in the order of projects. The package carries each <nmn>.meta (this GUID, NavMeshResourceClass) but not the .nmn: a headless -wbModule=NavmeshGeneratorMain -run -autogenerate \"{GUID}Worlds/GM_<Map>.ent\" builds and saves every project to its file. GUIDs are derived per map: read them from here, never guess them.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["project", "nmn", "guid"],
+            "additionalProperties": false,
+            "properties": {
+              "project": { "type": "string", "enum": ["Soldiers", "BTRlike", "LowRes"] },
+              "nmn": {
+                "description": "Package-relative path of the .nmn, e.g. Worlds/Navmeshes/GM_<Map>_vehicles.nmn.",
+                "type": "string",
+                "pattern": "^Worlds/Navmeshes/[^/]+\\.nmn$"
+              },
+              "guid": { "type": "string", "pattern": "^[0-9A-F]{16}$" }
+            }
+          }
         }
       }
     },
