@@ -1,9 +1,12 @@
-"""Issue #462: the white edge line round the paved airfield, as Everon and Arland draw it.
+"""Issue #462: the runway edge as Everon and Arland draw it: the worn grey
+band round the paved airfield (RG_RunwayBorder_01), the white edge line down
+each runway's sides (RG_Runway_Line80_01) and the skid marks.
 
 Presence first: the airfield must yield lines before their geometry is judged.
-The rules are config.runway_furniture's, read off the base game's own
-RG_RunwayBorder splines by a census (2026-12-14): centred on the concrete
-edge, along the sides and across the ends, broken at a taxiway mouth.
+The rules are config.runway_furniture's, read off the base game's own spline
+decals by a census (2026-12-14): the band centred on the concrete edge, along
+the sides and across the ends, broken at a taxiway mouth; the white line 1 m
+inside the edge, the whole length, runways only.
 """
 
 from __future__ import annotations
@@ -226,7 +229,8 @@ def test_a_mapped_runway_gets_its_edge_line_written_built():
     assert f'ID "{cfg.RUNWAY_BORDER_CHILD_ID}"' in text
     assert "RoadWidth 1.5" in text and "Width 1.5" in text
     assert "RoadWidth 1" in text and "  Width 1\n" in text
-    splines = text.count(head) + gen.skid_mark_counts.get("written", 0)
+    splines = (text.count(head) + gen.skid_mark_counts.get("written", 0)
+               + gen.edge_line_counts.get("written", 0))
     assert text.count("AdjustHeightMap 0") == splines
     assert text.count("SplineShapeEntity ") == splines
     # The spline sits on the ground (55 m flat).
@@ -301,3 +305,53 @@ def test_a_mapped_runway_gets_its_skid_marks_written_built():
         assert text.count(f'{cfg.SKID_MARKS_CLASS} : "{{{guid}}}{path}"') == 1
         assert f'ID "{child_id}"' in text
     assert "RoadWidth 40" in text and "  Width 40\n" in text
+
+
+# --- the white edge line (RG_Runway_Line80_01, as on Everon) -------------------
+
+from services.runway_furniture import plan_edge_lines  # noqa: E402
+
+
+def test_each_runway_gets_a_white_line_down_both_sides_inside_the_edge():
+    lines, stats = plan_edge_lines([(RUNWAY, 45.0)], BOUNDS)
+    assert len(lines) == 2 and stats["lines"] == 2
+    xs = sorted({round(x, 3) for line in lines for x, _ in line})
+    # Half the BUILT width less the inset: 22.5 - 1.0 either side of x 500.
+    assert xs == [500.0 - 21.5, 500.0 + 21.5]
+    for line in lines:
+        zs = [z for _, z in line]
+        assert min(zs) == pytest.approx(200.0) and max(zs) == pytest.approx(1200.0)
+        gaps = [math.dist(a, b) for a, b in zip(line, line[1:])]
+        assert max(gaps) <= min(cfg.RUNWAY_BORDER_MAX_SEGMENT_M, 34.0) + 1e-6
+
+
+def test_the_white_line_sits_where_everons_does_on_a_40_m_runway():
+    # Everon: 18.8-19.15 m from the centre line of its 40 m runway.
+    lines, _ = plan_edge_lines([(RUNWAY, 40.0)], BOUNDS)
+    offsets = {abs(round(x - 500.0, 3)) for line in lines for x, _ in line}
+    assert offsets and all(18.8 <= o <= 19.15 for o in offsets)
+    assert cfg.RUNWAY_EDGE_LINE_WIDTH_M == 0.9
+
+
+def test_the_white_line_is_clipped_to_the_map():
+    lines, _ = plan_edge_lines([([(500.0, -300.0), (500.0, 900.0)], 45.0)], BOUNDS)
+    assert len(lines) == 2
+    assert all(0.0 <= z <= BOUNDS[1] for line in lines for _, z in line)
+
+
+def test_the_edge_line_guid_is_in_the_game_database():
+    from tests.vanilla_resources import load_snapshot
+    assert load_snapshot()["resources"].get(cfg.RUNWAY_EDGE_LINE_PATH) == cfg.RUNWAY_EDGE_LINE_GUID
+
+
+def test_a_mapped_runway_gets_its_white_lines_written_built_and_a_taxiway_none():
+    gen = _generator([(7, "runway", [(700.0, 400.0), (700.0, 1500.0)], 40),
+                      (8, "taxiway", [(700.0, 900.0), (900.0, 900.0)], 20)])
+    text = gen._generate_airfield_layer()
+    assert text is not None
+    head = f'{cfg.RUNWAY_EDGE_LINE_CLASS} : "{{{cfg.RUNWAY_EDGE_LINE_GUID}}}{cfg.RUNWAY_EDGE_LINE_PATH}"'
+    assert text.count(head) == 2 == gen.edge_line_counts["written"]
+    assert f'ID "{cfg.RUNWAY_EDGE_LINE_CHILD_ID}"' in text
+    assert "RoadWidth 0.9" in text and "  Width 0.9\n" in text
+    gen2 = _generator([(8, "taxiway", [(700.0, 900.0), (900.0, 900.0)], 20)])
+    assert cfg.RUNWAY_EDGE_LINE_GUID not in (gen2._generate_airfield_layer() or "")

@@ -5,12 +5,12 @@ RunwayBorder_01/02, Runway_Line80) carry ``UseAlphaMulSatmap 1`` /
 ``AlphaMulSatmap 0``: they draw only where the terrain's colour map
 (``_supertexture.edds``) has a low alpha. Everon's has alpha 0 over exactly the
 paved runway and 255 elsewhere; a colour map that is 255 everywhere hides them
-(the importer wrote one, so the concrete strip of #425 and the edge lines of
-#462 drew nothing).
+(the importer wrote one, so the concrete strip of #425 and the edge band and
+line of #462 drew nothing).
 
 The mask is 8-bit grayscale, row 0 north like the surface masks, 255 where the
 ground is paved (runways, taxiways, aprons: ``airfield_paint.paved_shape``,
-the same outline the edge lines follow) and 0 elsewhere. A pixel is at most
+the same outline the edge band follows) and 0 elsewhere. A pixel is at most
 ``PAVED_MASK_MAX_M`` metres and the raster at most ``PAVED_MASK_MAX_PX`` a
 side. Optional in the import contract: an importer that does not know it, and
 a map without an airfield, leave the alpha as it was.

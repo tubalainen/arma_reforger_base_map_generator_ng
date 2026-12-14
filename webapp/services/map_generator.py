@@ -3066,7 +3066,7 @@ async def _run_pipeline(job: MapGenerationJob):
                     f"on {airfield['runways']} runway(s)",
                     "success",
                 )
-        # #462: the edge line round the paved airfield.
+        # #462: the edge band round the paved airfield.
         # #462: where the airfield is paved, for the colour map's alpha.
         paved_mask = getattr(enfusion_gen, "paved_mask_info", None)
         if paved_mask:
@@ -3076,12 +3076,21 @@ async def _run_pipeline(job: MapGenerationJob):
             metadata["runway_borders"] = borders
             if borders.get("written"):
                 job.add_log(
-                    f"Airfield edge lines: {borders['written']} spline(s), "
+                    f"Airfield edge band: {borders['written']} spline(s), "
                     f"{borders.get('length_m', 0)} m round the paved ground",
                     "success",
                 )
             elif borders.get("failed"):
-                job.add_log("Airfield edge lines were not laid (see the server log)", "warning")
+                job.add_log("Airfield edge band was not laid (see the server log)", "warning")
+        edge_lines = dict(getattr(enfusion_gen, "edge_line_counts", None) or {})
+        if edge_lines:
+            metadata["runway_edge_lines"] = edge_lines
+            if edge_lines.get("written"):
+                job.add_log(
+                    f"Runway edge lines: {edge_lines['written']} white line(s), "
+                    f"{edge_lines.get('length_m', 0)} m",
+                    "success",
+                )
         skids = dict(getattr(enfusion_gen, "skid_mark_counts", None) or {})
         if skids:
             metadata["skid_marks"] = skids

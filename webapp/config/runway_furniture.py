@@ -97,8 +97,12 @@ RUNWAY_MARKED_MIN_LENGTH_M = 300.0
 RUNWAY_CUT_END_M = 5.0
 
 # --- Edge lines (#462) ---------------------------------------------------------
-# The white line along the edge of the paved airfield, as the base game draws
-# it: RG_RunwayBorder_01, a spline decal generator. Read off Everon and Arland
+# The worn grey band along the edge of the paved airfield, as the base game
+# draws it: RG_RunwayBorder_01, a spline decal generator. Its emat is grey
+# (Color 0.51 0.527 0.509) with a concrete detail normal and a damage mask: it
+# is the ragged concrete edge, not the white line (that is RG_Runway_Line80_01,
+# below; measured in Workbench 2026-12-14, output/tmp/462: moving the border
+# 1.5 m moved the band with it). Read off Everon and Arland
 # with a read-only census of every RunwayBorder spline's points and Width
 # (2026-12-14, Workbench 1.9.0.42, output/tmp/462/findings.md):
 #   - the line is centred on the concrete edge (Everon's 40 m runway: -20.10
@@ -135,11 +139,30 @@ RUNWAY_BORDER_SIMPLIFY_M = 0.3
 RUNWAY_BORDER_LOOP_GAP_M = 0.05
 # A piece of outline shorter than this is not written.
 RUNWAY_BORDER_MIN_LENGTH_M = 2.0
-# Longest gap between two points of a line, at least as dense as Everon's
+# Longest gap between two points of a line (the band and the edge line), at
+# least as dense as Everon's
 # (61 points over 2077 m). Fewer "invalid segments" warnings on ESOK than
 # two points km apart (57706 vs 64018 in all); it was not why the line did
 # not draw: that is the terrain supertexture's alpha (see #462).
 RUNWAY_BORDER_MAX_SEGMENT_M = 20.0
+
+# --- White edge line (#462: "the white edge line as on Everon") ---
+# RG_Runway_Line80_01, a spline decal generator, down each side of a runway.
+# Everon's (census 2026-12-14): the only spline decal at that offset, Width
+# 0.9, two points per side over the whole runway (z 11055-12060 against the
+# concrete's 11057-12057), 18.8-19.15 m from the centre line of its 40 m
+# runway: 1.0 m inside the concrete's edge, where the band sits on it. None on
+# taxiways (theirs are Line50 Yellow). Placed at half the BUILT width less the
+# inset, so it keeps to the concrete the generator builds (45 m by default).
+# GUID from the game's resourceDatabase.rdb; the RoadEntity child ID and its
+# two ShapePoint names from the prefab file (data007.pak).
+RUNWAY_EDGE_LINE_PATH = "Prefabs/WEGenerators/Decals/Runway/RG_Runway_Line80_01.et"
+RUNWAY_EDGE_LINE_GUID = "C5720417BBC0FFBC"
+RUNWAY_EDGE_LINE_CLASS = "RoadGeneratorEntity"
+RUNWAY_EDGE_LINE_CHILD_ID = "56A8C9F9AF69987F"
+RUNWAY_EDGE_LINE_POINT_NAMES = ("56A8C9FA35C571F9", "56A8C9FA35C57048")
+RUNWAY_EDGE_LINE_WIDTH_M = 0.9
+RUNWAY_EDGE_LINE_INSET_M = 1.0
 
 # --- Skid marks (#462, the owner's choice 2026-12-14: light and dark, as on Everon) ---
 # RG_SkidMarks_01 (dark) and _Light: spline decal generators down the centre

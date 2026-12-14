@@ -1,4 +1,7 @@
-"""The white edge line round the paved airfield (#462), as the base game draws it.
+"""The worn grey edge band round the paved airfield (#462), as the base game draws it.
+
+(RG_RunwayBorder_01 is the ragged concrete edge, not the white paint line; that
+is RG_Runway_Line80_01, laid by services.runway_furniture.plan_edge_lines.)
 
 Vanilla (census of Everon and Arland, config.runway_furniture) traces the
 outline of the whole paved area with RG_RunwayBorder_01: centred on the
@@ -154,7 +157,7 @@ def _shapes(lines):
 def paved_area(lines, aprons, bounds):
     """The paved airfield (``lines`` and ``aprons`` as for
     ``plan_runway_borders``) inside the terrain ``bounds``, or None. The edge
-    lines follow its outline; ``paved_mask.png`` is it rasterised (#462)."""
+    band follows its outline; ``paved_mask.png`` is it rasterised (#462)."""
     paved = paved_shape(_shapes(lines), aprons, unit_m=1.0)
     if paved is None or paved.is_empty:
         return None
@@ -163,7 +166,7 @@ def paved_area(lines, aprons, bounds):
 
 
 def plan_runway_borders(lines, aprons, bounds, max_points: int = 200) -> tuple[list[BorderLine], dict]:
-    """The edge lines of the airfield paved from ``lines`` (each
+    """The edge band of the airfield paved from ``lines`` (each
     ``(centre line [(x, z), ...], built width, is runway)``, terrain-local
     metres) and ``aprons`` (shapely polygons, same plane), clipped to the
     terrain ``bounds`` (width, depth). A stretch of outline on the map's

@@ -3702,12 +3702,14 @@ class EnfusionProjectGenerator:
         """Runway markings and lights (#425, services.runway_furniture):
         threshold lights, piano keys, the designator, the centre line and
         the edge lights, on every runway roads.layer wrote, as the base
-        game's runways carry them; and the white edge line round the paved
-        airfield (#462, services.runway_borders). ``None`` when no runway
+        game's runways carry them; and (#462) the worn edge band round the
+        paved airfield (services.runway_borders), the white edge line down
+        each runway's sides and the skid marks (services.runway_furniture). ``None`` when no runway
         or taxiway is written."""
         self.airfield_counts = {}
         self.runway_border_counts = {}
         self.skid_mark_counts = {}
+        self.edge_line_counts = {}
         written = getattr(self, "_road_lines_written", [])
         runways = [
             (points, float(road.get("built_width_m") or road.get("width_m") or 40.0),
@@ -3747,14 +3749,15 @@ class EnfusionProjectGenerator:
                 logger.warning("Runway markings and lights were not placed", exc_info=True)
                 self.airfield_counts = {"failed": 1}
         borders = self._runway_border_blocks(paved_lines, heights)
+        borders += self._edge_line_blocks([r[:2] for r in runways], heights)
         borders += self._skid_mark_blocks([r[:2] for r in runways], heights)
         if not entities and not borders:
             return None
         lines = [
             "// Airfield layer: runway markings and lights (issue #425,",
             "// services/runway_furniture.py, config/runway_furniture.py),",
-            "// laid as the base game's own runways carry them, and the white",
-            "// edge line round the paved ground (issue #462, services/runway_borders.py).",
+            "// laid as the base game's own runways carry them; the edge band round",
+            "// the paved ground, the white edge line and the skid marks (issue #462).",
         ]
         for ent in entities:
             item = ent["item"]
@@ -3791,7 +3794,7 @@ class EnfusionProjectGenerator:
         return out
 
     def _runway_border_blocks(self, paved_lines, heights) -> list[str]:
-        """The edge line round the paved airfield (#462) as spline blocks:
+        """The worn edge band round the paved airfield (#462) as spline blocks:
         a SplineShapeEntity per piece of outline with an RG_RunwayBorder_01
         generator under it, its RoadEntity written built (as the roads are,
         ENFUSION_CONTRACT 11.41) at the line's Width, and RoadWidth set to the
@@ -3818,7 +3821,7 @@ class EnfusionProjectGenerator:
             block = self._spline_decal_block(
                 piece.points, heights, rf.RUNWAY_BORDER_CLASS, rf.RUNWAY_BORDER_GUID,
                 rf.RUNWAY_BORDER_PATH, child, piece.width, "RunwayBorder",
-                f"RG_RunwayBorder_01 | {'runway' if piece.on_runway else 'taxiway/apron'} edge line",
+                f"RG_RunwayBorder_01 | {'runway' if piece.on_runway else 'taxiway/apron'} edge band",
             )
             if block is None:
                 stats["off_ground"] = stats.get("off_ground", 0) + 1
@@ -3864,6 +3867,38 @@ class EnfusionProjectGenerator:
             " {\n" + "".join(f"  {line}\n" for line in instance.splitlines()) + " }\n"
             "}"
         )
+
+    def _edge_line_blocks(self, runways, heights) -> list[str]:
+        """The white edge line down both sides of every runway (#462, as
+        on Everon: RG_Runway_Line80_01 just inside the concrete's edge), as
+        spline decal blocks."""
+        from config import runway_furniture as rf
+        from services.runway_furniture import plan_edge_lines
+
+        self.edge_line_counts = {}
+        if heights is None or not runways:
+            return []
+        try:
+            lines, stats = plan_edge_lines(runways, (self.terrain_width, self.terrain_depth))
+        except Exception:  # noqa: BLE001 - a map without them is still a map
+            logger.warning("Runway edge lines were not laid", exc_info=True)
+            self.edge_line_counts = {"failed": 1}
+            return []
+        blocks = []
+        child = (rf.RUNWAY_EDGE_LINE_CHILD_ID, rf.RUNWAY_EDGE_LINE_POINT_NAMES)
+        for points in lines:
+            block = self._spline_decal_block(
+                points, heights, rf.RUNWAY_EDGE_LINE_CLASS, rf.RUNWAY_EDGE_LINE_GUID,
+                rf.RUNWAY_EDGE_LINE_PATH, child, rf.RUNWAY_EDGE_LINE_WIDTH_M, "RunwayEdgeLine",
+                "RG_Runway_Line80_01 | runway edge line",
+            )
+            if block is None:
+                stats["off_ground"] = stats.get("off_ground", 0) + 1
+            else:
+                blocks.append(block)
+        stats["written"] = len(blocks)
+        self.edge_line_counts = stats
+        return blocks
 
     def _skid_mark_blocks(self, runways, heights) -> list[str]:
         """Touchdown-zone skid marks (#462, the owner's choice: light and

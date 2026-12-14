@@ -281,3 +281,46 @@ def plan_skid_marks(runways, bounds) -> tuple[list[SkidZone], dict]:
                 zones.append(SkidZone(k, _section(line, s0 + sign * a, s0 + sign * b), width))
                 stats[k] = stats.get(k, 0) + 1
     return zones, stats
+
+
+def plan_edge_lines(runways, bounds) -> tuple[list[list[tuple[float, float]]], dict]:
+    """The white edge line down both sides of every runway (#462, as on
+    Everon): RG_Runway_Line80_01 ``RUNWAY_EDGE_LINE_INSET_M`` inside the
+    edge of the BUILT concrete, over the whole length, a point at least every
+    ``RUNWAY_BORDER_MAX_SEGMENT_M``; ``runways`` as for
+    ``plan_runway_furniture`` ((centre line, built width, ...)). Clipped to
+    the terrain ``bounds`` (width, depth); a runway narrower than twice the
+    inset gets none."""
+    from shapely.geometry import LineString, MultiLineString, box
+
+    stats: dict[str, int] = {}
+    area = box(0.0, 0.0, float(bounds[0]), float(bounds[1]))
+    out: list[list[tuple[float, float]]] = []
+    for runway in runways:
+        points, width = runway[0], float(runway[1])
+        offset = width / 2.0 - cfg.RUNWAY_EDGE_LINE_INSET_M
+        if len(points) < 2 or offset <= 0:
+            stats["skipped"] = stats.get("skipped", 0) + 1
+            continue
+        centre = LineString([(float(p[0]), float(p[1])) for p in points])
+        if centre.length <= 0:
+            stats["skipped"] = stats.get("skipped", 0) + 1
+            continue
+        for side in (offset, -offset):
+            line = centre.offset_curve(side, join_style="mitre", mitre_limit=2.0)
+            line = line.intersection(area)
+            parts = list(line.geoms) if isinstance(line, MultiLineString) else [line]
+            for part in parts:
+                if part.is_empty or part.geom_type != "LineString" or part.length < 2.0:
+                    continue
+                coords = [(x, z) for x, z in part.coords]
+                dense = [coords[0]]
+                for a, b in zip(coords, coords[1:]):
+                    n = int(math.ceil(math.hypot(b[0] - a[0], b[1] - a[1])
+                                      / cfg.RUNWAY_BORDER_MAX_SEGMENT_M))
+                    dense += [(a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n)
+                              for k in range(1, n)] + [b]
+                out.append(dense)
+                stats["lines"] = stats.get("lines", 0) + 1
+                stats["length_m"] = stats.get("length_m", 0) + round(part.length)
+    return out, stats
