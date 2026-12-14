@@ -246,6 +246,22 @@ def build_import_manifest(
             "format": satellite.get("format"),
         }
 
+    # --- paved airfield (#462) -------------------------------------------
+    # Optional: present only when an airfield was paved. 255 = paved; the
+    # importer sets the colour map's alpha to 255 - value there, which the
+    # runway concrete and edge-line materials need (UseAlphaMulSatmap).
+    paved_mask = metadata.get("paved_mask") or {}
+    paved_block = None
+    if paved_mask.get("file"):
+        paved_block = {
+            "mask": _in_sourcefiles(paved_mask["file"]),
+            "dimensions": paved_mask.get("dimensions"),
+            "metres_per_pixel": paved_mask.get("metres_per_pixel"),
+            "row_0": "north",
+            "meaning": "255 = paved runway, taxiway or apron: colour-map alpha 0",
+            "paved_m2": paved_mask.get("paved_m2"),
+        }
+
     # --- roads -----------------------------------------------------------
     splines = list(road_splines or [])
     # #314: each spline whose prefab has a known GUID carries its
@@ -391,6 +407,7 @@ def build_import_manifest(
         "heightmap": heightmap,
         "surfaces": surfaces,
         "satellite": satellite_block,
+        "paved": paved_block,
         "roads": roads,
         "forests": forests,
         "verification": verification,

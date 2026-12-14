@@ -146,6 +146,22 @@ def _ring_runs(ring, runway_edges, bounds):
     return runs
 
 
+def _shapes(lines):
+    shapes = [(LineString(p), float(w), bool(r)) for p, w, r in lines if len(p) >= 2]
+    return [s for s in shapes if s[0].length > 0]
+
+
+def paved_area(lines, aprons, bounds):
+    """The paved airfield (``lines`` and ``aprons`` as for
+    ``plan_runway_borders``) inside the terrain ``bounds``, or None. The edge
+    lines follow its outline; ``paved_mask.png`` is it rasterised (#462)."""
+    paved = paved_shape(_shapes(lines), aprons, unit_m=1.0)
+    if paved is None or paved.is_empty:
+        return None
+    paved = paved.intersection(box(0.0, 0.0, float(bounds[0]), float(bounds[1])))
+    return None if paved.is_empty else paved
+
+
 def plan_runway_borders(lines, aprons, bounds, max_points: int = 200) -> tuple[list[BorderLine], dict]:
     """The edge lines of the airfield paved from ``lines`` (each
     ``(centre line [(x, z), ...], built width, is runway)``, terrain-local
@@ -153,12 +169,10 @@ def plan_runway_borders(lines, aprons, bounds, max_points: int = 200) -> tuple[l
     terrain ``bounds`` (width, depth). A stretch of outline on the map's
     edge gets no line: the airfield goes on past it."""
     stats: dict[str, int] = {}
-    shapes = [(LineString(p), float(w), bool(r)) for p, w, r in lines if len(p) >= 2]
-    shapes = [s for s in shapes if s[0].length > 0]
-    paved = paved_shape(shapes, aprons, unit_m=1.0)
-    if paved is None or paved.is_empty:
+    shapes = _shapes(lines)
+    paved = paved_area(lines, aprons, bounds)
+    if paved is None:
         return [], stats
-    paved = paved.intersection(box(0.0, 0.0, float(bounds[0]), float(bounds[1])))
     paved = paved.simplify(cfg.RUNWAY_BORDER_SIMPLIFY_M, preserve_topology=True)
     rects = [line.buffer(w / 2.0, cap_style="flat", join_style="mitre").exterior
              for line, w, runway in shapes if runway and w > 0]

@@ -163,6 +163,27 @@
         }
       ]
     },
+    "paved": {
+      "description": "#462: where the airfield is paved. 8-bit grayscale PNG, row 0 north, 255 = paved runway, taxiway or apron. The importer sets the colour map's (supertexture's) alpha to 255 - value: the base game's runway concrete and edge-line materials draw only where it is low (UseAlphaMulSatmap). null without an airfield; an importer may ignore it.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["mask", "dimensions"],
+          "properties": {
+            "mask": { "$ref": "#/$defs/packagePath" },
+            "dimensions": { "$ref": "#/$defs/axisPairInt" },
+            "metres_per_pixel": {
+              "type": "object",
+              "properties": { "x": { "type": "number" }, "z": { "type": "number" } }
+            },
+            "row_0": { "const": "north" },
+            "meaning": { "type": "string" },
+            "paved_m2": { "type": ["integer", "null"] }
+          }
+        },
+        { "type": "null" }
+      ]
+    },
     "roads": {
       "type": "object",
       "required": ["generator_entity_class", "spline_count", "splines"],

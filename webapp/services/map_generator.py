@@ -3067,6 +3067,10 @@ async def _run_pipeline(job: MapGenerationJob):
                     "success",
                 )
         # #462: the edge line round the paved airfield.
+        # #462: where the airfield is paved, for the colour map's alpha.
+        paved_mask = getattr(enfusion_gen, "paved_mask_info", None)
+        if paved_mask:
+            metadata["paved_mask"] = paved_mask
         borders = dict(getattr(enfusion_gen, "runway_border_counts", None) or {})
         if borders:
             metadata["runway_borders"] = borders

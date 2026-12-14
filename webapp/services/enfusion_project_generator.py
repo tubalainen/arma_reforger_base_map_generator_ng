@@ -1003,7 +1003,17 @@ class EnfusionProjectGenerator:
 
         # #425: airfield.layer exists only when a runway gets its markings
         # and lights; it reads the runways the roads layer wrote.
+        self.paved_geometry = None
+        self.paved_mask_info = None
         airfield_layer = self._generate_airfield_layer()
+        if self.paved_geometry is not None:
+            try:
+                from services.paved_mask import write_paved_mask
+                self.paved_mask_info = write_paved_mask(
+                    self.paved_geometry, self.terrain_width, self.terrain_depth, output_dir,
+                )
+            except Exception:  # noqa: BLE001 - optional in the import contract
+                logger.warning("paved_mask.png not written", exc_info=True)
         if airfield_layer is not None:
             files["airfield.layer"] = self._write_file(
                 layers_dir / "airfield.layer", airfield_layer,
@@ -3714,6 +3724,14 @@ class EnfusionProjectGenerator:
         ]
         if not paved_lines:
             return None
+        # #462: the paved ground, for paved_mask.png (the colour map's alpha).
+        try:
+            from services.runway_borders import paved_area
+            self.paved_geometry = paved_area(
+                paved_lines, self._local_aprons(), (self.terrain_width, self.terrain_depth),
+            )
+        except Exception:  # noqa: BLE001 - a map without the mask is still a map
+            logger.warning("Paved area for paved_mask.png not built", exc_info=True)
         from services.runway_furniture import furniture_entities, plan_runway_furniture
 
         heights = self._built_ground()[0]
