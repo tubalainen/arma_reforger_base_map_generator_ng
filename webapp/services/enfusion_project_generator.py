@@ -1003,7 +1003,17 @@ class EnfusionProjectGenerator:
 
         # #425: airfield.layer exists only when a runway gets its markings
         # and lights; it reads the runways the roads layer wrote.
+        self.paved_geometry = None
+        self.paved_mask_info = None
         airfield_layer = self._generate_airfield_layer()
+        if self.paved_geometry is not None:
+            try:
+                from services.paved_mask import write_paved_mask
+                self.paved_mask_info = write_paved_mask(
+                    self.paved_geometry, self.terrain_width, self.terrain_depth, output_dir,
+                )
+            except Exception:  # noqa: BLE001 - optional in the import contract
+                logger.warning("paved_mask.png not written", exc_info=True)
         if airfield_layer is not None:
             files["airfield.layer"] = self._write_file(
                 layers_dir / "airfield.layer", airfield_layer,
@@ -3692,34 +3702,62 @@ class EnfusionProjectGenerator:
         """Runway markings and lights (#425, services.runway_furniture):
         threshold lights, piano keys, the designator, the centre line and
         the edge lights, on every runway roads.layer wrote, as the base
-        game's runways carry them. ``None`` when no runway is written."""
+        game's runways carry them; and (#462) the worn edge band round the
+        paved airfield (services.runway_borders), the white edge line down
+        each runway's sides and the skid marks (services.runway_furniture). ``None`` when no runway
+        or taxiway is written."""
         self.airfield_counts = {}
+        self.runway_border_counts = {}
+        self.skid_mark_counts = {}
+        self.edge_line_counts = {}
+        written = getattr(self, "_road_lines_written", [])
         runways = [
             (points, float(road.get("built_width_m") or road.get("width_m") or 40.0),
              road.get("runway_ref"))
-            for road, points in getattr(self, "_road_lines_written", [])
+            for road, points in written
             if road.get("highway_type") == "runway"
         ]
-        if not runways:
+        paved_lines = [
+            (points, float(road.get("built_width_m") or road.get("width_m")
+                           or (40.0 if road.get("highway_type") == "runway" else 20.0)),
+             road.get("highway_type") == "runway")
+            for road, points in written
+            if road.get("highway_type") in ("runway", "taxiway")
+        ]
+        if not paved_lines:
             return None
+        # #462: the paved ground, for paved_mask.png (the colour map's alpha).
+        try:
+            from services.runway_borders import paved_area
+            self.paved_geometry = paved_area(
+                paved_lines, self._local_aprons(), (self.terrain_width, self.terrain_depth),
+            )
+        except Exception:  # noqa: BLE001 - a map without the mask is still a map
+            logger.warning("Paved area for paved_mask.png not built", exc_info=True)
         from services.runway_furniture import furniture_entities, plan_runway_furniture
 
-        try:
-            items, stats = plan_runway_furniture(
-                runways, (self.terrain_width, self.terrain_depth),
-            )
-            entities = furniture_entities(items, self._built_ground()[0])
-        except Exception:  # noqa: BLE001 - a map without them is still a map
-            logger.warning("Runway markings and lights were not placed", exc_info=True)
-            self.airfield_counts = {"failed": 1}
-            return None
-        self.airfield_counts = stats
-        if not entities:
+        heights = self._built_ground()[0]
+        entities = []
+        if runways:
+            try:
+                items, stats = plan_runway_furniture(
+                    runways, (self.terrain_width, self.terrain_depth),
+                )
+                entities = furniture_entities(items, heights)
+                self.airfield_counts = stats
+            except Exception:  # noqa: BLE001 - a map without them is still a map
+                logger.warning("Runway markings and lights were not placed", exc_info=True)
+                self.airfield_counts = {"failed": 1}
+        borders = self._runway_border_blocks(paved_lines, heights)
+        borders += self._edge_line_blocks([r[:2] for r in runways], heights)
+        borders += self._skid_mark_blocks([r[:2] for r in runways], heights)
+        if not entities and not borders:
             return None
         lines = [
             "// Airfield layer: runway markings and lights (issue #425,",
             "// services/runway_furniture.py, config/runway_furniture.py),",
-            "// laid as the base game's own runways carry them.",
+            "// laid as the base game's own runways carry them; the edge band round",
+            "// the paved ground, the white edge line and the skid marks (issue #462).",
         ]
         for ent in entities:
             item = ent["item"]
@@ -3728,7 +3766,169 @@ class EnfusionProjectGenerator:
                 inline_comment=item.kind,
                 extra_lines=[f" angles 0 {item.yaw:.2f} 0"] if round(item.yaw, 2) else None,
             ).rstrip("\n"))
+        lines.extend(borders)
         return "\n".join(lines) + "\n"
+
+    def _local_aprons(self) -> list:
+        """The paved aprons as shapely polygons in terrain-local metres."""
+        from shapely.geometry import Polygon
+
+        if not (self.apron_features or {}).get("features") or self.transformer is None:
+            return []
+
+        def local(ring) -> list[tuple[float, float]]:
+            points = [{"x": float(p[0]), "y": float(p[1])} for p in ring or [] if len(p) >= 2]
+            return [(q["x"], q["z"]) for q in self.transformer.transform_points(points)] if points else []
+
+        out = []
+        for feature in self.apron_features["features"]:
+            geometry = feature.get("geometry") or {}
+            coords = geometry.get("coordinates") or []
+            try:
+                for rings in ([coords] if geometry.get("type") == "Polygon" else coords):
+                    shell = local(rings[0]) if rings else []
+                    if len(shell) >= 3:
+                        out.append(Polygon(shell, [h for h in map(local, rings[1:]) if len(h) >= 3]))
+            except Exception:  # noqa: BLE001 - one bad apron must not cost the lines
+                logger.warning("Could not read an apron for the edge lines", exc_info=True)
+        return out
+
+    def _runway_border_blocks(self, paved_lines, heights) -> list[str]:
+        """The worn edge band round the paved airfield (#462) as spline blocks:
+        a SplineShapeEntity per piece of outline with an RG_RunwayBorder_01
+        generator under it, its RoadEntity written built (as the roads are,
+        ENFUSION_CONTRACT 11.41) at the line's Width, and RoadWidth set to the
+        same so a rebuild (OnShapeChanged, the importer's) keeps it (11.37.1).
+        AdjustHeightMap 0: a painted line never levels the ground."""
+        from config import runway_furniture as rf
+        from services.runway_borders import plan_runway_borders
+
+        if heights is None:
+            self.runway_border_counts = {"no_ground": 1}
+            return []
+        try:
+            pieces, stats = plan_runway_borders(
+                paved_lines, self._local_aprons(),
+                (self.terrain_width, self.terrain_depth), max_points=MAX_SPLINE_POINTS,
+            )
+        except Exception:  # noqa: BLE001 - a map without them is still a map
+            logger.warning("Runway edge lines were not laid", exc_info=True)
+            self.runway_border_counts = {"failed": 1}
+            return []
+        blocks = []
+        child = (rf.RUNWAY_BORDER_CHILD_ID, rf.RUNWAY_BORDER_POINT_NAMES)
+        for piece in pieces:
+            block = self._spline_decal_block(
+                piece.points, heights, rf.RUNWAY_BORDER_CLASS, rf.RUNWAY_BORDER_GUID,
+                rf.RUNWAY_BORDER_PATH, child, piece.width, "RunwayBorder",
+                f"RG_RunwayBorder_01 | {'runway' if piece.on_runway else 'taxiway/apron'} edge band",
+            )
+            if block is None:
+                stats["off_ground"] = stats.get("off_ground", 0) + 1
+            else:
+                blocks.append(block)
+        stats["written"] = len(blocks)
+        self.runway_border_counts = stats
+        return blocks
+
+    def _spline_decal_block(self, points, heights, cls, guid, path, child, width,
+                            name_kind, comment) -> Optional[str]:
+        """A spline decal generator (#462) as a layer block: a SplineShapeEntity
+        on ``points`` (terrain-local (x, z), on the built ground) with the
+        generator under it, its RoadEntity written built at ``width`` with
+        RoadWidth the same (a rebuild keeps it, ENFUSION_CONTRACT 11.37.1) and
+        AdjustHeightMap 0 (a decal never levels the ground). ``None`` when a
+        point is off the ground."""
+        import numpy as np
+
+        from config.roads import built_road_entity_lines
+
+        xs = np.array([p[0] for p in points], dtype=float)
+        zs = np.array([p[1] for p in points], dtype=float)
+        ys = heights.at(xs, zs)
+        if not np.all(np.isfinite(ys)):
+            return None
+        ox, oy, oz = float(xs[0]), float(ys[0]), float(zs[0])
+        positions = [f"{x - ox:.3f} {float(y) - oy:.3f} {z - oz:.3f}"
+                     for x, y, z in zip(xs, ys, zs)]
+        name = self._namer.make_name(name_kind, properties={}, x_local=ox, z_local=oz)
+        entity_lines = built_road_entity_lines(child, positions, width, name)
+        extra = [" AdjustHeightMap 0", f" RoadWidth {width:g}"]
+        extra += [f" {line}" for line in entity_lines or []]
+        instance = self._render_prefab_instance(cls=cls, guid=guid, path=path, extra_lines=extra)
+        shape_points = "\n".join(
+            f"   ShapePoint sp_{j} {{\n    Position {pos}\n   }}"
+            for j, pos in enumerate(positions)
+        )
+        return (
+            f"SplineShapeEntity {name} {{ // {comment}\n"
+            f" coords {ox:.3f} {oy:.3f} {oz:.3f}\n"
+            f" Points {{\n{shape_points}\n }}\n"
+            " {\n" + "".join(f"  {line}\n" for line in instance.splitlines()) + " }\n"
+            "}"
+        )
+
+    def _edge_line_blocks(self, runways, heights) -> list[str]:
+        """The white edge line down both sides of every runway (#462, as
+        on Everon: RG_Runway_Line80_01 just inside the concrete's edge), as
+        spline decal blocks."""
+        from config import runway_furniture as rf
+        from services.runway_furniture import plan_edge_lines
+
+        self.edge_line_counts = {}
+        if heights is None or not runways:
+            return []
+        try:
+            lines, stats = plan_edge_lines(runways, (self.terrain_width, self.terrain_depth))
+        except Exception:  # noqa: BLE001 - a map without them is still a map
+            logger.warning("Runway edge lines were not laid", exc_info=True)
+            self.edge_line_counts = {"failed": 1}
+            return []
+        blocks = []
+        child = (rf.RUNWAY_EDGE_LINE_CHILD_ID, rf.RUNWAY_EDGE_LINE_POINT_NAMES)
+        for points in lines:
+            block = self._spline_decal_block(
+                points, heights, rf.RUNWAY_EDGE_LINE_CLASS, rf.RUNWAY_EDGE_LINE_GUID,
+                rf.RUNWAY_EDGE_LINE_PATH, child, rf.RUNWAY_EDGE_LINE_WIDTH_M, "RunwayEdgeLine",
+                "RG_Runway_Line80_01 | runway edge line",
+            )
+            if block is None:
+                stats["off_ground"] = stats.get("off_ground", 0) + 1
+            else:
+                blocks.append(block)
+        stats["written"] = len(blocks)
+        self.edge_line_counts = stats
+        return blocks
+
+    def _skid_mark_blocks(self, runways, heights) -> list[str]:
+        """Touchdown-zone skid marks (#462, the owner's choice: light and
+        dark, as on Everon) on every runway, as spline decal blocks."""
+        from config import runway_furniture as rf
+        from services.runway_furniture import plan_skid_marks
+
+        self.skid_mark_counts = {}
+        if heights is None or not runways:
+            return []
+        try:
+            zones, stats = plan_skid_marks(runways, (self.terrain_width, self.terrain_depth))
+        except Exception:  # noqa: BLE001 - a map without them is still a map
+            logger.warning("Runway skid marks were not laid", exc_info=True)
+            self.skid_mark_counts = {"failed": 1}
+            return []
+        blocks = []
+        for zone in zones:
+            path, guid, child_id, names = rf.SKID_MARKS_PREFABS[zone.kind]
+            block = self._spline_decal_block(
+                zone.points, heights, rf.SKID_MARKS_CLASS, guid, path, (child_id, names),
+                zone.width, "SkidMarks", f"{Path(path).stem} | touchdown zone",
+            )
+            if block is None:
+                stats["off_ground"] = stats.get("off_ground", 0) + 1
+            else:
+                blocks.append(block)
+        stats["written"] = len(blocks)
+        self.skid_mark_counts = stats
+        return blocks
 
     def _generate_railways_layer(self) -> Optional[str]:
         """Rail Enfusion Redux track along the OSM main lines (#355 step 2,

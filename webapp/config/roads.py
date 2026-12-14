@@ -267,7 +267,18 @@ def road_entity_lines(
     start); every other point is kept. ``None`` when the prefab's child is not
     known: the generator is then written empty, to be built in Workbench."""
     child = ROAD_ENTITY_CHILD.get(prefab_name)
-    if child is None or not positions or not math.isfinite(width_m) or width_m <= 0:
+    if child is None:
+        return None
+    return built_road_entity_lines(child, positions, width_m, seed)
+
+
+def built_road_entity_lines(
+    child: tuple[str, tuple[str, ...]], positions: list[str], width_m: float, seed: str,
+) -> list[str] | None:
+    """``road_entity_lines`` for a generator whose ``RoadEntity`` child is
+    given directly as ``(child ID, its ShapePoint names)``: any spline
+    generator, a road's or a decal's (#462, the runway edge line)."""
+    if not positions or not math.isfinite(width_m) or width_m <= 0:
         return None
     child_id, first_names = child
     kept = positions[:1] + [p for p in positions[1:] if p != positions[0]]

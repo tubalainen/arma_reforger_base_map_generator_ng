@@ -3066,6 +3066,40 @@ async def _run_pipeline(job: MapGenerationJob):
                     f"on {airfield['runways']} runway(s)",
                     "success",
                 )
+        # #462: the edge band round the paved airfield.
+        # #462: where the airfield is paved, for the colour map's alpha.
+        paved_mask = getattr(enfusion_gen, "paved_mask_info", None)
+        if paved_mask:
+            metadata["paved_mask"] = paved_mask
+        borders = dict(getattr(enfusion_gen, "runway_border_counts", None) or {})
+        if borders:
+            metadata["runway_borders"] = borders
+            if borders.get("written"):
+                job.add_log(
+                    f"Airfield edge band: {borders['written']} spline(s), "
+                    f"{borders.get('length_m', 0)} m round the paved ground",
+                    "success",
+                )
+            elif borders.get("failed"):
+                job.add_log("Airfield edge band was not laid (see the server log)", "warning")
+        edge_lines = dict(getattr(enfusion_gen, "edge_line_counts", None) or {})
+        if edge_lines:
+            metadata["runway_edge_lines"] = edge_lines
+            if edge_lines.get("written"):
+                job.add_log(
+                    f"Runway edge lines: {edge_lines['written']} white line(s), "
+                    f"{edge_lines.get('length_m', 0)} m",
+                    "success",
+                )
+        skids = dict(getattr(enfusion_gen, "skid_mark_counts", None) or {})
+        if skids:
+            metadata["skid_marks"] = skids
+            if skids.get("written"):
+                job.add_log(
+                    f"Runway skid marks: {skids.get('dark', 0)} dark and "
+                    f"{skids.get('light', 0)} light touchdown zone(s)",
+                    "success",
+                )
         # #361: the power lines written, or why none were.
         metadata["powerlines"] = powerlines_block(osm_data, job, enfusion_gen)
         power_ok, power_warn = power_lines_log(metadata["powerlines"])

@@ -83,32 +83,48 @@ def airfield_geometry(
     aeroway value); ``built_width_m(feature)`` the width they are built at.
     ``aprons``: polygon features."""
     project = _to_pixels(bbox_wgs84, width, height)
+    return paved_shape(
+        (
+            (transform(shape(f["geometry"]), project), built_width_m(f) / cell_size_m,
+             (f.get("properties") or {}).get("highway") == "runway")
+            for f in lines
+            if (f or {}).get("geometry") and f["geometry"].get("coordinates")
+        ),
+        (
+            transform(shape(f["geometry"]), project)
+            for f in aprons
+            if (f or {}).get("geometry") and f["geometry"].get("coordinates")
+        ),
+        unit_m=cell_size_m,
+    )
+
+
+def paved_shape(lines, aprons, unit_m: float = 1.0):
+    """The paved airfield from geometry already in one plane: ``lines`` as
+    ``(centre line, built width, is runway)`` and ``aprons`` as polygons,
+    all in units of ``unit_m`` metres. Runways get square ends, taxiways
+    round ones; the union is closed by ``AIRFIELD_FILLET_M`` and its small
+    holes filled. Shared by the concrete paint (pixels) and the runway edge
+    lines (#462, terrain-local metres), so the line follows the paint's edge."""
     parts = []
-    for f in lines:
-        geom = (f or {}).get("geometry")
-        if not geom or not geom.get("coordinates"):
+    for line, built_width, runway in lines:
+        half = built_width / 2.0
+        if half <= 0 or line.is_empty:
             continue
-        half = built_width_m(f) / 2.0 / cell_size_m
-        if half <= 0:
-            continue
-        runway = ((f.get("properties") or {}).get("highway") == "runway")
-        parts.append(transform(shape(geom), project).buffer(
+        parts.append(line.buffer(
             half, cap_style="flat" if runway else "round", join_style="round",
         ))
-    for f in aprons:
-        geom = (f or {}).get("geometry")
-        if not geom or not geom.get("coordinates"):
-            continue
-        parts.append(transform(shape(geom), project).buffer(0))
+    for apron in aprons:
+        parts.append(apron.buffer(0))
     parts = [p for p in parts if not p.is_empty]
     if not parts:
         return None
     paved = unary_union(parts)
-    r = AIRFIELD_FILLET_M / cell_size_m
+    r = AIRFIELD_FILLET_M / unit_m
     # A closing keeps convex corners square (a runway end) and rounds the
     # concave ones.
     paved = paved.buffer(r, join_style="round").buffer(-r, join_style="round")
-    return _fill_small_holes(paved, AIRFIELD_HOLE_MAX_M2 / (cell_size_m ** 2))
+    return _fill_small_holes(paved, AIRFIELD_HOLE_MAX_M2 / (unit_m ** 2))
 
 
 def airfield_zone(
