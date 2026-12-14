@@ -35,6 +35,8 @@ from config.jordbruksverket import (
     field_type,
 )
 from config.surfaces import (
+    CROP_HEIGHT_TAG,
+    CROP_MEDIUM_WEIGHT,
     CROP_STAGE_LAND_USE,
     GRASS_VARIETY_EXCLUDED,
     FIELD_MARGIN_FOREST_M,
@@ -1160,16 +1162,26 @@ def generate_surface_masks(
     # #450: each field stands or is cut (services.crop_stage). A cut field
     # is retyped in the copies rasterised here, and paints the row_crop
     # surface (stubble); the features themselves keep their types.
-    staged_land_use, lu_standing, lu_cut = staged(
+    # #481: a medium field is tagged in the copy and paints its standing
+    # wheat at CROP_MEDIUM_WEIGHT; a tall one at full weight.
+    staged_land_use, lu_counts = staged(
         land_use, {t: CROP_CUT_TYPE for t in CROP_STAGE_LAND_USE},
     )
-    staged_fields, sjv_standing, sjv_cut = staged(
+    staged_fields, sjv_counts = staged(
         osm_data.get("fields"),
         {field_type(level, "crop"): field_type(level, "row_crop") for level in FIELD_LEVELS},
     )
-    crop_stage = {"standing": lu_standing + sjv_standing, "cut": lu_cut + sjv_cut}
-    if crop_stage["cut"] or crop_stage["standing"]:
-        logger.info(f"Crop fields: {crop_stage['standing']} standing, {crop_stage['cut']} cut")
+    crop_stage = {k: lu_counts[k] + sjv_counts[k] for k in lu_counts}
+    if any(crop_stage.values()):
+        logger.info(
+            f"Crop fields: {crop_stage['tall']} tall, {crop_stage['medium']} medium, "
+            f"{crop_stage['cut']} cut"
+        )
+    medium_binary = _rasterize_polygons(
+        staged_land_use, bounds, w, h, filter_tags={CROP_HEIGHT_TAG: ["medium"]},
+    ) | _rasterize_polygons(
+        staged_fields, bounds, w, h, filter_tags={CROP_HEIGHT_TAG: ["medium"]},
+    )
     farmland_binary = _rasterize_polygons(
         staged_land_use, bounds, w, h,
         filter_tags={"type": land_cover_types_for("crop")},
@@ -1469,9 +1481,13 @@ def generate_surface_masks(
         every field was a 70/30 blend with grass, and the engine draws a
         surface's procedural plants (cp_wheat_01) in proportion to its layer
         weight: the wheat stood short and sparse where Everon's, at full
-        weight, stands tall. The soft edge is soft_edge_mask's job.
+        weight, stands tall. The soft edge is soft_edge_mask's job. A medium
+        field (owner, 2026-12-14) is painted at CROP_MEDIUM_WEIGHT.
         """
-        return soft_edge_mask(farmland_binary, transition_px=8)
+        crop = soft_edge_mask(farmland_binary, transition_px=8)
+        if medium_binary.any():
+            crop *= np.where(medium_binary, CROP_MEDIUM_WEIGHT, 1.0).astype(crop.dtype)
+        return crop
 
     def _compute_row_crop():
         """Row crops, vegetables, orchards, energy wood (#394 C2): as crop."""

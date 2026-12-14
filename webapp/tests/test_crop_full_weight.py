@@ -22,6 +22,8 @@ WEBAPP_DIR = Path(__file__).parent.parent
 if str(WEBAPP_DIR) not in sys.path:
     sys.path.insert(0, str(WEBAPP_DIR))
 
+from config.surfaces import CROP_MEDIUM_WEIGHT  # noqa: E402
+from services.crop_stage import stage  # noqa: E402
 from services.surface_mask_generator import generate_surface_masks  # noqa: E402
 
 BOUNDS = (15.0, 58.0, 15.008, 58.004)
@@ -91,9 +93,15 @@ def _inner(f, pad=12):
     return slice(r0 + pad, r1 - pad), slice(c0 + pad, c1 - pad)
 
 
-def test_every_field_interior_is_full_weight(runs):
+def _stage(i):
+    return stage({"properties": {"type": "farmland", "osm_id": 1000 + i}})
+
+
+def test_every_tall_or_cut_field_interior_is_full_weight(runs):
     m, _ = runs
-    for f in FIELDS[:-1]:
+    full = [f for i, f in enumerate(FIELDS[:-1]) if _stage(i) != "medium"]
+    assert len(full) >= 4
+    for f in full:
         win = _inner(f)
         field = m["crop"][win] + m["row_crop"][win]
         # Presence first: the field is there at all.
@@ -102,12 +110,21 @@ def test_every_field_interior_is_full_weight(runs):
         assert (m["grass"][win] + m["meadow"][win]).max() == 0
 
 
+def test_a_medium_field_is_at_the_medium_weight_not_the_old_one(runs):
+    m, _ = runs
+    medium = [f for i, f in enumerate(FIELDS[:-1]) if _stage(i) == "medium"]
+    assert medium, "the fixture needs a medium field"
+    for f in medium:
+        field = m["crop"][_inner(f)]
+        assert abs(int(field.min()) - round(255 * CROP_MEDIUM_WEIGHT)) <= 1
+
+
 def test_each_field_is_one_surface_and_both_occur(runs):
     m, _ = runs
     kinds = []
     for f in FIELDS[:-1]:
         win = _inner(f)
-        standing, cut = m["crop"][win].min() == 255, m["row_crop"][win].min() == 255
+        standing, cut = m["crop"][win].min() > 200, m["row_crop"][win].min() == 255
         assert standing != cut, f"field {f} is split"
         kinds.append(standing)
     assert any(kinds) and not all(kinds), "with seven fields both stages should occur"
