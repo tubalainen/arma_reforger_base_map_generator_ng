@@ -21,6 +21,7 @@ from config.shrub_lines import (
     POLE_SHRUBS_PER_POLE,
     POND_LINES_ENABLED,
     POND_MAX_AREA_M2,
+    POND_BED_SEARCH_M,
     POND_PROFILE,
     POND_SPECIES,
     RAIL_LINES_ENABLED,
@@ -301,7 +302,8 @@ class ShrubLinePlanting:
         # Ponds first (the owner's order), then roads, railways, poles.
         ponds = self._shrub_pond_edges()
         step("ponds", lambda: plant_lines(ponds, POND_PROFILE, POND_SPECIES, heights,
-                                          seed("ponds"), ponds_ground), POND_SPECIES)
+                                          seed("ponds"), ponds_ground, ditches=water_beds,
+                                          ditch_search_m=POND_BED_SEARCH_M), POND_SPECIES)
         roads, trails = self._shrub_road_edges()
         everything = roads + trails
         step("roads", lambda: plant_lines(

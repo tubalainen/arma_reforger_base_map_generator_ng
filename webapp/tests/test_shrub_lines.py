@@ -14,6 +14,7 @@ from scipy.spatial import cKDTree
 from shapely.geometry import LineString, Point, box
 
 from config.shrub_lines import (
+    POND_BED_SEARCH_M,
     POND_PROFILE,
     POND_SPECIES,
     POLE_RADIUS_M,
@@ -280,6 +281,30 @@ class TestRings:
         assert 0.6 * want < np.mean(n) < 1.3 * want
 
 
+    def test_the_line_starts_at_the_bed_s_edge(self):
+        """The lake bed reaches 3 m past the outline: the line is still drawn,
+        nothing stands on the bed, and the first band hugs its edge."""
+        R, BED = 30.0, 3.0
+        n = int(2 * 60 / CELL) + 1
+        xs = np.arange(n) * CELL - 60.0
+        gx, gz = np.meshgrid(xs, xs[::-1])
+        # the mask's frame starts at its south-west corner: the pond's centre is (60, 60)
+        bed = GroundMask(np.hypot(gx, gz) <= R + BED, CELL)
+        ring = np.asarray(Point(60.0, 60.0).buffer(R, 128).exterior.coords)
+        e = Edge(ring, sides=outside_sides(ring))
+        on_bed = total = bare = 0
+        for s in range(40):
+            p = plant_lines([e], POND_PROFILE, POND_SPECIES, None, s, Ground(keep_off=bed),
+                            ditches=bed, ditch_search_m=POND_BED_SEARCH_M)
+            total += len(p)
+            on_bed += int((np.hypot(p.x - 60.0, p.z - 60.0) < R + BED).sum())
+            bare += len(plant_lines([e], POND_PROFILE, POND_SPECIES, None, s))
+        assert total > 40
+        assert on_bed == 0
+        # the bed does not eat the inner bands: the line keeps its count
+        assert total > 0.85 * bare
+
+
 class _Ident:
     def wgs84_to_local_arrays(self, lon, lat):
         return np.asarray(lon, float), np.asarray(lat, float)
@@ -345,6 +370,39 @@ class TestStructureEnds:
         g = _stub(rail=rail)
         assert not self._allows(g, 60.0, 512.0) and not self._allows(g, 0.0, 488.0)
         assert self._allows(g, 200.0, 512.0)
+
+
+class TestPondBedWiring:
+    """The generator hands the lake-bed mask to the pond lines, so the line
+    starts at the bed's edge instead of losing its inner bands on it."""
+
+    def test_the_pond_line_keeps_its_count_on_a_wide_bed(self):
+        R, BED = 30.0, 3.0
+        n = int(2 * 60 / CELL) + 1
+        xs = np.arange(n) * CELL - 60.0
+        gx, gz = np.meshgrid(xs, xs[::-1])
+        bed = GroundMask(np.hypot(gx, gz) <= R + BED, CELL)
+        ring = np.asarray(Point(60.0, 60.0).buffer(R, 128).exterior.coords)
+
+        def ponds(water_beds):
+            g = _stub()
+            g.cell_size, g.map_name, g.ditch_mask = CELL, f"bed{water_beds is None}", None
+            g._shrub_pond_edges = lambda: [Edge(ring, sides=outside_sides(ring), key="p")]
+            g._shrub_road_edges = lambda: ([], [])
+            g._shrub_rail_edges = lambda: []
+            g._terrain_mask = lambda *a: None
+            total = 0
+            for k in range(20):
+                g.map_name = f"m{k}"
+                planted = g._plant_shrub_lines([], None, None, [], water_beds)
+                total += len(planted)
+                if water_beds is not None and len(planted):
+                    assert not bed.touches(planted.x, planted.z).any()
+            return total
+
+        free = ponds(None)
+        assert free > 40                                                         # presence
+        assert ponds(bed) > 0.85 * free
 
 
 # ---------------------------------------------------------------------------
