@@ -306,13 +306,18 @@ OSM_ROAD_TAGS: dict[str, dict] = {
     # motorway the 8 m one.
     # --- Motorway / trunk: the 12 m road with a centre line ---
     "motorway":      {"width": 14,  "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_DashedLine"},
-    "motorway_link": {"width": 8,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_02"},
+    "motorway_link": {"width": 8,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
     "trunk":         {"width": 10,  "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_DashedLine"},
-    "trunk_link":    {"width": 7,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_02"},
+    "trunk_link":    {"width": 7,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
     # --- Primary / secondary / tertiary: 8 m asphalt ---
-    "primary":       {"width": 8,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_02"},
-    "primary_link":  {"width": 6,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_02"},
-    "secondary":     {"width": 7,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_02"},
+    # E2E 2026-12-14 (owner, road 61): RG_Road_Asphalt_E_02 paints
+    # Road_Asphalt_E_02.emat, grey patched asphalt that read as gravel next
+    # to the bridge decks. The main roads and their slip roads now get the
+    # clean Road_Asphalt_E_01.emat through E_01_Narrow (8 m, the RoadWidth
+    # override measured for #323). E_02 stays a known prefab.
+    "primary":       {"width": 8,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
+    "primary_link":  {"width": 6,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
+    "secondary":     {"width": 7,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
     "secondary_link": {"width": 5,  "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
     "tertiary":      {"width": 6,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
     "tertiary_link": {"width": 5,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},

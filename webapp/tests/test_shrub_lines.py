@@ -681,3 +681,15 @@ def test_ditch_shift_exact_reads_the_ditch_without_the_cell_margin():
     assert ditch_shift(*args, exact=True)[0] == 9.0          # #487: the ditch itself
     assert not ditch_shift(None, np.array([0.0]), np.array([0.0]), np.array([1.0]),
                            np.array([0.0]), 0.5, 12.0, exact=True).any()
+
+
+def test_open_ground_lines_are_planted_denser_than_vanilla():
+    """E2E 2026-12-14 (owner): markedly more along roads and field ditches.
+    The measured profile stays; the planted one is scaled."""
+    from config.shrub_lines import OPEN_EDGE_DENSITY_FACTOR, ROAD_PROFILE, scaled
+
+    assert OPEN_EDGE_DENSITY_FACTOR >= 2.5
+    planted = scaled(ROAD_PROFILE, OPEN_EDGE_DENSITY_FACTOR)
+    assert planted.per_100m == pytest.approx(ROAD_PROFILE.per_100m * OPEN_EDGE_DENSITY_FACTOR)
+    assert planted.reach_m == ROAD_PROFILE.reach_m
+    assert (planted.grain_m, planted.gap_share) == (ROAD_PROFILE.grain_m, ROAD_PROFILE.gap_share)

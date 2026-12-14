@@ -197,6 +197,37 @@ def test_no_junction_sign(minor, major):
     assert _plan([], list(_tee(minor, major))) == []
 
 
+def test_a_slip_road_ending_on_a_tertiary_gives_way_not_the_tertiary():
+    """E2E 2026-12-14: a primary_link outranked the tertiary it ends on, by
+    its own class, and the through road got the give-way."""
+    spots = _plan([], list(_tee("primary_link", "tertiary")))
+    assert [(s.kind, s.way_id) for s in spots] == [("give_way", 2)]   # the link yields
+    through = _way(1, [10, 11, 12], [(0, 500), (500, 500), (1000, 500)], highway="tertiary")
+    link = _way(2, [11, 22], [(500, 500), (500, 900)], highway="primary_link")
+    assert {s.way_id for s in _plan([], [through, link])} == {2}
+
+
+def test_a_slip_road_merging_into_its_own_road_gets_none():
+    assert _plan([], list(_tee("primary_link", "primary"))) == []
+
+
+def test_two_slip_roads_meeting_get_none():
+    assert _plan([], list(_tee("primary_link", "secondary_link"))) == []
+
+
+def test_a_track_crossing_a_dual_carriageway_gives_way_only_outside_it():
+    """E2E 2026-12-14: a minor road crossing road 61's two one-way ways got
+    a triangle on each side of each way, two of them between the ways."""
+    north = _way(1, [10, 11, 12], [(0, 515), (500, 515), (1000, 515)], highway="primary", oneway="yes")
+    south = _way(3, [30, 31, 32], [(1000, 485), (500, 485), (0, 485)], highway="primary", oneway="yes")
+    minor = _way(2, [20, 31, 11, 22], [(500, 100), (500, 485), (500, 515), (500, 900)],
+                 highway="unclassified")
+    spots = _plan([], [north, south, minor])
+    assert len(spots) == 2                                  # presence first
+    assert {round(s.travel_bearing_deg) for s in spots} == {0, 180}
+    assert all(s.z < 485 or s.z > 515 for s in spots)       # none between the ways
+
+
 def test_a_controlled_junction_gets_no_derived_sign():
     for tags in ({"highway": "traffic_signals"}, {"railway": "level_crossing"}):
         spots = _plan([_node(11, 500, 500, **tags)], list(_tee()))
@@ -274,6 +305,18 @@ def test_an_entity_is_absolute_y_on_the_built_ground():
     assert y == pytest.approx(100.0 + 0.01 * x + 0.02 * z)
     assert ent["guid"] == SIGN_PREFAB_GUIDS[ent["path"]]
     assert ent["cls"] == SIGN_PREFAB_CLASS[ent["path"]] == "GenericEntity"
+
+
+def test_a_pole_that_would_stand_on_another_road_is_left_out():
+    """E2E 2026-12-14: poles stood on the slip road beside their own way."""
+    (ent,) = sign_entities([_spot()], _Heights(), (2048.0, 2048.0))
+    x, _, z = ent["coords"]
+    beside = ([(x, z - 50.0), (x, z + 50.0)], 3.0, [99])
+    assert sign_entities([_spot()], _Heights(), (2048.0, 2048.0), road_lines=[beside]) == []
+    # Its own road never counts against it, and a road 10 m off is clear.
+    own = ([(x, z - 50.0), (x, z + 50.0)], 3.0, [1])
+    away = ([(x + 10.0, z - 50.0), (x + 10.0, z + 50.0)], 3.0, [99])
+    assert sign_entities([_spot()], _Heights(), (2048.0, 2048.0), road_lines=[own, away])
 
 
 def test_every_speed_and_kind_has_a_measured_pole_sign():

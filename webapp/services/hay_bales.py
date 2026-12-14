@@ -17,6 +17,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from config.hay_bales import (
+    BALE_KINDS,
     BALE_EDGE_INSET_M,
     BALE_FIELD_SHARE,
     BALE_JITTER_M,
@@ -53,8 +54,9 @@ def has_bales(key: str, share: float = BALE_FIELD_SHARE) -> bool:
 
 
 def bale_kind(key: str) -> str:
-    """Round or square, per field."""
-    return ROUND if _draw(key, "kind") < 0.5 else SQUARE
+    """The bale of this field, drawn from ``BALE_KINDS`` (round or square)."""
+    kinds = tuple(BALE_KINDS)
+    return kinds[min(int(_draw(key, "kind") * len(kinds)), len(kinds) - 1)]
 
 
 def _rng(key: str) -> np.random.Generator:

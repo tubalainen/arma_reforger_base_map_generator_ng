@@ -58,6 +58,9 @@ JUNCTION_MINOR_SKIP = frozenset({"service", "living_street"})
 # An OSM stop or give-way this close along the same approach is the sign;
 # no derived give-way beside it.
 JUNCTION_OSM_SIGN_M = 40.0
+# An approach that crossed a major road this short a way before the
+# junction is between a dual carriageway's two ways: no give-way there.
+JUNCTION_CHAIN_M = 40.0
 
 # Speed limits the pack has a sign for (SignMaxSpeed<N>).
 SIGNED_SPEEDS = (30, 50, 70, 90, 110)
@@ -280,6 +283,14 @@ def _rank(way: _Way) -> int:
     return _ROAD_RANK.get(way.highway, 10)
 
 
+def _is_link(way: _Way) -> bool:
+    return way.highway.endswith("_link")
+
+
+def _link_base(way: _Way) -> str:
+    return way.highway[: -len("_link")] if _is_link(way) else way.highway
+
+
 def _junctions(by_node, controlled: set) -> list[SignSpot]:
     """A give-way on every approach of a minor road to a junction with a
     major one (#377). Entering a roundabout is always one."""
@@ -292,12 +303,22 @@ def _junctions(by_node, controlled: set) -> list[SignSpot]:
             major = None
             minors = [(w, i) for w, i in on if w.id not in ring]
         else:
-            major = min((w for w, _ in on), key=_rank)
+            # E2E 2026-12-14: a slip road is never the major road. Ranked by
+            # its own class, a primary_link outranked the tertiary it ends
+            # on, and the through road got the give-way. The major road is
+            # the best ranked way that is not a link; a link yields to it
+            # unless it belongs to it (it merges into its own road).
+            through = [w for w, _ in on if not _is_link(w)]
+            if not through:
+                continue
+            major = min(through, key=_rank)
             if _rank(major) > JUNCTION_MAJOR_MAX_RANK or major.highway == "motorway":
                 continue
-            minors = [(w, i) for w, i in on if _rank(w) > _rank(major)]
+            minors = [(w, i) for w, i in on
+                      if (_is_link(w) and _link_base(w) != major.highway)
+                      or (not _is_link(w) and _rank(w) > _rank(major))]
         for way, i in minors:
-            if way.highway in JUNCTION_MINOR_SKIP or way.highway.endswith("_link") and not ring:
+            if way.highway in JUNCTION_MINOR_SKIP:
                 continue
             setback = JUNCTION_SIGN_SETBACK_M + (
                 road_half_width_m(major.highway) if major is not None else 4.0)
@@ -305,10 +326,31 @@ def _junctions(by_node, controlled: set) -> list[SignSpot]:
                 # Travelling towards the node means moving with -step.
                 if not (0 <= i + step < len(way.pts)) or not way.allows(forward=(step == -1)):
                     continue
+                if _crossing_from_major(way, i, step, node_id, by_node):
+                    continue
                 at = way.walk(i, step, setback)
                 if at is not None:
                     out.append(_spot("give_way", None, way, node_id, at))
     return out
+
+
+def _crossing_from_major(way: _Way, index: int, step: int, node_id: int, by_node) -> bool:
+    """Whether the traffic approaching ``node_id`` along ``way`` (walking
+    back with ``step``) has just crossed another major road: the gap between
+    a dual carriageway's two ways. Its give-way stands at the first one
+    (E2E 2026-12-14: four triangles where a track crossed road 61)."""
+    travelled, i = 0.0, index
+    while 0 <= i + step < len(way.pts) and travelled < JUNCTION_CHAIN_M:
+        (ax, az), (bx, bz) = way.pts[i], way.pts[i + step]
+        travelled += math.hypot(bx - ax, bz - az)
+        i += step
+        other = way.nodes[i]
+        if other == node_id or travelled > JUNCTION_CHAIN_M:
+            continue
+        for w, _ in by_node.get(other, []):
+            if w.id != way.id and not _is_link(w) and _rank(w) <= JUNCTION_MAJOR_MAX_RANK:
+                return True
+    return False
 
 
 def _beside(spot: SignSpot, signs: list[SignSpot]) -> bool:
@@ -426,13 +468,17 @@ def sign_position(
 def sign_entities(
     spots: list[SignSpot], heights, bounds: tuple[float, float],
     built_widths: Optional[dict] = None,
+    road_lines: Optional[list] = None,
 ) -> list[dict]:
     """The entities for ``spots``: ``{"path", "guid", "cls", "coords",
     "yaw", "kind", "value", "osm_node"}``. ``heights`` is the built ground
     (``TerrainHeights``), needed because the signs are absolute-Y; without
     it no sign is placed. A sign outside the terrain ``bounds`` (width,
     depth) is left out. ``built_widths`` maps an OSM way id to the width its
-    road is built at (#323), so a sign stands just off the real road edge."""
+    road is built at (#323), so a sign stands just off the real road edge.
+    ``road_lines`` (``[(coords, half_width), ...]``, local x/z) are the roads
+    as written: a pole that would stand on any of them, a slip road or the
+    other carriageway beside its own, is left out (E2E 2026-12-14)."""
     import numpy as np
 
     from config.road_signs import (
@@ -441,6 +487,7 @@ def sign_entities(
 
     if heights is None:
         return []
+    on_road = _road_hit_test(road_lines)
     out = []
     for spot in spots:
         prefab = sign_prefab(spot)
@@ -448,6 +495,8 @@ def sign_entities(
             continue
         x, z = sign_position(spot, prefab, (built_widths or {}).get(spot.way_id))
         if not (0.0 <= x <= bounds[0] and 0.0 <= z <= bounds[1]):
+            continue
+        if on_road(x, z, spot.way_id):
             continue
         y = float(heights.at(np.array([x]), np.array([z]))[0])
         if not math.isfinite(y):
@@ -461,3 +510,38 @@ def sign_entities(
             "kind": spot.kind, "value": spot.value, "osm_node": spot.node_id,
         })
     return out
+
+
+# A pole stands at least this far outside the built edge of every road but
+# its own (its own sets the offset in ``sign_position``).
+SIGN_OTHER_ROAD_CLEAR_M = 0.5
+
+
+def _road_hit_test(road_lines: Optional[list]):
+    """``f(x, z, way_id) -> bool``: whether a point lies on one of
+    ``road_lines`` (``(coords, half_width[, osm_way_ids])``), within
+    ``SIGN_OTHER_ROAD_CLEAR_M`` of its built edge, leaving out the road the
+    sign's own way is part of. Always ``False`` without roads."""
+    if not road_lines:
+        return lambda x, z, way_id=None: False
+    from shapely.geometry import LineString, Point
+    from shapely.strtree import STRtree
+
+    shapes, owners = [], []
+    for entry in road_lines:
+        coords, half = entry[0], entry[1]
+        ids = frozenset(entry[2]) if len(entry) > 2 and entry[2] else frozenset()
+        pts = [(float(c[0]), float(c[-1])) for c in coords]
+        if len(pts) >= 2:
+            shapes.append(LineString(pts).buffer(float(half) + SIGN_OTHER_ROAD_CLEAR_M))
+            owners.append(ids)
+    if not shapes:
+        return lambda x, z, way_id=None: False
+    index = STRtree(shapes)
+
+    def hit(x: float, z: float, way_id=None) -> bool:
+        p = Point(x, z)
+        return any(way_id not in owners[i] and shapes[i].contains(p)
+                   for i in index.query(p))
+
+    return hit

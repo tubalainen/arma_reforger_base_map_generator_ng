@@ -21,6 +21,7 @@ from config.shrub_lines import (
     POLE_SHRUBS_PER_POLE,
     FIELD_STRIP_LINES_ENABLED,
     FIELD_STRIP_PROFILE,
+    OPEN_EDGE_DENSITY_FACTOR,
     FOREST_ROAD_DITCH_EXACT,
     FOREST_ROAD_LINES_ENABLED,
     FOREST_ROAD_PROFILE,
@@ -43,6 +44,7 @@ from config.shrub_lines import (
     SHRUB_LINES_ENABLED,
     TRAIL_PREFAB_MARK,
     TRAIL_PROFILE,
+    scaled,
 )
 
 logger = logging.getLogger(__name__)
@@ -438,11 +440,13 @@ class ShrubLinePlanting:
         roads, trails = self._shrub_road_edges()
         everything = roads + trails
         step("roads", lambda: plant_lines(
-            roads, ROAD_PROFILE, ROAD_SPECIES, heights, seed("roads"), lines_ground,
+            roads, scaled(ROAD_PROFILE, OPEN_EDGE_DENSITY_FACTOR), ROAD_SPECIES, heights,
+            seed("roads"), lines_ground,
             ditches=ditch_mask, ditch_search_m=ROAD_DITCH_SEARCH_M,
             others=everything), ROAD_SPECIES)
         step("trails", lambda: plant_lines(
-            trails, TRAIL_PROFILE, ROAD_SPECIES, heights, seed("trails"), lines_ground,
+            trails, scaled(TRAIL_PROFILE, OPEN_EDGE_DENSITY_FACTOR), ROAD_SPECIES, heights,
+            seed("trails"), lines_ground,
             others=everything), ROAD_SPECIES)
         forest_ground, wood_union = getattr(self, "_shrub_forest_ground", (None, None))
         if FOREST_ROAD_LINES_ENABLED and wood_union is not None and not wood_union.is_empty:
@@ -477,7 +481,8 @@ class ShrubLinePlanting:
                 )
                 edges = self._field_strip_edges()
                 planted = plant_lines(
-                    edges, FIELD_STRIP_PROFILE, ROAD_SPECIES, heights, seed("field strips"),
+                    edges, scaled(FIELD_STRIP_PROFILE, OPEN_EDGE_DENSITY_FACTOR), ROAD_SPECIES,
+                    heights, seed("field strips"),
                     strip_ground, others=edges, ditches=ditch_mask,
                     ditch_fixed=(ROAD_DITCH_INNER_M + ROAD_DITCH_BOTTOM_M / 2.0,
                                  ROAD_DITCH_INNER_M + ROAD_DITCH_BOTTOM_M + ROAD_DITCH_OUTER_M))
@@ -496,6 +501,7 @@ class ShrubLinePlanting:
 
             profile = EdgeProfile(bands=FIELD_DITCH_SHRUB_BANDS, grain_m=FIELD_DITCH_SHRUB_GRAIN_M,
                                   gap_share=FIELD_DITCH_SHRUB_GAP_SHARE)
+            profile = scaled(profile, OPEN_EDGE_DENSITY_FACTOR)
             # #488: the ground is _shrub_line_ground's for these lines: a road
             # or track the ditch meets keeps its clear ground, a pipe end its
             # ring (``_culvert_xz``), a house its garden.

@@ -3481,8 +3481,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
         bales = self._hay_bale_lines()
         if bales:
             header += (
-                "// And hay bales in rows on one in three cut stubble fields, round\n"
-                "// or square per field (services/hay_bales.py, issue #481).\n"
+                "// And big square hay bales in rows on three in four cut stubble\n"
+                "// fields (services/hay_bales.py, issue #481).\n"
             )
         if not self.road_signs:
             return header + "".join(line + "\n" for line in bales)
@@ -3490,6 +3490,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
         entities = sign_entities(
             self.road_signs, heights, (self.terrain_width, self.terrain_depth),
             built_widths=self._road_built_widths(),
+            road_lines=[(coords, half, road.get("osm_ids") or [road.get("osm_id")])
+                        for road, coords, half in self._written_roads()],
         )
         lines = []
         for ent in entities:
