@@ -57,6 +57,10 @@ BUILDING_SURROUND_M = 15.0     # round a building's box: its garden (#466) or ya
 ENTRANCE_GAP_HALF_M = 5.0
 ENTRANCE_GAP_REACH_M = 22.0
 
+# Land use that is forest: open to the forest band (#487), though the
+# #392 list closes it to everything else.
+FOREST_LAND_USE = ("forest", "wood")
+
 # One species table for every line, so a planted object's kind indexes it.
 SHRUB_LINE_SPECIES = tuple(
     {k.guid: k for k in ROAD_SPECIES + POND_SPECIES + FOREST_ROAD_SPECIES
@@ -314,6 +318,7 @@ class ShrubLinePlanting:
                 continue
         n_forest = len(closed)
         closed += self._edge_closed_land()
+        n_land = len(closed)
         crops = []
         try:
             crops = [c for c in self._crop_fields_local() if c is not None and not c.is_empty]
@@ -327,7 +332,10 @@ class ShrubLinePlanting:
         # is the open line's, but the planted forests are open to it (scrub
         # and heath stay closed: shrubland already); the caller keeps only
         # what stands inside a planted forest, not its #392 band outside.
-        not_forest = scrub + closed[n_forest:]
+        # Forest or wood mapped as land use is the band's own ground; the
+        # rest of that list (towns, yards, scrub...) stays closed to it.
+        not_forest = (scrub + self._edge_closed_land(skip=FOREST_LAND_USE)
+                      + closed[n_land:])
         closed = [g for g in closed if g is not None and not g.is_empty]
         not_forest = [g for g in not_forest if g is not None and not g.is_empty]
         no_crops = list(closed)

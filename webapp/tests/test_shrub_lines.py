@@ -333,7 +333,7 @@ def _stub(culverts=(), bridges=(), rail=None):
         _power_corridor_ids = set()
         _building_boxes = []
 
-        def _edge_closed_land(self):
+        def _edge_closed_land(self, skip=()):
             return []
 
         def _crop_fields_local(self):

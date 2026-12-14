@@ -203,6 +203,25 @@ class TestGuards:
         assert (near & (shrubs[:, 0] > 1002) & (shrubs[:, 0] < F1 - 2)).sum() > 10   # presence east
         assert not (near & (shrubs[:, 0] > F0) & (shrubs[:, 0] < 999)).any()
 
+    def test_forest_land_use_over_the_forest_stays_open(self, tmp_path):
+        # OSM often maps the same wood twice, as a forest outline and as
+        # landuse=forest. The #392 list closes forest land use to the open
+        # lines; the band is in a forest by design, so it keeps growing on
+        # both halves. Scrub land use over the east half still closes it.
+        wood = T._poly(T._ring(0.79, 0.8, 1.2, 1.2), type="forest")
+        scrub = T._poly(T._ring(1.0, 0.8, 1.2, 1.2), type="scrub")
+        gen, layers = T._generate(tmp_path, shrub_lines=True, land_use=T._collection(wood))
+        shrubs = _lines(layers["vegetation"])
+        near = np.abs(shrubs[:, 2] - T.ROAD_Z) < HALF + 25
+        assert (near & (shrubs[:, 0] > F0 + 2) & (shrubs[:, 0] < 998)).sum() > 10    # west
+        assert (near & (shrubs[:, 0] > 1002) & (shrubs[:, 0] < F1 - 2)).sum() > 10   # east
+        gen, layers = T._generate(tmp_path / "s", shrub_lines=True,
+                                  land_use=T._collection(wood, scrub))
+        shrubs = _lines(layers["vegetation"])
+        near = np.abs(shrubs[:, 2] - T.ROAD_Z) < HALF + 25
+        assert (near & (shrubs[:, 0] > F0 + 2) & (shrubs[:, 0] < 998)).sum() > 10
+        assert not (near & (shrubs[:, 0] > 1001) & (shrubs[:, 0] < F1 - 1)).any()
+
     def test_scrub_over_a_forest_stays_closed(self, tmp_path):
         # Scrub mapped over the forest's east half: the band stays in the
         # west half, where only the forest is.
