@@ -916,9 +916,14 @@ def flatten_water_in_heightmap(
     max_depth_m: float = 8.0,
     shore_slope_m_per_m: float = 0.3,
     region_depth_map: dict[int, float] | None = None,
+    level_out: np.ndarray | None = None,
 ) -> np.ndarray:
     """
     Set water-surface level per region and carve a depth bowl below it.
+
+    ``level_out`` (#492), when given, is a C-ordered float array the shape of
+    ``elevation``: every water pixel is set to its region's water level, the
+    height the lake spline and its Lake Generator are written at.
 
     For each connected water region we compute a single water-surface elevation
     (10th percentile of the region's source-DEM elevations — robust against
@@ -983,6 +988,10 @@ def flatten_water_in_heightmap(
     # silently returns a copy and the write goes nowhere.
     water_surface_field = elevation.copy()
     water_surface_field.reshape(-1)[flat_idx] = levels[labs]
+    if level_out is not None:
+        if level_out.shape != elevation.shape or not level_out.flags.c_contiguous:
+            raise ValueError("level_out must be C-ordered and shaped like elevation")
+        level_out.reshape(-1)[flat_idx] = levels[labs]
 
     # Single global EDT, then scale per region by that region's maximum
     # shore distance so every region reaches its full `max_depth_m` at its
@@ -2233,6 +2242,9 @@ def generate_heightmap(
     # trees off this: the sea is often no polygon at all, only a
     # coastline and a flood fill, so nothing else knows where it is.
     water_bed_mask: np.ndarray | None = None
+    # #492: each standing-water pixel's water level, NaN elsewhere; None
+    # when no lake was carved.
+    lake_level: np.ndarray | None = None
     # #391: the open sea that was carved, for the surface masks: on an OSM
     # map it is only a coastline line and a flood fill, so nothing
     # downstream can find it again from the features.
@@ -2380,6 +2392,11 @@ def generate_heightmap(
                     f"{int(mask.sum())} px, max_depth={max_depth} m, "
                     f"shore_slope={slope} m/m"
                 )
+                level_out = None
+                if mask is lake_mask:
+                    # #492: the level each lake is carved below, for its spline.
+                    lake_level = np.full(elevation.shape, np.nan, dtype=np.float64)
+                    level_out = lake_level
                 elevation = flatten_water_in_heightmap(
                     elevation,
                     mask,
@@ -2387,6 +2404,7 @@ def generate_heightmap(
                     pixel_size_m=target_resolution_m,
                     max_depth_m=max_depth,
                     shore_slope_m_per_m=slope,
+                    level_out=level_out,
                 )
 
     # 5. Light smoothing pass
@@ -2528,6 +2546,8 @@ def generate_heightmap(
         land_datum = compute_land_datum(elevation, water_mask_union)
     if land_datum:
         elevation = elevation - land_datum
+        if lake_level is not None:
+            lake_level = lake_level - land_datum
     if bridges:
         from services.road_bridges import shift_datum
 
@@ -2596,6 +2616,10 @@ def generate_heightmap(
         # #308: bool, the shape of _elevation_array, or None when no sea
         # or standing water was carved.
         "_water_bed_mask": water_bed_mask,
+        # #492: float, the shape of _elevation_array: the water level of
+        # every standing-water pixel (world Y, after the datum shift), NaN
+        # elsewhere. None when no lake was carved.
+        "_lake_level": lake_level,
         # #391: bool, the shape of _elevation_array, the open sea alone;
         # None on an inland map.
         "_sea_mask": sea_bed_mask,

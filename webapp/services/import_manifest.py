@@ -43,8 +43,14 @@ from config.enfusion import (
     ARMA_REFORGER_GUID,
     IMPORT_MANIFEST_FILENAME,
     IMPORT_MANIFEST_SCHEMA_VERSION,
+    MAP_BACKGROUND_PROPERTY,
+    MAP_DATA_DIR,
+    MAP_GEOMETRY_PROPERTY,
     MAX_SURFACES_PER_BLOCK,
     NAVMESH_PROJECTS,
+    SCENARIO_PREFAB_CLASS,
+    SCENARIO_PREFAB_GUIDS,
+    SCENARIO_PREFABS,
     SCENARIO_WORLD_PREFIX,
     SURFACE_BASE,
     SURFACE_LAYER_WEIGHT_BITS,
@@ -391,6 +397,8 @@ def build_import_manifest(
         "projects": [project for project, _component, _settings in NAVMESH_PROJECTS],
     }
 
+    lakes = metadata.get("lakes") or {"with_generator": 0, "without_level": 0}
+
     return {
         "schema_version": IMPORT_MANIFEST_SCHEMA_VERSION,
         "generator": {
@@ -437,6 +445,11 @@ def build_import_manifest(
         # `railways`: `{"detected": false}` states a map without lines, and
         # `fetched: false` that OSM was never had for them.
         "powerlines": metadata.get("powerlines") or {"detected": False},
+        # #492: the lake splines given a Lake Generator. Its water is
+        # drawn once the generator is built (OnShapeChanged), like a forest.
+        "lakes": lakes,
+        # #492: the in-game map, exported by Workbench from the scenario.
+        "in_game_map": _in_game_map(map_name, lakes),
         # #389: the fences, walls and guard rails laid (base game), each a
         # line with its wall generator and its pieces built.
         "barriers": metadata.get("barriers") or {"detected": False},
@@ -458,6 +471,26 @@ def _place_names(block: Optional[dict]) -> dict:
     """#490: ``detected`` is true when locations.layer holds a name."""
     block = dict(block or {})
     return {"detected": bool(sum((block.get("placed") or {}).values())), **block}
+
+
+def _in_game_map(map_name: str, lakes: dict) -> dict:
+    """#492: where the map exporter runs, what it writes, and what to set."""
+    scenario = f"{SCENARIO_WORLD_PREFIX}{map_name}"
+    return {
+        "export_world": f"Worlds/{scenario}.ent",
+        "map_entity": {
+            "class": SCENARIO_PREFAB_CLASS["map"],
+            "layer": f"Worlds/{scenario}_Layers/default.layer",
+            "prefab_fq": f"{{{SCENARIO_PREFAB_GUIDS['map']}}}{SCENARIO_PREFABS['map']}",
+        },
+        "geometry_file": f"{MAP_DATA_DIR}/{scenario}.topo",
+        "raster_file": f"{MAP_DATA_DIR}/{scenario}.tga",
+        "properties": {
+            "geometry": MAP_GEOMETRY_PROPERTY,
+            "background": MAP_BACKGROUND_PROPERTY,
+        },
+        "water_expected": bool(lakes.get("with_generator")),
+    }
 
 
 def _street_lights(block: Optional[dict]) -> dict:

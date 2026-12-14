@@ -347,6 +347,7 @@ class SetupGuideGenerator:
             self._phase_vegetation_water(),
             self._phase_testing(),
             self._phase_navmesh(),
+            self._phase_ingame_map(),
             self._known_limitations(),
             self._appendix_files(),
             self._appendix_parameters(),
@@ -576,7 +577,7 @@ Import order is in `surface_assignments.json` (`surface_import_order`). Per Atla
 ### Vegetation, water, buildings
 
 {self._vegetation_quick_line()}
-- `water.layer` — closed splines for lakes (`Lake_<name|quadrant>_NNN`), open splines for rivers. Drag a `LG_*.et` (lakes) / `R_RiverMedium_01.et` (rivers) per spline, or populate `webapp/config/lakes.py::KNOWN_LAKE_PREFABS`.
+- `water.layer` — closed splines for lakes (`Lake_<name|quadrant>_NNN`), each flat at its water level with an `LG_Lake_01` Lake Generator; open splines for rivers (drag `R_RiverMedium_01.et` onto one by hand if you want river water).
 - `buildings.layer` — every building footprint (OpenStreetMap; in Sweden Lantmäteriet Byggnader) is **already placed** as a stock Reforger prefab (`House_Village_E_1I01`, `ChurchSmall_E_01`, etc.). Buildings whose centroid landed on an asphalt road have been dropped (L12 de-conflict). Override per-category in `webapp/config/buildings.py::KNOWN_BUILDING_PREFABS`.
 - `props.layer` — road signs from the SFP Objects pack on Swedish maps, where OSM marks a stop, a level crossing, a marked pedestrian crossing or a change of speed limit, and give-way triangles where a minor road meets a major one. Empty on other maps.{self._road_signs_note()}
 
@@ -2280,8 +2281,8 @@ Measured on a test map, worth knowing before you build:
 The vegetation and water layers contain pre-drawn splines projected to
 Enfusion local coordinates and clipped to the terrain. Every coniferous,
 deciduous or mixed forest spline carries the forest generator for its
-type. Lake splines carry none yet: the lake catalogue ships empty, so lakes
-are wired by hand (Step 6.2).
+type. Every lake, pond and reservoir spline carries a Lake Generator
+(Step 6.2).
 
 ### Step 6.1: Forests
 
@@ -2313,22 +2314,17 @@ beds, wet meadows and salt marshes are kept free of trees.{self._forest_edge_sen
 Your terrain has **{lakes}** lakes/ponds/reservoirs and **{rivers}** rivers/streams.
 
 **Lakes (closed splines)**: The water layer contains one closed `SplineShapeEntity`
-per lake/pond/reservoir.
+per lake/pond/reservoir. Each lies **flat at the water level the heightmap
+carved that lake below** and carries an `LG_Lake_01` Lake Generator child
+(`LakeGeneratorEntity`), so the lake has water in game and on the in-game map
+(Phase 10). Like a forest generator, it is built when Workbench calls
+`OnShapeChanged`: move one point of the spline a little and back, or let the
+importer build it. A lake whose ring has no levelled ground under it (a sliver
+smaller than the heightmap's cells) stays an outline: the water would float
+above the shore. `import_manifest.json` counts both under `lakes`.
 
-**If Lake Generator prefabs are auto-attached** (catalog populated):
-- The `LG_*.et` child already exists inside each spline — no manual wiring needed.
-- Enable **Flatten By Bottom Plane** on each generator if not set.
-
-**If the catalog is empty** (default — manual wiring):
-1. Select the lake spline in the World Editor (water layer)
-2. Drag a Lake Generator prefab from `Prefabs/WEGenerators/Water/Lake/`
-   (prefixed `LG_`) onto the spline
-3. Enable **Flatten By Bottom Plane** for natural water level
-
-> **To enable auto-attachment**: edit
-> `webapp/config/lakes.py::KNOWN_LAKE_PREFABS` and add entries mapping
-> water type keys (`"lake"`, `"pond"`, `"reservoir"`) to confirmed `LG_*.et`
-> paths. No code changes needed.
+> Keep the spline flat. The water surface follows the spline's height, and
+> the bed below it is already carved into the heightmap.
 
 **Rivers (open splines)**: The water layer also contains one open
 `SplineShapeEntity` per river/stream/canal LineString, labelled with the
@@ -2652,6 +2648,52 @@ area, so expect a long build on a big map.
 > **Not checked yet:** whether a packed or published addon includes the `.NavData` folders,
 > whether AI moves in play mode on a generated map, and whether **Generator area** can rebuild
 > part of a map after an edit."""
+
+    def _phase_ingame_map(self) -> str:
+        scenario = f"{SCENARIO_WORLD_PREFIX}{self.map_name}"
+        return f"""## Phase 10: The in-game map (export it last)
+
+The map players open in game (and in Game Master) needs two files that only Workbench can make
+from the finished world: the map's vector data (`.topo`: roads, buildings, areas, water, hills)
+and its background picture (relief with forest and water). The scenario already has the map
+entity, `SCR_MapEntity` in `Worlds/{scenario}_Layers/default.layer`; until both files are set
+on it, the in-game map has no data.
+
+Do this after everything else that changes the world (roads, buildings, trees, lakes, place
+names), and again after any later edit of that kind.
+
+### Step 10.1: Export
+
+1. Open **`Worlds/{scenario}.ent`**, the scenario. Export from it, not from `Worlds/{self.map_name}.ent`:
+   the base world has no map entity, and the exporter refuses it ("Map Entity not found").
+2. Open the World Editor tool **Export Map data** (Bohemia's own, in the game's scripts).
+3. Set its destination folder (tooltip: "Folder where the file will be saved") to a folder in
+   this project, e.g. `MapData/`. A folder outside the project is refused
+   ("Could not open output file").
+4. Export twice, once per export type:
+   - `GEOMETRY_2D` writes `{scenario}.topo`;
+   - `RASTERIZATION` writes `{scenario}.tga`, a 4096 x 4096 picture.
+   Click **Export** after choosing each.
+
+### Step 10.2: Wire them up
+
+1. Import `{scenario}.tga` as a texture, so it becomes an `.edds`.
+2. Select `SCR_MapEntity` in the scenario's `default` layer and set:
+   - `Map Geometry Data` to `MapData/{scenario}.topo`;
+   - `Satellite background image` to the imported picture.
+   These are the property names Bohemia's own map prefabs store
+   (`Prefabs/World/Game/Arland/MapEntity_Arland.et`).
+3. **File > Save World**.
+
+### What comes out
+
+Measured on a generated 5.4 km map (Workbench 1.9.0.42): roads, buildings, forest and other
+areas, hills and lakes go into the `.topo`. **Power lines do not**: the exporter writes no power
+line from poles and wires, which is how vanilla lines are built too (Arland's own export gives
+none either). **Rivers do not** unless a river generator is added by hand.
+
+> **Not checked yet:** how the map looks in game (alignment, the cost of a big forest area
+> chunk), and the picture on a rectangular map."""
 
     def _known_limitations(self) -> str:
         crs = self.input_data.get("crs", "Unknown")

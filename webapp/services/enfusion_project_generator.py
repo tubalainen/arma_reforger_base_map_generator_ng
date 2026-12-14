@@ -113,7 +113,11 @@ from config.forest_trees import (
     WETLAND_KEPT_OPEN,
     ForestRecipe,
 )
-from config.lakes import LAKE_RING_BUFFER_M, validate_lake_prefab
+from config.lakes import (
+    LAKE_LEVEL_MAX_SAMPLES,
+    LAKE_RING_BUFFER_M,
+    validate_lake_prefab,
+)
 from services.entity_naming import EntityNamer, expected_surface
 from services.shrub_line_planting import ShrubLinePlanting
 from services.spline_cleanup import (
@@ -246,6 +250,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
         building_data: Optional[dict] = None,
         country_codes: Optional[list[str]] = None,
         water_bed_mask=None,
+        lake_level=None,
         ditch_mask=None,
         ditch_entrances=None,
         road_signs: Optional[list] = None,
@@ -326,6 +331,11 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
         # #308: the heightmap step's sea and standing-water beds, one flag
         # per terrain vertex (the shape of elevation_array), or None.
         self.water_bed_mask = water_bed_mask
+        # #492: each standing-water vertex's water level (world Y), NaN
+        # elsewhere, the shape of elevation_array; or None.
+        self.lake_level = lake_level
+        # #492: how the lake splines came out, for the manifest and the log.
+        self.lake_stats = {"with_generator": 0, "no_level": 0}
         # #332: the vertices the road bed cut as a ditch, same shape, or None.
         self.ditch_mask = ditch_mask
         # #334: the field and forest entrances across the ditches
@@ -3223,12 +3233,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
         header = (
             "// Water layer — lakes/ponds/reservoirs as closed splines,\n"
             "// rivers/streams/canals as open splines.\n"
-            "// Lake Generator prefab auto-attached when a confirmed LG_*.et path\n"
-            "// exists in config/lakes.py::KNOWN_LAKE_PREFABS for the water type.\n"
-            "// Catalog ships empty — add entries to upgrade from manual to auto mode.\n"
-            "// Until populated: drag a Lake Generator from\n"
-            "//   Prefabs/WEGenerators/Water/Lake/ onto each lake spline manually.\n"
-            "// Enable 'Flatten By Bottom Plane' for natural water level.\n"
+            "// Every lake spline lies flat at the water level the heightmap\n"
+            "// carved it below, with an LG_Lake_01 Lake Generator child (#492):\n"
+            "// water in game, and water on the in-game map.\n"
             "// Source data: Reference/osm_water.geojson and features.json.\n"
         )
 
@@ -4339,6 +4346,22 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
             f" }}\n"
             f"}}"
         )
+
+    def lakes_block(self) -> dict:
+        """#492: the ``lakes`` block of the metadata and the import manifest:
+        the standing-water splines that got a Lake Generator (flat at their
+        carved level) and those that got none (no levelled ground under
+        them)."""
+        from config.lakes import LAKE_GENERATOR_CLASS, LAKE_GENERATOR_PATH, LAKE_PREFAB_GUIDS
+        return {
+            "generator_entity_class": LAKE_GENERATOR_CLASS,
+            "generator_fq": (
+                f"{{{LAKE_PREFAB_GUIDS[LAKE_GENERATOR_PATH]}}}{LAKE_GENERATOR_PATH}"
+            ),
+            "layer": f"Worlds/{self.map_name}_Layers/water.layer",
+            "with_generator": int(self.lake_stats.get("with_generator", 0)),
+            "without_level": int(self.lake_stats.get("no_level", 0)),
+        }
 
     def barriers_block(self) -> dict:
         """The ``barriers`` block of the metadata and the import manifest."""
@@ -5649,19 +5672,71 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
             simplified = self._ensure_simple_ring(simplified)
             if simplified is None or len(simplified) < 3:
                 continue
+            piece_child = child_prefab
+            if naming_kind == "Lake" and child_prefab:
+                # #492: the spline lies flat at the level the heightmap
+                # carved this water below, so the generator's water sits on
+                # it. No levelled ground under the ring, no generator.
+                level = self._lake_level_for_ring(simplified)
+                if level is None:
+                    piece_child = None
+                    self.lake_stats["no_level"] += 1
+                else:
+                    simplified = [{**p, "y": level} for p in simplified]
+                    self.lake_stats["with_generator"] += 1
             entities.append(
                 self._render_closed_spline(
                     simplified,
                     entity_prefix,
                     index + len(entities),
                     comment_suffix=comment_suffix,
-                    child_prefab=child_prefab,
+                    child_prefab=piece_child,
                     naming_kind=naming_kind,
                     feature_properties=feature_properties,
                     holes_local=holes_local,
                 )
             )
         return entities
+
+    def _lake_level_for_ring(self, ring_pts: list[dict]) -> Optional[float]:
+        """The water level under a lake ring (#492): the median of the
+        heightmap's per-pixel lake levels at the vertices inside the ring.
+        None when there is no level raster, or no levelled vertex inside."""
+        levels = self.lake_level
+        if levels is None or not ring_pts:
+            return None
+        levels = np.asarray(levels)
+        if levels.shape != (self.vertex_count_z, self.vertex_count_x):
+            return None
+        h, w = levels.shape
+        xs = np.array([p["x"] for p in ring_pts], dtype=np.float64)
+        zs = np.array([p["z"] for p in ring_pts], dtype=np.float64)
+        cols = xs / self.terrain_width * (w - 1)
+        rows = (h - 1) - zs / self.terrain_depth * (h - 1)
+        c0 = max(int(np.floor(cols.min())), 0)
+        c1 = min(int(np.ceil(cols.max())), w - 1)
+        r0 = max(int(np.floor(rows.min())), 0)
+        r1 = min(int(np.ceil(rows.max())), h - 1)
+        if c1 < c0 or r1 < r0:
+            return None
+        # A big lake: step through the box so the candidates stay bounded.
+        span = (c1 - c0 + 1) * (r1 - r0 + 1)
+        step = max(1, int(np.ceil(np.sqrt(span / (LAKE_LEVEL_MAX_SAMPLES * 4)))))
+        cc, rr = np.meshgrid(
+            np.arange(c0, c1 + 1, step), np.arange(r0, r1 + 1, step),
+        )
+        cc = cc.ravel()
+        rr = rr.ravel()
+        import shapely
+        ring = shapely.Polygon(np.column_stack([cols, rows]))
+        if not ring.is_valid:
+            ring = ring.buffer(0)
+        inside = shapely.contains_xy(ring, cc.astype(np.float64), rr.astype(np.float64))
+        vals = levels[rr[inside], cc[inside]]
+        vals = vals[np.isfinite(vals)]
+        if vals.size == 0:
+            return None
+        return round(float(np.median(vals)), 3)
 
     @staticmethod
     def _buffer_local_ring(

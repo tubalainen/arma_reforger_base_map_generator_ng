@@ -3051,6 +3051,7 @@ async def _run_pipeline(job: MapGenerationJob):
             building_data=features.get("buildings"),
             country_codes=country_info.get("countries", []),
             water_bed_mask=heightmap_result.get("_water_bed_mask"),
+            lake_level=heightmap_result.get("_lake_level"),
             ditch_mask=heightmap_result.get("_ditch_mask"),
             ditch_entrances=heightmap_result.get("_ditch_entrances"),
             road_signs=road_signs,
@@ -3207,6 +3208,18 @@ async def _run_pipeline(job: MapGenerationJob):
             job.add_log(power_ok, "success")
         if power_warn:
             job.add_log(power_warn, "warning")
+        # #492: the lakes given water (a Lake Generator at their level).
+        metadata["lakes"] = enfusion_gen.lakes_block()
+        lakes = metadata["lakes"]
+        if lakes["with_generator"] or lakes["without_level"]:
+            job.add_log(
+                f"Lakes: {lakes['with_generator']} with water (Lake Generator)"
+                + (
+                    f", {lakes['without_level']} too small for the heightmap to level: outline only"
+                    if lakes["without_level"] else ""
+                ),
+                "success",
+            )
         # #389: the fences, walls and guard rails laid.
         metadata["barriers"] = barriers_block(osm_data, enfusion_gen)
         barriers_msg = barriers_log(metadata["barriers"])

@@ -281,6 +281,13 @@ def collect_config_references() -> dict[str, str | None]:
     for path in forests.KNOWN_FOREST_PREFABS.values():
         add(path, forests.FOREST_PREFAB_GUIDS.get(path))
 
+    # #492: the lake generator every standing water spline gets.
+    from config import lakes
+    for path, guid in lakes.LAKE_PREFAB_GUIDS.items():
+        add(path, guid)
+    for path in lakes.KNOWN_LAKE_PREFABS.values():
+        add(path, lakes.LAKE_PREFAB_GUIDS.get(path))
+
     # #308: every tree and bush the planter writes under a forest generator.
     for recipe in forest_trees.FOREST_RECIPES.values():
         for kind in recipe.species:
