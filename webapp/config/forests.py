@@ -82,6 +82,11 @@ def generator_child_reference(path: str | None) -> tuple[str, str] | None:
     guid = FOREST_PREFAB_GUIDS.get(path or "")
     if guid:
         return FOREST_GENERATOR_CLASS, guid
+    # #492: lake generators hang under their spline the same way.
+    from config.lakes import LAKE_GENERATOR_CLASS, LAKE_PREFAB_GUIDS
+    guid = LAKE_PREFAB_GUIDS.get(path or "")
+    if guid:
+        return LAKE_GENERATOR_CLASS, guid
     return None
 
 

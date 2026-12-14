@@ -403,6 +403,8 @@ class TestSchema:
             (lambda m: m["roads"]["splines"][0].update(generator_in_layer=1), "generator_in_layer must be a bool"),
             (lambda m: m["roads"]["splines"][0].update(road_width_m="5"), "road_width_m must be a number"),
             (lambda m: m["roads"]["splines"][0].update(road_width_m=0), "road_width_m must be > 0"),
+            (lambda m: m["in_game_map"].pop("export_world"), "in_game_map needs its world"),
+            (lambda m: m["lakes"].update(with_generator=-1), "lake count must be >= 0"),
         ],
     )
     def test_validator_rejects_broken_manifests(self, generated, mutate, why):
@@ -913,3 +915,33 @@ class TestMaskImportOrder:
 
         assert mask_import_order([]) == []
         assert mask_import_order(None) == []
+
+
+class TestInGameMap:
+    """#492: the exporter runs on the scenario, the one world with a map entity."""
+
+    def test_block_names_the_scenario_and_its_map_entity(self):
+        from services.import_manifest import build_import_manifest
+        m = build_import_manifest("Demo", _metadata())
+        block = m["in_game_map"]
+        assert block["export_world"] == "Worlds/GM_Demo.ent"
+        assert block["map_entity"] == {
+            "class": "SCR_MapEntity",
+            "layer": "Worlds/GM_Demo_Layers/default.layer",
+            "prefab_fq": "{731564B66F91B107}Prefabs/World/Game/MapEntity.et",
+        }
+        assert block["geometry_file"] == "MapData/GM_Demo.topo"
+        assert block["raster_file"] == "MapData/GM_Demo.tga"
+        assert block["properties"] == {
+            "geometry": "Map Geometry Data",
+            "background": "Satellite background image",
+        }
+        assert block["water_expected"] is False
+
+    def test_water_is_expected_once_a_lake_has_a_generator(self):
+        from services.import_manifest import build_import_manifest
+        meta = _metadata()
+        meta["lakes"] = {"with_generator": 3, "without_level": 1}
+        m = build_import_manifest("Demo", meta)
+        assert m["lakes"]["with_generator"] == 3
+        assert m["in_game_map"]["water_expected"] is True

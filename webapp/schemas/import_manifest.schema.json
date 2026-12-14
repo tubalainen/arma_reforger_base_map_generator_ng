@@ -664,6 +664,50 @@
         "left_out": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } }
       }
     },
+    "lakes": {
+      "description": "Standing water (#492): the lake, pond and reservoir splines in water.layer that got an LG_Lake_01 LakeGeneratorEntity child, written flat at the water level the heightmap carved the lake below, and those left as outlines because no levelled ground lay under them. The generator draws its water once built (OnShapeChanged), like a forest generator.",
+      "type": "object",
+      "required": ["with_generator", "without_level"],
+      "additionalProperties": false,
+      "properties": {
+        "generator_entity_class": {"type": "string"},
+        "generator_fq": {"type": "string"},
+        "layer": {"type": "string"},
+        "with_generator": {"type": "integer", "minimum": 0},
+        "without_level": {"type": "integer", "minimum": 0}
+      }
+    },
+    "in_game_map": {
+      "description": "The in-game map (#492): what Workbench's own exporter (MapDataExporter: the World Editor tool 'Export Map data', the CLI plugin WorldDataExport) needs and writes. Export from export_world (the scenario, which holds the map entity; the base world is refused with 'Map Entity not found') into a folder of the project: the geometry export writes geometry_file, the rasterization raster_file (a 4096 x 4096 TGA, to import as .edds). Then set the two properties named in properties on the map entity, and save. water_expected: lakes were given a Lake Generator, so the geometry's water chunk should not be empty.",
+      "type": "object",
+      "required": ["export_world", "map_entity", "geometry_file", "raster_file", "properties"],
+      "additionalProperties": false,
+      "properties": {
+        "export_world": {"type": "string"},
+        "map_entity": {
+          "type": "object",
+          "required": ["class", "layer", "prefab_fq"],
+          "additionalProperties": false,
+          "properties": {
+            "class": {"type": "string"},
+            "layer": {"type": "string"},
+            "prefab_fq": {"type": "string"}
+          }
+        },
+        "geometry_file": {"type": "string"},
+        "raster_file": {"type": "string"},
+        "properties": {
+          "type": "object",
+          "required": ["geometry", "background"],
+          "additionalProperties": false,
+          "properties": {
+            "geometry": {"type": "string"},
+            "background": {"type": "string"}
+          }
+        },
+        "water_expected": {"type": "boolean"}
+      }
+    },
     "street_lights": {
       "description": "Street lights and farm yard lights in lights.layer (#467): base-game LampStreet_E_0x GenericEntity prefabs, RELATIVE_Y (coords Y 0 lies on the ground), turned with angleY. street_lamps stand along the streets with houses, yard_lamps on the farms' yards; stats say how many roads were lit and why (OSM lit=yes, residential land use, houses along it), the metres lit, the lamps by prefab, the lamps left out for want of room, and the farms found, lit and without a driveway. failed: planning raised and nothing was placed. detected is false when no lamp was placed.",
       "type": "object",

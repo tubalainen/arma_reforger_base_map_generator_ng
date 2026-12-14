@@ -87,22 +87,41 @@ SEA_FULL_DEPTH_DISTANCE_M = 1500.0
 SEA_MIN_AREA_FRACTION = 0.002
 SEA_MUST_TOUCH_MAP_EDGE = True
 
-# water_type → Enfusion LG_*.et path. Empty by default.
-# Keys match the water_type OSM property values used in the water layer.
-# Valid keys: "lake", "pond", "reservoir", "water"
+# water_type → Enfusion LG_*.et path (#492). Every standing water spline gets
+# a Lake Generator child, so the lake has water in game and the map exporter
+# (MapDataExporter, the in-game map's .topo) writes it to the WATR chunk:
+# measured 2026-12-14, Arland's WATR comes entirely from its 22
+# LakeGeneratorEntity and 3 RiverEntity, and five generated lakes given
+# LG_Lake_01 took SE_59N_13E's WATR from empty to 26 KB.
 #
 # The 1.9.0.37 resource database has five lake generators in
 # `Prefabs/WEGenerators/Water/Lake/`: LG_Lake_01, LG_LakeDirty_01,
-# LG_LakeMountain_01, LG_CainLake_01 and LG_DirtyDrainage_01. There is no
-# LG_Lake_Small_01 — an earlier version of this comment suggested one.
-# As with forests, each entry also needs the file's own resource GUID.
+# LG_LakeMountain_01, LG_CainLake_01 and LG_DirtyDrainage_01. LG_Lake_01
+# (PondSurface_01 water) is the natural one; LG_LakeDirty_01 is pool water.
+LAKE_GENERATOR_CLASS = "LakeGeneratorEntity"
+LAKE_GENERATOR_PATH = "Prefabs/WEGenerators/Water/Lake/LG_Lake_01.et"
+
+# path → resource GUID, from the game's resourceDatabase.rdb (1.9.0.37).
+LAKE_PREFAB_GUIDS: dict[str, str] = {
+    LAKE_GENERATOR_PATH: "1F2254A7C9C8AA57",
+}
+
+KNOWN_LAKE_PREFABS: dict[str, str] = {
+    "lake": LAKE_GENERATOR_PATH,
+    "pond": LAKE_GENERATOR_PATH,
+    "reservoir": LAKE_GENERATOR_PATH,
+    "water": LAKE_GENERATOR_PATH,
+}
+
+# The water surface (#492). The heightmap gives every connected standing-water
+# region one level and carves the bed below it (flatten_water_in_heightmap);
+# the lake spline is written flat at that level, so the generator's water
+# sits exactly on it whether or not it flattens by the bottom plane (it does
+# not move the terrain either way: measured, no change at 30 samples on five
+# lakes). A ring with no levelled pixel under it gets no generator.
 #
-# Example:
-#   "lake":      "Prefabs/WEGenerators/Water/Lake/LG_Lake_01.et",
-#   "pond":      "Prefabs/WEGenerators/Water/Lake/LG_LakeDirty_01.et",
-#   "reservoir": "Prefabs/WEGenerators/Water/Lake/LG_Lake_01.et",
-#   "water":     "Prefabs/WEGenerators/Water/Lake/LG_Lake_01.et",
-KNOWN_LAKE_PREFABS: dict[str, str] = {}
+# The level is read at the ring's interior points, at most this many.
+LAKE_LEVEL_MAX_SAMPLES = 400
 
 
 def validate_lake_prefab(water_type: str | None) -> str | None:

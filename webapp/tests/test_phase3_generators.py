@@ -209,63 +209,115 @@ class TestForestGeneratorChild:
 # A4 — Lake generator child
 # ---------------------------------------------------------------------------
 
+def _lake_levels(level=12.5, nan=False):
+    """A level raster for _metadata()'s terrain (2049 vertices, 4096 m):
+    `level` over the box round _RING (local 500-1500 m), NaN elsewhere."""
+    import numpy as np
+    arr = np.full((2049, 2049), np.nan)
+    if not nan:
+        arr[1200:1900, 200:800] = level
+    return arr
+
+
 class TestLakeGeneratorChild:
-    def test_empty_catalog_emits_spline_only(self):
+    """#492: every standing-water spline gets LG_Lake_01, flat at the level
+    the heightmap carved the lake below."""
+
+    _FQ = '"{1F2254A7C9C8AA57}Prefabs/WEGenerators/Water/Lake/LG_Lake_01.et"'
+
+    def _water(self, *features, **kwargs):
         gen = _make_gen(water_features={
-            "type": "FeatureCollection",
-            "features": [_poly_feature([_RING], water_type="lake")],
-        })
-        out = gen._generate_water_layer()
-        # v1.4.0 — anonymous lake → Lake_<quadrant>_NNN.
-        assert "SplineShapeEntity Lake_" in out
+            "type": "FeatureCollection", "features": list(features),
+        }, **kwargs)
+        return gen, gen._generate_water_layer()
+
+    def test_lake_with_a_level_gets_the_generator(self):
+        gen, out = self._water(
+            _poly_feature([_RING], water_type="lake"), lake_level=_lake_levels(),
+        )
+        assert f"LakeGeneratorEntity : {self._FQ}" in out
+        assert gen.lake_stats == {"with_generator": 1, "no_level": 0}
+        assert gen.generator_children.get("LakeGeneratorEntity") == 1
         assert f"${{{_ARMA_GUID}}}" not in out
 
-    def test_populated_catalog_omits_child_prefab_without_a_real_guid(self):
-        """Same as the forest case — issue #198. See
-        TestForestGeneratorChild for the full reasoning."""
-        fake_prefab = "Prefabs/WEGenerators/Water/Lake/LG_Lake_01.et"
+    def test_lake_spline_is_flat_at_the_level(self):
+        import re
+        _, out = self._water(
+            _poly_feature([_RING], water_type="lake"), lake_level=_lake_levels(12.5),
+        )
+        block = out[out.index("SplineShapeEntity Lake_"):]
+        coords = re.search(r" coords (\S+) (\S+) (\S+)", block)
+        assert float(coords.group(2)) == pytest.approx(12.5)
+        ys = [float(m.group(1)) for m in re.finditer(r"Position \S+ (\S+) \S+", block)]
+        assert len(ys) >= 4
+        assert all(y == 0.0 for y in ys)
+
+    def test_the_level_is_read_inside_the_ring(self):
+        """A different level outside the ring does not leak in."""
+        import numpy as np
+        levels = _lake_levels(12.5)
+        levels[:, 900:] = 99.0
+        gen, out = self._water(
+            _poly_feature([_RING], water_type="lake"), lake_level=levels,
+        )
+        assert gen._lake_level_for_ring(
+            [{"x": 600.0, "y": 0, "z": 600.0}, {"x": 1400.0, "y": 0, "z": 600.0},
+             {"x": 1400.0, "y": 0, "z": 1400.0}, {"x": 600.0, "y": 0, "z": 1400.0}]
+        ) == pytest.approx(12.5)
+        assert np.isnan(levels[0, 0])
+
+    def test_no_level_means_outline_only(self):
+        """Without a levelled ground the water would float: no generator."""
+        gen, out = self._water(
+            _poly_feature([_RING], water_type="lake"), lake_level=_lake_levels(nan=True),
+        )
+        assert "SplineShapeEntity Lake_" in out
+        assert "LakeGeneratorEntity" not in out
+        assert gen.lake_stats == {"with_generator": 0, "no_level": 1}
+
+    def test_no_level_raster_means_outline_only(self):
+        gen, out = self._water(_poly_feature([_RING], water_type="lake"))
+        assert "LakeGeneratorEntity" not in out
+        assert gen.lake_stats["no_level"] == 1
+
+    def test_pond_and_reservoir_get_it_too(self):
+        pond_ring = [[0.6, 0.6], [0.9, 0.6], [0.9, 0.9], [0.6, 0.9], [0.6, 0.6]]
+        res_ring = [[1.1, 1.1], [1.4, 1.1], [1.4, 1.4], [1.1, 1.4], [1.1, 1.1]]
+        gen, out = self._water(
+            _poly_feature([pond_ring], water_type="pond"),
+            _poly_feature([res_ring], water_type="reservoir"),
+            lake_level=_lake_levels(),
+        )
+        assert out.count(f"LakeGeneratorEntity : {self._FQ}") == 2
+        assert gen.lake_stats["with_generator"] == 2
+
+    def test_catalog_entry_without_a_real_guid_is_still_refused(self):
+        """issue #198: a path with no measured GUID is never written."""
+        fake_prefab = "Prefabs/WEGenerators/Water/Lake/LG_Lake_Small_01.et"
         with patch("config.lakes.KNOWN_LAKE_PREFABS", {"lake": fake_prefab}):
-            gen = _make_gen(water_features={
-                "type": "FeatureCollection",
-                "features": [_poly_feature([_RING], water_type="lake")],
-            })
-            out = gen._generate_water_layer()
-
+            _, out = self._water(
+                _poly_feature([_RING], water_type="lake"), lake_level=_lake_levels(),
+            )
         assert "SplineShapeEntity Lake_" in out
-        assert f"${{{_ARMA_GUID}}}" not in out
         assert fake_prefab not in out
-
-    def test_pond_and_reservoir_get_no_child_without_a_real_guid(self):
-        lake_pf = "Prefabs/WEGenerators/Water/Lake/LG_Lake_01.et"
-        pond_pf = "Prefabs/WEGenerators/Water/Lake/LG_Lake_Small_01.et"
-        catalog = {"lake": lake_pf, "pond": pond_pf}
-        pond_ring = [[2.0, 2.0], [2.5, 2.0], [2.5, 2.5], [2.0, 2.5], [2.0, 2.0]]
-        with patch("config.lakes.KNOWN_LAKE_PREFABS", catalog):
-            gen = _make_gen(water_features={
-                "type": "FeatureCollection",
-                "features": [
-                    _poly_feature([_RING], water_type="lake"),
-                    _poly_feature([pond_ring], water_type="pond"),
-                ],
-            })
-            out = gen._generate_water_layer()
-
-        # issue #198: neither gets an unresolvable addon-GUID child block.
-        # Both footprint splines are still written.
         assert f"${{{_ARMA_GUID}}}" not in out
-        assert lake_pf not in out
-        assert pond_pf not in out
-        assert out.count("SplineShapeEntity Lake_") == 2
 
-    def test_validate_lake_prefab_none_for_empty_catalog(self):
-        from config.lakes import validate_lake_prefab
-        assert validate_lake_prefab("lake") is None
+    def test_lakes_block(self):
+        gen, _ = self._water(
+            _poly_feature([_RING], water_type="lake"), lake_level=_lake_levels(),
+        )
+        block = gen.lakes_block()
+        assert block["with_generator"] == 1
+        assert block["generator_fq"] == "{1F2254A7C9C8AA57}Prefabs/WEGenerators/Water/Lake/LG_Lake_01.et"
+        assert block["layer"] == "Worlds/TestMap_Layers/water.layer"
 
-    def test_validate_lake_prefab_returns_path_when_configured(self):
-        fake = "Prefabs/WEGenerators/Water/Lake/LG_Lake_01.et"
-        with patch("config.lakes.KNOWN_LAKE_PREFABS", {"lake": fake}):
-            from config.lakes import validate_lake_prefab
-            assert validate_lake_prefab("lake") == fake
+    def test_every_standing_water_type_is_catalogued(self):
+        from config.lakes import KNOWN_LAKE_PREFABS, LAKE_PREFAB_GUIDS, validate_lake_prefab
+        for kind in ("lake", "pond", "reservoir", "water"):
+            assert validate_lake_prefab(kind) in LAKE_PREFAB_GUIDS
+        assert validate_lake_prefab("river") is None
+        assert validate_lake_prefab(None) is None
+        assert set(KNOWN_LAKE_PREFABS) == {"lake", "pond", "reservoir", "water"}
 
     def test_river_polygon_still_filtered_out(self):
         """water_type=river polygon must not get a lake generator child."""

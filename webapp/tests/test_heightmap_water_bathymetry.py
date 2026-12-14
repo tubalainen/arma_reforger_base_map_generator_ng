@@ -450,3 +450,38 @@ class TestLandDatum:
         assert datum == pytest.approx(0.4), (
             "coastal datum must stay at the beach, near real sea level"
         )
+
+
+class TestLakeLevelOut:
+    """#492: the level each lake is carved below, for its spline."""
+
+    def _two_lakes(self):
+        elev = np.full((60, 60), 50.0)
+        elev[10:20, 10:20] = 30.0   # lake A on low ground
+        elev[35:50, 35:50] = 40.0   # lake B
+        mask = np.zeros((60, 60), dtype=np.uint8)
+        mask[10:20, 10:20] = 1
+        mask[35:50, 35:50] = 1
+        return elev, mask
+
+    def test_every_water_pixel_gets_its_regions_level(self):
+        elev, mask = self._two_lakes()
+        out = np.full(elev.shape, np.nan)
+        carved = flatten_water_in_heightmap(elev, mask, transition_px=0, level_out=out)
+        assert np.allclose(out[10:20, 10:20], 30.0)
+        assert np.allclose(out[35:50, 35:50], 40.0)
+        assert np.isnan(out[mask == 0]).all()
+        # The bed is below the recorded level, never above it.
+        assert (carved[mask == 1] <= out[mask == 1] + 1e-9).all()
+        assert (carved[15, 15] < 30.0)
+
+    def test_level_out_does_not_change_the_carve(self):
+        elev, mask = self._two_lakes()
+        a = flatten_water_in_heightmap(elev, mask)
+        b = flatten_water_in_heightmap(elev, mask, level_out=np.full(elev.shape, np.nan))
+        assert np.array_equal(a, b)
+
+    def test_a_wrong_shape_is_refused(self):
+        elev, mask = self._two_lakes()
+        with pytest.raises(ValueError):
+            flatten_water_in_heightmap(elev, mask, level_out=np.full((5, 5), np.nan))

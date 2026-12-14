@@ -562,6 +562,19 @@ SCENARIO_PREFAB_CLASS: dict[str, str] = {
     "map":          "SCR_MapEntity",
 }
 
+# The in-game map (#492). Each vanilla world's own map prefab
+# (Prefabs/World/Game/Arland/MapEntity_Arland.et and the Everon and Cain ones)
+# inherits MapEntity.et and sets these two properties: the .topo the map
+# exporter writes (roads, buildings, areas, water, hills) and the rasterized
+# background picture. Both are made by Workbench from the finished world
+# (MapDataExporter; the "Export Map data" tool, the WorldDataExport plugin),
+# from the scenario world, since the map entity lives there (measured: the
+# base world is refused, "Map Entity not found"). The exporter names its
+# files after the world it opened and accepts only a folder of the project.
+MAP_GEOMETRY_PROPERTY = "Map Geometry Data"
+MAP_BACKGROUND_PROPERTY = "Satellite background image"
+MAP_DATA_DIR = "MapData"
+
 # The scenario world's file name: vanilla's GM_<world> convention.
 SCENARIO_WORLD_PREFIX = "GM_"
 
