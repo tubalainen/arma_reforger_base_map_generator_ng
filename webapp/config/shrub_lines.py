@@ -220,9 +220,14 @@ POND_MAX_AREA_M2 = 10_000.0
 # shore is the bank's top, so the line starts where the bed ends, the way a
 # road's line starts at its ditch's top; it looks this far out for the bed.
 POND_BED_SEARCH_M = 8.0
+# Owner decision 2026-12-14: ponds get twice the measured density, about
+# Everon's best-shrubbed ponds (vanilla density read too sparse in the
+# Karlstad capture). The measured shape is kept; every band is doubled.
+POND_DENSITY_FACTOR = 2.0
+POND_MEASURED_BANDS = ((1.0, 2.0, 59.0), (2.0, 3.0, 31.0), (3.0, 4.0, 51.0), (4.0, 5.0, 39.0),
+                       (5.0, 7.0, 23.0), (7.0, 9.0, 25.0), (9.0, 11.0, 22.0), (11.0, 13.0, 5.0))
 POND_PROFILE = EdgeProfile(
-    bands=((1.0, 2.0, 59.0), (2.0, 3.0, 31.0), (3.0, 4.0, 51.0), (4.0, 5.0, 39.0),
-           (5.0, 7.0, 23.0), (7.0, 9.0, 25.0), (9.0, 11.0, 22.0), (11.0, 13.0, 5.0)),
+    bands=tuple((a, b, d * POND_DENSITY_FACTOR) for a, b, d in POND_MEASURED_BANDS),
     grain_m=18.0, gap_share=0.6,
 )
 # Within 8 m of those shores on open ground (697 objects; the 95 % most

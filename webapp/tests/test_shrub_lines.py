@@ -11,10 +11,11 @@ import re
 import numpy as np
 import pytest
 from scipy.spatial import cKDTree
-from shapely.geometry import LineString, Point, box
+from shapely.geometry import LineString, Point, Polygon, box
 
 from config.shrub_lines import (
     POND_BED_SEARCH_M,
+    POND_MEASURED_BANDS,
     POND_PROFILE,
     POND_SPECIES,
     POLE_RADIUS_M,
@@ -272,6 +273,13 @@ class TestRings:
             assert len(p) > 2
             assert (r >= 30.0 + 0.9).all() and (r <= 30.0 + POND_PROFILE.reach_m + 0.1).all()
 
+    def test_ponds_are_twice_the_measured_density(self):
+        # owner 2026-12-14: 2x vanilla's 3.3 per 100 m of shore
+        measured = EdgeProfile(bands=POND_MEASURED_BANDS, grain_m=POND_PROFILE.grain_m,
+                               gap_share=POND_PROFILE.gap_share)
+        assert 3.0 < measured.per_100m < 3.6
+        assert POND_PROFILE.per_100m == pytest.approx(2.0 * measured.per_100m)
+
     def test_pond_rate_is_the_measured_one(self):
         pond = Point(0, 0).buffer(40.0, 128)
         ring = np.asarray(pond.exterior.coords)
@@ -520,8 +528,10 @@ class TestOnAMap:
                               T._poly(ring, water_type="reservoir", natural="water"))
         a, _ = T._generate(tmp_path / "a", forest=[], shrub_lines=True, water=once)
         b, _ = T._generate(tmp_path / "b", forest=[], shrub_lines=True, water=twice)
-        assert a.shrub_line_counts["ponds"] >= 3                                 # presence
-        assert b.shrub_line_counts["ponds"] == a.shrub_line_counts["ponds"]
+        assert a.shrub_line_counts["ponds"] >= 3 and b.shrub_line_counts["ponds"] >= 3   # presence
+        ea, eb = a._shrub_pond_edges(), b._shrub_pond_edges()
+        assert len(ea) == len(eb) == 1
+        assert Polygon(eb[0].coords).area == pytest.approx(Polygon(ea[0].coords).area, rel=1e-6)
 
     def test_off_switch(self, tmp_path):
         gen, layers = T._generate(tmp_path, forest=[], shrub_lines=False)
