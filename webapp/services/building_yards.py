@@ -22,8 +22,11 @@ from typing import Optional
 
 from config.buildings import (
     BUILDING_PREFAB_FOOTPRINT_M,
+    BUILDING_PREFAB_VARIANTS,
     BUILDING_SIZE_CLASSES,
     BUILDING_TYPE_CATEGORY,
+    KNOWN_BUILDING_PREFABS,
+    PACK_BUILDING_SIZE_CLASSES,
     local_to_world,
     select_building_prefab,
 )
@@ -34,6 +37,25 @@ logger = logging.getLogger(__name__)
 # The base game's house prefabs: what the size ladder makes of a house-sized
 # building, tagged or not.
 _HOUSE_PREFABS: frozenset[str] = frozenset(BUILDING_SIZE_CLASSES["Building_House"])
+
+# #479: every prefab a dwelling is drawn as: the base game's house rungs and
+# farmhouse, an object pack's house rungs, and their colour variants. A
+# building drawn as one of these looks like a house, whatever its tag.
+def _dwelling_prefabs() -> frozenset[str]:
+    houses = {"Building_House", "Building_Residential", "Building_Farmhouse"}
+    out = set(BUILDING_SIZE_CLASSES["Building_House"]) | set(BUILDING_SIZE_CLASSES["Building_Residential"])
+    out.add(KNOWN_BUILDING_PREFABS["Building_Farmhouse"])
+    for catalogue in PACK_BUILDING_SIZE_CLASSES.values():
+        for category, ladder in catalogue.items():
+            if category in houses:
+                out.update(ladder)
+    for rep, variants in BUILDING_PREFAB_VARIANTS.items():
+        if rep in out:
+            out.update(variants)
+    return frozenset(out)
+
+
+DWELLING_PREFABS: frozenset[str] = _dwelling_prefabs()
 
 # The emitter's box for a prefab that was never measured
 # (enfusion_project_generator, #308).
@@ -64,6 +86,14 @@ def placed_as_house(building: dict) -> bool:
     return prefab in _HOUSE_PREFABS
 
 
+def drawn_as_house(building: dict) -> bool:
+    """Whether the layer draws ``building`` as a dwelling (#479): its
+    prefab is a house, a villa, a cottage or a farmhouse. Lantmäteriet's
+    small public, business and industrial buildings take the generic ladder
+    and are drawn as houses; the player sees a house."""
+    return (building.get("enfusion_prefab") or "") in DWELLING_PREFABS
+
+
 def lawn_reach_m(building: dict) -> float:
     """How far a house's lawn reaches from its walls: its own value in
     ``LAWN_REACH_M``, the same every run. Seeded by the building's id, or
@@ -82,11 +112,19 @@ def yard_of(building: dict) -> Optional[tuple[str, float]]:
     """``(surface, reach in metres from the walls)`` of the ground round
     ``building``, or ``None`` when it keeps the ground it stands on."""
     category = use_category(building)
+    # #479, owner 2026-12-14: a shop drawn as a house is a house on the map
+    # and gets a house's lawn; a works drawn as a house keeps its paved yard.
+    if category == "Building_Commercial" and drawn_as_house(building):
+        return "lawn", lawn_reach_m(building)
     if category in YARD_SURFACES:
         return YARD_SURFACES[category]
     if category in LAWN_CATEGORIES or (
         category == "Building_Generic" and placed_as_house(building)
     ):
+        return "lawn", lawn_reach_m(building)
+    # #479: a building with no yard of its own (a public building, a
+    # museum cottage) that is drawn as a house gets a house's lawn.
+    if drawn_as_house(building):
         return "lawn", lawn_reach_m(building)
     return None
 

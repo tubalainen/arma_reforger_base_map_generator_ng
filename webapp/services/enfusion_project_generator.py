@@ -420,6 +420,8 @@ class EnfusionProjectGenerator:
         self.plant_trees: bool = FOREST_PLANT_TREES
         # #466: gardens round houses (plots, fences, hedges, plants).
         self.plant_gardens: bool = True
+        # #479: trees, bushes and nettles round farm buildings and works.
+        self.plant_yards: bool = True
         # #481 B: hay bales on cut stubble fields (props.layer).
         self.plant_hay_bales: bool = True
         self.bale_counts: dict[str, int] = {}
@@ -519,6 +521,9 @@ class EnfusionProjectGenerator:
         self._garden_hedge_ids: set[int] = set()
         self._lawn_ground_ids: set[int] = set()
         self.garden_counts: dict[str, int] = {}
+        # #479: planting round farm buildings and works.
+        self.yard_planting_counts: dict[str, int] = {}
+        self._yard_sites = None
         # #392: the shrubs in front of the forests' open-facing edges.
         self.edge_shrub_count: int = 0
         self.edge_length_m: float = 0.0
@@ -1190,6 +1195,8 @@ class EnfusionProjectGenerator:
             "forests_failed": int(self.forests_failed),
             # #466: gardens round houses (in tree_count too).
             "gardens": dict(self.garden_counts),
+            # #479: round farm buildings and works (in tree_count too).
+            "yard_planting": dict(self.yard_planting_counts),
         }
 
     def object_pack_dependencies(self) -> list[dict]:
@@ -2261,7 +2268,8 @@ class EnfusionProjectGenerator:
         map.
         """
         pending = self._pending_forests
-        if not pending and not self._tree_extras_wanted() and not self._gardens_wanted():
+        if (not pending and not self._tree_extras_wanted() and not self._gardens_wanted()
+                and not self._yards_wanted()):
             return body
         planted: dict[str, str] = {}
         try:
@@ -2347,6 +2355,10 @@ class EnfusionProjectGenerator:
         gardens = self._plant_gardens(heights, clear, index, water_beds)
         garden_planned = sum(len(p) for _, p, _ in gardens["plants"]) + gardens["hedge_count"]
         extra_count += garden_planned
+        # #479: round farm buildings and works, the same way as the gardens.
+        yards = self._plant_yards(heights, clear, index, water_beds)
+        yard_planned = sum(len(p) for _, p, _ in yards)
+        extra_count += yard_planned
 
         wanted = 0.0
         for forest in pending:
@@ -2406,8 +2418,9 @@ class EnfusionProjectGenerator:
             raise RuntimeError(f"all {len(pending)} forest(s) failed to plant")
         edge_count = self._write_forest_edges(edges, stands)
         garden_count = self._write_gardens(gardens, stands)
+        yard_count = self._write_yard_planting(yards, stands)
         self.tree_count = (total + extra_count - len(edges) + edge_count
-                           - garden_planned + garden_count)
+                           - garden_planned + garden_count - yard_planned + yard_count)
         logger.info(
             f"Planted {total} trees and bushes in {len(planted)} of "
             f"{len(pending)} forest(s) (density x{self.tree_density_factor:.2f}, "
@@ -2749,6 +2762,105 @@ class EnfusionProjectGenerator:
                 "\n// Gardens round houses (#466): fruit trees, bushes, a birch or rowan,\n"
                 "// nettles by the walls and kitchen-garden beds in each house's lawn,\n"
                 "// and the hedges round the plots (the fences are in the barriers layer).\n"
+                + "\n".join(blocks) + "\n"
+            )
+        return written
+
+    def _yard_sites_for_map(self) -> list:
+        """The planting rings round the map's farm buildings and works
+        (#479), made once, or []."""
+        if self._yard_sites is not None:
+            return self._yard_sites
+        self._yard_sites = []
+        buildings = (self.building_data or {}).get("buildings") or []
+        if not self.plant_yards or not buildings or self.transformer is None:
+            return self._yard_sites
+        try:
+            from services.yard_planting import yard_sites
+
+            self._yard_sites = yard_sites(buildings, self.transformer, self._barrier_roads())
+            logger.info(f"Yard planting (#479): {len(self._yard_sites)} farm building(s) and works")
+        except Exception:  # noqa: BLE001 - the planting must never cost the map
+            logger.warning("Planning the yard planting failed", exc_info=True)
+            self._yard_sites = []
+        return self._yard_sites
+
+    def _yards_wanted(self) -> bool:
+        """Whether a farm building or works on this map gets planting (#479)."""
+        return bool(self.plant_trees and self._yard_sites_for_map())
+
+    def _plant_yards(self, heights, clear, index, water_beds) -> list:
+        """Plant round every farm building and works (#479): ``(species,
+        planted, group)`` per planting. Nothing grows on the generator's
+        clear ground (roads, buildings and their yards and lawns, water,
+        hedges) or on a crop field. Written by ``_write_yard_planting``."""
+        sites = self._yard_sites_for_map() if self.plant_trees else []
+        if not sites:
+            return []
+        out = []
+        try:
+            import shapely
+
+            from services.forest_planter import forest_seed
+            from services.gardens import stand_planting
+            from services.yard_planting import plant_yard, site_seed
+
+            crops = self._crop_fields_local()
+            crop_index = shapely.STRtree(crops) if crops else None
+            for site in sites:
+                if site.zone is None or site.zone.is_empty:
+                    continue
+                hits = [clear[i] for i in index.query(site.zone)] if index is not None else []
+                hits += [crops[i] for i in crop_index.query(site.zone)] if crop_index is not None else []
+                blocked = shapely.union_all(hits) if hits else None
+                seed = forest_seed(site_seed(site), self.map_name)
+                rng = np.random.default_rng(seed + 1)
+                for planting in plant_yard(site, blocked, seed):
+                    planted = stand_planting(planting, heights, rng)
+                    if water_beds is not None and len(planted):
+                        planted = _subset_planted(planted, ~water_beds.touches(planted.x, planted.z))
+                    if len(planted):
+                        out.append((planting.species, planted, planting.group))
+        except Exception:  # noqa: BLE001 - the planting must never cost the map
+            logger.warning("Planting round the farms and works failed", exc_info=True)
+            return []
+        return out
+
+    def _write_yard_planting(self, plants: list, stands) -> int:
+        """Write the planting round farms and works (#479) after the
+        forests: an object too close to a forest tree or on a stone is
+        dropped. Returns how many were written."""
+        sites = getattr(self, "_yard_sites", None) or []
+        counts = {"farm_buildings": sum(s.cls == "farm" for s in sites),
+                  "works": sum(s.cls == "industrial" for s in sites),
+                  "trees": 0, "bushes": 0, "fruit_trees": 0, "plants": 0}
+        forest = None
+        if stands:
+            from scipy.spatial import cKDTree
+
+            from config.forest_trees import TREE_MIN_SPACING_M
+
+            trees = np.concatenate(stands)
+            if trees.size:
+                forest = (cKDTree(trees), TREE_MIN_SPACING_M)
+        blocks, written = [], 0
+        for species, planted, group in plants:
+            planted = self._keep_trees_off_stones(planted)
+            if forest is not None and len(planted):
+                d = forest[0].query(np.column_stack([planted.x, planted.z]), k=1,
+                                    distance_upper_bound=forest[1])[0]
+                planted = _subset_planted(planted, ~np.isfinite(d))
+            if not len(planted):
+                continue
+            blocks.append(self._single_tree_blocks(planted, species))
+            counts[group] = counts.get(group, 0) + len(planted)
+            written += len(planted)
+        self.yard_planting_counts = counts if sites else {}
+        if blocks:
+            self._extras_text += (
+                "\n// Planting round farm buildings and works (#479): trees, bushes,\n"
+                "// fruit trees and nettles at the base game's density, alone or in\n"
+                "// small clumps, with the side facing the road left open.\n"
                 + "\n".join(blocks) + "\n"
             )
         return written

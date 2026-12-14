@@ -78,8 +78,10 @@ def plot_key(building: dict) -> str:
 
 def has_garden(building: dict) -> bool:
     """Whether ``building`` gets a garden: a house of the #428 lawn, not an
-    apartment block, and placed (it has a prefab)."""
-    from services.building_yards import placed_as_house, use_category, yard_of
+    apartment block, and placed (it has a prefab). #479: also any building
+    with a lawn that the layer draws as a house (a public building or a
+    museum cottage on a Lantmäteriet map), whatever its tag."""
+    from services.building_yards import drawn_as_house, placed_as_house, use_category, yard_of
 
     if not building.get("enfusion_prefab"):
         return False
@@ -89,7 +91,7 @@ def has_garden(building: dict) -> bool:
     category = use_category(building)
     return category in GARDEN_CATEGORIES or (
         category == "Building_Generic" and placed_as_house(building)
-    )
+    ) or (category != "Building_Apartments" and drawn_as_house(building))
 
 
 @dataclass

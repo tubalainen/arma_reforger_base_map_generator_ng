@@ -60,9 +60,17 @@ class TestWhichHouses:
     def test_houses_and_farmhouses_have_one(self, kind):
         assert has_garden(_houses([kind])[0])
 
-    @pytest.mark.parametrize("kind", ["apartments", "retail", "industrial", "garage", "commercial", "barn"])
-    def test_flats_shops_industry_and_outbuildings_do_not(self, kind):
+    @pytest.mark.parametrize("kind", ["apartments", "industrial", "garage", "barn"])
+    def test_flats_industry_and_outbuildings_do_not(self, kind):
         assert not has_garden(_houses([kind])[0])
+
+    @pytest.mark.parametrize("kind", ["retail", "commercial"])
+    def test_a_shop_has_one_only_when_drawn_as_a_house(self, kind):
+        # #479, owner 2026-12-14: a small shop the ladder draws as a house
+        # is a house on the map and gets a garden; one drawn as a shop does not.
+        shop = _houses([kind])[0]
+        assert has_garden(shop)
+        assert not has_garden(dict(shop, enfusion_prefab="Prefabs/Structures/Commercial/Shop_E_01.et"))
 
     def test_a_house_with_a_paved_yard_has_none(self, monkeypatch):
         import services.building_yards as by
