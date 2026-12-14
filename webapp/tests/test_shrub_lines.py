@@ -368,6 +368,16 @@ class TestStructureEnds:
         assert not self._allows(g, 100.0, 9.0) and not self._allows(g, 140.0, -11.0)
         assert self._allows(g, 120.0, 13.0)
 
+    def test_field_entrance_stays_open(self):
+        # A road along z 0 going east; an entrance on its left (north) at x 50.
+        entrance = {"x": 50.0, "z": 0.0, "along": (1.0, 0.0), "side": 1, "bottom_m": 7.0}
+        assert self._allows(_stub(), 50.0, 15.0)                                 # presence
+        g = _stub()
+        g.ditch_entrances = [entrance]
+        assert not self._allows(g, 50.0, 15.0) and not self._allows(g, 53.5, 25.0)
+        assert self._allows(g, 50.0, -15.0)                                      # the other side
+        assert self._allows(g, 58.0, 15.0)                                       # beside the gap
+
     def test_rail_bridge_ends(self):
         bridge = {"type": "Feature", "properties": {"railway": "rail", "bridge": "yes"},
                   "geometry": {"type": "LineString", "coordinates": [[0.0, 500.0], [60.0, 500.0]]}}
@@ -591,6 +601,38 @@ class TestGuardsAlone:
         assert (shrubs[:, 2] < T.ROAD_Z)[(shrubs[:, 0] > 710) & (shrubs[:, 0] < 940)].sum() > 4  # south: presence
         assert not (north & (shrubs[:, 0] > 710) & (shrubs[:, 0] < 940)).any()
 
+    def test_the_field_strip_gets_a_line_the_crop_none(self, tmp_path):
+        # Owner 2026-12-14: a crop field flush to the road's north side keeps
+        # the #430 grass strip (bed 2 m + strip 2 m past the 3 m half width,
+        # no ditch here) open to the line; the crop itself stays closed.
+        crop = T._poly(T._ring(0.69, 1.0, 1.31, 1.06), type="sjv_parcel_crop")
+        gen, layers = T._generate(tmp_path, forest=[], shrub_lines=True, fields=T._collection(crop))
+        shrubs = _lines(layers["vegetation"])
+        north = (shrubs[:, 2] > T.ROAD_Z) & (shrubs[:, 0] > 710) & (shrubs[:, 0] < 1290)
+        assert north.sum() >= 5                                                  # presence
+        assert (shrubs[north, 2] <= T.ROAD_Z + HALF + 4.0 + 0.5).all()          # never into the crop
+        assert (shrubs[:, 2] < T.ROAD_Z)[(shrubs[:, 0] > 710) & (shrubs[:, 0] < 1290)].sum() > 10
+        # only beside the field: a field over half the road gets about half the strip line
+        west = T._poly(T._ring(0.69, 1.0, 1.0, 1.06), type="sjv_parcel_crop")
+        half, _ = T._generate(tmp_path / "half", forest=[], shrub_lines=True, fields=T._collection(west))
+        assert 0 < half.shrub_line_counts["field_strips"] < 0.75 * gen.shrub_line_counts["field_strips"]
+
+    def test_a_ditched_road_s_field_strip_lies_past_the_ditch(self, tmp_path):
+        # The same field beside a road ditched on its west half only: there
+        # the strip is 2 m past the ditch's top, on the east half past the bed;
+        # never in the ditch, never in the crop.
+        z0, z1 = T.ROAD_Z + HALF + 2.0, T.ROAD_Z + HALF + 10.0
+        crop = T._poly(T._ring(0.69, 1.0, 1.31, 1.06), type="sjv_parcel_crop")
+        gen, layers = T._generate(tmp_path, forest=[], shrub_lines=True, fields=T._collection(crop),
+                                  ditch_mask=T._bed(700.0, z0, 1000.0, z1))
+        shrubs = _lines(layers["vegetation"])
+        north = shrubs[:, 2] > T.ROAD_Z
+        west = north & (shrubs[:, 0] > 710) & (shrubs[:, 0] < 990)
+        east = north & (shrubs[:, 0] > 1010) & (shrubs[:, 0] < 1290)
+        assert west.sum() >= 3 and east.sum() >= 3                              # presence
+        assert (shrubs[west, 2] > z1).all() and (shrubs[west, 2] <= z1 + 2.0 + 0.5).all()
+        assert (shrubs[east, 2] <= T.ROAD_Z + HALF + 4.0 + 0.5).all()
+
     def test_a_pond_in_a_ley_keeps_its_line(self, tmp_path):
         # A 0.9 ha pond inside a ley parcel, away from the road: the parcel
         # closes the roads' lines, not the pond's wet margin.
@@ -604,10 +646,16 @@ class TestGuardsAlone:
         d = np.array([pond.distance(Point(x, z)) for x, _, z in shrubs])
         assert ((d > 0) & (d <= POND_PROFILE.reach_m + 0.5)).sum() >= 3
 
-    def test_a_house_by_the_road_keeps_its_ground(self, tmp_path, monkeypatch):
-        # Three houses 18 m north of the road's centre line.
+    @pytest.mark.parametrize("field", [False, True])
+    def test_a_house_by_the_road_keeps_its_ground(self, tmp_path, monkeypatch, field):
+        # Three houses 18 m north of the road's centre line; with ``field``, a
+        # crop field along the road too, so the #430 strip's line runs there.
         monkeypatch.setattr(T, "BUILDINGS_AT", [(0.90, 1.018), (1.00, 1.018), (1.10, 1.018)])
-        gen, layers = T._generate(tmp_path, forest=[], shrub_lines=True)
+        crop = T._poly(T._ring(0.69, 1.0, 1.31, 1.06), type="sjv_parcel_crop")
+        gen, layers = T._generate(tmp_path, forest=[], shrub_lines=True,
+                                  fields=T._collection(crop) if field else None)
+        if field:
+            assert gen.shrub_line_counts["field_strips"] > 5                 # presence
         shrubs = _lines(layers["vegetation"])
         from shapely.geometry import Polygon
         boxes = [Polygon(r) for r in gen._building_boxes]

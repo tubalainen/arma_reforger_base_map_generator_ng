@@ -111,6 +111,18 @@ def ditch_shift(mask: Optional[GroundMask], px, pz, nx, nz, start, search_m: flo
     return shift
 
 
+def ditch_step(mask: Optional[GroundMask], px, pz, nx, nz, start, probe_m: float,
+               width_m: float) -> np.ndarray:
+    """``width_m`` at each station whose ditch bottom (``probe_m`` past
+    ``start``) is on the mask, 0 elsewhere: a ditch of known width, where the
+    probe outwards of ``ditch_shift`` would overshoot a narrow strip."""
+    px = np.asarray(px, dtype=np.float64)
+    if mask is None or not px.size:
+        return np.zeros(px.size)
+    on = mask.touches(px + nx * (start + probe_m), pz + nz * (start + probe_m))
+    return np.where(on, float(width_m), 0.0)
+
+
 def _clear_of_shapes(x, z, shapes, tree=None) -> np.ndarray:
     """True where ``(x, z)`` is outside every geometry of ``shapes``."""
     import shapely
@@ -187,6 +199,7 @@ def plant_lines(
     *,
     ditches: Optional[GroundMask] = None,
     ditch_search_m: float = 0.0,
+    ditch_fixed: Optional[tuple[float, float]] = None,
     max_slope_deg: Optional[float] = None,
     others: Sequence[Edge] = (),
 ) -> PlantedForest:
@@ -196,7 +209,9 @@ def plant_lines(
     is theirs all the same (the trails beside a road).
 
     With ``ditches``, a side whose carriageway edge has a ditch beyond it is
-    measured from the ditch's outer side instead (#332 roads)."""
+    measured from the ditch's outer side instead (#332 roads); with
+    ``ditch_fixed`` (probe, width) the ditch's width is known and only its
+    presence is read, at its bottom."""
     edges = [e for e in edges if e.length_m > 0 and len(e.coords) >= 2 and e.sides]
     if not edges or not species or profile.per_100m <= 0:
         return _EMPTY
@@ -212,8 +227,12 @@ def plant_lines(
             p, nrm = _stations(e.coords, along)
             nrm = nrm * side
             o = _draw_offsets(profile, n, rng)
-            shift = ditch_shift(ditches, p[:, 0], p[:, 1], nrm[:, 0], nrm[:, 1],
-                                e.start_m, ditch_search_m)
+            if ditch_fixed is not None:
+                shift = ditch_step(ditches, p[:, 0], p[:, 1], nrm[:, 0], nrm[:, 1],
+                                   e.start_m, *ditch_fixed)
+            else:
+                shift = ditch_shift(ditches, p[:, 0], p[:, 1], nrm[:, 0], nrm[:, 1],
+                                    e.start_m, ditch_search_m)
             r = e.start_m + shift + o
             xs.append(p[:, 0] + nrm[:, 0] * r)
             zs.append(p[:, 1] + nrm[:, 1] * r)

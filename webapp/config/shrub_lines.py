@@ -128,6 +128,18 @@ TRAIL_PREFAB_MARK = "Trail"
 # line looks this far out from the carriageway edge for it.
 ROAD_DITCH_SEARCH_M = 12.0
 
+# Owner 2026-12-14: where a crop field runs along a road, the #430 grass
+# strip between them (FIELD_MARGIN_ROAD_M past the bed or the ditch) gets a
+# line too, never the crop. The strip is 2 m wide, too narrow for the road
+# profile's 1 to 20 m: the line there is the road's own clumped pattern with
+# the count of its first five metres (the verge's peak) gathered into the
+# strip, its middle 1.4 m.
+FIELD_STRIP_LINES_ENABLED = True
+FIELD_STRIP_PROFILE = EdgeProfile(
+    bands=((0.3, 1.7, sum((b - a) * d for a, b, d in ROAD_PROFILE.bands if b <= 6.0) / 1.4),),
+    grain_m=ROAD_PROFILE.grain_m, gap_share=ROAD_PROFILE.gap_share,
+)
+
 # Roads that get no line: on a deck or in a tunnel there is no verge, and a
 # runway is not a road.
 NO_LINE_HIGHWAYS: tuple[str, ...] = ("runway", "taxiway", "apron")
