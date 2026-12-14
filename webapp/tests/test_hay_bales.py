@@ -188,3 +188,28 @@ def test_props_layer_writes_bales_for_a_cut_field(tmp_path):
     assert sides["n"] and sides["s"]
     gen.plant_hay_bales = False
     assert gen._hay_bale_lines() == []
+
+
+def test_an_absolute_y_bale_sits_on_the_heightmap_at_its_spot():
+    """Absolute Y (#306's trap the other way round): Y is the terrain height,
+    sampled where the bale lies, plus the origin's height above the box's
+    bottom; on a slope the lowest ground under the box, so no corner floats."""
+    import numpy as np
+
+    class Slope:          # height = 50 + 0.1 * x + 0.05 * z
+        def at(self, xs, zs):
+            return 50.0 + 0.1 * np.asarray(xs) + 0.05 * np.asarray(zs)
+
+    key = _keyed(True)
+    spots = plan_field(key, FIELD)
+    assert spots
+    for e in bale_entities(spots, Slope()):
+        s, p = e["spot"], BALE_PREFABS[e["spot"].prefab]
+        assert not p.relative_y
+        x, y, z = e["coords"]
+        here = 50.0 + 0.1 * x + 0.05 * z
+        corners = footprint(s).exterior.coords
+        lowest = min(50.0 + 0.1 * cx + 0.05 * cz for cx, cz in corners)
+        assert math.isclose(y, min(lowest, here) + p.origin_above_bottom, abs_tol=1e-6)
+        # Within the box's half-diagonal drop of the ground at the bale's own spot.
+        assert here - 0.4 <= y - p.origin_above_bottom <= here
