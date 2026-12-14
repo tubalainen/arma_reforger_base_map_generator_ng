@@ -29,6 +29,13 @@ from config.surfaces import (
 
 TALL, MEDIUM, CUT = "tall", "medium", "cut"
 
+# A field's key as it was in the fetched (lon/lat) data. The masks are drawn
+# from a copy projected into the terrain's CRS, where an outline's mean is a
+# different number: stamped before the projection (with_field_keys), the key
+# is the same in the masks as in the project generator, which places the hay
+# bales (#481) on the fields the masks paint as cut.
+FIELD_KEY_PROP = "field_key"
+
 
 def _ring_mean(geometry: dict) -> tuple[float, float] | None:
     coords = geometry.get("coordinates") or []
@@ -44,6 +51,8 @@ def field_key(feature: dict) -> str:
     """What a field is known by: its OSM or Lantmäteriet id, else where its
     outline lies (Jordbruksverket's parcels carry no id of their own)."""
     props = feature.get("properties") or {}
+    if props.get(FIELD_KEY_PROP):
+        return str(props[FIELD_KEY_PROP])
     for key in ("osm_id", "id"):
         if props.get(key) not in (None, ""):
             return f"{key}:{props[key]}"
@@ -92,3 +101,15 @@ def staged(collection: dict | None, retype: dict[str, str]) -> tuple[dict | None
                 f = {**f, "properties": {**f["properties"], CROP_HEIGHT_TAG: MEDIUM}}
         out.append(f)
     return {**collection, "features": out}, counts
+
+
+def with_field_keys(collection: dict | None) -> dict | None:
+    """``collection`` with each feature's key (field_key) stamped in its
+    properties, so a projected copy keeps the key its lon/lat outline has.
+    The features given are not changed."""
+    if not collection or not collection.get("features"):
+        return collection
+    return {**collection, "features": [
+        {**f, "properties": {**(f.get("properties") or {}), FIELD_KEY_PROP: field_key(f)}}
+        for f in collection["features"]
+    ]}

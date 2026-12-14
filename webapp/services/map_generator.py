@@ -1429,6 +1429,13 @@ def step_generate_surface_masks(
     centre_lat = (bbox["south"] + bbox["north"]) / 2.0
     if transformer is not None and getattr(transformer, "_use_pyproj", False):
         bounds = transformer.terrain_bounds_projected
+        # #481: each field keeps the key its lon/lat outline gives, so a field
+        # stands or is cut here as it does where the hay bales are placed.
+        from services.crop_stage import with_field_keys
+        osm_data = {
+            k: (with_field_keys(v) if k in ("fields", "land_use") else v)
+            for k, v in (osm_data or {}).items()
+        }
         osm_data = {
             k: (project_features_to_terrain(v, transformer)
                 if isinstance(v, dict) and v.get("features") is not None else v)
