@@ -400,8 +400,8 @@ class TestThePipes:
 class TestThePaint:
     def test_no_crop_in_the_ditch(self, tmp_path):
         """A farmland field with a field ditch across it (vertex mask, the
-        heightmap step's) is grass on the ditch and one face beside it, and
-        crop elsewhere; the same field without the mask is crop there."""
+        heightmap step's) is grass on the ditch and its verge, and crop
+        elsewhere; the same field without the mask is crop there."""
         from PIL import Image
 
         from services.surface_mask_generator import generate_surface_masks
@@ -431,6 +431,9 @@ class TestThePaint:
         control = masks(tmp_path / "b", None)
         assert control[176, 150:250].min() > 150                            # presence
         assert with_ditch[176, 150:250].max() < 30
+        from config.field_ditches import FIELD_DITCH_VERGE_M
+        verge = int(FIELD_DITCH_VERGE_M)                                    # 1 m cells here
+        assert with_ditch[177 + verge - 1, 150:250].max() < 30              # the verge
         assert with_ditch[140, 150:250].min() > 150                          # the field stays
 
 

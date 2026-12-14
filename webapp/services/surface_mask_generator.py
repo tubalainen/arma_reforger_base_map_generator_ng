@@ -1027,7 +1027,8 @@ def generate_surface_masks(
     shoulders, ditches, fills), at elevation resolution: it is the
     pipeline's own earthwork, and no slope rock is painted on it (#434).
     ``field_ditch_mask`` (same resolution) is the ditches between crop
-    fields (#488): no crop is painted in them, nor one face beside them.
+    fields (#488): no crop is painted in them, nor ``FIELD_DITCH_VERGE_M``
+    beside them.
 
     Since #394 (C2) Jordbruksverket's parcels and blocks decide the fields
     of a Swedish map (``field_surfaces``): two field materials, crop and
@@ -1449,11 +1450,15 @@ def generate_surface_masks(
     farmland_binary, row_crop_binary, field_margin_stats = field_margin(
         farmland_binary, row_crop_binary, forest_binary, road_margin_zone, cell_size_m,
     )
-    # #488: no crop in a ditch between two fields, nor one face beside it:
-    # it is grass, as a road ditch is.
+    # #488: no crop in a ditch between two fields, nor on the verge beside
+    # it where its hedgerow stands: it is grass, as a road ditch is.
     field_ditch_faces = _vertices_to_faces(field_ditch_mask, (h, w), min_corners=1)
     if field_ditch_faces.any():
-        field_ditch_faces = ndimage.binary_dilation(field_ditch_faces, iterations=1)
+        from config.field_ditches import FIELD_DITCH_VERGE_M
+
+        field_ditch_faces = ndimage.binary_dilation(
+            field_ditch_faces, iterations=max(1, int(round(FIELD_DITCH_VERGE_M / cell_size_m))),
+        )
         field_margin_stats["field_ditch_m2"] = round(
             float((field_ditch_faces & (farmland_binary.astype(bool) | row_crop_binary.astype(bool))).sum())
             * cell_size_m ** 2, 1,

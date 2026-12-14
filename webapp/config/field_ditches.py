@@ -35,6 +35,10 @@ FIELD_DITCH_DEPTH_M = 0.7
 # The natural ground the bottom follows is smoothed along the ditch over
 # this distance (a Gaussian's sigma), so it does not copy every bump.
 FIELD_DITCH_SMOOTH_M = 10.0
+# No crop in the ditch, nor this far past its cut on either side: the grass
+# verge its hedgerow stands on (vanilla's bushes stand within 3 m of the
+# boundary; ours start at the ditch top, 4 m out).
+FIELD_DITCH_VERGE_M = 3.0
 # Stations along each ditch line for the cut, this far apart.
 FIELD_DITCH_STATION_M = 1.0
 
