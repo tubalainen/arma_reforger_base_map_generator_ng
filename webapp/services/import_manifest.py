@@ -58,6 +58,7 @@ from config.enfusion import (
     surface_material_resource,
     ZERO_HEIGHT_TO_ENTITY_FRACTION,
     navmesh_map_max_y,
+    navmesh_files,
     mask_import_order,
     parse_grid_string,
 )
@@ -392,9 +393,16 @@ def build_import_manifest(
     # The AI world is in the scenario; its navmesh is built in Workbench.
     # `map_max_y` is the ceiling the scenario's SCR_AIWorld already carries
     # (raised from the prefab's 1000 m when the ground needs it, #319).
+    # `files` (#496): the file each project's NavmeshWorldComponent names,
+    # whose `.nmn.meta` (that GUID, no `.nmn`) the package carries. A
+    # headless `NavmeshGeneratorMain -autogenerate` saves each project there.
     navmesh = {
         "map_max_y": navmesh_map_max_y(elev.get("max_elevation_m")),
         "projects": [project for project, _component, _settings in NAVMESH_PROJECTS],
+        "files": [
+            {"project": f["project"], "nmn": f["nmn"], "guid": f["guid"]}
+            for f in navmesh_files(map_name)
+        ],
     }
 
     lakes = metadata.get("lakes") or {"with_generator": 0, "without_level": 0}

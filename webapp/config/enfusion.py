@@ -12,6 +12,7 @@ snapshot; ``python -m tests.vanilla_resources --write`` refreshes it from an
 installed game after an update.
 """
 
+import hashlib
 import math
 
 from config.terrain import (
@@ -614,6 +615,90 @@ def navmesh_map_max_y(max_ground_y: float | None) -> int:
         return NAVMESH_DEFAULT_MAP_MAX_Y
     step = NAVMESH_MAP_MAX_Y_STEP_M
     return int((needed // step + 1) * step)
+
+
+# Navmesh files, pre-wired (#496, contract §11.59). Per project, as in
+# `{E0A05C76552E7F58}Prefabs/AI/SCR_AIWorld.et` (read from the game paks):
+# (NavmeshSettings class, its object id, the BaseNavmeshFilesConfig id the
+# prefab already has or None, the .nmn file-name suffix). Soldiers has no
+# files config in the prefab, so the instance adds one with an id of our own
+# (derived per map, `navmesh_files`). The suffixes are vanilla's naming
+# (worlds/GameMaster/Navmeshes/GM_Arland.nmn, GM_Arland_vehicles.nmn) plus the
+# `_LowRes` the importer's run used.
+NAVMESH_WIRING: dict[str, tuple[str, str, str | None, str]] = {
+    "Soldiers": ("NavmeshWorld",        "50FC63BEBE3973C5", None,               ""),
+    "BTRlike":  ("ChimeraNavmeshWorld", "50FC63BEBE3973C5", "60CA9BE5536BF701", "_vehicles"),
+    "LowRes":   ("NavmeshWorld",        "5C8C9B750B60C6E2", "5C90BD0EC793647D", "_LowRes"),
+}
+NAVMESH_DIR = "Worlds/Navmeshes"
+# The `.nmn.meta` configurations, as Workbench itself wrote them on Save
+# Navmesh (workbench/navmesh/addons/NavTest/Worlds/Navmeshes/*.nmn.meta,
+# 2026-12-06): all six platforms, PS4/PS5 included. Packed game data has no
+# `.meta` files to read this from.
+NAVMESH_META_RESOURCE_CLASS = "NavMeshResourceClass"
+NAVMESH_META_PLATFORMS = ("PC", "XBOX_ONE", "XBOX_SERIES", "PS4", "PS5", "HEADLESS")
+
+
+def derived_guid(seed: str) -> str:
+    """16 upper-case hex digits from a seed: the first 64 bits of its SHA-256.
+
+    The one GUID scheme of the generator (``generate_guid`` delegates here),
+    so a GUID the layer writes and the one the manifest states can never
+    disagree.
+    """
+    return hashlib.sha256(seed.encode("utf-8")).hexdigest()[:16].upper()
+
+
+def scenario_ent_guid(map_name: str) -> str:
+    """The GM scenario world's ``.ent.meta`` GUID (#319): the value a headless
+    ``-autogenerate "{GUID}Worlds/GM_<Map>.ent"`` takes."""
+    return derived_guid(map_name + ":scenario.ent")
+
+
+def navmesh_files(map_name: str) -> list[dict]:
+    """The three navmesh files of a map's Game Master scenario, in
+    ``NAVMESH_PROJECTS`` order (#496).
+
+    Each: ``project``, ``component_id``, ``world_settings_id`` (the prefab's
+    ``NavmeshWorldParams``), ``settings_class``, ``settings_id``,
+    ``files_config_id``, ``nmn`` (package-relative path) and ``guid`` (the
+    ``.nmn.meta`` GUID ``NavmeshFile`` names). GUIDs and the Soldiers files
+    config id are derived from the map name: the same map always gets the
+    same ones, and each seed is its own.
+    """
+    scenario = f"{SCENARIO_WORLD_PREFIX}{map_name}"
+    out = []
+    for project, component_id, world_settings_id in NAVMESH_PROJECTS:
+        settings_class, settings_id, files_config_id, suffix = NAVMESH_WIRING[project]
+        if files_config_id is None:
+            files_config_id = derived_guid(f"{map_name}:navmesh-files-config:{project}")
+        out.append({
+            "project": project,
+            "component_id": component_id,
+            "world_settings_id": world_settings_id,
+            "settings_class": settings_class,
+            "settings_id": settings_id,
+            "files_config_id": files_config_id,
+            "nmn": f"{NAVMESH_DIR}/{scenario}{suffix}.nmn",
+            "guid": derived_guid(f"{map_name}:navmesh:{project}"),
+        })
+    return out
+
+
+def navmesh_meta(nmn: str, guid: str) -> str:
+    """A ``.nmn.meta`` in the form Workbench writes on Save Navmesh."""
+    configs = "".join(
+        f"  {NAVMESH_META_RESOURCE_CLASS} {p}{'' if p == 'PC' else ' : PC'} {{\n  }}\n"
+        for p in NAVMESH_META_PLATFORMS
+    )
+    return (
+        "MetaFileClass {\n"
+        f' Name "{{{guid}}}{nmn}"\n'
+        " Configurations {\n"
+        f"{configs}"
+        " }\n"
+        "}\n"
+    )
 
 
 def resolve_ambient_prefab(country_codes: list[str] | None) -> str:

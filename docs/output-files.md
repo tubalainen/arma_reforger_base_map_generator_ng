@@ -19,6 +19,7 @@ The generated ZIP package is organized into an Enfusion-ready project structure:
 | `*_barriers.layer` | Enfusion layer | Fences, walls, retaining walls and guard rails along the OpenStreetMap `barrier=fence/wall/retaining_wall/guard_rail` ways (#389), and the fence round each house plot with a gate gap towards the road (`garden_fence`, #466): each run a `PolylineShapeEntity` with the vanilla wall generator (`Prefabs/WEGenerators/Walls/WG_*.et`) as a child and its pieces (`SCR_DestructibleEntity`, origin on the ground) already built inside it. Gaps where a road crosses and at mapped gates; kept off buildings, water, railways and bridge decks; guard rails on the carriageway moved to its edge, beam towards the road. Only when a piece is laid. No mod needed |
 | `*_stones.layer` | Enfusion layer | Granite stones (`SCR_IndestructibleEnvironmentalEntity`, `Prefabs/Rocks/Granite/`, RELATIVE_Y, written at y 0) scattered by land class (#422): forest, fell/heath/scrub, bare rock and scree, meadow and grassland, an 8 m band along shores, and Lantmäteriet's Blockig mark in Sweden when its file is supplied. None on cropland, ley or built-up land; kept off roads, buildings, landmarks, railways and water; the trees keep off the large ones. At most 250 000 stones, block fields thinned first. Only when a stone is placed. No mod needed |
 | `*_buildings.layer` | Enfusion layer | One positioned `Building_*.et` prefab instance per OSM building (rotation-aligned to longest wall) — no spline wiring needed |
+| `Worlds/Navmeshes/GM_*.nmn.meta` | Enfusion metadata | The three navmesh files of the Game Master scenario (`GM_<Map>.nmn` soldiers, `GM_<Map>_vehicles.nmn`, `GM_<Map>_LowRes.nmn`), written ahead with their GUIDs and no `.nmn` (#496). The scenario's `SCR_AIWorld` names them, so building the navmesh saves each project to its own file. Until it is built, opening the scenario logs `(E)` lines about them; they are harmless |
 | `*.conf` | Enfusion config | Mission configuration |
 | `*.meta` | Enfusion metadata | Resource metadata for each asset |
 | `SETUP_GUIDE.md` | Markdown | Personalized step-by-step Workbench import guide |
@@ -102,6 +103,12 @@ already knows. Notes for anyone writing such a tool:
   `roads.splines`. A tool that builds or counts every road generator in the world finds
   `roads.spline_count` + `airfield.road_generator_count` of them; `airfield.road_generators` names
   each one's spline (`entity`) and prefab. `null` when `airfield.layer` carries none.
+- **`navmesh.files` names the navmesh file of each project** (#496; missing on older packages):
+  `{project, nmn, guid}` per entry, in the order of `navmesh.projects`. `nmn` is package-relative
+  (`Worlds/Navmeshes/GM_<Map>_vehicles.nmn`) and `guid` is the 16-hex GUID of the `.nmn.meta` the
+  package carries. The GUIDs are derived per map: read them here, never guess them. Workbench
+  builds and saves all three headless with
+  `-wbModule=NavmeshGeneratorMain -run -autogenerate "{<scenario .ent.meta GUID>}Worlds/GM_<Map>.ent"`.
 - **`railways` is always present.** `{"detected": false}` on a map without rail. On a map with
   rail it lists the ways and kilometres on the terrain, the bridges and tunnels left to you, the
   level crossings, the ballast mask and material, and the track bed's numbers. Step 1 of #355 lays

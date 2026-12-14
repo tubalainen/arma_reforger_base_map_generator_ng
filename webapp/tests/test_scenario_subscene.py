@@ -147,13 +147,13 @@ class TestScenarioLayer:
             ("731564B66F91B107", "Prefabs/World/Game/MapEntity.et"),
         }
 
-    def test_no_navmesh_file_is_named(self, project):
-        """Workbench builds the navmesh; the layer names no file it cannot know."""
-        _, files, _ = project
+    def test_every_navmesh_project_names_its_file(self, project):
+        """#496: each NavmeshWorldComponent names the .nmn whose .meta ships."""
+        gen, files, _ = project
         layer = Path(files["scenario.default.layer"]).read_text(encoding="utf-8")
-        assert "SCR_AIWorld" in layer
-        assert "NavmeshFile" not in layer
-        assert ".nmn" not in layer
+        assert layer.count("NavmeshFile ") == 3
+        for f in gen.navmesh_files:
+            assert f'NavmeshFile "{{{f["guid"]}}}{f["nmn"]}"' in layer
 
     def test_base_world_carries_no_game_mode_or_ai_world(self, project):
         """The base world stays a terrain: a game mode or AI world here would
@@ -199,7 +199,9 @@ class TestNavmeshCeiling:
         layer = _gen(max_elevation_m=500.0)._generate_scenario_layer()
         assert "SCR_AIWorld" in layer
         assert "MapMaxY" not in layer
-        assert "components" not in layer
+        assert "WorldSettings" not in layer
+        # The navmesh files are named all the same (#496).
+        assert layer.count("NavmeshSettings ") == 3
 
     def test_high_map_raises_the_ceiling_on_every_navmesh_project(self):
         gen = _gen(max_elevation_m=1843.0)
@@ -227,10 +229,9 @@ class TestManifestAndGuide:
         assert m["project"]["world"] == "Worlds/TestMap.ent"
         assert m["project"]["scenario_world"] == "Worlds/GM_TestMap.ent"
         assert m["project"]["scenario_layers_dir"] == "Worlds/GM_TestMap_Layers"
-        assert m["navmesh"] == {
-            "map_max_y": 2000,
-            "projects": ["Soldiers", "BTRlike", "LowRes"],
-        }
+        assert m["navmesh"]["map_max_y"] == 2000
+        assert m["navmesh"]["projects"] == ["Soldiers", "BTRlike", "LowRes"]
+        assert [f["project"] for f in m["navmesh"]["files"]] == m["navmesh"]["projects"]
         json.dumps(m)
 
     def test_guide_says_which_world_to_open(self, tmp_path):

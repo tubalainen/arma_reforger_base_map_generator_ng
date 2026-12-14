@@ -44,6 +44,8 @@ from config.enfusion import (
     SCENARIO_WORLD_PREFIX,
     NAVMESH_DEFAULT_MAP_MAX_Y,
     navmesh_map_max_y,
+    navmesh_files,
+    scenario_ent_guid,
     WORLD_PREFABS,
     resolve_ambient_prefab,
 )
@@ -664,7 +666,7 @@ If anything in this section is unclear, the step-by-step phases below have the l
 6. **Import colour map**: Manage tab → **Import satellite map...** → `Sourcefiles/colour_map.png` (not the satellite photo: it turns grass white in game) — turn **off** Linear Color Space → **File > Save World** → reopen
 7. **Roads**: {self._roads_overview_line()}
 8. **Play**: save, open `Worlds/{SCENARIO_WORLD_PREFIX}{self.map_name}.ent` (the Game Master scenario), press F5
-9. **Navmesh** (last, in the scenario): **Navmesh Tool** → `Generate` → Soldiers, BTRlike, LowRes → `Save Navmesh` → `Other`, into `Worlds/Navmeshes/` of this project (the dialog opens in the game folder) → name each file in `SCR_AIWorld`'s `NavmeshFile`
+9. **Navmesh** (last, in the scenario): **Navmesh Tool** → `Generate` → Soldiers, BTRlike, LowRes → `Save Navmesh` → `Other`, into `Worlds/Navmeshes/` of this project under the names Phase 9 gives (the dialog opens in the game folder). `SCR_AIWorld` already names those files
 
 > Full step-by-step instructions with screenshots references start at **Phase 1** below."""
 
@@ -2604,32 +2606,47 @@ builds it from the finished map. Without it the map loads and plays, but AI stan
 6. A save dialog titled `Choose navmesh` opens (type `Navmesh files (*.nmn)`).
    **It starts in the game's own `addons/data` folder, not in this project**, so pressing Save
    there writes into the game install. Instead, browse to
-   `{DEFAULT_ADDON_DIR}\\{self.map_name}\\Worlds\\`, create a `Navmeshes` folder there and save into it.
-   Bohemia's scenarios name their three files `X.nmn`, `X_vehicles.nmn` and `X_LowRes.nmn`:
+   `{DEFAULT_ADDON_DIR}\\{self.map_name}\\Worlds\\Navmeshes\\` and save under exactly these names.
+   The folder already holds a `.nmn.meta` for each, and `SCR_AIWorld` already names them:
 
-   | Navmesh type | Save as |
-   |---|---|
-   | Soldiers | `Worlds/Navmeshes/{scenario}.nmn` |
-   | BTRlike | `Worlds/Navmeshes/{scenario}_vehicles.nmn` |
-   | LowRes | `Worlds/Navmeshes/{scenario}_LowRes.nmn` |
+{self._navmesh_file_table()}
 
 7. Repeat steps 2 to 6 for **BTRlike** and **LowRes**.
 
-Each save writes `X.nmn`, `X.nmn.meta` and a folder `.NavData/X/` next to them. Keep all three.
+Each save writes `X.nmn` and a folder `.NavData/X/` next to the `X.nmn.meta`, and keeps that
+`.meta`. Keep all of them.
 
-### Step 9.3: Name the files in `SCR_AIWorld`
+### Step 9.3: The files are already named in `SCR_AIWorld`
 
-**Saving changes no world or layer file**, so the map does not use the navmesh yet.
+The scenario's `SCR_AIWorld` already names the three files above in each project's `NavmeshFile`,
+so **there is nothing to set**: save under those names and the map uses the navmesh the next time
+the scenario opens. If you save under another name, set that project's `NavmeshFile` to it and
+**File > Save World**.
 
-1. In `Worlds/{scenario}.ent`, select **`SCR_AIWorld`** in the `default` layer.
-2. Its components include three `NavmeshWorldComponent`s, one per navmesh project (Soldiers,
-   BTRlike, LowRes). In each one, set `NavmeshFile` to the `.nmn` you saved for that project.
-   These are the names as the layer file stores them.
-3. **File > Save World**.
+**Until the navmesh is built, `(E)` lines in the log are expected and harmless.** Each time the
+scenario opens, every project logs `metafile without corresponding resource`,
+`Wrong GUID for resource … in property "NavmeshFile"`, `Unable to open navmesh file` and
+`Failed to load Navmesh from file!`, because the `.nmn` does not exist yet. The world loads and
+the build goes on. Once a file is built and saved they stop for that project.
 
-To check, read the log when the scenario opens.
-`No navmesh file specified! Will initialize empty navmesh world.` means a project still has no
-file named, and AI that uses it will not move. Nothing else tells you.
+### Step 9.4 (optional): build all three without the dialogs
+
+Instead of Step 9.2, Workbench can build and save all three in one run, with no window to click.
+Save your work and close Workbench first, then run from a command prompt in the Tools' `Workbench`
+folder (`<game>` is the Arma Reforger install, `<mods>` the folder holding the Workshop mods this
+project depends on; leave `<mods>,` out if it has none). This is the form that was measured:
+
+```
+ArmaReforgerWorkbenchSteamDiag.exe -noThrow -gproj "{DEFAULT_ADDON_DIR}\\{self.map_name}\\addon.gproj" -addonsDir "<game>\\addons,<mods>,{DEFAULT_ADDON_DIR}" -wbModule=NavmeshGeneratorMain -run -autogenerate "{{{scenario_ent_guid(self.map_name)}}}Worlds/{scenario}.ent"
+```
+
+It opens the scenario, builds Soldiers, BTRlike and LowRes one after the other, saves each to the
+file named above and exits by itself. The log ends with `Navmesh autogeneration is finished.`
+(measured on Tools 1.9.0.42: 2 min 52 s from start to exit for a 2 048 x 2 048 m map).
+
+To check after the build, read the log when the scenario opens. A project whose file loads logs
+nothing. `No navmesh file specified! Will initialize empty navmesh world.` means a project has no
+file named, and AI that uses it will not move.
 
 ### What to expect
 
@@ -2645,9 +2662,21 @@ on 12 cores, with peak memory at 2.8 GB:
 **Larger maps and maps with trees are not measured.** Time and size grow at least with the
 area, so expect a long build on a big map.
 
-> **Not checked yet:** whether a packed or published addon includes the `.NavData` folders,
-> whether AI moves in play mode on a generated map, and whether **Generator area** can rebuild
-> part of a map after an edit."""
+AI walks on it: on a generated 2 km map with the files pre-wired, a US fire team spawned in Play
+walked 66 to 78 m to a move waypoint in 30 seconds.
+
+> **Not checked yet:** whether a packed or published addon includes the `.NavData` folders, and
+> whether **Generator area** can rebuild part of a map after an edit."""
+
+    def _navmesh_file_table(self) -> str:
+        """The three files `SCR_AIWorld` names, from the one table (#496)."""
+        label = {"Soldiers": "Soldiers", "BTRlike": "BTRlike (vehicles)", "LowRes": "LowRes"}
+        rows = ["   | Navmesh type | Save as |", "   |---|---|"]
+        rows += [
+            f"   | {label.get(f['project'], f['project'])} | `{f['nmn']}` |"
+            for f in navmesh_files(self.map_name)
+        ]
+        return "\n".join(rows)
 
     def _phase_ingame_map(self) -> str:
         scenario = f"{SCENARIO_WORLD_PREFIX}{self.map_name}"
