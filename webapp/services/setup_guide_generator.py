@@ -1347,7 +1347,7 @@ generated maps (2 494 and 280 roads):
   a steep Norwegian town map, 61 of 280 on a French one, mostly where a road
   turns tighter than its width. The editor marks such a place with red fans
   at the road's bends. The road is still there.
-- **Not measured:** whether a road already in the layer follows the ground
+""" + self._red_fans_note() + """- **Not measured:** whether a road already in the layer follows the ground
   when you import the heightmap in the editor (Phase 2) after it is loaded.
   The heightmap the roads were written for is the one in this ZIP, so
   import it before you change anything else, and look along one road from
@@ -1382,7 +1382,22 @@ generated maps (2 494 and 280 roads):
   with red fans at the road's bends. The road is still built. Every road
   whose outline turns tighter than half its built width was among them;
   that explains only some of them, and why the others log it is not known
-  yet."""
+  yet.
+""" + self._red_fans_note()
+
+    @staticmethod
+    def _red_fans_note() -> str:
+        """#478: the red fans and quads are a Workbench drawing, never seen in
+        the game. Shared by both road paths so the two can never disagree."""
+        return """- **Red fans, quads and diamonds are drawn by Workbench only.** They also
+  show on runways and taxiways (a large red diamond on the runway, fans at
+  taxiway bends) and they stay on screen in Workbench **Play mode**, Game
+  Master included. They are not in the game: on a packed map loaded by the
+  game itself (Arma Reforger 1.9, Karlstad, 2026-12-14) the same roads
+  logged the same "invalid segments" lines and not one red shape was drawn
+  at the six places where the editor showed them. Leave them alone; adding
+  spline points to smooth them makes more of them, not fewer.
+"""
 
 
     # ------------------------------------------------------------------

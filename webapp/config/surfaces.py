@@ -243,6 +243,16 @@ GRASS_VARIETY_EXCLUDED: frozenset[str] = LAND_COVER_GRASS - {"grassland"}
 # ---------------------------------------------------------------------------
 CROP_CUT_SHARE = 0.30
 CROP_STAGE_SEED = "crop-stage-450"
+# #481: a field paints its surface at full weight, and the engine draws the
+# wheat in proportion to the weight (captured: 0.7 short and sparse, 1.0 tall
+# like Everon). Owner, 2026-12-14: standing wheat is tall on 50 % of the
+# fields and medium on 20 %, cut stubble stays on 30 %. A medium field paints
+# Crop_Field_01 at CROP_MEDIUM_WEIGHT, grass taking the rest. The same draw
+# as the cut choice decides it, so the cut fields are the ones #450 chose.
+CROP_MEDIUM_SHARE = 0.20
+CROP_MEDIUM_WEIGHT = 0.85
+# The property a staged copy carries on a medium field.
+CROP_HEIGHT_TAG = "crop_height"
 # The land-use types a field's stage applies to: the fields, not a farmyard,
 # allotments or an orchard.
 CROP_STAGE_LAND_USE: frozenset[str] = frozenset({"farmland"})

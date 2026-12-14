@@ -14,8 +14,13 @@ import pytest
 from PIL import Image
 
 from config.enfusion import SURFACE_MATERIAL_MAP
-from config.surfaces import CROP_CUT_SHARE
-from services.crop_stage import field_key, is_cut, staged
+from config.surfaces import (
+    CROP_CUT_SHARE,
+    CROP_HEIGHT_TAG,
+    CROP_MEDIUM_SHARE,
+    CROP_MEDIUM_WEIGHT,
+)
+from services.crop_stage import field_key, is_cut, stage, staged
 from services.surface_mask_generator import generate_surface_masks
 
 CELL = 2.0
@@ -110,7 +115,8 @@ def test_each_field_is_standing_or_cut_whole(farmland_grid):
             kinds.append("standing")
     # Presence: the grid holds both, so neighbours differ somewhere.
     assert "cut" in kinds and "standing" in kinds
-    assert result["crop_stage"] == {"standing": kinds.count("standing"), "cut": kinds.count("cut")}
+    st = result["crop_stage"]
+    assert st["cut"] == kinds.count("cut") and st["tall"] + st["medium"] == kinds.count("standing")
 
 
 def test_the_same_input_gives_the_same_map(farmland_grid, tmp_path):
@@ -126,7 +132,7 @@ def test_only_fields_are_staged(tmp_path, kind):
     assert any(is_cut(f) for f in land)
     result, m = _run(tmp_path, land_use=land)
     assert m["row_crop"].max() == 0
-    assert result["crop_stage"] == {"standing": 0, "cut": 0}
+    assert result["crop_stage"] == {"tall": 0, "medium": 0, "cut": 0}
 
 
 def test_jordbruksverket_crop_parcels_are_staged_by_their_outline(tmp_path):
@@ -168,7 +174,68 @@ def test_the_features_keep_their_types():
     the stones and the setup guide read the features as fetched."""
     land = _fc([_farmland(i, c, r) for i, (c, r) in enumerate(GRID)])
     before = [f["properties"]["type"] for f in land["features"]]
-    copy, standing, cut = staged(land, {"farmland": "farmland_cut"})
+    copy, counts = staged(land, {"farmland": "farmland_cut"})
     assert [f["properties"]["type"] for f in land["features"]] == before
-    assert sum(f["properties"]["type"] == "farmland_cut" for f in copy["features"]) == cut > 0
-    assert standing + cut == len(GRID)
+    assert all(CROP_HEIGHT_TAG not in f["properties"] for f in land["features"])
+    assert sum(f["properties"]["type"] == "farmland_cut" for f in copy["features"]) == counts["cut"] > 0
+    assert sum(f["properties"].get(CROP_HEIGHT_TAG) == "medium"
+               for f in copy["features"]) == counts["medium"] > 0
+    assert sum(counts.values()) == len(GRID)
+
+
+# ---------------------------------------------------------------------------
+# #481: tall, medium or cut, per field. Owner, 2026-12-14: 50 % tall, 20 %
+# medium, 30 % cut. One draw per field; the cut ones are #450's.
+# ---------------------------------------------------------------------------
+def test_the_owners_shares_of_tall_medium_and_cut():
+    stages = [stage({"properties": {"osm_id": str(i)}}) for i in range(6000)]
+    share = {k: stages.count(k) / len(stages) for k in ("tall", "medium", "cut")}
+    assert abs(share["cut"] - CROP_CUT_SHARE) < 0.03
+    assert abs(share["medium"] - CROP_MEDIUM_SHARE) < 0.03
+    assert abs(share["tall"] - (1 - CROP_CUT_SHARE - CROP_MEDIUM_SHARE)) < 0.03
+
+
+def test_the_cut_fields_are_still_the_ones_450_chose():
+    for i in range(2000):
+        f = {"properties": {"osm_id": str(i)}}
+        assert (stage(f) == "cut") == is_cut(f)
+
+
+def test_a_field_keeps_its_stage_whatever_else_is_on_the_map():
+    f = {"properties": {"osm_id": "4711"}}
+    assert {stage(f) for _ in range(5)} == {stage({"properties": {"osm_id": "4711"}})}
+
+
+def test_tall_fields_full_weight_medium_fields_lower_cut_fields_stubble(farmland_grid):
+    land, (result, m) = farmland_grid
+    seen = set()
+    for f, (c, r) in zip(land, GRID):
+        cell, s = _cell(c, r), stage(f)
+        seen.add(s)
+        if s == "tall":
+            assert m["crop"][cell].min() == 255
+        elif s == "medium":
+            expect = round(255 * CROP_MEDIUM_WEIGHT)
+            assert abs(int(m["crop"][cell].min()) - expect) <= 1
+            assert abs(int(m["crop"][cell].max()) - expect) <= 1
+            # The rest is grass, so the masks still sum to 255.
+            assert (m["crop"][cell] + m["grass"][cell]).min() >= 254
+        else:
+            assert m["row_crop"][cell].min() == 255
+    # Presence: the grid holds all three, so the guards above were exercised.
+    assert seen == {"tall", "medium", "cut"}
+    st = result["crop_stage"]
+    assert st == {k: sum(stage(f) == k for f in land) for k in ("tall", "medium", "cut")}
+
+
+def test_jordbruksverket_parcels_get_the_medium_weight_too(tmp_path):
+    parcels = [_rect(c, r, c + 44, r + 44, {"type": "sjv_parcel_crop", "crop_group": "cereal"})
+               for c, r in GRID]
+    stages = [stage(p) for p in parcels]
+    assert "medium" in stages and "tall" in stages
+    _, m = _run(tmp_path, fields=parcels)
+    for p, s, (c, r) in zip(parcels, stages, GRID):
+        if s == "medium":
+            assert m["crop"][_cell(c, r)].max() < 255
+        elif s == "tall":
+            assert m["crop"][_cell(c, r)].min() == 255

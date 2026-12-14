@@ -250,6 +250,12 @@ def collect_config_references() -> dict[str, str | None]:
     for piece in landmarks.LANDMARK_PREFABS.values():
         add(piece.path, piece.guid)
 
+    # #481: hay bales on cut stubble fields.
+    from config import hay_bales
+
+    for prefab in hay_bales.BALE_PREFABS.values():
+        add(prefab.path, prefab.guid)
+
     # #422: the granite stones scattered over the land.
     from config import stones
 

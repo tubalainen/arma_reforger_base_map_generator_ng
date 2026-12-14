@@ -422,6 +422,10 @@ class EnfusionProjectGenerator:
         self.plant_gardens: bool = True
         # #479: trees, bushes and nettles round farm buildings and works.
         self.plant_yards: bool = True
+        # #481 B: hay bales on cut stubble fields (props.layer).
+        self.plant_hay_bales: bool = True
+        self.bale_counts: dict[str, int] = {}
+        self.bale_stats: dict = {}
         self._reset_tree_state()
         # Object pack key -> number of its prefabs written to a layer (#309).
         # Filled by the buildings layer; the project's dependency list is
@@ -3372,8 +3376,14 @@ class EnfusionProjectGenerator:
         )
         self.object_pack_sign_usage = {}
         self.sign_counts = {}
+        bales = self._hay_bale_lines()
+        if bales:
+            header += (
+                "// And hay bales in rows on one in three cut stubble fields, round\n"
+                "// or square per field (services/hay_bales.py, issue #481).\n"
+            )
         if not self.road_signs:
-            return header
+            return header + "".join(line + "\n" for line in bales)
         heights = self._built_ground()[0]
         entities = sign_entities(
             self.road_signs, heights, (self.terrain_width, self.terrain_depth),
@@ -3395,7 +3405,108 @@ class EnfusionProjectGenerator:
         from_pack = sum(1 for ent in entities if ent["path"] not in SIGN_BASE_GAME)
         if from_pack:
             self.object_pack_sign_usage[SIGN_PACK_KEY] = from_pack
+        lines += bales
         return header + "\n".join(lines) + ("\n" if lines else "")
+
+    def _cut_fields(self) -> list:
+        """``(key, polygon)`` per cut stubble field (services.crop_stage), in
+        terrain metres: Jordbruksverket's crop parcels, then its blocks where
+        no parcel is, then the mapped farmland where neither is (the order of
+        ``field_surfaces``)."""
+        import shapely
+        from shapely.geometry import shape
+
+        from config.jordbruksverket import FIELD_CLASSES, FIELD_LEVELS, field_type
+        from config.surfaces import CROP_STAGE_LAND_USE
+        from services.crop_stage import CUT, field_key, stage
+
+        if not self.transformer:
+            return []
+
+        def polygons(collection, types, cut_only=True) -> list:
+            out = []
+            for feature in (collection or {}).get("features", []) or []:
+                if (feature.get("properties") or {}).get("type") not in types:
+                    continue
+                if (feature.get("geometry") or {}).get("type") not in ("Polygon", "MultiPolygon"):
+                    continue
+                if cut_only and stage(feature) != CUT:
+                    continue
+                try:
+                    local = self._local_polygon(shape(feature["geometry"]))
+                except Exception:  # noqa: BLE001 - one bad outline must not cost the rest
+                    continue
+                if local is not None and not local.is_empty:
+                    out.append((field_key(feature), local))
+            return out
+
+        fields, claimed = [], None
+        for level in FIELD_LEVELS:
+            mine = polygons(self.field_features, {field_type(level, "crop")})
+            if claimed is not None:
+                mine = [(k, p.difference(claimed)) for k, p in mine]
+            fields += mine
+            every = [p for _, p in polygons(
+                self.field_features, {field_type(level, c) for c in FIELD_CLASSES}, cut_only=False)]
+            if every:
+                every = shapely.union_all(every)
+                claimed = every if claimed is None else claimed.union(every)
+        farmland = polygons(self.land_use_features, set(CROP_STAGE_LAND_USE))
+        if claimed is not None:
+            farmland = [(k, p.difference(claimed)) for k, p in farmland]
+        # On the map only, and no sliver a finer level left of a block.
+        from shapely.geometry import box
+
+        on_map = box(0.0, 0.0, float(self.terrain_width), float(self.terrain_depth))
+        out = []
+        for k, p in fields + farmland:
+            p = p.intersection(on_map)
+            if not p.is_empty and p.area >= 1.0:
+                out.append((k, p))
+        return out
+
+    def _hay_bale_lines(self) -> list[str]:
+        """#481 B: the hay bales' entity blocks for props.layer (services.hay_bales),
+        clear of the roads with their ditches, the buildings and the water.
+        Their footprints join the clear ground, so the trees, the stones and
+        the landmarks written later keep off them."""
+        from shapely.geometry import LineString, Polygon
+
+        from config.hay_bales import BALE_OTHER_CLEAR_M, BALE_ROAD_CLEAR_M
+        from services.hay_bales import bale_entities, footprint, plan_bales
+
+        self.bale_counts = {}
+        self.bale_stats = {}
+        if not self.plant_hay_bales:
+            return []
+        try:
+            fields = self._cut_fields()
+            if not fields:
+                return []
+            keep_out = [LineString(coords).buffer(half + BALE_ROAD_CLEAR_M)
+                        for _, coords, half in self._written_roads()]
+            keep_out += [g.buffer(BALE_OTHER_CLEAR_M) for g in self._clear_ground]
+            keep_out += [Polygon(r).buffer(BALE_OTHER_CLEAR_M) for r in self._building_boxes
+                         if len(r) >= 3]
+            stats: dict = {}
+            spots = plan_bales(fields, keep_out, stats)
+            entities = bale_entities(spots, self._built_ground()[0])
+        except Exception:  # noqa: BLE001 - a map without bales is still a map
+            logger.warning("Hay bales were not placed", exc_info=True)
+            self.bale_stats = {"failed": 1}
+            return []
+        self.bale_stats = stats
+        lines = []
+        for ent in entities:
+            spot = ent["spot"]
+            self.bale_counts[spot.prefab] = self.bale_counts.get(spot.prefab, 0) + 1
+            self._keep_clear(footprint(spot))
+            lines.append(self._render_prefab_instance(
+                cls=ent["cls"], guid=ent["guid"], path=ent["path"], coords=ent["coords"],
+                inline_comment=f"Hay bale | {spot.prefab} | field {spot.field}",
+                extra_lines=[f" angles 0 {ent['yaw']:.2f} 0"] if ent["yaw"] else None,
+            ).rstrip("\n"))
+        return lines
 
     def _generate_landmarks_layer(self) -> Optional[str]:
         """Masts, communication towers and boulders where OSM maps them
