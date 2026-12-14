@@ -135,9 +135,10 @@ RUNWAY_BORDER_SIMPLIFY_M = 0.3
 RUNWAY_BORDER_LOOP_GAP_M = 0.05
 # A piece of outline shorter than this is not written.
 RUNWAY_BORDER_MIN_LENGTH_M = 2.0
-# Longest gap between two points of a line. Two points 2.4 km apart were
-# built but drew nothing in Workbench (ESOK, #462); Everon's line has 61
-# points over 2077 m.
+# Longest gap between two points of a line, at least as dense as Everon's
+# (61 points over 2077 m). Fewer "invalid segments" warnings on ESOK than
+# two points km apart (57706 vs 64018 in all); it was not why the line did
+# not draw: that is the terrain supertexture's alpha (see #462).
 RUNWAY_BORDER_MAX_SEGMENT_M = 20.0
 
 # --- Skid marks (#462, the owner's choice 2026-12-14: light and dark, as on Everon) ---

@@ -70,9 +70,7 @@ def _bracket_corners(points: list[tuple[float, float]]) -> list[tuple[float, flo
 
 def _densify(points, step: float) -> list[tuple[float, float]]:
     """Points added along every segment longer than ``step`` so no gap
-    exceeds it. A decal spline with segments hundreds of metres long is
-    built but does not draw (ESOK, #462); Everon's line has a point every
-    ~34 m."""
+    exceeds it, as dense as Everon's line (a point every ~34 m)."""
     out = [points[0]]
     for a, b in zip(points, points[1:]):
         n = int(math.ceil(math.hypot(b[0] - a[0], b[1] - a[1]) / step))

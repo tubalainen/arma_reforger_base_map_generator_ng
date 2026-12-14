@@ -87,8 +87,7 @@ def test_corners_are_bracketed_not_pointed():
 
 
 def test_no_gap_between_points_is_longer_than_the_limit():
-    # A two-point line 2.4 km long was built but drew nothing in Workbench
-    # (ESOK); Everon's has a point every ~34 m.
+    # At least as dense as Everon's line, a point every ~34 m.
     pieces, _ = plan_runway_borders([(RUNWAY, 40.0, True), (TAXIWAY, 20.0, False)], [], BOUNDS)
     assert pieces
     for piece in pieces:
