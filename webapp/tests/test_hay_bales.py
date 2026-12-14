@@ -163,6 +163,7 @@ def test_props_layer_writes_bales_for_a_cut_field(tmp_path):
     # A 4 m road across the field's middle, as the roads layer wrote it.
     gen._road_lines_written = [({"width_m": 4.0}, [(80.0, 200.0), (520.0, 200.0)])]
     gen.field_features = None
+    gen.terrain_width, gen.terrain_depth = 450.0, 1000.0   # the field runs 50 m off the map
     poly = box(100, 100, 500, 300)
     gen.land_use_features = {"features": [{**f, "geometry": poly.__geo_interface__}]}
     gen._local_polygon = lambda g: g
@@ -186,6 +187,8 @@ def test_props_layer_writes_bales_for_a_cut_field(tmp_path):
             >= 2.0 + BALE_ROAD_CLEAR_M - 2.5
         sides["n" if z > 200 else "s"] += 1
     assert sides["n"] and sides["s"]
+    # None off the map's east edge, nor within the field's inset of it.
+    assert max(eval(ln.split(" ", 3)[-1])[0] for ln in lines) <= 450.0 - BALE_EDGE_INSET_M + 2.0
     gen.plant_hay_bales = False
     assert gen._hay_bale_lines() == []
 

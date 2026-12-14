@@ -3342,7 +3342,16 @@ class EnfusionProjectGenerator:
         farmland = polygons(self.land_use_features, set(CROP_STAGE_LAND_USE))
         if claimed is not None:
             farmland = [(k, p.difference(claimed)) for k, p in farmland]
-        return [(k, p) for k, p in fields + farmland if not p.is_empty]
+        # On the map only, and no sliver a finer level left of a block.
+        from shapely.geometry import box
+
+        on_map = box(0.0, 0.0, float(self.terrain_width), float(self.terrain_depth))
+        out = []
+        for k, p in fields + farmland:
+            p = p.intersection(on_map)
+            if not p.is_empty and p.area >= 1.0:
+                out.append((k, p))
+        return out
 
     def _hay_bale_lines(self) -> list[str]:
         """#481 B: the hay bales' entity blocks for props.layer (services.hay_bales),
