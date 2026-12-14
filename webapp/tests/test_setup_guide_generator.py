@@ -636,3 +636,18 @@ class TestForExpertsSection:
         assert "Step 1." not in section
         assert "Step 2." not in section
         assert "click **Create**" not in section.lower()
+
+
+class TestRedFansNote:
+    """#478: the red fans/quads are Workbench-only. Both road paths (roads
+    written built, roads to build in Workbench) carry the same note."""
+
+    @pytest.mark.parametrize("built", [12, None])
+    def test_both_road_paths_say_workbench_only(self, built):
+        phase = TestRoadsPhaseGuide._guide(12, built=built)._phase_roads()
+        assert phase.count("**Red fans, quads and diamonds are drawn by Workbench only.**") == 1
+        assert "Workbench **Play mode**" in phase
+        assert "They are not in the game" in phase
+        assert "adding\n  spline points" in phase
+        # The note is a bullet of the list, not a paragraph glued to the one before.
+        assert "still there.\n- **Red fans" in phase or "yet.\n- **Red fans" in phase
