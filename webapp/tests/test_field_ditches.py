@@ -357,8 +357,11 @@ class TestTheStep:
         lines, crossings = hg._field_ditch_results(plan, out["mask"], stats, transformer, CELL, None)
         assert len(crossings) == 1                                            # presence
         assert stats["field_ditches"]["crossings_with_ditch_both_sides"] == 1
-        empty = np.zeros_like(out["mask"])
-        _, none = hg._field_ditch_results(plan, empty, dict(stats), transformer, CELL, None)
+        # The ditch east of the track gone (water, a building): no pipes.
+        x, _ = _grid()
+        west = out["mask"] & (x < TRACK_X)
+        assert west.any()
+        _, none = hg._field_ditch_results(plan, west, dict(stats), transformer, CELL, None)
         assert none == []
 
 
@@ -396,15 +399,105 @@ class TestThePipes:
 
 class TestThePaint:
     def test_no_crop_in_the_ditch(self, tmp_path):
-        """generate_surface_masks takes the crop off the field ditch's faces
-        and one beside them; elsewhere the field keeps its crop."""
-        import services.surface_mask_generator as smg
+        """A farmland field with a field ditch across it (vertex mask, the
+        heightmap step's) is grass on the ditch and one face beside it, and
+        crop elsewhere; the same field without the mask is crop there."""
+        from PIL import Image
 
-        src = open(smg.__file__, encoding="utf-8").read()
-        assert "field_ditch_faces" in src
-        h = w = 64
-        crop = np.ones((h, w), dtype=bool)
-        ditch = np.zeros((h + 1, w + 1), dtype=bool)
-        ditch[32, 10:50] = True
-        faces = smg._vertices_to_faces(ditch, (h, w), min_corners=1)
-        assert faces.any() and faces.sum() < h * w / 4
+        from services.surface_mask_generator import generate_surface_masks
+        from tests.test_field_margin import BOUNDS, H, W, _fc, _rect
+
+        def masks(out, ditch):
+            generate_surface_masks(
+                elevation=np.full((H, W), 100.0, dtype=np.float32),
+                osm_data={"roads": _fc([]), "forests": _fc([]), "water": _fc([]),
+                          "buildings": _fc([]),
+                          "land_use": _fc([_rect(100, 100, 300, 250, {"type": "farmland"})])},
+                bounds=BOUNDS, cell_size_m=1.0, output_dir=out, country_code="SE",
+                heightmap_dimensions=(W, H), grass_variety=False, field_ditch_mask=ditch,
+            )
+            crop = np.zeros((H, W), dtype=np.int32)
+            for name in ("crop", "row_crop"):
+                p = out / f"surface_{name}.png"
+                if p.exists():
+                    crop += np.asarray(Image.open(p), dtype=np.int32)
+            return crop
+
+        ditch = np.zeros((H + 1, W + 1), dtype=bool)
+        ditch[175:178, 120:281] = True
+        (tmp_path / "a").mkdir()
+        (tmp_path / "b").mkdir()
+        with_ditch = masks(tmp_path / "a", ditch)
+        control = masks(tmp_path / "b", None)
+        assert control[176, 150:250].min() > 150                            # presence
+        assert with_ditch[176, 150:250].max() < 30
+        assert with_ditch[140, 150:250].min() > 150                          # the field stays
+
+
+MARGIN_DEG = 0.004
+
+
+@pytest.fixture(scope="module")
+def pipeline(tmp_path_factory, transformer):
+    """``step_generate_heightmap`` over a plane with the fixture's roads and
+    fields, on a Swedish map, a French one, and a Swedish one without fields."""
+    pytest.importorskip("rasterio")
+    from rasterio.io import MemoryFile
+    from rasterio.transform import from_origin
+
+    from services.map_generator import step_generate_heightmap
+
+    west, north = BBOX["west"] - MARGIN_DEG, BBOX["north"] + MARGIN_DEG
+    east, south = BBOX["east"] + MARGIN_DEG, BBOX["south"] - MARGIN_DEG
+    step = 0.00005
+    w, h = int(round((east - west) / step)), int(round((north - south) / step))
+    lon = west + (np.arange(w) + 0.5) * step
+    lat = north - (np.arange(h) + 0.5) * step
+    arr = (200.0 - (lon[None, :] - west) * 57_000.0 * 0.01
+           + (lat[:, None] - south) * 111_000.0 * 0.005).astype(np.float32)
+    with MemoryFile() as mem:
+        with mem.open(
+            driver="GTiff", height=h, width=w, count=1, dtype="float32",
+            transform=from_origin(west, north, step, step), crs="EPSG:4326",
+        ) as ds:
+            ds.write(arr, 1)
+        dem = mem.read()
+    out = {}
+    for name, country, fields in (("se", "SE", _fields(transformer)), ("fr", "FR", _fields(transformer)),
+                                  ("se_bare", "SE", None)):
+        out[name] = step_generate_heightmap(
+            dem_bytes=dem,
+            osm_data={"roads": _roads(transformer), "water": None, "land_use": None, "fields": fields},
+            target_size=N, target_resolution=SIZE[0] / (N - 1),
+            output_dir=tmp_path_factory.mktemp(name), transformer=transformer,
+            road_flatten=True, primary_country=country,
+        )
+    return out
+
+
+class TestThePipeline:
+    def test_a_swedish_map_gets_them(self, pipeline):
+        se = pipeline["se"]
+        assert se["_field_ditch_mask"] is not None and se["_field_ditch_mask"].any()
+        assert len(se["_field_ditch_lines"]) >= 1 and len(se["_field_ditch_crossings"]) == 1
+        # Trees keep off them: they are in the ditch mask too.
+        assert (se["_ditch_mask"] & se["_field_ditch_mask"]).sum() == se["_field_ditch_mask"].sum()
+        st = se["road_bed"]["field_ditches"]
+        assert st["source"] == "parcel" and st["km"] > 0.3 and st["cells"] > 0
+
+    def test_the_ditch_is_in_the_terrain(self, pipeline):
+        se, bare = pipeline["se"]["_elevation_array"], pipeline["se_bare"]["_elevation_array"]
+        drop = (sample_surface_local(bare, np.array([200.0]), np.array([BOUNDARY_Z]), SIZE)
+                - sample_surface_local(se, np.array([200.0]), np.array([BOUNDARY_Z]), SIZE))
+        assert drop[0] > 0.5
+
+    def test_another_country_is_bit_identical_to_no_fields(self, pipeline):
+        fr = pipeline["fr"]
+        assert fr["_field_ditch_mask"] is None and fr["_field_ditch_lines"] == []
+        assert "field_ditches" not in fr["road_bed"]
+        # The same roads, no field ditch: the very same terrain.
+        assert np.array_equal(fr["_elevation_array"], pipeline["se_bare"]["_elevation_array"])
+
+    def test_no_fields_no_ditches(self, pipeline):
+        bare = pipeline["se_bare"]
+        assert bare["_field_ditch_mask"] is None and bare["_field_ditch_crossings"] == []
