@@ -574,6 +574,20 @@ class TestTheShrubs:
         # the road's own ground (its half width and bed margin) stays clear
         assert not (near & (np.abs(new[:, 2] - T.ROAD_Z) < T.ROAD_WIDTH / 2 + 2.0)).any()
 
+    def test_a_house_by_the_ditch_keeps_its_garden(self, tmp_path, monkeypatch):
+        # A house 10 m north of the ditch's middle: its garden (#480's 15 m
+        # round the box) stays clear, the rest of the line is there.
+        from shapely.geometry import LineString, Point, Polygon
+        import tests.test_forest_planter as T
+
+        monkeypatch.setattr(T, "BUILDINGS_AT", [(0.83, 1.060)])
+        gen, shrubs = self._run(tmp_path, [LineString([(720.0, self.DITCH_Z), (940.0, self.DITCH_Z)])], "house")
+        assert gen.shrub_line_counts["field_ditches"] >= 3                     # presence
+        boxes = [Polygon(r) for r in gen._building_boxes]
+        assert len(boxes) == 1
+        garden = boxes[0].buffer(15.0 - 0.01)
+        assert not any(garden.contains(Point(x, z)) for x, _, z in shrubs)
+
     def test_vanilla_count_and_clumps(self):
         from config.field_ditches import (
             FIELD_DITCH_SHRUB_BANDS, FIELD_DITCH_SHRUB_GAP_SHARE, FIELD_DITCH_SHRUB_GRAIN_M,

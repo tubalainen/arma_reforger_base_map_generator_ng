@@ -419,13 +419,13 @@ class ShrubLinePlanting:
                                   gap_share=FIELD_DITCH_SHRUB_GAP_SHARE)
             # #488: the grass verge beside a ditch between two crop fields is
             # crop-free in the surface masks but inside both fields' outlines,
-            # so the ground is the #430 strip's (all closed but the crop). A
-            # road the ditch meets keeps its own ground (``others``), and its
-            # pipe ends their clear ring (``_culvert_xz``).
+            # so the ground is the #430 strip's (all closed but the crop): a
+            # road or track the ditch meets keeps its clear ground, a pipe end
+            # its ring (``_culvert_xz``), a house its garden.
             ditch_ground = strip_ground if strip_ground is not None else lines_ground
             step("field_ditches", lambda: plant_lines(
                 field_ditches, profile, FIELD_DITCH_SPECIES, heights, seed("field ditches"),
-                ditch_ground, others=everything), FIELD_DITCH_SPECIES)
+                ditch_ground), FIELD_DITCH_SPECIES)
         rails = self._shrub_rail_edges()
         step("railways", lambda: plant_lines(
             rails, RAIL_PROFILE, ROAD_SPECIES, heights, seed("railways"), lines_ground,
