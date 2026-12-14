@@ -148,6 +148,29 @@ class ShrubLinePlanting:
 
     # --- what they keep off ---------------------------------------------
 
+    def _mown_grass_local(self) -> list:
+        """Grass parcels that are cut for hay or silage (ley): no bush grows
+        in them, so a road's line stops at the parcel's edge. Pasture,
+        meadow and fallow stay open."""
+        from shapely.geometry import shape
+
+        from config.shrub_lines import MOWN_GRASS_GROUPS
+
+        out = []
+        for feature in (getattr(self, "field_features", None) or {}).get("features", []) or []:
+            props = feature.get("properties") or {}
+            if props.get("crop_group") not in MOWN_GRASS_GROUPS:
+                continue
+            if (feature.get("geometry") or {}).get("type") not in ("Polygon", "MultiPolygon"):
+                continue
+            try:
+                local = self._local_polygon(shape(feature["geometry"]))
+            except Exception:  # noqa: BLE001 - one bad outline must not cost the rest
+                continue
+            if local is not None and not local.is_empty:
+                out.append(local)
+        return out
+
     def _shrub_line_ground(self, pending, clear, water_beds, terrain):
         import shapely
         from shapely.geometry import LineString, Point, Polygon
@@ -185,6 +208,7 @@ class ShrubLinePlanting:
             closed += self._crop_fields_local()
         except Exception:  # noqa: BLE001 - the lines just grow into the fields
             logger.warning("Could not read the fields for the shrub lines", exc_info=True)
+        closed += self._mown_grass_local()
         for ring in getattr(self, "_building_boxes", []) or []:
             if len(ring) >= 3:
                 closed.append(Polygon(ring).buffer(BUILDING_SURROUND_M))

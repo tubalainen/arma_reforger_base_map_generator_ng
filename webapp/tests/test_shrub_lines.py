@@ -404,6 +404,20 @@ class TestGuardsAlone:
         assert (near & (shrubs[:, 0] > 1010)).sum() > 15                    # presence east
         assert not (near & (shrubs[:, 0] > 700) & (shrubs[:, 0] < 990)).any()
 
+    def test_a_ley_parcel_closes_the_line_pasture_does_not(self, tmp_path):
+        # A ley parcel over the west half of the road's north side, a
+        # pasture parcel over the east half.
+        ley = T._poly(T._ring(0.69, 1.0, 0.95, 1.05), type="sjv_parcel_grass", crop_group="ley")
+        pasture = T._poly(T._ring(1.05, 1.0, 1.31, 1.05), type="sjv_parcel_grass",
+                          crop_group="pasture")
+        gen, layers = T._generate(tmp_path, forest=[], shrub_lines=True,
+                                  fields=T._collection(ley, pasture))
+        shrubs = _lines(layers["vegetation"])
+        north = (shrubs[:, 2] > T.ROAD_Z + HALF + 4) & (shrubs[:, 2] < T.ROAD_Z + 30)
+        assert (north & (shrubs[:, 0] > 1060) & (shrubs[:, 0] < 1290)).sum() > 10  # pasture
+        assert (shrubs[:, 2] < T.ROAD_Z)[(shrubs[:, 0] > 710) & (shrubs[:, 0] < 940)].sum() > 4  # south: presence
+        assert not (north & (shrubs[:, 0] > 710) & (shrubs[:, 0] < 940)).any()
+
     def test_a_house_by_the_road_keeps_its_ground(self, tmp_path, monkeypatch):
         # Three houses 18 m north of the road's centre line.
         monkeypatch.setattr(T, "BUILDINGS_AT", [(0.90, 1.018), (1.00, 1.018), (1.10, 1.018)])

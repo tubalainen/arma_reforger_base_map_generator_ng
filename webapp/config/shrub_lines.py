@@ -131,6 +131,10 @@ ROAD_DITCH_SEARCH_M = 12.0
 # runway is not a road.
 NO_LINE_HIGHWAYS: tuple[str, ...] = ("runway", "taxiway", "apron")
 
+# Grass parcels cut for hay or silage (Jordbruksverket crop group): mown
+# to the edge, so the line stops there. Pasture, meadow and fallow stay open.
+MOWN_GRASS_GROUPS = ("ley",)
+
 # Bushes and young trees within 1 to 12 m of Eden's roads on open ground
 # (10 689 objects), with their 5th to 95th percentile scale. GUIDs and paths
 # as the static file's prefab table spells them; every one is in the game's
