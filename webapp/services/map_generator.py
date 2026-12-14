@@ -3066,6 +3066,18 @@ async def _run_pipeline(job: MapGenerationJob):
                     f"on {airfield['runways']} runway(s)",
                     "success",
                 )
+        # #462: the edge line round the paved airfield.
+        borders = dict(getattr(enfusion_gen, "runway_border_counts", None) or {})
+        if borders:
+            metadata["runway_borders"] = borders
+            if borders.get("written"):
+                job.add_log(
+                    f"Airfield edge lines: {borders['written']} spline(s), "
+                    f"{borders.get('length_m', 0)} m round the paved ground",
+                    "success",
+                )
+            elif borders.get("failed"):
+                job.add_log("Airfield edge lines were not laid (see the server log)", "warning")
         # #361: the power lines written, or why none were.
         metadata["powerlines"] = powerlines_block(osm_data, job, enfusion_gen)
         power_ok, power_warn = power_lines_log(metadata["powerlines"])

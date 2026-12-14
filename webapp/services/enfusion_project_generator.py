@@ -3692,34 +3692,49 @@ class EnfusionProjectGenerator:
         """Runway markings and lights (#425, services.runway_furniture):
         threshold lights, piano keys, the designator, the centre line and
         the edge lights, on every runway roads.layer wrote, as the base
-        game's runways carry them. ``None`` when no runway is written."""
+        game's runways carry them; and the white edge line round the paved
+        airfield (#462, services.runway_borders). ``None`` when no runway
+        or taxiway is written."""
         self.airfield_counts = {}
+        self.runway_border_counts = {}
+        written = getattr(self, "_road_lines_written", [])
         runways = [
             (points, float(road.get("built_width_m") or road.get("width_m") or 40.0),
              road.get("runway_ref"))
-            for road, points in getattr(self, "_road_lines_written", [])
+            for road, points in written
             if road.get("highway_type") == "runway"
         ]
-        if not runways:
+        paved_lines = [
+            (points, float(road.get("built_width_m") or road.get("width_m")
+                           or (40.0 if road.get("highway_type") == "runway" else 20.0)),
+             road.get("highway_type") == "runway")
+            for road, points in written
+            if road.get("highway_type") in ("runway", "taxiway")
+        ]
+        if not paved_lines:
             return None
         from services.runway_furniture import furniture_entities, plan_runway_furniture
 
-        try:
-            items, stats = plan_runway_furniture(
-                runways, (self.terrain_width, self.terrain_depth),
-            )
-            entities = furniture_entities(items, self._built_ground()[0])
-        except Exception:  # noqa: BLE001 - a map without them is still a map
-            logger.warning("Runway markings and lights were not placed", exc_info=True)
-            self.airfield_counts = {"failed": 1}
-            return None
-        self.airfield_counts = stats
-        if not entities:
+        heights = self._built_ground()[0]
+        entities = []
+        if runways:
+            try:
+                items, stats = plan_runway_furniture(
+                    runways, (self.terrain_width, self.terrain_depth),
+                )
+                entities = furniture_entities(items, heights)
+                self.airfield_counts = stats
+            except Exception:  # noqa: BLE001 - a map without them is still a map
+                logger.warning("Runway markings and lights were not placed", exc_info=True)
+                self.airfield_counts = {"failed": 1}
+        borders = self._runway_border_blocks(paved_lines, heights)
+        if not entities and not borders:
             return None
         lines = [
             "// Airfield layer: runway markings and lights (issue #425,",
             "// services/runway_furniture.py, config/runway_furniture.py),",
-            "// laid as the base game's own runways carry them.",
+            "// laid as the base game's own runways carry them, and the white",
+            "// edge line round the paved ground (issue #462, services/runway_borders.py).",
         ]
         for ent in entities:
             item = ent["item"]
@@ -3728,7 +3743,92 @@ class EnfusionProjectGenerator:
                 inline_comment=item.kind,
                 extra_lines=[f" angles 0 {item.yaw:.2f} 0"] if round(item.yaw, 2) else None,
             ).rstrip("\n"))
+        lines.extend(borders)
         return "\n".join(lines) + "\n"
+
+    def _local_aprons(self) -> list:
+        """The paved aprons as shapely polygons in terrain-local metres."""
+        from shapely.geometry import Polygon
+
+        if not (self.apron_features or {}).get("features") or self.transformer is None:
+            return []
+
+        def local(ring) -> list[tuple[float, float]]:
+            points = [{"x": float(p[0]), "y": float(p[1])} for p in ring or [] if len(p) >= 2]
+            return [(q["x"], q["z"]) for q in self.transformer.transform_points(points)] if points else []
+
+        out = []
+        for feature in self.apron_features["features"]:
+            geometry = feature.get("geometry") or {}
+            coords = geometry.get("coordinates") or []
+            try:
+                for rings in ([coords] if geometry.get("type") == "Polygon" else coords):
+                    shell = local(rings[0]) if rings else []
+                    if len(shell) >= 3:
+                        out.append(Polygon(shell, [h for h in map(local, rings[1:]) if len(h) >= 3]))
+            except Exception:  # noqa: BLE001 - one bad apron must not cost the lines
+                logger.warning("Could not read an apron for the edge lines", exc_info=True)
+        return out
+
+    def _runway_border_blocks(self, paved_lines, heights) -> list[str]:
+        """The edge line round the paved airfield (#462) as spline blocks:
+        a SplineShapeEntity per piece of outline with an RG_RunwayBorder_01
+        generator under it, its RoadEntity written built (as the roads are,
+        ENFUSION_CONTRACT 11.41) at the line's Width, and RoadWidth set to the
+        same so a rebuild (OnShapeChanged, the importer's) keeps it (11.37.1).
+        AdjustHeightMap 0: a painted line never levels the ground."""
+        from config import runway_furniture as rf
+        from config.roads import built_road_entity_lines
+        from services.runway_borders import plan_runway_borders
+        import numpy as np
+
+        if heights is None:
+            self.runway_border_counts = {"no_ground": 1}
+            return []
+        try:
+            pieces, stats = plan_runway_borders(
+                paved_lines, self._local_aprons(),
+                (self.terrain_width, self.terrain_depth), max_points=MAX_SPLINE_POINTS,
+            )
+        except Exception:  # noqa: BLE001 - a map without them is still a map
+            logger.warning("Runway edge lines were not laid", exc_info=True)
+            self.runway_border_counts = {"failed": 1}
+            return []
+        blocks = []
+        child = (rf.RUNWAY_BORDER_CHILD_ID, rf.RUNWAY_BORDER_POINT_NAMES)
+        for piece in pieces:
+            xs = np.array([p[0] for p in piece.points])
+            zs = np.array([p[1] for p in piece.points])
+            ys = heights.at(xs, zs)
+            if not np.all(np.isfinite(ys)):
+                stats["off_ground"] = stats.get("off_ground", 0) + 1
+                continue
+            ox, oy, oz = float(xs[0]), float(ys[0]), float(zs[0])
+            positions = [f"{x - ox:.3f} {float(y) - oy:.3f} {z - oz:.3f}"
+                         for x, y, z in zip(xs, ys, zs)]
+            name = self._namer.make_name("RunwayBorder", properties={}, x_local=ox, z_local=oz)
+            entity_lines = built_road_entity_lines(child, positions, piece.width, name)
+            extra = [" AdjustHeightMap 0", f" RoadWidth {piece.width:g}"]
+            extra += [f" {line}" for line in entity_lines or []]
+            instance = self._render_prefab_instance(
+                cls=rf.RUNWAY_BORDER_CLASS, guid=rf.RUNWAY_BORDER_GUID,
+                path=rf.RUNWAY_BORDER_PATH, extra_lines=extra,
+            )
+            points = "\n".join(
+                f"   ShapePoint sp_{j} {{\n    Position {pos}\n   }}"
+                for j, pos in enumerate(positions)
+            )
+            blocks.append(
+                f"SplineShapeEntity {name} {{ // RG_RunwayBorder_01 | "
+                f"{'runway' if piece.on_runway else 'taxiway/apron'} edge line\n"
+                f" coords {ox:.3f} {oy:.3f} {oz:.3f}\n"
+                f" Points {{\n{points}\n }}\n"
+                " {\n" + "".join(f"  {line}\n" for line in instance.splitlines()) + " }\n"
+                "}"
+            )
+        stats["written"] = len(blocks)
+        self.runway_border_counts = stats
+        return blocks
 
     def _generate_railways_layer(self) -> Optional[str]:
         """Rail Enfusion Redux track along the OSM main lines (#355 step 2,

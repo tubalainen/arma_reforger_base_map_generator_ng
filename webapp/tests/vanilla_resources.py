@@ -268,6 +268,8 @@ def collect_config_references() -> dict[str, str | None]:
     for piece in (*runway_furniture.RUNWAY_FURNITURE.values(),
                   *runway_furniture.RUNWAY_DIGITS):
         add(piece.path, piece.guid)
+    # #462: the edge line round the paved airfield.
+    add(runway_furniture.RUNWAY_BORDER_PATH, runway_furniture.RUNWAY_BORDER_GUID)
 
     # Forest generators (#308): every catalogued file with its GUID, and
     # every path a forest type maps to, which must be one of them.

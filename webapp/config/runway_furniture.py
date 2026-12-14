@@ -95,3 +95,43 @@ RUNWAY_KEYS_PAIR_MIN_WIDTH_M = 36.0
 RUNWAY_MARKED_MIN_LENGTH_M = 300.0
 # An end this close to the terrain's edge was cut by it: no threshold there.
 RUNWAY_CUT_END_M = 5.0
+
+# --- Edge lines (#462) ---------------------------------------------------------
+# The white line along the edge of the paved airfield, as the base game draws
+# it: RG_RunwayBorder_01, a spline decal generator. Read off Everon and Arland
+# with a read-only census of every RunwayBorder spline's points and Width
+# (2026-12-14, Workbench 1.9.0.42, output/tmp/462/findings.md):
+#   - the line is centred on the concrete edge (Everon's 40 m runway: -20.10
+#     to -19.96 and +19.93 to +20.10 from the centre line; Arland within 0.1);
+#   - it traces the outline of the whole paved area: along a runway's sides,
+#     across its ends corner to corner, and where a taxiway leaves it the line
+#     breaks, turns round the fillet and follows the taxiway's edge; aprons and
+#     the infields between runway and taxiway are outlined too;
+#   - Width 1.5 along Everon's runway, 1.0 or 1.5 on taxiways and aprons
+#     (Arland's are mostly 1.0); never a closed spline.
+# GUID from the game's resourceDatabase.rdb; the RoadEntity child ID and its
+# two ShapePoint names from the prefab file (data007.pak).
+RUNWAY_BORDER_PATH = "Prefabs/WEGenerators/Decals/Runway/RG_RunwayBorder_01.et"
+RUNWAY_BORDER_GUID = "2C79C26BC806F931"
+RUNWAY_BORDER_CLASS = "RoadGeneratorEntity"
+RUNWAY_BORDER_CHILD_ID = "55D87CCC3BAF5384"
+RUNWAY_BORDER_POINT_NAMES = ("55D87CCCDDB60B81", "55D87CCCDDB60AC5")
+# Width of the line along a runway's sides and ends, and along everything
+# else (taxiways, aprons).
+RUNWAY_BORDER_RUNWAY_WIDTH_M = 1.5
+RUNWAY_BORDER_TAXIWAY_WIDTH_M = 1.0
+# A stretch of outline this close to a runway's own rectangle is the runway's.
+RUNWAY_BORDER_ON_RUNWAY_M = 0.3
+# A corner sharper than this gets a point this far either side of it instead
+# of one on it, as vanilla brackets its runway corners (~2 m), so the spline
+# does not swing out round it.
+RUNWAY_BORDER_CORNER_DEG = 30.0
+RUNWAY_BORDER_CORNER_BRACKET_M = 2.0
+# The outline is thinned to this (metres) before it is written: enough to fold
+# the closing's sub-decimetre bevels back into one square runway corner.
+RUNWAY_BORDER_SIMPLIFY_M = 0.3
+# A loop stops this short of where it began: an open spline, like vanilla's
+# (which ends ~0.07 m short), so no point repeats the first.
+RUNWAY_BORDER_LOOP_GAP_M = 0.05
+# A piece of outline shorter than this is not written.
+RUNWAY_BORDER_MIN_LENGTH_M = 2.0
