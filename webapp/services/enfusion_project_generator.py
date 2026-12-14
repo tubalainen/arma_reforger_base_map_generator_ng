@@ -267,6 +267,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
         road_bridge_seat_stats: Optional[dict] = None,
         barrier_features: Optional[dict] = None,
         landmark_features: Optional[dict] = None,
+        place_names: Optional[list] = None,
         field_features: Optional[dict] = None,
         blockig_polygons: Optional[list] = None,
         road_tags: Optional[dict] = None,
@@ -384,6 +385,11 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
         self.landmark_features = landmark_features
         self.landmark_counts: dict[str, int] = {}
         self.landmark_stats: dict[str, int] = {}
+        # #490: the place names (services.place_names.PlaceName, WGS84) and
+        # what locations.layer wrote of them (by kind) and left out.
+        self.place_names = place_names or []
+        self.place_counts: dict[str, int] = {}
+        self.place_stats: dict[str, int] = {}
         # #422: the fields above also decide where a grass field gets
         # stones; Lantmäteriet's Blockig mark polygons in terrain metres (the
         # operator's file), or None.
@@ -1006,6 +1012,13 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
         if landmarks_layer is not None:
             files["landmarks.layer"] = self._write_file(
                 layers_dir / "landmarks.layer", landmarks_layer,
+            )
+
+        # #490: locations.layer exists only when a place name is written.
+        locations_layer = self._generate_locations_layer()
+        if locations_layer is not None:
+            files["locations.layer"] = self._write_file(
+                layers_dir / "locations.layer", locations_layer,
             )
 
         # #467: lights.layer exists only when a lamp is placed: street lights
@@ -3603,6 +3616,50 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
                 extra_lines=[f" angles 0 {ent['yaw']:.2f} 0"] if ent["yaw"] else None,
             ).rstrip("\n"))
             self._keep_clear(footprint(spot))
+        return "\n".join(lines) + "\n"
+
+    def _generate_locations_layer(self) -> Optional[str]:
+        """The place names (#490, services.place_names): one base-game
+        location entity per name, as Everon and Arland name theirs, so the
+        name shows on the in-game map and in Game Master. ``None`` when no
+        name is written."""
+        self.place_counts = {}
+        self.place_stats = {}
+        if not self.place_names or self.transformer is None:
+            return None
+        from config.place_names import LOCATION_Y_ABOVE_GROUND
+        from services.place_names import location_entity_text, plan_place_names
+
+        try:
+            plan = plan_place_names(
+                self.place_names, self.transformer,
+                (self.terrain_width, self.terrain_depth),
+            )
+            heights = self._built_ground()[0]
+            lines = [
+                "// Locations layer: place names for the in-game map and Game Master,",
+                "// as base-game location prefabs with the name set (services/place_names.py,",
+                "// config/place_names.py, issue #490).",
+            ]
+            import numpy as np
+
+            for placed in plan.placed:
+                y = LOCATION_Y_ABOVE_GROUND
+                if heights is not None:
+                    ground = float(heights.at(np.array([placed.x]), np.array([placed.z]))[0])
+                    if math.isfinite(ground):
+                        y += max(ground, 0.0)
+                lines.append(location_entity_text(placed, y))
+                kind = placed.place.kind
+                self.place_counts[kind] = self.place_counts.get(kind, 0) + 1
+        except Exception:  # noqa: BLE001 - a map without names is still a map
+            logger.warning("Place names were not written", exc_info=True)
+            self.place_counts = {}
+            self.place_stats = {"failed": 1}
+            return None
+        self.place_stats = {k: v for k, v in plan.stats.items() if not k.startswith("placed_")}
+        if not plan.placed:
+            return None
         return "\n".join(lines) + "\n"
 
     def _generate_stones_layer(self) -> Optional[str]:

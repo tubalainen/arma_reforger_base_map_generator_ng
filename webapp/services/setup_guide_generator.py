@@ -1178,7 +1178,7 @@ Bohemia moved the files and kept the GUIDs, so both spellings resolve.)
    Bridges, tunnels, roads at the water's edge and the ground under
    buildings are left as they are. A wider prefab than the suggested
    one reaches past the levelled strip.
-{self._ditch_note()}{self._stream_crossing_note()}{self._bridge_note()}{self._railways_section()}{self._powerlines_section()}{self._barriers_section()}{self._landmarks_section()}{self._stones_section()}{self._lights_section()}
+{self._ditch_note()}{self._stream_crossing_note()}{self._bridge_note()}{self._railways_section()}{self._powerlines_section()}{self._barriers_section()}{self._landmarks_section()}{self._place_names_section()}{self._stones_section()}{self._lights_section()}
 ### Step 5.2: {step}
 
 {self._road_build_steps()}
@@ -1854,6 +1854,44 @@ with one of Bohemia's `PG_PowerLine_*` generators
             lines.append("* Left out: " + ", ".join(
                 f"{n} ({why.replace('_', ' ')})" for why, n in sorted(left.items())) + ".")
         return "\n### Step 5.1e: Airfields, masts and boulders (base game)\n\n" + "\n".join(lines) + "\n"
+
+    def _place_names_section(self) -> str:
+        """#490: the place names on the in-game map. Empty when none."""
+        block = self.metadata.get("place_names") or {}
+        placed = block.get("placed") or {}
+        total = sum(int(v) for v in placed.values())
+        if not total:
+            return ""
+        names = {
+            "osm": "OpenStreetMap (`place=*`, named peaks, lakes, bays, islands, woods)",
+            "topografi50": "Lantmäteriet Topografi 50, text theme",
+            "kartverket": "Kartverket Stedsnavn",
+            "nls": "the National Land Survey of Finland's geographic names",
+        }
+        detail = ", ".join(f"{n} {kind.replace('_', ' ')}" for kind, n in
+                           sorted(placed.items(), key=lambda kv: -kv[1]))
+        lines = [
+            f"* `locations.layer` holds **{total}** place name(s) from "
+            f"{names.get(block.get('source'), block.get('source'))}: {detail}.",
+            "* Each is a base-game location prefab "
+            "(`Prefabs/World/Locations/Common/...`) with its name set in "
+            "`SCR_MapDescriptorComponent.DisplayName` (the in-game map) and in the "
+            "Game Master label, the way Everon and Arland name theirs. The kind sets "
+            "the font, colour and the zoom level the name shows from.",
+            "* At most as many of each kind per km² as Everon or Arland have; the "
+            "biggest places are kept first.",
+        ]
+        if block.get("national_source") and block.get("source") == "osm":
+            lines.append(
+                f"* The national gazetteer ({block['national_source']}) gave no names "
+                f"({block.get('national_status')}); OpenStreetMap's were used.")
+        if block.get("attribution"):
+            lines.append(f"* Source: {block['attribution']}.")
+        lines.append(
+            "* To rename or move one, select it in the World Editor (it is a "
+            "`GenericEntity` in the `locations` layer) and edit `DisplayName` and the "
+            "Game Master `Name`; delete it to drop the label.")
+        return "\n### Step 5.1h: Place names (base game)\n\n" + "\n".join(lines) + "\n"
 
     def _stones_section(self) -> str:
         """#422: the stones scattered over the land, and Lantmäteriet's
@@ -2995,8 +3033,19 @@ about any file it does not recognise. You can safely ignore these warnings.
             )
         if _matches("Topografi 50"):
             attribution_lines.append(
-                "- **Lantmäteriet Topografi 50** (Sweden, power lines): open data under "
+                "- **Lantmäteriet Topografi 50** (Sweden: power lines, place names): open data under "
                 "[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)."
+            )
+        if _matches("Stedsnavn"):
+            attribution_lines.append(
+                "- **Kartverket Stedsnavn** (Norway, place names): © Kartverket, licensed "
+                "under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)."
+            )
+        if _matches("NLS geographic names"):
+            attribution_lines.append(
+                "- **National Land Survey of Finland, geographic names** (place names): "
+                "© Maanmittauslaitos, licensed under "
+                "[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)."
             )
         if _matches("Byggnader") and not _matches("Byggnader unavailable"):
             attribution_lines.append(

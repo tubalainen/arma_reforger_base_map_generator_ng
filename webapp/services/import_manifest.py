@@ -448,7 +448,16 @@ def build_import_manifest(
         "stones": _stones(metadata.get("stones")),
         # #467: the street lights and farm yard lights placed (base game).
         "street_lights": _street_lights(metadata.get("street_lights")),
+        # #490: the place names in locations.layer (base game), and their
+        # source. Always present: `{"detected": false}` states a map without.
+        "place_names": _place_names(metadata.get("place_names")),
     }
+
+
+def _place_names(block: Optional[dict]) -> dict:
+    """#490: ``detected`` is true when locations.layer holds a name."""
+    block = dict(block or {})
+    return {"detected": bool(sum((block.get("placed") or {}).values())), **block}
 
 
 def _street_lights(block: Optional[dict]) -> dict:

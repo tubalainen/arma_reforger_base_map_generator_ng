@@ -125,6 +125,11 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "The OpenStreetMap query for masts, towers and boulders failed, so "
         "none were placed. Regenerate to try again.",
     ),
+    "places_unavailable": (
+        "Place names could not be downloaded — regenerate",
+        "The OpenStreetMap query for named places failed, so the map shows "
+        "only the names a national gazetteer gave, if any. Regenerate to try again.",
+    ),
     "satellite_not_reprojected": (
         "Satellite image may be offset from the terrain — regenerate",
         "The satellite image could not be warped onto the terrain grid, so it "
@@ -292,6 +297,7 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
 FEATURE_CATEGORIES = (
     "roads", "buildings", "water", "forests", "land_use",
     "trees", "railways", "power", "barriers", "aeroways", "landmarks",
+    "places",
 )
 
 
@@ -347,6 +353,8 @@ CATEGORY_TOGGLE = {
     "barriers": "barriers",
     "aeroways": "aeroways",
     "landmarks": "landmarks",
+    # #490: place names have no toggle; always requested.
+    "places": "places",
 }
 
 

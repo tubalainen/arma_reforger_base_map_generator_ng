@@ -340,6 +340,12 @@ def collect_config_references() -> dict[str, str | None]:
         for piece in pieces:
             add(piece.path, piece.guid)
 
+    # #490: the place-name location prefabs.
+    from config import place_names
+
+    for location in place_names.LOCATION_PREFABS.values():
+        add(location.path, location.guid)
+
     # #305: the mapped materials carry a GUID; the alternatives are paths only.
     for material in surface_material_paths():
         add(material, enfusion.SURFACE_MATERIAL_GUIDS.get(material))

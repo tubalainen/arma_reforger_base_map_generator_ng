@@ -44,6 +44,11 @@ from config.railways import RAILWAY_VALUES
 from config.landmarks import (
     AEROWAY_AREA_VALUES, AEROWAY_WAY_VALUES, LANDMARK_AEROWAY_VALUES, LANDMARK_MAN_MADE_VALUES, LANDMARK_NATURAL_VALUES,
 )
+from config.place_names import (
+    OSM_LANDUSE_KINDS as _PLACE_LANDUSE_KINDS,
+    OSM_NATURAL_KINDS as _PLACE_NATURAL_KINDS,
+    OSM_PLACE_KINDS as _PLACE_KINDS,
+)
 from config.overpass_local import (
     LocalOverpassConfigError, local_countries, local_enabled, local_only,
     local_region,
@@ -132,6 +137,13 @@ _AEROWAY_AREA_VALUES = "|".join(AEROWAY_AREA_VALUES)
 _LANDMARK_AEROWAY_VALUES = "|".join(LANDMARK_AEROWAY_VALUES)
 _LANDMARK_MAN_MADE_VALUES = "|".join(LANDMARK_MAN_MADE_VALUES)
 _LANDMARK_NATURAL_VALUES = "|".join(LANDMARK_NATURAL_VALUES)
+# #490: named places. Points for places and peaks; areas (label at the pole
+# of inaccessibility) for islands, lakes, bays, woods and named fields.
+_PLACE_NODE_VALUES = "|".join(_PLACE_KINDS)
+_PLACE_AREA_VALUES = "island|islet|archipelago|locality"
+_PLACE_NATURAL_VALUES = "|".join(_PLACE_NATURAL_KINDS)
+_PLACE_NATURAL_RELATION_VALUES = "water|bay|strait|wood|wetland|peninsula"
+_PLACE_LANDUSE_VALUES = "|".join(_PLACE_LANDUSE_KINDS)
 
 CATEGORY_SELECTORS: dict[str, list[str]] = {
     "roads": [
@@ -213,6 +225,18 @@ CATEGORY_SELECTORS: dict[str, list[str]] = {
         f'node["aeroway"~"^({_LANDMARK_AEROWAY_VALUES})$"];',
         f'way["aeroway"~"^({_LANDMARK_AEROWAY_VALUES})$"];',
     ],
+    # #490: named places for the map's labels (services.place_names). Only
+    # named elements; the water and wood areas are in the water and forest
+    # queries already, so the merged query costs little more.
+    "places": [
+        f'node["place"~"^({_PLACE_NODE_VALUES})$"]["name"];',
+        f'way["place"~"^({_PLACE_AREA_VALUES})$"]["name"];',
+        f'relation["place"~"^({_PLACE_AREA_VALUES})$"]["name"];',
+        f'node["natural"~"^({_PLACE_NATURAL_VALUES})$"]["name"];',
+        f'way["natural"~"^({_PLACE_NATURAL_VALUES})$"]["name"];',
+        f'relation["natural"~"^({_PLACE_NATURAL_RELATION_VALUES})$"]["name"];',
+        f'way["landuse"~"^({_PLACE_LANDUSE_VALUES})$"]["name"];',
+    ],
 }
 
 ALL_CATEGORIES = tuple(CATEGORY_SELECTORS)
@@ -233,6 +257,11 @@ _AEROWAY_AREA_SET = set(AEROWAY_AREA_VALUES)
 _LANDMARK_AEROWAY_SET = set(LANDMARK_AEROWAY_VALUES)
 _LANDMARK_MAN_MADE_SET = set(LANDMARK_MAN_MADE_VALUES)
 _LANDMARK_NATURAL_SET = set(LANDMARK_NATURAL_VALUES)
+_PLACE_NODE_SET = set(_PLACE_KINDS)
+_PLACE_AREA_SET = set(_PLACE_AREA_VALUES.split("|"))
+_PLACE_NATURAL_SET = set(_PLACE_NATURAL_KINDS)
+_PLACE_NATURAL_RELATION_SET = set(_PLACE_NATURAL_RELATION_VALUES.split("|"))
+_PLACE_LANDUSE_SET = set(_PLACE_LANDUSE_KINDS)
 
 
 def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
@@ -318,6 +347,19 @@ def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
             or natural in _LANDMARK_NATURAL_SET
             or tags.get("aeroway", "") in _LANDMARK_AEROWAY_SET
         )
+
+    if category == "places":
+        if not tags.get("name"):
+            return False
+        place = tags.get("place", "")
+        if elem_type == "node":
+            return place in _PLACE_NODE_SET or natural in _PLACE_NATURAL_SET
+        if elem_type == "way":
+            return (place in _PLACE_AREA_SET or natural in _PLACE_NATURAL_SET
+                    or landuse in _PLACE_LANDUSE_SET)
+        if elem_type == "relation":
+            return place in _PLACE_AREA_SET or natural in _PLACE_NATURAL_RELATION_SET
+        return False
 
     return False
 
@@ -1456,6 +1498,96 @@ def _process_landmark_elements(elements: list) -> list:
     return features
 
 
+def _label_point(polygons: list) -> Optional[tuple[float, float, float]]:
+    """``(lon, lat, area m²)`` of the largest polygon: its pole of
+    inaccessibility, the point deepest inside it (a bay's name sits in the
+    water, not on a headland across it). ``polygons`` are GeoJSON rings in
+    WGS84; the area is measured in a local metric frame."""
+    import math as _math
+
+    from shapely.geometry import Polygon
+    from shapely.ops import polylabel
+
+    best = None
+    for rings in polygons:
+        if not rings or len(rings[0]) < 4:
+            continue
+        lat0 = rings[0][0][1]
+        kx = 111_320.0 * _math.cos(_math.radians(lat0))
+        ky = 110_540.0
+        try:
+            metric = Polygon([(x * kx, y * ky) for x, y in rings[0]],
+                             [[(x * kx, y * ky) for x, y in r] for r in rings[1:]])
+            if not metric.is_valid:
+                metric = metric.buffer(0)
+            area = metric.area
+            if area <= 0:
+                continue
+            if metric.geom_type == "MultiPolygon":
+                metric = max(metric.geoms, key=lambda g: g.area)
+            point = polylabel(metric, tolerance=max(1.0, _math.sqrt(area) / 100.0))
+        except Exception:  # noqa: BLE001 - a broken outline names nothing
+            continue
+        if best is None or area > best[2]:
+            best = (point.x / kx, point.y / ky, area)
+    return best
+
+
+def _process_place_elements(elements: list) -> list:
+    """Named places (#490) as points: a node where it is; an area at its
+    pole of inaccessibility, with its area; a line (a ridge, a valley) at
+    its middle vertex. Which are shown, and as what, is
+    ``services.place_names``'s business."""
+    features = []
+    for elem in elements:
+        tags = elem.get("tags", {}) or {}
+        name = tags.get("name", "")
+        if not name:
+            continue
+        area = None
+        etype = elem.get("type")
+        if etype == "node":
+            if "lat" not in elem or "lon" not in elem:
+                continue
+            lon, lat = elem["lon"], elem["lat"]
+        elif etype == "way" and "geometry" in elem:
+            coords = extract_coords_from_geometry(elem["geometry"])
+            if not coords:
+                continue
+            if len(coords) > 3 and coords[0] == coords[-1]:
+                spot = _label_point([[coords]])
+                if spot is None:
+                    continue
+                lon, lat, area = spot
+            else:
+                lon, lat = coords[len(coords) // 2][:2]
+        elif etype == "relation" and "members" in elem:
+            polygons, _open = polygons_from_relation(elem)
+            spot = _label_point(polygons)
+            if spot is None:
+                continue
+            lon, lat, area = spot
+        else:
+            continue
+        kind = tags.get("place") or tags.get("natural") or tags.get("landuse", "")
+        features.append({
+            "type": "Feature",
+            "geometry": {"type": "Point", "coordinates": [lon, lat]},
+            "properties": {
+                "osm_id": elem.get("id"),
+                "osm_type": etype,
+                "name": name,
+                "kind": kind,
+                "area_m2": area,
+                "tags": {k: tags[k] for k in (
+                    "place", "natural", "landuse", "water", "population",
+                    "wikidata", "wikipedia",
+                ) if k in tags},
+            },
+        })
+    return features
+
+
 def _power_station_feature(elem: dict) -> Optional[dict]:
     """A substation (#369) as a Polygon (its closed fence way) or a Point, or
     a transformer node as a Point; ``None`` for anything else."""
@@ -1555,6 +1687,7 @@ def _processor(category: str, dropped: Optional[list] = None):
         "barriers": lambda els: _process_barrier_elements(els),
         "aeroways": lambda els: _process_aeroway_elements(els),
         "landmarks": lambda els: _process_landmark_elements(els),
+        "places": lambda els: _process_place_elements(els),
     }[category]
 
 
@@ -1571,6 +1704,7 @@ _CATEGORY_LOG = {
     "barriers": ("type", "fences, walls and guard rails", "Barriers", "features"),
     "aeroways": ("aeroway", "runway and taxiway ways", "Runways and taxiways", "ways"),
     "landmarks": ("kind", "masts, towers and boulders", "Masts, towers, boulders", "objects"),
+    "places": ("kind", "named places", "Place names", "names"),
 }
 
 
