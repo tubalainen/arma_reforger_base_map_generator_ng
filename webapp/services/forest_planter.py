@@ -112,6 +112,18 @@ class GroundMask:
         outside = (x < 0) | (z < 0) | (x > self.width_m) | (z > self.depth_m)
         return hit & ~outside
 
+    def on(self, x, z) -> np.ndarray:
+        """True where the terrain vertex nearest ``(x, z)`` is flagged: the
+        flagged ground itself, without the cell of margin ``touches`` adds.
+        False outside the terrain."""
+        x = np.asarray(x, dtype=np.float64)
+        z = np.asarray(z, dtype=np.float64)
+        c = np.clip(np.rint(x / self._cell).astype(np.int64), 0, self.cols - 1)
+        r = np.clip(np.rint(z / self._cell).astype(np.int64), 0, self.rows - 1)
+        hit = self._grid[(self.rows - 1) - r, c]
+        outside = (x < 0) | (z < 0) | (x > self.width_m) | (z > self.depth_m)
+        return hit & ~outside
+
 
 @dataclass(frozen=True)
 class PlantedForest:

@@ -244,8 +244,29 @@ class TestGuards:
             & (shrubs[:, 2] < T.ROAD_Z + 60)
         assert north.sum() > 20                                            # presence
         off = shrubs[north, 2] - T.ROAD_Z - HALF
-        assert off.min() > 10.0                                            # past the ditch's top (mask + a cell)
+        assert off.min() > 10.0                                            # past the ditch's top
         assert np.median(off) > 10.0 + 6.0                                 # the profile from there
+
+    def test_the_band_starts_at_the_ditch_edge_not_a_cell_past(self, tmp_path, monkeypatch):
+        # Owner's option (b): beside a ditch the band starts where the mask
+        # ends, not a terrain cell past it as #480's open line does. A ditch
+        # whose last vertex row (1010) lies between the probes: the exact
+        # read ends a metre sooner, so the same seed plants the band nearer.
+        import services.shrub_line_planting as P
+        z0, z1 = T.ROAD_Z + HALF + 2.0, T.ROAD_Z + HALF + 8.0
+        med = {}
+        for exact in (True, False):
+            monkeypatch.setattr(P, "FOREST_ROAD_DITCH_EXACT", exact)
+            gen, layers = T._generate(tmp_path / str(exact), shrub_lines=True,
+                                      ditch_mask=T._bed(F0, z0, F1, z1))
+            shrubs = _lines(layers["vegetation"])
+            north = (shrubs[:, 2] > T.ROAD_Z) & _in_forest(shrubs, inset=5.0) \
+                & (shrubs[:, 2] < T.ROAD_Z + 60)
+            assert north.sum() > 20                                        # presence
+            off = shrubs[north, 2] - T.ROAD_Z - HALF
+            assert off.min() > 8.0                                         # never in the ditch
+            med[exact] = float(np.median(off))
+        assert med[True] < med[False] - 0.5
 
     def test_a_broken_table_costs_only_its_line(self, tmp_path, monkeypatch):
         # A kind missing from the written table: the forest band is lost, the

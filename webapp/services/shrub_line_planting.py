@@ -21,6 +21,7 @@ from config.shrub_lines import (
     POLE_SHRUBS_PER_POLE,
     FIELD_STRIP_LINES_ENABLED,
     FIELD_STRIP_PROFILE,
+    FOREST_ROAD_DITCH_EXACT,
     FOREST_ROAD_LINES_ENABLED,
     FOREST_ROAD_PROFILE,
     FOREST_ROAD_SPECIES,
@@ -460,6 +461,7 @@ class ShrubLinePlanting:
             step("forest_roads", lambda: in_forest(plant_lines(
                 roads, planted_profile(FOREST_ROAD_PROFILE), FOREST_ROAD_SPECIES, heights, seed("forest roads"),
                 forest_ground, ditches=ditch_mask, ditch_search_m=ROAD_DITCH_SEARCH_M,
+                ditch_exact=FOREST_ROAD_DITCH_EXACT,
                 others=everything)), FOREST_ROAD_SPECIES)
             step("forest_trails", lambda: in_forest(plant_lines(
                 trails, planted_profile(FOREST_TRAIL_PROFILE), FOREST_TRAIL_SPECIES, heights, seed("forest trails"),

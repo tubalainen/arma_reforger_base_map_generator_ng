@@ -665,3 +665,19 @@ class TestGuardsAlone:
         for b in boxes:
             ring = b.buffer(15.0 - 0.01)
             assert not any(ring.contains(Point(x, z)) for x, _, z in shrubs)
+
+
+def test_ditch_shift_exact_reads_the_ditch_without_the_cell_margin():
+    # Vertices flagged up to x = 8 m (cell 2 m). ``touches`` reads the whole
+    # cell past the last vertex (to x < 10), the exact read only to its
+    # nearest vertex (x < 9): from a start of 0.5 m the probes at 9.5 differ.
+    from services.forest_planter import GroundMask
+    from services.shrub_lines import ditch_shift
+    grid = np.zeros((11, 11), dtype=bool)
+    grid[:, :5] = True
+    mask = GroundMask(grid, 2.0)
+    args = (mask, np.array([0.0]), np.array([10.0]), np.array([1.0]), np.array([0.0]), 0.5, 12.0)
+    assert ditch_shift(*args)[0] == 10.0                     # #480: the cell past the vertex
+    assert ditch_shift(*args, exact=True)[0] == 9.0          # #487: the ditch itself
+    assert not ditch_shift(None, np.array([0.0]), np.array([0.0]), np.array([1.0]),
+                           np.array([0.0]), 0.5, 12.0, exact=True).any()

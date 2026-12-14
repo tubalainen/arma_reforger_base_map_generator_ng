@@ -254,6 +254,12 @@ FOREST_TRAIL_PROFILE = EdgeProfile(
 # band (roads 21.7 %, trails 20.9 %; a random scatter would lose 19 %). The
 # profiles above are what the band should ADD, so it is planted that much
 # denser.
+# Owner 2026-12-14 (#487, option b): beside a ditch the band starts at the
+# ditch's outer edge as the mask has it, not one terrain cell past it as the
+# #480 open line does; the keep-off of the ditch mask (one cell) still holds
+# both the band and the forest trees back, so the band meets the tree line.
+FOREST_ROAD_DITCH_EXACT = True
+
 FOREST_TREE_SPACING_LOSS = 0.21
 
 
