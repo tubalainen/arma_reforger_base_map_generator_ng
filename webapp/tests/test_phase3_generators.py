@@ -467,11 +467,20 @@ class TestSetupGuidePhase3:
         assert "Enable **" not in step
         assert "Drag " not in step
 
-    def test_lake_auto_attach_instructions_present(self):
+    def test_lake_generator_described(self):
+        """#492: lakes come with their generator, not a manual drag."""
         guide = self._make_guide()
         out = guide._phase_vegetation_water()
-        assert "KNOWN_LAKE_PREFABS" in out
-        assert "config/lakes.py" in out
+        assert "LG_Lake_01" in out
+        assert "LakeGeneratorEntity" in out
+        assert "Drag a Lake Generator" not in out
+
+    def test_ingame_map_phase(self):
+        guide = self._make_guide()
+        out = guide._phase_ingame_map()
+        assert "Export Map data" in out
+        assert "Map Geometry Data" in out
+        assert "Satellite background image" in out
 
     def test_river_open_splines_mentioned(self):
         guide = self._make_guide()
