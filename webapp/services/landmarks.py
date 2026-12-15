@@ -67,6 +67,9 @@ def tower_prefab(height_tag) -> str:
 def landmark_kind(props: dict) -> tuple[Optional[str], str]:
     """``(kind, reason)``: ``kind`` is "tower", "stone" or None (left out,
     and ``reason`` says why)."""
+    if (props.get("amenity") or "") == "hunting_stand":
+        # Placed by services.forest_furniture as a deer stand.
+        return None, "hunting_stand"
     if props.get("building"):
         return None, "building"
     man_made = props.get("man_made") or ""
@@ -116,7 +119,8 @@ def plan_landmarks(
             continue
         kind, reason = landmark_kind(props)
         if kind is None:
-            count(f"skipped_{reason}")
+            if reason != "hunting_stand":       # forest_furniture's, not left out
+                count(f"skipped_{reason}")
             continue
         lon, lat = geom["coordinates"][:2]
         xs, zs = transformer.wgs84_to_local_arrays(np.array([lon]), np.array([lat]))

@@ -281,6 +281,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         road_tags: Optional[dict] = None,
         rock_groups: bool = True,
         forest_decor: bool = True,
+        forest_furniture: bool = True,
     ):
         """
         Initialize the project generator.
@@ -329,6 +330,11 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         # #467: OSM ``oneway`` and ``lit`` per road way id (osm_service), for
         # the street lights and the dual carriageways' guard rails.
         self.road_tags: dict = dict(road_tags or {})
+        # Forest decoration phase 2: deer stands, feed racks, anthills,
+        # bark-beetle traps and timber stacks (services.forest_furniture).
+        self.forest_furniture = bool(forest_furniture)
+        self.furniture_plan = None
+        self.furniture_failed = False
         # #467: what lights.layer holds (services.street_lights), or None.
         self.light_result: Optional[dict] = None
         self.water_features = water_features
@@ -1071,6 +1077,15 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         if airfield_layer is not None:
             files["airfield.layer"] = self._write_file(
                 layers_dir / "airfield.layer", airfield_layer,
+            )
+
+        # Forest decoration phase 2: forest_furniture.layer exists only when
+        # an object is placed. Before the stones and the trees, which keep
+        # off every object (its ground joins the clear ground).
+        furniture_layer = self._generate_forest_furniture_layer()
+        if furniture_layer is not None:
+            files["forest_furniture.layer"] = self._write_file(
+                layers_dir / "forest_furniture.layer", furniture_layer,
             )
 
         # #422: stones.layer exists only when a stone is placed. Written
@@ -3943,6 +3958,78 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         self.trees_kept_off_stones += int((~ok).sum())
         return PlantedForest(*(getattr(trees, f)[ok] for f in (
             "kind", "x", "y", "z", "pitch", "yaw", "roll", "scale")))
+
+    def _generate_forest_furniture_layer(self) -> Optional[str]:
+        """Deer stands, feed racks, anthills, bark-beetle traps and timber
+        stacks (forest decoration phase 2, services.forest_furniture). Their
+        ground joins the clear ground, so the stones and trees keep off.
+        ``None`` when nothing is placed."""
+        self.furniture_plan = None
+        self.furniture_failed = False
+        if not self.forest_furniture or self.transformer is None or not self.forest_features:
+            return None
+        from services.forest_furniture import (
+            FurnitureInputs, Road, collect_forests, collect_open_land, furniture_seed,
+            osm_hunting_stands, plan_forest_furniture, render_layer,
+        )
+        from services.stones import local_geometry_fn
+
+        try:
+            heights, _ = self._built_ground()
+            if heights is None:
+                return None
+            width, depth = float(self.terrain_width), float(self.terrain_depth)
+            self._keep_clear_mapped_water()
+            self._keep_clear_railways()
+            self._keep_clear_aprons()
+            to_local = local_geometry_fn(self.transformer, width, depth)
+            roads = [
+                Road(tuple(coords), float(half), str(road.get("highway_type") or ""),
+                     str(road.get("surface") or ""))
+                for road, coords, half in self._written_roads()
+            ]
+            plan = plan_forest_furniture(FurnitureInputs(
+                width_m=width, depth_m=depth, heights=heights,
+                forests=collect_forests(to_local, self.forest_features),
+                open_land=collect_open_land(to_local, self.land_use_features,
+                                            self.field_features, self.water_features),
+                roads=roads, clear=list(self._clear_ground),
+                water_beds=self._water_beds(),
+                osm_stands=osm_hunting_stands(self.transformer, self.landmark_features),
+                seed=furniture_seed(self.map_name),
+                inset_m=TREE_TERRAIN_INSET_M + 1.0,
+            ))
+        except Exception:  # noqa: BLE001 - a map without forest furniture is still a map
+            logger.warning("Forest furniture was not placed", exc_info=True)
+            self.furniture_failed = True
+            return None
+        self.furniture_plan = plan
+        self._clear_ground.extend(plan.footprints)
+        if not plan.objects:
+            return None
+        counts = plan.counts()
+        header = [
+            "// Forest furniture layer (forest decoration phase 2,",
+            "// services/forest_furniture.py, config/forest_furniture.py): deer stands",
+            "// facing open land, feed racks, anthills, bark-beetle traps and timber",
+            "// stacks along forest tracks. coords Y is absolute, except for the deer",
+            "// stand (RELATIVE_Y: the height above the ground).",
+            "// " + ", ".join(f"{k} {v}" for k, v in counts.items()) + ".",
+        ]
+        return "\n".join(header + render_layer(plan)) + "\n"
+
+    def forest_furniture_summary(self) -> dict:
+        """What forest_furniture.layer holds, for metadata.json. Valid after
+        ``generate_all``."""
+        plan = self.furniture_plan
+        return {
+            "enabled": bool(self.forest_furniture),
+            "placed": plan.counts() if plan is not None else {},
+            "by_prefab": plan.prefab_counts() if plan is not None else {},
+            "object_count": len(plan.objects) if plan is not None else 0,
+            "stats": dict(plan.stats) if plan is not None else {},
+            "failed": bool(self.furniture_failed),
+        }
 
     def _generate_airfield_layer(self) -> Optional[str]:
         """Runway markings and lights (#425, services.runway_furniture):

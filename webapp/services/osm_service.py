@@ -224,6 +224,10 @@ CATEGORY_SELECTORS: dict[str, list[str]] = {
         # #424: control towers.
         f'node["aeroway"~"^({_LANDMARK_AEROWAY_VALUES})$"];',
         f'way["aeroway"~"^({_LANDMARK_AEROWAY_VALUES})$"];',
+        # Forest decoration phase 2: hunting stands, placed as deer stands
+        # by services.forest_furniture (extra input to its rule).
+        'node["amenity"="hunting_stand"];',
+        'way["amenity"="hunting_stand"];',
     ],
     # #490: named places for the map's labels (services.place_names). Only
     # named elements; the water and wood areas are in the water and forest
@@ -346,6 +350,7 @@ def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
             tags.get("man_made", "") in _LANDMARK_MAN_MADE_SET
             or natural in _LANDMARK_NATURAL_SET
             or tags.get("aeroway", "") in _LANDMARK_AEROWAY_SET
+            or tags.get("amenity", "") == "hunting_stand"
         )
 
     if category == "places":
@@ -1492,7 +1497,9 @@ def _process_landmark_elements(elements: list) -> list:
                 "height": tags.get("height", ""),
                 "building": tags.get("building", ""),
                 "name": tags.get("name", ""),
-                "kind": tags.get("man_made") or tags.get("natural") or tags.get("aeroway", ""),
+                "amenity": tags.get("amenity", ""),
+                "kind": (tags.get("man_made") or tags.get("natural") or tags.get("aeroway")
+                         or tags.get("amenity", "")),
             },
         })
     return features

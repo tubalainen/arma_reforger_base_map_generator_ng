@@ -1182,7 +1182,7 @@ Bohemia moved the files and kept the GUIDs, so both spellings resolve.)
    Bridges, tunnels, roads at the water's edge and the ground under
    buildings are left as they are. A wider prefab than the suggested
    one reaches past the levelled strip.
-{self._ditch_note()}{self._stream_crossing_note()}{self._bridge_note()}{self._railways_section()}{self._powerlines_section()}{self._barriers_section()}{self._landmarks_section()}{self._place_names_section()}{self._stones_section()}{self._lights_section()}
+{self._ditch_note()}{self._stream_crossing_note()}{self._bridge_note()}{self._railways_section()}{self._powerlines_section()}{self._barriers_section()}{self._landmarks_section()}{self._place_names_section()}{self._stones_section()}{self._forest_furniture_section()}{self._lights_section()}
 ### Step 5.2: {step}
 
 {self._road_build_steps()}
@@ -1971,6 +1971,36 @@ with one of Bohemia's `PG_PowerLine_*` generators
                 f"* `forest_decor.layer` holds **{debris}** fallen logs and branch piles (base game), "
                 "each laid along the ground between its two ends. Delete the layer to remove them.")
         return "\n### Step 5.1i: Dead wood and understory (base game)\n\n" + "\n".join(lines) + "\n"
+
+    def _forest_furniture_section(self) -> str:
+        """Forest decoration phase 2: deer stands, feed racks, anthills,
+        bark-beetle traps and timber stacks. Empty when none was placed."""
+        block = self.metadata.get("forest_furniture") or {}
+        placed = {k: int(v) for k, v in (block.get("placed") or {}).items() if v}
+        if not placed:
+            if block.get("failed"):
+                return ("\n### Step 5.1j: Forest furniture (base game)\n\n"
+                        "* The forest furniture step failed: no deer stands, feed racks, "
+                        "anthills, traps or timber stacks. Regenerate to try again.\n")
+            return ""
+        names = {"deer_stand": "deer stands", "feed_rack": "feed racks",
+                 "anthill": "anthills", "beetle_trap": "bark-beetle traps",
+                 "timber_stack": "timber stacks"}
+        detail = ", ".join(f"{v} {names.get(k, k)}" for k, v in placed.items())
+        stats = block.get("stats") or {}
+        osm = int(stats.get("deer_stand_osm_placed") or 0)
+        lines = [
+            f"* `forest_furniture.layer` holds {detail} (base game, "
+            f"{int(block.get('object_count') or 0)} entities). Deer stands stand in the "
+            "forest edge facing open land"
+            + (f" ({osm} of them from OpenStreetMap hunting stands)" if osm else "")
+            + "; feed racks near them beside a forest track; anthills in coniferous "
+            "forest; bark-beetle traps beside forest tracks in spruce forest; timber "
+            "stacks of wood-pile pieces at the dead ends and junctions of forest tracks. "
+            "No tree or stone stands on any of them. A deer stand is a building: "
+            "rebuild the navmesh after moving one.",
+        ]
+        return "\n### Step 5.1j: Forest furniture (base game)\n\n" + "\n".join(lines) + "\n"
 
     def _rail_track_note(self, track: dict, ruins: int = 0) -> str:
         """#355 step 2: what was laid of Rail Enfusion Redux track, or why
