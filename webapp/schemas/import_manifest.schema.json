@@ -757,6 +757,7 @@
         "unknown_land_types": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
         "blockig_polygons_on_map": { "type": "integer", "minimum": 0 },
         "failed": { "type": "boolean" },
+        "clusters_ground_follow_failed": { "type": "integer", "minimum": 0 },
         "blockig_mark": {
           "type": "object",
           "required": ["status", "used"],

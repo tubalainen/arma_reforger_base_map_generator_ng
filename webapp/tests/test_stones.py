@@ -934,3 +934,30 @@ class TestTheGeneratorLaysClustersOnTheGround:
             tilt_off.append(np.degrees(np.arccos(np.clip(up @ n, -1, 1))))
         # Rounded angles in the layer and a normal over 2 m, not the stone's reach.
         assert max(tilt_off) <= STONE_CLUSTER_LEAN_DEG * np.sqrt(2) + 1.0
+
+    def test_a_failing_ground_follow_keeps_the_stones_layer(self, tmp_path, monkeypatch, caplog):
+        from config.stones import STONE_GROUND_FOLLOW_PREFABS
+        from tests.test_forest_planter import _collection, _generate, _poly, _ring
+
+        def boom(stones, heights):
+            raise ValueError("bad heights sample")
+
+        monkeypatch.setattr(st, "follow_ground", boom)
+        land_use = _collection(_poly(_ring(1.4, 1.4, 1.8, 1.8), type="bare_rock"))
+        with caplog.at_level("WARNING"):
+            gen, layers = _generate(tmp_path, obstacles=False, land_use=land_use)
+        summary = gen.stone_summary()
+        assert not summary["failed"] and "stones" in layers
+        assert summary["stone_count"] > 0
+        rows = re.findall(r'Granite/(\w+)\.et" \{', layers["stones"])
+        assert len(rows) == summary["stone_count"]
+        clusters = sum(name in STONE_GROUND_FOLLOW_PREFABS for name in rows)
+        assert clusters > 0 and summary["clusters_ground_follow_failed"] == clusters
+        assert "not laid along the ground" in caplog.text
+
+    def test_a_working_ground_follow_counts_no_failure(self, tmp_path):
+        from tests.test_forest_planter import _collection, _generate, _poly, _ring
+
+        land_use = _collection(_poly(_ring(1.4, 1.4, 1.8, 1.8), type="bare_rock"))
+        gen, _layers = _generate(tmp_path, obstacles=False, land_use=land_use)
+        assert gen.stone_summary()["clusters_ground_follow_failed"] == 0
