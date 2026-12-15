@@ -25,6 +25,7 @@ only editor randomisation.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Optional
 
 from config.forest_trees import TreeKind
 from config.forests import _FG
@@ -72,6 +73,13 @@ class LyingTree:
     end_min: float
     end_max: float
     bottom: float
+    # Steepest lay along the long axis this prefab is given, or None. G2
+    # (2026-12-15, ESOK2, Workbench 1.9.0.42): the spruce fallen trees under
+    # a generator come out tilted by TWICE the written pitch, about their -Z
+    # end (59 measured, residual <= 0.34 m); the pine ones, whose lay is a
+    # roll, land as written. Until that is understood the spruce lies only
+    # where a doubled pitch keeps the far end within FALLEN_TREE_GROUND_TOLERANCE_M.
+    max_pitch_deg: Optional[float] = None
 
 
 _T = "Prefabs/Vegetation/Tree/"
@@ -170,16 +178,22 @@ _PINUS_FALLEN_2D = TreeKind("9A7562AC1676F2F3", _T + "t_pinus_sylvestris/T_Pinus
 _PINUS_FALLEN_3D = TreeKind("0E9309390E836F40", _T + "t_pinus_sylvestris/T_Pinus_sylvestris_02_3d_fallen.et",
                             0.0, 0.85, 1.05)
 
+# 22.3 m x sin(0.38 deg) = 0.15 m: the far end's error once the pitch doubles.
+_PICEA_MAX_PITCH_DEG = 0.38
+
 FALLEN_TREE_KINDS: dict[str, tuple[LyingTree, ...]] = {
     CONIFEROUS: (
-        LyingTree(_w(_PICEA_FALLEN, 25), "z", -11.009, 11.324, -0.974),
-        LyingTree(_w(_PICEA_FALLEN_MOSSY, 25), "z", -11.009, 11.324, -0.974),
+        LyingTree(_w(_PICEA_FALLEN, 25), "z", -11.009, 11.324, -0.974, _PICEA_MAX_PITCH_DEG),
+        LyingTree(_w(_PICEA_FALLEN_MOSSY, 25), "z", -11.009, 11.324, -0.974, _PICEA_MAX_PITCH_DEG),
         LyingTree(_w(_PINUS_FALLEN_2D, 25), "x", -7.652, 7.533, -0.261),
         LyingTree(_w(_PINUS_FALLEN_3D, 25), "x", -12.629, 13.128, -0.689),
     ),
+    # Spruce where the ground is level enough (see LyingTree), pine elsewhere.
     MIXED: (
-        LyingTree(_w(_PICEA_FALLEN, 50), "z", -11.009, 11.324, -0.974),
-        LyingTree(_w(_PICEA_FALLEN_MOSSY, 50), "z", -11.009, 11.324, -0.974),
+        LyingTree(_w(_PICEA_FALLEN, 30), "z", -11.009, 11.324, -0.974, _PICEA_MAX_PITCH_DEG),
+        LyingTree(_w(_PICEA_FALLEN_MOSSY, 30), "z", -11.009, 11.324, -0.974, _PICEA_MAX_PITCH_DEG),
+        LyingTree(_w(_PINUS_FALLEN_2D, 20), "x", -7.652, 7.533, -0.261),
+        LyingTree(_w(_PINUS_FALLEN_3D, 20), "x", -12.629, 13.128, -0.689),
     ),
     DECIDUOUS: (),
 }

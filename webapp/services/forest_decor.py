@@ -591,8 +591,20 @@ def decorate_forest(
             w = np.array([k.kind.weight for k in lying])
             k = lying[int(rng.choice(len(lying), p=w / w.sum()))]
             scale = rng.uniform(k.kind.scale_min, k.kind.scale_max)
-            laid = lay_on_ground(float(x[0]), float(z[0]), rng.uniform(0, 360), k.long_axis,
+            bearing = rng.uniform(0, 360)
+            laid = lay_on_ground(float(x[0]), float(z[0]), bearing, k.long_axis,
                                  k.end_min, k.end_max, scale, heights)
+            if laid is not None and k.max_pitch_deg is not None and abs(laid.pitch) > k.max_pitch_deg:
+                # Too steep for this prefab (see LyingTree): one without the
+                # limit, on the same spot and bearing, if the forest has one.
+                free = [j for j in lying if j.max_pitch_deg is None]
+                laid = None
+                if free:
+                    wf = np.array([j.kind.weight for j in free])
+                    k = free[int(rng.choice(len(free), p=wf / wf.sum()))]
+                    scale = rng.uniform(k.kind.scale_min, k.kind.scale_max)
+                    laid = lay_on_ground(float(x[0]), float(z[0]), bearing, k.long_axis,
+                                         k.end_min, k.end_max, scale, heights)
             if laid is None or laid.worst > FALLEN_TREE_GROUND_TOLERANCE_M or not _ends_ok(laid, area, keep_off):
                 out.dropped_off_ground += 1
                 continue

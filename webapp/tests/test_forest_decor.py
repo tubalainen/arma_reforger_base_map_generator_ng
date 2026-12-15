@@ -317,6 +317,19 @@ class TestFallenTrees:
         lying = _of(done, "fallen")
         assert (np.abs(done.trees.z[lying] - 400) < FALLEN_TREE_ROAD_M).sum() == 0
 
+    @pytest.mark.parametrize("generator", [CONIFEROUS, MIXED])
+    def test_the_spruce_lies_only_where_it_is_level(self, monkeypatch, generator):
+        """G2: the engine doubles a fallen spruce's pitch (see LyingTree)."""
+        monkeypatch.setattr(fd, "FALLEN_TREES_PER_HA", 3.0)
+        _, flat = _decorate(generator, heights=_ground(kind="flat"))
+        assert _of(flat, "picea_abies_3d_fallen").sum() > 0                   # control
+        _, hilly = _decorate(generator, heights=_ground(kind="plane"))      # ~1.8 deg slope
+        spruce = _of(hilly, "picea_abies_3d_fallen")
+        pine = _of(hilly, "_fallen") & ~spruce
+        assert pine.sum() > 0
+        assert np.abs(hilly.trees.pitch[spruce]).max(initial=0.0) <= 0.38
+        assert spruce.sum() < _of(flat, "picea_abies_3d_fallen").sum()
+
     def test_none_in_birch_forest(self, monkeypatch):
         monkeypatch.setattr(fd, "FALLEN_TREES_PER_HA", 3.0)
         _, done = _decorate(DECIDUOUS)
