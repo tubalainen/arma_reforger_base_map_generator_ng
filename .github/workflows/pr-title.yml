@@ -1,0 +1,29 @@
+name: PR title
+
+# The PR is squash-merged and its title becomes the commit on main, so the
+# title must be a Conventional Commit (baseline kit workflow rules, #520).
+on:
+  pull_request:
+    # "edited" re-runs the check when the title changes.
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  conventional-title:
+    name: Conventional Commit title
+    # The kit's runner pattern. CI_RUNNER stays UNSET here: this repo is public,
+    # and a fork's PR must never reach a self-hosted lab runner (#521).
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - name: PR title is a Conventional Commit
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if ! printf '%s' "$TITLE" | grep -Eq '^(feat|fix|docs|refactor|test|chore|ci|perf)(\([a-z0-9._-]+\))?!?: .{1,72}$'; then
+            echo "::error::PR title is not a Conventional Commit: $TITLE"
+            echo "Expected: <type>(<scope>)?: <summary>, type one of feat fix docs refactor test chore ci perf, summary at most 72 characters."
+            exit 1
+          fi
+          echo "OK: $TITLE"
