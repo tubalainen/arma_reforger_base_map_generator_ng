@@ -3799,7 +3799,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             return None
         from config.stones import STONE_CLASS_CODES, STONE_MAX_OBJECTS, STONE_PAINT_ORDER
         from services.stones import (
-            budget, build_class_raster, collect_land, concat_stones, drop_on_clear_ground,
+            budget, build_class_raster, collect_land, concat_stones, drop_on_clear_ground, follow_ground,
             inside_terrain,
             local_geometry_fn, raster_cell, render_stones, resample_vertex_mask,
             scatter, space_out, stone_seed,
@@ -3847,6 +3847,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
                 stones, self._clear_ground, water_ids, keep_off=self._water_beds(),
                 group_ids=frozenset(self._landmark_stone_ids),
             )
+            # Clusters lie along the ground (#529).
+            heights, _ = self._built_ground()
+            if heights is not None:
+                stones = follow_ground(stones, heights)
         except Exception:  # noqa: BLE001 - a map without stones is still a map
             logger.warning("Stones were not scattered", exc_info=True)
             self.stones_failed = True
