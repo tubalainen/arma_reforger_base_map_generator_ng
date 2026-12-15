@@ -65,7 +65,8 @@ def tower_prefab(height_tag) -> str:
 
 
 def landmark_kind(props: dict, forest_furniture: bool = True) -> tuple[Optional[str], str]:
-    """``(kind, reason)``: ``kind`` is "tower", "stone" or None (left out,
+    """``(kind, reason)``: ``kind`` is "tower", "stone", "spring",
+    "control_tower" or None (left out,
     and ``reason`` says why). An ``amenity=hunting_stand`` is
     services.forest_furniture's deer stand while that pass is on; with it
     off, the point is judged as before (a ``man_made=tower`` stays a tower)."""
