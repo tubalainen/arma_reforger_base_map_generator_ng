@@ -552,6 +552,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         self.stone_dropped_clear_ground: int = 0
         self.stone_unknown_types: dict[str, int] = {}
         self.stones_failed: bool = False
+        self.clusters_ground_follow_failed: int = 0
         self.rock_group_stats: dict = {}
         self.trees_kept_off_stones: int = 0
         self._water_layer_ids: set = set()
@@ -3799,7 +3800,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             return None
         from config.stones import STONE_CLASS_CODES, STONE_MAX_OBJECTS, STONE_PAINT_ORDER
         from services.stones import (
-            budget, build_class_raster, collect_land, concat_stones, drop_on_clear_ground,
+            budget, build_class_raster, collect_land, concat_stones, drop_on_clear_ground, follow_ground,
             inside_terrain,
             local_geometry_fn, raster_cell, render_stones, resample_vertex_mask,
             scatter, space_out, stone_seed,
@@ -3847,6 +3848,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
                 stones, self._clear_ground, water_ids, keep_off=self._water_beds(),
                 group_ids=frozenset(self._landmark_stone_ids),
             )
+            stones = self._clusters_follow_ground(stones, follow_ground)
         except Exception:  # noqa: BLE001 - a map without stones is still a map
             logger.warning("Stones were not scattered", exc_info=True)
             self.stones_failed = True
@@ -3873,6 +3875,24 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         ]
         return "\n".join(header + render_stones(stones, names)) + "\n"
 
+    def _clusters_follow_ground(self, stones, follow_ground):
+        """Clusters lie along the ground (#529). On its own guard: if it
+        fails, the stones stay as scattered (clusters leaned about the
+        level, as before #529) and ``clusters_ground_follow_failed`` counts
+        the clusters left so; the layer is still written."""
+        from config.stones import STONE_GROUND_FOLLOW_PREFABS
+
+        try:
+            heights, _ = self._built_ground()
+            if heights is None:
+                return stones
+            return follow_ground(stones, heights)
+        except Exception:  # noqa: BLE001 - leaned clusters beat no stones
+            logger.warning("Clusters were not laid along the ground (#529)", exc_info=True)
+            self.clusters_ground_follow_failed = int(
+                np.isin(stones.prefab, list(STONE_GROUND_FOLLOW_PREFABS)).sum())
+            return stones
+
     def _reset_stone_state_counts(self) -> None:
         self.stones = None
         self.stone_counts = {}
@@ -3882,6 +3902,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         self.stone_dropped_clear_ground = 0
         self.stone_unknown_types = {}
         self.stones_failed = False
+        self.clusters_ground_follow_failed = 0
         self.rock_group_stats = {}
         self.__dict__.pop("_large_stones_cache", None)
 
@@ -4003,6 +4024,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             "bare_rock_polygons_on_map": len(self.bare_rock_polygons),
             "rock_groups": dict(self.rock_group_stats),
             "failed": bool(self.stones_failed),
+            "clusters_ground_follow_failed": int(self.clusters_ground_follow_failed),
         }
 
     def _keep_trees_off_stones(self, trees):

@@ -287,6 +287,23 @@ STONE_TREE_CLEARANCE_M = 0.0
 # Upright rocks lean at most this much; single stones are turned every way.
 STONE_UPRIGHT_TILT_DEG = 8.0
 
+# Clusters (#529): a Granite_*Cluster_* prefab is one rigid piece of several
+# low stones spread over 3-7 m, only 0.2-0.7 m high. Leaned by up to 8 deg
+# about the level, one side rose off a sloping ground. On FLODA (24x24 traces
+# under each of 100 random clusters' boxes, v1.44.1, lift computed against
+# FLODA's own heights, #528/#530): 39 had a
+# member stone more than 5 cm above the terrain, 10 more than 0.2 m, up to
+# 0.82 m (single stones: 0 of 100). Lying along the ground, as below, the same
+# clusters measured in Workbench 3 of 100, none above 0.2 m, at most 0.08 m.
+# So a cluster's up axis is the terrain normal, averaged over its own reach,
+# and it leans at most STONE_CLUSTER_LEAN_DEG off that.
+STONE_GROUND_FOLLOW_PREFABS = frozenset(
+    name for name in STONE_PREFABS if "Cluster" in name
+)
+STONE_CLUSTER_LEAN_DEG = 2.0
+# The normal is taken over at least this span (metres) either side.
+STONE_GROUND_NORMAL_MIN_M = 1.0
+
 # Above this many stones on one map the Blockig mark zones are thinned first,
 # then every class by one factor, and the run says so (owner, 2026-12-13).
 STONE_MAX_OBJECTS = 250_000

@@ -819,3 +819,145 @@ class TestBigLakeIsNotValidatedWhole:
         assert out.geom_type == "Polygon" and len(out.interiors) == 2
         assert st.drop_rings_outside(part_out, (0, 0, 100, 100)) is None
         assert st.drop_rings_outside(box(0, 0, 1, 1), (0, 0, 100, 100)).equals(box(0, 0, 1, 1))
+
+
+# --------------------------------------------------------------------------- clusters lie along the ground (#529)
+
+
+def _axes(pitch, yaw, roll):
+    """(right, up, forward) of Enfusion ``angles`` in degrees: yaw about Y,
+    pitch about the turned X (positive lifts +Z), roll about the turned Z
+    (positive dips +X); see forest_decor.axes_to_angles."""
+    p, y, r = np.radians([pitch, yaw, roll])
+    f0 = np.array([np.sin(y), 0.0, np.cos(y)])
+    r0 = np.array([np.cos(y), 0.0, -np.sin(y)])
+    u0 = np.array([0.0, 1.0, 0.0])
+    fwd = np.cos(p) * f0 + np.sin(p) * u0
+    up1 = np.cos(p) * u0 - np.sin(p) * f0
+    right = np.cos(r) * r0 - np.sin(r) * up1
+    up = np.cos(r) * up1 + np.sin(r) * r0
+    return right, up, fwd
+
+
+class _Plane:
+    """A TerrainHeights stand-in: a plane rising ``deg`` towards +x."""
+
+    def __init__(self, deg):
+        self.k = np.tan(np.radians(deg))
+
+    def at(self, x, z):
+        return 10.0 + self.k * np.asarray(x, dtype=np.float64) + 0.0 * np.asarray(z)
+
+
+def _one(prefab, pitch, yaw, roll, scale=1.0, x=50.0, z=50.0):
+    return st.Stones(np.array([prefab]), np.array([1], dtype=np.uint8), np.array([x]),
+                     np.array([0.0]), np.array([z]), np.array([pitch]), np.array([yaw]),
+                     np.array([roll]), np.array([scale]))
+
+
+def _lift(stones, ground, k=0):
+    """How far the highest corner and edge midpoint of the stone's footprint
+    (its reach, at y 0 in the stone's own frame) rises above the ground."""
+    right, _up, fwd = _axes(stones.pitch[k], stones.yaw[k], stones.roll[k])
+    r = stones.radius()[k]
+    worst = -np.inf
+    for a in np.linspace(0, 2 * np.pi, 16, endpoint=False):
+        off = r * (np.cos(a) * right + np.sin(a) * fwd)
+        px, py, pz = stones.x[k] + off[0], ground.at(stones.x[k], stones.z[k]) + off[1], stones.z[k] + off[2]
+        worst = max(worst, py - float(ground.at(px, pz)))
+    return worst
+
+
+class TestClustersFollowTheGround:
+    from config.stones import STONE_CLUSTER_LEAN_DEG as LEAN, STONE_UPRIGHT_TILT_DEG as TILT
+
+    @pytest.mark.parametrize("slope", [0.0, 8.0, 15.0, 25.0])
+    @pytest.mark.parametrize("yaw", [0.0, 37.0, 90.0, -135.0])
+    def test_a_cluster_drawn_with_the_full_lean_stays_on_the_ground(self, slope, yaw):
+        ground = _Plane(slope)
+        drawn = _one("Granite_Cluster_02", self.TILT, yaw, -self.TILT)
+        # Control: as drawn, the cluster's rim leaves the ground (#528 measured up to 0.68 m).
+        assert _lift(drawn, ground) > 0.12
+        laid = st.follow_ground(drawn, ground)
+        r = laid.radius()[0]
+        # Tilted by at most LEAN about each axis off the slope; measured
+        # straight up, the rim's height over a slope is its distance / cos.
+        allowed = 1e-6 + r * np.sin(np.radians(self.LEAN * np.sqrt(2))) / np.cos(np.radians(slope))
+        assert _lift(laid, ground) <= allowed <= 0.2
+        _right, up, _fwd = _axes(laid.pitch[0], laid.yaw[0], laid.roll[0])
+        normal = np.array([-np.tan(np.radians(slope)), 1.0, 0.0])
+        normal /= np.linalg.norm(normal)
+        assert np.degrees(np.arccos(np.clip(up @ normal, -1, 1))) <= self.LEAN * np.sqrt(2) + 1e-6
+
+    def test_it_keeps_the_bearing_the_position_and_single_stones(self):
+        ground = _Plane(12.0)
+        both = st.concat_stones(_one("Granite_Cluster_03", 0.0, 70.0, 0.0),
+                                _one("GraniteStone_01", 61.0, 70.0, -120.0, x=80.0))
+        laid = st.follow_ground(both, ground)
+        np.testing.assert_array_equal(laid.x, both.x)
+        np.testing.assert_array_equal(laid.z, both.z)
+        np.testing.assert_array_equal(laid.y, both.y)
+        assert (laid.pitch[1], laid.yaw[1], laid.roll[1]) == (61.0, 70.0, -120.0)
+        _r, _u, fwd = _axes(laid.pitch[0], laid.yaw[0], laid.roll[0])
+        assert abs(np.degrees(np.arctan2(fwd[0], fwd[2])) - 70.0) < 1e-6
+
+    def test_off_the_terrain_it_keeps_the_scaled_lean(self):
+        class _Nan:
+            def at(self, x, z):
+                return np.full(np.shape(np.asarray(x, dtype=float)), np.nan)
+
+        laid = st.follow_ground(_one("Granite_ForestCluster_02", 8.0, 10.0, -4.0), _Nan())
+        assert laid.pitch[0] == pytest.approx(8.0 * self.LEAN / self.TILT)
+        assert laid.roll[0] == pytest.approx(-4.0 * self.LEAN / self.TILT)
+
+
+class TestTheGeneratorLaysClustersOnTheGround:
+    def test_every_cluster_in_the_layer_lies_along_the_terrain(self, tmp_path):
+        from config.stones import STONE_CLUSTER_LEAN_DEG, STONE_GROUND_FOLLOW_PREFABS
+        from tests.test_forest_planter import _collection, _generate, _poly, _ring
+
+        land_use = _collection(_poly(_ring(1.4, 1.4, 1.8, 1.8), type="bare_rock"))
+        gen, layers = _generate(tmp_path, obstacles=False, land_use=land_use)
+        ground, _ = gen._built_ground()
+        rows = re.findall(r'Granite/(\w+)\.et" \{\n coords (\S+) \S+ (\S+)\n angles (\S+) (\S+) (\S+)',
+                          layers["stones"])
+        clusters = [r for r in rows if r[0] in STONE_GROUND_FOLLOW_PREFABS]
+        assert len(clusters) > 20, "populated control: the forest scatters clusters"
+        tilt_off = []
+        for _name, x, z, pitch, yaw, roll in clusters:
+            x, z = float(x), float(z)
+            _r, up, _f = _axes(float(pitch), float(yaw), float(roll))
+            d = 2.0
+            n = np.array([-(ground.at(x + d, z) - ground.at(x - d, z)) / (2 * d), 1.0,
+                          -(ground.at(x, z + d) - ground.at(x, z - d)) / (2 * d)])
+            n /= np.linalg.norm(n)
+            tilt_off.append(np.degrees(np.arccos(np.clip(up @ n, -1, 1))))
+        # Rounded angles in the layer and a normal over 2 m, not the stone's reach.
+        assert max(tilt_off) <= STONE_CLUSTER_LEAN_DEG * np.sqrt(2) + 1.0
+
+    def test_a_failing_ground_follow_keeps_the_stones_layer(self, tmp_path, monkeypatch, caplog):
+        from config.stones import STONE_GROUND_FOLLOW_PREFABS
+        from tests.test_forest_planter import _collection, _generate, _poly, _ring
+
+        def boom(stones, heights):
+            raise ValueError("bad heights sample")
+
+        monkeypatch.setattr(st, "follow_ground", boom)
+        land_use = _collection(_poly(_ring(1.4, 1.4, 1.8, 1.8), type="bare_rock"))
+        with caplog.at_level("WARNING"):
+            gen, layers = _generate(tmp_path, obstacles=False, land_use=land_use)
+        summary = gen.stone_summary()
+        assert not summary["failed"] and "stones" in layers
+        assert summary["stone_count"] > 0
+        rows = re.findall(r'Granite/(\w+)\.et" \{', layers["stones"])
+        assert len(rows) == summary["stone_count"]
+        clusters = sum(name in STONE_GROUND_FOLLOW_PREFABS for name in rows)
+        assert clusters > 0 and summary["clusters_ground_follow_failed"] == clusters
+        assert "not laid along the ground" in caplog.text
+
+    def test_a_working_ground_follow_counts_no_failure(self, tmp_path):
+        from tests.test_forest_planter import _collection, _generate, _poly, _ring
+
+        land_use = _collection(_poly(_ring(1.4, 1.4, 1.8, 1.8), type="bare_rock"))
+        gen, _layers = _generate(tmp_path, obstacles=False, land_use=land_use)
+        assert gen.stone_summary()["clusters_ground_follow_failed"] == 0

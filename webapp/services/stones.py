@@ -33,6 +33,9 @@ import numpy as np
 from config.stones import (
     STONE_CLASS_CODES,
     STONE_CLEARANCE_M,
+    STONE_CLUSTER_LEAN_DEG,
+    STONE_GROUND_FOLLOW_PREFABS,
+    STONE_GROUND_NORMAL_MIN_M,
     STONE_MAX_OBJECTS,
     STONE_MIN_SPACING_M,
     STONE_PREFABS,
@@ -331,6 +334,61 @@ def scatter(
         & (stones.x <= raster.width_m - inset_m) & (stones.z <= raster.depth_m - inset_m)
     )
     return stones.take(inside)
+
+
+def follow_ground(stones: Stones, heights) -> Stones:
+    """The clusters (STONE_GROUND_FOLLOW_PREFABS) turned to lie along the
+    ground (#529); every other stone as it was. ``heights`` is a
+    forest_planter.TerrainHeights.
+
+    A cluster's up axis becomes the terrain normal over its own reach on the
+    ground; its compass bearing is kept, and the lean it was drawn with
+    (within STONE_UPRIGHT_TILT_DEG) is scaled down to STONE_CLUSTER_LEAN_DEG
+    and applied in the ground's frame. Nothing is drawn, so the positions and the random stream
+    are those of the scatter. Off the terrain the cluster keeps the scaled
+    lean about the level. (A pitched forward axis moves the written yaw a
+    little; the bearing is kept before the lean.)
+
+    Angles follow forest_decor.axes_to_angles (measured in Workbench): yaw
+    about Y, then pitch about the turned X (positive lifts +Z), then roll
+    about the turned Z (positive dips +X).
+    """
+    follow = np.isin(stones.prefab, list(STONE_GROUND_FOLLOW_PREFABS))
+    if not follow.any():
+        return stones
+    i = np.flatnonzero(follow)
+    x, z = stones.x[i], stones.z[i]
+    d = np.maximum(stones.radius()[i], STONE_GROUND_NORMAL_MIN_M)
+    gx = (heights.at(x + d, z) - heights.at(x - d, z)) / (2.0 * d)
+    gz = (heights.at(x, z + d) - heights.at(x, z - d)) / (2.0 * d)
+    level = ~(np.isfinite(gx) & np.isfinite(gz))
+    gx = np.where(level, 0.0, gx)
+    gz = np.where(level, 0.0, gz)
+    up = np.stack([-gx, np.ones_like(gx), -gz], axis=1)
+    up /= np.linalg.norm(up, axis=1, keepdims=True)
+    # The ground's own frame, keeping the compass bearing of local +Z.
+    yaw = np.radians(stones.yaw[i])
+    sy, cy = np.sin(yaw), np.cos(yaw)
+    fwd = np.stack([sy, -(up[:, 0] * sy + up[:, 2] * cy) / up[:, 1], cy], axis=1)
+    fwd /= np.linalg.norm(fwd, axis=1, keepdims=True)
+    right = np.cross(up, fwd)
+    # Then the drawn lean, scaled down, in that frame: pitch about its X
+    # (lifts +Z), roll about the turned Z (dips +X).
+    shrink = STONE_CLUSTER_LEAN_DEG / STONE_UPRIGHT_TILT_DEG
+    lp = np.radians(stones.pitch[i] * shrink)[:, None]
+    lr = np.radians(stones.roll[i] * shrink)[:, None]
+    fwd1 = np.cos(lp) * fwd + np.sin(lp) * up
+    up1 = np.cos(lp) * up - np.sin(lp) * fwd
+    right1 = np.cos(lr) * right - np.sin(lr) * up1
+    up2 = np.cos(lr) * up1 + np.sin(lr) * right
+    pitch = stones.pitch.copy()
+    roll = stones.roll.copy()
+    new_yaw = stones.yaw.copy()
+    pitch[i] = np.degrees(np.arcsin(np.clip(fwd1[:, 1], -1.0, 1.0)))
+    new_yaw[i] = np.degrees(np.arctan2(fwd1[:, 0], fwd1[:, 2]))
+    roll[i] = np.degrees(np.arctan2(-right1[:, 1], up2[:, 1]))
+    return Stones(stones.prefab, stones.cls, stones.x, stones.y, stones.z,
+                  pitch, new_yaw, roll, stones.scale)
 
 
 def drop_on_clear_ground(stones: Stones, clear: Sequence, water_ids: set,
