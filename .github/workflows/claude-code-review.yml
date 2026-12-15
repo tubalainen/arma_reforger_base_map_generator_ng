@@ -13,7 +13,9 @@ on:
 jobs:
   claude-review:
     if: github.event.pull_request.user.login == 'tubalainen'
-    runs-on: ubuntu-latest
+    # The kit's runner pattern. CI_RUNNER stays UNSET here: this repo is public,
+    # and a fork's PR must never reach a self-hosted lab runner (#521).
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       contents: read
       pull-requests: read

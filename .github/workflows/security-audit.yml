@@ -34,7 +34,9 @@ concurrency:
 jobs:
   python-dependencies:
     name: Python CVEs
-    runs-on: ubuntu-latest
+    # The kit's runner pattern. CI_RUNNER stays UNSET here: this repo is public,
+    # and a fork's PR must never reach a self-hosted lab runner (#521).
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -83,7 +85,9 @@ jobs:
     # already builds the image on every PR, which is what catches a broken
     # build; this catches a vulnerable published one.
     if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
+    # The kit's runner pattern. CI_RUNNER stays UNSET here: this repo is public,
+    # and a fork's PR must never reach a self-hosted lab runner (#521).
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       contents: read
       packages: read
@@ -155,7 +159,9 @@ jobs:
 
   actions-audit:
     name: Workflow and action audit
-    runs-on: ubuntu-latest
+    # The kit's runner pattern. CI_RUNNER stays UNSET here: this repo is public,
+    # and a fork's PR must never reach a self-hosted lab runner (#521).
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       contents: read
       security-events: write
@@ -226,7 +232,9 @@ jobs:
     # Only the scheduled run files an issue; a pull request already shows its
     # own red checks.
     if: always() && github.event_name == 'schedule'
-    runs-on: ubuntu-latest
+    # The kit's runner pattern. CI_RUNNER stays UNSET here: this repo is public,
+    # and a fork's PR must never reach a self-hosted lab runner (#521).
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions:
       contents: read
       issues: write
