@@ -370,6 +370,26 @@ def test_manifest_block():
     assert block["detected"] and block["layer"] == "forest_furniture.layer"
 
 
+def test_manifest_block_validates_against_the_schema():
+    import json
+    from pathlib import Path
+
+    from services.import_manifest import _forest_furniture
+    from tests.test_import_manifest import _validate
+
+    schema = json.loads((Path(__file__).resolve().parents[1] / "schemas" /
+                         "import_manifest.schema.json").read_text(encoding="utf-8"))
+    sub = schema["properties"]["forest_furniture"]
+    block = _forest_furniture({
+        "enabled": True, "placed": {"deer_stand": 2, "timber_stack": 1},
+        "by_prefab": {"DeerStand_01": 2, "WoodPile_01_A": 3}, "object_count": 5,
+        "stats": {"forest_ha": 120.5, "timber_stack_sites": {"wet": 2}}, "failed": False})
+    assert block["detected"] is True
+    assert _validate(json.loads(json.dumps(block)), sub, root=schema) == []
+    assert _validate(_forest_furniture(None), sub, root=schema) == []
+    assert _validate({**block, "bogus": 1}, sub, root=schema) != []    # the schema does bite
+
+
 # --------------------------------------------------------------------------- the generator
 
 
