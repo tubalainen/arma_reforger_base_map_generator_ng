@@ -15,8 +15,10 @@ updates:
       default-days: 7
     open-pull-requests-limit: 5
     labels: [dependencies]
+    # Conventional titles pass the PR-title check (#520): chore(deps): Bump ...
     commit-message:
-      prefix: deps
+      prefix: chore
+      include: scope
 
   - package-ecosystem: github-actions
     directory: /
@@ -43,4 +45,5 @@ updates:
     open-pull-requests-limit: 3
     labels: [dependencies]
     commit-message:
-      prefix: docker
+      prefix: chore
+      include: scope
