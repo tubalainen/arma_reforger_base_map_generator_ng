@@ -767,6 +767,29 @@
         }
       }
     },
+    "forest_decor": {
+      "description": "Dead wood and understory in the planted forests (forest decoration plan, phase 1; base game). Stumps, standing dead, fallen whole trees, hazel and raspberry go under the forest generators in vegetation.layer and are counted in the trees' tree_count (tree_objects); logs and branch piles are top-level GenericEntity objects in layer (absolute Y, not RELATIVE_Y), debris_count of them. by_prefab counts every object added by prefab file name; placed counts them by what placed them. detected is false when nothing was added.",
+      "type": "object",
+      "required": ["detected"],
+      "additionalProperties": false,
+      "properties": {
+        "detected": { "type": "boolean" },
+        "enabled": { "type": "boolean" },
+        "layer": { "type": ["string", "null"] },
+        "forests_decorated": { "type": "integer", "minimum": 0 },
+        "decorated_ha": { "type": "number", "minimum": 0 },
+        "tree_objects": { "type": "integer", "minimum": 0 },
+        "debris_count": { "type": "integer", "minimum": 0 },
+        "by_prefab": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+        "placed": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+        "thinning_patches": { "type": "integer", "minimum": 0 },
+        "trees_cut": { "type": "integer", "minimum": 0 },
+        "dropped_off_ground": { "type": "integer", "minimum": 0 },
+        "debris_factor": { "type": "number", "minimum": 0, "maximum": 1 },
+        "max_debris": { "type": "integer", "minimum": 0 },
+        "forests_failed": { "type": "integer", "minimum": 0 }
+      }
+    },
     "navmesh": {
       "description": "The AI world is in the scenario; its navmesh is built in Workbench. map_max_y is the navmesh ceiling the scenario's SCR_AIWorld already carries: the prefab's 1000 m, raised when the ground needs it.",
       "type": "object",

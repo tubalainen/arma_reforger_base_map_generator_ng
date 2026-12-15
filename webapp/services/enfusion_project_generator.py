@@ -122,6 +122,7 @@ from config.lakes import (
     validate_lake_prefab,
 )
 from services.entity_naming import EntityNamer, expected_surface
+from services.forest_decor_planting import ForestDecorPlanting
 from services.shrub_line_planting import ShrubLinePlanting
 from services.spline_cleanup import (
     CLIP_PAD_M,
@@ -231,7 +232,7 @@ def _is_open_wetland(feature: dict) -> bool:
     return (props.get("wetland") or "") in WETLAND_KEPT_OPEN
 
 
-class EnfusionProjectGenerator(ShrubLinePlanting):
+class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
     """
     Generates all Enfusion Workbench project files from map generation metadata.
 
@@ -279,6 +280,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
         blockig_polygons: Optional[list] = None,
         road_tags: Optional[dict] = None,
         rock_groups: bool = True,
+        forest_decor: bool = True,
     ):
         """
         Initialize the project generator.
@@ -376,6 +378,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
         # #369: invent low-voltage feeders to villages no line serves
         # (off by default, owner decision D5 = A).
         self.power_feeders = bool(power_feeders)
+        # Forest decoration, phase 1: dead wood and understory in the forests.
+        self.forest_decor = bool(forest_decor)
+        self._reset_forest_decor()
         self.power_result: Optional[dict] = None
         # Everything railways.layer holds from RER: pieces, portals, masts
         # and wires (#357). The dependency follows this, not the pieces.
@@ -1086,6 +1091,13 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
             layers_dir / "vegetation.layer",
             self._generate_vegetation_layer()
         )
+        # Forest decoration: forest_decor.layer exists only when a log or a
+        # branch pile is laid; they are placed with the trees.
+        decor_layer = self._generate_forest_decor_layer()
+        if decor_layer is not None:
+            files["forest_decor.layer"] = self._write_file(
+                layers_dir / "forest_decor.layer", decor_layer,
+            )
         if job and self.tree_count:
             job.add_log(
                 f"Planted {self.tree_count} trees and bushes in "
@@ -2383,6 +2395,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
             self.trees_not_planted_reason = "planting_failed"
             self.tree_count = 0
             self.tree_density_factor = 1.0
+            self._reset_forest_decor()
             for forest in pending:
                 if forest.get("record") is not None:
                     forest["record"]["tree_count"] = 0
@@ -2481,7 +2494,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
                     if index is not None and not polygon.is_empty else []
                 )
                 forest["area"] = plantable_area(polygon, near)
-                wanted += forest["recipe"].objects_per_ha * forest["area"].area / 1e4
+                wanted += ((forest["recipe"].objects_per_ha + self._decor_trees_per_ha(forest))
+                           * forest["area"].area / 1e4)
             except Exception:  # noqa: BLE001 - one bad forest must not cost the map
                 forest["area"] = None
                 self._forest_failed(forest, "area")
@@ -2491,6 +2505,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
             min(1.0, room / wanted) if wanted > 0 else 1.0
         )
 
+        self._prepare_forest_decor(pending)
         # token -> that forest's block as one string. A list of lines per
         # tree costs several times the layer's size on a large map.
         planted: dict[str, str] = {}
@@ -2507,10 +2522,12 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
                     keep_off=water_beds,
                 )
                 trees = self._keep_trees_off_stones(trees)
+                trees, recipe = self._decorate(forest, trees, heights, water_beds,
+                                               self.tree_density_factor)
                 if not len(trees):
                     continue
                 text = "\n".join(render_trees(
-                    trees, forest["recipe"], forest["origin"], TREE_ENTITY_CLASS,
+                    trees, recipe, forest["origin"], TREE_ENTITY_CLASS,
                     indent="   ",
                 ))
             except Exception:  # noqa: BLE001 - one bad forest must not cost the map

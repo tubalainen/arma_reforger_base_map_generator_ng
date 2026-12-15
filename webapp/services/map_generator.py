@@ -171,6 +171,16 @@ def note_lm_points(job, result) -> Optional[dict]:
     return result.summary()
 
 
+def forest_decor_requested(options) -> bool:
+    """Does the run dress the forests with dead wood and understory (forest
+    decoration plan, phase 1)? Sent as ``options["features"]["forest_decor"]``;
+    missing counts as yes, only an explicit ``False`` turns it off."""
+    features = options.get("features") if isinstance(options, dict) else None
+    if not isinstance(features, dict):
+        return True
+    return features.get("forest_decor", True) is not False
+
+
 def power_feeders_requested(options) -> bool:
     """Did the user tick "Low-voltage feeders to villages" (#369)? Sent as
     ``options["features"]["power_feeders"]``; off unless sent as true (owner
@@ -3137,6 +3147,7 @@ async def _run_pipeline(job: MapGenerationJob):
             power_features=osm_data.get("power"),
             power_lines=power_lines_requested(job.options),
             power_feeders=power_feeders_requested(job.options),
+            forest_decor=forest_decor_requested(job.options),
             barrier_features=osm_data.get("barriers"),
             road_bridges=heightmap_result.get("_road_bridges"),
             road_bridge_plan_stats=heightmap_result.get("_road_bridge_plan_stats"),
@@ -3161,6 +3172,8 @@ async def _run_pipeline(job: MapGenerationJob):
         note_forest_trees(job, metadata, enfusion_gen.tree_summary())
         # #422: the stones scattered by land class.
         note_stones(job, metadata, enfusion_gen.stone_summary(), blockig_meta)
+        # Forest decoration, phase 1: dead wood and understory.
+        metadata["forest_decor"] = enfusion_gen.forest_decor_summary()
         # #334: the pipes under the ditch entrances.
         note_culverts(job, metadata, enfusion_gen.culvert_summary())
         # #375: the bridge decks.

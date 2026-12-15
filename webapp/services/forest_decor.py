@@ -1,0 +1,685 @@
+"""
+Dead wood and understory in a planted forest (forest decoration plan,
+phase 1; constants in ``config/forest_decor.py``).
+
+Pure geometry and numpy, like the planter: one forest's planted trees, its
+polygon, the ground and a seed in; the same forest with its decoration out.
+The same inputs always give the same forest.
+
+What it adds, per forest type:
+
+* **Thinning patches.** A disc where part of the stand was cut: a share of
+  its live trees become stumps where they stood (so the patch keeps the
+  forest's own spacing and clear ground), with branch piles beside the
+  stumps and raspberry in the light.
+* **Scattered stumps**, **standing dead** trees and **bushes** (hazel; raspberry
+  along the edge), the recipe's own stumps and bushes counted in.
+* **Fallen logs** (``GenericEntity``) and **fallen whole trees** (``Tree``),
+  laid along the ground line between their two ends. One whose middle is
+  off that line by more than the tolerance is dropped, never floated; the
+  live trunks its length crosses are taken out.
+
+The ``Tree`` objects join the forest's own trees (written under its
+generator, y literal); the logs and branch piles go to their own layer at
+an absolute altitude (both measured, gate G1).
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Optional, Sequence
+
+import numpy as np
+
+from config.forest_decor import (
+    BRANCH_GROUND_TOLERANCE_M,
+    BRANCH_PILE_KINDS,
+    BUSHES_PER_HA,
+    DEAD_PER_HA,
+    DEAD_SPECIES,
+    DEAD_SWAP,
+    FALLEN_TREE_EDGE_M,
+    FALLEN_TREE_GROUND_TOLERANCE_M,
+    FALLEN_TREE_KINDS,
+    FALLEN_TREE_ROAD_M,
+    FALLEN_TREE_TRIES,
+    FALLEN_TREES_PER_HA,
+    HAZEL_SPECIES,
+    LOG_GROUND_TOLERANCE_M,
+    LOG_KINDS,
+    LOG_MIN_GAP_M,
+    LOG_ROLL_JITTER_DEG,
+    LOG_TREE_CLEARANCE_M,
+    LOG_TRIES,
+    LOGS_PER_HA,
+    PATCH_BRANCH_PILE_FROM_STUMP_M,
+    PATCH_BRANCH_PILES,
+    PATCH_RADIUS_M,
+    PATCH_RASPBERRIES,
+    PATCH_STUMPS,
+    PATCH_THINNING,
+    RASPBERRY_EDGE_M,
+    RASPBERRY_SHARE,
+    RASPBERRY_SPECIES,
+    STUMP_PATCH_SHARE,
+    STUMP_SPECIES,
+    STUMPS_PER_HA,
+    DebrisKind,
+)
+from config.forest_trees import TREE_MAX_TILT_DEG, TREE_MIN_SPACING_M, ForestRecipe, TreeKind
+from services.forest_planter import PlantedForest, TerrainHeights
+
+# Every log and branch pile prefab, in one order: ``Debris.kind`` indexes it.
+DEBRIS_KINDS: tuple[DebrisKind, ...] = tuple(dict.fromkeys(
+    (*LOG_KINDS, *(k for kinds in BRANCH_PILE_KINDS.values() for k in kinds))
+))
+_DEBRIS_INDEX = {k.reference: i for i, k in enumerate(DEBRIS_KINDS)}
+
+_SALT = 0x5DEAD
+
+
+@dataclass(frozen=True)
+class Debris:
+    """Logs and branch piles, as parallel arrays. ``kind`` indexes
+    ``DEBRIS_KINDS``; ``y`` is the absolute altitude of the origin."""
+
+    kind: np.ndarray
+    x: np.ndarray
+    y: np.ndarray
+    z: np.ndarray
+    pitch: np.ndarray
+    yaw: np.ndarray
+    roll: np.ndarray
+    scale: np.ndarray
+
+    def __len__(self) -> int:
+        return int(self.x.size)
+
+    def take(self, keep) -> "Debris":
+        return Debris(*(getattr(self, f)[keep] for f in _FIELDS))
+
+
+_FIELDS = ("kind", "x", "y", "z", "pitch", "yaw", "roll", "scale")
+EMPTY_DEBRIS = Debris(np.zeros(0, dtype=np.int64), *(np.zeros(0),) * 7)
+
+
+def concat_debris(parts: Sequence[Debris]) -> Debris:
+    parts = [p for p in parts if len(p)]
+    if not parts:
+        return EMPTY_DEBRIS
+    return Debris(*(np.concatenate([getattr(p, f) for p in parts]) for f in _FIELDS))
+
+
+@dataclass
+class DecoratedForest:
+    """One forest with its decoration. ``trees`` holds the planted trees
+    (some thinned or swapped) and the decor ``Tree`` objects, ``kind``
+    indexing ``recipe.species``."""
+
+    trees: PlantedForest
+    recipe: ForestRecipe
+    debris: Debris
+    counts: dict = field(default_factory=dict)   # what was placed, by role
+    by_prefab: dict = field(default_factory=dict)  # decor objects written, by prefab
+    patches: int = 0
+    dropped_off_ground: int = 0                  # logs and fallen trees not laid
+    trees_cut: int = 0                           # live trees made stumps or cleared
+
+
+# --- Orientation --------------------------------------------------------------
+
+
+def axes_to_angles(right: np.ndarray, up: np.ndarray, forward: np.ndarray) -> tuple[float, float, float]:
+    """Enfusion ``angles`` (x, y, z in degrees, as a layer writes them) of the
+    rotation whose local X, Y and Z axes point along ``right``, ``up`` and
+    ``forward`` (world x east, y up, z north).
+
+    Measured with a probe plugin (Workbench 1.9.0.42, 2026-12-15, seven
+    angle triples on a log, world transform read back): the rotation is yaw
+    (about Y, the compass bearing of local +Z), then pitch (about the turned
+    X; positive lifts +Z), then roll (about the turned Z; positive dips +X).
+    So forward.y = sin(pitch), and right.y : up.y = -sin(roll) : cos(roll).
+    """
+    fx, fy, fz = (float(v) for v in forward)
+    yaw = math.degrees(math.atan2(fx, fz))
+    pitch = math.degrees(math.asin(max(-1.0, min(1.0, fy))))
+    roll = math.degrees(math.atan2(-float(right[1]), float(up[1])))
+    return pitch, yaw, roll
+
+
+def _normal(heights: TerrainHeights, x: float, z: float, d: float = 1.0) -> np.ndarray:
+    hx = heights.at(np.array([x + d, x - d]), np.array([z, z]))
+    hz = heights.at(np.array([x, x]), np.array([z + d, z - d]))
+    n = np.array([-(hx[0] - hx[1]) / (2 * d), 1.0, -(hz[0] - hz[1]) / (2 * d)])
+    return n / np.linalg.norm(n)
+
+
+@dataclass(frozen=True)
+class Laid:
+    x: float
+    y: float
+    z: float
+    pitch: float
+    yaw: float
+    roll: float
+    worst: float           # largest |ground - bottom line| along the length
+    ends: tuple            # the two end points (x, z)
+
+
+def lay_on_ground(
+    x: float, z: float, bearing_deg: float, long_axis: str, end_min: float, end_max: float,
+    scale: float, heights: TerrainHeights, roll_jitter_deg: float = 0.0, samples: int = 7,
+) -> Optional[Laid]:
+    """Lay an object whose long axis runs from ``end_min`` to ``end_max``
+    (local metres) along the ground: the axis on the straight line between
+    the ground at its two ends, the cross axis level with the slope, the
+    origin on that line (where Arland's own logs have theirs).
+    ``bearing_deg`` is the compass bearing of the long axis. None where the
+    ground under an end is unknown."""
+    b = math.radians(bearing_deg)
+    d = np.array([math.sin(b), math.cos(b)])           # (east, north)
+    along = np.linspace(end_min * scale, end_max * scale, samples)   # along the axis
+    t = along
+    # The ends are ``along`` apart on the tilted axis, so a shade nearer in
+    # plan: find the slope, shorten the plan reach, twice.
+    for _ in range(3):
+        px, pz = x + d[0] * t, z + d[1] * t
+        ground = heights.at(px, pz)
+        if not np.all(np.isfinite(ground)):
+            return None
+        h1, h2 = float(ground[0]), float(ground[-1])
+        slope = (h2 - h1) / (t[-1] - t[0])
+        t = along / math.sqrt(1.0 + slope * slope)
+    t = (px - x) * d[0] + (pz - z) * d[1]
+    line = h1 + slope * (t - t[0])
+    worst = float(np.max(np.abs(ground - line)))
+    y = h1 + slope * (0.0 - t[0])
+
+    axis = np.array([d[0], slope, d[1]])
+    axis /= np.linalg.norm(axis)
+    n = _normal(heights, x, z)
+    up = n - np.dot(n, axis) * axis
+    if np.linalg.norm(up) < 1e-6:
+        up = np.array([0.0, 1.0, 0.0]) - axis[1] * axis
+    up /= np.linalg.norm(up)
+    if roll_jitter_deg:
+        # Turn about the axis itself: the ends do not move.
+        a = math.radians(roll_jitter_deg)
+        up = up * math.cos(a) + np.cross(axis, up) * math.sin(a)
+    if long_axis == "z":
+        forward, right = axis, np.cross(up, axis)
+    else:
+        right, forward = axis, np.cross(axis, up)
+    pitch, yaw, roll = axes_to_angles(right, up, forward)
+    ends = ((float(px[0]), float(pz[0])), (float(px[-1]), float(pz[-1])))
+    return Laid(x, y, z, pitch, yaw, roll, worst, ends)
+
+
+def _long_bearing(long_axis: str, yaw: float) -> float:
+    """Bearing of the long axis for a heading ``yaw`` (bearing of local +Z)."""
+    return yaw if long_axis == "z" else yaw + 90.0
+
+
+# --- Helpers ------------------------------------------------------------------
+
+
+def _is_live_tree(kind: TreeKind) -> bool:
+    """A standing tree (not a bush, stump or fallen tree): one a thinning
+    can cut."""
+    p = kind.path.lower()
+    return ("/trees/" in p or "/tree/" in p) and "stump" not in p and "fallen" not in p
+
+
+def _per_ha(recipe: ForestRecipe, test) -> float:
+    return sum(k.weight for k in recipe.species if test(k)) / 100.0 * recipe.objects_per_ha
+
+
+def _is_stump(kind: TreeKind) -> bool:
+    return "stump" in kind.path.lower()
+
+
+def _is_bush(kind: TreeKind) -> bool:
+    return "/bushes/" in kind.path.lower() or "/bush/" in kind.path.lower()
+
+
+def decor_objects_per_ha(generator: str, recipe: Optional[ForestRecipe]) -> float:
+    """``Tree`` objects the decoration adds per hectare of a forest planted
+    with ``recipe`` by ``generator`` (for the object budget)."""
+    if recipe is None or generator not in STUMP_SPECIES:
+        return 0.0
+    stumps = max(STUMPS_PER_HA - _per_ha(recipe, _is_stump), 0.0)
+    bushes = max(BUSHES_PER_HA.get(generator, 0.0) - _per_ha(recipe, _is_bush), 0.0)
+    return stumps * (1 - STUMP_PATCH_SHARE) + bushes + DEAD_PER_HA.get(generator, 0.0) \
+        + FALLEN_TREES_PER_HA + (PATCH_RASPBERRIES[0] + PATCH_RASPBERRIES[1]) / 2 * _patch_rate(generator, recipe)
+
+
+def _patch_rate(generator: str, recipe: ForestRecipe) -> float:
+    """Thinning patches per hectare: the patch share of the stumps the
+    recipe lacks, at the mean number of stumps a patch gets."""
+    stumps = max(STUMPS_PER_HA - _per_ha(recipe, _is_stump), 0.0)
+    return stumps * STUMP_PATCH_SHARE / ((PATCH_STUMPS[0] + PATCH_STUMPS[1]) / 2)
+
+
+def _uniform_in(area, n: int, rng) -> tuple[np.ndarray, np.ndarray]:
+    import shapely
+
+    if n <= 0 or area is None or area.is_empty:
+        return np.zeros(0), np.zeros(0)
+    minx, minz, maxx, maxz = area.bounds
+    fill = max(area.area / max((maxx - minx) * (maxz - minz), 1e-9), 1e-4)
+    xs, zs, have = [], [], 0
+    for _ in range(24):
+        batch = int(min(max((n - have) / fill * 1.3 + 32, 64), 2_000_000))
+        cx = rng.uniform(minx, maxx, batch)
+        cz = rng.uniform(minz, maxz, batch)
+        inside = shapely.contains_xy(area, cx, cz)
+        xs.append(cx[inside])
+        zs.append(cz[inside])
+        have += int(inside.sum())
+        if have >= n:
+            break
+    return np.concatenate(xs)[:n], np.concatenate(zs)[:n]
+
+
+def _poisson(rng, mean: float) -> int:
+    return int(rng.poisson(mean)) if mean > 0 else 0
+
+
+class _Builder:
+    """The forest's objects while they are decorated: parallel lists, with
+    the species tuple growing as decor kinds are used."""
+
+    def __init__(self, trees: PlantedForest, recipe: ForestRecipe, heights, rng):
+        self.species: list[TreeKind] = list(recipe.species)
+        self.index = {k.reference: i for i, k in enumerate(self.species)}
+        self.cols = {f: np.asarray(getattr(trees, f)).copy() for f in
+                     ("kind", "x", "y", "z", "pitch", "yaw", "roll", "scale")}
+        self.keep = np.ones(len(trees), dtype=bool)
+        self.extra: dict[str, list] = {f: [] for f in self.cols}
+        self.heights = heights
+        self.rng = rng
+        self.counts: dict[str, int] = {}
+        self._btree = None
+        self._etree = None
+
+    def kind_of(self, kind: TreeKind) -> int:
+        ref = kind.reference
+        if ref not in self.index:
+            self.index[ref] = len(self.species)
+            self.species.append(kind)
+        return self.index[ref]
+
+    def add(self, species: Sequence[TreeKind], x, z, what: str, *, upright=True, angles=None, y=None):
+        """Stand objects of ``species`` (picked by weight) at ``(x, z)``."""
+        x = np.atleast_1d(np.asarray(x, dtype=np.float64))
+        z = np.atleast_1d(np.asarray(z, dtype=np.float64))
+        if not x.size or not species:
+            return
+        if y is None:
+            y = self.heights.at(x, z) if self.heights is not None else np.zeros_like(x)
+        ok = np.isfinite(y)
+        x, z, y = x[ok], z[ok], np.asarray(y)[ok]
+        n = x.size
+        if not n:
+            return
+        w = np.array([k.weight for k in species], dtype=np.float64)
+        pick = self.rng.choice(len(species), size=n, p=w / w.sum())
+        kinds = np.array([self.kind_of(species[i]) for i in pick], dtype=np.int64)
+        lo = np.array([species[i].scale_min for i in pick])
+        hi = np.array([species[i].scale_max for i in pick])
+        if angles is None:
+            tilt = TREE_MAX_TILT_DEG if upright else 0.0
+            pitch = self.rng.uniform(-tilt, tilt, n)
+            yaw = self.rng.uniform(-180.0, 180.0, n)
+            roll = self.rng.uniform(-tilt, tilt, n)
+        else:
+            pitch, yaw, roll = (np.atleast_1d(np.asarray(a, dtype=np.float64))[ok] for a in angles)
+        scale = self.rng.uniform(lo, hi)
+        for f, v in (("kind", kinds), ("x", x), ("y", y), ("z", z), ("pitch", pitch),
+                     ("yaw", yaw), ("roll", roll), ("scale", scale)):
+            self.extra[f].append(v)
+        self._etree = None
+        self.counts[what] = self.counts.get(what, 0) + n
+
+    # Spacing queries. The planted trees' KD-tree is built once (the keep
+    # mask says which still stand); the decor objects are merged into one
+    # chunk with a KD-tree of their own, rebuilt only after they change.
+
+    def _base_tree(self):
+        from scipy.spatial import cKDTree
+
+        if self._btree is None:
+            self._btree = cKDTree(np.column_stack([self.cols["x"], self.cols["z"]]))
+        return self._btree
+
+    def _compact(self) -> None:
+        if len(self.extra["x"]) > 1:
+            for f in self.extra:
+                self.extra[f] = [np.concatenate(self.extra[f])]
+
+    def _extra_tree(self):
+        from scipy.spatial import cKDTree
+
+        if self._etree is None:
+            self._compact()
+            if self.extra["x"] and len(self.extra["x"][0]):
+                self._etree = cKDTree(np.column_stack([self.extra["x"][0], self.extra["z"][0]]))
+            else:
+                self._etree = False
+        return self._etree or None
+
+    def clear_of(self, x, z, gap: float) -> np.ndarray:
+        """True for each ``(x, z)`` no closer than ``gap`` to an object
+        standing now or to an earlier kept candidate."""
+        x = np.atleast_1d(np.asarray(x, dtype=np.float64))
+        z = np.atleast_1d(np.asarray(z, dtype=np.float64))
+        if not x.size:
+            return np.zeros(0, dtype=bool)
+        pts = np.column_stack([x, z])
+        ok = np.ones(x.size, dtype=bool)
+        if len(self.keep):
+            # Planted trees keep TREE_MIN_SPACING_M apart: a handful at most
+            # lie within ``gap`` of a point.
+            k = min(len(self.keep), max(8, int(4 * (gap / TREE_MIN_SPACING_M + 1) ** 2)))
+            d, idx = self._base_tree().query(pts, k=k, distance_upper_bound=gap)
+            d, idx = d.reshape(len(pts), -1), idx.reshape(len(pts), -1)
+            standing = np.append(self.keep, False)[idx] & np.isfinite(d)
+            ok &= ~standing.any(axis=1)
+        tree = self._extra_tree()
+        if tree is not None:
+            d, _ = tree.query(pts, distance_upper_bound=gap)
+            ok &= ~np.isfinite(d)
+        if x.size > 1:
+            from scipy.spatial import cKDTree
+
+            pairs = cKDTree(pts).query_pairs(gap, output_type="ndarray")
+            if pairs.size:
+                ok[np.max(pairs, axis=1)] = False
+        return ok
+
+    def clear_along(self, a, b, clearance: float) -> int:
+        """Take out the planted objects within ``clearance`` of the segment
+        ``a``-``b`` (a log's axis): live trees, bushes and stumps alike."""
+        a, b = np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64)
+        mid, reach = (a + b) / 2, float(np.hypot(*(b - a))) / 2 + clearance
+        removed = 0
+        if len(self.keep):
+            near = np.asarray(self._base_tree().query_ball_point(mid, reach), dtype=np.int64)
+            if near.size:
+                p = np.column_stack([self.cols["x"][near], self.cols["z"][near]])
+                hit = near[_near_segment(p, a, b, clearance) & self.keep[near]]
+                self.keep[hit] = False
+                removed += int(hit.size)
+        tree = self._extra_tree()
+        if tree is not None:
+            near = np.asarray(tree.query_ball_point(mid, reach), dtype=np.int64)
+            if near.size:
+                p = np.column_stack([self.extra["x"][0][near], self.extra["z"][0][near]])
+                gone = near[_near_segment(p, a, b, clearance)]
+                if gone.size:
+                    keep = np.ones(len(self.extra["x"][0]), dtype=bool)
+                    keep[gone] = False
+                    for f in self.extra:
+                        self.extra[f] = [self.extra[f][0][keep]]
+                    self._etree = None
+                    removed += int(gone.size)
+        return removed
+
+    def added_by_prefab(self) -> dict[str, int]:
+        """The decor ``Tree`` objects standing now, by prefab file name."""
+        out: dict[str, int] = {}
+        for kinds in self.extra["kind"]:
+            for k, n in zip(*np.unique(kinds, return_counts=True)):
+                name = self.species[int(k)].path.rsplit("/", 1)[-1]
+                out[name] = out.get(name, 0) + int(n)
+        return out
+
+    def build(self, recipe: ForestRecipe) -> tuple[PlantedForest, ForestRecipe]:
+        cols = {f: [self.cols[f][self.keep]] + self.extra[f] for f in self.cols}
+        merged = {f: np.concatenate(v) if v else np.zeros(0) for f, v in cols.items()}
+        merged["kind"] = merged["kind"].astype(np.int64)
+        return (
+            PlantedForest(**merged),
+            ForestRecipe(objects_per_ha=recipe.objects_per_ha, species=tuple(self.species)),
+        )
+
+
+def _near_segment(p: np.ndarray, a: np.ndarray, b: np.ndarray, r: float) -> np.ndarray:
+    if not len(p):
+        return np.zeros(0, dtype=bool)
+    ab = b - a
+    t = np.clip(((p - a) @ ab) / max(float(ab @ ab), 1e-12), 0.0, 1.0)
+    closest = a + t[:, None] * ab
+    return np.hypot(*(p - closest).T) < r
+
+
+# --- The pass -----------------------------------------------------------------
+
+
+def decorate_forest(
+    trees: PlantedForest,
+    recipe: ForestRecipe,
+    generator: str,
+    forest,
+    area,
+    heights: Optional[TerrainHeights],
+    seed: int,
+    *,
+    density_factor: float = 1.0,
+    debris_factor: float = 1.0,
+    keep_off=None,
+    roads=None,
+) -> DecoratedForest:
+    """Decorate one planted forest.
+
+    ``forest`` is its whole polygon (its outline is the forest's edge),
+    ``area`` the plantable part (without the clear ground), both shapely
+    geometries in terrain-local metres. ``trees`` were planted in ``area``
+    with ``recipe``. ``density_factor`` thins the ``Tree`` objects with the
+    forests (the object budget); ``debris_factor`` the logs and branch
+    piles (their own cap). ``keep_off`` is the planter's ground mask (the
+    carved water beds), ``roads`` a geometry of road centre lines.
+    """
+    import shapely
+
+    if (generator not in STUMP_SPECIES or heights is None or area is None or area.is_empty
+            or not len(trees)):
+        return DecoratedForest(trees, recipe, EMPTY_DEBRIS)
+    rng = np.random.default_rng((seed ^ _SALT) & 0xFFFFFFFF)
+    b = _Builder(trees, recipe, heights, rng)
+    ha = area.area / 1e4
+    shapely.prepare(area)
+    debris: list[Debris] = []
+    out = DecoratedForest(trees, recipe, EMPTY_DEBRIS)
+
+    # 1. Standing dead: the recipe's dead kinds that read as dead (G0) are
+    #    swapped for a live sibling, and the forest gets its snags below.
+    for dead_ref, live in DEAD_SWAP.get(generator, {}).items():
+        i = b.index.get(dead_ref)
+        if i is not None:
+            hit = b.cols["kind"] == i
+            pick = hit & (rng.uniform(0, 1, hit.size) < live[1])
+            b.cols["kind"][pick] = b.kind_of(live[0])
+            b.counts["dead_swapped_live"] = b.counts.get("dead_swapped_live", 0) + int(pick.sum())
+
+    # 2. Thinning patches.
+    live_kind = np.array([_is_live_tree(k) for k in b.species])
+    stumps = STUMP_SPECIES[generator]
+    n_patch = _poisson(rng, _patch_rate(generator, recipe) * ha * density_factor)
+    px, pz = _uniform_in(area, n_patch, rng)
+    tx, tz = b.cols["x"], b.cols["z"]
+    for cx, cz in zip(px, pz):
+        r = rng.uniform(*PATCH_RADIUS_M)
+        near = np.asarray(b._base_tree().query_ball_point((cx, cz), r), dtype=np.int64)
+        idx = np.sort(near[b.keep[near] & live_kind[b.cols["kind"][near]]])
+        if idx.size < 4:
+            continue
+        cut = rng.choice(idx, size=int(round(idx.size * rng.uniform(*PATCH_THINNING))), replace=False)
+        if not cut.size:
+            continue
+        out.patches += 1
+        out.trees_cut += int(cut.size)
+        b.keep[cut] = False
+        n_stump = min(int(rng.integers(PATCH_STUMPS[0], PATCH_STUMPS[1] + 1)), cut.size)
+        made = cut[:n_stump]
+        b.add(stumps, tx[made], tz[made], "patch_stumps")
+        # Branch piles beside the stumps, laid on the ground.
+        for _ in range(int(rng.integers(PATCH_BRANCH_PILES[0], PATCH_BRANCH_PILES[1] + 1))):
+            s = made[int(rng.integers(made.size))]
+            dist = rng.uniform(*PATCH_BRANCH_PILE_FROM_STUMP_M)
+            ang = rng.uniform(0, 2 * math.pi)
+            bx, bz = tx[s] + dist * math.cos(ang), tz[s] + dist * math.sin(ang)
+            pile = _lay_debris(BRANCH_PILE_KINDS[generator], bx, bz, rng, heights, area, keep_off,
+                               BRANCH_GROUND_TOLERANCE_M, 0.0)
+            if pile is not None and rng.uniform() < debris_factor:
+                if b.clear_of(bx, bz, 1.5)[0]:
+                    debris.append(pile)
+                    b.counts["branch_piles"] = b.counts.get("branch_piles", 0) + 1
+        # Raspberry in the light of the patch.
+        n_r = int(rng.integers(PATCH_RASPBERRIES[0], PATCH_RASPBERRIES[1] + 1))
+        rr = r * np.sqrt(rng.uniform(0, 1, n_r))
+        ra = rng.uniform(0, 2 * math.pi, n_r)
+        rx, rz = cx + rr * np.cos(ra), cz + rr * np.sin(ra)
+        ok = shapely.contains_xy(area, rx, rz) & b.clear_of(rx, rz, TREE_MIN_SPACING_M)
+        ok &= _off(keep_off, rx, rz)
+        b.add(RASPBERRY_SPECIES, rx[ok], rz[ok], "patch_raspberry")
+
+    # 3. Scattered stumps, standing dead and bushes, kept off the trees.
+    def scatter(species, per_ha, what, zone=None):
+        zone = area if zone is None else zone
+        if zone is None or zone.is_empty or per_ha <= 0 or not species:
+            return
+        n = _poisson(rng, per_ha * (zone.area / 1e4) * density_factor)
+        # A candidate too close to a planted object is dropped; the shortfall
+        # is drawn again, twice at most.
+        for _ in range(3):
+            if n <= 0:
+                break
+            x, z = _uniform_in(zone, n, rng)
+            ok = b.clear_of(x, z, TREE_MIN_SPACING_M) & _off(keep_off, x, z)
+            b.add(species, x[ok], z[ok], what)
+            n -= int(ok.sum())
+
+    missing = max(STUMPS_PER_HA - _per_ha(recipe, _is_stump), 0.0)
+    scatter(stumps, missing * (1 - STUMP_PATCH_SHARE), "scattered_stumps")
+    scatter(DEAD_SPECIES.get(generator, ()), DEAD_PER_HA.get(generator, 0.0), "standing_dead")
+    bushes = max(BUSHES_PER_HA.get(generator, 0.0) - _per_ha(recipe, _is_bush), 0.0)
+    if bushes > 0:
+        inner = forest.buffer(-RASPBERRY_EDGE_M)
+        edge = area.difference(inner) if not inner.is_empty else area
+        edge_share = edge.area / max(area.area, 1e-9)
+        # Raspberry in the edge strip, hazel over the whole forest.
+        if edge_share > 0:
+            scatter(RASPBERRY_SPECIES, bushes * RASPBERRY_SHARE / edge_share, "edge_raspberry", zone=edge)
+        scatter(HAZEL_SPECIES, bushes * (1 - RASPBERRY_SHARE), "hazel")
+
+    # 4. Fallen whole trees, deep in the stand and away from the roads.
+    lying = FALLEN_TREE_KINDS.get(generator, ())
+    if lying:
+        deep = area.intersection(forest.buffer(-FALLEN_TREE_EDGE_M))
+        if roads is not None and not roads.is_empty and not deep.is_empty:
+            deep = deep.difference(roads.buffer(FALLEN_TREE_ROAD_M))
+        shapely.prepare(deep)
+        wanted = _poisson(rng, FALLEN_TREES_PER_HA * ha * density_factor)
+        placed = 0
+        spots = _uniform_in(deep, wanted * FALLEN_TREE_TRIES, rng) if wanted else (np.zeros(0),) * 2
+        for x, z in zip(*spots):
+            if placed >= wanted:
+                break
+            x, z = np.array([x]), np.array([z])
+            w = np.array([k.kind.weight for k in lying])
+            k = lying[int(rng.choice(len(lying), p=w / w.sum()))]
+            scale = rng.uniform(k.kind.scale_min, k.kind.scale_max)
+            laid = lay_on_ground(float(x[0]), float(z[0]), rng.uniform(0, 360), k.long_axis,
+                                 k.end_min, k.end_max, scale, heights)
+            if laid is None or laid.worst > FALLEN_TREE_GROUND_TOLERANCE_M or not _ends_ok(laid, area, keep_off):
+                out.dropped_off_ground += 1
+                continue
+            out.trees_cut += b.clear_along(laid.ends[0], laid.ends[1], LOG_TREE_CLEARANCE_M)
+            b.add((k.kind,), laid.x, laid.z, "fallen_trees", y=np.array([laid.y]),
+                  angles=([laid.pitch], [laid.yaw], [laid.roll]))
+            b.extra["scale"][-1][:] = scale
+            placed += 1
+
+    # 5. Fallen logs, isolated, on the ground.
+    wanted = _poisson(rng, LOGS_PER_HA * ha * debris_factor)
+    logs: list[tuple[float, float]] = []
+    spots = _uniform_in(area, wanted * LOG_TRIES, rng) if wanted else (np.zeros(0),) * 2
+    for x, z in zip(*spots):
+        if len(logs) >= wanted:
+            break
+        x, z = float(x), float(z)
+        if logs and min(math.hypot(x - a, z - c) for a, c in logs) < LOG_MIN_GAP_M:
+            continue
+        laid = _lay_debris(LOG_KINDS, x, z, rng, heights, area, keep_off, LOG_GROUND_TOLERANCE_M,
+                           LOG_ROLL_JITTER_DEG, keep_laid=True)
+        if laid is None:
+            out.dropped_off_ground += 1
+            continue
+        log, ends = laid
+        out.trees_cut += b.clear_along(ends[0], ends[1], LOG_TREE_CLEARANCE_M)
+        debris.append(log)
+        logs.append((x, z))
+    if logs:
+        b.counts["logs"] = len(logs)
+
+    planted, combined = b.build(recipe)
+    out.trees, out.recipe = planted, combined
+    out.debris = concat_debris(debris)
+    out.counts = b.counts
+    out.by_prefab = b.added_by_prefab()
+    for k in np.asarray(out.debris.kind, dtype=np.int64):
+        name = DEBRIS_KINDS[int(k)].path.rsplit("/", 1)[-1]
+        out.by_prefab[name] = out.by_prefab.get(name, 0) + 1
+    return out
+
+
+def _off(keep_off, x, z) -> np.ndarray:
+    if keep_off is None or not np.size(x):
+        return np.ones(np.size(x), dtype=bool)
+    return ~keep_off.touches(x, z)
+
+
+def _ends_ok(laid: Laid, area, keep_off) -> bool:
+    import shapely
+
+    ex = np.array([laid.ends[0][0], laid.x, laid.ends[1][0]])
+    ez = np.array([laid.ends[0][1], laid.z, laid.ends[1][1]])
+    return bool(np.all(shapely.contains_xy(area, ex, ez)) and np.all(_off(keep_off, ex, ez)))
+
+
+def _lay_debris(kinds, x, z, rng, heights, area, keep_off, tolerance, roll_jitter, keep_laid=False):
+    """One log or branch pile at ``(x, z)``, laid on the ground; None where
+    it does not lie flat enough or an end leaves the plantable ground."""
+    w = np.array([k.weight for k in kinds], dtype=np.float64)
+    k = kinds[int(rng.choice(len(kinds), p=w / w.sum()))]
+    scale = float(rng.uniform(k.scale_min, k.scale_max))
+    yaw = float(rng.uniform(-180.0, 180.0))
+    laid = lay_on_ground(x, z, _long_bearing(k.long_axis, yaw), k.long_axis, k.end_min, k.end_max,
+                         scale, heights, roll_jitter_deg=float(rng.uniform(-roll_jitter, roll_jitter)))
+    if laid is None or laid.worst > tolerance or not _ends_ok(laid, area, keep_off):
+        return None
+    one = Debris(np.array([_DEBRIS_INDEX[k.reference]]), np.array([laid.x]), np.array([laid.y]),
+                 np.array([laid.z]), np.array([laid.pitch]), np.array([laid.yaw]),
+                 np.array([laid.roll]), np.array([scale]))
+    return (one, laid.ends) if keep_laid else one
+
+
+def render_debris(debris: Debris) -> list[str]:
+    """One top-level entity per log or branch pile. ``coords`` y is the
+    absolute altitude: these prefabs are not RELATIVE_Y (G1)."""
+    from config.forest_decor import DEBRIS_ENTITY_CLASS
+
+    out: list[str] = []
+    order = np.lexsort((debris.x, debris.z, debris.kind)) if len(debris) else []
+    for i in order:
+        k = DEBRIS_KINDS[int(debris.kind[i])]
+        out.append(
+            f'{DEBRIS_ENTITY_CLASS} : "{k.reference}" {{\n'
+            f" coords {debris.x[i]:.3f} {debris.y[i]:.3f} {debris.z[i]:.3f}\n"
+            f" angles {debris.pitch[i]:.3f} {debris.yaw[i]:.3f} {debris.roll[i]:.3f}\n"
+            f" scale {debris.scale[i]:.3f}\n"
+            "}"
+        )
+    return out

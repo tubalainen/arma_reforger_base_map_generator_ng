@@ -467,6 +467,10 @@ def build_import_manifest(
         "road_bridges": _road_bridges(metadata.get("bridges")),
         # #422: the stones scattered over the land (base game).
         "stones": _stones(metadata.get("stones")),
+        # Forest decoration, phase 1: stumps, snags, fallen trees and bushes
+        # under the forest generators (in their tree_count), logs and branch
+        # piles in forest_decor.layer (base game).
+        "forest_decor": _forest_decor(metadata.get("forest_decor"), map_name),
         # #467: the street lights and farm yard lights placed (base game).
         "street_lights": _street_lights(metadata.get("street_lights")),
         # #490: the place names in locations.layer (base game), and their
@@ -511,6 +515,14 @@ def _stones(block: Optional[dict]) -> dict:
     """#422: ``detected`` is true when stones.layer holds a stone."""
     block = dict(block or {})
     return {"detected": bool(block.get("stone_count")), **block}
+
+
+def _forest_decor(block: Optional[dict], map_name: str) -> dict:
+    """``detected`` is true when a decoration object was written."""
+    block = dict(block or {})
+    if block.get("layer"):
+        block["layer"] = f"Worlds/{map_name}_Layers/{block['layer']}"
+    return {**block, "detected": bool(block.get("tree_objects") or block.get("debris_count"))}
 
 
 def _landmarks(block: Optional[dict]) -> dict:

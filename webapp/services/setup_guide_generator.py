@@ -1946,8 +1946,31 @@ with one of Bohemia's `PG_PowerLine_*` generators
                 "* Lantmäteriet's Blockig mark file was not usable "
                 f"({blockig.get('status')}): no dense block fields. See docs/setup.md.")
         if not lines:
+            return self._forest_decor_section()
+        return ("\n### Step 5.1f: Stones (base game)\n\n" + "\n".join(lines) + "\n"
+                + self._forest_decor_section())
+
+    def _forest_decor_section(self) -> str:
+        """Forest decoration, phase 1: the dead wood and understory in the
+        planted forests. Empty when none was placed."""
+        block = self.metadata.get("forest_decor") or {}
+        trees = int(block.get("tree_objects") or 0)
+        debris = int(block.get("debris_count") or 0)
+        if not (trees or debris):
             return ""
-        return "\n### Step 5.1f: Stones (base game)\n\n" + "\n".join(lines) + "\n"
+        placed = block.get("placed") or {}
+        stumps = int(placed.get("patch_stumps", 0)) + int(placed.get("scattered_stumps", 0))
+        lines = [
+            f"* The forests carry **{trees}** extra objects under their generators: about "
+            f"{stumps} stumps ({int(block.get('thinning_patches') or 0)} thinning patches, where part "
+            f"of the stand was cut), {int(placed.get('standing_dead', 0))} standing dead trees, "
+            f"{int(placed.get('fallen_trees', 0))} fallen trees and hazel and raspberry bushes.",
+        ]
+        if debris:
+            lines.append(
+                f"* `forest_decor.layer` holds **{debris}** fallen logs and branch piles (base game), "
+                "each laid along the ground between its two ends. Delete the layer to remove them.")
+        return "\n### Step 5.1i: Dead wood and understory (base game)\n\n" + "\n".join(lines) + "\n"
 
     def _rail_track_note(self, track: dict, ruins: int = 0) -> str:
         """#355 step 2: what was laid of Rail Enfusion Redux track, or why
