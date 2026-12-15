@@ -57,6 +57,11 @@ class PlaceName:
     rank: float = 0.0
     source: str = "osm"
     ref: str = ""      # the source's id, for the layer comment
+    # A single named stone (config.place_names, named stones): with rock
+    # groups on it is a rock group, not a map name. ``kind`` is what the
+    # name was before (a "-stenen" Terrängnamn is "local"), or "stone"
+    # where it never was a map name (Kartverket "Stein", NLS "Kivi").
+    stone: bool = False
 
 
 @dataclass
@@ -135,12 +140,17 @@ def _population(tags: dict) -> int:
 
 
 def is_stone_name(name: str) -> bool:
-    """Whether ``name`` names a single stone (config.place_names
-    STONE_NAME_ENDINGS / STONE_NAME_WORDS)."""
-    from config.place_names import STONE_NAME_ENDINGS, STONE_NAME_WORDS
+    """Whether ``name`` names a single natural stone (config.place_names
+    STONE_NAME_ENDINGS / STONE_NAME_WORDS), never a rune stone or a
+    standing stone (STONE_NAME_MONUMENT_PREFIXES)."""
+    from config.place_names import (
+        STONE_NAME_ENDINGS, STONE_NAME_MONUMENT_PREFIXES, STONE_NAME_WORDS,
+    )
 
     words = re.findall(r"\w+", str(name or "").casefold())
     if not words:
+        return False
+    if any(w.startswith(STONE_NAME_MONUMENT_PREFIXES) for w in words):
         return False
     return words[-1].endswith(STONE_NAME_ENDINGS) or any(w in STONE_NAME_WORDS for w in words)
 
@@ -148,8 +158,6 @@ def is_stone_name(name: str) -> bool:
 def osm_place_kind(tags: dict, area_m2: Optional[float] = None) -> Optional[str]:
     """The kind an OSM element names, or None when it names nothing we show."""
     place = tags.get("place", "")
-    if place == "locality" and is_stone_name(tags.get("name", "")):
-        return "stone"
     if place in OSM_PLACE_KINDS:
         kind = OSM_PLACE_KINDS[place]
         population = _population(tags)
@@ -176,6 +184,13 @@ def osm_place_kind(tags: dict, area_m2: Optional[float] = None) -> Optional[str]
     if landuse in OSM_LANDUSE_KINDS:
         return OSM_LANDUSE_KINDS[landuse]
     return None
+
+
+def osm_is_stone(tags: dict, name: str) -> bool:
+    """An OSM ``place=locality`` named as a single stone; never a mapped
+    monument (``historic=*``)."""
+    return (tags.get("place") == "locality" and not tags.get("historic")
+            and is_stone_name(name))
 
 
 def _osm_rank(kind: str, tags: dict, area_m2: Optional[float]) -> float:
@@ -214,6 +229,7 @@ def places_from_osm(collection: Optional[dict]) -> list[PlaceName]:
             name=name, kind=kind, lon=float(lon), lat=float(lat),
             rank=_osm_rank(kind, tags, area), source="osm",
             ref=f"osm {props.get('osm_type', '')} {props.get('osm_id', '')}".strip(),
+            stone=osm_is_stone(tags, name),
         ))
     return out
 

@@ -238,6 +238,25 @@ class TestBuildGroups:
         assert np.allclose(a.x[mask], b.x) and list(a.prefab[mask]) == list(b.prefab)
 
 
+class TestTrimWholeGroups:
+    def test_whole_groups_in_a_seeded_order_not_by_position(self):
+        """Coordinator review of #514: an overshoot drops whole groups, chosen
+        by a seeded random order, never the last ones in tile order."""
+        centres = np.column_stack([np.linspace(10, 990, 200), np.full(200, 500.0)])
+        stones, idx = st.build_groups(centres, np.ones(200, bool), seed=5, with_index=True)
+        assert len(stones) == len(idx) and set(idx) == set(range(200))
+        room = len(stones) // 2
+        keep = st.trim_whole_groups(idx, 200, room, seed=5)
+        kept = keep[idx]
+        assert kept.sum() <= room and kept.sum() > room * 0.8
+        sizes = np.bincount(idx, minlength=200)
+        assert kept.sum() == sizes[keep].sum()                  # no group split
+        assert keep[:100].any() and keep[100:].any() and not keep[:keep.sum()].all()
+        assert np.array_equal(keep, st.trim_whole_groups(idx, 200, room, seed=5))
+        assert not np.array_equal(keep, st.trim_whole_groups(idx, 200, room, seed=6))
+        assert st.trim_whole_groups(idx, 200, len(stones), seed=5).all()
+
+
 class TestInsideTerrain:
     def test_a_group_at_the_edge_keeps_no_stone_off_the_terrain(self):
         g = st.build_groups(np.array([[2.0, 500.0], [500.0, 997.0]]), np.ones(2, bool),
@@ -369,6 +388,23 @@ def _run(tmp_path, rock_groups=True, name="p", **extra):
     gen.generate_all(out)
     layers = {p.stem: p.read_text(encoding="utf-8") for p in out.rglob("*.layer")}
     return gen, layers, elevation
+
+
+def _named_places(spot):
+    """Jättestenen at ``spot``; Kungsstenen 10 m from it (merged into it);
+    Storstenen beside the OSM boulder; Kartverket's Storsteinen (only ever a
+    stone); the village Byn (a control)."""
+    from services.place_names import PlaceName
+
+    return [
+        PlaceName("Jättestenen", "local", spot[0], spot[1], 0.0, "topografi50", "Terrängnamn", True),
+        PlaceName("Kungsstenen", "local", spot[0] + 0.01, spot[1], 0.0, "topografi50",
+                  "Terrängnamn", True),
+        PlaceName("Storstenen", "local", FLAT_STONE[0] + 0.005, FLAT_STONE[1], 0.0,
+                  "topografi50", "Terrängnamn", True),
+        PlaceName("Storsteinen", "stone", 1.3, 1.3, 0.0, "kartverket", "", True),
+        PlaceName("Byn", "village", 1.0, 0.9, 5.0, "topografi50", "Bebyggelse"),
+    ]
 
 
 @pytest.fixture(scope="module")
@@ -513,6 +549,9 @@ class TestTheGenerator:
         assert 0 < s["stone_count"] <= 60
         assert s["rock_groups"]["rule_share"] < 1.0
         assert s["by_class"].get("group", 0) > 0
+        # Whole groups were dropped: every boulder kept still has its members,
+        # and the cut is not along one edge (seeded random order, not tiles).
+        assert s["rock_groups"]["rule_stones_trimmed"] > 0
 
     def test_a_named_stone_gets_a_large_group_and_no_map_name(self, tmp_path):
         """Owner answer 5: a gazetteer's "Jättestenen" is a large rock group
@@ -521,15 +560,12 @@ class TestTheGenerator:
         from services.place_names import PlaceName
 
         spot = (1.12, 1.12)
-        places = [
-            PlaceName("Jättestenen", "stone", spot[0], spot[1], 0.0, "topografi50", "Terrängnamn"),
-            PlaceName("Storstenen", "stone", FLAT_STONE[0] + 0.005, FLAT_STONE[1], 0.0,
-                      "topografi50", "Terrängnamn"),
-            PlaceName("Byn", "village", 1.0, 0.9, 5.0, "topografi50", "Bebyggelse"),
-        ]
-        gen, layers, _ = _run(tmp_path, name="named", place_names=places)
+        gen, layers, _ = _run(tmp_path, name="named", place_names=_named_places(spot))
         rg = gen.stone_summary()["rock_groups"]
-        assert rg["groups_named_stone"] == 1 and rg["named_stones_on_osm_boulder"] == 1
+        # Jättestenen and Kartverket's Storsteinen; Storstenen is the OSM
+        # boulder, Kungsstenen (10 m off) is Jättestenen.
+        assert rg["groups_named_stone"] == 2 and rg["named_stones_on_osm_boulder"] == 1
+        assert rg["named_stones_merged"] == 1
         g = gen.stones.take(gen.stones.cls == GROUP)
         d = np.hypot(g.x - spot[0] * 1000, g.z - spot[1] * 1000)
         centre = d < 1e-6
@@ -538,6 +574,36 @@ class TestTheGenerator:
         assert (d <= R_MAX).sum() >= ROCK_GROUP_LARGE_MIN_MEMBERS
         loc = layers.get("locations", "")
         assert "Byn" in loc and "stenen" not in loc
+
+    def test_flag_off_named_stones_print_as_before(self, tmp_path):
+        """Coordinator review of #514: with rock groups off "Jättestenen"
+        stays a map name (a Terrängnamn, kind "local") and makes no group;
+        a name that only ever was a stone (Kartverket "Stein") is left out,
+        as before."""
+        gen, layers, _ = _run(tmp_path, rock_groups=False, name="named_off",
+                              place_names=_named_places((1.12, 1.12)))
+        assert gen.named_stones == []
+        assert not (gen.stones.cls == GROUP).any()
+        loc = layers.get("locations", "")
+        # (names are written in ASCII, v1.43.1)
+        assert "Jattestenen" in loc and "Storstenen" in loc and "Byn" in loc
+        assert "Storsteinen" not in loc
+
+    def test_named_stone_dedupe_does_not_hang_on_source_order(self, tmp_path):
+        """Two named stones within 30 m: the same one is kept whatever order
+        the sources answered in (Kartverket pages come in completion order)."""
+        from services.place_names import PlaceName
+
+        a = PlaceName(" Astenen", "local", 1.120, 1.12, 0.0, "topografi50", "Terrängnamn", True)
+        b = PlaceName("Bstenen", "local", 1.125, 1.12, 0.0, "topografi50", "Terrängnamn", True)
+        g1, _, _ = _run(tmp_path, name="ab", place_names=[a, b])
+        g2, _, _ = _run(tmp_path, name="ba", place_names=[b, a])
+        for gen in (g1, g2):
+            assert gen.stone_summary()["rock_groups"]["named_stones_merged"] == 1
+        k1 = g1.stones.take(g1.stones.cls == GROUP)
+        k2 = g2.stones.take(g2.stones.cls == GROUP)
+        assert np.array_equal(np.sort(k1.x), np.sort(k2.x))
+        assert (np.hypot(k1.x - 1120, k1.z - 1120) < 1e-6).sum() == 1   # a, the west one
 
     def test_mapped_bare_rock_is_rock_and_groups_gather_round_it(self, tmp_path):
         """Owner answer 4: Berg i dagen (terrain metres) is the stone class
@@ -566,10 +632,19 @@ class TestNamedStones:
     def test_topografi_names_a_stone_by_category_and_ending(self):
         from services.national_place_names import topografi_kind
 
-        assert topografi_kind("Terrängnamn", 2, "Jättestenen") == "stone"
-        assert topografi_kind("Terrängnamn", 2, "Kungastenarna") == "stone"
-        assert topografi_kind("Kulturhistorisk lämning", 2, "Tingsstenen") == "stone"
-        assert topografi_kind("Skyddad natur", 2, "Spökstenen") == "stone"
+        from services.national_place_names import topografi_is_stone
+
+        assert topografi_is_stone("Terrängnamn", "Jättestenen")
+        assert topografi_is_stone("Terrängnamn", "Kungastenarna")
+        assert topografi_is_stone("Skyddad natur", "Spökstenen")
+        # A stone name keeps its kind as a map name (printed with rock groups off).
+        assert topografi_kind("Terrängnamn", 2, "Jättestenen") == "local"
+        # Monuments are never granite groups: the category, and rune or
+        # standing stones by name in any category (coordinator review of #514).
+        assert not topografi_is_stone("Kulturhistorisk lämning", "Tingsstenen")
+        assert not topografi_is_stone("Kulturhistorisk lämning", "Jättestenen")
+        for name in ("Runstenen", "Bautastenen", "Stora runstenen", "Runsteinen"):
+            assert not topografi_is_stone("Terrängnamn", name), name
         # Controls: a farm, a lake, a rune-stone note and a hill stay what they were.
         assert topografi_kind("Bebyggelse", 2, "Klockesten") == "farm"
         assert topografi_kind("Hydrografi", 2, "Visten") == "lake"
@@ -584,16 +659,29 @@ class TestNamedStones:
         kv = kartverket_places([{"navn": [_kv(1, "Stein", "Storsteinen", 10.0, 60.0),
                                           _kv(2, "Gard", "Nordgard", 10.1, 60.0)]}])
         assert {(p.name, p.kind) for p in kv} == {("Storsteinen", "stone"), ("Nordgard", "farm")}
+        assert {p.name for p in kv if p.stone} == {"Storsteinen"}
         fi = nls_places([_nls(1, 1030105, "Karhunkivi"), _nls(2, 1010210, "Isomäki")])
         assert {(p.name, p.kind) for p in fi} == {("Karhunkivi", "stone"), ("Isomäki", "hill")}
+        assert {p.name for p in fi if p.stone} == {"Karhunkivi"}
 
     def test_osm_locality_by_its_name_in_several_languages(self):
         from services.place_names import osm_place_kind
 
+        from services.place_names import osm_is_stone, places_from_osm
+
         for name in ("Jättestenen", "Storsteinen", "Pirunkivi", "Głaz Mszczuja", "Teufelsstein"):
-            assert osm_place_kind({"place": "locality", "name": name}) == "stone", name
-        assert osm_place_kind({"place": "locality", "name": "Kivijärvi"}) == "local"
-        assert osm_place_kind({"place": "village", "name": "Jättestenen"}) == "village"
+            assert osm_is_stone({"place": "locality"}, name), name
+            # Its kind stays a map name's (printed with rock groups off).
+            assert osm_place_kind({"place": "locality", "name": name}) == "local", name
+        assert not osm_is_stone({"place": "locality"}, "Kivijärvi")
+        assert not osm_is_stone({"place": "village"}, "Jättestenen")
+        for name in ("Runestenen", "Bautasteinen", "Riimukivi"):
+            assert not osm_is_stone({"place": "locality"}, name), name
+        assert not osm_is_stone({"place": "locality", "historic": "rune_stone"}, "Storstenen")
+        coll = {"features": [{"type": "Feature", "geometry": {"type": "Point", "coordinates": [1, 2]},
+                              "properties": {"name": "Jättestenen", "tags": {"place": "locality"}}}]}
+        (p,) = places_from_osm(coll)
+        assert p.stone and p.kind == "local"
 
 
 class TestBergIDagen:

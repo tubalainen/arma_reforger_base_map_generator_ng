@@ -406,12 +406,18 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         self.landmark_stats: dict[str, int] = {}
         # #490: the place names (services.place_names.PlaceName, WGS84) and
         # what locations.layer wrote of them (by kind) and left out.
-        # A gazetteer's named stone (kind "stone": "Jättestenen", Kartverket
-        # "Stein", NLS "Kivi") is no map name: it gets a large rock group
-        # (stones.layer, owner answer 5 on #510).
+        # A named stone (PlaceName.stone: "Jättestenen", Kartverket "Stein",
+        # NLS "Kivi") is no map name while rock groups are on: it gets a
+        # large rock group (stones.layer, owner answer 5 on #510). With them
+        # off every name prints as before, and a name that only ever was a
+        # stone (kind "stone") is left out, as before.
         places = list(place_names or [])
-        self.named_stones = [p for p in places if p.kind == "stone"]
-        self.place_names = [p for p in places if p.kind != "stone"]
+        if rock_groups:
+            self.named_stones = [p for p in places if p.stone]
+            self.place_names = [p for p in places if not p.stone and p.kind != "stone"]
+        else:
+            self.named_stones = []
+            self.place_names = [p for p in places if p.kind != "stone"]
         self.place_counts: dict[str, int] = {}
         self.place_stats: dict[str, int] = {}
         # #422: the fields above also decide where a grass field gets
@@ -3878,6 +3884,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         from services.stones import (
             GROUP_BAND, GROUP_FAR, GROUP_NEAR, GROUP_OUTER, build_groups, concat_stones,
             empty_stones, group_seed, rule_group_centres, rule_group_rates, slope_cells,
+            trim_whole_groups,
         )
 
         stats = self.rock_group_stats
@@ -3889,7 +3896,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         mapped_xz = np.array(self._landmark_stone_xz, dtype=np.float64).reshape(-1, 2)
         mapped = build_groups(mapped_xz, np.zeros(len(mapped_xz), dtype=bool), seed,
                               large=np.ones(len(mapped_xz), dtype=bool))
-        named_xz, named_dup = self._named_stone_spots(mapped_xz, ROCK_GROUP_NAMED_DEDUPE_M)
+        named_xz, named_dup, named_merged = self._named_stone_spots(
+            mapped_xz, ROCK_GROUP_NAMED_DEDUPE_M)
         named = build_groups(named_xz, np.ones(len(named_xz), dtype=bool), seed,
                              large=np.ones(len(named_xz), dtype=bool))
         slope = None
@@ -3912,15 +3920,19 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         stats["rule_share"] = round(share, 4)
         xz, where = rule_group_centres(raster, centres_per_ha, label, seed, share,
                                        inset_m=TREE_TERRAIN_INSET_M)
-        rule = build_groups(xz, np.ones(len(xz), dtype=bool), seed)
+        rule, gidx = build_groups(xz, np.ones(len(xz), dtype=bool), seed, with_index=True)
         # Poisson draws can overshoot the expectation: never past the share.
-        over = len(rule) - max(0, int(room))
-        stats["rule_stones_trimmed"] = max(0, over)
-        if over > 0:
-            rule = rule.take(np.arange(len(rule)) < max(0, int(room)))
+        # Whole groups go, in a seeded random order.
+        keep = trim_whole_groups(gidx, len(xz), room, seed)
+        stats["rule_stones_trimmed"] = 0
+        if not keep.all():
+            kept = keep[gidx]
+            stats["rule_stones_trimmed"] = int((~kept).sum())
+            rule, where = rule.take(kept), where[keep]
         stats["groups_osm_boulder"] = int(len(mapped_xz))
         stats["groups_named_stone"] = int(len(named_xz))
         stats["named_stones_on_osm_boulder"] = int(named_dup)
+        stats["named_stones_merged"] = int(named_merged)
         for key, code in (("groups_near_exposed_rock", GROUP_NEAR), ("groups_24_50m", GROUP_BAND),
                           ("groups_50_100m", GROUP_OUTER), ("groups_far", GROUP_FAR)):
             stats[key] = int((where == code).sum())
@@ -3928,17 +3940,20 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         return concat_stones(mapped, named, rule)
 
     def _named_stone_spots(self, mapped_xz: np.ndarray, dedupe_m: float):
-        """``(xz, duplicates)``: the gazetteers' named stones (place kind
-        "stone") on the terrain, without those within ``dedupe_m`` of an OSM
-        boulder (that boulder is the stone) or of each other."""
+        """``(xz, on_osm_boulder, merged)``: the named stones
+        (PlaceName.stone) on the terrain, without those within ``dedupe_m`` of
+        an OSM boulder (that boulder is the stone) or of a named stone kept
+        before it. They are taken in (lon, lat, name) order, so the one kept
+        does not hang on the order the sources answered in."""
         if not self.named_stones or self.transformer is None:
-            return np.zeros((0, 2)), 0
-        lons = np.array([p.lon for p in self.named_stones], dtype=float)
-        lats = np.array([p.lat for p in self.named_stones], dtype=float)
+            return np.zeros((0, 2)), 0, 0
+        stones = sorted(self.named_stones, key=lambda p: (p.lon, p.lat, p.name))
+        lons = np.array([p.lon for p in stones], dtype=float)
+        lats = np.array([p.lat for p in stones], dtype=float)
         xs, zs = self.transformer.wgs84_to_local_arrays(lons, lats)
         width, depth = float(self.terrain_width), float(self.terrain_depth)
         kept: list[tuple[float, float]] = []
-        dup = 0
+        dup = merged = 0
         for x, z in zip(np.asarray(xs, float), np.asarray(zs, float)):
             if not (math.isfinite(x) and math.isfinite(z)) or not (0 <= x <= width and 0 <= z <= depth):
                 continue
@@ -3946,9 +3961,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
                 dup += 1
                 continue
             if any(math.hypot(x - kx, z - kz) < dedupe_m for kx, kz in kept):
+                merged += 1
                 continue
             kept.append((float(x), float(z)))
-        return np.array(kept, dtype=np.float64).reshape(-1, 2), dup
+        return np.array(kept, dtype=np.float64).reshape(-1, 2), dup, merged
 
     def stone_summary(self) -> dict:
         """What stones.layer holds, for metadata.json. Valid after

@@ -272,12 +272,13 @@ TOPOGRAFI_SUFFIX_KINDS: dict[str, str] = {
 #
 # Topografi 50 (measured 2026-12-15, the owner's text_sverige.gpkg): names
 # ending -stenen / -stenarna are Terrängnamn (105 + 67), Kulturhistorisk
-# lämning (26 + 8: Jättastenen, Tingsstenen, Trollstenen) and Skyddad natur
-# (1). Bare "-sten" is mostly farms (Bebyggelse: Klockesten), lakes
+# lämning (26 + 8: Jättastenen, Tingsstenen, Trollstenen; monuments, left
+# out) and Skyddad natur (1). Bare "-sten" is mostly farms (Bebyggelse: Klockesten), lakes
 # (Hydrografi: Visten) and rune stones (Upplysningstext: Runsten): left out.
-TOPOGRAFI_STONE_CATEGORIES: frozenset[str] = frozenset({
-    "Terrängnamn", "Kulturhistorisk lämning", "Skyddad natur",
-})
+# Kulturhistorisk lämning is left out: those are monuments (rune stones,
+# standing stones, Tingsstenen), not granite boulders (coordinator review of
+# #514).
+TOPOGRAFI_STONE_CATEGORIES: frozenset[str] = frozenset({"Terrängnamn", "Skyddad natur"})
 # The last word of the name, casefolded, ends with one of these: the definite
 # forms of "stone" (Swedish, Danish, Norwegian), Finnish/Estonian "kivi",
 # German "Findling" and its folk names, Dutch "zwerfsteen".
@@ -287,6 +288,11 @@ STONE_NAME_ENDINGS: tuple[str, ...] = (
     "kivi",
     "findling", "teufelsstein", "hünenstein", "riesenstein",
     "zwerfsteen",
+)
+# Never a name with a word starting with one of these: rune stones and
+# standing stones (Runstenen, Bautastenen, Runestein, riimukivi), monuments.
+STONE_NAME_MONUMENT_PREFIXES: tuple[str, ...] = (
+    "runsten", "runstein", "runestein", "runesten", "bauta", "riimukivi", "menhir",
 )
 # Or a word of the name is one of these: Polish "głaz", Czech/Slovak
 # "balvan", Latvian "akmens", Lithuanian "akmuo", English "boulder".

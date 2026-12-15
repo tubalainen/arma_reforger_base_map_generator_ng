@@ -209,7 +209,9 @@ GeoPackages or zips (any name starting `naturvard`) in a subfolder
 `naturvard_sverige.zip` (or `.gpkg`) from the folder itself. Topografi 50
 maps no single boulders (nor, by its product description, does Topografi 10), so the rock groups come from OSM `natural=stone`, named stones
 of the place-name source (Topografi 50's "-stenen", Kartverket's "Stein",
-NLS "Kivi", OSM localities named so), and by rule, as Arland places its
+NLS "Kivi", OSM localities named so; never a rune stone, standing stone or
+other cultural-heritage monument; with rock groups off they stay map names),
+and by rule, as Arland places its
 boulders: thickest on and within 24 m of exposed rock (OSM bare rock and
 scree, Topografi 50's *Berg i dagen* and Blockig mark from
 `mark_sverige.zip`, or steep ground where none is mapped), thin beyond.

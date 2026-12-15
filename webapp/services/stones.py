@@ -746,14 +746,15 @@ def _pick(rng, kinds) -> tuple[str, float]:
 
 def build_groups(centres: np.ndarray, with_boulder: np.ndarray, seed: int,
                  large: Optional[np.ndarray] = None,
-                 centre_radius_m: float = 1.95) -> Stones:
+                 centre_radius_m: float = 1.95, with_index: bool = False):
     """A rock group round each centre: a boulder there when ``with_boulder``
     (else one is already there, as an OSM boulder, of about
     ``centre_radius_m``), and stones round it as Arland has them within 6 m
     of a boulder: how many from ROCK_GROUP_MEMBER_COUNTS (a ``large`` group,
     a mapped or named stone, from its upper part), how far from
     ROCK_GROUP_RADIUS_QUANTILES. Each group is drawn from its own random
-    stream, keyed by its centre."""
+    stream, keyed by its centre. With ``with_index`` also each stone's
+    group (its centre's index), as ``(stones, index)``."""
     from config.stones import (
         ROCK_GROUP_CENTRE, ROCK_GROUP_LARGE_CENTRE_SCALE, ROCK_GROUP_LARGE_MIN_MEMBERS,
         ROCK_GROUP_MEMBER_COUNTS, ROCK_GROUP_MEMBER_GAP_SHARE, ROCK_GROUP_MEMBERS,
@@ -768,11 +769,12 @@ def build_groups(centres: np.ndarray, with_boulder: np.ndarray, seed: int,
     q = np.array([a for a, _ in ROCK_GROUP_RADIUS_QUANTILES])
     radii = np.array([b for _, b in ROCK_GROUP_RADIUS_QUANTILES])
     out: dict[str, list] = {f: [] for f in _FIELDS}
+    index: list[int] = []
     centres = np.asarray(centres, dtype=np.float64).reshape(-1, 2)
     with_boulder = np.asarray(with_boulder, dtype=bool)
     large = (np.zeros(len(centres), dtype=bool) if large is None
              else np.asarray(large, dtype=bool))
-    for (cx, cz), boulder, is_large in zip(centres, with_boulder, large):
+    for gi, ((cx, cz), boulder, is_large) in enumerate(zip(centres, with_boulder, large)):
         rng = np.random.default_rng([
             seed & 0xFFFFFFFF, _GROUP,
             int(round(cx * 100)) & 0xFFFFFFFF, int(round(cz * 100)) & 0xFFFFFFFF,
@@ -790,6 +792,7 @@ def build_groups(centres: np.ndarray, with_boulder: np.ndarray, seed: int,
                          ("pitch", pitch), ("yaw", rng.uniform(-180.0, 180.0)),
                          ("roll", roll), ("scale", scale)):
                 out[f].append(v)
+            index.append(gi)
             placed.append((x, z, p.radius_m * scale))
 
         if boulder:
@@ -813,11 +816,33 @@ def build_groups(centres: np.ndarray, with_boulder: np.ndarray, seed: int,
                     add(name, scale, float(x), float(z))
                     break
     if not out["x"]:
-        return empty_stones()
-    return Stones(
-        np.array(out["prefab"], dtype=object), np.array(out["cls"], dtype=np.uint8),
-        *(np.array(out[f], dtype=np.float64) for f in _FIELDS[2:]),
-    )
+        stones = empty_stones()
+    else:
+        stones = Stones(
+            np.array(out["prefab"], dtype=object), np.array(out["cls"], dtype=np.uint8),
+            *(np.array(out[f], dtype=np.float64) for f in _FIELDS[2:]),
+        )
+    if with_index:
+        return stones, np.array(index, dtype=np.int64)
+    return stones
+
+
+def trim_whole_groups(index: np.ndarray, n_groups: int, room: int,
+                      seed: int) -> np.ndarray:
+    """``keep``, a mask of the groups (by centre index) to keep so that at
+    most ``room`` stones are left: whole groups, dropped in a seeded random
+    order, never by position (a cut by tile order would always fall on the
+    map's south edge and could split a group)."""
+    room = max(0, int(room))
+    sizes = np.bincount(np.asarray(index, dtype=np.int64), minlength=n_groups)
+    keep = np.ones(n_groups, dtype=bool)
+    if sizes.sum() <= room:
+        return keep
+    order = np.random.default_rng([seed & 0xFFFFFFFF, _GROUP, 7]).permutation(n_groups)
+    fits = np.cumsum(sizes[order]) <= room
+    keep[:] = False
+    keep[order[fits]] = True
+    return keep
 
 
 def inside_terrain(stones: Stones, width_m: float, depth_m: float,
