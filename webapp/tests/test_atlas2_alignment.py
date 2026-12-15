@@ -473,7 +473,8 @@ class TestBootstrapEntities:
     def test_default_layer_terrain_has_instance_name(self):
         """The two reference layers both give the terrain entity an explicit
         instance name (``Terrain`` in BI's Assets_Showcase, ``Terrain_Island``
-        in Utflandia). We use ``Terrain`` to match the BI sample.
+        in Utflandia). Since #531 we name it ``<Map>_Terrain``, so two maps
+        loaded together don't share ``Worlds/Terrain/``.
         """
         from services.enfusion_project_generator import EnfusionProjectGenerator
 
@@ -482,9 +483,9 @@ class TestBootstrapEntities:
         )
         layer = gen._generate_default_layer()
         assert (
-            'GenericTerrainEntity Terrain : '
+            'GenericTerrainEntity TestMap_Terrain : '
             '"{221ABC927C672E4E}Prefabs/World/DefaultWorld/GenericTerrain_Default.et"'
-        ) in layer, "terrain entity must carry the instance name 'Terrain'"
+        ) in layer, "terrain entity must be named after the map (#531)"
 
     def test_default_layer_has_balanced_braces(self):
         """Sanity check: the world-entity block plus its PlanetPreset

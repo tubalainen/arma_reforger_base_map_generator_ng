@@ -18,6 +18,7 @@ import logging
 import math
 from pathlib import Path
 
+from services.entity_naming import terrain_entity_name
 from config.roads import ROAD_DITCH_DEPTH_M, ROAD_DITCH_DEPTH_RANGE_M
 from config.buildings import building_catalogue, select_building_prefab
 from config.forests import FOREST_GENERATOR_MEASURED, KNOWN_FOREST_PREFABS
@@ -745,9 +746,9 @@ You should see this structure inside:
 
 ### Step 2.1: Create New Terrain
 
-1. In the World Editor, select the **Terrain** entity in the hierarchy
+1. In the World Editor, select the **{terrain_entity_name(self.map_name)}** entity in the hierarchy
    (its class type is `GenericTerrainEntity` — should be at position 0, 0, 0)
-2. Right-click the **Terrain** entity > **Create new terrain...**
+2. Right-click the **{terrain_entity_name(self.map_name)}** entity > **Create new terrain...**
 3. In the **New Terrain** dialog, enter these **exact** values:
 
 | Parameter | Value |
@@ -799,7 +800,7 @@ You should see this structure inside:
    > ground below 0 m is kept. Leave the field as it is.
    >
    > **On a re-import**, Workbench fills the file name and this field from the project's
-   > last import (`Worlds/Terrain/.EditorData/HeightMap.desc`), so check the file and the
+   > last import (`Worlds/{terrain_entity_name(self.map_name)}/.EditorData/HeightMap.desc`), so check the file and the
    > boxes again before clicking **OK**.
 
 6. Click **OK**

@@ -121,7 +121,7 @@ from config.lakes import (
     LAKE_RING_BUFFER_M,
     validate_lake_prefab,
 )
-from services.entity_naming import EntityNamer, expected_surface
+from services.entity_naming import EntityNamer, expected_surface, terrain_entity_name
 from services.forest_decor_planting import ForestDecorPlanting
 from services.shrub_line_planting import ShrubLinePlanting
 from services.spline_cleanup import (
@@ -1496,7 +1496,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
 
         Mirrors the entity set every shipped Reforger map writes: a
         ``GenericWorldEntity world { Sky/Planet/Clouds/LensFlares }``
-        block first, then ``GenericTerrainEntity Terrain : "{GUID}…"`` (no
+        block first, then ``GenericTerrainEntity <Map>_Terrain : "{GUID}…"`` (no
         inline grid/height props — those live in tileMap.conf), then
         Lighting, Fog, Post-processing, EnvProbe. The world entity's BSP /
         bounds / blockSize are Workbench-authored spatial data and are
@@ -1510,7 +1510,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             self._render_world_env_block(),
             self._render_prefab_instance(
                 key="terrain",
-                instance_name="Terrain",
+                # #531: named after the map, so each map's terrain data gets
+                # its own folder (Worlds/<Map>_Terrain/), not a shared one.
+                instance_name=terrain_entity_name(self.map_name),
             ),
             self._render_prefab_instance(
                 key="lighting",

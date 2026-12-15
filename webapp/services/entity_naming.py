@@ -293,3 +293,26 @@ def expected_surface(kind: str, properties: Optional[dict] = None) -> Optional[s
         return "water_edge"
 
     return None
+
+
+def terrain_entity_name(map_name: str) -> str:
+    """The terrain entity's name for one map: ``<Map>_Terrain`` (#531).
+
+    Workbench finds a world's terrain data **by the entity's name**, relative
+    to the world file's folder: ``Worlds/<Name>/<Name>.terr``. Vanilla does the
+    same, for example ``worlds/Eden/Eden/Eden.terr`` for the entity ``Eden``.
+    Every map used to name its entity ``Terrain``, so all of them resolved to
+    ``Worlds/Terrain/``. Two maps loaded in one Workbench start then shared one
+    terrain (measured 2026-12-15). Naming the entity after the map gives each
+    map its own folder.
+
+    The map name is already a sanitised project name (letters, digits,
+    ``_ - .``). Anything outside ``[A-Za-z0-9_]`` becomes ``_``, so the result
+    is a plain identifier. A name that does not start with a letter gets a
+    ``Map_`` prefix.
+    """
+    base = re.sub(r"[^A-Za-z0-9_]", "_", map_name or "")
+    base = re.sub(r"_+", "_", base).strip("_") or "GeneratedMap"
+    if not base[0].isalpha():
+        base = "Map_" + base
+    return f"{base}_Terrain"
