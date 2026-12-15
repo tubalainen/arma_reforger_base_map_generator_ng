@@ -48,3 +48,65 @@ BLOCKIG_CACHE_VERSION = 1
 
 # Only Swedish maps open the file at all.
 BLOCKIG_COUNTRY = "SE"
+
+
+# --- Point sources (forest decoration phase 3, 2026-12-15) -------------------
+#
+# Single points from Lantmäteriet's Topografi products, read the same way as
+# Blockig mark: an operator-supplied file, a small cache, never fatal.
+#
+# Measured in the owner's Topografi 50 Sverige download (2026-12-15, every
+# point table listed): there is NO boulder point type ("stort block",
+# "flyttblock") in any T50 table. Lantmäteriet's product description of
+# Topografi 10 (v1.17, an archived 2024 copy) lists none either and gives its
+# land theme no markframkomlighet: to be confirmed on the owner's T10
+# delivery by listing its tables. Springs are in both: naturvardspunkt, objekttyp 5803
+# "Övrigt naturobjekt" with ovrigt_naturobjektstyp "Källa" (T50: 3 in Sweden;
+# only "well-known, named springs" are mapped).
+#
+# Which product: Topografi 10 when its files are present, else Topografi 50,
+# decided per source (a T10 file without the table does not shadow T50). The
+# T10 download goes in the subfolder TOPOGRAFI10_DIRNAME of USER_GEODATA_DIR;
+# its file names are not documented, so they are matched by a pattern and every
+# matching file (several extracts) is read. A file in another CRS (a local
+# SWEREF 99 zone) is reprojected to SWEREF 99 TM.
+
+from dataclasses import dataclass, field  # noqa: E402
+
+TOPOGRAFI10_DIRNAME = "topografi10"
+
+
+@dataclass(frozen=True)
+class PointTable:
+    product: str                     # "Topografi 10" | "Topografi 50"
+    # Glob patterns relative to USER_GEODATA_DIR (case-insensitive); a .zip
+    # is opened and its .gpkg read.
+    file_patterns: tuple[str, ...]
+    table: str
+    type_column: str
+    type_value: int
+    subtype_column: str | None = None
+    subtype_values: tuple[str, ...] = field(default_factory=tuple)
+
+
+_T10 = TOPOGRAFI10_DIRNAME + "/"
+
+# name -> the tables to try, first that is present wins. An empty tuple: no
+# source (the rule decides alone).
+POINT_SOURCES: dict[str, tuple[PointTable, ...]] = {
+    "spring": (
+        PointTable("Topografi 10", (_T10 + "naturvard*.gpkg", _T10 + "naturvard*.zip"),
+                   "naturvardspunkt", "objekttypnr", 5803,
+                   "ovrigt_naturobjektstyp", ("Källa", "källa")),
+        PointTable("Topografi 50", ("naturvard_sverige.gpkg", "naturvard_sverige.zip"),
+                   "naturvardspunkt", "objekttypnr", 5803,
+                   "ovrigt_naturobjektstyp", ("Källa", "källa")),
+    ),
+    # No Lantmäteriet product holds single boulders (see above). Rock groups
+    # come from OSM natural=stone and from the rule (config.stones). When a
+    # source turns up, add its table here; nothing else changes.
+    "boulder": (),
+}
+
+POINT_CACHE_VERSION = 1
+POINT_SRS_ID = 3006

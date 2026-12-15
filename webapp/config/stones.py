@@ -209,6 +209,8 @@ STONE_CLASS_CODES: dict[str, int] = {
     "rock": 6,
     "shore": 7,
     "blockig": 8,
+    # Rock groups (phase 3): never painted, a code of their own for counts.
+    "group": 9,
     "none": 255,
 }
 
@@ -291,3 +293,66 @@ STONE_MAX_OBJECTS = 250_000
 # The class raster's cell: the terrain's own 2 m cell, coarser on a terrain
 # wider than this many cells (memory).
 STONE_RASTER_MAX_CELLS = 8192
+
+# --- Rock groups (forest decoration phase 3, 2026-12-15) --------------------
+#
+# A boulder with stones round it, where a boulder is mapped (OSM natural=stone;
+# Lantmäteriet has no boulder points, see config.user_geodata) and by rule
+# inside Blockig mark and on steep forest slopes. Part of stones.layer: the
+# same class code machinery, the same cap, the same tree keep-off.
+#
+# Measured on Arland (census 2026-12-15, 2 232 Granite_Boulder_01/02):
+#   rocks within 6 m of a boulder p10/50/90 0/2/4 (19 % none), within 10 m
+#   1/3/8; neighbours 2.2/4.5/7.4 m away (p10/50/90); within 8 m they are
+#   GraniteStone_03 49 %, Granite_Boulder_02 19 %, GraniteStone_02 13 %,
+#   GraniteStone_01 9 %, Granite_Boulder_01 9 %; ForestCluster almost never.
+#   Boulder scale 0.83/1.03/1.13, GraniteStone scale 0.52/0.94/1.19.
+#   Boulder_02 : Boulder_01 = 70 : 30. Eden's boulders stand alone.
+# The owner asked for *larger* rock groups than the scattered stones, so the
+# group takes Arland's upper half (3-6 others within 7 m, p50 to p90), its mix
+# and scales; the ForestCluster share is the brief's, kept small. Starting
+# values, set by eye at street level (gate G2).
+
+ROCK_GROUP_CLASS = "group"            # its code in STONE_CLASS_CODES
+ROCK_GROUP_CENTRE: tuple[StoneKind, ...] = (
+    _k("Granite_Boulder_02", 70.0, 0.83, 1.13),
+    _k("Granite_Boulder_01", 30.0, 0.83, 1.13),
+)
+ROCK_GROUP_MEMBERS: tuple[StoneKind, ...] = (
+    _k("GraniteStone_03", 45.0, 0.55, 1.19),
+    _k("Granite_Boulder_02", 15.0, 0.70, 1.05),
+    _k("GraniteStone_02", 12.0, 0.55, 1.19),
+    _k("GraniteStone_01", 9.0, 0.45, 1.0),
+    _k("Granite_Boulder_01", 7.0, 0.70, 1.05),
+    _k("Granite_ForestCluster_02", 7.0, 0.71, 0.96),
+    _k("Granite_ForestCluster_01", 5.0, 0.73, 1.05),
+)
+ROCK_GROUP_MEMBERS_MIN = 3
+ROCK_GROUP_MEMBERS_MAX = 6
+# Members lie this far from the centre (Arland p10 2.2 m, p90 7.4 m) ...
+ROCK_GROUP_RADIUS_MIN_M = 2.2
+ROCK_GROUP_RADIUS_MAX_M = 7.0
+# ... and their centres this far apart, as a share of the two radii (the
+# radius is half the box's diagonal, wider than the rock), at least the
+# stones' own spacing.
+ROCK_GROUP_MEMBER_GAP_SHARE = 0.6
+ROCK_GROUP_TRIES = 12
+
+# By rule, groups per hectare (provisional, owner to set by eye):
+# Blockig mark ("blocks over about 1 m, at least 5 per 100 m2") already gets
+# 500 scattered stones/ha; the groups add the big ones.
+ROCK_GROUP_BLOCKIG_PER_HA = 2.0
+# Steep forest: slope of the ground smoothed over ROCK_GROUP_SLOPE_SMOOTH_M
+# (gaussian sigma), so a ditch wall or a road cut is not a slope. ESOK2
+# (5 km, Värmland): 38 ha of its 1 410 ha of forest is >= 15 deg (sigma 4 m),
+# 84 ha unsmoothed (ditches).
+ROCK_GROUP_STEEP_PER_HA = 2.0
+ROCK_GROUP_STEEP_DEG = 15.0
+ROCK_GROUP_SLOPE_SMOOTH_M = 4.0
+# The forest classes the slope rule applies to.
+ROCK_GROUP_STEEP_CLASSES: tuple[str, ...] = (
+    "forest_coniferous", "forest_deciduous", "forest_mixed",
+)
+# Groups may take at most this share of STONE_MAX_OBJECTS; above it the rule
+# groups are thinned (mapped ones are kept).
+ROCK_GROUP_MAX_SHARE = 0.5

@@ -1910,6 +1910,7 @@ with one of Bohemia's `PG_PowerLine_*` generators
                 "forest_mixed": "mixed forest", "fell": "fell, heath and scrub",
                 "rock": "bare rock and scree", "grass": "meadow and grassland",
                 "shore": "the shore band", "blockig": "block fields (Blockig mark)",
+                "group": "rock groups",
             }
             by = block.get("by_class") or {}
             detail = ", ".join(
@@ -1925,6 +1926,16 @@ with one of Bohemia's `PG_PowerLine_*` generators
                     "* The land would hold more stones than a project is given "
                     f"({int(block.get('max_objects') or 0)}), so they were thinned, the "
                     "block fields first.")
+        groups = block.get("rock_groups") or {}
+        n_groups = sum(int(groups.get(k) or 0) for k in (
+            "groups_osm_boulder", "groups_blockig", "groups_steep_forest"))
+        if n_groups:
+            lines.append(
+                f"* **{n_groups}** rock groups: a boulder with 3-6 stones round it, round "
+                f"each OSM boulder ({int(groups.get('groups_osm_boulder') or 0)}), in block "
+                f"fields ({int(groups.get('groups_blockig') or 0)}) and on steep forest "
+                f"slopes ({int(groups.get('groups_steep_forest') or 0)}). Turn them off "
+                "with `\"features\": {\"rock_groups\": false}`.")
         blockig = block.get("blockig_mark") or {}
         if blockig.get("used"):
             lines.append(

@@ -16,6 +16,7 @@ from typing import Optional
 from config.landmarks import (
     LANDMARK_CLEARANCE_M,
     LANDMARK_PREFABS,
+    LANDMARK_SPRING_SINK_M,
     LANDMARK_STONES,
     LANDMARK_TOWER_DEFAULT,
     LANDMARK_TOWER_LADDER,
@@ -27,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class LandmarkSpot:
-    kind: str          # "tower", "stone" or "control_tower" (#424)
+    kind: str          # "tower", "stone", "spring" or "control_tower" (#424)
     prefab: str        # a key of LANDMARK_PREFABS
     osm_id: int
     osm_type: str
@@ -81,6 +82,8 @@ def landmark_kind(props: dict) -> tuple[Optional[str], str]:
         return None, "tower_type"
     if (props.get("natural") or "") == "stone":
         return "stone", ""
+    if (props.get("natural") or "") == "spring":
+        return "spring", ""
     return None, "other"
 
 
@@ -126,6 +129,8 @@ def plan_landmarks(
             prefab = "ControlTower_01"
         elif kind == "tower":
             prefab = tower_prefab(props.get("height"))
+        elif kind == "spring":
+            prefab = "Spring_01"
         else:
             prefab = LANDMARK_STONES[osm_id % len(LANDMARK_STONES)]
         spots.append(LandmarkSpot(
@@ -183,6 +188,13 @@ def landmark_entities(spots: list[LandmarkSpot], heights) -> list[dict]:
         p = LANDMARK_PREFABS[spot.prefab]
         if p.relative_y:
             y = 0.0
+        elif spot.kind == "spring":
+            # Set into the ground at its origin, as the base game's springs.
+            if heights is None:
+                continue
+            y = float(heights.at(np.array([spot.x]), np.array([spot.z]))[0]) - LANDMARK_SPRING_SINK_M
+            if not math.isfinite(y):
+                continue
         else:
             if heights is None:
                 continue
