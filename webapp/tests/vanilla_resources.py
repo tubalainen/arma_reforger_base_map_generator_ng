@@ -262,6 +262,12 @@ def collect_config_references() -> dict[str, str | None]:
     for prefab in stones.STONE_PREFABS.values():
         add(prefab.path, prefab.guid)
 
+    # Forest decoration phase 2: hunting gear, anthills, traps, timber stacks.
+    from config import forest_furniture
+
+    for prefab in forest_furniture.FURNITURE_PREFABS.values():
+        add(prefab.path, prefab.guid)
+
     # #425: runway markings and lights.
     from config import runway_furniture
 

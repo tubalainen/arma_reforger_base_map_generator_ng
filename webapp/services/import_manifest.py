@@ -471,6 +471,9 @@ def build_import_manifest(
         # under the forest generators (in their tree_count), logs and branch
         # piles in forest_decor.layer (base game).
         "forest_decor": _forest_decor(metadata.get("forest_decor"), map_name),
+        # Forest decoration phase 2: hunting gear, anthills, bark-beetle traps
+        # and timber stacks in forest_furniture.layer (base game).
+        "forest_furniture": _forest_furniture(metadata.get("forest_furniture")),
         # #467: the street lights and farm yard lights placed (base game).
         "street_lights": _street_lights(metadata.get("street_lights")),
         # #490: the place names in locations.layer (base game), and their
@@ -523,6 +526,15 @@ def _forest_decor(block: Optional[dict], map_name: str) -> dict:
     if block.get("layer"):
         block["layer"] = f"Worlds/{map_name}_Layers/{block['layer']}"
     return {**block, "detected": bool(block.get("tree_objects") or block.get("debris_count"))}
+
+
+def _forest_furniture(block: Optional[dict]) -> dict:
+    """Forest decoration phase 2: ``detected`` is true when
+    forest_furniture.layer holds an object; ``placed`` counts per kind (a
+    timber stack once), ``by_prefab`` the entities on disk per prefab."""
+    block = dict(block or {})
+    return {"detected": bool(block.get("object_count")), "layer": "forest_furniture.layer",
+            **block}
 
 
 def _landmarks(block: Optional[dict]) -> dict:

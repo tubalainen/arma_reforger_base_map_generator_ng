@@ -791,6 +791,22 @@
         "layer_failed": { "type": "boolean" }
       }
     },
+    "forest_furniture": {
+      "description": "Forest furniture in forest_furniture.layer (forest decoration plan, phase 2): deer stands, feed racks, anthills, bark-beetle traps and timber stacks, all base-game prefabs. placed counts each kind (a timber stack once), by_prefab every entity, object_count the entities written; stats holds the planner's per-step tallies. Their footprints are kept clear of trees, stones and shrubs. detected is false when nothing was placed.",
+      "type": "object",
+      "required": ["detected"],
+      "additionalProperties": false,
+      "properties": {
+        "detected": { "type": "boolean" },
+        "layer": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "placed": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+        "by_prefab": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+        "object_count": { "type": "integer", "minimum": 0 },
+        "stats": { "type": "object" },
+        "failed": { "type": "boolean" }
+      }
+    },
     "navmesh": {
       "description": "The AI world is in the scenario; its navmesh is built in Workbench. map_max_y is the navmesh ceiling the scenario's SCR_AIWorld already carries: the prefab's 1000 m, raised when the ground needs it.",
       "type": "object",

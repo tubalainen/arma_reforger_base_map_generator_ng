@@ -181,6 +181,29 @@ def forest_decor_requested(options) -> bool:
     return features.get("forest_decor", True) is not False
 
 
+def forest_furniture_requested(options) -> bool:
+    """Does the run place the forest furniture (deer stands, feed racks,
+    anthills, bark-beetle traps, timber stacks; forest decoration phase 2)?
+    Sent as ``options["features"]["forest_furniture"]``; missing counts as
+    yes, only an explicit ``False`` turns it off."""
+    features = options.get("features") if isinstance(options, dict) else None
+    if not isinstance(features, dict):
+        return True
+    return features.get("forest_furniture", True) is not False
+
+
+def forest_furniture_log(block: dict) -> str:
+    """The activity-log line for the forest furniture, or "" when none."""
+    placed = {k: v for k, v in (block.get("placed") or {}).items() if v}
+    if not placed:
+        return ""
+    names = {"deer_stand": "deer stand(s)", "feed_rack": "feed rack(s)",
+             "anthill": "anthill(s)", "beetle_trap": "bark-beetle trap(s)",
+             "timber_stack": "timber stack(s)"}
+    return "Forest furniture: " + ", ".join(
+        f"{v} {names.get(k, k)}" for k, v in placed.items())
+
+
 def power_feeders_requested(options) -> bool:
     """Did the user tick "Low-voltage feeders to villages" (#369)? Sent as
     ``options["features"]["power_feeders"]``; off unless sent as true (owner
@@ -3157,6 +3180,7 @@ async def _run_pipeline(job: MapGenerationJob):
             blockig_polygons=blockig_local,
             rock_groups=rock_groups_requested(job.options),
             road_tags=road_tags_by_way(osm_data.get("roads")),
+            forest_furniture=forest_furniture_requested(job.options),
         )
         # generate_all is pure CPU + file IO (shapely unions, RDP, layer
         # writing) and used to run inline on the event loop. On a large map
@@ -3174,6 +3198,12 @@ async def _run_pipeline(job: MapGenerationJob):
         note_stones(job, metadata, enfusion_gen.stone_summary(), blockig_meta)
         # Forest decoration, phase 1: dead wood and understory.
         metadata["forest_decor"] = enfusion_gen.forest_decor_summary()
+        # Forest decoration phase 2: deer stands, feed racks, anthills,
+        # bark-beetle traps and timber stacks.
+        metadata["forest_furniture"] = enfusion_gen.forest_furniture_summary()
+        furniture_message = forest_furniture_log(metadata["forest_furniture"])
+        if furniture_message:
+            job.add_log(furniture_message, "success")
         # #334: the pipes under the ditch entrances.
         note_culverts(job, metadata, enfusion_gen.culvert_summary())
         # #375: the bridge decks.

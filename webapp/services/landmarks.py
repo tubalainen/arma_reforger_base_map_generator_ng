@@ -64,9 +64,22 @@ def tower_prefab(height_tag) -> str:
     return LANDMARK_TOWER_LADDER[-1]
 
 
-def landmark_kind(props: dict) -> tuple[Optional[str], str]:
-    """``(kind, reason)``: ``kind`` is "tower", "stone" or None (left out,
-    and ``reason`` says why)."""
+def landmark_kind(props: dict, forest_furniture: bool = True) -> tuple[Optional[str], str]:
+    """``(kind, reason)``: ``kind`` is "tower", "stone", "spring",
+    "control_tower" or None (left out,
+    and ``reason`` says why). An ``amenity=hunting_stand`` is
+    services.forest_furniture's deer stand while that pass is on; with it
+    off, the point is judged as before (a ``man_made=tower`` stays a tower)."""
+    hunting_stand = (props.get("amenity") or "") == "hunting_stand"
+    if hunting_stand and forest_furniture:
+        return None, "hunting_stand"
+    kind, reason = _landmark_kind(props)
+    if kind is None and hunting_stand and reason == "other":
+        return None, "hunting_stand"      # fetched only for forest furniture
+    return kind, reason
+
+
+def _landmark_kind(props: dict) -> tuple[Optional[str], str]:
     if props.get("building"):
         return None, "building"
     man_made = props.get("man_made") or ""
@@ -94,6 +107,7 @@ def _yaw(osm_id: int) -> float:
 
 def plan_landmarks(
     collection: Optional[dict], transformer, bounds: tuple[float, float],
+    forest_furniture: bool = True,
 ) -> tuple[list[LandmarkSpot], dict]:
     """The spots for the points of ``collection`` (osm_service
     ``landmarks``) that lie on the terrain, and counts of what was kept and
@@ -114,9 +128,10 @@ def plan_landmarks(
         props = feature.get("properties") or {}
         if geom.get("type") != "Point":
             continue
-        kind, reason = landmark_kind(props)
+        kind, reason = landmark_kind(props, forest_furniture)
         if kind is None:
-            count(f"skipped_{reason}")
+            if reason != "hunting_stand":       # forest_furniture's, not left out
+                count(f"skipped_{reason}")
             continue
         lon, lat = geom["coordinates"][:2]
         xs, zs = transformer.wgs84_to_local_arrays(np.array([lon]), np.array([lat]))
