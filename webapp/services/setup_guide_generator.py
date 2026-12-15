@@ -42,6 +42,7 @@ from config.enfusion import (
     DEFAULT_ADDON_DIR,
     MANDATORY_BOOTSTRAP_KEYS,
     SCENARIO_WORLD_PREFIX,
+    SOUND_MAP_PROPERTY,
     NAVMESH_DEFAULT_MAP_MAX_Y,
     navmesh_map_max_y,
     navmesh_files,
@@ -2722,7 +2723,31 @@ line from poles and wires, which is how vanilla lines are built too (Arland's ow
 none either). **Rivers do not** unless a river generator is added by hand.
 
 > **Not checked yet:** how the map looks in game (alignment, the cost of a big forest area
-> chunk), and the picture on a rectangular map."""
+> chunk), and the picture on a rectangular map.
+
+### Step 10.3: The sound map (forest, lake and town ambience)
+
+The insects, distant birds and background sound come with the ambient-sound entity the
+managers layer already places, but they pick forest, meadow, town or lake from the world's
+**sound map**. Without one, every spot counts as meadow: butterflies and the meadow sound in
+the forest, and no mosquitoes over lakes at night. The same exporter makes it.
+
+1. Open **`Worlds/{self.map_name}.ent`**, the base world: its `SoundWorld` entity (managers layer)
+   is the one the sound map belongs to. No map entity is needed for this export.
+2. In **Export Map data**, set the destination folder to `Worlds/` and the export type to
+   `SOUNDMAP`, then click **Export**. It writes `{self.map_name}.smap`, named after the world.
+3. Select the `SoundWorld` entity in the `managers` layer and set its sound map property
+   (stored as `{SOUND_MAP_PROPERTY}`, as in Bohemia's `SoundWorld_Arland.et`) to
+   `Worlds/{self.map_name}.smap`.
+4. **File > Save World**. Export again after later changes to trees, buildings or lakes.
+
+Measured on a copy of a generated 5.1 km map (Workbench 1.9.0.42, Play mode): without a sound
+map 1 024 of 1 024 sample points read meadow; with it, 561 forest, 458 meadow, 4 town, and a
+forest point switched its insects and background sound from meadow to forest. The export took
+about 12 s. The number of insects did not change, only which kind appears where.
+
+> **Not checked:** this step through the **Export Map data** dialog itself (the measurement
+> called the same exporter function from a script), and a sea coast."""
 
     def _known_limitations(self) -> str:
         crs = self.input_data.get("crs", "Unknown")

@@ -482,6 +482,18 @@ class TestSetupGuidePhase3:
         assert "Map Geometry Data" in out
         assert "Satellite background image" in out
 
+    def test_ingame_map_phase_sound_map_step(self):
+        """The sound map comes from the BASE world (its SoundWorld), not the GM_ scenario,
+        and is wired through the Soundmap property on that entity."""
+        guide = self._make_guide()
+        out = guide._phase_ingame_map()
+        step = out[out.index("### Step 10.3"):]
+        assert "SOUNDMAP" in step
+        assert f"Worlds/{guide.map_name}.ent" in step
+        assert "GM_" not in step
+        assert f"Worlds/{guide.map_name}.smap" in step
+        assert "`Soundmap`" in step
+
     def test_river_open_splines_mentioned(self):
         guide = self._make_guide()
         out = guide._phase_vegetation_water()
