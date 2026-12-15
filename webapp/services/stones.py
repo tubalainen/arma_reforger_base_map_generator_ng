@@ -768,5 +768,17 @@ def build_groups(centres: np.ndarray, with_boulder: np.ndarray, seed: int,
     )
 
 
+def inside_terrain(stones: Stones, width_m: float, depth_m: float,
+                   inset_m: float) -> tuple[Stones, int]:
+    """``(kept, dropped)``: the stones at least ``inset_m`` inside the
+    terrain. A group's stones reach up to ROCK_GROUP_RADIUS_MAX_M from a
+    centre that is itself only kept inside."""
+    if not len(stones):
+        return stones, 0
+    ok = ((stones.x >= inset_m) & (stones.z >= inset_m)
+          & (stones.x <= width_m - inset_m) & (stones.z <= depth_m - inset_m))
+    return stones.take(ok), int((~ok).sum())
+
+
 def group_seed(map_name: str) -> int:
     return zlib.crc32(f"rock_groups|{map_name}".encode("utf-8"))

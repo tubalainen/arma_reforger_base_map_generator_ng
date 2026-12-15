@@ -218,6 +218,16 @@ class TestBuildGroups:
         assert np.allclose(a.x[mask], b.x) and list(a.prefab[mask]) == list(b.prefab)
 
 
+class TestInsideTerrain:
+    def test_a_group_at_the_edge_keeps_no_stone_off_the_terrain(self):
+        g = st.build_groups(np.array([[2.0, 500.0], [500.0, 997.0]]), np.ones(2, bool), seed=5)
+        outside = (g.x < 1.0) | (g.z > 999.0)
+        assert outside.any()                              # control: members do reach out
+        kept, dropped = st.inside_terrain(g, 1000.0, 1000.0, 1.0)
+        assert dropped == int(outside.sum()) and len(kept) == len(g) - dropped > 0
+        assert ((kept.x >= 1.0) & (kept.z <= 999.0)).all()
+
+
 class TestSlope:
     def test_a_plane_has_its_slope_and_a_ditch_is_no_slope(self):
         rows = cols = 201
@@ -417,6 +427,32 @@ class TestTheGenerator:
         assert "Spring_01" not in layers.get("landmarks", "")
         assert gen.landmark_counts.get("Granite_Boulder_01", 0) + \
             gen.landmark_counts.get("Granite_Boulder_02", 0) == 1         # the OSM boulder stays
+
+    def test_no_group_stone_off_the_terrain(self, tmp_path):
+        """An OSM boulder 2 m from the west edge: its group is cut at the
+        terrain's inset, and the cut is counted."""
+        from services.enfusion_project_generator import TREE_TERRAIN_INSET_M
+        from tests.test_forest_planter import FOREST, _collection, _metadata, _poly
+        from services.enfusion_project_generator import EnfusionProjectGenerator
+
+        lm = {"type": "FeatureCollection", "features": [{
+            "type": "Feature", "geometry": {"type": "Point", "coordinates": [0.002, 1.0]},
+            "properties": {"osm_id": 7, "osm_type": "node", "natural": "stone"}}]}
+        gen = EnfusionProjectGenerator(
+            map_name="EdgeMap", metadata=_metadata("2049x2049"), road_data={"roads": []},
+            transformer=_LandmarkTransformer(), elevation_array=_ramp_elevation(),
+            forest_features=_collection(_poly(FOREST, leaf_type="needleleaved")),
+            water_features=_collection(), building_data={"buildings": []},
+            landmark_features=lm,
+        )
+        gen.plant_gardens = False
+        gen.plant_shrub_lines = False
+        gen.generate_all(tmp_path / "edge")
+        g = gen.stones.take(gen.stones.cls == GROUP)
+        near = np.hypot(g.x - 2.0, g.z - 1000.0) <= 7.5
+        assert near.sum() > 0                                     # control: the group exists
+        assert (g.x >= TREE_TERRAIN_INSET_M).all() and (gen.stones.x >= TREE_TERRAIN_INSET_M).all()
+        assert gen.stone_summary()["rock_groups"]["dropped_off_terrain"] > 0
 
     def test_the_cap_holds(self, tmp_path, monkeypatch):
         import config.stones as cs

@@ -3687,8 +3687,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
                 inline_comment=f"{spot.kind} | {label} | osm {spot.osm_type} {spot.osm_id}",
                 extra_lines=[f" angles 0 {ent['yaw']:.2f} 0"] if ent["yaw"] else None,
             ).rstrip("\n"))
+            before = len(self._clear_ground)
             self._keep_clear(footprint(spot))
-            if spot.kind == "stone" and self._clear_ground:
+            if spot.kind == "stone" and len(self._clear_ground) > before:
                 self._landmark_stone_ids.add(id(self._clear_ground[-1]))
         return "\n".join(lines) + "\n"
 
@@ -3751,6 +3752,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
         from config.stones import STONE_CLASS_CODES, STONE_MAX_OBJECTS, STONE_PAINT_ORDER
         from services.stones import (
             budget, build_class_raster, collect_land, concat_stones, drop_on_clear_ground,
+            inside_terrain,
             local_geometry_fn, raster_cell, render_stones, resample_vertex_mask,
             scatter, space_out, stone_seed,
         )
@@ -3778,7 +3780,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
                 self.blockig_polygons, STONE_PAINT_ORDER,
             )
             recipes = {STONE_CLASS_CODES[k]: r for k, r in STONE_RECIPES.items()}
-            groups = self._rock_groups(raster)
+            groups, off_map = inside_terrain(self._rock_groups(raster), width, depth,
+                                             TREE_TERRAIN_INSET_M)
+            self.rock_group_stats["dropped_off_terrain"] = off_map
             wanted, factor = budget(raster, recipes, STONE_MAX_OBJECTS - len(groups))
             stones = scatter(
                 raster, recipes, stone_seed(self.map_name), factor,
