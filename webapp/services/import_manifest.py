@@ -62,6 +62,7 @@ from config.enfusion import (
     mask_import_order,
     parse_grid_string,
 )
+from services.entity_naming import terrain_entity_name
 from config.terrain import (
     BLOCKS_PER_TILE,
     DEFAULT_GRID_CELL_SIZE,
@@ -152,7 +153,16 @@ def build_import_manifest(
     cell_size = hm.get("grid_cell_size_m", settings.get("grid_cell_size", DEFAULT_GRID_CELL_SIZE))
     height_scale = elev.get("dialog_height_scale", settings.get("height_scale", DEFAULT_HEIGHT_SCALE))
 
+    terrain_name = terrain_entity_name(map_name)
     terrain = {
+        # #531: the terrain entity's name in default.layer. Workbench finds
+        # the terrain data by it, relative to the world's folder, so the
+        # importer writes the terrain to `data_dir` (Worlds/<name>/<name>.terr,
+        # tiles in .Data/<name>_<i>.ttile). A package without this field used
+        # the fixed name "Terrain".
+        "entity_name": terrain_name,
+        "data_dir": f"Worlds/{terrain_name}",
+        "terr": f"Worlds/{terrain_name}/{terrain_name}.terr",
         # What the user types into the New Terrain dialog, per axis.
         "grid_size_faces": {"x": faces_x, "z": faces_z},
         "is_square": faces_x == faces_z,
