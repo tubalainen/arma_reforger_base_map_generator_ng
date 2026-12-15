@@ -46,6 +46,8 @@ class ForestDecorPlanting:
         self.forest_decor_trees_cut = 0
         self.forest_decor_dropped = 0
         self.forest_decor_failed = 0
+        self.forest_decor_layer_failed = False
+        self.forest_decor_debris_count = 0
         self.forest_decor_debris_factor = 1.0
         self._decor_roads = None
 
@@ -106,7 +108,7 @@ class ForestDecorPlanting:
                 keep_off=water_beds,
                 roads=self._decor_roads,
             )
-            planted, debris, by_prefab = self._decor_off_stones(done)
+            planted, debris, by_prefab, counts = self._decor_off_stones(done)
         except Exception:  # noqa: BLE001 - one forest's decoration must not cost its trees
             logger.warning(f"Forest {forest.get('name') or forest.get('token')} was not decorated",
                            exc_info=True)
@@ -118,7 +120,7 @@ class ForestDecorPlanting:
         self.forest_decor_patches += done.patches
         self.forest_decor_trees_cut += done.trees_cut
         self.forest_decor_dropped += done.dropped_off_ground
-        for k, v in done.counts.items():
+        for k, v in counts.items():
             self.forest_decor_counts[k] = self.forest_decor_counts.get(k, 0) + int(v)
         for k, v in by_prefab.items():
             self.forest_decor_by_prefab[k] = self.forest_decor_by_prefab.get(k, 0) + int(v)
@@ -129,20 +131,27 @@ class ForestDecorPlanting:
 
     def _decor_off_stones(self, done):
         """The decorated forest's trees and debris off the large stones
-        (#422), and the decoration's count by prefab of what is left."""
-        from services.forest_decor import DEBRIS_KINDS
+        (#422): an upright object by where it stands, a log, branch pile or
+        fallen tree by its whole length. Returns ``(trees, debris,
+        by_prefab, counts)``, the counts of what is left."""
+        from services.forest_decor import DEBRIS_KINDS, tally
         from services.forest_planter import PlantedForest
 
-        trees = done.trees
+        trees, debris = done.trees, done.debris
         # Filter the row numbers alongside: the stones' filter keeps order.
         rows = PlantedForest(trees.kind, trees.x, np.zeros(len(trees)), trees.z,
                              trees.pitch, trees.yaw, trees.roll, np.arange(len(trees), dtype=np.float64))
         kept = self._keep_trees_off_stones(rows).scale.astype(np.int64)
+        tree_hit, debris_keep = self._lying_on_stones(trees, done.recipe.species, debris)
+        if tree_hit:
+            kept = kept[~np.isin(kept, list(tree_hit))]
         planted = trees if len(kept) == len(trees) else PlantedForest(*(
             getattr(trees, f)[kept] for f in ("kind", "x", "y", "z", "pitch", "yaw", "roll", "scale")))
-        debris = self._debris_off_stones(done.debris)
-        n_added = sum(v for k, v in done.by_prefab.items() if not _is_debris_name(k))
-        added = kept[kept >= len(trees) - n_added]
+        if debris_keep is not None and not debris_keep.all():
+            debris = debris.take(debris_keep)
+        start = len(trees) - len(done.added_what)
+        added = kept[kept >= start]
+        added_what = [done.added_what[int(r) - start] for r in added]
         by_prefab: dict[str, int] = {}
         names = [k.path.rsplit("/", 1)[-1] for k in done.recipe.species]
         for kind in trees.kind[added]:
@@ -150,43 +159,77 @@ class ForestDecorPlanting:
         for kind in np.asarray(debris.kind, dtype=np.int64):
             name = DEBRIS_KINDS[int(kind)].path.rsplit("/", 1)[-1]
             by_prefab[name] = by_prefab.get(name, 0) + 1
-        return planted, debris, by_prefab
+        return planted, debris, by_prefab, tally(added_what, debris, done.dead_swapped_live)
 
-    def _debris_off_stones(self, debris):
-        """``debris`` without the logs and piles whose middle lies on a large
-        stone (#422)."""
-        if self.stones is None or not len(self.stones) or not len(debris):
-            return debris
+    def _lying_on_stones(self, trees, species, debris):
+        """``(fallen tree rows on a stone, debris keep mask or None)``: an
+        object is on a stone when any point of its long axis is."""
+        if self.stones is None or not len(self.stones):
+            return set(), None
         from config.stones import STONE_TREE_KEEP_OFF_RADIUS_M
         from scipy.spatial import cKDTree
 
+        from services.forest_decor import _segment_points, lying_axes
         from services.stones import large_stones
 
-        xz, radius = large_stones(self.stones, STONE_TREE_KEEP_OFF_RADIUS_M)
+        if not hasattr(self, "_large_stones_cache"):
+            self._large_stones_cache = large_stones(self.stones, STONE_TREE_KEEP_OFF_RADIUS_M)
+        xz, radius = self._large_stones_cache
         if not len(xz):
-            return debris
-        d, i = cKDTree(xz).query(np.column_stack([debris.x, debris.z]))
-        return debris.take(d > radius[np.minimum(i, len(radius) - 1)] + 1.0)
+            return set(), None
+        tree_rows, debris_rows, ends = lying_axes(trees, species, debris)
+        if not ends:
+            return set(), None
+        stone_tree = cKDTree(xz)
+        reach = float(np.max(radius)) + 0.5
+        hit = []
+        for a, b in ends:
+            x, z = _segment_points(a, b)
+            near = stone_tree.query_ball_point(np.column_stack([x, z]), reach)
+            on = False
+            for p, idx in enumerate(near):
+                if idx and np.any(np.hypot(xz[idx, 0] - x[p], xz[idx, 1] - z[p]) < radius[idx] + 0.5):
+                    on = True
+                    break
+            hit.append(on)
+        hit = np.array(hit, dtype=bool)
+        tree_hit = {r for r, h in zip(tree_rows, hit[:len(tree_rows)]) if h}
+        keep = np.ones(len(debris), dtype=bool)
+        keep[np.array(debris_rows, dtype=np.int64)[hit[len(tree_rows):]]] = False
+        return tree_hit, keep
 
     def _generate_forest_decor_layer(self) -> Optional[str]:
         """The logs and branch piles, one top-level entity each, or None
-        when there are none (the file is then not written)."""
+        when there are none (the file is then not written). Non-fatal: on
+        an error the map gets no forest_decor.layer, the summary no debris."""
         if not self._forest_decor_on():
             return None
-        from services.forest_decor import concat_debris, render_debris
+        try:
+            from services.forest_decor import concat_debris, render_debris
 
-        debris = concat_debris(getattr(self, "forest_decor_debris", None) or [])
-        self.forest_decor_debris_count = len(debris)
-        if not len(debris):
+            debris = concat_debris(getattr(self, "forest_decor_debris", None) or [])
+            if not len(debris):
+                self.forest_decor_debris_count = 0
+                return None
+            head = (
+                "// Forest decoration (phase 1): fallen logs and branch piles in the\n"
+                f"// planted forests, {len(debris)} objects. GenericEntity prefabs are not\n"
+                "// RELATIVE_Y: coords y is the altitude. Each is laid along the ground\n"
+                "// line between its two ends. Stumps, snags, fallen trees and bushes\n"
+                "// are Tree objects, written under each forest generator in vegetation.layer.\n"
+            )
+            text = head + "\n".join(render_debris(debris)) + "\n"
+        except Exception:  # noqa: BLE001 - the logs must not cost the map
+            logger.warning("forest_decor.layer could not be written", exc_info=True)
+            self.forest_decor_debris_count = 0
+            self.forest_decor_layer_failed = True
+            self.forest_decor_by_prefab = {k: v for k, v in self.forest_decor_by_prefab.items()
+                                           if not _is_debris_name(k)}
+            self.forest_decor_counts = {k: v for k, v in self.forest_decor_counts.items()
+                                        if k not in ("logs", "branch_piles")}
             return None
-        head = (
-            "// Forest decoration (phase 1): fallen logs and branch piles in the\n"
-            f"// planted forests, {len(debris)} objects. GenericEntity prefabs are not\n"
-            "// RELATIVE_Y: coords y is the altitude. Each is laid along the ground\n"
-            "// line between its two ends. Stumps, snags, fallen trees and bushes\n"
-            "// are Tree objects, written under each forest generator in vegetation.layer.\n"
-        )
-        return head + "\n".join(render_debris(debris)) + "\n"
+        self.forest_decor_debris_count = len(debris)
+        return text
 
     def forest_decor_summary(self) -> dict:
         """What the forest decoration wrote, for metadata.json and the
@@ -213,6 +256,7 @@ class ForestDecorPlanting:
             "debris_factor": round(float(getattr(self, "forest_decor_debris_factor", 1.0)), 4),
             "max_debris": DECOR_MAX_OBJECTS,
             "forests_failed": int(getattr(self, "forest_decor_failed", 0) or 0),
+            "layer_failed": bool(getattr(self, "forest_decor_layer_failed", False)),
         }
 
 

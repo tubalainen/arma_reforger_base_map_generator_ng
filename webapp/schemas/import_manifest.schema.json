@@ -787,7 +787,8 @@
         "dropped_off_ground": { "type": "integer", "minimum": 0 },
         "debris_factor": { "type": "number", "minimum": 0, "maximum": 1 },
         "max_debris": { "type": "integer", "minimum": 0 },
-        "forests_failed": { "type": "integer", "minimum": 0 }
+        "forests_failed": { "type": "integer", "minimum": 0 },
+        "layer_failed": { "type": "boolean" }
       }
     },
     "navmesh": {

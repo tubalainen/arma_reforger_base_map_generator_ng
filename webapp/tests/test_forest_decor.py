@@ -529,3 +529,125 @@ def test_the_web_page_sends_the_flag():
     assert 'id="opt-forest-decor" checked' in (static / "index.html").read_text(encoding="utf-8")
     assert "forest_decor: document.getElementById('opt-forest-decor').checked" in (
         static / "js" / "app.js").read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Review fixes: whole lengths on clear ground, counts of what survives
+# ---------------------------------------------------------------------------
+
+def _axes(done):
+    """Every fallen tree's, log's and branch pile's long axis, as segments."""
+    from shapely.geometry import LineString
+
+    _, _, ends = fd.lying_axes(done.trees, done.recipe.species, done.debris)
+    return [LineString(e) for e in ends]
+
+
+# Thin strips of clear ground: 2.5 m wide, 30 m apart, both ways (tracks,
+# streams). Narrower than a log, so only the whole length tells.
+_STRIPS = None
+
+
+def _strips():
+    global _STRIPS
+    if _STRIPS is None:
+        from shapely.ops import unary_union
+
+        lines = [box(x, 100, x + 2.5, 700) for x in np.arange(115, 700, 30)]
+        lines += [box(100, z, 700, z + 2.5) for z in np.arange(115, 700, 30)]
+        _STRIPS = unary_union(lines)
+    return _STRIPS
+
+
+class TestWholeLengthOnClearGround:
+    def test_no_log_or_fallen_tree_crosses_a_strip(self, monkeypatch):
+        monkeypatch.setattr(fd, "FALLEN_TREES_PER_HA", 2.0)
+        monkeypatch.setattr(fd, "LOGS_PER_HA", 4.0)
+        flat = _ground(kind="flat")
+        # Control: laid over the whole forest, many cross a strip line.
+        _, free = _decorate(heights=flat)
+        crossing = [s for s in _axes(free) if s.intersects(_strips())]
+        assert len(crossing) > 20
+        area = FOREST.difference(_strips())
+        _, done = _decorate(area=area, heights=flat)
+        axes = _axes(done)
+        assert len(axes) > 30 and _of(done, "_fallen").sum() > 0          # presence
+        assert not [s for s in axes if s.intersects(_strips())]
+
+    def test_no_log_or_fallen_tree_crosses_flagged_ground(self, monkeypatch):
+        monkeypatch.setattr(fd, "FALLEN_TREES_PER_HA", 2.0)
+        monkeypatch.setattr(fd, "LOGS_PER_HA", 4.0)
+        flags = np.zeros((601, 601), dtype=bool)
+        flags[:, 100:351:15] = True                          # one-vertex lines every 30 m
+        mask = GroundMask(flags, CELL)
+        flat = _ground(kind="flat")
+        _, free = _decorate(heights=flat)
+
+        def on_flags(done):
+            bad = 0
+            for s in _axes(done):
+                x, z = fd._segment_points(s.coords[0], s.coords[-1])
+                bad += bool(mask.touches(x, z).any())
+            return bad
+
+        assert on_flags(free) > 20                            # control
+        _, done = _decorate(heights=flat, keep_off=mask)
+        assert len(_axes(done)) > 20
+        assert on_flags(done) == 0
+
+
+class TestCountsAreWhatStands:
+    def test_counts_match_the_objects_written(self, monkeypatch):
+        monkeypatch.setattr(fd, "FALLEN_TREES_PER_HA", 2.0)
+        monkeypatch.setattr(fd, "LOGS_PER_HA", 4.0)
+        trees, done = _decorate(heights=_ground(kind="flat"))
+        debris_roles = {"logs", "branch_piles"}
+        tree_roles = {k: v for k, v in done.counts.items() if k not in debris_roles | {"dead_swapped_live"}}
+        n_added = sum(v for k, v in done.by_prefab.items() if not k.startswith(("T_trunk", "BranchTrash")))
+        assert done.trees_cut > done.counts["patch_stumps"]     # logs cleared some decor too
+        assert sum(tree_roles.values()) == n_added == len(done.added_what) > 0
+        assert done.counts.get("logs", 0) + done.counts.get("branch_piles", 0) == len(done.debris) > 0
+        # The tail rows are the decor, role by role.
+        tail = done.trees.kind[len(done.trees) - n_added:]
+        species = [done.recipe.species[int(k)].path for k in tail]
+        assert all("fallen" in p for p, w in zip(species, done.added_what) if w == "fallen_trees")
+
+    def test_stones_take_lying_objects_by_their_whole_length(self, monkeypatch):
+        from services.enfusion_project_generator import EnfusionProjectGenerator
+
+        monkeypatch.setattr(fd, "FALLEN_TREES_PER_HA", 2.0)
+        _, done = _decorate(heights=_ground(kind="flat"))
+        _, _, ends = fd.lying_axes(done.trees, done.recipe.species, done.debris)
+        # One stone 2 m short of the far end of every other axis: off the
+        # centre, so a centre test misses it.
+        xz = []
+        for a, b in ends[::2]:
+            a, b = np.array(a), np.array(b)
+            v = (b - a) / np.linalg.norm(b - a)
+            xz.append(b - 2.0 * v)
+        gen = EnfusionProjectGenerator.__new__(EnfusionProjectGenerator)
+        gen.stones = [object()]
+        gen._large_stones_cache = (np.array(xz), np.full(len(xz), 0.6))
+        gen.trees_kept_off_stones = 0
+        planted, debris, by_prefab, counts = gen._decor_off_stones(done)
+        lying_before = len(ends)
+        _, _, after = fd.lying_axes(planted, done.recipe.species, debris)
+        assert lying_before - len(after) >= len(xz) * 0.9
+        # The counts follow what is left.
+        assert counts.get("fallen_trees", 0) == sum(v for k, v in by_prefab.items() if "fallen" in k)
+        assert counts.get("logs", 0) + counts.get("branch_piles", 0) == len(debris)
+
+
+def test_the_debris_layer_failing_costs_the_map_nothing(tmp_path, monkeypatch):
+    from tests.test_forest_planter import FOREST as RING, _generate, _poly
+
+    def boom(_):
+        raise RuntimeError("render failed")
+
+    monkeypatch.setattr(fd, "render_debris", boom)
+    gen, layers = _generate(tmp_path, forest=[_poly(RING, leaf_type="needleleaved")], forest_decor=True)
+    s = gen.forest_decor_summary()
+    assert "forest_decor" not in layers and s["layer_failed"] is True
+    assert s["debris_count"] == 0 and s["tree_objects"] > 0
+    assert not any(k.startswith(("T_trunk", "BranchTrash")) for k in s["by_prefab"])
+    assert "logs" not in s["placed"]
