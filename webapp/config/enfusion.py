@@ -576,6 +576,17 @@ MAP_GEOMETRY_PROPERTY = "Map Geometry Data"
 MAP_BACKGROUND_PROPERTY = "Satellite background image"
 MAP_DATA_DIR = "MapData"
 
+# The sound map (measured 2026-12-15 on a copy of ESOK2, Workbench 1.9.0.42).
+# Vanilla sets it on the SoundWorld entity (SoundWorld_Arland.et:
+# Soundmap "{4590304588AAF119}worlds/Arland/Arland.smap"); our managers layer
+# places bare SoundWorld_Base.et, so SoundWorld.GetMapValuesAtPos reads
+# meadow = 1 everywhere: forests get meadow insects, the meadow ambient bed and
+# no lake mosquitoes. Exported by the same MapDataExporter (type SOUNDMAP) from
+# the BASE world (the SoundWorld is there; no map entity needed), named after
+# that world. Not written by the generator: a property that names a missing
+# file logs "Wrong GUID for resource" on every load.
+SOUND_MAP_PROPERTY = "Soundmap"
+
 # The scenario world's file name: vanilla's GM_<world> convention.
 SCENARIO_WORLD_PREFIX = "GM_"
 
