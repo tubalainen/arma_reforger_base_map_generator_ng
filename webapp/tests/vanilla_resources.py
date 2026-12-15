@@ -337,6 +337,24 @@ def collect_config_references() -> dict[str, str | None]:
     for kind in (*shrub_lines.ROAD_SPECIES, *shrub_lines.POND_SPECIES):
         add(kind.path, kind.guid)
 
+    # Forest decoration, phase 1: dead wood and understory.
+    from config import forest_decor
+
+    for kind in (
+        *(k for kinds in forest_decor.STUMP_SPECIES.values() for k in kinds),
+        *(k for kinds in forest_decor.DEAD_SPECIES.values() for k in kinds),
+        *(live for swaps in forest_decor.DEAD_SWAP.values() for live, _ in swaps.values()),
+        *(t.kind for kinds in forest_decor.FALLEN_TREE_KINDS.values() for t in kinds),
+        *forest_decor.LOG_KINDS,
+        *(k for kinds in forest_decor.BRANCH_PILE_KINDS.values() for k in kinds),
+        *forest_decor.HAZEL_SPECIES,
+        *forest_decor.RASPBERRY_SPECIES,
+    ):
+        add(kind.path, kind.guid)
+    for swaps in forest_decor.DEAD_SWAP.values():
+        for reference in swaps:
+            add(*_split(reference))
+
     # #389: the wall generators and every piece they lay.
     from config import barriers
 

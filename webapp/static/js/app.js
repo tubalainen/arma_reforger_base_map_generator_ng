@@ -670,6 +670,8 @@ async function startGeneration() {
             power_lines: document.getElementById('opt-power-lines').checked,
             // #369: invented LV feeders to villages; off by default (D5).
             power_feeders: document.getElementById('opt-power-feeders').checked,
+            // Forest decoration, phase 1: dead wood and understory.
+            forest_decor: document.getElementById('opt-forest-decor').checked,
         },
         // #309: "auto" = the country's default object pack (SFP Objects on
         // Swedish, Norwegian and Danish maps), "none" = base game only.
