@@ -132,6 +132,17 @@ class TestPointReader:
         assert r.status == "ok" and len(r.points) == 1
         assert math.dist(r.points[0], (SPRING.x, SPRING.y)) < 0.01
 
+    def test_a_misnamed_t10_file_is_said(self, geodata, caplog):
+        from services.user_geodata import load_points
+
+        _make_points_gpkg(geodata / "naturvard_sverige.gpkg", _rows())
+        (geodata / "topografi10").mkdir()
+        _make_points_gpkg(geodata / "topografi10" / "nature_points.gpkg", _rows())
+        with caplog.at_level("WARNING"):
+            r = load_points("spring", ["SE"], BOX)
+        assert r.status == "ok" and r.product == "Topografi 50"
+        assert "none matches" in caplog.text and "topografi10" in caplog.text
+
     def test_never_raises(self, geodata, monkeypatch):
         from services.user_geodata import load_points
 
@@ -280,6 +291,16 @@ def _landmarks():
             "features": [pt(FLAT_STONE, natural="stone"), pt(SPRING_AT, natural="spring")]}
 
 
+def _stream():
+    """A stream that rises at the spring and runs 150 m east."""
+    return {"type": "FeatureCollection", "features": [{
+        "type": "Feature",
+        "geometry": {"type": "LineString", "coordinates": [
+            [SPRING_AT[0] + i * 0.01, SPRING_AT[1]] for i in range(16)]},
+        "properties": {"water_type": "stream", "waterway": "stream"},
+    }]}
+
+
 def _run(tmp_path, rock_groups=True, name="p"):
     from services.enfusion_project_generator import EnfusionProjectGenerator
     from tests.test_forest_planter import FOREST, _collection, _metadata, _poly
@@ -289,7 +310,7 @@ def _run(tmp_path, rock_groups=True, name="p"):
         map_name="RockMap", metadata=_metadata("2049x2049"), road_data={"roads": []},
         transformer=_LandmarkTransformer(), elevation_array=elevation,
         forest_features=_collection(_poly(FOREST, leaf_type="needleleaved")),
-        water_features=_collection(), building_data={"buildings": []},
+        water_features=_stream(), building_data={"buildings": []},
         landmark_features=_landmarks(), rock_groups=rock_groups,
     )
     gen.plant_gardens = False
@@ -340,7 +361,10 @@ class TestTheGenerator:
         assert (d >= g.radius() * STONE_TREE_CORE_SHARE - 0.01).all()
 
     def test_a_spring_set_into_the_ground(self, generated):
+        """It rises at a stream's first node: the stream's clear ground
+        does not push it out (a spring is where a stream starts)."""
         gen, layers, elevation = generated
+        assert "stream" in layers.get("water", "").lower() or gen._water_layer_ids
         from config.landmarks import LANDMARK_SPRING_SINK_M
         from services.forest_planter import TerrainHeights
 
@@ -352,6 +376,37 @@ class TestTheGenerator:
         ground = float(TerrainHeights(elevation, 2.0).at(np.array([x]), np.array([z]))[0])
         assert abs(y - (ground - LANDMARK_SPRING_SINK_M)) < 0.05
         assert gen.landmark_counts.get("Spring_01") == 1
+
+    def test_every_stone_round_the_osm_boulder_is_kept(self, generated):
+        """Its own footprint (clear ground for everything else) does not
+        thin its group."""
+        gen, _layers, _ = generated
+        drawn = st.build_groups(np.array([[FLAT_STONE[0] * 1000, FLAT_STONE[1] * 1000]]),
+                                np.zeros(1, dtype=bool), st.group_seed("RockMap"))
+        g = gen.stones.take(gen.stones.cls == GROUP)
+        near = np.hypot(g.x - FLAT_STONE[0] * 1000, g.z - FLAT_STONE[1] * 1000) <= 7.5
+        assert len(drawn) >= 3 and near.sum() == len(drawn)
+
+    def test_groups_change_the_scatter_only_beside_them(self, generated, tmp_path):
+        """With the flag on, the scattered stones are the flag-off ones less
+        those within spacing of a group stone, or on the spring (whose
+        footprint is clear ground): nothing else moves."""
+        from scipy.spatial import cKDTree
+
+        gen_on, _, _ = generated
+        gen_off, _, _ = _run(tmp_path, rock_groups=False, name="off_scatter")
+        on = gen_on.stones.take(gen_on.stones.cls != GROUP)
+        off = gen_off.stones
+        group = gen_on.stones.take(gen_on.stones.cls == GROUP)
+        assert len(group) > 0 and len(off) >= len(on) > 0
+        key = lambda s: {(round(x, 3), round(z, 3)) for x, z in zip(s.x, s.z)}
+        assert key(on) <= key(off)
+        gone = np.array(sorted(key(off) - key(on))).reshape(-1, 2)
+        if not len(gone):
+            return
+        d, _ = cKDTree(np.column_stack([group.x, group.z])).query(gone)
+        at_spring = np.hypot(gone[:, 0] - SPRING_AT[0] * 1000, gone[:, 1] - SPRING_AT[1] * 1000) < 4.0
+        assert ((d < STONE_MIN_SPACING_M + 1e-6) | at_spring).all()
 
     def test_off_means_no_groups_and_no_springs(self, generated, tmp_path):
         gen_on, _, _ = generated

@@ -206,8 +206,8 @@ Without Docker, set `USER_GEODATA_DIR` to the folder itself.
 `natural=spring`. The app reads Topografi 10 first: put its *Naturvård*
 GeoPackages or zips (any name starting `naturvard`) in a subfolder
 `user-geodata/topografi10/`. Without them it reads Topografi 50's
-`naturvard_sverige.zip` (or `.gpkg`) from the folder itself. Neither product
-maps single boulders, so the rock groups come from OSM `natural=stone`, Blockig
+`naturvard_sverige.zip` (or `.gpkg`) from the folder itself. Topografi 50
+maps no single boulders (nor, by its product description, does Topografi 10), so the rock groups come from OSM `natural=stone`, Blockig
 mark and steep forest slopes. `metadata.json` records what was used under
 `landmarks.lantmateriet_springs`. `"features": {"rock_groups": false}` turns
 the rock groups and springs off.

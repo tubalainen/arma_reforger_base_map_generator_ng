@@ -624,6 +624,14 @@ def load_points(name: str, country_codes,
         files = match_files(folder, spec.file_patterns)
         if not files:
             tried.append((spec.product, "missing"))
+            sub = {p.rpartition("/")[0] for p in spec.file_patterns} - {""}
+            for d in sub:
+                there = [p.name for p in (folder / d).glob("*") if p.is_file()] \
+                    if (folder / d).is_dir() else []
+                if there:
+                    logger.warning(
+                        f"{spec.product} {name}: {folder / d} holds {len(there)} file(s) but "
+                        f"none matches {', '.join(spec.file_patterns)}; not read")
             continue
         if bbox_sweref is None:
             tried.append((spec.product, "unreadable"))

@@ -411,6 +411,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
         # rule, and springs (features.rock_groups).
         self.rock_groups = bool(rock_groups)
         self._landmark_stone_xz: list = []
+        self._landmark_stone_ids: set = set()
         self._reset_stone_state()
         self.road_points_on_decks = 0
         # #386: bridge roads written with AdjustHeightMap 0.
@@ -3641,10 +3642,28 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
             self._keep_clear_aprons()
             if not self.rock_groups:
                 spots = [s for s in spots if s.kind != "spring"]
-            spots = keep_off_taken_ground(spots, list(self._clear_ground), stats)
+            springs = [s for s in spots if s.kind == "spring"]
+            spots = keep_off_taken_ground([s for s in spots if s.kind != "spring"],
+                                          list(self._clear_ground), stats)
+            if springs:
+                # A spring is where a stream starts: the water's clear
+                # ground does not push it out, but it never stands in a lake,
+                # the sea or a ditch.
+                water_ids = {id(g) for g in self._water_ground} | self._water_layer_ids
+                springs = keep_off_taken_ground(
+                    springs, [g for g in self._clear_ground if id(g) not in water_ids], stats)
+                beds = self._water_beds()
+                if beds is not None and springs:
+                    wet = beds.touches(np.array([s.x for s in springs]),
+                                       np.array([s.z for s in springs]))
+                    if wet.any():
+                        stats["spring_in_water"] = int(wet.sum())
+                    springs = [s for s, w in zip(springs, wet) if not w]
+                spots = spots + springs
             entities = landmark_entities(spots, self._built_ground()[0])
             self._landmark_stone_xz = [(e["spot"].x, e["spot"].z) for e in entities
                                        if e["spot"].kind == "stone"]
+            self._landmark_stone_ids = set()
         except Exception:  # noqa: BLE001 - a map without them is still a map
             logger.warning("Masts, towers and boulders were not placed", exc_info=True)
             self.landmark_stats = {"failed": 1}
@@ -3669,6 +3688,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
                 extra_lines=[f" angles 0 {ent['yaw']:.2f} 0"] if ent["yaw"] else None,
             ).rstrip("\n"))
             self._keep_clear(footprint(spot))
+            if spot.kind == "stone" and self._clear_ground:
+                self._landmark_stone_ids.add(id(self._clear_ground[-1]))
         return "\n".join(lines) + "\n"
 
     def _generate_locations_layer(self) -> Optional[str]:
@@ -3769,6 +3790,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
             water_ids = {id(g) for g in self._water_ground} | self._water_layer_ids
             stones, dropped = drop_on_clear_ground(
                 stones, self._clear_ground, water_ids, keep_off=self._water_beds(),
+                group_ids=frozenset(self._landmark_stone_ids),
             )
         except Exception:  # noqa: BLE001 - a map without stones is still a map
             logger.warning("Stones were not scattered", exc_info=True)

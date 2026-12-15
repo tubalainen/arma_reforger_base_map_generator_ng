@@ -165,6 +165,9 @@ def note_lm_points(job, result) -> Optional[dict]:
     elif result.status == "unreadable":
         job.add_log("Springs (Lantmäteriet): the file could not be read; OSM springs only",
                     "warning")
+    elif result.tried:
+        job.add_log("Springs (Lantmäteriet): not used ("
+                    + ", ".join(f"{p}: {s}" for p, s in result.tried) + "); OSM springs only")
     return result.summary()
 
 

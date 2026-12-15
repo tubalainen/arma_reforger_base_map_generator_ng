@@ -334,12 +334,14 @@ def scatter(
 
 
 def drop_on_clear_ground(stones: Stones, clear: Sequence, water_ids: set,
-                         keep_off=None) -> tuple[Stones, int]:
+                         keep_off=None, group_ids: frozenset = frozenset()) -> tuple[Stones, int]:
     """The stones that reach none of ``clear`` (shapely geometries, local
     metres) and are not on ``keep_off`` (a forest_planter.GroundMask of the
     water beds). Shore stones ignore the water: ``water_ids`` are the ids of
     the clear-ground shapes that are water, and the bed mask. Returns the
-    stones kept and how many were dropped."""
+    stones kept and how many were dropped. Rock-group stones ignore the
+    shapes in ``group_ids`` (the footprints of the OSM boulders they lie
+    round)."""
     import shapely
     from shapely.strtree import STRtree
 
@@ -348,11 +350,14 @@ def drop_on_clear_ground(stones: Stones, clear: Sequence, water_ids: set,
         return stones, 0
     keep = np.ones(n, dtype=bool)
     shore = stones.cls == _SHORE
+    group = stones.cls == STONE_CLASS_CODES["group"]
     reach = stones.radius() + STONE_CLEARANCE_M
     points = shapely.points(stones.x, stones.z)
+    live = [g for g in clear if g is not None and not g.is_empty]
     for subset, shapes in (
-        (~shore, [g for g in clear if g is not None and not g.is_empty]),
-        (shore, [g for g in clear if g is not None and not g.is_empty and id(g) not in water_ids]),
+        (~shore & ~group, live),
+        (shore, [g for g in live if id(g) not in water_ids]),
+        (group, [g for g in live if id(g) not in group_ids]),
     ):
         idx = np.flatnonzero(subset)
         if not idx.size or not shapes:

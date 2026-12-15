@@ -58,8 +58,9 @@ BLOCKIG_COUNTRY = "SE"
 # Measured in the owner's Topografi 50 Sverige download (2026-12-15, every
 # point table listed): there is NO boulder point type ("stort block",
 # "flyttblock") in any T50 table. Lantmäteriet's product description of
-# Topografi 10 (v1.17) lists none either; its land theme has no
-# markframkomlighet. Springs are in both: naturvardspunkt, objekttyp 5803
+# Topografi 10 (v1.17, an archived 2024 copy) lists none either and gives its
+# land theme no markframkomlighet: to be confirmed on the owner's T10
+# delivery by listing its tables. Springs are in both: naturvardspunkt, objekttyp 5803
 # "Övrigt naturobjekt" with ovrigt_naturobjektstyp "Källa" (T50: 3 in Sweden;
 # only "well-known, named springs" are mapped).
 #
