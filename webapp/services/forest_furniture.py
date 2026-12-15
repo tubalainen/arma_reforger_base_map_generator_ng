@@ -77,6 +77,7 @@ from config.forest_furniture import (
     TIMBER_STACK_EDGE_M,
     TIMBER_STACK_FIREWOOD_SHARE,
     TIMBER_STACK_MAX_RISE_M,
+    TIMBER_STACK_MAX_SLOPE,
     TIMBER_STACK_MIN_SPACING_M,
     TIMBER_STACK_TRACK_M_PER_STACK,
     TIMBER_STACK_TREE_MARGIN_M,
@@ -97,6 +98,7 @@ _PAVED = frozenset({"asphalt", "paved", "concrete", "concrete:plates", "paving_s
                     "chipseal"})
 _TRACK_FOREST_SHARE = 0.5
 _TRACK_FOREST_REACH_M = 20.0
+_TAKEN_BATCH = 128      # placements between rebuilds of the taken-footprint index
 _FOREST_TYPES = frozenset({"coniferous", "deciduous", "mixed"})
 
 
@@ -156,10 +158,16 @@ def furniture_seed(map_name: str) -> int:
 
 def is_forest_track(road: Road) -> bool:
     """A track, or an unpaved service or minor road (by its tags only; the
-    share in the forest is checked by the planner)."""
+    share in the forest is checked by the planner). An ``unclassified``
+    road without a surface tag counts (rural gravel roads are mostly
+    untagged); a ``service`` road needs an explicit unpaved surface, as an
+    untagged one is as often a driveway or a yard."""
     if road.highway in _TRACK_ALWAYS:
         return True
-    return road.highway in _TRACK_IF_UNPAVED and (road.surface or "") not in _PAVED
+    surface = road.surface or ""
+    if road.highway == "service" and not surface:
+        return False
+    return road.highway in _TRACK_IF_UNPAVED and surface not in _PAVED
 
 
 # --- Geometry helpers ---------------------------------------------------------
@@ -269,7 +277,7 @@ class _Planner:
         self.clear = clear
         self.taken: list = []                 # footprints of placed objects
         self.taken_tree = None
-        self._taken_dirty = False
+        self._taken_indexed = 0               # taken[:n] are in taken_tree
 
         def union(geoms):
             geoms = [g if shapely.is_valid(g) else shapely.make_valid(g)
@@ -308,6 +316,7 @@ class _Planner:
                        if self.forest is not None else None)
         if near_forest is not None:
             shapely.prepare(near_forest)
+        self.near_forest = near_forest
         self.track_length_m = 0.0
         self.track_length_by_type: dict[str, float] = {}
         for r in inp.roads:
@@ -333,13 +342,20 @@ class _Planner:
 
     # -- shared tests -----------------------------------------------------------
 
-    def _taken_index(self):
+    def _taken_hits(self, geom) -> bool:
+        """``geom`` touches an object already placed. The tree is rebuilt
+        once per _TAKEN_BATCH placements and the short unindexed tail is
+        scanned, so thousands of anthills do not rebuild it per placement."""
         from shapely import STRtree
 
-        if self._taken_dirty:
-            self.taken_tree = STRtree(self.taken) if self.taken else None
-            self._taken_dirty = False
-        return self.taken_tree
+        tail = len(self.taken) - self._taken_indexed
+        if tail > _TAKEN_BATCH:
+            self.taken_tree = STRtree(self.taken)
+            self._taken_indexed = len(self.taken)
+            tail = 0
+        if self.taken_tree is not None and len(self.taken_tree.query(geom, predicate="intersects")):
+            return True
+        return any(g.intersects(geom) for g in self.taken[self._taken_indexed:])
 
     def free(self, geom) -> bool:
         """``geom`` is on the terrain and touches no clear ground and no
@@ -348,10 +364,7 @@ class _Planner:
             return False
         if self.clear_tree is not None and len(self.clear_tree.query(geom, predicate="intersects")):
             return False
-        tree = self._taken_index()
-        if tree is not None and len(tree.query(geom, predicate="intersects")):
-            return False
-        return True
+        return not self._taken_hits(geom)
 
     def wet(self, pts: np.ndarray) -> bool:
         for mask in (self.inp.water_beds, self.inp.ditches):
@@ -361,7 +374,6 @@ class _Planner:
 
     def take(self, footprint, clearing) -> None:
         self.taken.append(footprint)
-        self._taken_dirty = True
         self.plan.footprints.append(clearing)
 
     def place_single(self, key: str, kind: str, x: float, z: float, yaw: float,
@@ -802,8 +814,7 @@ class _Planner:
             gap = float(self.rng.uniform(*TIMBER_STACK_EDGE_M))
             off = half + gap + depth
             cx, cz = px + nx * off, pz + nz * off
-            if self.forest is None or not self.forest.buffer(_TRACK_FOREST_REACH_M).contains(
-                    shapely.Point(cx, cz)):
+            if self.near_forest is None or not shapely.contains_xy(self.near_forest, cx, cz):
                 by_site["not_forest"] = by_site.get("not_forest", 0) + 1
                 continue
             # Local X along the track: (cos y, -sin y) = (tx, tz).
@@ -825,15 +836,24 @@ class _Planner:
             if self.wet(pts):
                 by_site["wet"] = by_site.get("wet", 0) + 1
                 continue
+            # Every piece stands upright at its own height, so the ground
+            # under each piece must be level enough; the stack as a whole
+            # may follow a gentle slope.
             h = self.inp.heights.at(pts[:, 0], pts[:, 1])
-            if not np.all(np.isfinite(h)) or float(np.ptp(h)) > TIMBER_STACK_MAX_RISE_M:
+            spread = float(np.hypot(np.ptp(pts[:, 0]), np.ptp(pts[:, 1])))
+            if not np.all(np.isfinite(h)) or float(np.ptp(h)) > (
+                    TIMBER_STACK_MAX_RISE_M + TIMBER_STACK_MAX_SLOPE * spread):
                 by_site["steep"] = by_site.get("steep", 0) + 1
                 continue
-            objs = []
+            objs, rises = [], []
             for key, x, z, yaw, ly, prefab in rows:
-                y, _ = ground_y(prefab, self.inp.heights, x, z, yaw)
+                y, rise = ground_y(prefab, self.inp.heights, x, z, yaw)
+                rises.append(float(rise))
                 objs.append(Placed(key, "timber_stack", x, float(y) + ly, z, _wrap(yaw),
                                    group=group))
+            if max(rises) > TIMBER_STACK_MAX_RISE_M:
+                by_site["steep"] = by_site.get("steep", 0) + 1
+                continue
             # The landing: from the carriageway's edge to the far side of
             # the stack, along the stack, cleared of trees.
             ext = foot.buffer(TIMBER_STACK_TREE_MARGIN_M)

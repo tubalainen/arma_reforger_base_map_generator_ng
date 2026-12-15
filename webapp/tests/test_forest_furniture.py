@@ -276,6 +276,43 @@ def test_steep_ground_gets_no_stack():
     assert p.stats["timber_stack_sites"].get("steep", 0) > 0
 
 
+@pytest.mark.parametrize("axis", ["along", "across"])
+def test_gentle_slope_still_gets_stacks(axis):
+    """A 5 % slope (ordinary forest-road ground, along or across the
+    tracks) keeps its stacks; each piece still sits on level-enough ground
+    under itself."""
+    n = int(W / CELL) + 1
+    ramp = 100.0 + 0.05 * np.arange(n) * CELL
+    grid = np.tile(ramp, (n, 1)) if axis == "along" else np.tile(ramp[:, None], (1, n))
+    heights = TerrainHeights(grid, CELL)
+    p = ff.plan_forest_furniture(_inputs(heights=heights))
+    stacks = _of(p, "timber_stack")
+    assert p.counts()["timber_stack"] > 0, p.stats["timber_stack_sites"]
+    for o in stacks:
+        prefab = FURNITURE_PREFABS[o.key]
+        _, rise = ff.ground_y(prefab, heights, o.x, o.z, o.yaw)
+        assert rise <= ff.TIMBER_STACK_MAX_RISE_M + 1e-6
+
+
+def test_taken_index_matches_brute_force():
+    """The batched footprint index answers like a plain scan, across
+    several rebuilds."""
+    pl = ff._Planner(_inputs())
+    rng = np.random.default_rng(3)
+    boxes = []
+    for _ in range(3 * ff._TAKEN_BATCH + 17):
+        x, z = rng.uniform(300, 2900, 2)
+        b = box(x, z, x + 3, z + 3)
+        if pl.free(b):
+            pl.take(b, b)
+            boxes.append(b)
+    assert len(boxes) > 2 * ff._TAKEN_BATCH
+    for _ in range(400):
+        x, z = rng.uniform(300, 2900, 2)
+        q = box(x, z, x + 3, z + 3)
+        assert pl._taken_hits(q) == any(b.intersects(q) for b in boxes)
+
+
 def test_budget_thins_anthills():
     p = ff.plan_forest_furniture(_inputs(max_objects=60))
     assert len(p.objects) <= 60 + 40          # stacks are whole
@@ -298,6 +335,9 @@ def test_is_forest_track():
     assert ff.is_forest_track(ff.Road(((0, 0), (1, 1)), 2, "service", "gravel"))
     assert not ff.is_forest_track(ff.Road(((0, 0), (1, 1)), 2, "service", "asphalt"))
     assert not ff.is_forest_track(ff.Road(((0, 0), (1, 1)), 2, "primary", "gravel"))
+    # Untagged surface: a minor road counts, a service road (driveway, yard) does not.
+    assert ff.is_forest_track(ff.Road(((0, 0), (1, 1)), 2, "unclassified", ""))
+    assert not ff.is_forest_track(ff.Road(((0, 0), (1, 1)), 2, "service", ""))
 
 
 def test_render(plan):
@@ -342,6 +382,22 @@ def test_hunting_stands_are_fetched_and_kept():
     spots, stats = plan_landmarks({"features": feats}, T(), (1000.0, 1000.0))
     assert not spots and not stats              # not a landmark left out
     assert ff.osm_hunting_stands(T(), {"features": feats}) == [(500.0, 500.0)]
+
+
+def test_hunting_stand_tower_follows_the_flag():
+    """With forest furniture off, a hunting stand mapped as a tower stays the
+    landmark tower it was before; with it on, the deer stand takes it."""
+    from config.landmarks import LANDMARK_TOWER_TYPES
+    from services.landmarks import landmark_kind
+
+    tower_type = sorted(LANDMARK_TOWER_TYPES)[0]
+    tower = {"amenity": "hunting_stand", "man_made": "tower", "tower_type": tower_type}
+    assert landmark_kind(tower, forest_furniture=True) == (None, "hunting_stand")
+    off_kind, _ = landmark_kind(tower, forest_furniture=False)
+    assert off_kind == landmark_kind({"man_made": "tower", "tower_type": tower_type})[0]
+    assert off_kind is not None
+    plain = {"amenity": "hunting_stand"}
+    assert landmark_kind(plain, forest_furniture=False) == (None, "hunting_stand")
 
 
 def test_hunting_stand_matches_the_landmarks_category():

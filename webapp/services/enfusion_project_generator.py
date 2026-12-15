@@ -3668,6 +3668,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             spots, stats = plan_landmarks(
                 self.landmark_features, self.transformer,
                 (self.terrain_width, self.terrain_depth),
+                forest_furniture=self.forest_furniture,
             )
             self._keep_clear_mapped_water()
             self._keep_clear_railways()

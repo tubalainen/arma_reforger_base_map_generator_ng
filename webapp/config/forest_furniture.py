@@ -171,6 +171,10 @@ TIMBER_STACK_EDGE_M = (3.0, 8.0)
 # The ground under a stack may differ by this much at most (every piece is
 # upright at an absolute height).
 TIMBER_STACK_MAX_RISE_M = 0.35
+# The stack as a whole may follow the ground at this slope (rise per metre
+# across its pieces): 0.08 lets stacks stand on ordinary forest-road ground
+# while each piece still keeps to TIMBER_STACK_MAX_RISE_M under itself.
+TIMBER_STACK_MAX_SLOPE = 0.08
 # Trees keep this far off the stack and the landing between it and the road.
 TIMBER_STACK_TREE_MARGIN_M = 2.0
 # A stack is laid at a turnout or dead end: a track end that meets no other
