@@ -265,10 +265,13 @@ def _push_off_roads(line, roads, stats):
 
 
 def _face_road(part, roads):
-    """A guard rail's line turned so the nearest road lies on its right:
-    the beam of a CrashBarrier piece hangs on its local -Z side, which is
-    the right of the direction the generator lays along. ``part`` unchanged
-    when no road is near."""
+    """A guard rail's line turned so the nearest road lies on its left:
+    the beam of a CrashBarrier piece hangs on its local +Z side, the left of
+    the direction the generator lays along, and its posts on the right.
+    #507: the #389 reading (-Z, road on the right) put every post toward the
+    road; Workbench shots at road 61 on ESOK2, from the carriageway, show
+    the posts in front of the beam, and a vanilla piece seen from the field
+    shows them on the field side. ``part`` unchanged when no road is near."""
     from shapely.geometry import LineString, Point
 
     if not roads:
@@ -281,7 +284,7 @@ def _face_road(part, roads):
     b = part.interpolate(min(part.length, s + 0.5))
     tx, tz = b.x - a.x, b.y - a.y
     rx, rz = foot.x - mid.x, foot.y - mid.y
-    if rx * tz - rz * tx < 0:  # road on the left: lay the other way
+    if rx * tz - rz * tx > 0:  # road on the right: lay the other way
         return LineString(list(part.coords)[::-1])
     return part
 
