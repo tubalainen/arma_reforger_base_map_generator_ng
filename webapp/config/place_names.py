@@ -261,6 +261,39 @@ TOPOGRAFI_SUFFIX_KINDS: dict[str, str] = {
     "havet": "sea_major",
 }
 
+# --- Named stones (owner answer 5 on #510, 2026-12-15) ------------------------
+#
+# A gazetteer's name of a single stone ("Jättestenen", "Storstenen") is no map
+# name: the record gets kind "stone" and the generator puts a large rock group
+# there (config.stones, rock groups). By type where the gazetteer has one
+# (Kartverket "Stein", NLS placeType 1030105 "Kivi", checked live
+# 2026-12-15: Karhunkivi, Linnakivi, Sikakivi, ...); by the name where it has
+# none (Topografi 50 text, OSM place=locality).
+#
+# Topografi 50 (measured 2026-12-15, the owner's text_sverige.gpkg): names
+# ending -stenen / -stenarna are Terrängnamn (105 + 67), Kulturhistorisk
+# lämning (26 + 8: Jättastenen, Tingsstenen, Trollstenen) and Skyddad natur
+# (1). Bare "-sten" is mostly farms (Bebyggelse: Klockesten), lakes
+# (Hydrografi: Visten) and rune stones (Upplysningstext: Runsten): left out.
+TOPOGRAFI_STONE_CATEGORIES: frozenset[str] = frozenset({
+    "Terrängnamn", "Kulturhistorisk lämning", "Skyddad natur",
+})
+# The last word of the name, casefolded, ends with one of these: the definite
+# forms of "stone" (Swedish, Danish, Norwegian), Finnish/Estonian "kivi",
+# German "Findling" and its folk names, Dutch "zwerfsteen".
+STONE_NAME_ENDINGS: tuple[str, ...] = (
+    "stenen", "stenarna", "stenene",
+    "steinen", "steinane", "steinan", "steinene",
+    "kivi",
+    "findling", "teufelsstein", "hünenstein", "riesenstein",
+    "zwerfsteen",
+)
+# Or a word of the name is one of these: Polish "głaz", Czech/Slovak
+# "balvan", Latvian "akmens", Lithuanian "akmuo", English "boulder".
+STONE_NAME_WORDS: frozenset[str] = frozenset({
+    "głaz", "glaz", "balvan", "akmens", "akmuo", "boulder",
+})
+
 # --- Norway: Kartverket Stedsnavn (CC BY 4.0, no key) -----------------------------
 
 KARTVERKET_STEDSNAVN_URL = "https://api.kartverket.no/stedsnavn/v1/punkt"
@@ -284,6 +317,8 @@ KARTVERKET_TYPE_KINDS: dict[str, str] = {
     "Øygruppe i sjø": "major",
     "Skog": "local", "Myr": "local", "Dal": "local", "Li": "local", "Mo": "local",
     "Slette": "local", "Eng": "local",
+    # A single named stone: a rock group, not a map name.
+    "Stein": "stone",
 }
 
 # --- Finland: NLS geographic names (CC BY 4.0, free key NLS_FINLAND_API_KEY) ------
@@ -306,6 +341,8 @@ NLS_TYPE_KINDS: dict[int, str] = {
     1010110: "island", 1010105: "major",
     1020105: "local", 1020205: "local", 1020305: "local", 1020405: "local",
     1010305: "local",
+    # "Kivi": a single named stone, a rock group, not a map name.
+    1030105: "stone",
 }
 # scaleRelevance at or above this: printed on a 1:250 000 map, so a major
 # place of its kind (a large lake, a town rather than a village).

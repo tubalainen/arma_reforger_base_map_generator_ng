@@ -61,6 +61,7 @@ class BlockigResult:
     looked_at: Optional[str] = None  # the path the warning names
     source: Optional[str] = None     # the file read (gpkg or zip)
     polygons: list = field(default_factory=list)   # shapely, SWEREF 99 TM
+    bare_rock: list = field(default_factory=list)  # Berg i dagen, the same
     cache_built: bool = False
     total_in_source: Optional[int] = None
 
@@ -71,6 +72,8 @@ class BlockigResult:
         if self.status == "ok":
             out["polygons"] = len(self.polygons)
             out["hectares"] = round(sum(p.area for p in self.polygons) / 1e4, 2)
+            out["bare_rock_polygons"] = len(self.bare_rock)
+            out["bare_rock_hectares"] = round(sum(p.area for p in self.bare_rock) / 1e4, 2)
             out["source_file"] = Path(self.source).name if self.source else None
             if self.total_in_source is not None:
                 out["polygons_in_file"] = self.total_in_source
@@ -181,31 +184,35 @@ def _build_cache_from_gpkg(gpkg: Path, cache: Path, stamp: str) -> int:
         try:
             out.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
             out.execute(
-                "CREATE TABLE polys (id INTEGER PRIMARY KEY, minx REAL, miny REAL, "
-                "maxx REAL, maxy REAL, wkb BLOB)"
+                "CREATE TABLE polys (id INTEGER PRIMARY KEY, typ INTEGER, minx REAL, "
+                "miny REAL, maxx REAL, maxy REAL, wkb BLOB)"
             )
             count = 0
+            rock_count = 0
             rows = src.execute(
-                f"SELECT fid, geom FROM {cfg.BLOCKIG_TABLE} WHERE {cfg.BLOCKIG_TYPE_COLUMN} = ?",
-                (cfg.BLOCKIG_OBJEKTTYPNR,),
+                f"SELECT fid, {cfg.BLOCKIG_TYPE_COLUMN}, geom FROM {cfg.BLOCKIG_TABLE} "
+                f"WHERE {cfg.BLOCKIG_TYPE_COLUMN} IN (?, ?)",
+                (cfg.BLOCKIG_OBJEKTTYPNR, cfg.BERG_I_DAGEN_OBJEKTTYPNR),
             )
             batch = []
-            for fid, blob in rows:
+            for fid, typ, blob in rows:
                 geom = gpkg_geometry(blob)
                 if geom is None or geom.is_empty:
                     continue
                 minx, miny, maxx, maxy = geom.bounds
-                batch.append((int(fid), minx, miny, maxx, maxy, geom.wkb))
+                batch.append((int(fid), int(typ), minx, miny, maxx, maxy, geom.wkb))
+                if int(typ) == cfg.BLOCKIG_OBJEKTTYPNR:
+                    count += 1
+                else:
+                    rock_count += 1
                 if len(batch) >= 2000:
-                    out.executemany("INSERT INTO polys VALUES (?,?,?,?,?,?)", batch)
-                    count += len(batch)
+                    out.executemany("INSERT INTO polys VALUES (?,?,?,?,?,?,?)", batch)
                     batch = []
             if batch:
-                out.executemany("INSERT INTO polys VALUES (?,?,?,?,?,?)", batch)
-                count += len(batch)
-            out.execute("CREATE INDEX polys_box ON polys (minx, maxx, miny, maxy)")
+                out.executemany("INSERT INTO polys VALUES (?,?,?,?,?,?,?)", batch)
+            out.execute("CREATE INDEX polys_box ON polys (typ, minx, maxx, miny, maxy)")
             out.executemany("INSERT INTO meta VALUES (?, ?)", [
-                ("stamp", stamp), ("count", str(count)),
+                ("stamp", stamp), ("count", str(count)), ("bare_rock_count", str(rock_count)),
                 ("source", gpkg.name), ("built", time.strftime("%Y-%m-%dT%H:%M:%S")),
             ])
             out.commit()
@@ -281,9 +288,13 @@ def ensure_cache(source: Path) -> tuple[Path, bool]:
         return cache, True
 
 
-def read_cache(cache: Path, bbox: tuple[float, float, float, float]) -> tuple[list, int]:
-    """``(polygons, total)``: the cached polygons whose box meets ``bbox``
-    (minx, miny, maxx, maxy in SWEREF 99 TM), and how many the cache holds."""
+def read_cache(cache: Path, bbox: tuple[float, float, float, float],
+               typ: Optional[int] = None) -> tuple[list, int]:
+    """``(polygons, total)``: the cached polygons of objekttypnr ``typ``
+    (default Blockig mark) whose box meets ``bbox`` (minx, miny, maxx, maxy
+    in SWEREF 99 TM), and how many Blockig mark polygons the cache holds."""
+    if typ is None:
+        typ = cfg.BLOCKIG_OBJEKTTYPNR
     from shapely import wkb
 
     minx, miny, maxx, maxy = bbox
@@ -291,9 +302,9 @@ def read_cache(cache: Path, bbox: tuple[float, float, float, float]) -> tuple[li
     try:
         total = int(con.execute("SELECT value FROM meta WHERE key = 'count'").fetchone()[0])
         rows = con.execute(
-            "SELECT wkb FROM polys WHERE maxx >= ? AND minx <= ? AND maxy >= ? AND miny <= ? "
-            "ORDER BY id",
-            (minx, maxx, miny, maxy),
+            "SELECT wkb FROM polys WHERE typ = ? AND maxx >= ? AND minx <= ? AND maxy >= ? "
+            "AND miny <= ? ORDER BY id",
+            (int(typ), minx, maxx, miny, maxy),
         ).fetchall()
     finally:
         con.close()
@@ -376,6 +387,7 @@ def load_blockig(
     try:
         cache, built = ensure_cache(source)
         polygons, total = read_cache(cache, bbox_sweref)
+        bare_rock, _ = read_cache(cache, bbox_sweref, cfg.BERG_I_DAGEN_OBJEKTTYPNR)
     except BlockigNotExpected:
         logger.warning("Blockig mark: %s is not the expected file", source, exc_info=True)
         return BlockigResult("invalid", looked_at=str(source))
@@ -387,7 +399,7 @@ def load_blockig(
         return BlockigResult("unreadable", looked_at=str(source))
     return BlockigResult(
         "ok", looked_at=str(source), source=str(source), polygons=polygons,
-        cache_built=built, total_in_source=total,
+        bare_rock=bare_rock, cache_built=built, total_in_source=total,
     )
 
 

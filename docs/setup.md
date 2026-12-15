@@ -207,10 +207,16 @@ Without Docker, set `USER_GEODATA_DIR` to the folder itself.
 GeoPackages or zips (any name starting `naturvard`) in a subfolder
 `user-geodata/topografi10/`. Without them it reads Topografi 50's
 `naturvard_sverige.zip` (or `.gpkg`) from the folder itself. Topografi 50
-maps no single boulders (nor, by its product description, does Topografi 10), so the rock groups come from OSM `natural=stone`, Blockig
-mark and steep forest slopes. `metadata.json` records what was used under
-`landmarks.lantmateriet_springs`. `"features": {"rock_groups": false}` turns
-the rock groups and springs off.
+maps no single boulders (nor, by its product description, does Topografi 10), so the rock groups come from OSM `natural=stone`, named stones
+of the place-name source (Topografi 50's "-stenen", Kartverket's "Stein",
+NLS "Kivi", OSM localities named so), and by rule, as Arland places its
+boulders: thickest on and within 24 m of exposed rock (OSM bare rock and
+scree, Topografi 50's *Berg i dagen* and Blockig mark from
+`mark_sverige.zip`, or steep ground where none is mapped), thin beyond.
+`metadata.json` records what was used under
+`landmarks.lantmateriet_springs` and `stones.rock_groups`.
+`"features": {"rock_groups": false}` turns the rock groups, springs and
+*Berg i dagen* off.
 
 # Upgrading an existing deployment
 

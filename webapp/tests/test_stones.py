@@ -334,15 +334,20 @@ class TestBlockig:
     def test_budget_thins_blockig_first(self):
         raster = _raster({"rock": [box(0, 0, 1000, 500)]}, blockig=[box(0, 500, 1000, 1000)])
         rock, blk = STONE_CLASS_CODES["rock"], STONE_CLASS_CODES["blockig"]
-        # 50 ha of rock (5 000 stones) and 50 ha of Blockig (25 000).
+        # 50 ha of rock and 50 ha of Blockig, at their recipes' densities.
+        n_rock = 50 * RECIPES[rock].per_ha
+        n_blk = 50 * RECIPES[blk].per_ha
+        assert n_rock < 10_000 < n_rock + n_blk
         wanted, factor = st.budget(raster, RECIPES, max_objects=10_000)
         assert wanted[rock] < 10_000 < wanted[rock] + wanted[blk]
-        assert factor[rock] == 1.0 and factor[blk] == pytest.approx(0.2, rel=0.01)
+        assert factor[rock] == 1.0
+        assert factor[blk] == pytest.approx((10_000 - n_rock) / n_blk, rel=0.01)
         assert abs(len(_scatter(raster, factor=factor)) - 10_000) < 500
         # Less than the rock alone: Blockig goes, then the rest is thinned.
-        wanted, factor = st.budget(raster, RECIPES, max_objects=1000)
-        assert factor[blk] == 0.0 and factor[rock] == pytest.approx(0.2, rel=0.01)
-        assert abs(len(_scatter(raster, factor=factor)) - 1000) < 150
+        cap = int(n_rock * 0.8)
+        wanted, factor = st.budget(raster, RECIPES, max_objects=cap)
+        assert factor[blk] == 0.0 and factor[rock] == pytest.approx(0.8, rel=0.01)
+        assert abs(len(_scatter(raster, factor=factor)) - cap) < 0.15 * cap
         assert st.budget(raster, RECIPES)[1] == {c: 1.0 for c in RECIPES}
 
     def test_the_cap_is_the_owners(self):
@@ -716,7 +721,7 @@ class TestGuideAndManifest:
 class TestLawnsAndYards:
     """#428 paints a lawn round each house and a yard round works and barns,
     from the building's box out to its reach; the generator records that
-    ground as clear, so no stone lies on it. Bare rock (100 per ha) under the
+    ground as clear, so no stone lies on it. Bare rock (25 per ha) under the
     houses is the control: the ground round the yards is full of stones."""
 
     @pytest.fixture(scope="class")
@@ -751,7 +756,8 @@ class TestLawnsAndYards:
             near_total += int(shapely.contains_xy(
                 lawn.buffer(15.0).difference(lawn.buffer(4.0)), gen.stones.x, gen.stones.z,
             ).sum())
-        assert near_total > 20
+        # (rock at 25 per ha: ~10 expected in the 4-15 m rings)
+        assert near_total > 5
 
 
 class TestBigLakeIsNotValidatedWhole:

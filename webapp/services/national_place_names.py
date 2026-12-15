@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Optional
 
 from config import place_names as cfg
-from services.place_names import PlaceName, clean_name
+from services.place_names import PlaceName, clean_name, is_stone_name
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +97,8 @@ def _topografi_gpkg(source: Path) -> Path:
 
 def topografi_kind(category: str, size_class, name: str) -> Optional[str]:
     """The kind a Topografi 50 text point names, or None to leave it out."""
+    if category in cfg.TOPOGRAFI_STONE_CATEGORIES and is_stone_name(name):
+        return "stone"
     kind = cfg.TOPOGRAFI_CATEGORY_KINDS.get(category)
     if kind is None:
         return None

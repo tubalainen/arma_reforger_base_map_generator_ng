@@ -278,6 +278,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         place_names: Optional[list] = None,
         field_features: Optional[dict] = None,
         blockig_polygons: Optional[list] = None,
+        bare_rock_polygons: Optional[list] = None,
         road_tags: Optional[dict] = None,
         rock_groups: bool = True,
         forest_decor: bool = True,
@@ -405,13 +406,21 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         self.landmark_stats: dict[str, int] = {}
         # #490: the place names (services.place_names.PlaceName, WGS84) and
         # what locations.layer wrote of them (by kind) and left out.
-        self.place_names = place_names or []
+        # A gazetteer's named stone (kind "stone": "Jättestenen", Kartverket
+        # "Stein", NLS "Kivi") is no map name: it gets a large rock group
+        # (stones.layer, owner answer 5 on #510).
+        places = list(place_names or [])
+        self.named_stones = [p for p in places if p.kind == "stone"]
+        self.place_names = [p for p in places if p.kind != "stone"]
         self.place_counts: dict[str, int] = {}
         self.place_stats: dict[str, int] = {}
         # #422: the fields above also decide where a grass field gets
         # stones; Lantmäteriet's Blockig mark polygons in terrain metres (the
         # operator's file), or None.
         self.blockig_polygons = list(blockig_polygons or [])
+        # Lantmäteriet's Berg i dagen (bare rock), the same file and form:
+        # the stone class "rock", as OSM bare_rock (owner answer 4 on #510).
+        self.bare_rock_polygons = list(bare_rock_polygons or [])
         # Forest decoration phase 3: rock groups round mapped boulders and by
         # rule, and springs (features.rock_groups).
         self.rock_groups = bool(rock_groups)
@@ -3785,6 +3794,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
                 self.field_features, self.water_features,
             )
             self.stone_unknown_types = unknown
+            if self.bare_rock_polygons:
+                land = dict(land)
+                land["rock"] = list(land.get("rock") or ()) + self.bare_rock_polygons
             cell = raster_cell(width, depth, self.cell_size)
             shape = (int(math.ceil(depth / cell)), int(math.ceil(width / cell)))
             beds = self._terrain_mask(self.water_bed_mask, "Water-bed")
@@ -3853,17 +3865,19 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
 
     def _rock_groups(self, raster):
         """Forest decoration phase 3: rock groups (services.stones.build_groups)
-        round the OSM boulders landmarks.layer placed, and by rule inside
-        Blockig mark and on steep forest slopes. Within ROCK_GROUP_MAX_SHARE
-        of the stone cap: the rule groups are thinned first."""
+        as Arland has them (config.stones, rock groups): a large group round
+        each OSM boulder landmarks.layer placed and at each named stone of the
+        gazetteers, and by rule at Arland's density by the distance from
+        exposed rock. Within ROCK_GROUP_MAX_SHARE of the stone cap: the rule
+        groups are thinned first."""
         from config.stones import (
-            ROCK_GROUP_BLOCKIG_PER_HA, ROCK_GROUP_MAX_SHARE, ROCK_GROUP_MEMBERS_MAX,
-            ROCK_GROUP_MEMBERS_MIN, ROCK_GROUP_SLOPE_SMOOTH_M, ROCK_GROUP_STEEP_CLASSES,
-            ROCK_GROUP_STEEP_DEG, ROCK_GROUP_STEEP_PER_HA, STONE_MAX_OBJECTS,
+            ROCK_GROUP_CENTRE_SHARE, ROCK_GROUP_MAX_SHARE, ROCK_GROUP_MEMBER_COUNTS,
+            ROCK_GROUP_NAMED_DEDUPE_M, ROCK_GROUP_SLOPE_SAMPLE_M, ROCK_GROUP_SLOPE_SMOOTH_M,
+            STONE_MAX_OBJECTS,
         )
         from services.stones import (
-            _STREAM_BLOCKIG_GROUPS, _STREAM_STEEP_GROUPS, build_groups, concat_stones,
-            empty_stones, group_seed, rule_group_centres, rule_group_zones, slope_cells,
+            GROUP_BAND, GROUP_FAR, GROUP_NEAR, GROUP_OUTER, build_groups, concat_stones,
+            empty_stones, group_seed, rule_group_centres, rule_group_rates, slope_cells,
         )
 
         stats = self.rock_group_stats
@@ -3873,32 +3887,68 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         stats["enabled"] = True
         seed = group_seed(self.map_name)
         mapped_xz = np.array(self._landmark_stone_xz, dtype=np.float64).reshape(-1, 2)
-        mapped = build_groups(mapped_xz, np.zeros(len(mapped_xz), dtype=bool), seed)
+        mapped = build_groups(mapped_xz, np.zeros(len(mapped_xz), dtype=bool), seed,
+                              large=np.ones(len(mapped_xz), dtype=bool))
+        named_xz, named_dup = self._named_stone_spots(mapped_xz, ROCK_GROUP_NAMED_DEDUPE_M)
+        named = build_groups(named_xz, np.ones(len(named_xz), dtype=bool), seed,
+                             large=np.ones(len(named_xz), dtype=bool))
         slope = None
         if self.elevation_array is not None:
             slope = slope_cells(self.elevation_array, self.cell_size, raster.codes.shape,
-                                raster.cell_m, ROCK_GROUP_SLOPE_SMOOTH_M)
-        zones = rule_group_zones(raster, slope, ROCK_GROUP_STEEP_DEG, ROCK_GROUP_STEEP_CLASSES)
-        per_ha = {_STREAM_BLOCKIG_GROUPS: ROCK_GROUP_BLOCKIG_PER_HA,
-                  _STREAM_STEEP_GROUPS: ROCK_GROUP_STEEP_PER_HA}
+                                raster.cell_m, ROCK_GROUP_SLOPE_SMOOTH_M,
+                                sample_m=ROCK_GROUP_SLOPE_SAMPLE_M)
+        rate, label, outcrop = rule_group_rates(raster, slope)
+        centres_per_ha = rate * ROCK_GROUP_CENTRE_SHARE
         area_ha = raster.cell_area_m2() / 1e4
-        stats["steep_forest_ha"] = round(float(zones.get(_STREAM_STEEP_GROUPS, np.zeros(1)).sum())
-                                         * area_ha, 1)
-        stats["blockig_ha"] = round(float(zones[_STREAM_BLOCKIG_GROUPS].sum()) * area_ha, 1)
+        stats["exposed_rock_ha"] = round(float(outcrop.sum()) * area_ha, 1)
+        stats["near_exposed_rock_ha"] = round(
+            float(((label == GROUP_NEAR) & (rate > 0)).sum()) * area_ha, 1)
         # The rule groups' expected size, against what is left of their share.
-        mean_size = 1 + (ROCK_GROUP_MEMBERS_MIN + ROCK_GROUP_MEMBERS_MAX) / 2.0
-        expected = sum(float(m.sum()) * area_ha * per_ha.get(k, 0.0) for k, m in zones.items())
-        room = ROCK_GROUP_MAX_SHARE * STONE_MAX_OBJECTS - len(mapped)
+        counts = np.asarray(ROCK_GROUP_MEMBER_COUNTS, dtype=np.float64)
+        mean_size = 1.0 + float((np.arange(len(counts)) * counts).sum() / counts.sum())
+        expected = float(centres_per_ha.sum()) * area_ha
+        room = ROCK_GROUP_MAX_SHARE * STONE_MAX_OBJECTS - len(mapped) - len(named)
         share = 1.0 if expected * mean_size <= room else max(0.0, room / (expected * mean_size))
         stats["rule_share"] = round(share, 4)
-        xz, stream = rule_group_centres(raster, zones, per_ha, seed, share,
-                                        inset_m=TREE_TERRAIN_INSET_M)
+        xz, where = rule_group_centres(raster, centres_per_ha, label, seed, share,
+                                       inset_m=TREE_TERRAIN_INSET_M)
         rule = build_groups(xz, np.ones(len(xz), dtype=bool), seed)
+        # Poisson draws can overshoot the expectation: never past the share.
+        over = len(rule) - max(0, int(room))
+        stats["rule_stones_trimmed"] = max(0, over)
+        if over > 0:
+            rule = rule.take(np.arange(len(rule)) < max(0, int(room)))
         stats["groups_osm_boulder"] = int(len(mapped_xz))
-        stats["groups_blockig"] = int((stream == _STREAM_BLOCKIG_GROUPS).sum())
-        stats["groups_steep_forest"] = int((stream == _STREAM_STEEP_GROUPS).sum())
-        stats["stones_drawn"] = int(len(mapped) + len(rule))
-        return concat_stones(mapped, rule)
+        stats["groups_named_stone"] = int(len(named_xz))
+        stats["named_stones_on_osm_boulder"] = int(named_dup)
+        for key, code in (("groups_near_exposed_rock", GROUP_NEAR), ("groups_24_50m", GROUP_BAND),
+                          ("groups_50_100m", GROUP_OUTER), ("groups_far", GROUP_FAR)):
+            stats[key] = int((where == code).sum())
+        stats["stones_drawn"] = int(len(mapped) + len(named) + len(rule))
+        return concat_stones(mapped, named, rule)
+
+    def _named_stone_spots(self, mapped_xz: np.ndarray, dedupe_m: float):
+        """``(xz, duplicates)``: the gazetteers' named stones (place kind
+        "stone") on the terrain, without those within ``dedupe_m`` of an OSM
+        boulder (that boulder is the stone) or of each other."""
+        if not self.named_stones or self.transformer is None:
+            return np.zeros((0, 2)), 0
+        lons = np.array([p.lon for p in self.named_stones], dtype=float)
+        lats = np.array([p.lat for p in self.named_stones], dtype=float)
+        xs, zs = self.transformer.wgs84_to_local_arrays(lons, lats)
+        width, depth = float(self.terrain_width), float(self.terrain_depth)
+        kept: list[tuple[float, float]] = []
+        dup = 0
+        for x, z in zip(np.asarray(xs, float), np.asarray(zs, float)):
+            if not (math.isfinite(x) and math.isfinite(z)) or not (0 <= x <= width and 0 <= z <= depth):
+                continue
+            if any(math.hypot(x - mx, z - mz) < dedupe_m for mx, mz in mapped_xz):
+                dup += 1
+                continue
+            if any(math.hypot(x - kx, z - kz) < dedupe_m for kx, kz in kept):
+                continue
+            kept.append((float(x), float(z)))
+        return np.array(kept, dtype=np.float64).reshape(-1, 2), dup
 
     def stone_summary(self) -> dict:
         """What stones.layer holds, for metadata.json. Valid after
@@ -3918,6 +3968,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             "trees_kept_off_stones": int(self.trees_kept_off_stones),
             "unknown_land_types": dict(sorted(self.stone_unknown_types.items())),
             "blockig_polygons_on_map": len(self.blockig_polygons),
+            "bare_rock_polygons_on_map": len(self.bare_rock_polygons),
             "rock_groups": dict(self.rock_group_stats),
             "failed": bool(self.stones_failed),
         }

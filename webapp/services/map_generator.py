@@ -3095,6 +3095,11 @@ async def _run_pipeline(job: MapGenerationJob):
             await asyncio.to_thread(to_terrain_local, blockig_result.polygons, transformer)
             if blockig_result.polygons else []
         )
+        # Owner answer 4 on #510: Berg i dagen (bare rock) from the same file.
+        bare_rock_local = (
+            await asyncio.to_thread(to_terrain_local, blockig_result.bare_rock, transformer)
+            if blockig_result.bare_rock and rock_groups_requested(job.options) else []
+        )
 
         # Forest decoration phase 3: Lantmäteriet's springs (Topografi 10,
         # else 50) join the OSM landmark points as natural=spring.
@@ -3155,6 +3160,7 @@ async def _run_pipeline(job: MapGenerationJob):
             landmark_features=landmark_features,
             place_names=place_names,
             blockig_polygons=blockig_local,
+            bare_rock_polygons=bare_rock_local,
             rock_groups=rock_groups_requested(job.options),
             road_tags=road_tags_by_way(osm_data.get("roads")),
         )

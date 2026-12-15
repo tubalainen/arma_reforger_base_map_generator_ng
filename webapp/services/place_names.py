@@ -134,9 +134,22 @@ def _population(tags: dict) -> int:
     return int(raw) if raw.isdigit() else 0
 
 
+def is_stone_name(name: str) -> bool:
+    """Whether ``name`` names a single stone (config.place_names
+    STONE_NAME_ENDINGS / STONE_NAME_WORDS)."""
+    from config.place_names import STONE_NAME_ENDINGS, STONE_NAME_WORDS
+
+    words = re.findall(r"\w+", str(name or "").casefold())
+    if not words:
+        return False
+    return words[-1].endswith(STONE_NAME_ENDINGS) or any(w in STONE_NAME_WORDS for w in words)
+
+
 def osm_place_kind(tags: dict, area_m2: Optional[float] = None) -> Optional[str]:
     """The kind an OSM element names, or None when it names nothing we show."""
     place = tags.get("place", "")
+    if place == "locality" and is_stone_name(tags.get("name", "")):
+        return "stone"
     if place in OSM_PLACE_KINDS:
         kind = OSM_PLACE_KINDS[place]
         population = _population(tags)

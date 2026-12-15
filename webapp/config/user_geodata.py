@@ -35,6 +35,9 @@ BLOCKIG_ZIP_NAME = "mark_sverige.zip"
 BLOCKIG_TABLE = "markframkomlighet"
 BLOCKIG_TYPE_COLUMN = "objekttypnr"
 BLOCKIG_OBJEKTTYPNR = 1573          # "Blockig mark"
+# Owner answer 4 on #510 (2026-12-15): "Berg i dagen" (bare rock) from the
+# same table. Measured in the owner's download: 105,763 polygons.
+BERG_I_DAGEN_OBJEKTTYPNR = 1571
 BLOCKIG_SRS_ID = 3006               # SWEREF 99 TM
 BLOCKIG_CRS = "EPSG:3006"
 
@@ -44,7 +47,7 @@ BLOCKIG_CRS = "EPSG:3006"
 BLOCKIG_CACHE_DIRNAME = ".user_geodata_cache"
 BLOCKIG_CACHE_NAME = "blockig_mark.sqlite"
 # Bump when the cache layout changes: an old cache is then rebuilt.
-BLOCKIG_CACHE_VERSION = 1
+BLOCKIG_CACHE_VERSION = 2          # 2: Berg i dagen too, a typ column
 
 # Only Swedish maps open the file at all.
 BLOCKIG_COUNTRY = "SE"
