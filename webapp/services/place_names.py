@@ -85,7 +85,8 @@ def clean_name(raw) -> str:
     is none. Keeps every letter (å ä ö æ ø, Sámi, Finnish) as UTF-8; drops
     control characters, the quote and backslash the layer syntax would read,
     and braces; a leading ``#`` would make the game look the text up as a
-    string-table key, so it goes. Over-long names are cut at a word."""
+    string-table key, so it goes. Over-long names are cut at a word.
+    The layer gets ``display_name``, this folded to ASCII."""
     if raw is None:
         return ""
     text = unicodedata.normalize("NFC", str(raw))
@@ -102,6 +103,28 @@ def clean_name(raw) -> str:
             cut = cut[: cut.rfind(" ")]
         text = cut.rstrip(" -,")
     return text
+
+
+# E2E 2026-12-14: Workbench and the game read a layer's quoted string as
+# Latin-1, so UTF-8 "Kärneberget" showed as "KÃ¤rneberget" on the map and in
+# Game Master. The owner's decision: write the letters without their marks
+# (Ö as O, Å and Ä as A). Letters with no decomposition get their usual
+# Latin spelling; anything left that is not ASCII is dropped.
+_FOLD = str.maketrans({
+    "Æ": "AE", "æ": "ae", "Ø": "O", "ø": "o", "Œ": "OE", "œ": "oe",
+    "Ł": "L", "ł": "l", "Đ": "D", "đ": "d", "Ð": "D", "ð": "d",
+    "Þ": "Th", "þ": "th", "ß": "ss", "ı": "i", "Ŋ": "N", "ŋ": "n",
+    "’": "'", "‘": "'", "–": "-", "—": "-",
+})
+
+
+def display_name(raw) -> str:
+    """The name as the game can show it: ``clean_name`` folded to ASCII."""
+    text = clean_name(raw).translate(_FOLD)
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    text = text.encode("ascii", "ignore").decode("ascii")
+    return _SPACES.sub(" ", text).strip()
 
 
 # --- OpenStreetMap ---------------------------------------------------------------
@@ -267,7 +290,7 @@ def location_entity_text(placed: PlacedName, y: float) -> str:
     name. The override form is the one the game's own location prefabs use
     (contract §11.59)."""
     prefab = LOCATION_PREFABS[placed.place.kind]
-    name = clean_name(placed.place.name)
+    name = display_name(placed.place.name)
     comment = f"{placed.place.kind} | {placed.place.source}"
     if placed.place.ref:
         comment += f" {placed.place.ref}"

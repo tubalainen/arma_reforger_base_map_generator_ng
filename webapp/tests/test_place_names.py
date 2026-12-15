@@ -24,6 +24,7 @@ from services.place_names import (
     PlacedName,
     PlaceName,
     clean_name,
+    display_name,
     kind_caps,
     location_entity_text,
     osm_place_kind,
@@ -273,11 +274,23 @@ class TestEntityText:
         assert 'SCR_EditableCommentComponent "{529AB059519FE609}"' in text
         assert 'm_UIInfo SCR_EditableCommentUIInfo "{5298E609432D192D}"' in text
         assert 'SCR_MapDescriptorComponent "{527892B6ED748CEB}"' in text
-        assert text.count('"Åmål Ærø Øst"') == 2
-        assert ' Name "Åmål Ærø Øst"' in text and ' DisplayName "Åmål Ærø Øst"' in text
+        # E2E 2026-12-14: the game reads the layer string as Latin-1, so the
+        # letters are written without their marks (owner: Ö as O, ÅÄ as A).
+        assert text.count('"Amal AEro Ost"') == 2
+        assert ' Name "Amal AEro Ost"' in text and ' DisplayName "Amal AEro Ost"' in text
+        assert text.isascii()
         assert text.endswith(" coords 123.457 54.250 765.432\n}")
         assert "MainType" not in text
         assert text.count("{") == text.count("}")
+
+    @pytest.mark.parametrize("raw,shown", [
+        ("Kärneberget", "Karneberget"), ("Södra Fallet", "Sodra Fallet"),
+        ("Bråne", "Brane"), ("Åsen", "Asen"), ("Grämyren", "Gramyren"),
+        ("Bærum", "Baerum"), ("Tromsø", "Tromso"), ("Łódź", "Lodz"),
+        ("Võru", "Voru"), ("Jyväskylä", "Jyvaskyla"), ("Čierna", "Cierna"),
+    ])
+    def test_the_shown_name_is_ascii(self, raw, shown):
+        assert display_name(raw) == shown
 
     def test_ridge_sets_its_type(self):
         place = PlaceName("Långåsen", "ridge", 0, 0)
@@ -565,7 +578,7 @@ class TestLayer:
         assert gen.place_counts == {"village": 1, "hill": 1}
         assert gen.place_stats == {"off_terrain": 1}
         assert text.count("GenericEntity : ") == 2
-        assert 'DisplayName "Övre Byn"' in text and 'DisplayName "Kärnberget"' in text
+        assert 'DisplayName "Ovre Byn"' in text and 'DisplayName "Karnberget"' in text
         for line in text.splitlines():
             if line.startswith(" coords "):
                 x, y, z = map(float, line.split()[1:])
@@ -582,11 +595,11 @@ class TestLayer:
     def test_written_into_the_project(self, transformer, tmp_path):
         gen = _generator(transformer, [_at(transformer, 400, 600, "Åby", "village")])
         layer = gen._generate_locations_layer()
-        assert layer is not None and "Åby" in layer
+        assert layer is not None and "Aby" in layer and layer.isascii()
         # The encoding the layer is written with keeps the letters.
         out = tmp_path / "locations.layer"
         out.write_text(layer, encoding="utf-8")
-        assert "Åby" in out.read_bytes().decode("utf-8")
+        assert "Aby" in out.read_bytes().decode("ascii")
 
 
 # ---------------------------------------------------------------------------

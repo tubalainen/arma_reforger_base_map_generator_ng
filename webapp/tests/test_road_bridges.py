@@ -1002,6 +1002,37 @@ class TestSplineOnTheDeck:
         assert n == 0 and [p["y"] for p in held] == [p["y"] for p in pts]
 
 
+    def test_no_point_crowds_the_deck_edge(self, transformer):
+        """E2E 2026-12-14 (ESOK2, road 61): a point 0.97 m before the deck
+        edge, then the edge, then one 0.5 m inside: that spline alone crashed
+        Workbench 4 times in 5. No two points closer than the minimum gap."""
+        from shapely.geometry import Point
+
+        from services.road_bridges import _MIN_POINT_GAP_M, _footprint
+
+        plans, _, bedded, _ = _seated(transformer, "rail")
+        plan = _plan(plans, 986128071)
+        a, b = np.asarray(plan.joints[0], float), np.asarray(plan.joints[-1], float)
+        u = (b - a) / np.hypot(*(b - a))
+        foot = _footprint(plan)
+        edge = next(t for t in np.arange(-30.0, 30.0, 0.01) if foot.contains(Point(*(a + u * t))))
+        ts = [-120.0, -60.0, edge - 0.97, edge + 0.3, (edge + plan.length_m) / 2]
+        pts = []
+        for t in ts:
+            x, z = a + u * t
+            pts.append({"x": float(x), "y": float(sample_surface_local(bedded, [x], [z], SIZE)[0]), "z": float(z)})
+        held, n = hold_on_decks(pts, plans, plan)
+        assert n >= 2                                                    # presence first
+        gaps = [math.hypot(q["x"] - p["x"], q["z"] - p["z"]) for p, q in zip(held, held[1:])]
+        assert min(gaps) >= _MIN_POINT_GAP_M - 1e-6, gaps
+        assert held[0] == pts[0] and held[-1]["x"] == pytest.approx(pts[-1]["x"])
+        # The road still goes under the deck at its end.
+        inside = [p for p in held if foot.contains(Point(p["x"], p["z"]))]
+        assert inside and all(
+            p["y"] == pytest.approx(float(plan.deck_y(_closest_s(plan, p)[0])) - BRIDGE_ROAD_BELOW_DECK_M, abs=0.05)
+            for p in inside if foot.buffer(-0.05).contains(Point(p["x"], p["z"])))
+
+
 def _closest_s(plan, p):
     from services.road_bridges import _run_projection
 

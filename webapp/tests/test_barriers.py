@@ -216,19 +216,19 @@ class TestPlan:
     @pytest.mark.parametrize("points", [[(500, 506), (600, 506)], [(600, 506), (500, 506)],
                                         [(500, 494), (600, 494)], [(600, 494), (500, 494)]])
     def test_guard_rail_beam_faces_the_road(self, transformer, flat, test_family, points):
-        # The beam hangs on the piece's local -Z: the right of the laying
-        # direction. Whichever way OSM drew it, the road ends up there.
+        # #507: the beam hangs on the piece's local +Z, the left of the
+        # laying direction. Whichever way OSM drew it, the road ends up there.
         road = (LineString([(400, 500), (700, 500)]), 3.5)
         out = _plan(transformer, flat, _feature(transformer, points, kind="guard_rail"), roads=[road])
         run = out["runs"][0]
         a, b = np.asarray(run.points[0]), np.asarray(run.points[-1])
         tx, tz = b[0] - a[0], b[2] - a[2]
         rx, rz = 0.0, 500.0 - a[2]           # towards the road
-        assert rx * tz - rz * tx > 0         # road on the right
-        for p in run.pieces:                 # piece -Z (world) points at the road
+        assert rx * tz - rz * tx < 0         # road on the left
+        for p in run.pieces:                 # piece +Z (world) points at the road
             yaw = math.radians(p.yaw)
-            minus_z = (-math.sin(yaw), -math.cos(yaw))
-            assert minus_z[1] * rz > 0
+            plus_z = (math.sin(yaw), math.cos(yaw))
+            assert plus_z[1] * rz > 0
 
     def test_a_fence_on_the_road_is_not_pushed(self, transformer, flat, test_family):
         road = (LineString([(400, 500), (700, 500)]), 3.5)

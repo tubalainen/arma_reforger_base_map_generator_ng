@@ -52,18 +52,19 @@ def test_both_kinds_are_measured_base_game_prefabs():
         assert len(p.guid) == 16 and p.size_x > 0.5 and p.size_z > 0.5 and p.height > 0.5
 
 
-def test_one_in_three_cut_fields_and_both_kinds():
+def test_three_in_four_cut_fields_and_square_bales_only():
+    """E2E 2026-12-14: bales on most cut fields, the square bale only."""
     keys = [f"osm_id:{i}" for i in range(6000)]
     share = sum(map(has_bales, keys)) / len(keys)
+    assert BALE_FIELD_SHARE == 0.75
     assert abs(share - BALE_FIELD_SHARE) < 0.03
-    kinds = [bale_kind(k) for k in keys]
-    assert 0.45 < kinds.count(ROUND) / len(kinds) < 0.55
+    assert {bale_kind(k) for k in keys} == {SQUARE}
 
 
 @pytest.mark.parametrize("kind", [ROUND, SQUARE])
 def test_rows_inside_the_field_off_its_edge(kind):
-    key = _keyed(True, kind)
-    spots = plan_field(key, FIELD)
+    key = _keyed(True)
+    spots = plan_field(key, FIELD, prefab=kind)
     # Presence first.
     assert len(spots) >= 10
     assert {s.prefab for s in spots} == {kind}
@@ -123,7 +124,8 @@ def test_fields_without_the_draw_get_none_and_stats_add_up():
 
 def test_a_small_field_gets_none():
     key = _keyed(True)
-    assert plan_field(key, box(0, 0, 40, 40)) == []
+    assert plan_field(key, box(0, 0, 30, 30)) == []
+    assert plan_field(key, box(0, 0, 60, 60))      # a small paddock does
 
 
 def test_entities_carry_the_measured_prefab_and_height_rule():

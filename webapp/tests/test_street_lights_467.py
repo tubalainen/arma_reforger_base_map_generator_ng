@@ -361,9 +361,9 @@ class TestCarriagewayRails:
             line = LineString([(p[0], p[2]) for p in run.points])
             road_z = 1000.0 if line.coords[0][1] < 1007 else 1014.0
             (ax, az), (bx, bz) = line.coords[0], line.coords[-1]
-            # the road lies on the right of the laying direction (x east,
-            # z north: right of +x is -z)
-            assert (bx - ax) * (road_z - az) < 0
+            # #507: the road lies on the left of the laying direction (x
+            # east, z north: left of +x is +z), the beam toward it
+            assert (bx - ax) * (road_z - az) > 0
 
     @pytest.mark.parametrize("case", ["no_twin", "two_way", "same_way", "too_far", "secondary_two_way"])
     def test_no_dual_carriageway_no_rail(self, case):

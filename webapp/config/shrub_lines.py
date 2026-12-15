@@ -140,6 +140,21 @@ FIELD_STRIP_PROFILE = EdgeProfile(
     grain_m=ROAD_PROFILE.grain_m, gap_share=ROAD_PROFILE.gap_share,
 )
 
+# E2E 2026-12-14 (owner, ESOK2): "markedly more" bushes, young trees and
+# plants along the roads and in the ditches between fields than vanilla's
+# density, which the owner had chosen for #480. The measured profiles above
+# stay as measured; the lines on open ground (roads, trails, the field
+# strips and the field ditches) are planted at this many times their count.
+# Forest roads (#487), ponds and railways are not changed.
+OPEN_EDGE_DENSITY_FACTOR = 3.0
+
+
+def scaled(profile: EdgeProfile, factor: float) -> EdgeProfile:
+    """``profile`` with every band's density times ``factor``."""
+    return EdgeProfile(bands=tuple((a, b, d * factor) for a, b, d in profile.bands),
+                       grain_m=profile.grain_m, gap_share=profile.gap_share)
+
+
 # Roads that get no line: on a deck or in a tunnel there is no verge, and a
 # runway is not a road.
 NO_LINE_HIGHWAYS: tuple[str, ...] = ("runway", "taxiway", "apron")

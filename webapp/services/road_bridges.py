@@ -114,7 +114,14 @@ _ON_DECK_TOLERANCE_M = 1.0
 # A point is put on the deck's end, and one this far inside it, where a
 # spline enters a deck: the road dips under the drive surface there, not
 # half a segment before it.
-_INSIDE_STEP_M = 0.5
+# E2E 2026-12-14 (ESOK2, road 61): 0.5 m made a 0.5 m segment beside the
+# original point 0.97 m before the edge, between segments of 70-137 m, and
+# that spline alone crashed Workbench (access violation while streaming,
+# 4 of 5 starts; 0 of 5 with the two short points gone). Spline points are
+# now never closer than _MIN_POINT_GAP_M (an original point that near an
+# edge or inner point goes), and the inner point is that far inside.
+_MIN_POINT_GAP_M = 2.0
+_INSIDE_STEP_M = _MIN_POINT_GAP_M
 # A road this near a bridge way's end meets it there (a junction), and does
 # not pass under it.
 _JUNCTION_M = 1.0
@@ -1511,6 +1518,7 @@ def hold_on_decks(points: list[dict], plans: list[BridgePlan], own: Optional[Bri
 
     marks = [status(p) for p in points]
     out: list[dict] = []
+    fixed: list[bool] = []     # an edge, inner or held point: never dropped
     held = 0
     for k, p in enumerate(points):
         plan, surface = marks[k]
@@ -1537,11 +1545,40 @@ def hold_on_decks(points: list[dict], plans: list[BridgePlan], own: Optional[Bri
                 held += 1
                 extra = [edge, inner] if inside_b else [inner, edge]
             out.extend(extra)
+            fixed.extend([True] * len(extra))
         if plan is not None:
             p = dict(p, y=surface - BRIDGE_ROAD_BELOW_DECK_M)
             held += 1
         out.append(p)
-    return out, held
+        fixed.append(False)       # a held original may go if it crowds an edge point
+    if held == 0 and len(out) == len(points):
+        return out, held
+    return _spaced(out, fixed), held
+
+
+def _spaced(points: list[dict], fixed: list[bool]) -> list[dict]:
+    """``points`` less every point that is not ``fixed`` (and not an end of
+    the spline) closer than ``_MIN_POINT_GAP_M`` to the point kept before it
+    or the next fixed one after it."""
+    n = len(points)
+    keep = [True] * n
+    keep_fixed = [fixed[i] or i in (0, n - 1) for i in range(n)]
+
+    def gap(a, b):
+        return math.hypot(b["x"] - a["x"], b["z"] - a["z"])
+
+    last = 0
+    for i in range(1, n):
+        if keep_fixed[i]:
+            last = i
+            continue
+        nxt = next((j for j in range(i + 1, n) if keep_fixed[j]), None)
+        if gap(points[last], points[i]) < _MIN_POINT_GAP_M or (
+                nxt is not None and gap(points[i], points[nxt]) < _MIN_POINT_GAP_M):
+            keep[i] = False
+        else:
+            last = i
+    return [p for p, k in zip(points, keep) if k]
 
 
 def _lerp(a: dict, b: dict, t: float) -> dict:

@@ -67,14 +67,19 @@ BALE_PREFABS: dict[str, BalePrefab] = {
     ),
 }
 
-# Of the cut fields, the share with bales (owner: one in three), and the
-# seed of that draw and of the round-or-square one, both per field.
-BALE_FIELD_SHARE = 1.0 / 3.0
+# Of the cut fields, the share with bales, and the seed of that draw and of
+# the round-or-square one, both per field. Owner, #481: one in three. E2E
+# 2026-12-14: bales on the cut fields "in a reasonable number" (ESOK2 had
+# them on 4 of 40), and the big square bale only: the white wrapped silage
+# bale the owner asked for exists in neither the base game nor SFP Objects,
+# and the round one is the brown straw bale.
+BALE_FIELD_SHARE = 0.75
+BALE_KINDS = ("square",)
 BALE_SEED = "hay-bales-481"
 # A bale lies this far inside the field's outline at least, and this far
 # from a road's built edge (bed, ditch and the field's grass strip are
 # within it), a building or the water.
-BALE_EDGE_INSET_M = 12.0
+BALE_EDGE_INSET_M = 6.0
 # Derived, not a second number: the road's level bed, its ditch (#332) and
 # the field's grass strip (#430), plus BALE_ROAD_EXTRA_M.
 BALE_ROAD_EXTRA_M = 2.0
@@ -89,7 +94,7 @@ BALE_SPACING_M = 16.0
 BALE_JITTER_M = 3.0
 BALE_YAW_JITTER_DEG = 12.0
 # A field this small (m², inside the inset) gets none.
-BALE_MIN_FIELD_M2 = 1500.0
+BALE_MIN_FIELD_M2 = 600.0
 # At most this many bales per field and on the map.
 BALE_MAX_PER_FIELD = 60
 BALE_MAX_TOTAL = 4000
