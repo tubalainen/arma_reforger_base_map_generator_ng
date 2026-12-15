@@ -2,17 +2,10 @@
 rules:
   unpinned-uses:
     config:
-      # zizmor's default is a blanket hash-pin policy. A tag pin is good enough
-      # for the publishers we already hand a token to, and it is what keeps
-      # Dependabot able to read and bump these refs; anything outside that set
-      # has to be pinned to a commit.
+      # Every action is pinned to a full commit SHA with its version in a
+      # comment (`@<sha> # vX.Y.Z`), the baseline kit's rule (#517). Dependabot
+      # reads the comment and bumps SHA and comment together.
       policies:
-        'actions/*': ref-pin
-        'github/*': ref-pin
-        'docker/*': ref-pin
-        'anthropics/*': ref-pin
-        'aquasecurity/*': ref-pin
-        'google/*': ref-pin
         '*': hash-pin
 
   dangerous-triggers:
