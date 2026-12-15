@@ -389,3 +389,269 @@ def load_blockig(
         "ok", looked_at=str(source), source=str(source), polygons=polygons,
         cache_built=built, total_in_source=total,
     )
+
+
+# --- Point sources (forest decoration phase 3) -------------------------------
+#
+# Single points (springs; boulders if a product ever holds them) from the
+# Topografi files in the same folder, config.user_geodata.POINT_SOURCES. The
+# same promises as Blockig mark: a value, never an exception; a cache built
+# once per download; Topografi 10 before Topografi 50, per source.
+
+
+class _TableMissing(Exception):
+    """None of the matched files holds the table."""
+
+
+@dataclass
+class PointResult:
+    name: str
+    # off | not_sweden | no_source | missing | unreadable | ok
+    status: str
+    product: Optional[str] = None
+    files: list = field(default_factory=list)       # names of the files read
+    points: list = field(default_factory=list)      # (east, north), SWEREF 99 TM
+    total_in_source: Optional[int] = None
+    tried: list = field(default_factory=list)       # (product, status) per table tried
+    cache_built: bool = False
+
+    def summary(self) -> dict:
+        out = {"status": self.status, "used": self.status == "ok"}
+        if self.status == "ok":
+            out["product"] = self.product
+            out["points"] = len(self.points)
+            out["files"] = list(self.files)
+            if self.total_in_source is not None:
+                out["points_in_files"] = self.total_in_source
+        if self.tried:
+            out["tried"] = {p: s for p, s in self.tried}
+        return out
+
+
+def match_files(folder: Path, patterns) -> list[Path]:
+    """The files under ``folder`` matching any of ``patterns`` (relative
+    globs, case-insensitive), sorted by name; hidden names are skipped. A
+    GeoPackage and the zip it came in: only the GeoPackage is kept."""
+    import fnmatch
+
+    found: dict[str, Path] = {}
+    for pattern in patterns:
+        sub, _, leaf = pattern.rpartition("/")
+        base = folder / sub if sub else folder
+        if not base.is_dir():
+            continue
+        try:
+            entries = list(base.iterdir())
+        except OSError:
+            continue
+        for p in entries:
+            if p.name.startswith(".") or not p.is_file():
+                continue
+            if fnmatch.fnmatch(p.name.lower(), leaf.lower()):
+                found[str(p).lower()] = p
+    files = sorted(found.values(), key=lambda p: p.name.lower())
+    gpkg_stems = {p.stem.lower() for p in files if p.suffix.lower() == ".gpkg"}
+    return [p for p in files if not (p.suffix.lower() == ".zip" and p.stem.lower() in gpkg_stems)]
+
+
+def _points_stamp(spec, files: list[Path]) -> str:
+    parts = [f"v{cfg.POINT_CACHE_VERSION}", spec.table, str(spec.type_value),
+             ",".join(spec.subtype_values)]
+    for f in files:
+        st = f.stat()
+        parts.append(f"{f.name}|{st.st_size}|{int(st.st_mtime)}")
+    return "|".join(parts)
+
+
+def _read_gpkg_points(gpkg: Path, spec) -> Optional[list[tuple[float, float]]]:
+    """The points of ``spec`` in ``gpkg`` in SWEREF 99 TM, or None when the
+    file has no such table. Raises BlockigUnreadable on a damaged file."""
+    try:
+        con = sqlite3.connect(f"file:{gpkg.as_posix()}?mode=ro&immutable=1", uri=True)
+    except sqlite3.Error as exc:
+        raise BlockigUnreadable("cannot open") from exc
+    try:
+        try:
+            row = con.execute(
+                "SELECT srs_id FROM gpkg_geometry_columns WHERE table_name = ?", (spec.table,),
+            ).fetchone()
+        except sqlite3.DatabaseError as exc:
+            if "no such table" in str(exc) or "not a database" in str(exc):
+                return None
+            raise BlockigUnreadable("schema unreadable") from exc
+        if row is None:
+            return None
+        srs = int(row[0])
+        columns = {r[1] for r in con.execute(f'PRAGMA table_info("{spec.table}")')}
+        if spec.type_column not in columns or "geom" not in columns:
+            return None
+        sql = f'SELECT geom FROM "{spec.table}" WHERE "{spec.type_column}" = ?'
+        args: list = [spec.type_value]
+        if spec.subtype_column:
+            if spec.subtype_column not in columns:
+                return None
+            sql += f' AND "{spec.subtype_column}" IN ({",".join("?" * len(spec.subtype_values))})'
+            args += list(spec.subtype_values)
+        xy = []
+        for (blob,) in con.execute(sql, args):
+            geom = gpkg_geometry(blob)
+            if geom is None or geom.is_empty:
+                continue
+            pt = geom if geom.geom_type == "Point" else geom.representative_point()
+            xy.append((float(pt.x), float(pt.y)))
+    except BlockigUnreadable:
+        raise
+    except (sqlite3.Error, ValueError) as exc:
+        raise BlockigUnreadable("read failed") from exc
+    finally:
+        con.close()
+    if xy and srs != cfg.POINT_SRS_ID:
+        from pyproj import Transformer
+
+        t = Transformer.from_crs(f"EPSG:{srs}", f"EPSG:{cfg.POINT_SRS_ID}", always_xy=True)
+        xs, ys = t.transform([p[0] for p in xy], [p[1] for p in xy])
+        xy = list(zip(map(float, xs), map(float, ys)))
+    return xy
+
+
+def _zip_gpkgs(zip_path: Path, work: Path) -> list[Path]:
+    """Every GeoPackage in ``zip_path``, unpacked into ``work``."""
+    out = []
+    try:
+        with zipfile.ZipFile(zip_path) as z:
+            for i, member in enumerate(m for m in z.infolist() if m.filename.lower().endswith(".gpkg")):
+                if shutil.disk_usage(work).free < member.file_size * 1.05:
+                    raise BlockigUnreadable("not enough free space to unpack")
+                target = work / f"points.unpacking.{i}.gpkg"
+                with z.open(member) as src, open(target, "wb") as dst:
+                    shutil.copyfileobj(src, dst, 16 * 1024 * 1024)
+                out.append(target)
+    except zipfile.BadZipFile as exc:
+        raise BlockigUnreadable("not a zip") from exc
+    except BlockigUnreadable:
+        for p in out:
+            p.unlink(missing_ok=True)
+        raise
+    except (OSError, EOFError, RuntimeError) as exc:
+        for p in out:
+            p.unlink(missing_ok=True)
+        raise BlockigUnreadable("unpack failed") from exc
+    return out
+
+
+def _build_points_cache(name: str, spec, files: list[Path]) -> tuple[Path, bool]:
+    """``(cache, built)`` for ``spec`` over ``files``. Raises _TableMissing
+    when no file holds the table, BlockigUnreadable on a damaged file."""
+    import re
+
+    work = _cache_dir()
+    work.mkdir(parents=True, exist_ok=True)
+    slug = re.sub(r"\W+", "_", spec.product.lower()).strip("_")
+    cache = work / f"points_{name}_{slug}.sqlite"
+    stamp = _points_stamp(spec, files)
+    if _read_cache_stamp(cache) == stamp:
+        return cache, False
+    with _BUILD_LOCK:
+        if _read_cache_stamp(cache) == stamp:
+            return cache, False
+        points: list[tuple[float, float]] = []
+        any_table = False
+        for f in files:
+            unpacked = _zip_gpkgs(f, work) if f.suffix.lower() == ".zip" else []
+            try:
+                for gpkg in unpacked or [f]:
+                    got = _read_gpkg_points(gpkg, spec)
+                    if got is not None:
+                        any_table = True
+                        points += got
+            finally:
+                for p in unpacked:
+                    p.unlink(missing_ok=True)
+        if not any_table:
+            raise _TableMissing(spec.table)
+        tmp = cache.with_name(cache.name + ".building")
+        tmp.unlink(missing_ok=True)
+        out = sqlite3.connect(tmp.as_posix())
+        try:
+            out.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+            out.execute("CREATE TABLE pts (id INTEGER PRIMARY KEY, x REAL, y REAL)")
+            out.executemany("INSERT INTO pts (x, y) VALUES (?, ?)", points)
+            out.execute("CREATE INDEX pts_xy ON pts (x, y)")
+            out.executemany("INSERT INTO meta VALUES (?, ?)", [
+                ("stamp", stamp), ("count", str(len(points))),
+                ("files", ",".join(f.name for f in files)),
+            ])
+            out.commit()
+        finally:
+            out.close()
+        os.replace(tmp, cache)
+        logger.info(f"{spec.product} {name} points: cache built from "
+                    f"{len(files)} file(s), {len(points)} point(s)")
+        return cache, True
+
+
+def _read_points_cache(cache: Path, bbox) -> tuple[list, int]:
+    minx, miny, maxx, maxy = bbox
+    con = sqlite3.connect(f"file:{cache.as_posix()}?mode=ro", uri=True)
+    try:
+        total = int(con.execute("SELECT value FROM meta WHERE key = 'count'").fetchone()[0])
+        rows = con.execute(
+            "SELECT x, y FROM pts WHERE x BETWEEN ? AND ? AND y BETWEEN ? AND ? ORDER BY id",
+            (minx, maxx, miny, maxy),
+        ).fetchall()
+    finally:
+        con.close()
+    return [(float(x), float(y)) for x, y in rows], total
+
+
+def load_points(name: str, country_codes,
+                bbox_sweref: Optional[tuple[float, float, float, float]]) -> PointResult:
+    """The points of source ``name`` (config.user_geodata.POINT_SOURCES)
+    around a map. Never raises."""
+    codes = {str(c).upper() for c in (country_codes or [])}
+    if cfg.BLOCKIG_COUNTRY not in codes:
+        return PointResult(name, "not_sweden")
+    folder = cfg.user_geodata_dir()
+    if folder is None:
+        return PointResult(name, "off")
+    specs = cfg.POINT_SOURCES.get(name) or ()
+    if not specs:
+        return PointResult(name, "no_source")
+    if not folder.is_dir():
+        return PointResult(name, "missing")
+    tried: list = []
+    for spec in specs:
+        files = match_files(folder, spec.file_patterns)
+        if not files:
+            tried.append((spec.product, "missing"))
+            continue
+        if bbox_sweref is None:
+            tried.append((spec.product, "unreadable"))
+            continue
+        try:
+            cache, built = _build_points_cache(name, spec, files)
+            points, total = _read_points_cache(cache, bbox_sweref)
+        except _TableMissing:
+            tried.append((spec.product, "no_table"))
+            continue
+        except Exception:  # noqa: BLE001 - a map is always built
+            logger.warning(f"{spec.product} {name} points could not be read", exc_info=True)
+            tried.append((spec.product, "unreadable"))
+            continue
+        tried.append((spec.product, "ok"))
+        return PointResult(name, "ok", product=spec.product, files=[f.name for f in files],
+                           points=points, total_in_source=total, tried=tried,
+                           cache_built=built)
+    status = "unreadable" if any(s == "unreadable" for _, s in tried) else "missing"
+    return PointResult(name, status, tried=tried)
+
+
+def points_to_lonlat(points: list) -> list[tuple[float, float]]:
+    """SWEREF 99 TM points as (lon, lat)."""
+    if not points:
+        return []
+    from pyproj import Transformer
+
+    t = Transformer.from_crs(cfg.BLOCKIG_CRS, "EPSG:4326", always_xy=True)
+    lon, lat = t.transform([p[0] for p in points], [p[1] for p in points])
+    return list(zip(map(float, lon), map(float, lat)))

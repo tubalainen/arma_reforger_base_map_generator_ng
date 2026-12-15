@@ -278,6 +278,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
         field_features: Optional[dict] = None,
         blockig_polygons: Optional[list] = None,
         road_tags: Optional[dict] = None,
+        rock_groups: bool = True,
     ):
         """
         Initialize the project generator.
@@ -406,6 +407,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
         # stones; Lantmäteriet's Blockig mark polygons in terrain metres (the
         # operator's file), or None.
         self.blockig_polygons = list(blockig_polygons or [])
+        # Forest decoration phase 3: rock groups round mapped boulders and by
+        # rule, and springs (features.rock_groups).
+        self.rock_groups = bool(rock_groups)
+        self._landmark_stone_xz: list = []
         self._reset_stone_state()
         self.road_points_on_decks = 0
         # #386: bridge roads written with AdjustHeightMap 0.
@@ -520,6 +525,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
         self.stone_dropped_clear_ground: int = 0
         self.stone_unknown_types: dict[str, int] = {}
         self.stones_failed: bool = False
+        self.rock_group_stats: dict = {}
         self.trees_kept_off_stones: int = 0
         self._water_layer_ids: set = set()
 
@@ -3633,8 +3639,12 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
             self._keep_clear_mapped_water()
             self._keep_clear_railways()
             self._keep_clear_aprons()
+            if not self.rock_groups:
+                spots = [s for s in spots if s.kind != "spring"]
             spots = keep_off_taken_ground(spots, list(self._clear_ground), stats)
             entities = landmark_entities(spots, self._built_ground()[0])
+            self._landmark_stone_xz = [(e["spot"].x, e["spot"].z) for e in entities
+                                       if e["spot"].kind == "stone"]
         except Exception:  # noqa: BLE001 - a map without them is still a map
             logger.warning("Masts, towers and boulders were not placed", exc_info=True)
             self.landmark_stats = {"failed": 1}
@@ -3717,9 +3727,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
 
         if self.transformer is None or not STONE_PREFABS or not STONE_RECIPES:
             return None
-        from config.stones import STONE_CLASS_CODES, STONE_PAINT_ORDER
+        from config.stones import STONE_CLASS_CODES, STONE_MAX_OBJECTS, STONE_PAINT_ORDER
         from services.stones import (
-            budget, build_class_raster, collect_land, drop_on_clear_ground,
+            budget, build_class_raster, collect_land, concat_stones, drop_on_clear_ground,
             local_geometry_fn, raster_cell, render_stones, resample_vertex_mask,
             scatter, space_out, stone_seed,
         )
@@ -3747,12 +3757,15 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
                 self.blockig_polygons, STONE_PAINT_ORDER,
             )
             recipes = {STONE_CLASS_CODES[k]: r for k, r in STONE_RECIPES.items()}
-            wanted, factor = budget(raster, recipes)
+            groups = self._rock_groups(raster)
+            wanted, factor = budget(raster, recipes, STONE_MAX_OBJECTS - len(groups))
             stones = scatter(
                 raster, recipes, stone_seed(self.map_name), factor,
                 inset_m=TREE_TERRAIN_INSET_M,
             )
-            stones = space_out(stones)
+            # The groups first: of two stones too close, space_out drops the
+            # later one, so a scattered stone gives way to a group.
+            stones = space_out(concat_stones(groups, stones))
             water_ids = {id(g) for g in self._water_ground} | self._water_layer_ids
             stones, dropped = drop_on_clear_ground(
                 stones, self._clear_ground, water_ids, keep_off=self._water_beds(),
@@ -3770,6 +3783,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
             self.stone_counts[key] = self.stone_counts.get(key, 0) + 1
         for p in stones.prefab:
             self.stone_prefab_counts[p] = self.stone_prefab_counts.get(p, 0) + 1
+        self.rock_group_stats["stones_kept"] = int((stones.cls == STONE_CLASS_CODES["group"]).sum())
         if not len(stones):
             return None
         header = [
@@ -3791,7 +3805,57 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
         self.stone_dropped_clear_ground = 0
         self.stone_unknown_types = {}
         self.stones_failed = False
+        self.rock_group_stats = {}
         self.__dict__.pop("_large_stones_cache", None)
+
+    def _rock_groups(self, raster):
+        """Forest decoration phase 3: rock groups (services.stones.build_groups)
+        round the OSM boulders landmarks.layer placed, and by rule inside
+        Blockig mark and on steep forest slopes. Within ROCK_GROUP_MAX_SHARE
+        of the stone cap: the rule groups are thinned first."""
+        from config.stones import (
+            ROCK_GROUP_BLOCKIG_PER_HA, ROCK_GROUP_MAX_SHARE, ROCK_GROUP_MEMBERS_MAX,
+            ROCK_GROUP_MEMBERS_MIN, ROCK_GROUP_SLOPE_SMOOTH_M, ROCK_GROUP_STEEP_CLASSES,
+            ROCK_GROUP_STEEP_DEG, ROCK_GROUP_STEEP_PER_HA, STONE_MAX_OBJECTS,
+        )
+        from services.stones import (
+            _STREAM_BLOCKIG_GROUPS, _STREAM_STEEP_GROUPS, build_groups, concat_stones,
+            empty_stones, group_seed, rule_group_centres, rule_group_zones, slope_cells,
+        )
+
+        stats = self.rock_group_stats
+        if not self.rock_groups:
+            stats["enabled"] = False
+            return empty_stones()
+        stats["enabled"] = True
+        seed = group_seed(self.map_name)
+        mapped_xz = np.array(self._landmark_stone_xz, dtype=np.float64).reshape(-1, 2)
+        mapped = build_groups(mapped_xz, np.zeros(len(mapped_xz), dtype=bool), seed)
+        slope = None
+        if self.elevation_array is not None:
+            slope = slope_cells(self.elevation_array, self.cell_size, raster.codes.shape,
+                                raster.cell_m, ROCK_GROUP_SLOPE_SMOOTH_M)
+        zones = rule_group_zones(raster, slope, ROCK_GROUP_STEEP_DEG, ROCK_GROUP_STEEP_CLASSES)
+        per_ha = {_STREAM_BLOCKIG_GROUPS: ROCK_GROUP_BLOCKIG_PER_HA,
+                  _STREAM_STEEP_GROUPS: ROCK_GROUP_STEEP_PER_HA}
+        area_ha = raster.cell_area_m2() / 1e4
+        stats["steep_forest_ha"] = round(float(zones.get(_STREAM_STEEP_GROUPS, np.zeros(1)).sum())
+                                         * area_ha, 1)
+        stats["blockig_ha"] = round(float(zones[_STREAM_BLOCKIG_GROUPS].sum()) * area_ha, 1)
+        # The rule groups' expected size, against what is left of their share.
+        mean_size = 1 + (ROCK_GROUP_MEMBERS_MIN + ROCK_GROUP_MEMBERS_MAX) / 2.0
+        expected = sum(float(m.sum()) * area_ha * per_ha.get(k, 0.0) for k, m in zones.items())
+        room = ROCK_GROUP_MAX_SHARE * STONE_MAX_OBJECTS - len(mapped)
+        share = 1.0 if expected * mean_size <= room else max(0.0, room / (expected * mean_size))
+        stats["rule_share"] = round(share, 4)
+        xz, stream = rule_group_centres(raster, zones, per_ha, seed, share,
+                                        inset_m=TREE_TERRAIN_INSET_M)
+        rule = build_groups(xz, np.ones(len(xz), dtype=bool), seed)
+        stats["groups_osm_boulder"] = int(len(mapped_xz))
+        stats["groups_blockig"] = int((stream == _STREAM_BLOCKIG_GROUPS).sum())
+        stats["groups_steep_forest"] = int((stream == _STREAM_STEEP_GROUPS).sum())
+        stats["stones_drawn"] = int(len(mapped) + len(rule))
+        return concat_stones(mapped, rule)
 
     def stone_summary(self) -> dict:
         """What stones.layer holds, for metadata.json. Valid after
@@ -3811,6 +3875,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting):
             "trees_kept_off_stones": int(self.trees_kept_off_stones),
             "unknown_land_types": dict(sorted(self.stone_unknown_types.items())),
             "blockig_polygons_on_map": len(self.blockig_polygons),
+            "rock_groups": dict(self.rock_group_stats),
             "failed": bool(self.stones_failed),
         }
 

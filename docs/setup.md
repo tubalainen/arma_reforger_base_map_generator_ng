@@ -201,6 +201,17 @@ Outside Sweden the file is never opened.
 
 Without Docker, set `USER_GEODATA_DIR` to the folder itself.
 
+**Springs (optional, same folder).** Lantmäteriet's named springs (*Källa* in
+`naturvardspunkt`) become `Spring_01` in the forest, together with OSM
+`natural=spring`. The app reads Topografi 10 first: put its *Naturvård*
+GeoPackages or zips (any name starting `naturvard`) in a subfolder
+`user-geodata/topografi10/`. Without them it reads Topografi 50's
+`naturvard_sverige.zip` (or `.gpkg`) from the folder itself. Neither product
+maps single boulders, so the rock groups come from OSM `natural=stone`, Blockig
+mark and steep forest slopes. `metadata.json` records what was used under
+`landmarks.lantmateriet_springs`. `"features": {"rock_groups": false}` turns
+the rock groups and springs off.
+
 # Upgrading an existing deployment
 
 Pulling a new image is not always enough: `docker-compose.yml` and `.env` live in

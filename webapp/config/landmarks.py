@@ -39,7 +39,8 @@ AEROWAY_AREA_VALUES: tuple[str, ...] = ("aerodrome", "apron")
 # building tag); one on a building outline is the buildings layer's.
 LANDMARK_AEROWAY_VALUES: tuple[str, ...] = ("tower",)
 LANDMARK_MAN_MADE_VALUES: tuple[str, ...] = ("mast", "tower")
-LANDMARK_NATURAL_VALUES: tuple[str, ...] = ("stone",)
+# Forest decoration phase 3: natural=spring, a forest spring (Spring_01).
+LANDMARK_NATURAL_VALUES: tuple[str, ...] = ("stone", "spring")
 
 # A man_made=tower is placed only as one of these tower:type values; any
 # other tower (observation, bell tower, cooling, lighting, defensive, …) has
@@ -99,7 +100,20 @@ LANDMARK_PREFABS: dict[str, LandmarkPrefab] = {
         guid="9CEC8BB63429FF28", cls="SCR_DestructibleBuildingEntity",
         size_x=18.807, size_z=16.998, height=24.073, centre_x=0.884,
         centre_z=2.603, relative_y=True),
+    # Forest decoration phase 3: a spring (OSM natural=spring, Lantmäteriet
+    # naturvardspunkt "Källa"). The Workbench probe, 2026-12-15 (Arland,
+    # 1.9.0.42): class SCR_DestructibleEntity, flags 1027, NOT RELATIVE_Y,
+    # mins (-0.558, -0.236, -0.456), maxs (0.530, 1.096, 0.803).
+    "Spring_01": LandmarkPrefab(
+        path="Prefabs/Structures/Forest/Spring_01.et", guid="48DC564D488D8071",
+        cls="SCR_DestructibleEntity", size_x=1.088, size_z=1.259, height=1.096,
+        centre_x=-0.014, centre_z=0.174, relative_y=False),
 }
+
+# A spring sits this far below the ground at its origin: Arland's three
+# Spring_01 lie 0.11-0.17 m below the terrain, Everon's twelve 0-0.35 m
+# (census 2026-12-15). Its box reaches 0.236 m below the origin.
+LANDMARK_SPRING_SINK_M = 0.12
 
 # A mast or communication tower by its `height` tag: the shortest
 # transmitter tower at least as tall, else the tallest. Untagged: the small

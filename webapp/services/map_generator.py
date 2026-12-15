@@ -117,6 +117,57 @@ def power_lines_requested(options) -> bool:
     return features.get("power_lines", True) is not False
 
 
+def rock_groups_requested(options) -> bool:
+    """Forest decoration phase 3: rock groups round boulders and by rule,
+    and springs. Sent as ``options["features"]["rock_groups"]``; missing
+    counts as yes, only an explicit ``False`` turns it off."""
+    features = options.get("features") if isinstance(options, dict) else None
+    if not isinstance(features, dict):
+        return True
+    return features.get("rock_groups", True) is not False
+
+
+def merge_lm_springs(landmarks: Optional[dict], lonlat: list, near_m: float = 30.0) -> tuple[dict, int]:
+    """``(collection, added)``: the OSM landmark points plus a
+    ``natural=spring`` point for each Lantmäteriet spring (lon, lat) that
+    has no OSM spring within ``near_m``."""
+    import math as _m
+
+    features = list((landmarks or {}).get("features") or [])
+    osm = [f["geometry"]["coordinates"][:2] for f in features
+           if (f.get("properties") or {}).get("natural") == "spring"
+           and (f.get("geometry") or {}).get("type") == "Point"]
+    added = 0
+    for lon, lat in lonlat:
+        k = _m.cos(_m.radians(lat)) * 111_320.0
+        if any(_m.hypot((lon - a) * k, (lat - b) * 110_540.0) < near_m for a, b in osm):
+            continue
+        ident = (int(round(lon * 1e6)) * 1_000_003 + int(round(lat * 1e6))) & 0x7FFFFFFF
+        features.append({
+            "type": "Feature",
+            "geometry": {"type": "Point", "coordinates": [lon, lat]},
+            "properties": {"natural": "spring", "osm_id": ident, "osm_type": "lantmateriet",
+                           "source": "lantmateriet"},
+        })
+        added += 1
+    return {**(landmarks or {"type": "FeatureCollection"}), "features": features}, added
+
+
+def note_lm_points(job, result) -> Optional[dict]:
+    """Log what the Lantmäteriet point source gave (phase 3) and return its
+    metadata block; None outside Sweden."""
+    if result.status == "not_sweden":
+        return None
+    if result.status == "ok":
+        job.add_log(
+            f"Springs (Lantmäteriet {result.product}): {len(result.points)} on this map", "info",
+        )
+    elif result.status == "unreadable":
+        job.add_log("Springs (Lantmäteriet): the file could not be read; OSM springs only",
+                    "warning")
+    return result.summary()
+
+
 def power_feeders_requested(options) -> bool:
     """Did the user tick "Low-voltage feeders to villages" (#369)? Sent as
     ``options["features"]["power_feeders"]``; off unless sent as true (owner
@@ -3032,6 +3083,23 @@ async def _run_pipeline(job: MapGenerationJob):
             if blockig_result.polygons else []
         )
 
+        # Forest decoration phase 3: Lantmäteriet's springs (Topografi 10,
+        # else 50) join the OSM landmark points as natural=spring.
+        landmark_features = osm_data.get("landmarks")
+        lm_springs_meta = None
+        if rock_groups_requested(job.options):
+            from services.user_geodata import load_points, points_to_lonlat
+
+            springs_result = await asyncio.to_thread(
+                load_points, "spring", country_info.get("countries", []),
+                sweref_box(transformer) if "SE" in (country_info.get("countries") or []) else None,
+            )
+            lm_springs_meta = note_lm_points(job, springs_result)
+            if springs_result.points:
+                landmark_features, added = merge_lm_springs(
+                    landmark_features, points_to_lonlat(springs_result.points))
+                lm_springs_meta["added"] = added
+
         # #490: the place names (national gazetteer, else OSM).
         place_names, place_block = await step_place_names(
             osm_data, primary_country, transformer, job,
@@ -3070,9 +3138,10 @@ async def _run_pipeline(job: MapGenerationJob):
             road_bridges=heightmap_result.get("_road_bridges"),
             road_bridge_plan_stats=heightmap_result.get("_road_bridge_plan_stats"),
             road_bridge_seat_stats=(heightmap_result.get("road_bed") or {}).get("bridges"),
-            landmark_features=osm_data.get("landmarks"),
+            landmark_features=landmark_features,
             place_names=place_names,
             blockig_polygons=blockig_local,
+            rock_groups=rock_groups_requested(job.options),
             road_tags=road_tags_by_way(osm_data.get("roads")),
         )
         # generate_all is pure CPU + file IO (shapely unions, RDP, layer
@@ -3135,6 +3204,8 @@ async def _run_pipeline(job: MapGenerationJob):
                 )
         # #390: runways and taxiways built, masts, towers and boulders placed.
         metadata["landmarks"] = landmarks_block(job, enfusion_gen)
+        if lm_springs_meta is not None:
+            metadata["landmarks"]["lantmateriet_springs"] = lm_springs_meta
         # #481 B: hay bales on cut stubble fields.
         metadata["hay_bales"] = {
             "placed": dict(getattr(enfusion_gen, "bale_counts", None) or {}),
