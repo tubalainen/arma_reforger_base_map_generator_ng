@@ -1927,14 +1927,19 @@ with one of Bohemia's `PG_PowerLine_*` generators
                     f"({int(block.get('max_objects') or 0)}), so they were thinned, the "
                     "block fields first.")
         groups = block.get("rock_groups") or {}
-        n_groups = sum(int(groups.get(k) or 0) for k in (
-            "groups_osm_boulder", "groups_blockig", "groups_steep_forest"))
+        n_rule = sum(int(groups.get(k) or 0) for k in (
+            "groups_near_exposed_rock", "groups_24_50m", "groups_50_100m", "groups_far"))
+        n_groups = n_rule + sum(int(groups.get(k) or 0) for k in (
+            "groups_osm_boulder", "groups_named_stone"))
         if n_groups:
             lines.append(
-                f"* **{n_groups}** rock groups: a boulder with 3-6 stones round it, round "
-                f"each OSM boulder ({int(groups.get('groups_osm_boulder') or 0)}), in block "
-                f"fields ({int(groups.get('groups_blockig') or 0)}) and on steep forest "
-                f"slopes ({int(groups.get('groups_steep_forest') or 0)}). Turn them off "
+                f"* **{n_groups}** rock groups: a boulder with stones round it, as the "
+                f"base game's Arland has them: round each OSM boulder "
+                f"({int(groups.get('groups_osm_boulder') or 0)}) and each named stone of "
+                f"the place-name source ({int(groups.get('groups_named_stone') or 0)}), "
+                f"and {n_rule} more, thickest on and near exposed rock (mapped bare rock, "
+                f"block fields, steep ground: "
+                f"{int(groups.get('groups_near_exposed_rock') or 0)}). Turn them off "
                 "with `\"features\": {\"rock_groups\": false}`.")
         blockig = block.get("blockig_mark") or {}
         if blockig.get("used"):

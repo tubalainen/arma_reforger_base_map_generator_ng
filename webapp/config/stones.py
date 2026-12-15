@@ -134,15 +134,13 @@ _OPEN_KINDS: tuple[StoneKind, ...] = (
     _k("Granite_Cluster_02", 6.0, 0.6, 1.0),
     _k("Granite_Cluster_03", 6.0, 0.6, 1.0),
 )
-# Bare rock and scree: more of the large stones and the flat clusters.
+# Bare rock and scree: Arland's stones within 24 m of exposed rock
+# (2026-12-15), without its boulders (the rock groups bring those): GraniteStone_03
+# 42 %, GraniteStone_02 18 %, GraniteStone_01 15 %; scales round its boulders.
 _ROCK_KINDS: tuple[StoneKind, ...] = (
-    _k("GraniteStone_03", 25.0, 0.6, 1.25),
-    _k("GraniteStone_01", 15.0, 0.6, 1.1),
-    _k("Granite_Boulder_01", 12.0, 0.8, 1.15),
-    _k("Granite_Boulder_02", 12.0, 0.8, 1.15),
-    _k("Granite_Cluster_01", 12.0, 0.6, 1.0),
-    _k("Granite_Cluster_02", 12.0, 0.6, 1.0),
-    _k("Granite_Cluster_03", 12.0, 0.6, 1.0),
+    _k("GraniteStone_03", 56.0, 0.78, 1.24),
+    _k("GraniteStone_02", 24.0, 0.87, 1.23),
+    _k("GraniteStone_01", 20.0, 0.53, 0.99),
 )
 _GRASS_KINDS: tuple[StoneKind, ...] = (
     _k("GraniteStone_03", 40.0, 0.77, 1.25),
@@ -188,7 +186,10 @@ STONE_RECIPES: dict[str, StoneRecipe] = {
     "forest_deciduous": StoneRecipe(9.6, _FOREST_KINDS),
     "forest_mixed": StoneRecipe(41.2, _FOREST_KINDS),
     "fell": StoneRecipe(20.0, _OPEN_KINDS),
-    "rock": StoneRecipe(100.0, _ROCK_KINDS),
+    # Arland within 24 m of exposed rock: 33-42 stones per ha, ~14 of them in
+    # the rock groups there (2026-12-15); the owner's provisional 100 was
+    # before that measurement.
+    "rock": StoneRecipe(25.0, _ROCK_KINDS),
     "grass": StoneRecipe(3.0, _GRASS_KINDS),
     "shore": StoneRecipe(400.0, _SHORE_KINDS),
     "blockig": StoneRecipe(500.0, _BLOCKIG_KINDS),
@@ -296,63 +297,99 @@ STONE_RASTER_MAX_CELLS = 8192
 
 # --- Rock groups (forest decoration phase 3, 2026-12-15) --------------------
 #
-# A boulder with stones round it, where a boulder is mapped (OSM natural=stone;
-# Lantmäteriet has no boulder points, see config.user_geodata) and by rule
-# inside Blockig mark and on steep forest slopes. Part of stones.layer: the
-# same class code machinery, the same cap, the same tree keep-off.
+# A boulder with stones round it. Part of stones.layer: the same class code
+# machinery, the same cap, the same tree keep-off.
 #
-# Measured on Arland (census 2026-12-15, 2 232 Granite_Boulder_01/02):
-#   rocks within 6 m of a boulder p10/50/90 0/2/4 (19 % none), within 10 m
-#   1/3/8; neighbours 2.2/4.5/7.4 m away (p10/50/90); within 8 m they are
-#   GraniteStone_03 49 %, Granite_Boulder_02 19 %, GraniteStone_02 13 %,
-#   GraniteStone_01 9 %, Granite_Boulder_01 9 %; ForestCluster almost never.
-#   Boulder scale 0.83/1.03/1.13, GraniteStone scale 0.52/0.94/1.19.
-#   Boulder_02 : Boulder_01 = 70 : 30. Eden's boulders stand alone.
-# The owner asked for *larger* rock groups than the scattered stones, so the
-# group takes Arland's upper half (3-6 others within 7 m, p50 to p90), its mix
-# and scales; the ForestCluster share is the brief's, kept small. Starting
-# values, set by eye at street level (gate G2).
+# Owner (answers on #510, 2026-12-15): "roughly the same as Arland/Everon";
+# density and group size measured there, the full measured distribution.
+#
+# Measured 2026-12-15 (census of every editor entity, Workbench 1.9.0.42, plus
+# a 4 m terrain-height grid sampled by ARBMG_TerrainGridPlugin; slope of the
+# ground smoothed by a 4 m gaussian on that grid):
+# * Everon: its forest rocks are inside forest generators, not editor
+#   entities; only 132 boulders on 12 800 ha, none with a stone within 6 m.
+#   It cannot be measured for groups. Its hand-placed rock is slabs
+#   (GraniteSurfaceStone/GraniteRock_*_Forest, ~1 per ha), not used here.
+#   Arland is the reference for everything below.
+# * Arland, 2 232 Granite_Boulder_01/02. What sets their density is the
+#   distance to exposed rock (Arland models it as cliff and slab objects,
+#   GraniteCliff/GraniteRock/SurfaceStone/Cluster_Large, at slopes p50 20 deg),
+#   not the slope as such. Boulders per ha, land more than 30 m from water:
+#       slope    0-24 m   24-50 m   50-100 m   > 100 m from exposed rock
+#       0-5       5.88     2.40      0.86       0.14
+#       5-10      6.49     3.66      0.85       0.41
+#       10-15     6.83     4.24      1.00       0.14
+#       15-20     8.20     3.69      0.22       0.34
+#       20+       9.0      5.2       0.6        0.0
+#   Forest and open land alike (0-24 m 7.5 / 7.1, 24-50 m 4.1 / 2.7).
+# * Steep ground by roads: 6.8 within 15 m of a road, 6.0 at 15-50 m, 6.4
+#   beyond: a road cut is any steep ground, no rule of its own.
+# * Lake banks: Arland has 4.7 ha of lake (1.7 ha of steep bank), too little
+#   to measure; its steep sea cliffs (19.7/ha within 30 m) are slab country.
+#   No bank rule: a steep bank is steep ground.
+#
+# So: exposed rock is mapped bare rock (OSM bare_rock and scree, Lantmäteriet
+# Berg i dagen), Blockig mark, and, where nothing is mapped, ground at least
+# ROCK_GROUP_OUTCROP_DEG steep (Arland's slabs stand at p50 20 deg). Boulders
+# per ha by distance from it, the near band by slope; on the natural land
+# classes (forest, fell, grass, rock), never on fields, built-up land or the
+# shore band.
 
 ROCK_GROUP_CLASS = "group"            # its code in STONE_CLASS_CODES
+ROCK_GROUP_LAND_CLASSES: tuple[str, ...] = (
+    "forest_coniferous", "forest_deciduous", "forest_mixed", "fell", "grass", "rock",
+)
+# Distance bands from exposed rock (m, upper edges) and boulders per ha in
+# each; the first band by slope (ROCK_GROUP_NEAR_SLOPE_DEG lower edges).
+ROCK_GROUP_DISTANCE_BANDS_M: tuple[float, ...] = (24.0, 50.0, 100.0)
+ROCK_GROUP_NEAR_SLOPE_DEG: tuple[float, ...] = (0.0, 5.0, 10.0, 15.0, 20.0)
+ROCK_GROUP_NEAR_BOULDERS_PER_HA: tuple[float, ...] = (5.88, 6.49, 6.83, 8.20, 9.0)
+ROCK_GROUP_BAND_BOULDERS_PER_HA: tuple[float, ...] = (3.5, 0.8)   # 24-50, 50-100 m
+ROCK_GROUP_FAR_BOULDERS_PER_HA = 0.25                            # beyond 100 m
+# Steep ground that stands in for exposed rock where none is mapped.
+ROCK_GROUP_OUTCROP_DEG = 20.0
+# The slope as measured: the terrain sampled every SAMPLE_M, smoothed by a
+# gaussian of SMOOTH_M (ESOK2: 84 ha of its forest >= 15 deg raw, 38 ha
+# smoothed by 4 m; a ditch wall or a road-bed fill is not a slope).
+ROCK_GROUP_SLOPE_SAMPLE_M = 4.0
+ROCK_GROUP_SLOPE_SMOOTH_M = 4.0
+
+# Stones within 6 m of an Arland boulder: how many (n = 2 232; 0 to 10, the
+# few above 10 folded in), how far (quantiles of the distance, m), which.
+# A boulder among them is itself a centre in the count above, so the centres
+# are the boulders divided by 1 + 0.287 x 1.86 (boulder share of the members
+# x their mean): ROCK_GROUP_CENTRE_SHARE.
+ROCK_GROUP_MEMBER_COUNTS: tuple[int, ...] = (506, 592, 492, 309, 179, 73, 37, 18, 14, 8, 4)
+ROCK_GROUP_RADIUS_QUANTILES: tuple[tuple[float, float], ...] = (
+    (0.0, 1.5), (0.05, 1.71), (0.10, 1.98), (0.25, 2.51), (0.50, 3.35),
+    (0.75, 4.56), (0.90, 5.41), (0.95, 5.70), (1.0, 6.0),
+)
+ROCK_GROUP_CENTRE_SHARE = 0.65
 ROCK_GROUP_CENTRE: tuple[StoneKind, ...] = (
-    _k("Granite_Boulder_02", 70.0, 0.83, 1.13),
-    _k("Granite_Boulder_01", 30.0, 0.83, 1.13),
+    _k("Granite_Boulder_02", 70.5, 0.79, 1.14),
+    _k("Granite_Boulder_01", 29.5, 0.79, 1.14),
 )
+# ForestCluster, in the first brief, measured ~0 % round Arland's boulders:
+# left out.
 ROCK_GROUP_MEMBERS: tuple[StoneKind, ...] = (
-    _k("GraniteStone_03", 45.0, 0.55, 1.19),
-    _k("Granite_Boulder_02", 15.0, 0.70, 1.05),
-    _k("GraniteStone_02", 12.0, 0.55, 1.19),
-    _k("GraniteStone_01", 9.0, 0.45, 1.0),
-    _k("Granite_Boulder_01", 7.0, 0.70, 1.05),
-    _k("Granite_ForestCluster_02", 7.0, 0.71, 0.96),
-    _k("Granite_ForestCluster_01", 5.0, 0.73, 1.05),
+    _k("GraniteStone_03", 49.7, 0.78, 1.24),
+    _k("Granite_Boulder_02", 19.6, 0.78, 1.14),
+    _k("GraniteStone_02", 12.2, 0.87, 1.23),
+    _k("Granite_Boulder_01", 9.1, 0.79, 1.15),
+    _k("GraniteStone_01", 9.1, 0.53, 0.99),
 )
-ROCK_GROUP_MEMBERS_MIN = 3
-ROCK_GROUP_MEMBERS_MAX = 6
-# Members lie this far from the centre (Arland p10 2.2 m, p90 7.4 m) ...
-ROCK_GROUP_RADIUS_MIN_M = 2.2
-ROCK_GROUP_RADIUS_MAX_M = 7.0
-# ... and their centres this far apart, as a share of the two radii (the
-# radius is half the box's diagonal, wider than the rock), at least the
-# stones' own spacing.
+# A mapped boulder (OSM natural=stone) and a named stone (a gazetteer's
+# "Jättestenen", owner answer 5) are notable: the large group, Arland's upper
+# part (3 to 10 stones within 6 m, p75 and up), the centre at the top of the
+# boulder scale.
+ROCK_GROUP_LARGE_MIN_MEMBERS = 3
+ROCK_GROUP_LARGE_CENTRE_SCALE: tuple[float, float] = (1.05, 1.14)
+# Members' centres keep this share of the two radii apart (the radius is half
+# the box's diagonal, wider than the rock), at least the stones' own spacing.
 ROCK_GROUP_MEMBER_GAP_SHARE = 0.6
 ROCK_GROUP_TRIES = 12
-
-# By rule, groups per hectare (provisional, owner to set by eye):
-# Blockig mark ("blocks over about 1 m, at least 5 per 100 m2") already gets
-# 500 scattered stones/ha; the groups add the big ones.
-ROCK_GROUP_BLOCKIG_PER_HA = 2.0
-# Steep forest: slope of the ground smoothed over ROCK_GROUP_SLOPE_SMOOTH_M
-# (gaussian sigma), so a ditch wall or a road cut is not a slope. ESOK2
-# (5 km, Värmland): 38 ha of its 1 410 ha of forest is >= 15 deg (sigma 4 m),
-# 84 ha unsmoothed (ditches).
-ROCK_GROUP_STEEP_PER_HA = 2.0
-ROCK_GROUP_STEEP_DEG = 15.0
-ROCK_GROUP_SLOPE_SMOOTH_M = 4.0
-# The forest classes the slope rule applies to.
-ROCK_GROUP_STEEP_CLASSES: tuple[str, ...] = (
-    "forest_coniferous", "forest_deciduous", "forest_mixed",
-)
 # Groups may take at most this share of STONE_MAX_OBJECTS; above it the rule
-# groups are thinned (mapped ones are kept).
+# groups are thinned (mapped and named ones are kept).
 ROCK_GROUP_MAX_SHARE = 0.5
+# A named stone this close to an OSM boulder is that boulder.
+ROCK_GROUP_NAMED_DEDUPE_M = 30.0

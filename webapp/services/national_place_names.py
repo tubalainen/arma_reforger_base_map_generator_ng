@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Optional
 
 from config import place_names as cfg
-from services.place_names import PlaceName, clean_name
+from services.place_names import PlaceName, clean_name, is_stone_name
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +128,13 @@ def topografi_kind(category: str, size_class, name: str) -> Optional[str]:
     return "local"
 
 
+def topografi_is_stone(category: str, name: str) -> bool:
+    """A Topografi 50 text point that names a single natural stone
+    (config.place_names TOPOGRAFI_STONE_CATEGORIES; Kulturhistorisk lämning
+    is a monument, never)."""
+    return category in cfg.TOPOGRAFI_STONE_CATEGORIES and is_stone_name(name)
+
+
 def _read_topografi(gpkg: Path, box: tuple[float, float, float, float]) -> list[tuple]:
     """``(name, category, size class, x, y)`` per text point in ``box``
     (SWEREF 99 TM). Split names (textdelnr 1, 2, ...) come once, from part
@@ -185,6 +192,9 @@ def fetch_topografi_places(transformer) -> tuple[Optional[list[PlaceName]], str]
         if not name:
             continue
         kind = topografi_kind(category, size, name)
+        stone = topografi_is_stone(category, name)
+        if kind is None and stone:
+            kind = "stone"
         if kind is None:
             continue
         lon, lat = to_wgs.transform(x, y)
@@ -192,7 +202,7 @@ def fetch_topografi_places(transformer) -> tuple[Optional[list[PlaceName]], str]
             rank = float(size)
         except (TypeError, ValueError):
             rank = 0.0
-        places.append(PlaceName(name, kind, lon, lat, rank, "topografi50", category))
+        places.append(PlaceName(name, kind, lon, lat, rank, "topografi50", category, stone))
     return places, "found"
 
 
@@ -245,6 +255,7 @@ def kartverket_places(payloads: list[dict]) -> list[PlaceName]:
             if not name or lon is None or lat is None:
                 continue
             out.append(PlaceName(name, kind, float(lon), float(lat), 0.0, "kartverket",
+                                 stone=(kind == "stone"), ref=
                                  f"stedsnummer {number}"))
     return out
 
@@ -323,7 +334,7 @@ def nls_places(features: list[dict]) -> list[PlaceName]:
             kind = {"lake": "lake_major", "village": "town", "hill": "major"}.get(kind, kind)
         lon, lat = geom["coordinates"][:2]
         out.append(PlaceName(name, kind, float(lon), float(lat), float(scale), "nls",
-                             f"place {pid}"))
+                             f"place {pid}", stone=(kind == "stone")))
     return out
 
 

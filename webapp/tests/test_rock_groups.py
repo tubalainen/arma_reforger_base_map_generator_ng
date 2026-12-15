@@ -18,13 +18,16 @@ import pytest
 from shapely.geometry import Point
 
 from config.stones import (
-    ROCK_GROUP_MEMBERS_MAX, ROCK_GROUP_MEMBERS_MIN, ROCK_GROUP_RADIUS_MAX_M,
-    ROCK_GROUP_RADIUS_MIN_M, STONE_CLASS_CODES, STONE_MIN_SPACING_M, STONE_PREFABS,
+    ROCK_GROUP_LARGE_MIN_MEMBERS, ROCK_GROUP_MEMBER_COUNTS, ROCK_GROUP_RADIUS_QUANTILES,
+    STONE_CLASS_CODES, STONE_MIN_SPACING_M, STONE_PREFABS,
 )
 from services import stones as st
 from tests.test_stones import _gp_blob, _raster
 
 GROUP = STONE_CLASS_CODES["group"]
+R_MIN = ROCK_GROUP_RADIUS_QUANTILES[0][1]
+R_MAX = ROCK_GROUP_RADIUS_QUANTILES[-1][1]
+M_MAX = len(ROCK_GROUP_MEMBER_COUNTS) - 1
 BOULDERS = {"Granite_Boulder_01", "Granite_Boulder_02"}
 
 
@@ -186,30 +189,47 @@ class TestMergeSprings:
 # --------------------------------------------------------------------------- groups
 
 class TestBuildGroups:
-    def test_a_boulder_with_stones_round_it(self):
-        centres = np.array([[100.0, 100.0], [300.0, 300.0], [500.0, 100.0]])
-        g = st.build_groups(centres, np.ones(3, dtype=bool), seed=3)
+    def test_a_boulder_with_stones_round_it_as_arland_has_them(self):
+        # 400 groups far apart: Arland's count of stones within 6 m of a
+        # boulder (mean 1.86, 23 % none) and its distances.
+        centres = np.array([[100.0 + 50 * (i % 20), 100.0 + 50 * (i // 20)] for i in range(400)])
+        g = st.build_groups(centres, np.ones(len(centres), dtype=bool), seed=3)
         assert len(g) > 0 and set(g.cls) == {GROUP}
+        members = []
         for cx, cz in centres:
             d = np.hypot(g.x - cx, g.z - cz)
-            mine = d <= ROCK_GROUP_RADIUS_MAX_M + 1e-6
+            mine = d <= R_MAX + 1e-6
             at_centre = mine & (d < 1e-6)
             assert at_centre.sum() == 1 and g.prefab[at_centre][0] in BOULDERS
             others = mine & ~at_centre
-            assert ROCK_GROUP_MEMBERS_MIN <= others.sum() <= ROCK_GROUP_MEMBERS_MAX
-            assert (d[others] >= ROCK_GROUP_RADIUS_MIN_M - 1e-6).all()
+            assert others.sum() <= M_MAX
+            assert (d[others] >= R_MIN - 1e-6).all()
+            members.append(int(others.sum()))
+        members = np.array(members)
+        counts = np.array(ROCK_GROUP_MEMBER_COUNTS, dtype=float)
+        want_mean = (np.arange(len(counts)) * counts).sum() / counts.sum()
+        assert abs(members.mean() - want_mean) < 0.35
+        assert 0.15 < (members == 0).mean() < 0.32            # lone boulders too
+        assert members.max() >= 5                              # and the big ones
         xz = np.column_stack([g.x, g.z])
-        dd = np.hypot(*(xz[:, None, :] - xz[None, :, :]).transpose(2, 0, 1))
-        np.fill_diagonal(dd, np.inf)
-        assert dd.min() >= STONE_MIN_SPACING_M - 1e-6
+        from scipy.spatial import cKDTree
+        pairs = cKDTree(xz).query_pairs(STONE_MIN_SPACING_M - 1e-6)
+        assert not pairs
         # Upright prefabs lean a little only; the rest turn every way.
         assert all(abs(p) <= 8.0 for p, n in zip(g.pitch, g.prefab) if STONE_PREFABS[n].upright)
+        # No ForestCluster (measured ~0 % round Arland's boulders).
+        assert not any("ForestCluster" in n for n in g.prefab)
 
-    def test_round_a_mapped_boulder_no_second_boulder_at_its_centre(self):
-        g = st.build_groups(np.array([[50.0, 50.0]]), np.zeros(1, dtype=bool), seed=3)
-        d = np.hypot(g.x - 50.0, g.z - 50.0)
-        assert ROCK_GROUP_MEMBERS_MIN <= len(g) <= ROCK_GROUP_MEMBERS_MAX
-        assert d.min() >= ROCK_GROUP_RADIUS_MIN_M - 1e-6
+    def test_round_a_mapped_boulder_a_large_group_no_second_boulder(self):
+        centres = np.array([[50.0 + 40 * i, 50.0] for i in range(30)])
+        g = st.build_groups(centres, np.zeros(30, dtype=bool), seed=3,
+                            large=np.ones(30, dtype=bool))
+        for cx, cz in centres:
+            d = np.hypot(g.x - cx, g.z - cz)
+            mine = d <= R_MAX + 1e-6
+            assert d.min() >= R_MIN - 1e-6
+            # Large: Arland's upper part, a few may not find room.
+            assert ROCK_GROUP_LARGE_MIN_MEMBERS - 1 <= mine.sum() <= M_MAX
 
     def test_same_centre_same_group(self):
         a = st.build_groups(np.array([[10.0, 20.0], [99.0, 99.0]]), np.ones(2, bool), seed=1)
@@ -218,9 +238,29 @@ class TestBuildGroups:
         assert np.allclose(a.x[mask], b.x) and list(a.prefab[mask]) == list(b.prefab)
 
 
+class TestTrimWholeGroups:
+    def test_whole_groups_in_a_seeded_order_not_by_position(self):
+        """Coordinator review of #514: an overshoot drops whole groups, chosen
+        by a seeded random order, never the last ones in tile order."""
+        centres = np.column_stack([np.linspace(10, 990, 200), np.full(200, 500.0)])
+        stones, idx = st.build_groups(centres, np.ones(200, bool), seed=5, with_index=True)
+        assert len(stones) == len(idx) and set(idx) == set(range(200))
+        room = len(stones) // 2
+        keep = st.trim_whole_groups(idx, 200, room, seed=5)
+        kept = keep[idx]
+        assert kept.sum() <= room and kept.sum() > room * 0.8
+        sizes = np.bincount(idx, minlength=200)
+        assert kept.sum() == sizes[keep].sum()                  # no group split
+        assert keep[:100].any() and keep[100:].any() and not keep[:keep.sum()].all()
+        assert np.array_equal(keep, st.trim_whole_groups(idx, 200, room, seed=5))
+        assert not np.array_equal(keep, st.trim_whole_groups(idx, 200, room, seed=6))
+        assert st.trim_whole_groups(idx, 200, len(stones), seed=5).all()
+
+
 class TestInsideTerrain:
     def test_a_group_at_the_edge_keeps_no_stone_off_the_terrain(self):
-        g = st.build_groups(np.array([[2.0, 500.0], [500.0, 997.0]]), np.ones(2, bool), seed=5)
+        g = st.build_groups(np.array([[2.0, 500.0], [500.0, 997.0]]), np.ones(2, bool),
+                            seed=5, large=np.ones(2, bool))
         outside = (g.x < 1.0) | (g.z > 999.0)
         assert outside.any()                              # control: members do reach out
         kept, dropped = st.inside_terrain(g, 1000.0, 1000.0, 1.0)
@@ -235,35 +275,54 @@ class TestSlope:
         plane = np.tile(math.tan(math.radians(20)) * x, (rows, 1))
         s = st.slope_cells(plane, 2.0, (200, 200), 2.0, 4.0)
         assert abs(np.median(s) - 20.0) < 0.5
+        s4 = st.slope_cells(plane, 2.0, (200, 200), 2.0, 4.0, sample_m=4.0)
+        assert abs(np.median(s4) - 20.0) < 0.5
         flat = np.zeros((rows, cols))
         flat[:, 100] = -3.0                               # a 3 m deep ditch, one vertex wide
         raw = st.slope_cells(flat, 2.0, (200, 200), 2.0, 0.0)
-        smooth = st.slope_cells(flat, 2.0, (200, 200), 2.0, 4.0)
+        smooth = st.slope_cells(flat, 2.0, (200, 200), 2.0, 4.0, sample_m=4.0)
         assert raw.max() >= 15.0 > smooth.max()           # control: unsmoothed it is steep
 
 
-class TestRuleZones:
-    def test_groups_on_steep_forest_and_in_blockig_none_on_flat_or_grass(self):
+class TestRuleRates:
+    def test_arland_density_by_distance_from_exposed_rock(self):
         from shapely.geometry import box
 
+        from config.stones import (
+            ROCK_GROUP_BAND_BOULDERS_PER_HA, ROCK_GROUP_FAR_BOULDERS_PER_HA,
+            ROCK_GROUP_NEAR_BOULDERS_PER_HA,
+        )
+
         forest = box(0, 200, 1000, 1000)
-        grass = box(0, 0, 1000, 200)
-        raster = _raster(land={"forest_coniferous": [forest], "grass": [grass]},
-                         blockig=[box(600, 600, 800, 800)])
+        field = box(0, 0, 1000, 200)
+        rock = box(100, 800, 140, 840)
+        raster = _raster(land={"forest_coniferous": [forest], "rock": [rock]},
+                         no_land=[field])
         slope = np.zeros(raster.codes.shape)
-        slope[:, 250:350] = 25.0                          # x 500..700 m steep
-        zones = st.rule_group_zones(raster, slope, 15.0, ("forest_coniferous",))
-        per_ha = {st._STREAM_BLOCKIG_GROUPS: 2.0, st._STREAM_STEEP_GROUPS: 2.0}
-        xz, stream = st.rule_group_centres(raster, zones, per_ha, seed=11)
-        steep = xz[stream == st._STREAM_STEEP_GROUPS]
-        blk = xz[stream == st._STREAM_BLOCKIG_GROUPS]
-        assert len(steep) > 0 and len(blk) > 0
-        assert ((steep[:, 0] >= 500) & (steep[:, 0] <= 700)).all()
-        assert (steep[:, 1] > 200).all()                  # the grass strip is steep too: none
-        assert ((blk[:, 0] >= 600) & (blk[:, 0] <= 800) & (blk[:, 1] >= 600)).all()
-        # Steep forest: 200 m x 800 m = 16 ha at 2/ha, Poisson.
-        assert 15 <= len(steep) <= 55
-        half, _ = st.rule_group_centres(raster, zones, per_ha, seed=11, share=0.5)
+        slope[:, 400:410] = 25.0                          # x 800..820 m: a steep bank, no rock mapped
+        rate, label, outcrop = st.rule_group_rates(raster, slope)
+        cell = raster.cell_m
+
+        def at(x, z):
+            return float(rate[int((raster.depth_m - z) / cell), int(x / cell)])
+
+        assert outcrop[int((1000 - 820) / cell), int(120 / cell)]           # the mapped rock
+        assert outcrop[int((1000 - 500) / cell), int(810 / cell)]           # the steep bank
+        assert at(120, 820) == pytest.approx(ROCK_GROUP_NEAR_BOULDERS_PER_HA[0])   # on it
+        assert at(120, 780) == pytest.approx(ROCK_GROUP_NEAR_BOULDERS_PER_HA[0])   # 20 m off
+        assert at(120, 760) == pytest.approx(ROCK_GROUP_BAND_BOULDERS_PER_HA[0])   # 40 m
+        assert at(120, 720) == pytest.approx(ROCK_GROUP_BAND_BOULDERS_PER_HA[1])   # 80 m
+        assert at(400, 500) == pytest.approx(ROCK_GROUP_FAR_BOULDERS_PER_HA)       # far
+        assert at(810, 500) == pytest.approx(ROCK_GROUP_NEAR_BOULDERS_PER_HA[-1])  # steep: by slope
+        assert at(500, 100) == 0.0                                                 # the field
+        # Centres follow the rate: thick by the rock and the bank, thin far off.
+        xz, where = st.rule_group_centres(raster, rate * 10, label, seed=11)
+        assert len(xz) > 0
+        near = (where == st.GROUP_NEAR).sum() / (label[rate > 0] == st.GROUP_NEAR).sum()
+        far = (where == st.GROUP_FAR).sum() / (label[rate > 0] == st.GROUP_FAR).sum()
+        assert near > 8 * far > 0
+        assert (xz[:, 1] > 200).all()                     # none on the field
+        half, _ = st.rule_group_centres(raster, rate * 10, label, seed=11, share=0.5)
         assert 0 < len(half) < len(xz)
         assert {tuple(p) for p in half.round(3)} <= {tuple(p) for p in xz.round(3)}
 
@@ -311,7 +370,7 @@ def _stream():
     }]}
 
 
-def _run(tmp_path, rock_groups=True, name="p"):
+def _run(tmp_path, rock_groups=True, name="p", **extra):
     from services.enfusion_project_generator import EnfusionProjectGenerator
     from tests.test_forest_planter import FOREST, _collection, _metadata, _poly
 
@@ -321,7 +380,7 @@ def _run(tmp_path, rock_groups=True, name="p"):
         transformer=_LandmarkTransformer(), elevation_array=elevation,
         forest_features=_collection(_poly(FOREST, leaf_type="needleleaved")),
         water_features=_stream(), building_data={"buildings": []},
-        landmark_features=_landmarks(), rock_groups=rock_groups,
+        landmark_features=_landmarks(), rock_groups=rock_groups, **extra,
     )
     gen.plant_gardens = False
     gen.plant_shrub_lines = False
@@ -331,25 +390,50 @@ def _run(tmp_path, rock_groups=True, name="p"):
     return gen, layers, elevation
 
 
+def _named_places(spot):
+    """Jättestenen at ``spot``; Kungsstenen 10 m from it (merged into it);
+    Storstenen beside the OSM boulder; Kartverket's Storsteinen (only ever a
+    stone); the village Byn (a control)."""
+    from services.place_names import PlaceName
+
+    return [
+        PlaceName("Jättestenen", "local", spot[0], spot[1], 0.0, "topografi50", "Terrängnamn", True),
+        PlaceName("Kungsstenen", "local", spot[0] + 0.01, spot[1], 0.0, "topografi50",
+                  "Terrängnamn", True),
+        PlaceName("Storstenen", "local", FLAT_STONE[0] + 0.005, FLAT_STONE[1], 0.0,
+                  "topografi50", "Terrängnamn", True),
+        PlaceName("Storsteinen", "stone", 1.3, 1.3, 0.0, "kartverket", "", True),
+        PlaceName("Byn", "village", 1.0, 0.9, 5.0, "topografi50", "Bebyggelse"),
+    ]
+
+
 @pytest.fixture(scope="module")
 def generated(tmp_path_factory):
     return _run(tmp_path_factory.mktemp("rock_groups"))
 
 
 class TestTheGenerator:
-    def test_groups_on_the_slope_and_round_the_osm_boulder(self, generated):
+    def test_groups_thick_by_the_steep_slope_and_round_the_osm_boulder(self, generated):
+        """The 25 deg ramp is exposed rock (no rock mapped): Arland's near
+        density there, its far density in the flat forest beyond 100 m."""
         gen, _layers, _ = generated
         s = gen.stone_summary()
         rg = s["rock_groups"]
-        assert rg["enabled"] and rg["groups_steep_forest"] > 0 and rg["groups_osm_boulder"] == 1
+        assert rg["enabled"] and rg["groups_osm_boulder"] == 1
+        assert rg["groups_near_exposed_rock"] > 0 and rg["exposed_rock_ha"] > 0
         assert s["by_class"].get("group", 0) == rg["stones_kept"] > 0
         g = gen.stones.take(gen.stones.cls == GROUP)
-        near_osm = np.hypot(g.x - FLAT_STONE[0] * 1000, g.z - FLAT_STONE[1] * 1000) <= 7.5
-        on_ramp = (g.x >= RAMP[0] - 8) & (g.x <= RAMP[1] + 8)
-        assert near_osm.sum() >= 1 and on_ramp.sum() > 0
-        # Control above: no group stone in the flat forest away from both.
-        assert (~near_osm & ~on_ramp).sum() == 0
-        assert not (set(g.prefab[near_osm]) - set(STONE_PREFABS))
+        near_osm = np.hypot(g.x - FLAT_STONE[0] * 1000, g.z - FLAT_STONE[1] * 1000) <= R_MAX
+        boulders = np.isin(g.prefab, list(BOULDERS))
+        by_ramp = (g.x >= RAMP[0] - 24) & (g.x <= RAMP[1] + 24)
+        far = (g.x < RAMP[0] - 100) | (g.x > RAMP[1] + 100)
+        near_ha = (RAMP[1] - RAMP[0] + 48) * 400 / 1e4
+        far_ha = 2 * (RAMP[0] - 100 - 800) * 400 / 1e4
+        d_near = (boulders & by_ramp & ~near_osm).sum() / near_ha
+        d_far = (boulders & far & ~near_osm).sum() / far_ha
+        assert d_near > 2.0 and d_near > 5 * d_far
+        assert near_osm.sum() >= ROCK_GROUP_LARGE_MIN_MEMBERS - 1
+        assert not (set(g.prefab) - set(STONE_PREFABS))
 
     def test_the_layer_holds_them_relative_y(self, generated):
         gen, layers, _ = generated
@@ -392,10 +476,12 @@ class TestTheGenerator:
         thin its group."""
         gen, _layers, _ = generated
         drawn = st.build_groups(np.array([[FLAT_STONE[0] * 1000, FLAT_STONE[1] * 1000]]),
-                                np.zeros(1, dtype=bool), st.group_seed("RockMap"))
+                                np.zeros(1, dtype=bool), st.group_seed("RockMap"),
+                                large=np.ones(1, dtype=bool))
         g = gen.stones.take(gen.stones.cls == GROUP)
-        near = np.hypot(g.x - FLAT_STONE[0] * 1000, g.z - FLAT_STONE[1] * 1000) <= 7.5
-        assert len(drawn) >= 3 and near.sum() == len(drawn)
+        mine = np.isin(np.round(g.x, 3), np.round(drawn.x, 3)) & \
+            np.isin(np.round(g.z, 3), np.round(drawn.z, 3))
+        assert len(drawn) >= ROCK_GROUP_LARGE_MIN_MEMBERS - 1 and mine.sum() == len(drawn)
 
     def test_groups_change_the_scatter_only_beside_them(self, generated, tmp_path):
         """With the flag on, the scattered stones are the flag-off ones less
@@ -449,7 +535,7 @@ class TestTheGenerator:
         gen.plant_shrub_lines = False
         gen.generate_all(tmp_path / "edge")
         g = gen.stones.take(gen.stones.cls == GROUP)
-        near = np.hypot(g.x - 2.0, g.z - 1000.0) <= 7.5
+        near = np.hypot(g.x - 2.0, g.z - 1000.0) <= R_MAX
         assert near.sum() > 0                                     # control: the group exists
         assert (g.x >= TREE_TERRAIN_INSET_M).all() and (gen.stones.x >= TREE_TERRAIN_INSET_M).all()
         assert gen.stone_summary()["rock_groups"]["dropped_off_terrain"] > 0
@@ -463,3 +549,155 @@ class TestTheGenerator:
         assert 0 < s["stone_count"] <= 60
         assert s["rock_groups"]["rule_share"] < 1.0
         assert s["by_class"].get("group", 0) > 0
+        # Whole groups were dropped: every boulder kept still has its members,
+        # and the cut is not along one edge (seeded random order, not tiles).
+        assert s["rock_groups"]["rule_stones_trimmed"] > 0
+
+    def test_a_named_stone_gets_a_large_group_and_no_map_name(self, tmp_path):
+        """Owner answer 5: a gazetteer's "Jättestenen" is a large rock group
+        with a boulder at its spot; one beside the OSM boulder is that
+        boulder; a village beside it is still a map name (control)."""
+        from services.place_names import PlaceName
+
+        spot = (1.12, 1.12)
+        gen, layers, _ = _run(tmp_path, name="named", place_names=_named_places(spot))
+        rg = gen.stone_summary()["rock_groups"]
+        # Jättestenen and Kartverket's Storsteinen; Storstenen is the OSM
+        # boulder, Kungsstenen (10 m off) is Jättestenen.
+        assert rg["groups_named_stone"] == 2 and rg["named_stones_on_osm_boulder"] == 1
+        assert rg["named_stones_merged"] == 1
+        g = gen.stones.take(gen.stones.cls == GROUP)
+        d = np.hypot(g.x - spot[0] * 1000, g.z - spot[1] * 1000)
+        centre = d < 1e-6
+        assert centre.sum() == 1 and g.prefab[centre][0] in BOULDERS
+        assert g.scale[centre][0] >= 1.05                       # the large centre
+        assert (d <= R_MAX).sum() >= ROCK_GROUP_LARGE_MIN_MEMBERS
+        loc = layers.get("locations", "")
+        assert "Byn" in loc and "stenen" not in loc
+
+    def test_flag_off_named_stones_print_as_before(self, tmp_path):
+        """Coordinator review of #514: with rock groups off "Jättestenen"
+        stays a map name (a Terrängnamn, kind "local") and makes no group;
+        a name that only ever was a stone (Kartverket "Stein") is left out,
+        as before."""
+        gen, layers, _ = _run(tmp_path, rock_groups=False, name="named_off",
+                              place_names=_named_places((1.12, 1.12)))
+        assert gen.named_stones == []
+        assert not (gen.stones.cls == GROUP).any()
+        loc = layers.get("locations", "")
+        # (names are written in ASCII, v1.43.1)
+        assert "Jattestenen" in loc and "Storstenen" in loc and "Byn" in loc
+        assert "Storsteinen" not in loc
+
+    def test_named_stone_dedupe_does_not_hang_on_source_order(self, tmp_path):
+        """Two named stones within 30 m: the same one is kept whatever order
+        the sources answered in (Kartverket pages come in completion order)."""
+        from services.place_names import PlaceName
+
+        a = PlaceName(" Astenen", "local", 1.120, 1.12, 0.0, "topografi50", "Terrängnamn", True)
+        b = PlaceName("Bstenen", "local", 1.125, 1.12, 0.0, "topografi50", "Terrängnamn", True)
+        g1, _, _ = _run(tmp_path, name="ab", place_names=[a, b])
+        g2, _, _ = _run(tmp_path, name="ba", place_names=[b, a])
+        for gen in (g1, g2):
+            assert gen.stone_summary()["rock_groups"]["named_stones_merged"] == 1
+        k1 = g1.stones.take(g1.stones.cls == GROUP)
+        k2 = g2.stones.take(g2.stones.cls == GROUP)
+        assert np.array_equal(np.sort(k1.x), np.sort(k2.x))
+        assert (np.hypot(k1.x - 1120, k1.z - 1120) < 1e-6).sum() == 1   # a, the west one
+
+    def test_mapped_bare_rock_is_rock_and_groups_gather_round_it(self, tmp_path):
+        """Owner answer 4: Berg i dagen (terrain metres) is the stone class
+        rock, and Arland's near density of groups stands round it."""
+        from shapely.geometry import box
+
+        rock = box(820, 1080, 880, 1140)
+        gen, _layers, _ = _run(tmp_path, name="bare", bare_rock_polygons=[rock])
+        s = gen.stone_summary()
+        assert s["bare_rock_polygons_on_map"] == 1
+        inside = (gen.stones.x > 825) & (gen.stones.x < 875) & \
+            (gen.stones.z > 1085) & (gen.stones.z < 1135)
+        assert (gen.stones.cls[inside] == STONE_CLASS_CODES["rock"]).sum() > 0
+        g = gen.stones.take(gen.stones.cls == GROUP)
+        ring = rock.buffer(24.0)
+        from shapely import contains_xy
+        boulders = np.isin(g.prefab, list(BOULDERS))
+        osm = np.hypot(g.x - FLAT_STONE[0] * 1000, g.z - FLAT_STONE[1] * 1000) <= R_MAX
+        assert (boulders & ~osm & contains_xy(ring, g.x, g.z)).sum() >= 1
+
+
+
+# --------------------------------------------------------------------------- named stones, bare rock
+
+class TestNamedStones:
+    def test_topografi_names_a_stone_by_category_and_ending(self):
+        from services.national_place_names import topografi_kind
+
+        from services.national_place_names import topografi_is_stone
+
+        assert topografi_is_stone("Terrängnamn", "Jättestenen")
+        assert topografi_is_stone("Terrängnamn", "Kungastenarna")
+        assert topografi_is_stone("Skyddad natur", "Spökstenen")
+        # A stone name keeps its kind as a map name (printed with rock groups off).
+        assert topografi_kind("Terrängnamn", 2, "Jättestenen") == "local"
+        # Monuments are never granite groups: the category, and rune or
+        # standing stones by name in any category (coordinator review of #514).
+        assert not topografi_is_stone("Kulturhistorisk lämning", "Tingsstenen")
+        assert not topografi_is_stone("Kulturhistorisk lämning", "Jättestenen")
+        for name in ("Runstenen", "Bautastenen", "Stora runstenen", "Runsteinen"):
+            assert not topografi_is_stone("Terrängnamn", name), name
+        # Controls: a farm, a lake, a rune-stone note and a hill stay what they were.
+        assert topografi_kind("Bebyggelse", 2, "Klockesten") == "farm"
+        assert topografi_kind("Hydrografi", 2, "Visten") == "lake"
+        assert topografi_kind("Upplysningstext", 2, "Runsten") is None
+        assert topografi_kind("Terrängnamn", 2, "Hästen") == "local"
+        assert topografi_kind("Terrängnamn", 2, "Storberget") == "hill"
+
+    def test_kartverket_stein_and_nls_kivi_are_stones(self):
+        from services.national_place_names import kartverket_places, nls_places
+        from tests.test_place_names import _kv, _nls
+
+        kv = kartverket_places([{"navn": [_kv(1, "Stein", "Storsteinen", 10.0, 60.0),
+                                          _kv(2, "Gard", "Nordgard", 10.1, 60.0)]}])
+        assert {(p.name, p.kind) for p in kv} == {("Storsteinen", "stone"), ("Nordgard", "farm")}
+        assert {p.name for p in kv if p.stone} == {"Storsteinen"}
+        fi = nls_places([_nls(1, 1030105, "Karhunkivi"), _nls(2, 1010210, "Isomäki")])
+        assert {(p.name, p.kind) for p in fi} == {("Karhunkivi", "stone"), ("Isomäki", "hill")}
+        assert {p.name for p in fi if p.stone} == {"Karhunkivi"}
+
+    def test_osm_locality_by_its_name_in_several_languages(self):
+        from services.place_names import osm_place_kind
+
+        from services.place_names import osm_is_stone, places_from_osm
+
+        for name in ("Jättestenen", "Storsteinen", "Pirunkivi", "Głaz Mszczuja", "Teufelsstein"):
+            assert osm_is_stone({"place": "locality"}, name), name
+            # Its kind stays a map name's (printed with rock groups off).
+            assert osm_place_kind({"place": "locality", "name": name}) == "local", name
+        assert not osm_is_stone({"place": "locality"}, "Kivijärvi")
+        assert not osm_is_stone({"place": "village"}, "Jättestenen")
+        for name in ("Runestenen", "Bautasteinen", "Riimukivi"):
+            assert not osm_is_stone({"place": "locality"}, name), name
+        assert not osm_is_stone({"place": "locality", "historic": "rune_stone"}, "Storstenen")
+        coll = {"features": [{"type": "Feature", "geometry": {"type": "Point", "coordinates": [1, 2]},
+                              "properties": {"name": "Jättestenen", "tags": {"place": "locality"}}}]}
+        (p,) = places_from_osm(coll)
+        assert p.stone and p.kind == "local"
+
+
+class TestBergIDagen:
+    def test_read_from_the_mark_file_beside_blockig(self, geodata):
+        from shapely.geometry import box
+
+        from services.user_geodata import load_blockig
+        from tests.test_stones import BLK, MAP_BOX, ORIGIN, _good_rows, _make_gpkg
+
+        rock = box(ORIGIN[0] + 600, ORIGIN[1] + 600, ORIGIN[0] + 650, ORIGIN[1] + 640)
+        far = box(ORIGIN[0] + 80_000, ORIGIN[1], ORIGIN[0] + 80_050, ORIGIN[1] + 40)
+        rows = _good_rows() + [(10, 1571, _gp_blob(rock)), (11, 1571, _gp_blob(far))]
+        _make_gpkg(geodata / "mark_sverige.gpkg", rows)
+        r = load_blockig(["SE"], MAP_BOX)
+        assert r.status == "ok" and r.total_in_source == 2
+        assert len(r.polygons) == 1 and r.polygons[0].equals(BLK)          # Blockig as before
+        assert len(r.bare_rock) == 1 and r.bare_rock[0].equals(rock)
+        s = r.summary()
+        assert s["bare_rock_polygons"] == 1 and s["bare_rock_hectares"] == 0.2

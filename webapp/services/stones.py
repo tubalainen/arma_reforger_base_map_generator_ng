@@ -603,8 +603,9 @@ def trees_clear_of_stones(x: np.ndarray, z: np.ndarray, xz: np.ndarray, radius: 
 
 _GROUP = STONE_CLASS_CODES["group"]
 # Random streams of the rule zones, apart from every class code's.
-_STREAM_BLOCKIG_GROUPS = 1000 + _BLOCKIG
-_STREAM_STEEP_GROUPS = 1001
+_STREAM_RULE_GROUPS = 1002
+# Rule-group labels (rule_group_rates): where a centre fell, for the counts.
+GROUP_NEAR, GROUP_BAND, GROUP_OUTER, GROUP_FAR = 0, 1, 2, 3
 
 
 def concat_stones(*parts: Stones) -> Stones:
@@ -618,11 +619,12 @@ def concat_stones(*parts: Stones) -> Stones:
 
 
 def slope_cells(elevation: np.ndarray, terrain_cell_m: float, shape: tuple[int, int],
-                raster_cell_m: float, smooth_m: float) -> np.ndarray:
-    """Slope in degrees per class-raster cell (row 0 north), of the ground
-    smoothed by a gaussian of ``smooth_m`` (so a ditch wall or a road cut is
-    not a slope). ``elevation`` is the terrain's vertex grid, row 0 north;
-    a cell takes the mean of the vertex slopes in it."""
+                raster_cell_m: float, smooth_m: float, sample_m: float = 0.0) -> np.ndarray:
+    """Slope in degrees per class-raster cell (row 0 north), measured as the
+    rock-group study measured it: the terrain's vertex grid (row 0 north)
+    sampled every ``sample_m`` (0: every vertex), smoothed by a gaussian of
+    ``smooth_m`` (so a ditch wall or a road cut is not a slope), central
+    differences; a cell takes the slope at its centre (bilinear)."""
     from scipy import ndimage
 
     grid = np.asarray(elevation, dtype=np.float64)
@@ -631,75 +633,109 @@ def slope_cells(elevation: np.ndarray, terrain_cell_m: float, shape: tuple[int, 
         return np.zeros(shape)
     if not finite.all():
         grid = np.where(finite, grid, np.nanmean(grid))
-    sigma = max(0.0, smooth_m / terrain_cell_m)
+    k = max(1, int(round(sample_m / terrain_cell_m))) if sample_m > 0 else 1
+    grid = grid[::k, ::k]
+    step_m = terrain_cell_m * k
+    sigma = max(0.0, smooth_m / step_m)
     if sigma > 0:
         grid = ndimage.gaussian_filter(grid, sigma, mode="nearest")
-    gz, gx = np.gradient(grid, terrain_cell_m)
+    if min(grid.shape) < 2:
+        return np.zeros(shape)
+    gz, gx = np.gradient(grid, step_m)
     slope = np.degrees(np.arctan(np.hypot(gx, gz)))
-    # Faces: the mean of their four corners.
-    faces = (slope[:-1, :-1] + slope[1:, :-1] + slope[:-1, 1:] + slope[1:, 1:]) / 4.0
-    step = max(1, int(round(raster_cell_m / terrain_cell_m)))
-    if step > 1:
-        r_full, c_full = faces.shape[0] // step * step, faces.shape[1] // step * step
-        faces = faces[:r_full, :c_full].reshape(
-            r_full // step, step, c_full // step, step).mean(axis=(1, 3))
     rows, cols = shape
-    out = np.zeros(shape)
-    r, c = min(rows, faces.shape[0]), min(cols, faces.shape[1])
-    out[:r, :c] = faces[:r, :c]
-    return out
+    r = np.clip((np.arange(rows) + 0.5) * raster_cell_m / step_m, 0, slope.shape[0] - 1)
+    c = np.clip((np.arange(cols) + 0.5) * raster_cell_m / step_m, 0, slope.shape[1] - 1)
+    rr, cc = np.meshgrid(r, c, indexing="ij")
+    return ndimage.map_coordinates(slope, [rr, cc], order=1, mode="nearest")
 
 
-def rule_group_zones(raster: ClassRaster, slope_deg: Optional[np.ndarray],
-                     steep_deg: float, steep_classes: Sequence[str]) -> dict[int, np.ndarray]:
-    """Stream id -> bool cell mask of where groups go by rule: Blockig mark,
-    and forest at least ``steep_deg`` steep."""
-    zones = {_STREAM_BLOCKIG_GROUPS: raster.codes == _BLOCKIG}
+def rule_group_rates(raster: ClassRaster, slope_deg: Optional[np.ndarray]
+                     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """``(boulders per ha, label, exposed rock)`` per cell, as Arland places
+    its boulders (config.stones, rock groups): by the distance from exposed
+    rock (mapped bare rock and scree, Blockig mark, else ground at least
+    ROCK_GROUP_OUTCROP_DEG steep), the near band by slope; only on the
+    natural land classes and in Blockig mark."""
+    from scipy import ndimage
+
+    from config.stones import (
+        ROCK_GROUP_BAND_BOULDERS_PER_HA, ROCK_GROUP_DISTANCE_BANDS_M,
+        ROCK_GROUP_FAR_BOULDERS_PER_HA, ROCK_GROUP_LAND_CLASSES,
+        ROCK_GROUP_NEAR_BOULDERS_PER_HA, ROCK_GROUP_NEAR_SLOPE_DEG, ROCK_GROUP_OUTCROP_DEG,
+    )
+
+    codes = raster.codes
+    land = np.isin(codes, [STONE_CLASS_CODES[c] for c in ROCK_GROUP_LAND_CLASSES] + [_BLOCKIG])
+    outcrop = (codes == STONE_CLASS_CODES["rock"]) | (codes == _BLOCKIG)
     if slope_deg is not None:
-        forest = np.isin(raster.codes, [STONE_CLASS_CODES[c] for c in steep_classes])
-        zones[_STREAM_STEEP_GROUPS] = forest & (slope_deg >= steep_deg)
-    return zones
+        outcrop |= land & (slope_deg >= ROCK_GROUP_OUTCROP_DEG)
+    rate = np.zeros(codes.shape, dtype=np.float32)
+    label = np.full(codes.shape, GROUP_FAR, dtype=np.uint8)
+    if not land.any():
+        return rate, label, outcrop
+    if outcrop.any():
+        dist = ndimage.distance_transform_edt(~outcrop) * raster.cell_m
+    else:
+        dist = np.full(codes.shape, np.inf, dtype=np.float32)
+    near, band, outer = ROCK_GROUP_DISTANCE_BANDS_M
+    rate[:] = ROCK_GROUP_FAR_BOULDERS_PER_HA
+    m = dist < outer
+    rate[m] = ROCK_GROUP_BAND_BOULDERS_PER_HA[1]
+    label[m] = GROUP_OUTER
+    m = dist < band
+    rate[m] = ROCK_GROUP_BAND_BOULDERS_PER_HA[0]
+    label[m] = GROUP_BAND
+    m = dist < near
+    label[m] = GROUP_NEAR
+    slope = slope_deg if slope_deg is not None else np.zeros(codes.shape)
+    which = np.searchsorted(np.asarray(ROCK_GROUP_NEAR_SLOPE_DEG), slope, side="right") - 1
+    near_rate = np.asarray(ROCK_GROUP_NEAR_BOULDERS_PER_HA, dtype=np.float32)[
+        np.clip(which, 0, len(ROCK_GROUP_NEAR_BOULDERS_PER_HA) - 1)]
+    rate[m] = near_rate[m]
+    rate[~land] = 0.0
+    return rate, label, outcrop
 
 
-def rule_group_centres(raster: ClassRaster, zones: dict[int, np.ndarray],
-                       per_ha: dict[int, float], seed: int, share: float = 1.0,
+def rule_group_centres(raster: ClassRaster, rate_per_ha: np.ndarray, label: np.ndarray,
+                       seed: int, share: float = 1.0,
                        inset_m: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
-    """``(xz, stream)``: group centres per zone, a Poisson process per
-    ``_TILE_M`` tile from the tile's own random stream (as ``scatter``), kept
-    where the zone holds; ``share`` keeps a subset of the same centres."""
+    """``(xz, label)``: group centres at ``rate_per_ha`` (centres per ha per
+    cell), a Poisson process per ``_TILE_M`` tile at the tile's highest rate
+    from the tile's own random stream (as ``scatter``), each kept with the
+    chance its cell's rate is of that; ``share`` keeps a subset of the same
+    centres."""
     rows, cols = raster.codes.shape
     cell = raster.cell_m
     tile_cells = max(1, int(round(_TILE_M / cell)))
     tile_ha = (tile_cells * cell) ** 2 / 1e4
-    xs, zs, ids = [], [], []
-    for stream, mask in zones.items():
-        rate = float(per_ha.get(stream, 0.0))
-        if rate <= 0 or not mask.any():
+    xs, zs, labels = [], [], []
+    for tj, r0 in enumerate(range(0, rows, tile_cells)):
+        band = rate_per_ha[r0:r0 + tile_cells]
+        if not (band > 0).any():
             continue
-        for tj, r0 in enumerate(range(0, rows, tile_cells)):
-            band = mask[r0:r0 + tile_cells]
-            if not band.any():
+        for ti, c0 in enumerate(range(0, cols, tile_cells)):
+            top = float(band[:, c0:c0 + tile_cells].max())
+            if top <= 0:
                 continue
-            for ti, c0 in enumerate(range(0, cols, tile_cells)):
-                if not band[:, c0:c0 + tile_cells].any():
-                    continue
-                rng = _tile_rng(seed, stream, ti, tj)
-                n = int(rng.poisson(rate * tile_ha))
-                if n <= 0:
-                    continue
-                x = (c0 + rng.uniform(0.0, tile_cells, n)) * cell
-                z = raster.depth_m - (r0 + rng.uniform(0.0, tile_cells, n)) * cell
-                keep_u = rng.uniform(0.0, 1.0, n)
-                r = ((raster.depth_m - z) / cell).astype(np.int64)
-                c = (x / cell).astype(np.int64)
-                ok = (r >= 0) & (r < rows) & (c >= 0) & (c < cols) & (keep_u < share)
-                ok &= (x >= inset_m) & (z >= inset_m)
-                ok &= (x <= raster.width_m - inset_m) & (z <= raster.depth_m - inset_m)
-                ok[ok] = mask[r[ok], c[ok]]
-                xs.append(x[ok]); zs.append(z[ok]); ids.append(np.full(int(ok.sum()), stream))
+            rng = _tile_rng(seed, _STREAM_RULE_GROUPS, ti, tj)
+            n = int(rng.poisson(top * tile_ha))
+            if n <= 0:
+                continue
+            x = (c0 + rng.uniform(0.0, tile_cells, n)) * cell
+            z = raster.depth_m - (r0 + rng.uniform(0.0, tile_cells, n)) * cell
+            keep_u = rng.uniform(0.0, 1.0, n)
+            share_u = rng.uniform(0.0, 1.0, n)
+            r = ((raster.depth_m - z) / cell).astype(np.int64)
+            c = (x / cell).astype(np.int64)
+            ok = (r >= 0) & (r < rows) & (c >= 0) & (c < cols) & (share_u < share)
+            ok &= (x >= inset_m) & (z >= inset_m)
+            ok &= (x <= raster.width_m - inset_m) & (z <= raster.depth_m - inset_m)
+            ok[ok] = keep_u[ok] * top < rate_per_ha[r[ok], c[ok]]
+            xs.append(x[ok]); zs.append(z[ok]); labels.append(label[r[ok], c[ok]])
     if not xs:
-        return np.zeros((0, 2)), np.zeros(0, dtype=np.int64)
-    return np.column_stack([np.concatenate(xs), np.concatenate(zs)]), np.concatenate(ids)
+        return np.zeros((0, 2)), np.zeros(0, dtype=np.uint8)
+    return np.column_stack([np.concatenate(xs), np.concatenate(zs)]), np.concatenate(labels)
 
 
 def _pick(rng, kinds) -> tuple[str, float]:
@@ -709,20 +745,36 @@ def _pick(rng, kinds) -> tuple[str, float]:
 
 
 def build_groups(centres: np.ndarray, with_boulder: np.ndarray, seed: int,
-                 centre_radius_m: float = 1.95) -> Stones:
+                 large: Optional[np.ndarray] = None,
+                 centre_radius_m: float = 1.95, with_index: bool = False):
     """A rock group round each centre: a boulder there when ``with_boulder``
     (else one is already there, as an OSM boulder, of about
-    ``centre_radius_m``), and ROCK_GROUP_MEMBERS_MIN..MAX stones round it.
-    Each group is drawn from its own random stream, keyed by its centre."""
+    ``centre_radius_m``), and stones round it as Arland has them within 6 m
+    of a boulder: how many from ROCK_GROUP_MEMBER_COUNTS (a ``large`` group,
+    a mapped or named stone, from its upper part), how far from
+    ROCK_GROUP_RADIUS_QUANTILES. Each group is drawn from its own random
+    stream, keyed by its centre. With ``with_index`` also each stone's
+    group (its centre's index), as ``(stones, index)``."""
     from config.stones import (
-        ROCK_GROUP_CENTRE, ROCK_GROUP_MEMBER_GAP_SHARE, ROCK_GROUP_MEMBERS,
-        ROCK_GROUP_MEMBERS_MAX, ROCK_GROUP_MEMBERS_MIN, ROCK_GROUP_RADIUS_MAX_M,
-        ROCK_GROUP_RADIUS_MIN_M, ROCK_GROUP_TRIES,
+        ROCK_GROUP_CENTRE, ROCK_GROUP_LARGE_CENTRE_SCALE, ROCK_GROUP_LARGE_MIN_MEMBERS,
+        ROCK_GROUP_MEMBER_COUNTS, ROCK_GROUP_MEMBER_GAP_SHARE, ROCK_GROUP_MEMBERS,
+        ROCK_GROUP_RADIUS_QUANTILES, ROCK_GROUP_TRIES,
     )
 
+    counts = np.asarray(ROCK_GROUP_MEMBER_COUNTS, dtype=np.float64)
+    p_all = counts / counts.sum()
+    big = counts.copy()
+    big[:ROCK_GROUP_LARGE_MIN_MEMBERS] = 0.0
+    p_big = big / big.sum()
+    q = np.array([a for a, _ in ROCK_GROUP_RADIUS_QUANTILES])
+    radii = np.array([b for _, b in ROCK_GROUP_RADIUS_QUANTILES])
     out: dict[str, list] = {f: [] for f in _FIELDS}
+    index: list[int] = []
     centres = np.asarray(centres, dtype=np.float64).reshape(-1, 2)
-    for (cx, cz), boulder in zip(centres, np.asarray(with_boulder, dtype=bool)):
+    with_boulder = np.asarray(with_boulder, dtype=bool)
+    large = (np.zeros(len(centres), dtype=bool) if large is None
+             else np.asarray(large, dtype=bool))
+    for gi, ((cx, cz), boulder, is_large) in enumerate(zip(centres, with_boulder, large)):
         rng = np.random.default_rng([
             seed & 0xFFFFFFFF, _GROUP,
             int(round(cx * 100)) & 0xFFFFFFFF, int(round(cz * 100)) & 0xFFFFFFFF,
@@ -740,20 +792,23 @@ def build_groups(centres: np.ndarray, with_boulder: np.ndarray, seed: int,
                          ("pitch", pitch), ("yaw", rng.uniform(-180.0, 180.0)),
                          ("roll", roll), ("scale", scale)):
                 out[f].append(v)
+            index.append(gi)
             placed.append((x, z, p.radius_m * scale))
 
         if boulder:
             name, scale = _pick(rng, ROCK_GROUP_CENTRE)
+            if is_large:
+                scale = float(rng.uniform(*ROCK_GROUP_LARGE_CENTRE_SCALE))
             add(name, scale, float(cx), float(cz))
         else:
             placed.append((float(cx), float(cz), centre_radius_m))
-        wanted = int(rng.integers(ROCK_GROUP_MEMBERS_MIN, ROCK_GROUP_MEMBERS_MAX + 1))
+        wanted = int(rng.choice(len(counts), p=p_big if is_large else p_all))
         for _ in range(wanted):
             name, scale = _pick(rng, ROCK_GROUP_MEMBERS)
             r = STONE_PREFABS[name].radius_m * scale
             for _ in range(ROCK_GROUP_TRIES):
                 ang = rng.uniform(0.0, 2.0 * math.pi)
-                dist = rng.uniform(ROCK_GROUP_RADIUS_MIN_M, ROCK_GROUP_RADIUS_MAX_M)
+                dist = float(np.interp(rng.uniform(0.0, 1.0), q, radii))
                 x, z = cx + dist * math.cos(ang), cz + dist * math.sin(ang)
                 if all(math.hypot(x - px, z - pz)
                        >= max(STONE_MIN_SPACING_M, ROCK_GROUP_MEMBER_GAP_SHARE * (r + pr))
@@ -761,17 +816,40 @@ def build_groups(centres: np.ndarray, with_boulder: np.ndarray, seed: int,
                     add(name, scale, float(x), float(z))
                     break
     if not out["x"]:
-        return empty_stones()
-    return Stones(
-        np.array(out["prefab"], dtype=object), np.array(out["cls"], dtype=np.uint8),
-        *(np.array(out[f], dtype=np.float64) for f in _FIELDS[2:]),
-    )
+        stones = empty_stones()
+    else:
+        stones = Stones(
+            np.array(out["prefab"], dtype=object), np.array(out["cls"], dtype=np.uint8),
+            *(np.array(out[f], dtype=np.float64) for f in _FIELDS[2:]),
+        )
+    if with_index:
+        return stones, np.array(index, dtype=np.int64)
+    return stones
+
+
+def trim_whole_groups(index: np.ndarray, n_groups: int, room: int,
+                      seed: int) -> np.ndarray:
+    """``keep``, a mask of the groups (by centre index) to keep so that at
+    most ``room`` stones are left: whole groups, dropped in a seeded random
+    order, never by position (a cut by tile order would always fall on the
+    map's south edge and could split a group)."""
+    room = max(0, int(room))
+    sizes = np.bincount(np.asarray(index, dtype=np.int64), minlength=n_groups)
+    keep = np.ones(n_groups, dtype=bool)
+    if sizes.sum() <= room:
+        return keep
+    order = np.random.default_rng([seed & 0xFFFFFFFF, _GROUP, 7]).permutation(n_groups)
+    fits = np.cumsum(sizes[order]) <= room
+    keep[:] = False
+    keep[order[fits]] = True
+    return keep
 
 
 def inside_terrain(stones: Stones, width_m: float, depth_m: float,
                    inset_m: float) -> tuple[Stones, int]:
     """``(kept, dropped)``: the stones at least ``inset_m`` inside the
-    terrain. A group's stones reach up to ROCK_GROUP_RADIUS_MAX_M from a
+    terrain. A group's stones reach up to the largest radius of
+    ROCK_GROUP_RADIUS_QUANTILES from a
     centre that is itself only kept inside."""
     if not len(stones):
         return stones, 0
