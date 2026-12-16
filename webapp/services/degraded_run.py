@@ -125,6 +125,12 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "The OpenStreetMap query for masts, towers and boulders failed, so "
         "none were placed. Regenerate to try again.",
     ),
+    "sites_unavailable": (
+        "Golf courses, car parks and sports grounds could not be downloaded — regenerate",
+        "The OpenStreetMap query for golf course parts, car parks and sports "
+        "pitches failed, so they are painted as the land around them. "
+        "Regenerate to try again.",
+    ),
     "places_unavailable": (
         "Place names could not be downloaded — regenerate",
         "The OpenStreetMap query for named places failed, so the map shows "
@@ -297,7 +303,7 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
 FEATURE_CATEGORIES = (
     "roads", "buildings", "water", "forests", "land_use",
     "trees", "railways", "power", "barriers", "aeroways", "landmarks",
-    "places",
+    "places", "sites",
 )
 
 
@@ -355,6 +361,8 @@ CATEGORY_TOGGLE = {
     "landmarks": "landmarks",
     # #490: place names have no toggle; always requested.
     "places": "places",
+    # #565: golf course parts, car parks and pitches feed the surface masks.
+    "sites": "surface_masks",
 }
 
 
