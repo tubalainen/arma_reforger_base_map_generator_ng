@@ -64,6 +64,9 @@ BUILDING_SIZE_CLASS_TAGS = {
     # #397: Lantmäteriet's outbuildings, farm buildings and other small
     # structures on Swedish maps.
     "Building_Outbuilding": "`outbuilding` (Sweden: Lantmäteriet outbuildings)",
+    # Plan 5 C (#572): tagged military buildings and those inside a base.
+    "Building_Military": "`military` / `barracks` (and buildings inside a military area)",
+    "Building_Bunker": "`bunker`",
 }
 
 
@@ -2478,6 +2481,8 @@ OSM `building=<type>` tags are mapped to verified stock Reforger prefabs:
 | `barn`                   | {self._barn_cell()} |
 | `farm_auxiliary` / `shed` | `Shed_01` |
 | {BUILDING_SIZE_CLASS_TAGS["Building_Outbuilding"]} | by size: {building_size_class_cell("Building_Outbuilding", self.object_pack_key)} |
+| {BUILDING_SIZE_CLASS_TAGS["Building_Military"]} | by size: {building_size_class_cell("Building_Military", self.object_pack_key)} |
+| {BUILDING_SIZE_CLASS_TAGS["Building_Bunker"]} | by size: {building_size_class_cell("Building_Bunker", self.object_pack_key)} |
 | {BUILDING_SIZE_CLASS_TAGS["Building_Generic"]} | by size: {building_size_class_cell("Building_Generic", self.object_pack_key)} |
 
 In Sweden the type comes from the building's purpose in Lantmäteriet's register

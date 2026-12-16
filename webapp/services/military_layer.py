@@ -153,7 +153,7 @@ class MilitaryLayer:
             return None
         lines = [
             "// Military layer: the gate and guard post where the main road enters a",
-            "// military area, bunkers and firing-range posts from OpenStreetMap",
+            "// military area, bunkers and firing-range buildings from OpenStreetMap",
             "// (landuse=military, military=bunker|range), as base-game prefabs",
             "// (services/military.py, config/military.py, plan 5 C). The fences",
             "// round the areas are in barriers.layer.",
