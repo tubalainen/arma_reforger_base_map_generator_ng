@@ -48,7 +48,7 @@ from config.barriers import BARRIER_OPENING_VALUES, BARRIER_WAY_VALUES
 from config.railways import RAILWAY_VALUES
 from config.landmarks import (
     AEROWAY_AREA_VALUES, AEROWAY_WAY_VALUES, LANDMARK_AEROWAY_VALUES, LANDMARK_MAN_MADE_VALUES, LANDMARK_NATURAL_VALUES,
-    LANDMARK_HIGHWAY_NODE_VALUES, LANDMARK_HISTORIC_VALUES,
+    LANDMARK_BUS_PLATFORM_VALUE, LANDMARK_HIGHWAY_NODE_VALUES, LANDMARK_HISTORIC_VALUES,
 )
 from config.place_names import (
     OSM_LANDUSE_KINDS as _PLACE_LANDUSE_KINDS,
@@ -243,6 +243,7 @@ CATEGORY_SELECTORS: dict[str, list[str]] = {
         f'node["historic"~"^({_LANDMARK_HISTORIC_VALUES})$"];',
         f'way["historic"~"^({_LANDMARK_HISTORIC_VALUES})$"];',
         f'node["highway"~"^({_LANDMARK_HIGHWAY_NODE_VALUES})$"];',
+        f'node["public_transport"="{LANDMARK_BUS_PLATFORM_VALUE}"]["bus"="yes"];',
     ],
     # #490: named places for the map's labels (services.place_names). Only
     # named elements; the water and wood areas are in the water and forest
@@ -364,6 +365,9 @@ def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
 
     if category == "landmarks":
         if elem_type == "node" and tags.get("highway", "") in _LANDMARK_HIGHWAY_NODE_SET:
+            return True
+        if (elem_type == "node" and tags.get("public_transport", "") == LANDMARK_BUS_PLATFORM_VALUE
+                and tags.get("bus", "") == "yes"):
             return True
         return elem_type in ("node", "way") and (
             tags.get("man_made", "") in _LANDMARK_MAN_MADE_SET
@@ -1598,10 +1602,12 @@ def _process_landmark_elements(elements: list) -> list:
                 "highway": tags.get("highway", ""),
                 "historic": tags.get("historic", ""),
                 "shelter": tags.get("shelter", ""),
+                "public_transport": tags.get("public_transport", ""),
+                "bus": tags.get("bus", ""),
                 "diameter_m": diameter,
                 "kind": (tags.get("man_made") or tags.get("natural") or tags.get("aeroway")
                          or tags.get("historic") or tags.get("highway")
-                         or tags.get("amenity", "")),
+                         or tags.get("amenity") or tags.get("public_transport", "")),
             },
         })
     return features

@@ -19,7 +19,8 @@ from config.landmarks import (
     BUS_SHED_EDGE_GAP_M,
     BUS_SHED_MAX_DROP_M,
     BUS_SHEDS,
-    BUS_SHELTER_UNTAGGED_SHARE,
+    BUS_PLATFORM_SAME_STOP_M,
+    BUS_SHELTER_TAGS,
     BUS_SIGN,
     BUS_SIGN_ALONG_M,
     BUS_SIGN_EDGE_GAP_M,
@@ -33,6 +34,7 @@ from config.landmarks import (
     LANDMARK_FACE_ROAD_REACH_M,
     LANDMARK_HEIGHT_DEFAULT,
     LANDMARK_HEIGHT_LADDERS,
+    LANDMARK_BUS_PLATFORM_VALUE,
     LANDMARK_HIGHWAY_NODE_VALUES,
     LANDMARK_HISTORIC_VALUES,
     LANDMARK_MAN_MADE_KIND,
@@ -117,7 +119,7 @@ def _landmark_kind(props: dict) -> tuple[Optional[str], str]:
     man_made = props.get("man_made") or ""
     # #567: these stand where a building may be mapped too; whether the
     # building or the object is kept is decided by claim_buildings.
-    if (props.get("highway") or "") in LANDMARK_HIGHWAY_NODE_VALUES:
+    if (props.get("highway") or "") in LANDMARK_HIGHWAY_NODE_VALUES or is_bus_platform(props):
         if (props.get("osm_type") or "node") != "node":
             return None, "bus_stop_way"
         return "bus_stop", ""
@@ -177,15 +179,18 @@ def _by_diameter(table, diameter) -> Optional[str]:
 
 
 def wants_shelter(props: dict, osm_id: int) -> bool:
-    """#567: does a bus stop get a shed? ``shelter=yes`` yes (and
-    ``separate``: there is one, mapped as its own object), ``shelter=no``
-    no; untagged, at Everon's share, by the OSM id."""
-    tag = (props.get("shelter") or "").strip().lower()
-    if tag in ("yes", "separate"):
-        return True
-    if tag == "no":
-        return False
-    return ((int(osm_id) * 2654435761) % 1000) / 1000.0 < BUS_SHELTER_UNTAGGED_SHARE
+    """#567: does a bus stop get a shed? Only ``shelter=yes`` (or
+    ``separate``: there is one, mapped as its own object); ``shelter=no``
+    and an untagged stop get the sign alone (owner decision)."""
+    return (props.get("shelter") or "").strip().lower() in BUS_SHELTER_TAGS
+
+
+def is_bus_platform(props: dict) -> bool:
+    """#567: a stop mapped as ``public_transport=platform`` + ``bus=yes``
+    with no ``highway=bus_stop``."""
+    return ((props.get("public_transport") or "") == LANDMARK_BUS_PLATFORM_VALUE
+            and (props.get("bus") or "") == "yes"
+            and (props.get("highway") or "") not in LANDMARK_HIGHWAY_NODE_VALUES)
 
 
 def landmark_prefab(kind: str, props: dict, osm_id: int) -> str:
@@ -241,6 +246,7 @@ def plan_landmarks(
         stats[key] = stats.get(key, 0) + 1
 
     spots: list[LandmarkSpot] = []
+    platforms: list[LandmarkSpot] = []      # #567: stops mapped only as a platform
     features = (collection or {}).get("features") or []
     if not features or transformer is None:
         return spots, stats
@@ -262,12 +268,18 @@ def plan_landmarks(
             continue
         osm_id = int(props.get("osm_id") or 0)
         prefab = landmark_prefab(kind, props, osm_id)
-        spots.append(LandmarkSpot(
+        spot = LandmarkSpot(
             kind=kind, prefab=prefab, osm_id=osm_id,
             osm_type=props.get("osm_type") or "node", x=x, z=z,
             yaw=_yaw(osm_id), name=props.get("name") or "",
             shelter=prefab in BUS_SHEDS,
-        ))
+        )
+        (platforms if kind == "bus_stop" and is_bus_platform(props) else spots).append(spot)
+    # #567: a platform beside a highway=bus_stop node is that stop mapped twice.
+    stops = [(s.x, s.z) for s in spots if s.kind == "bus_stop"]
+    reach2 = BUS_PLATFORM_SAME_STOP_M ** 2
+    spots += [p for p in platforms
+              if all((p.x - x) ** 2 + (p.z - z) ** 2 > reach2 for x, z in stops)]
     return spots, stats
 
 

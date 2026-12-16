@@ -1857,9 +1857,10 @@ with one of Bohemia's `PG_PowerLine_*` generators
         from config.landmarks import POINT_OBJECT_PREFABS
         if set(placed) & POINT_OBJECT_PREFABS:
             lines.append(
-                "* Bus stops (`highway=bus_stop`) are a `BusShed_E_01` beside the road, "
-                "its open side to the road, with a `SignBusStop_01`, or the sign alone "
-                "(`shelter=no`, no room, or a ditch). Water towers, lighthouses and "
+                "* Bus stops (`highway=bus_stop`, or a `public_transport=platform` node "
+                "with `bus=yes`) are a `SignBusStop_01` beside the road; one tagged "
+                "`shelter=yes` also gets a `BusShed_E_01`, its open side to the road, "
+                "unless it has no room or the ground falls away. Water towers, lighthouses and "
                 "chimneys are chosen by their mapped `height`, silos and tanks by the size "
                 "of their outline; one mapped as a building is that prefab, not a house. "
                 "Wayside crosses and shrines face the nearest road; wells "

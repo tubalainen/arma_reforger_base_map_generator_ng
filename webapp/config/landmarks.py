@@ -56,6 +56,9 @@ LANDMARK_HISTORIC_VALUES: tuple[str, ...] = ("wayside_cross", "wayside_shrine")
 # #567: bus stops. Nodes only: a stop is a point beside the road (a
 # highway=bus_stop way is an old platform drawing, left out).
 LANDMARK_HIGHWAY_NODE_VALUES: tuple[str, ...] = ("bus_stop",)
+# ... and public_transport=platform nodes tagged bus=yes (PTv2 stops with no
+# highway=bus_stop).
+LANDMARK_BUS_PLATFORM_VALUE: str = "platform"
 # Forest decoration phase 3: natural=spring, a forest spring (Spring_01).
 LANDMARK_NATURAL_VALUES: tuple[str, ...] = ("stone", "spring")
 
@@ -432,9 +435,16 @@ LANDMARK_ROADSIDE_KINDS: tuple[str, ...] = (
 # road edge; a sign 0-3 m outside it.
 BUS_SHEDS: tuple[str, ...] = ("BusShed_E_01_blue", "BusShed_E_01_green")
 BUS_SIGN: str = "SignBusStop_01"
-# A stop tagged neither shelter=yes nor shelter=no gets a shed when its OSM
-# id says so, at Everon's share, 26 of 44 (the same map on every run).
-BUS_SHELTER_UNTAGGED_SHARE = 26 / 44
+# Owner decision 2026-12-16: "Otaggade hållplatser får skylt, inte kur." A
+# stop gets a shed only when tagged shelter=yes (or shelter=separate: there
+# is one, mapped as its own object); shelter=no and untagged stops get the
+# sign alone.
+BUS_SHELTER_TAGS: tuple[str, ...] = ("yes", "separate")
+# A stop mapped only as public_transport=platform + bus=yes (no
+# highway=bus_stop; Visby has 55) is a bus stop too. One within this
+# distance of a highway=bus_stop node is the same stop, mapped twice, and
+# is dropped.
+BUS_PLATFORM_SAME_STOP_M = 25.0
 # With a shed, the sign stands beside it as at Everon (21 of 26).
 BUS_SIGN_WITH_SHED = True
 # The stop belongs to the nearest road as built within this reach of the

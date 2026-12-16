@@ -18,7 +18,6 @@ from shapely.geometry import LineString, Point, box
 from config.landmarks import (
     BUS_SHED_EDGE_GAP_M,
     BUS_SHEDS,
-    BUS_SHELTER_UNTAGGED_SHARE,
     BUS_SIGN,
     BUS_SIGN_EDGE_GAP_M,
     LANDMARK_CROSSES,
@@ -258,8 +257,10 @@ def test_shelter_tag_and_the_untagged_share():
     assert wants_shelter({"shelter": "yes"}, 1) is True
     assert wants_shelter({"shelter": "separate"}, 1) is True
     assert wants_shelter({"shelter": "no"}, 1) is False
-    share = sum(wants_shelter({}, i) for i in range(1, 5001)) / 5000
-    assert share == pytest.approx(BUS_SHELTER_UNTAGGED_SHARE, abs=0.03)
+    # Owner decision 2026-12-16: untagged stops get the sign, not a shed.
+    assert not any(wants_shelter({}, i) for i in range(1, 5001))
+    assert not wants_shelter({"shelter": ""}, 7) and not wants_shelter({"shelter": "unknown"}, 7)
+    assert landmark_prefab("bus_stop", {}, 5) == BUS_SIGN
     assert landmark_prefab("bus_stop", {"shelter": "no"}, 5) == BUS_SIGN
     assert landmark_prefab("bus_stop", {"shelter": "yes"}, 5) in BUS_SHEDS
 
@@ -641,8 +642,54 @@ def test_the_guide_speaks_of_bus_stops_only_where_there_are_some(tmp_path):
     guide = TestReported()._guide
     masts = guide(tmp_path, {"aeroways": {}, "placed": {"TransmitterTower_01_small": 4}, "left_out": {}})
     assert "4 `TransmitterTower_01_small`" in masts
-    assert "Bus stops (`highway=bus_stop`)" not in masts
+    assert "Bus stops (`highway=bus_stop`" not in masts
     stops = guide(tmp_path, {"aeroways": {}, "left_out": {"bus_shed_no_room": 1},
                              "placed": {"BusShed_E_01_blue": 2, "SignBusStop_01": 3}})
     assert "2 `BusShed_E_01_blue`, 3 `SignBusStop_01`" in stops
-    assert "Bus stops (`highway=bus_stop`)" in stops and "1 (bus shed no room)" in stops
+    assert "Bus stops (`highway=bus_stop`" in stops and "1 (bus shed no room)" in stops
+
+
+# ---------------------------------------------------------------------------
+# Stops mapped only as a platform (public_transport=platform + bus=yes)
+# ---------------------------------------------------------------------------
+
+PLATFORM = {"public_transport": "platform", "bus": "yes"}
+
+
+def test_a_bus_platform_node_has_a_selector_and_a_classifier_row():
+    text = " ".join(CATEGORY_SELECTORS["landmarks"])
+    assert 'node["public_transport"="platform"]["bus"="yes"]' in text
+    assert 'way["public_transport"' not in text
+    assert _matches_category("landmarks", "node", PLATFORM)
+    assert not _matches_category("landmarks", "way", PLATFORM)
+    assert not _matches_category("landmarks", "node", {"public_transport": "platform"})
+    assert not _matches_category("landmarks", "node", {"public_transport": "platform", "tram": "yes"})
+    assert not _matches_category("landmarks", "node", {"public_transport": "stop_position", "bus": "yes"})
+
+
+def test_a_bus_platform_keeps_its_tags_and_is_a_stop():
+    stop, = _process_landmark_elements([_node(9, **PLATFORM, shelter="yes")])
+    p = stop["properties"]
+    assert (p["public_transport"], p["bus"], p["shelter"], p["kind"]) == ("platform", "yes", "yes", "platform")
+    assert landmark_kind({**p, "osm_type": "node"})[0] == "bus_stop"
+    assert landmark_kind({**p, "osm_type": "way"})[0] is None
+    assert landmark_kind({"public_transport": "platform", "osm_type": "node"})[0] is None
+
+
+def test_a_platform_beside_a_bus_stop_node_is_the_same_stop(transformer):
+    spots, stats = plan_landmarks(_fc(
+        _point(transformer, 300, 500, osm_id=1, highway="bus_stop"),
+        # The same stop drawn twice: a platform 12 m away.
+        _point(transformer, 312, 500, osm_id=2, **PLATFORM),
+        # A node tagged both is one stop.
+        _point(transformer, 600, 500, osm_id=3, highway="bus_stop", **PLATFORM),
+        # A stop mapped only as a platform, with a shelter.
+        _point(transformer, 300, 800, osm_id=4, **PLATFORM, shelter="yes"),
+        # Untagged platform: the sign.
+        _point(transformer, 800, 800, osm_id=5, **PLATFORM),
+    ), transformer, SIZE)
+    stops = {s.osm_id: s for s in spots if s.kind == "bus_stop"}
+    assert sorted(stops) == [1, 3, 4, 5]
+    assert stops[4].prefab in BUS_SHEDS and stops[4].shelter
+    assert stops[5].prefab == BUS_SIGN and stops[1].prefab == BUS_SIGN
+    assert stats == {}
