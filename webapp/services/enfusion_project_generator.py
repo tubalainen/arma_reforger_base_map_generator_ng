@@ -121,6 +121,7 @@ from config.lakes import (
     LAKE_RING_BUFFER_M,
     validate_lake_prefab,
 )
+from services.closed_spline import untangle_closed_ring
 from services.entity_naming import EntityNamer, expected_surface, terrain_entity_name
 from services.forest_decor_planting import ForestDecorPlanting
 from services.shrub_line_planting import ShrubLinePlanting
@@ -6025,6 +6026,16 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             simplified = self._ensure_simple_ring(simplified)
             if simplified is None or len(simplified) < 3:
                 continue
+            if naming_kind == "Forest":
+                # #555: the in-game map fills a forest from the curve
+                # Enfusion draws through its outline (closing point
+                # included). Where that curve crosses itself a wedge of
+                # forest can drop out of the map raster, so no forest
+                # outline may cross itself as drawn.
+                simplified = untangle_closed_ring(
+                    simplified, MAX_SPLINE_POINTS_NATURAL,
+                    name=f"{entity_prefix}_{index + len(entities)}",
+                )
             piece_child = child_prefab
             if naming_kind == "Lake" and child_prefab:
                 # #492: the spline lies flat at the level the heightmap
