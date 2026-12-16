@@ -1506,6 +1506,13 @@ def generate_surface_masks(
     lawn_float = _yard_float("lawn")
     yard_asphalt_float = _yard_float("asphalt")
     yard_dirt_float = _yard_float("dirt")
+    # #549: the gravel bed under a building and round its walls, full weight
+    # on its cells with no fade: it is a narrow strip by design, and the lawn
+    # starts where it ends.
+    bed_binary = _rasterize_polygons(yards.get("bed"), bounds, w, h)
+    bed_float = bed_binary.astype(np.float32)
+    # The lawn's fade does not reach into the bed it is cut round.
+    lawn_float[bed_binary] = 0.0
 
     # =========================================================================
     # Step 3: Compute soft-edge float masks [0.0, 1.0]
@@ -1711,7 +1718,7 @@ def generate_surface_masks(
         rock_float, forest_float, pine_float, asphalt_float, gravel_float,
         crop_float, dirt_float, sand_float, water_edge_float,
         heath_float, fell_float, meadow_float, wetland_float, row_crop_float,
-        lawn_float, yard_asphalt_float, yard_dirt_float,
+        lawn_float, yard_asphalt_float, yard_dirt_float, bed_float,
     ):
         cover[water_mask_bool] = 0
 
@@ -1724,6 +1731,12 @@ def generate_surface_masks(
     yard_dirt_float *= 1.0 - np.maximum(asphalt_float, gravel_float)
     asphalt_float = np.maximum(asphalt_float, yard_asphalt_float)
     dirt_float = np.maximum(dirt_float, yard_dirt_float)
+    # #549: the gravel bed joins the gravel the same way. An asphalt or dirt
+    # road, or a neighbour's paved or dirt yard, keeps its own ground through
+    # it; over everything else (the lawn, the land cover) it wins as a road
+    # does, below.
+    bed_float *= 1.0 - np.maximum(asphalt_float, dirt_float)
+    gravel_float = np.maximum(gravel_float, bed_float)
 
     # Roads win their own footprint (#271). Land cover is cleared under a road
     # in proportion to the road's weight there, before the normalisation
@@ -2184,7 +2197,7 @@ def generate_surface_masks(
         "crop_stage": crop_stage,
         # #428: how many lawns and yards were painted, by surface.
         "yards": {kind: len((yards.get(kind) or {}).get("features") or [])
-                  for kind in ("lawn", "asphalt", "dirt")},
+                  for kind in ("lawn", "asphalt", "dirt", "bed")},
         "block_saturation": {
             "violations": saturation_final["violations"],
             "total_blocks": saturation_final["total_blocks"],

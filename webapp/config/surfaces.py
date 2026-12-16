@@ -183,6 +183,17 @@ YARD_SURFACES: dict[str, tuple[str, float]] = {
 # YARD_EDGE_M beyond.
 YARD_EDGE_M = 2.0
 
+# #549 (owner 2026-12-16): a gravel bed under every building and
+# BUILDING_BED_M round its walls, as round a slab foundation, so no grass
+# stands against a wall or comes up through a floor. Painted into the gravel
+# mask: Pebbles_01, the one base-game gravel with no clutter at all (its
+# .emat has no ClutterConfig; Pebbles_02 has a clutter set). The lawn
+# (#428) starts outside the bed. A building with an asphalt or dirt yard
+# keeps its yard: that ground is bare already. The masks are drawn with every
+# cell an outline touches, so on a 2 m mask the strip is one or two cells:
+# every cell a wall crosses is gravel.
+BUILDING_BED_M = 0.75
+
 
 # ---------------------------------------------------------------------------
 # #449: grass varied by place. Owner, 2026-12-13, from the census of Everon's
