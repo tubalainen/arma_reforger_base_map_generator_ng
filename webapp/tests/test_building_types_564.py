@@ -517,3 +517,15 @@ def test_a_police_station_is_always_the_police_villa(pack):
         assert _model(placed[i]["enfusion_prefab"]) == "Villa_E_2I01_Police"
     assert placed[5]["prefab_category"] == "Building_Generic"
     assert "Building_Police" not in B.BUILDING_SMALL_PUBLIC_CATEGORIES
+
+
+@pytest.mark.parametrize("kind", ["police", "courthouse", "library", "community_centre",
+                                  "post_office", "clinic", "doctors"])
+def test_town_public_services_light_a_street(kind):
+    from config.street_lights import LIT_BUILDING_TYPES
+    assert kind in LIT_BUILDING_TYPES
+
+
+def test_a_prison_lights_no_street():
+    from config.street_lights import LIT_BUILDING_TYPES
+    assert "prison" not in LIT_BUILDING_TYPES
