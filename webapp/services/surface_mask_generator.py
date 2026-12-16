@@ -35,8 +35,7 @@ from config.jordbruksverket import (
     field_type,
 )
 from config.surfaces import (
-    CROP_HEIGHT_TAG,
-    CROP_MEDIUM_WEIGHT,
+    CROP_EDGE_PX,
     CROP_STAGE_LAND_USE,
     GRASS_VARIETY_EXCLUDED,
     FIELD_MARGIN_FOREST_M,
@@ -1258,8 +1257,7 @@ def generate_surface_masks(
     # #450: each field stands or is cut (services.crop_stage). A cut field
     # is retyped in the copies rasterised here, and paints the row_crop
     # surface (stubble); the features themselves keep their types.
-    # #481: a medium field is tagged in the copy and paints its standing
-    # wheat at CROP_MEDIUM_WEIGHT; a tall one at full weight.
+    # #481/#543: a standing field paints its wheat at full weight.
     staged_land_use, lu_counts = staged(
         land_use, {t: CROP_CUT_TYPE for t in CROP_STAGE_LAND_USE},
     )
@@ -1270,14 +1268,8 @@ def generate_surface_masks(
     crop_stage = {k: lu_counts[k] + sjv_counts[k] for k in lu_counts}
     if any(crop_stage.values()):
         logger.info(
-            f"Crop fields: {crop_stage['tall']} tall, {crop_stage['medium']} medium, "
-            f"{crop_stage['cut']} cut"
+            f"Crop fields: {crop_stage['tall']} tall, {crop_stage['cut']} cut"
         )
-    medium_binary = _rasterize_polygons(
-        staged_land_use, bounds, w, h, filter_tags={CROP_HEIGHT_TAG: ["medium"]},
-    ) | _rasterize_polygons(
-        staged_fields, bounds, w, h, filter_tags={CROP_HEIGHT_TAG: ["medium"]},
-    )
     farmland_binary = _rasterize_polygons(
         staged_land_use, bounds, w, h,
         filter_tags={"type": land_cover_types_for("crop")},
@@ -1608,19 +1600,16 @@ def generate_surface_masks(
         every field was a 70/30 blend with grass, and the engine draws a
         surface's procedural plants (cp_wheat_01) in proportion to its layer
         weight: the wheat stood short and sparse where Everon's, at full
-        weight, stands tall. The soft edge is soft_edge_mask's job. A medium
-        field (owner, 2026-12-14) is painted at CROP_MEDIUM_WEIGHT.
+        weight, stands tall. The soft edge is soft_edge_mask's job, over
+        CROP_EDGE_PX (#543: was 8 px, a 16 m strip of thin wheat).
         """
-        crop = soft_edge_mask(farmland_binary, transition_px=8)
-        if medium_binary.any():
-            crop *= np.where(medium_binary, CROP_MEDIUM_WEIGHT, 1.0).astype(crop.dtype)
-        return crop
+        return soft_edge_mask(farmland_binary, transition_px=CROP_EDGE_PX)
 
     def _compute_row_crop():
         """Row crops, vegetables, orchards, energy wood (#394 C2): as crop."""
         if not row_crop_binary.any():
             return np.zeros((h, w), dtype=np.float32)
-        return soft_edge_mask(row_crop_binary, transition_px=8)
+        return soft_edge_mask(row_crop_binary, transition_px=CROP_EDGE_PX)
 
     def _compute_dirt():
         """Dirt roads and paths only (farmland is now classified as crop)."""
@@ -1811,7 +1800,9 @@ def generate_surface_masks(
     # #449: the open grass varied by place (services.grass_variety). Each is a
     # share of the base grass handed to another grass surface, so the masks
     # still sum to one: dry south-facing hillsides to the fell surface, then
-    # tall-grass patches to the meadow surface. Neither reaches the grass that
+    # tall-grass patches to the meadow surface. Ley and meadow parcels go to
+    # the fell surface too (#543: MountainGrass_01, the tallest base-game
+    # grass; it was the meadow surface, Grass_03). None reaches the grass that
     # is grass on purpose (built-up land, parks, pasture...) nor an airfield.
     variety = {"dry_slope_px": 0, "tall_field_px": 0, "patch_px": 0}
     kept_short = _rasterize_polygons(
@@ -1844,7 +1835,7 @@ def generate_surface_masks(
     if dry.any() or patches.any() or tall_field.any():
         dry_room, field_room, patch_room = _room_in_blocks(present, [
             (grass_float * dry, fell_float),
-            (grass_float * (1.0 - dry) * tall_field, meadow_float),
+            (grass_float * (1.0 - dry) * tall_field, fell_float),
             (grass_float * (1.0 - dry) * patches, meadow_float),
         ])
         dry *= dry_room
@@ -1859,7 +1850,7 @@ def generate_surface_masks(
     grass_float = grass_float - take
     variety["dry_slope_px"] = int((take >= 0.5).sum())
     take = grass_float * tall_field
-    meadow_float = meadow_float + take
+    fell_float = fell_float + take
     grass_float = grass_float - take
     variety["tall_field_px"] = int((take >= 0.5).sum())
     take = grass_float * patches

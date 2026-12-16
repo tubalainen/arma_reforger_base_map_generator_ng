@@ -218,7 +218,7 @@ def land_cover(tmp_path_factory):
 
 
 @pytest.mark.parametrize("cell, surface", [
-    (0, "meadow"), (1, "rock"), (2, "rock"), (3, "sand"), (4, "fell"),
+    (0, "fell"), (1, "rock"), (2, "rock"), (3, "sand"), (4, "fell"),  # 0: meadow, #543
     (5, "grass"), (6, "rock"), (7, "heath"),
 ])
 def test_land_cover_paints_its_surface(land_cover, cell, surface):

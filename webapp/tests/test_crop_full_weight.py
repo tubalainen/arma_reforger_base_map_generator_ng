@@ -22,7 +22,6 @@ WEBAPP_DIR = Path(__file__).parent.parent
 if str(WEBAPP_DIR) not in sys.path:
     sys.path.insert(0, str(WEBAPP_DIR))
 
-from config.surfaces import CROP_MEDIUM_WEIGHT  # noqa: E402
 from services.crop_stage import stage  # noqa: E402
 from services.surface_mask_generator import generate_surface_masks  # noqa: E402
 
@@ -99,7 +98,7 @@ def _stage(i):
 
 def test_every_tall_or_cut_field_interior_is_full_weight(runs):
     m, _ = runs
-    full = [f for i, f in enumerate(FIELDS[:-1]) if _stage(i) != "medium"]
+    full = FIELDS[:-1]
     assert len(full) >= 4
     for f in full:
         win = _inner(f)
@@ -110,13 +109,14 @@ def test_every_tall_or_cut_field_interior_is_full_weight(runs):
         assert (m["grass"][win] + m["meadow"][win]).max() == 0
 
 
-def test_a_medium_field_is_at_the_medium_weight_not_the_old_one(runs):
+def test_no_field_is_drawn_below_full_weight(runs):
+    """#543: #481's medium stage (0.85) is gone; a standing field is never a
+    blend with grass inside."""
     m, _ = runs
-    medium = [f for i, f in enumerate(FIELDS[:-1]) if _stage(i) == "medium"]
-    assert medium, "the fixture needs a medium field"
-    for f in medium:
-        field = m["crop"][_inner(f)]
-        assert abs(int(field.min()) - round(255 * CROP_MEDIUM_WEIGHT)) <= 1
+    standing = [f for i, f in enumerate(FIELDS[:-1]) if _stage(i) == "tall"]
+    assert standing, "the fixture needs a standing field"
+    for f in standing:
+        assert m["crop"][_inner(f)].min() == 255
 
 
 def test_each_field_is_one_surface_and_both_occur(runs):
