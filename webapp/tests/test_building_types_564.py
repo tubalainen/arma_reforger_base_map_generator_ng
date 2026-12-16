@@ -449,8 +449,10 @@ def test_clinics_go_where_hospitals_go():
 
 
 def test_military_buildings_are_left_to_their_own_track():
+    # #564 does not map them; plan 5 C (#572) does, to its own categories,
+    # never to a #564 civic, church or service category.
     for kind in ("military", "barracks", "bunker"):
-        assert kind not in B.BUILDING_TYPE_CATEGORY
+        assert B.BUILDING_TYPE_CATEGORY.get(kind) in ("Building_Military", "Building_Bunker")
 
 
 # --- large Swedish business buildings -------------------------------------------

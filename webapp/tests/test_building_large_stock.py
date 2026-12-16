@@ -166,8 +166,12 @@ class TestOnlyGenericBuildings:
     def test_large_stock_tops_only_the_generic_ladder(self):
         # #397: Lantmäteriet's outbuildings top their ladder with the same
         # large stock; a tagged house, barn or church still does not get it.
+        # #564 the service stock; plan 5 C (#572): military buildings top theirs
+        # with their own stock.
         assert set(BUILDING_LARGE_STOCK) == {"Building_Generic", "Building_Outbuilding",
-                                             "Building_Service"}           # #564
+                                             "Building_Service", "Building_Military"}
+        assert not set(BUILDING_LARGE_STOCK["Building_Military"]) & set(
+            BUILDING_LARGE_STOCK["Building_Generic"])
 
     def test_a_large_church_is_the_large_church_not_the_large_stock(self):
         # #564: the church ladder tops out at Church_01, never a cowshed.

@@ -67,6 +67,9 @@ BUILDING_SIZE_CLASS_TAGS = {
     # #564: the church ladder and the technical buildings.
     "Building_Church": "`church` / `chapel` / `cathedral`",
     "Building_Service": "`service` / `transformer_tower`",
+    # Plan 5 C (#572): tagged military buildings and those inside a base.
+    "Building_Military": "`military` / `barracks` (and buildings inside a military area)",
+    "Building_Bunker": "`bunker`",
 }
 
 
@@ -1209,7 +1212,7 @@ Bohemia moved the files and kept the GUIDs, so both spellings resolve.)
    Bridges, tunnels, roads at the water's edge and the ground under
    buildings are left as they are. A wider prefab than the suggested
    one reaches past the levelled strip.
-{self._ditch_note()}{self._stream_crossing_note()}{self._bridge_note()}{self._railways_section()}{self._powerlines_section()}{self._barriers_section()}{self._landmarks_section()}{self._place_names_section()}{self._stones_section()}{self._forest_furniture_section()}{self._lights_section()}
+{self._ditch_note()}{self._stream_crossing_note()}{self._bridge_note()}{self._railways_section()}{self._powerlines_section()}{self._barriers_section()}{self._landmarks_section()}{self._military_section()}{self._place_names_section()}{self._stones_section()}{self._forest_furniture_section()}{self._lights_section()}
 ### Step 5.2: {step}
 
 {self._road_build_steps()}
@@ -1908,6 +1911,54 @@ with one of Bohemia's `PG_PowerLine_*` generators
         return ("\n### Step 5.1e: Airfields, masts, bus stops and other landmarks (base game)\n\n"
                 + "\n".join(lines) + "\n")
 
+    def _military_section(self) -> str:
+        """Plan 5 C: the military areas' fences, gates, guard posts, bunkers
+        and firing-range buildings. Empty on a map without a military area."""
+        block = self.metadata.get("military") or {}
+        if not block:
+            return ""
+        if block.get("failed"):
+            return (
+                "\n### Step 5.1k: Military areas (not placed)\n\n"
+                "OpenStreetMap maps military areas here, but planning their fences and gates "
+                "failed; the map is otherwise complete.\n"
+            )
+        placed = block.get("placed") or {}
+        if not block.get("bases") and not placed:
+            return ""
+        lines = []
+        if block.get("bases"):
+            fams = ", ".join(f"`{k}`" for k in sorted(block.get("fence_families") or {}))
+            lines.append(
+                f"* **{block['bases']}** military area(s) (`landuse=military`): "
+                f"{block.get('fenced', 0)} enclosed by {block.get('fence_runs', 0)} fence or wall "
+                f"line(s) in `barriers.layer`" + (f" ({fams})" if fams else "")
+                + ", with an opening where each road goes in. Where OpenStreetMap already "
+                "maps a fence or wall along an edge, that edge is left to it.")
+            if block.get("too_large_to_fence"):
+                lines.append(
+                    f"* {block['too_large_to_fence']} area(s) are too large to fence (a garrison "
+                    "or training ground): only the gate and guard post are placed.")
+            lines.append(
+                "* A bar gate (`BarGate_01`) stands across the main road just inside each "
+                "area, with a guard box (`GuardBox_01`) beside it, off the carriageway; a road "
+                "wider than the gate gets none. Buildings inside an area become military "
+                "buildings by size (`ShedMilitary_E_01`, `GuardHouse_01`/`_02`, "
+                "`ClubMilitary_E_01`, `Barracks_01`, `Barracks_E_02`, `Cafeteria_E_01`, "
+                "`GarageMilitary_E_01`); a church, school or the airfield's own buildings "
+                "keep theirs.")
+        if placed:
+            detail = ", ".join(f"{n} `{name}`" for name, n in sorted(placed.items()))
+            lines.append(f"* `military.layer` holds {detail}. The trees keep off them.")
+        skipped = block.get("skipped") or {}
+        if skipped:
+            lines.append("* Left out: " + ", ".join(
+                f"{n} ({why.replace('_', ' ')})" for why, n in sorted(skipped.items())) + ".")
+        lines.append(
+            "* Training areas, danger areas and military airfields are left as the other "
+            "layers make them.")
+        return "\n### Step 5.1k: Military areas (base game)\n\n" + "\n".join(lines) + "\n"
+
     def _place_names_section(self) -> str:
         """#490: the place names on the in-game map. Empty when none."""
         block = self.metadata.get("place_names") or {}
@@ -2482,6 +2533,8 @@ OSM `building=<type>` tags are mapped to verified stock Reforger prefabs:
 | {BUILDING_SIZE_CLASS_TAGS["Building_Outbuilding"]} | by size: {building_size_class_cell("Building_Outbuilding", self.object_pack_key)} |
 | {BUILDING_SIZE_CLASS_TAGS["Building_Service"]} | by size: {building_size_class_cell("Building_Service", self.object_pack_key)} |
 | `roof` / `carport`       | not placed: a roof on posts has no prefab of its size |
+| {BUILDING_SIZE_CLASS_TAGS["Building_Military"]} | by size: {building_size_class_cell("Building_Military", self.object_pack_key)} |
+| {BUILDING_SIZE_CLASS_TAGS["Building_Bunker"]} | by size: {building_size_class_cell("Building_Bunker", self.object_pack_key)} |
 | {BUILDING_SIZE_CLASS_TAGS["Building_Generic"]} | by size: {building_size_class_cell("Building_Generic", self.object_pack_key)} |
 
 In Sweden the type comes from the building's purpose in Lantmäteriet's register
