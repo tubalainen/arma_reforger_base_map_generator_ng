@@ -235,6 +235,8 @@ def test_by_height(kind, height, prefab):
     ("silo", {"height": "8"}, "Silo_01"),
     ("silo", {}, "Silo_02"),
     ("storage_tank", {"diameter_m": 6.0}, "FuelTank_01_grey"),
+    ("storage_tank", {"diameter_m": 12.4}, "FuelTank_01_grey"),
+    ("storage_tank", {"diameter_m": 17.2}, "FuelTank_03_grey"),
     ("storage_tank", {"diameter_m": 25.0}, "FuelTank_03_grey"),
     ("storage_tank", {}, "FuelTank_01_grey"),
 ])
@@ -254,6 +256,7 @@ def test_crosses_shrines_and_wells():
 
 def test_shelter_tag_and_the_untagged_share():
     assert wants_shelter({"shelter": "yes"}, 1) is True
+    assert wants_shelter({"shelter": "separate"}, 1) is True
     assert wants_shelter({"shelter": "no"}, 1) is False
     share = sum(wants_shelter({}, i) for i in range(1, 5001)) / 5000
     assert share == pytest.approx(BUS_SHELTER_UNTAGGED_SHARE, abs=0.03)
@@ -382,6 +385,28 @@ def test_no_road_no_stop():
     assert _place([_stop(300, 503, BUS_SIGN)], roads=[path]) == ([], {"bus_stop_no_road": 1})
     deck = StopRoad(ROAD.line, 3.0, "secondary", bridge=True)
     assert _place([_stop(300, 508, BUS_SIGN)], roads=[deck]) == ([], {"bus_stop_on_bridge": 1})
+
+
+def test_a_stop_stands_on_its_sidewalk_and_platform_not_a_cycleway():
+    def way(highway, z):
+        return StopRoad(LineString([(0.0, z), (1000.0, z)]), 1.0, highway)
+
+    # A sidewalk 1 m outside the edge, where shed and sign stand.
+    for highway in ("footway", "platform", "pedestrian", "path"):
+        notes: dict = {}
+        placed, stats = _place([_stop(300, 508, "BusShed_E_01_blue")],
+                               roads=[ROAD, way(highway, 505.0)], notes=notes)
+        assert notes == {"bus_shed": 1, "bus_sign": 1}, highway
+    placed, stats = _place([_stop(300, 508, "BusShed_E_01_blue")],
+                           roads=[ROAD, way("cycleway", 505.0)])
+    assert placed == [] and stats == {"bus_shed_no_room": 1, "bus_stop_no_room": 1}
+
+
+def test_a_sign_is_a_pole_with_no_margin():
+    # A fence 0.4 m behind the sign's box: room for the pole, not a shed.
+    fence = box(0, 500 + 3.0 + BUS_SIGN_EDGE_GAP_M + 0.6 + 0.4, 1000, 520)
+    (sign,), stats = _place([_stop(300, 508, "BusShed_E_01_blue")], ground=[fence])
+    assert sign.prefab == BUS_SIGN and stats == {"bus_shed_no_room": 1}
 
 
 def test_no_room_at_all_no_stop():

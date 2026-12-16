@@ -366,8 +366,11 @@ LANDMARK_SILO_02_COLOURS: tuple[str, ...] = (
 # A silo with no outline: Silo_01 when its `height` tag is at most this,
 # else (and untagged) Silo_02, the tall farm silo.
 LANDMARK_SILO_TALL_M = 10.0
+# FuelTank_03 only where the outline is nearly as wide as it (17.5 m less
+# 2 m): a 12-15 m tank in a depot row (Visby) given the big tank reached its
+# neighbour and was left out, and its claimed outline stood empty.
 LANDMARK_TANK_BY_DIAMETER_M: tuple[tuple[float, str], ...] = (
-    (10.0, "FuelTank_01_grey"),            # 5.2 x 4.6 m, 8.5 m tall
+    (15.5, "FuelTank_01_grey"),            # 5.2 x 4.6 m, 8.5 m tall
     (float("inf"), "FuelTank_03_grey"),    # 16.0 x 17.5 m, 10.5 m tall
 )
 # A tank with no outline.
@@ -448,6 +451,10 @@ BUS_STOP_NO_ROAD: tuple[str, ...] = (
     "footway", "path", "cycleway", "bridleway", "steps", "pedestrian", "track",
     "corridor", "platform",
 )
+# Ways a shed or sign may stand on: the sidewalk and the platform, where a
+# town's stop stands (Visby: 16 of 74 stops had no room before, by their
+# mapped platforms and footways). Cycleways and tracks stay clear.
+BUS_STOP_STANDS_ON: tuple[str, ...] = ("footway", "pedestrian", "platform", "path")
 # Which way they turn: the yaw added to the bearing from the object to the
 # road. Everon: 0 for the sheds (their +Z points at the road), 180 for the
 # signs (18 of 31 by a road of 4 m or more; 13 the other way).

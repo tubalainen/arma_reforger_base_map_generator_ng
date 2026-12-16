@@ -176,10 +176,11 @@ def _by_diameter(table, diameter) -> Optional[str]:
 
 
 def wants_shelter(props: dict, osm_id: int) -> bool:
-    """#567: does a bus stop get a shed? ``shelter=yes`` yes, ``shelter=no``
+    """#567: does a bus stop get a shed? ``shelter=yes`` yes (and
+    ``separate``: there is one, mapped as its own object), ``shelter=no``
     no; untagged, at Everon's share, by the OSM id."""
     tag = (props.get("shelter") or "").strip().lower()
-    if tag == "yes":
+    if tag in ("yes", "separate"):
         return True
     if tag == "no":
         return False
@@ -525,7 +526,11 @@ def place_by_roads(
         return list(spots)
     out = [s for s in spots if s.kind not in LANDMARK_ROADSIDE_KINDS]
     roads = [r for r in roads if r.line is not None and not r.line.is_empty and r.line.length > 0]
+    from config.landmarks import BUS_STOP_STANDS_ON
+
     taken = _Taken(ground, roads)
+    # A stop's shed and sign may stand on the sidewalk or the platform.
+    stop_taken = _Taken(ground, [r for r in roads if r.highway not in BUS_STOP_STANDS_ON])
     bus = [r for r in roads if r.highway not in BUS_STOP_NO_ROAD and not r.tunnel]
     bus_tree = STRtree([r.line for r in bus]) if bus else None
     road_tree = STRtree([r.line for r in roads]) if roads else None
@@ -533,13 +538,19 @@ def place_by_roads(
     def fits(spot: LandmarkSpot) -> bool:
         return not taken.hits(footprint(spot, LANDMARK_CLEARANCE_M))
 
+    def stop_fits(spot: LandmarkSpot) -> bool:
+        # The sign is a pole: no margin round it.
+        grow = 0.0 if spot.prefab == BUS_SIGN else LANDMARK_CLEARANCE_M
+        return not stop_taken.hits(footprint(spot, grow))
+
     def keep(spot: LandmarkSpot) -> None:
         taken.add(footprint(spot))
+        stop_taken.add(footprint(spot))
         out.append(spot)
 
     for spot in mine:
         if spot.kind == "bus_stop":
-            placed = _place_stop(spot, bus, bus_tree, fits, heights, stats, notes)
+            placed = _place_stop(spot, bus, bus_tree, stop_fits, heights, stats, notes)
             for s in placed:
                 keep(s)
             continue
