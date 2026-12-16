@@ -623,3 +623,26 @@ def test_garden_fences_keep_off_a_claimed_outline(tmp_path):
     after = plan("b", _fc(tank))
     assert after is not None and after.edges
     assert not any(e.line.intersects(square.buffer(1.4)) for e in after.edges)
+
+
+# ---------------------------------------------------------------------------
+# The setup guide
+# ---------------------------------------------------------------------------
+
+def test_the_point_object_set_is_the_measured_rows():
+    from config.landmarks import POINT_OBJECT_PREFABS
+
+    assert POINT_OBJECT_PREFABS == set(ROWS)
+
+
+def test_the_guide_speaks_of_bus_stops_only_where_there_are_some(tmp_path):
+    from tests.test_landmarks import TestReported
+
+    guide = TestReported()._guide
+    masts = guide(tmp_path, {"aeroways": {}, "placed": {"TransmitterTower_01_small": 4}, "left_out": {}})
+    assert "4 `TransmitterTower_01_small`" in masts
+    assert "Bus stops (`highway=bus_stop`)" not in masts
+    stops = guide(tmp_path, {"aeroways": {}, "left_out": {"bus_shed_no_room": 1},
+                             "placed": {"BusShed_E_01_blue": 2, "SignBusStop_01": 3}})
+    assert "2 `BusShed_E_01_blue`, 3 `SignBusStop_01`" in stops
+    assert "Bus stops (`highway=bus_stop`)" in stops and "1 (bus shed no room)" in stops

@@ -1854,6 +1854,8 @@ with one of Bohemia's `PG_PowerLine_*` generators
                 f"* `landmarks.layer` holds {detail}: masts and communication towers by "
                 "their mapped height, and boulders (`natural=stone`). They keep off "
                 "buildings, roads and water, and the trees keep off them.")
+        from config.landmarks import POINT_OBJECT_PREFABS
+        if set(placed) & POINT_OBJECT_PREFABS:
             lines.append(
                 "* Bus stops (`highway=bus_stop`) are a `BusShed_E_01` beside the road, "
                 "its open side to the road, with a `SignBusStop_01`, or the sign alone "

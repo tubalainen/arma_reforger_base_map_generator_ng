@@ -469,3 +469,13 @@ BUS_STOP_STANDS_ON: tuple[str, ...] = ("footway", "pedestrian", "platform", "pat
 # signs (18 of 31 by a road of 4 m or more; 13 the other way).
 BUS_SHED_YAW_FROM_ROAD_DEG = 0.0
 BUS_SIGN_YAW_FROM_ROAD_DEG = 180.0
+
+# Every prefab #567 may place: the setup guide speaks of bus stops and the
+# rest only on a map that has one.
+POINT_OBJECT_PREFABS: frozenset[str] = frozenset(
+    set(BUS_SHEDS) | {BUS_SIGN}
+    | {p for ladder in LANDMARK_HEIGHT_LADDERS.values() for p in ladder}
+    | {p for _, p in LANDMARK_TANK_BY_DIAMETER_M}
+    | {p for _, p in LANDMARK_SILO_BY_DIAMETER_M if p != "Silo_02"} | set(LANDMARK_SILO_02_COLOURS)
+    | set(LANDMARK_CROSSES) | set(LANDMARK_SHRINES) | set(LANDMARK_WELLS)
+)
