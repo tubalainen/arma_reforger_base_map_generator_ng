@@ -3,7 +3,7 @@
 Owner, 2026-12-13: tall-grass patches (the meadow surface, Grass_03) over
 about 30 % of the open base grass, sized like vanilla's (Everon's and
 Arland's Grass_02 patches are 0.2-2.3 ha, area-weighted p25-p75); meadow and
-ley parcels tall; pasture short; dry south-facing hillsides from 12 degrees
+ley parcels tall (the fell surface since #543); pasture short; dry south-facing hillsides from 12 degrees
 the fell surface (MountainGrass_01). Built-up land, parks, pasture and
 airfields keep the base grass.
 """
@@ -86,7 +86,7 @@ def _run(tmp_path, osm, elevation=None, **kw):
         output_dir=tmp_path, country_code="SE", heightmap_dimensions=(W, H), **kw,
     )
     masks = {}
-    for s in ("grass", "meadow", "fell", "lawn", "rock", "crop"):
+    for s in ("grass", "meadow", "fell", "lawn", "rock", "crop", "wetland"):
         p = tmp_path / f"surface_{s}.png"
         masks[s] = (np.asarray(Image.open(p), dtype=np.int32) if p.exists()
                     else np.zeros((H, W), dtype=np.int32))
@@ -164,8 +164,12 @@ def test_no_patch_on_water(scene):
 
 
 def test_a_ley_parcel_is_tall_grass(scene):
+    """#543: the tallest base-game grass, MountainGrass_01 (the fell
+    surface, 0.7 m), not Grass_03 (0.1-0.6 m), which next to the base grass
+    (0.05-0.45 m) could not be told apart."""
     _, m = scene
-    assert _box(m["meadow"], LEY).min() == 255
+    assert _box(m["fell"], LEY).min() == 255
+    assert _box(m["meadow"], LEY).max() == 0
 
 
 def test_a_pasture_parcel_is_not(scene):
@@ -183,12 +187,9 @@ def test_the_same_input_gives_the_same_map(scene, tmp_path):
 def test_turned_off_there_are_no_patches(tmp_path):
     result, m = _run(tmp_path, _scene(), grass_variety=False)
     assert result["grass_variety"]["patch_px"] == 0
-    # The ley parcel is meadow by its source, not by the noise.
-    assert _box(m["meadow"], LEY).min() == 255
-    meadow = m["meadow"].copy()
-    c0, r0, c1, r1 = LEY
-    meadow[r0 - 8:r1 + 8, c0 - 8:c1 + 8] = 0
-    assert meadow.max() == 0
+    # The ley parcel is tall grass by its source, not by the noise.
+    assert _box(m["fell"], LEY).min() == 255
+    assert m["meadow"].max() == 0
 
 
 def test_the_noise_is_anchored_to_the_ground():
@@ -312,13 +313,20 @@ def test_a_ley_parcel_gives_way_in_a_full_block(tmp_path):
     tall above and below the band."""
     r0 = 19 * 32
     strips = [_rect(0, r0 + 2 + 7 * i, W, r0 + 6 + 7 * i, {"type": t})
-              for i, t in enumerate(("bare_rock", "beach", "heath", "fell"))]
-    # (No farmland strip: a parcel claims the field under it.)
+              for i, t in enumerate(("bare_rock", "beach", "heath"))]
+    bog = _rect(0, r0 + 23, W, r0 + 27, {"water_type": "wetland", "wetland": "bog"})
+    # (No farmland strip: a parcel claims the field under it. No fell strip:
+    # since #543 the ley parcel paints the fell surface, so a fell strip
+    # would make room for it. No forest strip: a parcel clears the forest
+    # under it, which makes room too. A bog stays under the parcel.)
     ley = _rect(450, r0 - 150, 560, r0 + 180, {"type": "sjv_parcel_grass", "crop_group": "ley"})
-    result, m = _run(tmp_path, _osm(land_use=_fc(strips), fields=_fc([ley])), grass_variety=False)
-    assert m["meadow"][r0 - 130:r0 - 20, 470:540].min() == 255
-    assert m["meadow"][r0 + 60:r0 + 160, 470:540].min() == 255
-    assert m["meadow"][r0:r0 + 32].max() == 0
+    osm = _osm(land_use=_fc(strips), water=_fc([bog]), fields=_fc([ley]))
+    result, m = _run(tmp_path, osm, grass_variety=False)
+    # Presence: the band holds the bog under the parcel too.
+    assert m["wetland"][r0 + 24, 470:540].min() > 0
+    assert m["fell"][r0 - 130:r0 - 20, 470:540].min() == 255
+    assert m["fell"][r0 + 60:r0 + 160, 470:540].min() == 255
+    assert m["fell"][r0:r0 + 32].max() == 0
     assert result["block_saturation"]["violations_before_merge"] == 0
 
 
@@ -341,8 +349,9 @@ def test_the_road_zone_stays_short_grass(tmp_path):
     assert half >= 3
     zone = slice(row - half + 1, row + half)
     assert m["meadow"][zone].max() == 0
+    assert m["fell"][zone].max() == 0
     # The control: the ley parcel is tall just beyond the zone, and patches
     # still cover open grass elsewhere along the road.
-    assert m["meadow"][row + half + 10, 470:530].min() == 255
+    assert m["fell"][row + half + 10, 470:530].min() == 255
     assert (m["meadow"][row - 60:row - 20] > 128).any()
     assert result["grass_variety"]["patch_px"] > 0

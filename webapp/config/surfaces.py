@@ -18,8 +18,8 @@ SURFACE_CLASSES: dict[str, dict] = {
     # #391
     "wetland":      {"color":  90, "description": "Wetland: bog, marsh, mire"},
     "heath":        {"color": 110, "description": "Heath / heather"},
-    "fell":         {"color": 120, "description": "Fell: open ground above the forest"},
-    "meadow":       {"color": 105, "description": "Meadow, ley and tall-grass patches: taller grass than the base"},
+    "fell":         {"color": 120, "description": "Fell, dry hillsides, meadows and hay fields (MountainGrass_01, the tallest grass)"},
+    "meadow":       {"color": 105, "description": "Tall-grass patches (Grass_03): taller grass than the base"},
     # #428
     "lawn":         {"color": 95, "description": "Lawn round the houses"},
 }
@@ -34,7 +34,7 @@ SURFACE_CLASSES: dict[str, dict] = {
 # the Overpass selectors and the Lantmäteriet tables and fails on a type that
 # is in neither, so a newly fetched type cannot fall through to grass unseen.
 #
-# Materials (owner, 2026-12-12): wetland Grass_03, meadow Grass_03 (#449; was Grass_02), fell and
+# Materials (owner, 2026-12-12): wetland Grass_03, meadow MountainGrass_01 (#543; Grass_03 in #449), fell and
 # Kalfjäll MountainGrass_01, heath Heather_01; the sea coast gets a sand ring
 # wider than a lake's. Vanilla has no mud or mire surface.
 # ---------------------------------------------------------------------------
@@ -50,7 +50,9 @@ LAND_COVER_SURFACES: dict[str, str] = {
     "scrub": "forest_floor",
     "heath": "heath",
     "fell": "fell",
-    "meadow": "meadow",
+    # #543: a mapped meadow (slåtteräng) is the tallest base-game grass,
+    # MountainGrass_01 (0.7 m), like ley and meadow parcels.
+    "meadow": "fell",
     # Bare ground. Lantmäteriet's Glaciär arrives as bare_rock: vanilla has
     # no snow or ice surface.
     "bare_rock": "rock",
@@ -192,9 +194,10 @@ YARD_EDGE_M = 2.0
 # * patches of tall grass (the meadow surface, Grass_03) over
 #   GRASS_PATCH_SHARE of the open base grass, placed by seeded noise in
 #   metres so the same input gives the same map;
-# * meadow, slåtteräng and ley paint the meadow surface too (pasture, the
-#   grazed grass, keeps the base): TALL_GRASS_CROP_GROUPS in
-#   config.jordbruksverket;
+# * meadow, slåtteräng and ley paint the fell surface (MountainGrass_01,
+#   0.7 m, the tallest base-game grass; #543, was the meadow surface), so a
+#   hay field stands clearly above the grazed grass. Pasture keeps the base:
+#   TALL_GRASS_CROP_GROUPS in config.jordbruksverket;
 # * dry sunny hillsides, open grass facing south on slopes from
 #   DRY_SLOPE_DEG up, paint the fell surface (MountainGrass_01, 0.7 m dry
 #   grass with flowers). Rock takes over from 25 degrees as before.
@@ -245,14 +248,18 @@ CROP_CUT_SHARE = 0.30
 CROP_STAGE_SEED = "crop-stage-450"
 # #481: a field paints its surface at full weight, and the engine draws the
 # wheat in proportion to the weight (captured: 0.7 short and sparse, 1.0 tall
-# like Everon). Owner, 2026-12-14: standing wheat is tall on 50 % of the
-# fields and medium on 20 %, cut stubble stays on 30 %. A medium field paints
-# Crop_Field_01 at CROP_MEDIUM_WEIGHT, grass taking the rest. The same draw
-# as the cut choice decides it, so the cut fields are the ones #450 chose.
-CROP_MEDIUM_SHARE = 0.20
-CROP_MEDIUM_WEIGHT = 0.85
-# The property a staged copy carries on a medium field.
-CROP_HEIGHT_TAG = "crop_height"
+# like Everon). #543 (owner, 2026-12-16: "a varied landscape that looks
+# realistic"): every standing field is tall, at full weight. The medium stage
+# of 2026-12-14 (weight 0.85) is gone: next to a tall field it could not be
+# told apart, and it kept a fifth of the wheat below Everon's. Cut stubble
+# stays on CROP_CUT_SHARE of the fields, the same fields as before.
+#
+# A field's edge fades over CROP_EDGE_PX (2 m px) into the grass round it.
+# It was 8 px, 16 m: the outer strip of every field had thin, low wheat, and
+# only 48 % of ESOK3's wheat texels were at full weight against Everon's 97 %
+# (#543, measured from the game's tiles). The field margin (#430) still puts
+# the grass strip between a field and a forest or a road.
+CROP_EDGE_PX = 3
 # The land-use types a field's stage applies to: the fields, not a farmyard,
 # allotments or an orchard.
 CROP_STAGE_LAND_USE: frozenset[str] = frozenset({"farmland"})

@@ -30,7 +30,9 @@ from services.surface_mask_generator import (  # noqa: E402
 SURFACES = ("grass", "forest_floor", "pine_floor", "asphalt", "gravel", "crop",
             "dirt", "rock", "sand", "water_edge",
             # #391
-            "wetland", "heath", "fell", "meadow",
+            "wetland", "heath", "fell",
+            # (No meadow: since #543 only #449's tall-grass patches paint it,
+            # and this fixture turns them off. A mapped meadow paints fell.)
             # #394 C2
             "row_crop",
             # #428
@@ -184,7 +186,9 @@ def generated(tmp_path_factory):
 def test_fixture_writes_every_mask_and_merges_nothing(generated):
     """Presence: no skipped mask and no block merge can take a share away."""
     result, stack = generated
-    assert result["skipped_surfaces"] == []
+    # Only the meadow surface is empty: #449's patches are off here and since
+    # #543 nothing else paints it.
+    assert result["skipped_surfaces"] == ["meadow"]
     assert result["block_saturation"]["violations"] == 0
     land = stack.sum(axis=-1) > 0
     shared = (stack > 0).sum(axis=-1) >= 2

@@ -77,9 +77,12 @@ def _fc(features):
 def test_generator_reports_the_limit_before_and_after(tmp_path):
     """Seven land covers in one 32 x 32 block: the result says how many
     blocks were over the limit before the merge and what was taken out."""
-    types = ("farmland", "meadow", "bare_rock", "beach", "fell")
-    land_use = [_rect(3 + 6 * i, 3, 7 + 6 * i, 29, {"type": t}) for i, t in enumerate(types)]
-    forests = [_rect(3, 40, 29, 60, {"type": "heath", "leaf_type": ""}),
+    # (No meadow strip: since #543 a mapped meadow paints the fell surface, so
+    # it would not add one. A pine strip takes its place.)
+    types = ("farmland", None, "bare_rock", "beach", "fell")
+    land_use = [_rect(3 + 6 * i, 3, 7 + 6 * i, 29, {"type": t}) for i, t in enumerate(types) if t]
+    forests = [_rect(9, 3, 13, 29, {"type": "forest", "leaf_type": "needleleaved"}),
+               _rect(3, 40, 29, 60, {"type": "heath", "leaf_type": ""}),
                _rect(33, 3, 60, 29, {"type": "forest", "leaf_type": "broadleaved"})]
     data = {"roads": _fc([]), "water": _fc([]), "forests": _fc(forests),
             "land_use": _fc(land_use), "buildings": _fc([])}
