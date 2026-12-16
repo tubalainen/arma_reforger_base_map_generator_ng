@@ -609,7 +609,7 @@ Import order is in `surface_assignments.json` (`surface_import_order`). Per Atla
 {self._vegetation_quick_line()}
 - `water.layer` — closed splines for lakes (`Lake_<name|quadrant>_NNN`), each flat at its water level with an `LG_Lake_01` Lake Generator; open splines for rivers (drag `R_RiverMedium_01.et` onto one by hand if you want river water).
 - `buildings.layer` — every building footprint (OpenStreetMap; in Sweden Lantmäteriet Byggnader) is **already placed** as a stock Reforger prefab (`House_Village_E_1I01`, `ChurchSmall_E_01`, etc.). Buildings whose centroid landed on an asphalt road have been dropped (L12 de-conflict). Override per-category in `webapp/config/buildings.py::KNOWN_BUILDING_PREFABS`.
-- `props.layer` — road signs from the SFP Objects pack on Swedish maps, where OSM marks a stop, a level crossing, a marked pedestrian crossing or a change of speed limit, and give-way triangles where a minor road meets a major one. Empty on other maps.{self._road_signs_note()}
+- `props.layer` — road signs from the SFP Objects pack on Swedish maps, where OSM marks a stop, a level crossing, a marked pedestrian crossing or a change of speed limit, and give-way triangles where a minor road meets a major one. No signs on other maps. On any map, the graves, headstones, sheds, vegetables and play equipment of the cemeteries, allotments and playgrounds (#566).{self._road_signs_note()}
 
 ### Files you'll actually touch
 
@@ -1493,6 +1493,22 @@ generated maps (2 494 and 280 roads):
             f"{g.get('fenced_plots', 0)} plots are fenced\n(in `barriers.layer`) and {g.get('hedged_plots', 0)} "
             "hedged, with a gate gap towards the road.\nThey are top-level trees in `vegetation.layer`; "
             "no generator rebuilds them."
+        )
+
+    def _land_use_site_sentence(self) -> str:
+        """#566: said only when a cemetery, allotment or playground got
+        something."""
+        from services.land_use_sites import sites_summary
+
+        placed = (self.metadata.get("land_use_sites") or {}).get("placed") or {}
+        summary = sites_summary(placed)
+        if not summary:
+            return ""
+        return (
+            f"\n\nThe map has {summary}. The graves, headstones, sheds and play\n"
+            "equipment are in `props.layer` with the cemeteries' trees and the plots'\n"
+            "vegetables; the walls and fences, with a gate towards the road, are in\n"
+            "`barriers.layer`."
         )
 
     def _vegetation_next_step(self) -> str:
@@ -2473,7 +2489,7 @@ Mapped tree rows and hedges are lines with a vanilla line generator
 (`PrefabGeneratorEntity`) and their plants inside it. Mapped single trees
 and orchard trees stand on their own; orchards are planted in rows and the
 ground under them stays painted as farmland. Bogs, fens, marshes, reed
-beds, wet meadows and salt marshes are kept free of trees.{self._forest_edge_sentence()}{self._garden_sentence()}
+beds, wet meadows and salt marshes are kept free of trees.{self._forest_edge_sentence()}{self._garden_sentence()}{self._land_use_site_sentence()}
 
 > The table lives in `webapp/config/forests.py`: `KNOWN_FOREST_PREFABS`
 > maps a forest type to a generator, and `FOREST_PREFAB_GUIDS` holds each
@@ -3011,7 +3027,7 @@ about 12 s. The number of insects did not change, only which kind appears where.
 | `Worlds/{self.map_name}_Layers/vegetation.layer` | {self._vegetation_file_note()} |
 | `Worlds/{self.map_name}_Layers/water.layer` | Placeholder for water entities |
 | `Worlds/{self.map_name}_Layers/buildings.layer` | OSM-detected building entities |
-| `Worlds/{self.map_name}_Layers/props.layer` | Road signs (Swedish maps with the SFP Objects pack) |
+| `Worlds/{self.map_name}_Layers/props.layer` | Road signs (Swedish maps with the SFP Objects pack), hay bales, and the graves, sheds, vegetables and play equipment of cemeteries, allotments and playgrounds |
 | `Worlds/{SCENARIO_WORLD_PREFIX}{self.map_name}.ent` | Game Master scenario: a sub-scene of the base world |
 | `Worlds/{SCENARIO_WORLD_PREFIX}{self.map_name}_Layers/default.layer` | Game mode, AI world (navmesh), perception manager, map |
 | `Missions/{self.map_name}.conf` | Mission header — names the scenario, so it is listed in the game |
