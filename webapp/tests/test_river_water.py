@@ -520,6 +520,31 @@ class TestSlopingRiverAreas:
         assert stretches == []
         assert plan["dry_km"]["unbanked"] > 0.15
 
+    def test_a_tributary_is_not_spread_across_the_main_river(self):
+        """A stream that ends at the main line inside the area: the area's
+        water is the main line's; the stream's part inside is dry
+        (joins_river), not a second sheet as wide as the river."""
+        from services.heightmap_generator import _rasterize_flowing_area_mask
+
+        main = _line("river", [[STREAM_X, 12.0], [STREAM_X, 228.0]])
+        trib = _line("stream", [[STREAM_X + 120.0, 150.0], [STREAM_X, 120.0]])
+        profiles: list = []
+        flat = np.full((H, W), np.nan)
+        carved, _ = carve_flowing_water(
+            _slope(), _fc(main, trib, self.AREA), BBOX, CELL,
+            profiles_out=profiles, flat_area_level_out=flat,
+        )
+        sloping = _rasterize_flowing_area_mask(_fc(self.AREA), W, H, BBOX)
+        stretches, plan = plan_river_water(
+            profiles, carved, SIZE, river_area_level=flat, sloping_area_mask=sloping,
+        )
+        assert any(st.water_type == "river" and st.widths for st in stretches)
+        for st in stretches:
+            if st.water_type == "stream":
+                assert st.widths is None
+                assert max(p[0] for p in st.points) > STREAM_X + self.HALF
+        assert plan["dry_km"]["joins_river"] > 0.02
+
     def test_the_layer_carries_a_width_on_every_point(self):
         _, stretches, _ = self._plan()
         gen = _gen(river_stretches=stretches)

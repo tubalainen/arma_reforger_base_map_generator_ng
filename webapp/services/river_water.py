@@ -72,7 +72,8 @@ _WIDTH_M = {"river": 15.0, "stream": 3.0, "canal": 8.0}
 
 # Why a sample is dry, in the order the checks run.
 DRY_REASONS = (
-    "standing_water", "crossing", "intermittent", "unbanked", "too_wide", "shallow", "spill",
+    "standing_water", "crossing", "intermittent", "joins_river", "unbanked", "too_wide",
+    "shallow", "spill",
 )
 
 
@@ -270,6 +271,50 @@ def _ease_steps(level: np.ndarray, along_m: np.ndarray) -> np.ndarray:
     return eased[::-1] if rising else eased
 
 
+def _tributaries_in_areas(profiles, sloping: np.ndarray, w: int, h: int) -> dict:
+    """{id(profile): mask of its samples inside a sloping river area it only
+    flows into}. Each area (a connected part of ``sloping``) belongs to the
+    line with the most samples in it. Another line's part inside it is a
+    tributary's when that part reaches one of the line's ends (it joins the
+    main line there) and is less than half of the line; a second channel
+    that runs through the area keeps its water."""
+    from scipy import ndimage
+
+    labels, count = ndimage.label(sloping)
+    if count == 0:
+        return {}
+    per_line = []
+    best: dict[int, tuple[int, int]] = {}
+    for k, prof in enumerate(profiles):
+        if prof.get("water_type", "") not in WET_WATER_TYPES:
+            continue
+        px = np.asarray(prof.get("px"), dtype=np.float64)
+        if px.ndim != 2 or len(px) < 2:
+            continue
+        rc = np.rint(np.clip(px[:, 1], 0.0, h - 1.0)).astype(np.intp)
+        cc = np.rint(np.clip(px[:, 0], 0.0, w - 1.0)).astype(np.intp)
+        lab = labels[rc, cc]
+        per_line.append((k, prof, lab))
+        ids, counts = np.unique(lab[lab > 0], return_counts=True)
+        for i, c in zip(ids.tolist(), counts.tolist()):
+            if c > best.get(i, (-1, -1))[1]:
+                best[i] = (k, c)
+    out = {}
+    for k, prof, lab in per_line:
+        n = len(lab)
+        mask = np.zeros(n, dtype=bool)
+        for i in np.unique(lab[lab > 0]).tolist():
+            if best[i][0] == k:
+                continue
+            part = lab == i
+            touches_end = bool(part[0] or part[-1])
+            if touches_end and part.sum() < 0.5 * n:
+                mask |= part
+        if mask.any():
+            out[id(prof)] = mask
+    return out
+
+
 def _limit_rate(values: np.ndarray, seg: np.ndarray, rate: float) -> np.ndarray:
     """``values`` moved toward 0 where needed so that it changes by at most
     ``rate`` per metre along the run and is 0 just outside both of its ends
@@ -423,6 +468,11 @@ def plan_river_water(
         # The area and its bank ramp: a bank search that leaves it has found
         # no ground to hold the water.
         sloping_reach = ndimage.binary_dilation(sloping, iterations=_BANK_PX + 2)
+    # Which line a sloping area belongs to, and which lines only flow into
+    # one (a tributary ends at the main line, inside the area): the area's
+    # water is its own line's, spread bank to bank, and a tributary widened
+    # across it as well would lay a second sheet of water over the first.
+    joins = _tributaries_in_areas(profiles, sloping, w, h) if sloping is not None else {}
 
     crossings = [
         (float(c["x"]), float(c["z"]), float(c.get("road_half_m") or 0.0) + RIVER_CROSSING_CLEAR_M)
@@ -488,6 +538,8 @@ def plan_river_water(
             sloping[rc, cc] & ~dry_standing if sloping is not None
             else np.zeros(n, dtype=bool)
         )
+        dry_joins = in_area & joins.get(id(prof), np.zeros(n, dtype=bool))
+        in_area &= ~dry_joins
         dry_unbanked = np.zeros(n, dtype=bool)
         dry_too_wide = np.zeros(n, dtype=bool)
         if in_area.any():
@@ -587,7 +639,7 @@ def plan_river_water(
         # Across a river area the banks are where the water's edge was found.
         dry_spill = ~contained & ~in_area
 
-        hard = dry_standing | dry_crossing | intermittent
+        hard = dry_standing | dry_crossing | intermittent | dry_joins
         soft = (dry_unbanked | dry_too_wide | dry_shallow | dry_spill) & ~hard
         wet = ~(hard | soft)
         mean_step = float(np.mean(step)) if len(step) else 1.0
@@ -599,6 +651,7 @@ def plan_river_water(
             ("standing_water", dry_standing),
             ("crossing", dry_crossing & ~dry_standing),
             ("intermittent", intermittent & ~dry_standing & ~dry_crossing),
+            ("joins_river", dry_joins & ~dry_standing & ~dry_crossing & ~intermittent),
             ("unbanked", dry_unbanked & ~hard & ~wet),
             ("too_wide", dry_too_wide & ~hard & ~wet),
             ("shallow", dry_shallow & ~dry_unbanked & ~dry_too_wide & ~hard & ~wet),
