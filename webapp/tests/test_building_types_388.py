@@ -264,6 +264,10 @@ class TestRealChurchesAndShopsUppsala:
                 continue
             w, d = B.BUILDING_PREFAB_FOOTPRINT_M[B.KNOWN_BUILDING_PREFABS[category]]
             small = 0 < b["footprint_bbox_m2"] < 0.5 * w * d
-            assert b["prefab_category"] == ("Building_Generic" if small else category), b
+            # #564 (owner 2026-12-16): a shop over twice the box is a hall.
+            large = (b["building_type"] in B.LARGE_SHOP_TYPES
+                     and b["footprint_bbox_m2"] > 2.0 * w * d)
+            expected = "Building_Generic" if small else "Building_Hall" if large else category
+            assert b["prefab_category"] == expected, b
             checked += 1
         assert checked >= 3

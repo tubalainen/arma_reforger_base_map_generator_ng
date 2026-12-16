@@ -121,6 +121,8 @@ LIT_BUILDING_TYPES: frozenset = DWELLING_TYPES | frozenset({
     # #564: types that now have their own row; a cabin, a hut or an
     # allotment house does not light a road.
     "cathedral", "supermarket", "kiosk", "train_station",
+    "police", "courthouse", "library", "community_centre", "post_office",
+    "clinic", "doctors",
 })
 # A residential or living street is a street with housing: two such
 # buildings within the window light it. The other classes need

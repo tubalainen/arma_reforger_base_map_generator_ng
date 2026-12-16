@@ -145,7 +145,7 @@ def test_animal_houses_climb_the_outbuilding_ladder(btype):
 # --- the measured rows --------------------------------------------------------------
 
 FIXTURES = pathlib.Path(__file__).parent / "fixtures"
-CONTROLS = ("House_Village_E_1I01", "House_Town_E_2I01.et", "ChurchSmall_E_01")
+CONTROLS = ("House_Village_E_1I01", "House_Town_E_2I01.et", "ChurchSmall_E_01", "Villa_E_2I01.et")
 
 
 def _jsonl(name):
@@ -161,9 +161,9 @@ NEW = [p for p in ROWS if not any(c in p for c in CONTROLS)]
 
 
 def test_fixture_is_populated_and_the_controls_are_their_catalogued_rows():
-    assert len(NEW) == 9
+    assert len(NEW) == 10
     controls = [p for p in ROWS if p not in NEW]
-    assert len(controls) == 3
+    assert len(controls) == 4
     for path in controls:
         # Measured before #564; the probe gives back exactly their rows.
         row = ROWS[path]
@@ -407,3 +407,113 @@ def test_terrace_and_cabin_get_a_house_lawn():
     [k] = _extract(_feature("service", _box(3, 2.5)))["buildings"]
     assert _model(k["enfusion_prefab"]) == "TransformerSubstation_01"
     assert yard_of(k) is None
+
+
+# --- public services (owner, 2026-12-16) -------------------------------------------
+
+CIVIC_AMENITIES = ["prison", "courthouse", "library", "community_centre", "post_office",
+                   "clinic", "doctors"]
+
+
+def _way_feature(tags, ring, osm_id):
+    """An Overpass way through the real tag reader (osm_service)."""
+    from services.osm_service import _process_building_elements
+    nodes = [{"lat": lat, "lon": lon} for lon, lat in ring]
+    [f] = _process_building_elements([{"type": "way", "id": osm_id, "tags": tags,
+                                        "geometry": nodes}])
+    return f
+
+
+@pytest.mark.parametrize("amenity", CIVIC_AMENITIES)
+def test_a_public_service_on_building_yes_is_a_civic_building(amenity):
+    big = _way_feature({"building": "yes", "amenity": amenity}, _box(24, 18), 1)
+    hut = _way_feature({"building": "yes", "amenity": amenity}, _box(5, 4, x0=200), 2)
+    plain = _way_feature({"building": "yes"}, _box(24, 18, x0=400), 3)
+    spelt = _way_feature({"building": amenity}, _box(24, 18, x0=600), 4)
+    placed = {b["osm_id"]: b for b in _extract(big, hut, plain, spelt)["buildings"]}
+    assert set(placed) == {1, 2, 3, 4}                                   # presence
+    for i in (1, 4):
+        assert placed[i]["building_type"] == amenity
+        assert placed[i]["prefab_category"] == "Building_Civic"
+        assert _model(placed[i]["enfusion_prefab"]).startswith("MunicipalOffice_E_01")
+    # The #388 small-building rule still holds: a 20 m² hut is no office.
+    assert placed[2]["prefab_category"] == "Building_Generic"
+    # Control: the same box with no amenity stays generic.
+    assert placed[3]["building_type"] == "yes"
+    assert placed[3]["prefab_category"] == "Building_Generic"
+
+
+def test_clinics_go_where_hospitals_go():
+    for kind in ("clinic", "doctors"):
+        assert B.BUILDING_TYPE_CATEGORY[kind] == B.BUILDING_TYPE_CATEGORY["hospital"]
+
+
+def test_military_buildings_are_left_to_their_own_track():
+    for kind in ("military", "barracks", "bunker"):
+        assert kind not in B.BUILDING_TYPE_CATEGORY
+
+
+# --- large Swedish business buildings -------------------------------------------
+
+@pytest.mark.parametrize("pack", [None, PACK])
+def test_a_large_lm_business_building_is_a_hall_never_a_barn(pack):
+    sizes = [(35, 30), (60, 20), (80, 40), (120, 30), (50, 50)]          # all > 966 m²
+    feats = [_feature("commercial", _box(lo, sh, x0=300 * i), osm_id=i + 1, source="lantmateriet")
+             for i, (lo, sh) in enumerate(sizes)]
+    for f in feats:
+        f["properties"]["lm_purpose"] = "Verksamhet;"
+    placed = _extract(*feats, pack=pack)["buildings"]
+    assert len(placed) == len(sizes)                                     # presence
+    for b in placed:
+        assert b["prefab_category"] == "Building_Hall", b["footprint_box_m"]
+        assert b["enfusion_prefab"] in B.BUILDING_HALL_STOCK
+        assert "Barn" not in b["enfusion_prefab"] and "Hayloft" not in b["enfusion_prefab"]
+        assert "CowShed" not in b["enfusion_prefab"]
+    # Control: a large LM industrial building keeps the large stock (unchanged).
+    [ind] = _extract(_feature("industrial", _box(60, 20), source="lantmateriet"))["buildings"]
+    assert ind["prefab_category"] == "Building_Generic"
+
+
+@pytest.mark.parametrize("pack", [None, PACK])
+@pytest.mark.parametrize("tags", [{"building": "retail"}, {"building": "commercial"},
+                                  {"building": "supermarket"},
+                                  {"building": "yes", "shop": "supermarket"}])
+def test_a_large_osm_shop_is_a_hall_a_normal_one_the_shop(tags, pack):
+    big = _way_feature(tags, _box(45, 30), 1)                          # 1350 m² > 966
+    mid = _way_feature(tags, _box(25, 20, x0=300), 2)                  # 500 m²
+    placed = {b["osm_id"]: b for b in _extract(big, mid, pack=pack)["buildings"]}
+    assert set(placed) == {1, 2}                                       # presence
+    assert placed[1]["prefab_category"] == "Building_Hall"
+    assert placed[1]["enfusion_prefab"] in B.BUILDING_HALL_STOCK       # base game halls
+    assert placed[1]["enfusion_prefab"] not in B.BUILDING_PREFAB_ADDON
+    assert placed[2]["prefab_category"] == "Building_Commercial"
+    assert _model(placed[2]["enfusion_prefab"]) == "ShopModern_E_01"   # the pack keeps it too
+
+
+@pytest.mark.parametrize("btype", ["office", "hotel", "kiosk"])
+def test_a_large_office_or_hotel_is_not_a_hall(btype):
+    [b] = _extract(_feature(btype, _box(45, 30)))["buildings"]
+    assert b["prefab_category"] == "Building_Commercial"
+
+
+# --- police (owner, 2026-12-16: "Alltid polisvillan") --------------------------------
+
+@pytest.mark.parametrize("pack", [None, PACK])
+def test_a_police_station_is_always_the_police_villa(pack):
+    from config.lm_buildings import LM_ANDAMAL_BUILDING_TYPE
+    assert LM_ANDAMAL_BUILDING_TYPE["Samhällsfunktion;Polisstation"] == "police"
+    feats = [
+        _way_feature({"building": "yes", "amenity": "police"}, _box(5, 4), 1),        # 20 m²
+        _way_feature({"building": "yes", "amenity": "police"}, _box(16, 13, x0=200), 2),
+        _way_feature({"building": "police"}, _box(60, 40, x0=400), 3),             # 2400 m²
+        _feature("police", _box(12, 9, x0=600), osm_id=4, source="lantmateriet"),
+        _way_feature({"building": "yes"}, _box(16, 13, x0=800), 5),                  # control
+    ]
+    placed = {b["osm_id"]: b for b in _extract(*feats, pack=pack)["buildings"]}
+    assert set(placed) == {1, 2, 3, 4, 5}                                         # presence
+    for i in (1, 2, 3, 4):
+        assert placed[i]["building_type"] == "police"
+        assert placed[i]["prefab_category"] == "Building_Police"
+        assert _model(placed[i]["enfusion_prefab"]) == "Villa_E_2I01_Police"
+    assert placed[5]["prefab_category"] == "Building_Generic"
+    assert "Building_Police" not in B.BUILDING_SMALL_PUBLIC_CATEGORIES

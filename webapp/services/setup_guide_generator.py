@@ -2424,10 +2424,11 @@ OSM `building=<type>` tags are mapped to verified stock Reforger prefabs:
 | `apartments`             | `Villa_E_2I01` |
 | `terrace` / `semidetached_house` / `bungalow` / `cabin` / `hut` / `allotment_house` | the house ladder; a terrace longer than two houses is a row of them (below) |
 | {BUILDING_SIZE_CLASS_TAGS["Building_Church"]} | by size: {building_size_class_cell("Building_Church", self.object_pack_key)} |
-| `commercial` / `retail` / `office` / `supermarket` / `kiosk` / `hotel` | `ShopModern_E_01` |
+| `commercial` / `retail` / `office` / `supermarket` / `kiosk` / `hotel` | `ShopModern_E_01` (a large shop: a hall, below) |
 | `school` / `kindergarten` / `college` / `university` | `MunicipalOffice_E_01_school` (or `_school_v2`) |
-| `hospital` / `civic` / `public` / `government` / `townhall` / `train_station` | `MunicipalOffice_E_01` (or `_beige`) |
+| `hospital` / `civic` / `public` / `government` / `townhall` / `train_station` / `prison` / `courthouse` / `library` / `community_centre` / `post_office` / `clinic` / `doctors` | `MunicipalOffice_E_01` (or `_beige`) |
 | `fire_station`           | `FireStation_E_01` (or `_white`) |
+| `police` (Sweden: Lantmäteriet Polisstation) | `Villa_E_2I01_Police`, at any size |
 | `industrial` / `warehouse` | `Office_E_01` |
 | `garage` / `garages`     | `HouseAddon_Garage_E_01` |
 | `farm` (the farmhouse)   | {self._farmhouse_cell()} |
@@ -2441,11 +2442,16 @@ OSM `building=<type>` tags are mapped to verified stock Reforger prefabs:
 In Sweden the type comes from the building's purpose in Lantmäteriet's register
 (issue #397): a house, flats, a school, a shop, or an `outbuilding`; a business or
 industrial building far from the shop's or office's size takes the `yes` ladder.
+A shop over twice `ShopModern_E_01`'s size (`retail`, `commercial`,
+`supermarket` or a `shop=*` on `building=yes`; in Sweden a large business
+building) is a closed hall instead: `Gym_E_02`, the warehouse or
+`FactoryHall_E_01`, by shape (issue #564).
 Sizes are the building's oriented bounding box, matched against each prefab's
 measured footprint (issue #214). Only an untagged `building=yes` can become a
 shed: a small `house` or `residential` is far more often a cottage. A
 `building=yes` takes the use of an amenity drawn on the same outline (a school,
-a hospital, a fire station). A school, civic building, fire station or
+a hospital, a fire station, a police station, a library, a post office...). A
+police station is always the police villa, whatever its size. A school, civic building, fire station or
 shop under half its prefab's size is a kiosk or a shelter, not the
 building, and is sized like `building=yes` instead. A church is sized on its
 own ladder, from the wayside chapel (`Chapel_01`) to the large church

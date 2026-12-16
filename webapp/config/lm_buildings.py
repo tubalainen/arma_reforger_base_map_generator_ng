@@ -83,7 +83,7 @@ LM_ANDAMAL_BUILDING_TYPE: dict[str, str] = {
     "Samhällsfunktion;Vårdcentral": "hospital",
     "Samhällsfunktion;Brandstation": "fire_station",
     "Samhällsfunktion;Kommunhus": "townhall",
-    "Samhällsfunktion;Polisstation": "public",
+    "Samhällsfunktion;Polisstation": "police",          # #564
     "Samhällsfunktion;Kulturbyggnad": "public",
     "Samhällsfunktion;Djursjukhus": "public",
     "Samhällsfunktion;Ospecificerad": "public",

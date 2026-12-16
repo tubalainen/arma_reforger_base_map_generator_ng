@@ -1149,6 +1149,16 @@ _BUILDING_FROM_AMENITY = {
     "hospital": "hospital",
     "townhall": "townhall",
     "fire_station": "fire_station",
+    # #564 (owner, 2026-12-16): police stations and the public services
+    # that had no row; each type has its row in config.buildings.
+    "police": "police",
+    "prison": "prison",
+    "courthouse": "courthouse",
+    "library": "library",
+    "community_centre": "community_centre",
+    "post_office": "post_office",
+    "clinic": "clinic",
+    "doctors": "doctors",
 }
 
 # #413: ``building=yes`` drawn as a sports hall or a swimming bath. A

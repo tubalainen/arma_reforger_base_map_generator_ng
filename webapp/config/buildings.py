@@ -732,6 +732,8 @@ BUILDING_TYPE_CATEGORY["outbuilding"] = "Building_Outbuilding"
 LM_SIZE_FALLBACK_CATEGORIES = frozenset({"Building_Commercial", "Building_Industrial"})
 LM_SIZE_FALLBACK_SMALL_SHARE = 0.5
 LM_SIZE_FALLBACK_LARGE_SHARE = 2.0
+# The category a large one takes instead of Building_Generic (#564, below).
+LM_SIZE_FALLBACK_LARGE_CATEGORY: dict[str, str] = {}
 
 
 def lm_size_fallback(category: str, footprint_bbox_m2: float) -> str:
@@ -743,9 +745,10 @@ def lm_size_fallback(category: str, footprint_bbox_m2: float) -> str:
         return category
     width, depth = BUILDING_PREFAB_FOOTPRINT_M[KNOWN_BUILDING_PREFABS[category]]
     box = width * depth
-    if (footprint_bbox_m2 < LM_SIZE_FALLBACK_SMALL_SHARE * box
-            or footprint_bbox_m2 > LM_SIZE_FALLBACK_LARGE_SHARE * box):
+    if footprint_bbox_m2 < LM_SIZE_FALLBACK_SMALL_SHARE * box:
         return "Building_Generic"
+    if footprint_bbox_m2 > LM_SIZE_FALLBACK_LARGE_SHARE * box:
+        return LM_SIZE_FALLBACK_LARGE_CATEGORY.get(category, "Building_Generic")
     return category
 BUILDING_SIZE_CLASSES["Building_Outbuilding"] = (_SHED, _GARAGE, _BARN)
 BUILDING_LARGE_STOCK["Building_Outbuilding"] = BUILDING_LARGE_STOCK["Building_Generic"]
@@ -1286,6 +1289,17 @@ BUILDING_TYPE_CATEGORY.update({
     # the outbuilding ladder above (Building_Service, below).
     "service": "Building_Service",
     "transformer_tower": "Building_Service",
+    # Public services (owner, 2026-12-16), from building=* or from an
+    # amenity on building=yes (services.osm_service): the municipal office,
+    # as a civic building, and a clinic as a hospital is. Both keep the #388
+    # small-building rule, so a 20 m² hut tagged so is no municipal office.
+    "prison": "Building_Civic",
+    "courthouse": "Building_Civic",
+    "library": "Building_Civic",
+    "community_centre": "Building_Civic",
+    "post_office": "Building_Civic",
+    "clinic": "Building_Civic",
+    "doctors": "Building_Civic",
 })
 
 # Provenance of every row below, Tools and game 1.9.0.42: path and GUID from
@@ -1307,6 +1321,7 @@ _TRANSFORMER_KIOSK = (
     "Prefabs/Structures/Infrastructure/Power/"
     "TransformerSubstation_01/TransformerSubstation_01.et"
 )
+_POLICE_VILLA = "Prefabs/Structures/Houses/Villa/Villa_E_2I01/Villa_E_2I01_Police.et"
 _ROWS_564: dict[str, tuple[str, tuple[float, float], tuple[float, float], float, float]] = {
     # path: (GUID, (width X, depth Z), (box centre x, z), foundation, floor)
     _CHURCH.format("white"): ("40BE566C8F18D8B3", (20.0, 33.8), (1.86, 1.80), 6.00, 0.00),
@@ -1318,11 +1333,15 @@ _ROWS_564: dict[str, tuple[str, tuple[float, float], tuple[float, float], float,
     _CHAPEL.format("pink"): ("6C4146212E67FFD4", (4.7, 4.7), (0.01, -0.07), 1.38, 0.18),
     _TOWN_HOUSE_ORANGE: ("C50CF821412A2E0F", (12.4, 16.8), (0.04, -0.32), 5.45, 0.20),
     _TRANSFORMER_KIOSK: ("A54F6416C3A6A4D7", (4.1, 4.6), (0.11, 0.02), 3.00, 0.01),
+    # Measured in a second probe run (same tools, Villa_E_2I01 as its control,
+    # which came back with its catalogued row): the police villa is the villa
+    # with four more children (its signs), the same box to the centimetre.
+    _POLICE_VILLA: ("151CFDB2968ADB77", (15.3, 12.7), (-0.49, 1.40), 4.90, 0.00),
 }
 for _path, (_guid, _size, _centre, _foundation, _floor) in _ROWS_564.items():
     BUILDING_PREFAB_GUIDS[_path] = _guid
-    BUILDING_PREFAB_CLASS[_path] = "SCR_DestructibleBuildingEntity"  # measured, all nine
-    BUILDING_PREFAB_RELATIVE_Y[_path] = True                         # measured, all nine
+    BUILDING_PREFAB_CLASS[_path] = "SCR_DestructibleBuildingEntity"  # measured, all ten
+    BUILDING_PREFAB_RELATIVE_Y[_path] = True                         # measured, all ten
     BUILDING_PREFAB_FOOTPRINT_M[_path] = _size
     BUILDING_PREFAB_CENTRE_M[_path] = _centre
     BUILDING_PREFAB_FOUNDATION_M[_path] = _foundation
@@ -1352,6 +1371,47 @@ BUILDING_PREFAB_VARIANTS[_CHAPEL.format("white")] = (
     _CHAPEL.format("white"), _CHAPEL.format("white"),
     _CHAPEL.format("yellow"), _CHAPEL.format("pink"),
 )
+
+# --- Police stations ---------------------------------------------------------------
+# amenity=police on building=yes (services.osm_service), building=police and
+# Lantmäteriet's Polisstation. The owner chose 2026-12-16 "Alltid polisvillan"
+# (always the police villa): Villa_E_2I01_Police at any size, so a police
+# station is never under the #388 small-building rule and never the municipal
+# office. One prefab, no ladder.
+KNOWN_BUILDING_PREFABS["Building_Police"] = _POLICE_VILLA
+BUILDING_TYPE_CATEGORY["police"] = "Building_Police"
+
+# --- Large Swedish business buildings -------------------------------------------
+# A Lantmäteriet Verksamhet building over twice the shop's box (966 m²) took
+# the generic large stock (#397), which on a map with SFP Objects is led by
+# the red barn: a supermarket or a shopping hall came out as a barn, and in
+# the base game as a cowshed. It now takes the closed halls of #413 (sports
+# hall, warehouse, factory hall) by shape, which keeps the owner's "hall by
+# shape" of 2026-12-12 and drops the barns. Industri keeps the large stock.
+# (Found by the shop analysis, docs/plans/feature_mapping/SHOPS_ANALYSIS.md.)
+LM_SIZE_FALLBACK_LARGE_CATEGORY["Building_Commercial"] = "Building_Hall"
+
+# The owner extended this to OpenStreetMap shops on 2026-12-16 ("Ja, samma
+# regel": yes, the same rule; not "Bara stormarknader", supermarkets only,
+# nor "Nej, behåll butiken", keep the shop): building=retail, commercial or
+# supermarket, and building=yes with a shop=* tag (read as commercial), over
+# twice ShopModern_E_01's box is a closed hall by shape. Smaller ones keep the
+# shop. An office or a hotel is not a shop and keeps it at any size.
+LARGE_SHOP_TYPES: frozenset[str] = frozenset({"commercial", "retail", "supermarket"})
+
+
+def large_shop_fallback(category: str, building_type: str | None,
+                        footprint_bbox_m2: float) -> str:
+    """``Building_Hall`` for a shop over LM_SIZE_FALLBACK_LARGE_SHARE times the
+    shop prefab's box, else ``category`` unchanged (#564). An unknown size (0)
+    keeps the category."""
+    if (category != "Building_Commercial" or building_type not in LARGE_SHOP_TYPES
+            or not footprint_bbox_m2):
+        return category
+    width, depth = BUILDING_PREFAB_FOOTPRINT_M[KNOWN_BUILDING_PREFABS[category]]
+    if footprint_bbox_m2 > LM_SIZE_FALLBACK_LARGE_SHARE * width * depth:
+        return "Building_Hall"
+    return category
 
 # --- Technical buildings -----------------------------------------------------
 # building=service / transformer_tower: in Sweden mostly a 2-3 m nätstation,

@@ -104,7 +104,7 @@ MEASURED_ANDAMAL = [  # every andamal1 seen in Uppsala + Knivsta, 2026-12-12
     ("Samhällsfunktion;Brandstation", 2063, "fire_station"),
     ("Samhällsfunktion;Badhus", 2063, "sports_hall"),
     ("Samhällsfunktion;Järnvägsstation", 2063, "train_station"),
-    ("Samhällsfunktion;Polisstation", 2063, "public"),
+    ("Samhällsfunktion;Polisstation", 2063, "police"),            # #564
     ("Samhällsfunktion;Högskola", 2063, "university"),
     ("Bostad;Ospecificerad", 2061, "residential"),
     ("Samhällsfunktion;Multiarena", 2063, "sports_hall"),
@@ -577,7 +577,7 @@ def test_failed_osm_building_query_is_withdrawn_only_on_an_all_swedish_map(bbox,
     ("Building_Commercial", 100, "Building_Generic"),     # < 0.5 x 483
     ("Building_Commercial", 300, "Building_Commercial"),
     ("Building_Commercial", 900, "Building_Commercial"),
-    ("Building_Commercial", 1000, "Building_Generic"),    # > 2 x 483
+    ("Building_Commercial", 1000, "Building_Hall"),       # > 2 x 483: a hall (#564)
     ("Building_Industrial", 100, "Building_Generic"),     # < 0.5 x 255
     ("Building_Industrial", 300, "Building_Industrial"),
     ("Building_Industrial", 600, "Building_Generic"),     # > 2 x 255
@@ -602,12 +602,15 @@ def test_small_and_large_lm_business_leave_the_shop_but_a_large_osm_shop_stays()
     assert _one(lm, 6)["prefab_category"] == "Building_Generic"
     assert _one(lm, 20)["prefab_category"] == "Building_Commercial"
     big = _one(lm, 45)
-    assert big["prefab_category"] == "Building_Generic"
-    assert big["enfusion_prefab"] in cb.BUILDING_LARGE_STOCK["Building_Generic"]
+    # #564: a large business is a closed hall by shape, never a barn or cowshed.
+    assert big["prefab_category"] == "Building_Hall"
+    assert big["enfusion_prefab"] in cb.BUILDING_HALL_STOCK
     osm = {"osm_id": 1, "building_type": "commercial"}
-    # #388: a small OSM shop takes the ladder too; only the large-hall rule is LM's own.
+    # #388: a small OSM shop takes the ladder too; #564 (owner 2026-12-16): a
+    # large OSM shop is a hall as well, a mid-sized one keeps the shop.
     assert _one(osm, 6)["prefab_category"] == "Building_Generic"
-    assert _one(osm, 45)["prefab_category"] == "Building_Commercial"
+    assert _one(osm, 20)["prefab_category"] == "Building_Commercial"
+    assert _one(osm, 45)["prefab_category"] == "Building_Hall"
 
 
 def test_purpose_is_carried_into_the_building():

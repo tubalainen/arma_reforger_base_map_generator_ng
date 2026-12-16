@@ -447,6 +447,9 @@ def extract_building_features(
             # one prefab's size takes the generic ladder or the large stock.
             from config.buildings import lm_size_fallback
             prefab_category = lm_size_fallback(prefab_category, footprint_bbox)
+        # #564 (owner, 2026-12-16): a large shop is a closed hall, from any source.
+        from config.buildings import large_shop_fallback
+        prefab_category = large_shop_fallback(prefab_category, building_type, footprint_bbox)
 
         if props.get("in_aerodrome") and prefab_category in ("Building_Generic", "Building_Outbuilding"):
             # #424: a building on an aerodrome big enough for the large
