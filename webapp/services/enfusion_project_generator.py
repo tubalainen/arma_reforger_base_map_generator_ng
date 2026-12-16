@@ -4795,6 +4795,19 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             "without_level": int(self.lake_stats.get("no_level", 0)),
         }
 
+    def _industrial_sites_block(self, runs) -> dict:
+        """#562: the industrial sites, how many were chosen, and how many
+        have a line laid, by wall family."""
+        if self._industrial_plan is None:
+            return {}
+        counts = self._industrial_plan.counts()
+        laid = {str(run.osm_id): run.family.key for run in runs if run.kind == "industrial_fence"}
+        families: dict[str, int] = {}
+        for family in laid.values():
+            families[family] = families.get(family, 0) + 1
+        counts["fenced"], counts["families"] = len(laid), families
+        return counts
+
     def barriers_block(self) -> dict:
         """The ``barriers`` block of the metadata and the import manifest."""
         result = self.barrier_result or {}
@@ -4810,9 +4823,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             "pieces": sum(len(r.pieces) for r in runs),
             "families": families,
             "stats": stats,
-            # #562: the industrial sites and how many got a fence or wall.
-            "industrial_sites": (self._industrial_plan.counts()
-                                 if self._industrial_plan is not None else {}),
+            # #562: the industrial sites and how many got a fence or wall
+            # (counted from the lines laid, not from those planned).
+            "industrial_sites": self._industrial_sites_block(runs),
             # #467: the guard rails along the dual carriageways.
             "carriageway_rails": {
                 "failed": bool(cw.get("failed")),

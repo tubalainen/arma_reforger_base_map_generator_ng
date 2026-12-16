@@ -1659,9 +1659,10 @@ could be laid (planning failed, or nothing lies on the terrain clear of the road
         works_note = (
             f"\n* {works['fenced']} of the map's {works['sites']} industrial site(s) have a fence "
             "or wall round them (the `IndustrialFence` lines): a net fence with barbed wire, or "
-            "a concrete or brick wall, just outside the works' asphalt. It is open where a road "
-            "enters the site, or has an 8 m gate towards the nearest road. These are not from "
-            "OpenStreetMap; delete a line to open a site (#562)."
+            "a concrete or brick wall, just outside the works' asphalt and along the edge of a "
+            "road that passes the site. It is open where a road ends in the site, or has an 8 m "
+            "gate towards the nearest road. These are not from OpenStreetMap; delete a line to "
+            "open a site (#562)."
             if works.get("fenced") else "")
         return f"""
 ### Step 5.1d: Fences, walls and guard rails

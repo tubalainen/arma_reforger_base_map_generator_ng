@@ -27,17 +27,25 @@ INDUSTRIAL_FENCE_FAMILIES: dict[str, float] = {
     "brick_wall_02": 15.0,
 }
 
+# A wall is for a real hall: a site whose halls cover less than this (a
+# pump house, a transformer hut: Lanna has a 2 x 2 m one) gets the net
+# fence when it is enclosed, never 85 m of brick wall round a hut.
+INDUSTRIAL_WALL_MIN_HALL_M2 = 100.0
+INDUSTRIAL_FENCE_SMALL_FAMILY = "net_fence_03"
+
 # The fence stands this far outside the yard's asphalt (config.surfaces
 # YARD_SURFACES: 8 m from a works' walls) ...
 INDUSTRIAL_FENCE_OUTSIDE_YARD_M = 1.0
-# ... and a works that has no yard of its own is given this reach.
+# ... and should a works ever have no yard of its own, this reach.
 INDUSTRIAL_FENCE_DEFAULT_REACH_M = 8.0
 # Halls whose fence lines would stand closer than twice this are one site:
 # no alley between two fences.
 INDUSTRIAL_FENCE_JOIN_M = 6.0
 
 # The gate: a gap this wide (lorries) at the point of the fence nearest a
-# road, when no road crosses the fence already (a road cuts its own gap).
+# road, when no road ends in the site (such a road cuts its own gap). A
+# road passing along the site is not a way in: the fence runs along its
+# edge and the gate is cut in that frontage.
 INDUSTRIAL_FENCE_GATE_WIDTH_M = 8.0
 INDUSTRIAL_FENCE_ROAD_REACH_M = 150.0
 

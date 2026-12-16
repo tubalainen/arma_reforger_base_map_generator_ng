@@ -20,6 +20,7 @@ from services.industrial_fences import (
 )
 from tests.test_gardens import ROAD, _houses
 
+FACTORY_HALL = "Prefabs/Structures/Industrial/Houses/FactoryHall_E_01/FactoryHall_E_01.et"
 HOUSE_PREFAB = "Prefabs/Structures/Houses/Village/House_Village_E_1I01/House_Village_E_1I01.et"
 # One hall alone, 150 m north of the road; and a pair 42 m apart (25 m
 # between their walls: 7 m between the lines each would get alone).
@@ -66,6 +67,24 @@ class TestWhichBuildings:
     @pytest.mark.parametrize("kind", ["house", "farm", "barn", "retail", "apartments"])
     def test_other_buildings_are_not(self, kind):
         assert not is_works(_works(kinds=[kind])[0])
+
+    def test_a_works_drawn_as_a_farm_building_is_not(self):
+        cowshed = "Prefabs/Structures/Agriculture/CowShed_E_01/CowShed_E_01_short.et"
+        assert not is_works(dict(_works()[0], enfusion_prefab=cowshed))
+
+    @pytest.mark.parametrize("kind", ["barn", "shed", "sports_hall", "retail"])
+    def test_a_building_only_drawn_as_a_factory_hall_is_not(self, kind):
+        # A big Lantmäteriet outbuilding, sports hall or shop takes the
+        # generic ladder and stands as a factory hall: the planting of #479
+        # treats it as a works, the fence does not (a farm's barn with
+        # barbed wire round it is the complaint).
+        from services.yard_planting import yard_class
+
+        hall = dict(_works(kinds=[kind])[0], enfusion_prefab=FACTORY_HALL)
+        if kind != "barn":                      # a barn is a farm building whatever it is drawn as
+            assert yard_class(hall) == "industrial", "control: it is drawn as a works"
+        assert not is_works(hall)
+        assert industrial_sites([hall], T._Transformer()) == []
 
     def test_a_works_drawn_as_a_house_is_not(self):
         # A small Lantmäteriet works takes the generic ladder: a cottage on
@@ -120,6 +139,21 @@ class TestSome:
         # rest are walls.
         assert max(set(got), key=got.count) == "net_fence_03"
         assert any("wall" in g for g in got)
+
+    def test_a_hut_gets_the_net_fence_never_a_wall(self, monkeypatch):
+        # A pump house or a transformer hut tagged industrial: 85 m of
+        # brick wall round 2 x 2 m is not a works.
+        import services.building_yards as by
+
+        monkeypatch.setattr(ifx, "INDUSTRIAL_FENCE_SHARE", 1.0)
+        monkeypatch.setattr(ifx, "site_enclosure", lambda key: "brick_wall_02")
+        hall, = industrial_sites(_works(), T._Transformer())
+        assert hall.boxes.area >= cfg.INDUSTRIAL_WALL_MIN_HALL_M2 and hall.family == "brick_wall_02"
+        monkeypatch.setattr(by, "building_box_ring", lambda placed, prefab: [
+            (placed.centre_x + dx, placed.centre_z + dz) for dx, dz in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
+        hut, = industrial_sites(_works(), T._Transformer())
+        assert hut.boxes.area == pytest.approx(4.0)
+        assert hut.family == cfg.INDUSTRIAL_FENCE_SMALL_FAMILY == "net_fence_03"
 
     def test_the_same_site_every_time(self):
         a = plan_industrial_fences(_works(PAIR), T._Transformer(), [(ROAD, 3.0)])
@@ -176,16 +210,52 @@ class TestTheLine:
         assert sum(f.line.length for f in fences) == pytest.approx(
             site.ground.exterior.length - 2 * (2.0 + cfg.INDUSTRIAL_FENCE_ROAD_CLEARANCE_M), abs=0.2)
 
-    def test_no_stub_beyond_a_road_through_the_ground(self):
+    def test_a_road_along_the_site_is_fenced_off_with_a_gate_in_it(self):
+        # A road passing through the ground is not a way in: the fence
+        # runs along its edge on the hall's side, with the gate in it.
         site, = industrial_sites(_works(), T._Transformer())
-        minx, _, maxx, _ = site.ground.bounds
+        minx, miny, maxx, maxy = site.ground.bounds
         c = site.boxes.centroid
-        # A road along the hall's west side, 4 m inside the fenced ground.
-        x = minx + 4.0
+        x = minx + 4.0                          # 4 m inside the fenced ground
         road = LineString([(x, c.y - 300.0), (x, c.y + 300.0)])
+        edge = x + 1.5 + cfg.INDUSTRIAL_FENCE_ROAD_CLEARANCE_M
         fences = site_fences([site], [(road, 1.5)])
         assert fences
-        assert all(f.line.bounds[0] > x for f in fences), "a stub stands west of the road"
+        assert all(f.line.bounds[0] >= edge for f in fences), "a stub stands on or beyond the road"
+        # The whole of the hall's side is enclosed, less the gate.
+        own = 2 * (maxx - edge) + 2 * (maxy - miny)
+        laid = sum(f.line.length for f in fences)
+        assert laid == pytest.approx(own - cfg.INDUSTRIAL_FENCE_GATE_WIDTH_M, abs=1.0)
+        frontage = LineString([(edge + 0.05, miny), (edge + 0.05, maxy)]).buffer(0.2)
+        along = sum(f.line.intersection(frontage).length for f in fences)
+        assert along == pytest.approx((maxy - miny) - cfg.INDUSTRIAL_FENCE_GATE_WIDTH_M, abs=1.0)
+        assert site.gate is not None and site.gate.centroid.distance(frontage) < 0.5
+        # In the middle of the frontage, not at a corner of the site.
+        assert abs(site.gate.centroid.y - (miny + maxy) / 2.0) < 0.5
+
+    def test_a_road_clipping_a_corner_leaves_no_open_side(self):
+        site, = industrial_sites(_works(), T._Transformer())
+        minx, miny, maxx, maxy = site.ground.bounds
+        road = LineString([(minx - 20.0, miny + 25.0), (minx + 25.0, miny - 20.0)])   # across the SW corner
+        assert road.intersects(site.ground), "control: the road crosses the ground"
+        fences = site_fences([site], [(road, 2.0)])
+        laid = sum(f.line.length for f in fences)
+        left = site.ground.difference(road.buffer(2.0 + cfg.INDUSTRIAL_FENCE_ROAD_CLEARANCE_M))
+        own = max(left.geoms, key=lambda g: g.area).exterior.length     # the hall's side
+        assert laid == pytest.approx(own - cfg.INDUSTRIAL_FENCE_GATE_WIDTH_M, abs=1.5)
+        assert not any(f.line.intersects(road.buffer(2.0 + 0.5)) for f in fences)
+
+    def test_a_road_between_two_halls_leaves_each_its_own_fence(self):
+        sites = industrial_sites(_works(PAIR), T._Transformer())
+        assert len(sites) == 1
+        minx, miny, maxx, maxy = sites[0].ground.bounds
+        x = (minx + maxx) / 2.0
+        road = LineString([(x, miny - 300.0), (x, maxy + 300.0)])
+        fences = site_fences(sites, [(road, 2.0)])
+        west = [f for f in fences if f.line.bounds[2] < x]
+        east = [f for f in fences if f.line.bounds[0] > x]
+        assert west and east and len(west) + len(east) == len(fences)
+        assert not any(f.line.intersects(road.buffer(2.0 + 0.5)) for f in fences)
 
     def test_nothing_on_other_buildings_or_house_plots(self):
         houses = _houses(["industrial", "house"], at=[(1.10, 1.15), (1.125, 1.15)])
@@ -296,6 +366,12 @@ class TestOnAMap:
         section = SetupGuideGenerator("T", {"barriers": block})._barriers_section()
         assert "| industrial fence |" in section
         assert "1 of the map's 1 industrial site(s) have a fence" in section
+
+    def test_a_site_is_counted_fenced_only_when_a_line_was_laid(self, tmp_path):
+        gen, _ = _map(tmp_path, _works(PAIR))
+        assert gen._industrial_plan.counts()["fenced"] == 1
+        assert gen._industrial_sites_block([])["fenced"] == 0
+        assert gen._industrial_sites_block([])["chosen"] == 1
 
     def test_the_guide_says_nothing_on_a_map_without(self, tmp_path):
         from services.map_generator import barriers_block

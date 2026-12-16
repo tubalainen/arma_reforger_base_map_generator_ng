@@ -8,9 +8,10 @@ OSM barriers and the garden fences (#466).
 
 A site is the ground of one or more works: each hall's placed box grown by
 its asphalt yard (#428) and a little more, halls close together taken as
-one. Some sites are enclosed, the same ones every run; the line is the
-site's outline, open where a road crosses it or, when none does, with a
-gate towards the nearest road.
+one. Some sites are enclosed, the same ones every run. The line is the
+site's outline; a road passing along or through the ground moves the line
+to the road's edge on the halls' side. It is open where a road ends in the
+site or, when none does, has a gate towards the nearest road.
 """
 
 from __future__ import annotations
@@ -36,6 +37,8 @@ from config.industrial_fences import (
     INDUSTRIAL_FENCE_ROAD_REACH_M,
     INDUSTRIAL_FENCE_SEED,
     INDUSTRIAL_FENCE_SHARE,
+    INDUSTRIAL_FENCE_SMALL_FAMILY,
+    INDUSTRIAL_WALL_MIN_HALL_M2,
 )
 
 
@@ -46,14 +49,23 @@ def _unit(key: str, what: str) -> float:
 
 
 def is_works(building: dict) -> bool:
-    """Whether ``building`` is a works on the map: placed, industrial by
-    use or by the prefab it is drawn as (``yard_planting.yard_class``), and
-    not drawn as a house. A small Lantmäteriet works takes the generic
-    ladder and stands as a cottage: no barbed wire round that."""
-    from services.building_yards import drawn_as_house
+    """Whether ``building`` is a works: placed, industrial **by its use**
+    (the buildings with an asphalt yard, #428), and not drawn as a house.
+
+    Not by the prefab alone: a big Lantmäteriet outbuilding, a sports hall
+    or a shop too large for its own ladder is drawn as a factory hall
+    (12 of Lanna's 18 such halls are farm outbuildings), and barbed wire
+    round a farm's barn is the complaint this answers. Nor a small works
+    the generic ladder draws as a cottage."""
+    from config.yard_planting import YARD_INDUSTRIAL_CATEGORIES
+    from services.building_yards import drawn_as_house, use_category
     from services.yard_planting import yard_class
 
-    return yard_class(building) == "industrial" and not drawn_as_house(building)
+    # ``yard_class``: placed, no garden, and not drawn as a farm building
+    # (a works the ladder draws as a cowshed is a farm on the map).
+    return (yard_class(building) == "industrial"
+            and use_category(building) in YARD_INDUSTRIAL_CATEGORIES
+            and not drawn_as_house(building))
 
 
 @dataclass
@@ -149,13 +161,65 @@ def industrial_sites(buildings: Sequence[dict], transformer) -> list[Site]:
         if not inside:
             continue
         ground = Polygon(part.exterior).simplify(0.01)
+        boxes = shapely.union_all([box for _, box in inside])
+        family = site_enclosure(inside[0][0])
+        if family is not None and boxes.area < INDUSTRIAL_WALL_MIN_HALL_M2:
+            family = INDUSTRIAL_FENCE_SMALL_FAMILY          # no wall round a hut
         sites.append(Site(
             key=inside[0][0], members=tuple(k for k, _ in inside), ground=ground,
-            boxes=shapely.union_all([box for _, box in inside]),
-            family=site_enclosure(inside[0][0]),
+            boxes=boxes, family=family,
         ))
     sites.sort(key=lambda s: s.key)
     return sites
+
+
+def _polygons(geometry) -> list:
+    return [g for g in getattr(geometry, "geoms", [geometry])
+            if g.geom_type == "Polygon" and not g.is_empty]
+
+
+def _own_ground(site: Site, near: Sequence) -> list:
+    """The site's ground on its halls' side of the roads, one polygon per
+    part a road leaves it in.
+
+    A road that passes along or through the ground is not a way in: the
+    ground ends at its edge and the fence runs along it (the frontage).
+    A road that ends in the ground is: its slot is closed again, so the
+    line crosses it and is opened there.
+    """
+    import shapely
+    from shapely.geometry import Polygon
+
+    if not near:
+        return [site.ground]
+    reach = max(half for _, half in near) + INDUSTRIAL_FENCE_ROAD_CLEARANCE_M
+    # A hair wider than the gap cut in the line, so the frontage is not
+    # taken for a crossing.
+    corridor = shapely.union_all(
+        [line.buffer(half + INDUSTRIAL_FENCE_ROAD_CLEARANCE_M + 0.05) for line, half in near])
+    out = []
+    for part in _polygons(site.ground.difference(corridor)):
+        closed = part.buffer(reach + 0.5, join_style="mitre").buffer(-(reach + 0.5), join_style="mitre")
+        # Ground beyond the road is not the works': only what holds a hall.
+        closed = [g for g in _polygons(closed.intersection(site.ground)) if g.intersects(site.boxes)]
+        out.extend(Polygon(g.exterior) for g in closed)
+    return out
+
+
+def _gate_point(outline, road):
+    """Where the gate stands: the point of ``outline`` nearest ``road``.
+    Along a frontage the whole side is as near, and the gate stands at its
+    middle, not at the corner the nearest-point search happens to give."""
+    import shapely
+    from shapely.ops import nearest_points
+
+    band = outline.intersection(road.buffer(outline.distance(road) + 0.5))
+    if band.geom_type == "MultiLineString":
+        band = shapely.line_merge(band)
+    parts = [g for g in getattr(band, "geoms", [band]) if g.geom_type == "LineString" and not g.is_empty]
+    if not parts:
+        return nearest_points(outline, road)[0]
+    return max(parts, key=lambda g: g.length).interpolate(0.5, normalized=True)
 
 
 def site_fences(sites: Sequence[Site], roads: Sequence = (), cut=None, mapped=None,
@@ -172,7 +236,6 @@ def site_fences(sites: Sequence[Site], roads: Sequence = (), cut=None, mapped=No
     """
     import shapely
     from shapely.geometry import LineString
-    from shapely.ops import nearest_points
 
     lines = [(line, float(half)) for line, half in roads if line is not None and not line.is_empty]
     tree = shapely.STRtree([line for line, _ in lines]) if lines else None
@@ -189,44 +252,44 @@ def site_fences(sites: Sequence[Site], roads: Sequence = (), cut=None, mapped=No
             if about.length >= INDUSTRIAL_FENCE_MAPPED_MIN_M:
                 site.mapped = True
                 continue
-        outline = LineString(site.ground.exterior.coords)
         near = [lines[int(i)] for i in tree.query(site.ground.buffer(1.0))] if tree is not None else []
+        near = [(line, half) for line, half in near
+                if line.distance(site.ground) <= half + INDUSTRIAL_FENCE_ROAD_CLEARANCE_M + 0.05]
         road_area = shapely.union_all(
             [line.buffer(half + INDUSTRIAL_FENCE_ROAD_CLEARANCE_M) for line, half in near]
         ) if near else None
-        if road_area is not None and outline.intersects(road_area):
-            # A road crosses the line: that is the way in. What lies beyond
-            # the road is not the works' ground; no stub stands there.
-            own = [g for g in getattr(site.ground.difference(road_area), "geoms",
-                                      [site.ground.difference(road_area)])
-                   if g.geom_type == "Polygon" and g.intersects(site.boxes)]
-            outline = outline.difference(road_area)
-            if own:
-                outline = outline.intersection(shapely.union_all(own).buffer(0.05))
-        else:
-            at = None
-            if tree is not None:
-                i = tree.query_nearest(outline, max_distance=INDUSTRIAL_FENCE_ROAD_REACH_M)
-                if len(i):
-                    at = nearest_points(outline, lines[int(i[0])][0])[0]
-            if at is None:
-                # No road in reach: a gate all the same, never a closed cage.
-                at = outline.interpolate(_unit(site.key, "gate") * outline.length)
-            site.gate = at.buffer(INDUSTRIAL_FENCE_GATE_WIDTH_M / 2.0)
-            outline = outline.difference(site.gate)
-        for area in (cut, off_plots, away):
-            if area is not None and not area.is_empty and not outline.is_empty:
-                outline = outline.difference(area)
-        if outline.is_empty:
-            continue
-        if outline.geom_type in ("MultiLineString", "GeometryCollection"):
-            parts = [g for g in outline.geoms if g.geom_type == "LineString" and not g.is_empty]
-            outline = shapely.line_merge(shapely.MultiLineString(parts)) if parts else None
-        if outline is None or outline.is_empty:
-            continue
-        for part in getattr(outline, "geoms", [outline]):
-            if part.geom_type == "LineString" and part.length >= INDUSTRIAL_FENCE_MIN_RUN_M:
-                fences.append(SiteFence(site.key, site.family, part))
+        gates = []
+        for ground in _own_ground(site, near):
+            outline = LineString(ground.exterior.coords)
+            if road_area is not None and outline.intersects(road_area):
+                # A road ends in the ground: where it crosses the line is
+                # the way in.
+                outline = outline.difference(road_area)
+            else:
+                at = None
+                if tree is not None:
+                    i = tree.query_nearest(outline, max_distance=INDUSTRIAL_FENCE_ROAD_REACH_M)
+                    if len(i):
+                        at = _gate_point(outline, lines[int(i[0])][0])
+                if at is None:
+                    # No road in reach: a gate all the same, never a closed cage.
+                    at = outline.interpolate(_unit(site.key, "gate") * outline.length)
+                gates.append(at.buffer(INDUSTRIAL_FENCE_GATE_WIDTH_M / 2.0))
+                outline = outline.difference(gates[-1])
+            for area in (cut, off_plots, away):
+                if area is not None and not area.is_empty and not outline.is_empty:
+                    outline = outline.difference(area)
+            if outline.is_empty:
+                continue
+            if outline.geom_type in ("MultiLineString", "GeometryCollection"):
+                parts = [g for g in outline.geoms if g.geom_type == "LineString" and not g.is_empty]
+                outline = shapely.line_merge(shapely.MultiLineString(parts)) if parts else None
+            if outline is None or outline.is_empty:
+                continue
+            for part in getattr(outline, "geoms", [outline]):
+                if part.geom_type == "LineString" and part.length >= INDUSTRIAL_FENCE_MIN_RUN_M:
+                    fences.append(SiteFence(site.key, site.family, part))
+        site.gate = shapely.union_all(gates) if gates else None
     return fences
 
 
