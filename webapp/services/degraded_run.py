@@ -130,6 +130,12 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "The OpenStreetMap query for named places failed, so the map shows "
         "only the names a national gazetteer gave, if any. Regenerate to try again.",
     ),
+    "military_unavailable": (
+        "Military areas could not be downloaded — regenerate",
+        "The OpenStreetMap query for military areas, bunkers and firing ranges "
+        "failed, so no base has its fence, gate or military buildings. "
+        "Regenerate to try again.",
+    ),
     "satellite_not_reprojected": (
         "Satellite image may be offset from the terrain — regenerate",
         "The satellite image could not be warped onto the terrain grid, so it "
@@ -297,7 +303,7 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
 FEATURE_CATEGORIES = (
     "roads", "buildings", "water", "forests", "land_use",
     "trees", "railways", "power", "barriers", "aeroways", "landmarks",
-    "places",
+    "places", "military",
 )
 
 
@@ -355,6 +361,8 @@ CATEGORY_TOGGLE = {
     "landmarks": "landmarks",
     # #490: place names have no toggle; always requested.
     "places": "places",
+    # Military areas have no toggle; always requested.
+    "military": "military",
 }
 
 

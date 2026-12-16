@@ -45,6 +45,7 @@ from config.power_lines import SUBSTATION_VALUE as POWER_SUBSTATION
 from config.power_lines import TRANSFORMER_VALUE as POWER_TRANSFORMER
 from config.barriers import BARRIER_OPENING_VALUES, BARRIER_WAY_VALUES
 from config.railways import RAILWAY_VALUES
+from config.military import MILITARY_LANDUSE, MILITARY_POINT_VALUES
 from config.landmarks import (
     AEROWAY_AREA_VALUES, AEROWAY_WAY_VALUES, LANDMARK_AEROWAY_VALUES, LANDMARK_MAN_MADE_VALUES, LANDMARK_NATURAL_VALUES,
 )
@@ -151,6 +152,8 @@ _PLACE_AREA_VALUES = "island|islet|archipelago|locality"
 _PLACE_NATURAL_VALUES = "|".join(_PLACE_NATURAL_KINDS)
 _PLACE_NATURAL_RELATION_VALUES = "water|bay|strait|wood|wetland|peninsula"
 _PLACE_LANDUSE_VALUES = "|".join(_PLACE_LANDUSE_KINDS)
+# Military areas: the bases (landuse) and the objects placed in them.
+_MILITARY_POINT_VALUES = "|".join(MILITARY_POINT_VALUES)
 
 CATEGORY_SELECTORS: dict[str, list[str]] = {
     "roads": [
@@ -248,6 +251,18 @@ CATEGORY_SELECTORS: dict[str, list[str]] = {
         f'relation["natural"~"^({_PLACE_NATURAL_RELATION_VALUES})$"]["name"];',
         f'way["landuse"~"^({_PLACE_LANDUSE_VALUES})$"]["name"];',
     ],
+    # Military areas (plan 5 C): the bases (services.military fences them,
+    # gates them and turns their buildings military), and bunkers and
+    # firing ranges. A map without any is left as it was: the category is
+    # dropped when it comes back empty. Fetched apart from land_use, which
+    # Sweden takes from Marktäcke.
+    "military": [
+        f'way["landuse"="{MILITARY_LANDUSE}"];',
+        f'relation["landuse"="{MILITARY_LANDUSE}"];',
+        f'node["military"~"^({_MILITARY_POINT_VALUES})$"];',
+        f'way["military"~"^({_MILITARY_POINT_VALUES})$"];',
+        f'relation["military"~"^({_MILITARY_POINT_VALUES})$"];',
+    ],
 }
 
 ALL_CATEGORIES = tuple(CATEGORY_SELECTORS)
@@ -273,6 +288,7 @@ _PLACE_AREA_SET = set(_PLACE_AREA_VALUES.split("|"))
 _PLACE_NATURAL_SET = set(_PLACE_NATURAL_KINDS)
 _PLACE_NATURAL_RELATION_SET = set(_PLACE_NATURAL_RELATION_VALUES.split("|"))
 _PLACE_LANDUSE_SET = set(_PLACE_LANDUSE_KINDS)
+_MILITARY_POINT_SET = set(MILITARY_POINT_VALUES)
 
 
 def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
@@ -372,6 +388,11 @@ def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
         if elem_type == "relation":
             return place in _PLACE_AREA_SET or natural in _PLACE_NATURAL_RELATION_SET
         return False
+
+    if category == "military":
+        if tags.get("military", "") in _MILITARY_POINT_SET:
+            return elem_type in ("node", "way", "relation")
+        return elem_type in ("way", "relation") and landuse == MILITARY_LANDUSE
 
     return False
 
@@ -1205,7 +1226,11 @@ def _building_properties(tags: dict, osm_id, osm_type: str) -> dict:
     if airfield:
         building_type = airfield
     elif building_type == "yes":
-        if tags.get("amenity") in _BUILDING_FROM_AMENITY:
+        if tags.get("military") in ("barracks", "bunker"):
+            # Military areas: a building mapped as barracks or a bunker
+            # (config.buildings military rows, services.military).
+            building_type = tags["military"]
+        elif tags.get("amenity") in _BUILDING_FROM_AMENITY:
             building_type = _BUILDING_FROM_AMENITY[tags["amenity"]]
         elif tags.get("leisure") in _BUILDING_FROM_LEISURE:
             building_type = _BUILDING_FROM_LEISURE[tags["leisure"]]
@@ -1429,6 +1454,60 @@ def _process_barrier_elements(elements: list) -> list:
                 "wall": tags.get("wall", ""),
                 "material": tags.get("material", ""),
                 "height": tags.get("height", ""),
+                "name": tags.get("name", ""),
+            },
+        })
+    return features
+
+
+def _process_military_elements(elements: list, dropped: Optional[list] = None) -> list:
+    """Military areas, bunkers and firing ranges as GeoJSON (plan 5 C).
+
+    A closed way or a multipolygon is a Polygon / MultiPolygon, an open way
+    a LineString, a node a Point. ``kind`` is ``base`` for a landuse=military
+    area and the ``military=*`` value otherwise (an area tagged both keeps
+    its ``military`` value in ``military``). Which are placed, and as what,
+    is ``services.military``'s business."""
+    features = []
+    for elem in elements:
+        tags = elem.get("tags", {}) or {}
+        etype = elem.get("type")
+        if etype == "node":
+            if "lat" not in elem or "lon" not in elem:
+                continue
+            geometry = {"type": "Point", "coordinates": [elem["lon"], elem["lat"]]}
+        elif etype == "way" and "geometry" in elem:
+            coords = extract_coords_from_geometry(elem["geometry"])
+            if len(coords) < 2:
+                continue
+            if len(coords) >= 4 and coords[0] == coords[-1]:
+                geometry = {"type": "Polygon", "coordinates": [coords]}
+            else:
+                geometry = {"type": "LineString", "coordinates": coords}
+        elif etype == "relation" and "members" in elem:
+            polygons, open_chains = polygons_from_relation(elem)
+            if open_chains and dropped is not None:
+                dropped.append((elem["id"], tags.get("name", ""), open_chains))
+            if not polygons:
+                continue
+            geometry = make_polygon_or_multi(polygons)
+        else:
+            continue
+        military = tags.get("military", "")
+        landuse = tags.get("landuse", "")
+        features.append({
+            "type": "Feature",
+            "geometry": geometry,
+            "properties": {
+                "osm_id": elem["id"],
+                "osm_type": etype,
+                "category": "military",
+                "kind": "base" if landuse == MILITARY_LANDUSE and military not in _MILITARY_POINT_SET
+                        else military,
+                "landuse": landuse,
+                "military": military,
+                "building": tags.get("building", ""),
+                "bunker_type": tags.get("bunker_type", ""),
                 "name": tags.get("name", ""),
             },
         })
@@ -1766,6 +1845,7 @@ def _processor(category: str, dropped: Optional[list] = None):
         "aeroways": lambda els: _process_aeroway_elements(els),
         "landmarks": lambda els: _process_landmark_elements(els),
         "places": lambda els: _process_place_elements(els),
+        "military": lambda els: _process_military_elements(els, dropped),
     }[category]
 
 
@@ -1783,6 +1863,7 @@ _CATEGORY_LOG = {
     "aeroways": ("aeroway", "runway and taxiway ways", "Runways and taxiways", "ways"),
     "landmarks": ("kind", "masts, towers and boulders", "Masts, towers, boulders", "objects"),
     "places": ("kind", "named places", "Place names", "names"),
+    "military": ("kind", "military areas, bunkers and ranges", "Military", "features"),
 }
 
 

@@ -124,6 +124,7 @@ from config.lakes import (
 from services.closed_spline import untangle_closed_ring
 from services.entity_naming import EntityNamer, expected_surface, terrain_entity_name
 from services.forest_decor_planting import ForestDecorPlanting
+from services.military_layer import MilitaryLayer
 from services.shrub_line_planting import ShrubLinePlanting
 from services.spline_cleanup import (
     CLIP_PAD_M,
@@ -233,7 +234,7 @@ def _is_open_wetland(feature: dict) -> bool:
     return (props.get("wetland") or "") in WETLAND_KEPT_OPEN
 
 
-class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
+class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryLayer):
     """
     Generates all Enfusion Workbench project files from map generation metadata.
 
@@ -277,6 +278,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         barrier_features: Optional[dict] = None,
         landmark_features: Optional[dict] = None,
         place_names: Optional[list] = None,
+        military_features: Optional[dict] = None,
         field_features: Optional[dict] = None,
         blockig_polygons: Optional[list] = None,
         bare_rock_polygons: Optional[list] = None,
@@ -411,6 +413,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         self.landmark_features = landmark_features
         self.landmark_counts: dict[str, int] = {}
         self.landmark_stats: dict[str, int] = {}
+        # Plan 5 C: military areas, bunkers and ranges (WGS84, osm_service
+        # "military"), or None; services.military_layer places them.
+        self.military_features = military_features
+        self._reset_military()
         # #490: the place names (services.place_names.PlaceName, WGS84) and
         # what locations.layer wrote of them (by kind) and left out.
         # A named stone (PlaceName.stone: "Jättestenen", Kartverket "Stein",
@@ -539,6 +545,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         self._road_lines_written = []
         self._building_boxes = []
         self.forest_splines = []
+        self._reset_military()
         self._reset_tree_state()
         self._reset_stone_state()
 
@@ -1053,6 +1060,14 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         if barriers_layer is not None:
             files["barriers.layer"] = self._write_file(
                 layers_dir / "barriers.layer", barriers_layer,
+            )
+
+        # Plan 5 C: military.layer exists only when a gate, guard post,
+        # bunker or range object is placed; the trees keep off them.
+        military_layer = self._generate_military_layer()
+        if military_layer is not None:
+            files["military.layer"] = self._write_file(
+                layers_dir / "military.layer", military_layer,
             )
 
         # #390: landmarks.layer exists only when a mast, tower or boulder
@@ -4596,6 +4611,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             (edge.line, "garden_fence", FAMILIES.get(edge.family), f"garden {edge.key}")
             for edge in (plan.fences if plan is not None else [])
         ]
+        fences += self._military_fences()      # plan 5 C
         has_osm = bool((self.barrier_features or {}).get("features")) or bool(fences)
         carriageways = self._carriageway_roads()
         if not has_osm and not carriageways:
@@ -4682,7 +4698,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
                 f"     angles {piece.pitch:.3f} {piece.yaw:.3f} 0\n"
                 f"    }}"
             )
-        source = (str(run.osm_id) if str(run.osm_id).startswith("garden ")   # #466
+        source = (str(run.osm_id) if str(run.osm_id).startswith(("garden ", "military "))   # #466, 5 C
                   else f"osm way {run.osm_id}")
         return (
             f"PolylineShapeEntity {name} {{ // {source} | {run.kind}\n"
