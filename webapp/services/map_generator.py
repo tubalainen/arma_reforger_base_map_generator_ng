@@ -1579,6 +1579,7 @@ def step_plan_river_water(heightmap_result: dict, transformer, job=None):
             lake_level=heightmap_result.get("_lake_level"),
             river_area_level=heightmap_result.get("_river_area_level"),
             sea_mask=heightmap_result.get("_sea_mask"),
+            sloping_area_mask=heightmap_result.get("_sloping_river_area_mask"),
             stream_crossings=heightmap_result.get("_stream_crossings") or (),
         )
         logger.info(

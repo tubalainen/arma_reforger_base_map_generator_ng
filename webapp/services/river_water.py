@@ -64,7 +64,9 @@ logger = logging.getLogger(__name__)
 _WIDTH_M = {"river": 15.0, "stream": 3.0, "canal": 8.0}
 
 # Why a sample is dry, in the order the checks run.
-DRY_REASONS = ("standing_water", "crossing", "intermittent", "shallow", "spill")
+DRY_REASONS = (
+    "standing_water", "crossing", "intermittent", "sloping_river_area", "shallow", "spill",
+)
 
 
 @dataclass
@@ -234,6 +236,7 @@ def plan_river_water(
     lake_level: Optional[np.ndarray] = None,
     river_area_level: Optional[np.ndarray] = None,
     sea_mask: Optional[np.ndarray] = None,
+    sloping_area_mask: Optional[np.ndarray] = None,
     stream_crossings: Iterable[dict] = (),
 ) -> tuple[Optional[list[RiverStretch]], dict]:
     """The wet stretches of every carved flowing line (see the module doc).
@@ -244,7 +247,11 @@ def plan_river_water(
     heightmap (``_elevation_array``), whose raster the profiles' pixels
     index. ``lake_level`` / ``river_area_level``: the heightmap's per-vertex
     water level of standing water and of the river areas carved flat (NaN
-    elsewhere). ``sea_mask``: the sea it carved. ``stream_crossings``:
+    elsewhere). ``sea_mask``: the sea it carved. ``sloping_area_mask``: the
+    river areas it did not level flat: a line through one is dry, since the
+    area's floor is carved flat across its whole width and a ribbon of the
+    line's width would hang over it (water across the area is step 2).
+    ``stream_crossings``:
     ``find_stream_crossings`` records (local metres, ``road_half_m``).
     """
     from services.heightmap_generator import FLOW_BANK_PX as _BANK_PX
@@ -274,6 +281,11 @@ def plan_river_water(
         standing |= np.asarray(sea_mask, dtype=bool)
     standing_offsets = _disk_offsets(RIVER_STANDING_WATER_CLEAR_M / cell_m)
     has_standing = bool(standing.any())
+    sloping = None
+    if sloping_area_mask is not None and np.shape(sloping_area_mask) == (h, w):
+        sloping = np.asarray(sloping_area_mask, dtype=bool)
+        if not sloping.any():
+            sloping = None
 
     crossings = [
         (float(c["x"]), float(c["z"]), float(c.get("road_half_m") or 0.0) + RIVER_CROSSING_CLEAR_M)
@@ -327,6 +339,12 @@ def plan_river_water(
             else np.zeros(n, dtype=bool)
         )
 
+        # 1b. A river area with no single level (step 2).
+        dry_sloping = (
+            sloping[rc, cc] & ~dry_standing if sloping is not None
+            else np.zeros(n, dtype=bool)
+        )
+
         # 2. Road crossings on an embankment.
         dry_crossing = np.zeros(n, dtype=bool)
         if crossing_tree is not None:
@@ -367,7 +385,7 @@ def plan_river_water(
             contained &= side_max >= surface - RIVER_SPILL_TOLERANCE_M
         dry_spill = ~contained
 
-        hard = dry_standing | dry_crossing | intermittent
+        hard = dry_standing | dry_crossing | intermittent | dry_sloping
         soft = (dry_shallow | dry_spill) & ~hard
         wet = ~(hard | soft)
         mean_step = float(np.mean(step)) if len(step) else 1.0
@@ -379,6 +397,7 @@ def plan_river_water(
             ("standing_water", dry_standing),
             ("crossing", dry_crossing & ~dry_standing),
             ("intermittent", intermittent & ~dry_standing & ~dry_crossing),
+            ("sloping_river_area", dry_sloping & ~dry_crossing & ~intermittent),
             ("shallow", dry_shallow & ~hard & ~wet),
             ("spill", dry_spill & ~dry_shallow & ~hard & ~wet),
         ):

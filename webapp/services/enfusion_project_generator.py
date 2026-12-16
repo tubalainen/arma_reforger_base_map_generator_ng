@@ -3495,7 +3495,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         (step 2 gives it flowing water); it is counted in ``no_level``."""
         from services.heightmap_generator import FLOWING_AREA_TYPES
 
-        if not self.transformer or not self.water_features or self.river_area_level is None:
+        if not self.transformer or not self.water_features:
             return ""
         areas = [
             f for f in (self.water_features.get("features") or [])
@@ -3503,6 +3503,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             and (f.get("properties") or {}).get("water_type") in FLOWING_AREA_TYPES
         ]
         if not areas:
+            return ""
+        if self.river_area_level is None:
+            # None carved flat (or the carve failed): every area slopes.
+            self.river_area_stats["no_level"] += len(areas)
             return ""
         cleaned = self._normalized_polygon_collection(
             {"type": "FeatureCollection", "features": areas}, "lake",

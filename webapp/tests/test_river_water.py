@@ -370,3 +370,80 @@ class TestManifest:
         assert _rivers(None) == {"detected": False}
         block = _gen(WATER, river_stretches=STRETCHES).rivers_block()
         assert _rivers({**block, "with_water": 2})["detected"] is True
+
+
+class TestSlopingRiverAreas:
+    """A wide river drawn as an area down a slope: its floor is carved flat
+    across the whole area, so a ribbon of the line's width would hang over
+    dry floor. Dry, under its own reason, until step 2."""
+
+    AREA = {
+        "type": "Feature",
+        "geometry": {"type": "Polygon", "coordinates": [[
+            [STREAM_X - 30, 0.0], [STREAM_X + 30, 0.0], [STREAM_X + 30, SIZE[1]],
+            [STREAM_X - 30, SIZE[1]], [STREAM_X - 30, 0.0],
+        ]]},
+        "properties": {"water_type": "river"},
+    }
+
+    def test_a_line_through_a_sloping_area_is_dry_as_such(self):
+        line = _line("river", [[STREAM_X, 12.0], [STREAM_X, 228.0]])
+        profiles: list = []
+        flat = np.full((H, W), np.nan)
+        carved, stats = carve_flowing_water(
+            _slope(), _fc(line, self.AREA), BBOX, CELL,
+            profiles_out=profiles, flat_area_level_out=flat,
+        )
+        assert stats["areas"] == 1 and stats["areas_flat"] == 0    # presence
+        from services.heightmap_generator import _rasterize_flowing_area_mask
+        sloping = _rasterize_flowing_area_mask(_fc(self.AREA), W, H, BBOX)
+        stretches, plan = plan_river_water(
+            profiles, carved, SIZE, river_area_level=flat, sloping_area_mask=sloping,
+        )
+        assert stretches == []
+        assert plan["dry_km"]["sloping_river_area"] > 0.2
+        assert plan["dry_km"]["spill"] == 0.0
+
+    def test_sloping_areas_are_counted_without_a_level(self):
+        gen = _gen(AREA, river_area_level=None)
+        assert "LakeGeneratorEntity" not in gen._generate_water_layer()
+        assert gen.rivers_block()["areas_without_level"] == 1
+
+
+class TestTheWetBedIsGravel:
+    """The wet channel is painted as the gravel bed (Pebbles_01, no clutter):
+    grass stood up through the water when it was land cover."""
+
+    @staticmethod
+    def _run(out, stretches):
+        from PIL import Image
+
+        from services.map_generator import step_generate_surface_masks
+        from tests import test_building_yards as yards
+
+        osm, _ = yards._scene(with_buildings=False)
+        result = step_generate_surface_masks(
+            elevation_array=np.full((yards.N + 1, yards.N + 1), 50.0, dtype=np.float32),
+            osm_data=osm, bbox=yards.BBOX, target_resolution=yards.CELL, output_dir=out,
+            primary_country="SE", heightmap_dimensions=(yards.N, yards.N),
+            transformer=yards._transformer(), building_features={"buildings": []},
+            river_stretches=stretches,
+        )
+        gravel = result["masks"].get("gravel")
+        mask = (np.asarray(Image.open(gravel), dtype=np.int32) if gravel
+                else np.zeros((yards.N, yards.N), dtype=np.int32))
+        return mask, yards
+
+    def test_the_channel_is_gravel(self, tmp_path):
+        z = 800.0
+        stretch = RiverStretch("stream", "", 3.0, [(300.0, 40.0, z), (700.0, 39.0, z)])
+        (tmp_path / "wet").mkdir()
+        (tmp_path / "dry").mkdir()
+        wet, yards = self._run(tmp_path / "wet", [stretch])
+        dry, _ = self._run(tmp_path / "dry", None)
+        row = int(yards.N - z / yards.CELL)          # the face row holding z
+        cols = slice(int(320 / yards.CELL), int(680 / yards.CELL))
+        assert (dry[row, cols] == 0).all()           # control: no gravel there
+        assert (wet[row, cols] == 255).all()
+        # No wider than the water and its margin: 3 m + 2 x 0.5 m on 2 m cells.
+        assert not wet[row - 3, cols].any() and not wet[row + 3, cols].any()

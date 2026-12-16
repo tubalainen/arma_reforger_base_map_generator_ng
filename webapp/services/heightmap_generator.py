@@ -2356,6 +2356,7 @@ def generate_heightmap(
     # area's ring reads only its own level.
     river_profiles: list | None = None
     flat_area_level: np.ndarray | None = None
+    sloping_area_mask: np.ndarray | None = None
     # #391: the open sea that was carved, for the surface masks: on an OSM
     # map it is only a coastline line and a flood fill, so nothing
     # downstream can find it again from the features.
@@ -2487,6 +2488,12 @@ def generate_heightmap(
                     river_profiles = carved_profiles
                 else:
                     flat_area_level = None
+                if river_area_mask.any():
+                    # #569: the river areas with no single level: flowing
+                    # water across their whole width is step 2.
+                    sloping_area_mask = river_area_mask.copy()
+                    if flat_area_level is not None:
+                        sloping_area_mask &= ~np.isfinite(flat_area_level)
 
             for mask, max_depth, slope, label in (
                 (wetland_mask, 1.0, 0.3, "wetland"),
@@ -2760,6 +2767,12 @@ def generate_heightmap(
         # #569: the level of each river area carved flat (NaN elsewhere), for
         # its Lake Generator; None when there is none.
         "_river_area_level": flat_area_level,
+        # #569: the river areas the carve did not level flat (None when
+        # there is none). No water is planned in them yet (step 2).
+        "_sloping_river_area_mask": (
+            sloping_area_mask if sloping_area_mask is not None and sloping_area_mask.any()
+            else None
+        ),
         # #391: bool, the shape of _elevation_array, the open sea alone;
         # None on an inland map.
         "_sea_mask": sea_bed_mask,
