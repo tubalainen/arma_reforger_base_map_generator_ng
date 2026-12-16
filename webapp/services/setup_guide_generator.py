@@ -63,7 +63,13 @@ BUILDING_SIZE_CLASS_TAGS = {
     "Building_Generic": "`yes` (no detail)",
     # #397: Lantmäteriet's outbuildings, farm buildings and other small
     # structures on Swedish maps.
-    "Building_Outbuilding": "`outbuilding` (Sweden: Lantmäteriet outbuildings)",
+    "Building_Outbuilding": "`outbuilding` / `cowshed` / `stable` / `sty` (Sweden: Lantmäteriet outbuildings)",
+    # #564: the church ladder and the technical buildings.
+    "Building_Church": "`church` / `chapel` / `cathedral`",
+    "Building_Service": "`service` / `transformer_tower`",
+    # Plan 5 C (#572): tagged military buildings and those inside a base.
+    "Building_Military": "`military` / `barracks` (and buildings inside a military area)",
+    "Building_Bunker": "`bunker`",
 }
 
 
@@ -1206,7 +1212,7 @@ Bohemia moved the files and kept the GUIDs, so both spellings resolve.)
    Bridges, tunnels, roads at the water's edge and the ground under
    buildings are left as they are. A wider prefab than the suggested
    one reaches past the levelled strip.
-{self._ditch_note()}{self._stream_crossing_note()}{self._bridge_note()}{self._railways_section()}{self._powerlines_section()}{self._barriers_section()}{self._landmarks_section()}{self._place_names_section()}{self._stones_section()}{self._forest_furniture_section()}{self._lights_section()}
+{self._ditch_note()}{self._stream_crossing_note()}{self._bridge_note()}{self._railways_section()}{self._powerlines_section()}{self._barriers_section()}{self._landmarks_section()}{self._military_section()}{self._place_names_section()}{self._stones_section()}{self._forest_furniture_section()}{self._lights_section()}
 ### Step 5.2: {step}
 
 {self._road_build_steps()}
@@ -1694,6 +1700,15 @@ could be laid (planning failed, or nothing lies on the terrain clear of the road
             "slip road meets them and at the bridge decks (their own railings). There is none "
             "in the median: vanilla has no dual carriageway to copy one from (#467)."
             if rails.get("runs") else "")
+        works = block.get("industrial_sites") or {}
+        works_note = (
+            f"\n* {works['fenced']} of the map's {works['sites']} industrial site(s) have a fence "
+            "or wall round them (the `IndustrialFence` lines): a net fence with barbed wire, or "
+            "a concrete or brick wall, just outside the works' asphalt and along the edge of a "
+            "road that passes the site. It is open where a road ends in the site, or has an 8 m "
+            "gate towards the nearest road. These are not from OpenStreetMap; delete a line to "
+            "open a site (#562)."
+            if works.get("fenced") else "")
         return f"""
 ### Step 5.1d: Fences, walls and guard rails
 
@@ -1711,7 +1726,7 @@ makes Workbench build that line again with the same generator.
   ({stats.get('openings', 0)} on this map).
 * No piece stands on a road, a railway bed, a building, standing water or a bridge deck.
 * {stats.get('guard_rails_pushed', 0)} guard rail(s) mapped on the carriageway were moved
-  out to the road's edge.{rail_note}
+  out to the road's edge.{rail_note}{works_note}
 """
 
     def _lights_section(self) -> str:
@@ -1893,11 +1908,72 @@ with one of Bohemia's `PG_PowerLine_*` generators
                 f"* `landmarks.layer` holds {detail}: masts and communication towers by "
                 "their mapped height, and boulders (`natural=stone`). They keep off "
                 "buildings, roads and water, and the trees keep off them.")
+        from config.landmarks import POINT_OBJECT_PREFABS
+        if set(placed) & POINT_OBJECT_PREFABS:
+            lines.append(
+                "* Bus stops (`highway=bus_stop`, or a `public_transport=platform` node "
+                "with `bus=yes`) are a `SignBusStop_01` beside the road; one tagged "
+                "`shelter=yes` also gets a `BusShed_E_01`, its open side to the road, "
+                "unless it has no room or the ground falls away. Water towers, lighthouses and "
+                "chimneys are chosen by their mapped `height`, silos and tanks by the size "
+                "of their outline; one mapped as a building is that prefab, not a house. "
+                "Wayside crosses and shrines face the nearest road; wells "
+                "(`man_made=water_well`) stand where mapped. A lighthouse in the water and "
+                "a chimney inside a larger building are left out.")
         left = block.get("left_out") or {}
         if left:
             lines.append("* Left out: " + ", ".join(
                 f"{n} ({why.replace('_', ' ')})" for why, n in sorted(left.items())) + ".")
-        return "\n### Step 5.1e: Airfields, masts and boulders (base game)\n\n" + "\n".join(lines) + "\n"
+        return ("\n### Step 5.1e: Airfields, masts, bus stops and other landmarks (base game)\n\n"
+                + "\n".join(lines) + "\n")
+
+    def _military_section(self) -> str:
+        """Plan 5 C: the military areas' fences, gates, guard posts, bunkers
+        and firing-range buildings. Empty on a map without a military area."""
+        block = self.metadata.get("military") or {}
+        if not block:
+            return ""
+        if block.get("failed"):
+            return (
+                "\n### Step 5.1k: Military areas (not placed)\n\n"
+                "OpenStreetMap maps military areas here, but planning their fences and gates "
+                "failed; the map is otherwise complete.\n"
+            )
+        placed = block.get("placed") or {}
+        if not block.get("bases") and not placed:
+            return ""
+        lines = []
+        if block.get("bases"):
+            fams = ", ".join(f"`{k}`" for k in sorted(block.get("fence_families") or {}))
+            lines.append(
+                f"* **{block['bases']}** military area(s) (`landuse=military`): "
+                f"{block.get('fenced', 0)} enclosed by {block.get('fence_runs', 0)} fence or wall "
+                f"line(s) in `barriers.layer`" + (f" ({fams})" if fams else "")
+                + ", with an opening where each road goes in. Where OpenStreetMap already "
+                "maps a fence or wall along an edge, that edge is left to it.")
+            if block.get("too_large_to_fence"):
+                lines.append(
+                    f"* {block['too_large_to_fence']} area(s) are too large to fence (a garrison "
+                    "or training ground): only the gate and guard post are placed.")
+            lines.append(
+                "* A bar gate (`BarGate_01`) stands across the main road just inside each "
+                "area, with a guard box (`GuardBox_01`) beside it, off the carriageway; a road "
+                "wider than the gate gets none. Buildings inside an area become military "
+                "buildings by size (`ShedMilitary_E_01`, `GuardHouse_01`/`_02`, "
+                "`ClubMilitary_E_01`, `Barracks_01`, `Barracks_E_02`, `Cafeteria_E_01`, "
+                "`GarageMilitary_E_01`); a church, school or the airfield's own buildings "
+                "keep theirs.")
+        if placed:
+            detail = ", ".join(f"{n} `{name}`" for name, n in sorted(placed.items()))
+            lines.append(f"* `military.layer` holds {detail}. The trees keep off them.")
+        skipped = block.get("skipped") or {}
+        if skipped:
+            lines.append("* Left out: " + ", ".join(
+                f"{n} ({why.replace('_', ' ')})" for why, n in sorted(skipped.items())) + ".")
+        lines.append(
+            "* Training areas, danger areas and military airfields are left as the other "
+            "layers make them.")
+        return "\n### Step 5.1k: Military areas (base game)\n\n" + "\n".join(lines) + "\n"
 
     def _place_names_section(self) -> str:
         """#490: the place names on the in-game map. Empty when none."""
@@ -2458,29 +2534,46 @@ OSM `building=<type>` tags are mapped to verified stock Reforger prefabs:
 | {BUILDING_SIZE_CLASS_TAGS["Building_House"]} | by size: {building_size_class_cell("Building_House", self.object_pack_key)} |
 | {BUILDING_SIZE_CLASS_TAGS["Building_Residential"]} | by size: {building_size_class_cell("Building_Residential", self.object_pack_key)} |
 | `apartments`             | `Villa_E_2I01` |
-| `church` / `chapel`      | `ChurchSmall_E_01` |
-| `commercial` / `retail` / `office` | `ShopModern_E_01` |
+| `terrace` / `semidetached_house` / `bungalow` / `cabin` / `hut` / `allotment_house` | the house ladder; a terrace longer than two houses is a row of them (below) |
+| {BUILDING_SIZE_CLASS_TAGS["Building_Church"]} | by size: {building_size_class_cell("Building_Church", self.object_pack_key)} |
+| `commercial` / `retail` / `office` / `supermarket` / `kiosk` / `hotel` | `ShopModern_E_01` (a large shop: a hall, below) |
 | `school` / `kindergarten` / `college` / `university` | `MunicipalOffice_E_01_school` (or `_school_v2`) |
-| `hospital` / `civic` / `public` / `government` / `townhall` | `MunicipalOffice_E_01` (or `_beige`) |
+| `hospital` / `civic` / `public` / `government` / `townhall` / `train_station` / `prison` / `courthouse` / `library` / `community_centre` / `post_office` / `clinic` / `doctors` | `MunicipalOffice_E_01` (or `_beige`) |
 | `fire_station`           | `FireStation_E_01` (or `_white`) |
+| `police` (Sweden: Lantmäteriet Polisstation) | `Villa_E_2I01_Police`, at any size |
 | `industrial` / `warehouse` | `Office_E_01` |
 | `garage` / `garages`     | `HouseAddon_Garage_E_01` |
 | `farm` (the farmhouse)   | {self._farmhouse_cell()} |
 | `barn`                   | {self._barn_cell()} |
-| `farm_auxiliary` / `shed` | `Shed_01` |
+| `farm_auxiliary` / `shed` / `boathouse` | `Shed_01` |
 | {BUILDING_SIZE_CLASS_TAGS["Building_Outbuilding"]} | by size: {building_size_class_cell("Building_Outbuilding", self.object_pack_key)} |
+| {BUILDING_SIZE_CLASS_TAGS["Building_Service"]} | by size: {building_size_class_cell("Building_Service", self.object_pack_key)} |
+| `roof` / `carport`       | not placed: a roof on posts has no prefab of its size |
+| {BUILDING_SIZE_CLASS_TAGS["Building_Military"]} | by size: {building_size_class_cell("Building_Military", self.object_pack_key)} |
+| {BUILDING_SIZE_CLASS_TAGS["Building_Bunker"]} | by size: {building_size_class_cell("Building_Bunker", self.object_pack_key)} |
 | {BUILDING_SIZE_CLASS_TAGS["Building_Generic"]} | by size: {building_size_class_cell("Building_Generic", self.object_pack_key)} |
 
 In Sweden the type comes from the building's purpose in Lantmäteriet's register
 (issue #397): a house, flats, a school, a shop, or an `outbuilding`; a business or
 industrial building far from the shop's or office's size takes the `yes` ladder.
+A shop over twice `ShopModern_E_01`'s size (`retail`, `commercial`,
+`supermarket` or a `shop=*` on `building=yes`; in Sweden a large business
+building) is a closed hall instead: `Gym_E_02`, the warehouse or
+`FactoryHall_E_01`, by shape (issue #564).
 Sizes are the building's oriented bounding box, matched against each prefab's
 measured footprint (issue #214). Only an untagged `building=yes` can become a
 shed: a small `house` or `residential` is far more often a cottage. A
 `building=yes` takes the use of an amenity drawn on the same outline (a school,
-a hospital, a fire station). A school, civic building, fire station, church or
-shop under half its prefab's size is a kiosk, a chapel or a shelter, not the
-building, and is sized like `building=yes` instead. Buildings drawn in OpenStreetMap as multipolygon
+a hospital, a fire station, a police station, a library, a post office...). A
+police station is always the police villa, whatever its size. A school, civic building, fire station or
+shop under half its prefab's size is a kiosk or a shelter, not the
+building, and is sized like `building=yes` instead. A church is sized on its
+own ladder, from the wayside chapel (`Chapel_01`) to the large church
+(`Church_01`, 41 m tower), turned so its tower stands at the west end
+(issue #564). A `terrace` or `semidetached_house` (in Sweden Lantmäteriet's
+radhus and kedjehus) longer than two houses is laid as a row of
+`House_Town_E_2I01` houses wall to wall along its long side, alternating with
+the orange one; their gables are bare walls. Buildings drawn in OpenStreetMap as multipolygon
 relations (a block round a courtyard, a building of several wings) are placed
 too, one prefab per outline (issue #388).
 {self._object_pack_note()}{self._building_pads_note()}

@@ -417,7 +417,7 @@ def build_import_manifest(
 
     lakes = metadata.get("lakes") or {"with_generator": 0, "without_level": 0}
 
-    return {
+    manifest = {
         "schema_version": IMPORT_MANIFEST_SCHEMA_VERSION,
         "generator": {
             "name": metadata.get("generator", "Arma Reforger Base Map Generator"),
@@ -490,6 +490,14 @@ def build_import_manifest(
         # source. Always present: `{"detected": false}` states a map without.
         "place_names": _place_names(metadata.get("place_names")),
     }
+    # Plan 5 C: the military areas' fences (in barriers.layer), gates, guard
+    # posts, bunkers and range posts (military.layer, base game). Only on a
+    # map with a military area: any other manifest is what it was.
+    if metadata.get("military"):
+        manifest["military"] = {"detected": bool(metadata["military"].get("bases")
+                                                 or metadata["military"].get("placed")),
+                                **metadata["military"]}
+    return manifest
 
 
 def _place_names(block: Optional[dict]) -> dict:

@@ -212,7 +212,7 @@ class TestSelectBuildingPrefab:
     @pytest.mark.parametrize("size", [5.0, 120.0, 3000.0])
     def test_single_prefab_categories_ignore_size(self, category, size):
         """An explicit tag wins: building=shed stays a shed at 642 m²,
-        building=church stays a church at 12 m²."""
+        building=fire_station stays a fire station at 12 m²."""
         assert select_building_prefab(category, size) == KNOWN_BUILDING_PREFABS[category]
 
     def test_tagged_shed_and_church_through_the_extractor(self):
@@ -224,10 +224,9 @@ class TestSelectBuildingPrefab:
         assert set(got) == {214007, 214008, 214009}
         assert got[214007]["enfusion_prefab"] == SHED
         assert got[214008]["enfusion_prefab"] == KNOWN_BUILDING_PREFABS["Building_Church"]
-        # #388, owner's decision 2026-12-12: a church under half its
-        # prefab's box is sized like building=yes (a 12 m² box: the shed).
-        # The selector itself still keeps the tag's prefab (test above).
-        assert got[214009]["enfusion_prefab"] == SHED
+        # #564: a church has its own ladder; a 12 m² one is the chapel, not
+        # the shed #388's small-building rule made it.
+        assert "/Chapel_01/" in got[214009]["enfusion_prefab"]
 
 
 # ---------------------------------------------------------------------------
