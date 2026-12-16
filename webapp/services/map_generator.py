@@ -724,9 +724,10 @@ def _write_osm_geojson(osm_data: dict, output_dir: Path) -> None:
 
 
 def claim_landmark_buildings(osm_data: dict, job=None) -> None:
-    """#567: drop the building outline that is a water tower, lighthouse,
-    chimney, silo or tank (services.landmarks.claim_buildings). Never fails
-    the job: on an error the buildings stay as they were."""
+    """#567: mark the building outline that is a water tower, lighthouse,
+    chimney, silo or tank (services.landmarks.claim_buildings); the
+    generator places the object there instead of the building, or the
+    building when the object is left out. Never fails the job."""
     if not (osm_data.get("landmarks") or {}).get("features"):
         return
     from services.landmarks import claim_buildings
@@ -741,7 +742,7 @@ def claim_landmark_buildings(osm_data: dict, job=None) -> None:
     if job is not None and (stats["claimed"] or stats["inside_building"]):
         job.add_log(
             f"Landmarks: {stats['claimed']} building outline(s) are a tower, silo or tank "
-            f"and get that prefab; {stats['inside_building']} stand in a larger building "
+            f"and get that prefab where it has room; {stats['inside_building']} stand in a larger building "
             "and are left out")
 
 
@@ -2585,8 +2586,8 @@ async def _run_pipeline(job: MapGenerationJob):
         from services.aeroways import merge_aeroways_into_roads
         merge_aeroways_into_roads(osm_data, job)
         # #567: a water tower, silo or tank mapped as a building too is the
-        # object, not a house: its building is dropped before the prefabs
-        # are chosen.
+        # object, not a house: its outline is marked, and the generator
+        # places the object there, or the building if the object has no room.
         claim_landmark_buildings(osm_data, job)
 
         job.progress = 40

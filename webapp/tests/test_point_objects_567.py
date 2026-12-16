@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from shapely.geometry import LineString, Point, box
+from shapely.geometry import LineString, Point, Polygon, box, shape
 
 from config.landmarks import (
     BUS_SHED_EDGE_GAP_M,
@@ -284,10 +284,16 @@ def _lm(lon, lat, **props):
 def test_a_small_outline_is_the_object():
     tower = _lm(16.01, 59.005, man_made="water_tower")
     house = _square(16.015, 59.005, 10)
-    blds = _fc(_square(16.01, 59.005, 12), house)
+    outline = _square(16.01, 59.005, 12)
+    blds = _fc(outline, house)
     kept, stats = claim_buildings(_fc(tower), blds)
     assert stats == {"claimed": 1, "inside_building": 0}
-    assert kept["features"] == [house]
+    # The building stays (levelled and de-overlapped as any other); the
+    # generator holds it back for the tower and places it if the tower has
+    # no room.
+    assert kept is blds
+    ring = tower["properties"]["claimed_outline"]
+    assert Polygon(ring).equals(shape(outline["geometry"]))
     assert tower["properties"]["diameter_m"] == pytest.approx(2 * math.sqrt(144 / math.pi), rel=0.02)
     assert landmark_kind(tower["properties"])[0] == "water_tower"
 
@@ -693,3 +699,83 @@ def test_a_platform_beside_a_bus_stop_node_is_the_same_stop(transformer):
     assert stops[4].prefab in BUS_SHEDS and stops[4].shelter
     assert stops[5].prefab == BUS_SIGN and stops[1].prefab == BUS_SIGN
     assert stats == {}
+
+
+# ---------------------------------------------------------------------------
+# A claimed outline whose object is left out keeps its building
+# ---------------------------------------------------------------------------
+
+def _extracted(feature, osm_id):
+    return {"osm_id": osm_id, "geometry": feature["geometry"],
+            "center": list(shape(feature["geometry"]).centroid.coords[0])}
+
+
+def test_the_claimed_building_is_held_for_its_landmark_and_no_other():
+    from services.landmarks import hold_claimed_buildings
+
+    tower = _lm(16.01, 59.005, man_made="water_tower")
+    outline, house = _square(16.01, 59.005, 12), _square(16.015, 59.005, 10)
+    claim_buildings(_fc(tower), _fc(outline, house))
+    a, b = _extracted(outline, 1), _extracted(house, 2)
+    held, kept = hold_claimed_buildings([tower], [a, b])
+    assert held == {("node", 1): [a]} and kept == [b]
+    # A house beside the outline, overlapping only its corner, is not it.
+    corner = _square(16.01009, 59.00505, 12)
+    held, kept = hold_claimed_buildings([tower], [_extracted(corner, 3)])
+    assert held == {} and len(kept) == 1
+    assert hold_claimed_buildings([], [a]) == ({}, [a])
+
+
+def _tower_by_the_road(tmp_path, name, z_km, landmarks=True):
+    """A generated map with one house whose outline is a water tower, its
+    centre ``z_km`` (lat, x 1000 = metres) north of a 6 m road at z 1000 m."""
+    import tests.test_forest_planter as T
+    from tests.test_gardens import _houses
+    from services.enfusion_project_generator import EnfusionProjectGenerator
+
+    house = _houses(["house"], at=[(1.10, z_km)])
+    ring = [[x / 1000.0, z / 1000.0] for x, z in
+            box(1095.0, z_km * 1000 - 5, 1105.0, z_km * 1000 + 5).exterior.coords]
+    tower = {"type": "Feature", "geometry": {"type": "Point", "coordinates": [1.10, z_km]},
+             "properties": {"osm_id": 77, "osm_type": "way", "man_made": "water_tower",
+                            "claimed_building_m2": 100.0, "diameter_m": 11.3,
+                            "claimed_outline": ring}}
+    class Transformer(T._Transformer):
+        def wgs84_to_local(self, lon, lat):
+            return float(lon) * 1000.0, float(lat) * 1000.0
+
+        def wgs84_to_local_arrays(self, lons, lats):
+            return np.asarray(lons) * 1000.0, np.asarray(lats) * 1000.0
+
+    gen = EnfusionProjectGenerator(
+        map_name="T", metadata=T._metadata(), road_data={"roads": [T._road()]},
+        transformer=Transformer(), elevation_array=T._plane(2049, 2049),
+        forest_features=T._collection(), water_features=T._collection(),
+        building_data={"buildings": house},
+        landmark_features=_fc(tower) if landmarks else None,
+    )
+    gen.generate_all(tmp_path / name)
+    layers = tmp_path / name / "Worlds" / "T_Layers"
+    houses = (layers / "buildings.layer").read_text(encoding="utf-8").count(" coords ")
+    lm = layers / "landmarks.layer"
+    towers = lm.read_text(encoding="utf-8").count("WaterTower_01.et\"") if lm.exists() else 0
+    return gen, houses, towers
+
+
+def test_a_tower_with_room_stands_in_its_outline_instead_of_the_house(tmp_path):
+    _, houses, _ = _tower_by_the_road(tmp_path, "plain", 1.15, landmarks=False)
+    assert houses == 1
+    gen, houses, towers = _tower_by_the_road(tmp_path, "tower", 1.15)
+    assert towers == 1 and houses == 0
+    assert gen.landmark_counts == {"WaterTower_01": 1}
+
+
+def test_a_tagged_tower_outline_with_no_room_still_yields_its_building(tmp_path):
+    # The house's centre 7 m from the road's centre line: clear of the
+    # road (L12 keeps it), but the 7.8 m tower would stand on the road.
+    gen, houses, towers = _tower_by_the_road(tmp_path, "road", 1.007)
+    assert gen.landmark_stats == {"on_road": 1}
+    assert towers == 0
+    assert houses == 1
+    # The later layers know the house is there.
+    assert len(gen.building_data["buildings"]) == 1

@@ -411,6 +411,11 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         self.landmark_features = landmark_features
         self.landmark_counts: dict[str, int] = {}
         self.landmark_stats: dict[str, int] = {}
+        # #567: the buildings that are a landmark's claimed outline, held
+        # back for the object (by its OSM id), and the OSM ids placed.
+        self._held_buildings: dict[tuple[str, int], list[dict]] = {}
+        self._landmark_placed_ids: set[tuple[str, int]] = set()
+        self._hold_claimed_buildings()
         # #490: the place names (services.place_names.PlaceName, WGS84) and
         # what locations.layer wrote of them (by kind) and left out.
         # A named stone (PlaceName.stone: "Jättestenen", Kartverket "Stein",
@@ -1067,6 +1072,13 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             files["landmarks.layer"] = self._write_file(
                 layers_dir / "landmarks.layer", landmarks_layer,
             )
+        # #567: a building held back for a landmark that was left out is
+        # placed after all, so no outline is left empty.
+        restored = self._restore_left_out_buildings()
+        if restored:
+            path = layers_dir / "buildings.layer"
+            path.write_text(path.read_text(encoding="utf-8").rstrip("\n") + "\n" + restored,
+                            encoding="utf-8")
 
         # #490: locations.layer exists only when a place name is written.
         locations_layer = self._generate_locations_layer()
@@ -3687,6 +3699,56 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             ).rstrip("\n"))
         return lines
 
+    def _hold_claimed_buildings(self) -> None:
+        """#567: hold back the buildings that are a landmark's claimed
+        outline (services.landmarks.hold_claimed_buildings): every layer
+        sees the map without them until the landmarks are placed."""
+        feats = (self.landmark_features or {}).get("features") or []
+        buildings = (self.building_data or {}).get("buildings") or []
+        if not feats or not buildings:
+            return
+        from services.landmarks import hold_claimed_buildings
+
+        try:
+            held, kept = hold_claimed_buildings(feats, buildings)
+        except Exception:  # noqa: BLE001 - then the buildings stay, as before #567
+            logger.warning("Buildings claimed by landmarks were not matched", exc_info=True)
+            return
+        if held:
+            self._held_buildings = held
+            self.building_data = {**self.building_data, "buildings": kept}
+
+    def _restore_left_out_buildings(self) -> str:
+        """#567: the buildings-layer entities of the held buildings whose
+        landmark was not placed (no room, in water, on a road), or "". They
+        join ``building_data``, so the later layers (lights, trees) keep off
+        them as off any building."""
+        held, self._held_buildings = self._held_buildings, {}
+        back = [b for owner, bs in held.items()
+                if owner not in self._landmark_placed_ids for b in bs]
+        if not back:
+            return ""
+        data = self.building_data or {}
+        usage = dict(self.object_pack_usage)
+        self.building_data = {**data, "buildings": back}
+        try:
+            text = self._generate_buildings_layer()
+        except Exception:  # noqa: BLE001 - a map short of a house is still a map
+            logger.warning("Buildings of left-out landmarks were not placed", exc_info=True)
+            text = ""
+        finally:
+            for key, n in self.object_pack_usage.items():
+                usage[key] = usage.get(key, 0) + n
+            self.object_pack_usage = usage
+            self.building_data = {**data, "buildings": list(data.get("buildings") or []) + back}
+        lines = text.splitlines()
+        while lines and lines[0].startswith("//"):
+            lines.pop(0)
+        if not lines:
+            return ""
+        logger.info(f"Landmarks: {len(back)} building(s) placed where their landmark was left out")
+        return "// #567: buildings whose tower, chimney, silo or tank was left out\n" + "\n".join(lines) + "\n"
+
     def _generate_landmarks_layer(self) -> Optional[str]:
         """Masts, communication towers and boulders where OSM maps them
         (#390, services.landmarks), as base-game prefabs, clear of the
@@ -3694,6 +3756,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         placed: a map without them is what it was."""
         self.landmark_counts = {}
         self.landmark_stats = {}
+        self._landmark_placed_ids = set()
         self._landmark_roadside = []
         if not (self.landmark_features or {}).get("features") or self.transformer is None:
             return None
@@ -3738,6 +3801,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
                     springs = [s for s, w in zip(springs, wet) if not w]
                 spots = spots + springs
             entities = landmark_entities(spots, self._built_ground()[0])
+            self._landmark_placed_ids = {(e["spot"].osm_type, e["spot"].osm_id) for e in entities}
             self._landmark_stone_xz = [(e["spot"].x, e["spot"].z) for e in entities
                                        if e["spot"].kind == "stone"]
             self._landmark_stone_ids = set()

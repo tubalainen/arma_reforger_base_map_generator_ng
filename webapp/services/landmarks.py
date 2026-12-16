@@ -371,13 +371,16 @@ def _area_m2(geom) -> float:
 def claim_buildings(landmarks: Optional[dict], buildings: Optional[dict]) -> tuple[Optional[dict], dict]:
     """``(buildings, stats)``: a water tower, lighthouse, chimney, silo or
     tank that stands in a building outline no larger than its kind's
-    LANDMARK_CLAIM_MAX_AREA_M2 is that building: the building is dropped,
-    so no house or barn is placed for it, and the object gets its size
-    (``diameter_m``) from the outline when it was a node. One in a larger
-    building stands on or in it (a chimney on a factory) and is marked
-    ``inside_building`` and left out. Matched by geometry, in WGS84, so it
-    works on Lantmäteriet footprints, which carry no OSM tags. ``landmarks``
-    is changed in place; ``buildings`` is returned as a new collection."""
+    LANDMARK_CLAIM_MAX_AREA_M2 is that building: it keeps the outline
+    (``claimed_outline``) and gets its size (``diameter_m``) from it when it
+    was a node. The building itself stays in ``buildings``, levelled and
+    de-overlapped as any other, and the generator holds it back for the
+    object (hold_claimed_buildings), placing it after all when the object
+    is left out. One in a larger building stands on or in it (a chimney on
+    a factory) and is marked ``inside_building`` and left out. Matched by
+    geometry, in WGS84, so it works on Lantmäteriet footprints, which carry
+    no OSM tags. ``landmarks`` is changed in place; ``buildings`` is
+    returned as it came."""
     stats = {"claimed": 0, "inside_building": 0}
     feats = (landmarks or {}).get("features") or []
     bfeats = (buildings or {}).get("features") or []
@@ -399,7 +402,7 @@ def claim_buildings(landmarks: Optional[dict], buildings: Optional[dict]) -> tup
     if not shapes:
         return buildings, stats
     tree = STRtree(shapes)
-    dropped: set[int] = set()
+    claimed: set[int] = set()     # one outline, one object
     for f in feats:
         props = f.get("properties") or {}
         geom = f.get("geometry") or {}
@@ -410,13 +413,13 @@ def claim_buildings(landmarks: Optional[dict], buildings: Optional[dict]) -> tup
             continue
         pt = Point(geom["coordinates"][:2])
         hits = [int(k) for k in tree.query(pt, predicate="intersects")
-                if index[int(k)] not in dropped]
+                if index[int(k)] not in claimed]
         if not hits:
             continue
         k = min(hits, key=lambda h: shapes[h].area)
         area = _area_m2(shapes[k])
         if area <= LANDMARK_CLAIM_MAX_AREA_M2[kind]:
-            dropped.add(index[k])
+            claimed.add(index[k])
             stats["claimed"] += 1
             props["claimed_building_m2"] = round(area, 1)
             # The outline itself, WGS84: the garden fences keep off it as
@@ -431,10 +434,63 @@ def claim_buildings(landmarks: Optional[dict], buildings: Optional[dict]) -> tup
         else:
             props["inside_building"] = True
             stats["inside_building"] += 1
-    if not dropped:
-        return buildings, stats
-    kept = [f for i, f in enumerate(bfeats) if i not in dropped]
-    return {**buildings, "features": kept}, stats
+    return buildings, stats
+
+
+def hold_claimed_buildings(
+    landmark_features: list, buildings: list,
+) -> tuple[dict[tuple[str, int], list[dict]], list[dict]]:
+    """``(held, kept)``: the extracted buildings (feature_extractor dicts,
+    WGS84 ``geometry`` and ``center``) that are a landmark's claimed outline,
+    by the landmark's ``(osm_type, osm_id)``, and the rest. A building is the outline when
+    a point inside it lies in the outline and most of it overlaps it."""
+    from shapely.geometry import Point, Polygon, shape
+    from shapely.strtree import STRtree
+
+    outlines, owners = [], []
+    for f in landmark_features or []:
+        props = f.get("properties") or {}
+        ring = props.get("claimed_outline")
+        if not ring or len(ring) < 4:
+            continue
+        poly = Polygon(ring)
+        if not poly.is_valid:
+            poly = poly.buffer(0)
+        if poly.is_empty:
+            continue
+        outlines.append(poly)
+        owners.append((props.get("osm_type") or "node", int(props.get("osm_id") or 0)))
+    if not outlines:
+        return {}, list(buildings or [])
+    tree = STRtree(outlines)
+    held: dict[tuple[str, int], list[dict]] = {}
+    kept: list[dict] = []
+    for b in buildings or []:
+        geom = None
+        try:
+            if b.get("geometry"):
+                geom = shape(b["geometry"])
+        except Exception:  # noqa: BLE001 - a bad footprint is matched by its centre
+            geom = None
+        if geom is not None and not geom.is_empty:
+            probe = geom.representative_point()
+        elif b.get("center") and len(b["center"]) >= 2:
+            probe, geom = Point(float(b["center"][0]), float(b["center"][1])), None
+        else:
+            kept.append(b)
+            continue
+        owner = None
+        for k in tree.query(probe, predicate="intersects"):
+            outline = outlines[int(k)]
+            if geom is None or geom.area <= 0 or (
+                    geom.intersection(outline).area >= 0.5 * min(geom.area, outline.area)):
+                owner = owners[int(k)]
+                break
+        if owner is None:
+            kept.append(b)
+        else:
+            held.setdefault(owner, []).append(b)
+    return held, kept
 
 
 # ---------------------------------------------------------------------------
