@@ -208,6 +208,12 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "so streams lie on the ground as it is, with no channel. Regenerate "
         "to try again.",
     ),
+    "river_water_unavailable": (
+        "Streams and rivers have no water — regenerate",
+        "The step that finds where streams, rivers and canals hold water "
+        "failed, so they are written as bare splines with no water (lakes "
+        "are not affected). Regenerate to try again.",
+    ),
     "road_bed_unavailable": (
         "The ground under roads was not levelled — regenerate",
         "The step that levels the ground under roads failed, so roads may lie "

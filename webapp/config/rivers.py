@@ -1,0 +1,85 @@
+"""
+Water in rivers, streams and canals (#569).
+
+Until #569 every flowing line was written as a bare spline and was dry in
+game; only standing water had a generator (#492). The base game has one river
+generator, ``R_RiverMedium_01`` (``RiverEntity``, RiverSurface_01 water). Its
+child on a spline draws a ribbon of water ``Width`` metres wide along the
+spline, at the spline's height plus ``SplineOffsetUp``. Measured 2026-12-16
+in the World Editor (Tools 1.9.0.42, a copy of the owner's Lanna map): water
+at once from the layer text, 3 m and 6 m wide in the carved channel, with no
+build step and no flow map. Written as Workbench saves it on GRAD Zuhak and
+GITFur: the child carries ``coords 0 0 0``, ``Width``, ``SplineOffsetUp`` and
+a ``GUID`` of its own (the flow map a Workbench build writes is named after
+that GUID, ``.Rivers/<GUID>_flow.edds``).
+"""
+
+from __future__ import annotations
+
+RIVER_GENERATOR_CLASS = "RiverEntity"
+RIVER_GENERATOR_PATH = "Prefabs/WEGenerators/Water/River/R_RiverMedium_01.et"
+
+# path -> resource GUID, from the game's resourceDatabase.rdb (1.9.0.37).
+RIVER_PREFAB_GUIDS: dict[str, str] = {
+    RIVER_GENERATOR_PATH: "B7B923DFE6B4F9B9",
+}
+
+# The water types that get water (owner, 2026-12-16): streams, rivers and
+# canals. Ditches and drains stay dry, and so does any waterway tagged
+# intermittent (OSM ``intermittent=yes``, Lantmäteriet's ``persistence``).
+WET_WATER_TYPES: tuple[str, ...] = ("river", "stream", "canal")
+
+# The water surface sits this far below the level the heightmap carved the
+# channel under (carve_flowing_water): the channel's banks start at that
+# level, so the water stays inside them.
+RIVER_SURFACE_BELOW_LEVEL_M = 0.15
+
+# A sample is wet only where the water stands at least this deep over the
+# lowest ground across the channel ...
+RIVER_MIN_DEPTH_M = 0.05
+# ... and the ground on each side rises to within RIVER_SPILL_TOLERANCE_M of
+# the water somewhere between the channel's edge and the top of the bank the
+# carve ramped up to it: otherwise the water would spill over a lower bank (a
+# wetland levelled after the carve, a lake's shore blend).
+RIVER_SPILL_TOLERANCE_M = 0.10
+
+# The wet channel is painted as gravel this far beyond the water's edge on
+# each side, so the 2 m mask cells cover the whole ribbon.
+RIVER_BED_MARGIN_M = 0.5
+
+# Dry where a road crosses on its embankment (the culverts of #336): the
+# crossing's half road (``road_half_m``) plus this.
+RIVER_CROSSING_CLEAR_M = 1.5
+
+# Dry inside standing water, the sea and the river areas that got a Lake
+# Generator, and this far beyond them: the lake's own spline is buffered by
+# LAKE_RING_BUFFER_M, and its water reaches that far.
+RIVER_STANDING_WATER_CLEAR_M = 5.0
+
+# Dry gaps no longer than this (metres along the line) are filled when
+# nothing hard (a crossing, standing water) makes them: one low bank pixel
+# should not cut a stream in two.
+RIVER_GAP_FILL_M = 4.0
+
+# A wet stretch shorter than this is not written: no puddles.
+RIVER_MIN_STRETCH_M = 15.0
+
+# The written spline: the carved line's samples simplified with
+# Douglas-Peucker in plan and height (the height weighted by
+# RIVER_SIMPLIFY_HEIGHT_WEIGHT), with no two points further apart than
+# RIVER_MAX_POINT_SPACING_M. The probe's 6 m spacing drew clean water.
+RIVER_SIMPLIFY_TOLERANCE_M = 0.25
+RIVER_SIMPLIFY_HEIGHT_WEIGHT = 8.0
+RIVER_MAX_POINT_SPACING_M = 12.0
+
+# A stretch with more points than this is written as several splines that
+# share their end points.
+RIVER_MAX_SPLINE_POINTS = 400
+
+# A river area gets a Lake Generator only when at least this share of the
+# vertices inside its ring carry its flat level (the ring is buffered by
+# LAKE_RING_BUFFER_M, so its edge reaches past the area).
+RIVER_AREA_MIN_LEVEL_COVERAGE = 0.5
+
+# The child's SplineOffsetUp: the spline is written at the water surface.
+RIVER_SPLINE_OFFSET_UP = 0.0

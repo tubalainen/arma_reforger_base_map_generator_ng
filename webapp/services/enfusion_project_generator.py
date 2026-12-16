@@ -284,6 +284,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         rock_groups: bool = True,
         forest_decor: bool = True,
         forest_furniture: bool = True,
+        river_stretches: Optional[list] = None,
+        river_plan_stats: Optional[dict] = None,
+        river_area_level=None,
     ):
         """
         Initialize the project generator.
@@ -349,6 +352,23 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         self.lake_level = lake_level
         # #492: how the lake splines came out, for the manifest and the log.
         self.lake_stats = {"with_generator": 0, "no_level": 0}
+        # #569: the stretches of the rivers, streams and canals that hold
+        # water (services.river_water.plan_river_water), or None when no
+        # plan was made: then every flowing line is a bare spline, as before.
+        self.river_stretches = (
+            list(river_stretches) if river_stretches is not None else None
+        )
+        self.river_plan_stats = dict(river_plan_stats or {})
+        # #569: the level of each river area the heightmap carved flat (NaN
+        # elsewhere; None without one), kept apart from ``lake_level``.
+        self.river_area_level = river_area_level
+        self.river_stats = {"with_water": 0}
+        # #569: the river areas (water=river polygons) given a Lake Generator
+        # at the level the heightmap carved them flat to, and those that
+        # slope (outline only until step 2).
+        self.river_area_stats = {"with_generator": 0, "no_level": 0}
+        self._drop_unlevelled_rings = False
+        self._ring_level_source = None
         # #332: the vertices the road bed cut as a ditch, same shape, or None.
         self.ditch_mask = ditch_mask
         # #334: the field and forest entrances across the ditches
@@ -3319,8 +3339,11 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
 
         Lakes: when config.lakes.KNOWN_LAKE_PREFABS has a confirmed LG_*.et
         path for the water_type, a LakeGeneratorEntity child is auto-attached.
-        Rivers: always emitted as open splines (no generator child — river
-        generator paths TBD); the width comment shows an OSM-derived estimate.
+        Rivers (#569): each wet stretch of a stream, river or canal is an
+        open spline at the water surface with a RiverEntity child
+        (``_generate_river_water``); a river area carved flat is a closed
+        spline with a Lake Generator (``_generate_river_area_lakes``); the
+        dry lines (ditches, drains, intermittent) stay bare open splines.
 
         The lake catalog ships empty (same pattern as forests/buildings).
         """
@@ -3330,6 +3353,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             "// Every lake spline lies flat at the water level the heightmap\n"
             "// carved it below, with an LG_Lake_01 Lake Generator child (#492):\n"
             "// water in game, and water on the in-game map.\n"
+            "// Streams, rivers and canals hold water where the carved channel\n"
+            "// does: an R_RiverMedium_01 RiverEntity child on a spline at the\n"
+            "// water surface (#569). A river area carved flat has a Lake\n"
+            "// Generator. Ditches, drains and intermittent waterways are dry.\n"
             "// Source data: Reference/osm_water.geojson and features.json.\n"
         )
 
@@ -3368,16 +3395,156 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             # shoreline exactly.
             ring_buffer_m=LAKE_RING_BUFFER_M,
         )
-        river_body = self._generate_river_splines()
-        return header + lake_body + river_body
+        area_body = self._generate_river_area_lakes()
+        river_body = ""
+        if self.river_stretches is not None:
+            river_body = self._generate_river_water()
+        river_body += self._generate_river_splines(
+            skip_wet=self.river_stretches is not None,
+        )
+        return header + lake_body + area_body + river_body
 
-    def _generate_river_splines(self) -> str:
+    def _generate_river_water(self) -> str:
+        """#569: one open spline per wet stretch, at the water surface, with
+        an ``R_RiverMedium_01`` RiverEntity child: water ``Width`` metres wide
+        along the carved channel. The child is written as Workbench saves
+        it (GRAD Zuhak, GITFur): ``coords 0 0 0``, ``Width``,
+        ``SplineOffsetUp`` and a ``GUID`` of its own, which names the flow
+        map a Workbench build writes for it."""
+        import hashlib
+
+        from config.rivers import (
+            RIVER_GENERATOR_CLASS,
+            RIVER_GENERATOR_PATH,
+            RIVER_PREFAB_GUIDS,
+            RIVER_SPLINE_OFFSET_UP,
+        )
+
+        if not self.river_stretches:
+            return ""
+        prefab_guid = RIVER_PREFAB_GUIDS[RIVER_GENERATOR_PATH]
+        entities: list[str] = []
+        for stretch in self.river_stretches:
+            if len(stretch.points) < 2:
+                continue
+            pts = [
+                {"x": float(x), "y": float(y), "z": float(z)}
+                for x, y, z in stretch.points
+            ]
+            origin = pts[0]
+            namer_props = {"name": stretch.name, "water_type": stretch.water_type}
+            entity_name = self._namer.make_name(
+                "River", properties=namer_props,
+                x_local=origin["x"], z_local=origin["z"],
+            )
+            # #308: no tree in the water as it is written here.
+            self._keep_clear_line(pts, stretch.width_m / 2.0 + TREE_WATER_CLEARANCE_M)
+            # The wet channel is painted as the gravel bed (no grass).
+            self._record_surface(entity_name, "gravel")
+            river_guid = hashlib.sha1(
+                f"{self.project_guid}:{entity_name}".encode("utf-8")
+            ).hexdigest()[:16].upper()
+            point_defs = "\n".join(
+                f"   ShapePoint sp_{j} {{\n"
+                f"    Position {p['x'] - origin['x']:.3f} {p['y'] - origin['y']:.3f} "
+                f"{p['z'] - origin['z']:.3f}\n"
+                f"   }}"
+                for j, p in enumerate(pts)
+            )
+            child = self._render_prefab_instance(
+                cls=RIVER_GENERATOR_CLASS, guid=prefab_guid, path=RIVER_GENERATOR_PATH,
+                extra_lines=[
+                    f" Width {stretch.width_m:g}",
+                    f" SplineOffsetUp {RIVER_SPLINE_OFFSET_UP:g}",
+                    f' GUID "{river_guid}"',
+                ],
+            )
+            child_block = (
+                " {\n" + "".join(f"  {line}\n" for line in child.splitlines()) + " }\n"
+            )
+            label = stretch.name or stretch.water_type
+            entities.append(
+                f"SplineShapeEntity {entity_name} {{ // {label} (~{stretch.width_m:.0f}m)"
+                f" | water | paints: gravel\n"
+                f" coords {origin['x']:.3f} {origin['y']:.3f} {origin['z']:.3f}\n"
+                f" Points {{\n{point_defs}\n }}\n"
+                f"{child_block}"
+                f"}}"
+            )
+            self.generator_children[RIVER_GENERATOR_CLASS] = (
+                self.generator_children.get(RIVER_GENERATOR_CLASS, 0) + 1
+            )
+            self.river_stats["with_water"] += 1
+        logger.info(
+            f"River water: {self.river_stats['with_water']} stretch(es) with an "
+            f"R_RiverMedium_01 RiverEntity"
+        )
+        if not entities:
+            return ""
+        return (
+            "\n// River / stream / canal water (#569): one spline per wet stretch,\n"
+            "// at the water surface, with a RiverEntity child.\n"
+            + "\n".join(entities) + "\n"
+        )
+
+    def _generate_river_area_lakes(self) -> str:
+        """#569: a river drawn as an area (``water=river|canal|stream|
+        rapids``) that the heightmap carved flat gets a closed spline at
+        that level with an ``LG_Lake_01`` Lake Generator, as a lake does.
+        A sloping one has no single level and is not written, as before
+        (step 2 gives it flowing water); it is counted in ``no_level``."""
+        from services.heightmap_generator import FLOWING_AREA_TYPES
+
+        if not self.transformer or not self.water_features or self.river_area_level is None:
+            return ""
+        areas = [
+            f for f in (self.water_features.get("features") or [])
+            if ((f.get("geometry") or {}).get("type") in ("Polygon", "MultiPolygon"))
+            and (f.get("properties") or {}).get("water_type") in FLOWING_AREA_TYPES
+        ]
+        if not areas:
+            return ""
+        cleaned = self._normalized_polygon_collection(
+            {"type": "FeatureCollection", "features": areas}, "lake",
+        )
+        saved = self.lake_stats
+        self.lake_stats = self.river_area_stats
+        self._drop_unlevelled_rings = True
+        self._ring_level_source = self.river_area_level
+        try:
+            body = self._polygon_features_to_splines(
+                cleaned,
+                entity_prefix="RiverArea",
+                filter_property="water_type",
+                filter_values=FLOWING_AREA_TYPES,
+                empty_message="",
+                child_prefab_fn=lambda _f: validate_lake_prefab("lake"),
+                naming_kind="Lake",
+                ring_buffer_m=LAKE_RING_BUFFER_M,
+            )
+        finally:
+            self.lake_stats = saved
+            self._drop_unlevelled_rings = False
+            self._ring_level_source = None
+        if "SplineShapeEntity" not in body:
+            return ""
+        return (
+            "\n// River areas (#569): carved flat, so a Lake Generator at that level.\n"
+            + body
+        )
+
+    def _generate_river_splines(self, skip_wet: bool = False) -> str:
         """
         Emit one open SplineShapeEntity per river/stream/canal LineString.
 
         Rivers are open (not closed) so they don't need to form a polygon.
-        A width comment shows the OSM-derived estimate in metres. No generator
-        child is auto-attached — river generator prefab paths are TBD.
+        A width comment shows the OSM-derived estimate in metres. These carry
+        no generator: they mark the dry lines.
+
+        ``skip_wet`` (#569): the lines that get water (a stream, river or
+        canal that is not intermittent) are written by
+        ``_generate_river_water`` instead, along their wet stretches; only
+        ditches, drains and intermittent waterways are written here.
         """
         if not self.transformer or not self.water_features:
             return ""
@@ -3385,12 +3552,20 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         features = self.water_features.get("features", []) or []
         from services.stream_crossings import is_covered
 
+        from config.rivers import WET_WATER_TYPES
+        from services.heightmap_generator import is_intermittent
+
         river_features = [
             f for f in features
             if (f.get("properties", {}) or {}).get("water_type", "") in _RIVER_WIDTH_M
             and (f.get("geometry", {}) or {}).get("type") == "LineString"
             # #336: a stretch OSM puts under ground is a pipe, not a river.
             and not is_covered(f.get("properties", {}) or {})
+            and not (
+                skip_wet
+                and (f.get("properties") or {}).get("water_type") in WET_WATER_TYPES
+                and not is_intermittent(f.get("properties") or {})
+            )
         ]
         if not river_features:
             return ""
@@ -4711,6 +4886,36 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             "layer": f"Worlds/{self.map_name}_Layers/water.layer",
             "with_generator": int(self.lake_stats.get("with_generator", 0)),
             "without_level": int(self.lake_stats.get("no_level", 0)),
+        }
+
+    def rivers_block(self) -> dict:
+        """#569: the ``rivers`` block of the metadata and the import
+        manifest: the wet stretches written with a RiverEntity, what the
+        plan found, and the river areas given a Lake Generator."""
+        from config.rivers import (
+            RIVER_GENERATOR_CLASS,
+            RIVER_GENERATOR_PATH,
+            RIVER_PREFAB_GUIDS,
+        )
+
+        plan = self.river_plan_stats or {}
+        return {
+            "generator_entity_class": RIVER_GENERATOR_CLASS,
+            "generator_fq": (
+                f"{{{RIVER_PREFAB_GUIDS[RIVER_GENERATOR_PATH]}}}{RIVER_GENERATOR_PATH}"
+            ),
+            "layer": f"Worlds/{self.map_name}_Layers/water.layer",
+            "planned": self.river_stretches is not None,
+            "with_water": int(self.river_stats.get("with_water", 0)),
+            "wet_km": float(plan.get("wet_km", 0.0)),
+            "lines": int(plan.get("lines", 0)),
+            "lines_wet": int(plan.get("lines_wet", 0)),
+            "lines_dry_type": int(plan.get("lines_dry_type", 0)),
+            "lines_intermittent": int(plan.get("lines_intermittent", 0)),
+            "dry_km": dict(plan.get("dry_km") or {}),
+            "short_stretches_dropped": int(plan.get("short_stretches_dropped", 0)),
+            "areas_with_generator": int(self.river_area_stats.get("with_generator", 0)),
+            "areas_without_level": int(self.river_area_stats.get("no_level", 0)),
         }
 
     def barriers_block(self) -> dict:
@@ -6045,6 +6250,11 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
                 if level is None:
                     piece_child = None
                     self.lake_stats["no_level"] += 1
+                    if self._drop_unlevelled_rings:
+                        # #569: a river area with no single level is not
+                        # written at all, as before: an outline marks nothing
+                        # its carved bed does not show already.
+                        continue
                 else:
                     simplified = [{**p, "y": level} for p in simplified]
                     self.lake_stats["with_generator"] += 1
@@ -6065,8 +6275,20 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
     def _lake_level_for_ring(self, ring_pts: list[dict]) -> Optional[float]:
         """The water level under a lake ring (#492): the median of the
         heightmap's per-pixel lake levels at the vertices inside the ring.
-        None when there is no level raster, or no levelled vertex inside."""
+        None when there is no level raster, or no levelled vertex inside.
+
+        #569: while the river areas are written (``_ring_level_source``),
+        it reads their own flat-area levels instead, and only when at least
+        ``RIVER_AREA_MIN_LEVEL_COVERAGE`` of the vertices inside have one:
+        a sloping river area that touches a lake must not take the lake's
+        level from the few vertices of the buffered ring that reach it."""
         levels = self.lake_level
+        min_coverage = 0.0
+        if self._ring_level_source is not None:
+            from config.rivers import RIVER_AREA_MIN_LEVEL_COVERAGE
+
+            levels = self._ring_level_source
+            min_coverage = RIVER_AREA_MIN_LEVEL_COVERAGE
         if levels is None or not ring_pts:
             return None
         levels = np.asarray(levels)
@@ -6097,8 +6319,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             ring = ring.buffer(0)
         inside = shapely.contains_xy(ring, cc.astype(np.float64), rr.astype(np.float64))
         vals = levels[rr[inside], cc[inside]]
+        n_inside = vals.size
         vals = vals[np.isfinite(vals)]
-        if vals.size == 0:
+        if vals.size == 0 or vals.size < min_coverage * n_inside:
             return None
         return round(float(np.median(vals)), 3)
 
