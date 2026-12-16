@@ -1911,7 +1911,7 @@ with one of Bohemia's `PG_PowerLine_*` generators
                 "forest_mixed": "mixed forest", "fell": "fell, heath and scrub",
                 "rock": "bare rock and scree", "grass": "meadow and grassland",
                 "shore": "the shore band", "blockig": "block fields (Blockig mark)",
-                "group": "rock groups",
+                "group": "rock groups", "ditch_bank": "ditch banks beside fields",
             }
             by = block.get("by_class") or {}
             detail = ", ".join(

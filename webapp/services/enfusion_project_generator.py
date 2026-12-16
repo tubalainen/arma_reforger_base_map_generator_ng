@@ -554,6 +554,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         self.stones_failed: bool = False
         self.clusters_ground_follow_failed: int = 0
         self.rock_group_stats: dict = {}
+        # #544: what the ditch banks' stones came to (ditch_bank_stones).
+        self.ditch_bank_stats: dict = {}
         self.trees_kept_off_stones: int = 0
         self._water_layer_ids: set = set()
 
@@ -3807,6 +3809,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             local_geometry_fn, raster_cell, render_stones, resample_vertex_mask,
             scatter, space_out, stone_seed,
         )
+        from services.forest_planter import GroundMask
 
         names = {code: name for name, code in STONE_CLASS_CODES.items()}
         try:
@@ -3837,18 +3840,23 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             groups, off_map = inside_terrain(self._rock_groups(raster), width, depth,
                                              TREE_TERRAIN_INSET_M)
             self.rock_group_stats["dropped_off_terrain"] = off_map
-            wanted, factor = budget(raster, recipes, STONE_MAX_OBJECTS - len(groups))
+            banks = self._ditch_bank_stones(STONE_MAX_OBJECTS - len(groups))
+            wanted, factor = budget(raster, recipes, STONE_MAX_OBJECTS - len(groups) - len(banks))
             stones = scatter(
                 raster, recipes, stone_seed(self.map_name), factor,
                 inset_m=TREE_TERRAIN_INSET_M,
             )
             # The groups first: of two stones too close, space_out drops the
             # later one, so a scattered stone gives way to a group.
-            stones = space_out(concat_stones(groups, stones))
+            # Then the ditch banks' (#544), laid along their ditches.
+            stones = space_out(concat_stones(groups, banks, stones))
             water_ids = {id(g) for g in self._water_ground} | self._water_layer_ids
+            beds = self._terrain_mask(self.water_bed_mask, "Water-bed")
             stones, dropped = drop_on_clear_ground(
                 stones, self._clear_ground, water_ids, keep_off=self._water_beds(),
                 group_ids=frozenset(self._landmark_stone_ids),
+                bank_keep_off=(GroundMask(beds, self.cell_size)
+                               if beds is not None and beds.any() else None),
             )
             stones = self._clusters_follow_ground(stones, follow_ground)
         except Exception:  # noqa: BLE001 - a map without stones is still a map
@@ -3876,6 +3884,22 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             f"// {len(stones)} stones.",
         ]
         return "\n".join(header + render_stones(stones, names)) + "\n"
+
+    def _ditch_bank_stones(self, room: int):
+        """#544: stones on the banks of the ditches between fields and of
+        the road ditches next to fields (services.ditch_bank_stones). On its
+        own guard: a failure costs these stones only."""
+        from services.ditch_bank_stones import ditch_bank_stones
+        from services.stones import empty_stones
+
+        try:
+            stones, stats = ditch_bank_stones(self, room)
+        except Exception:  # noqa: BLE001 - the other stones still lie
+            logger.warning("Stones on the ditch banks were not laid (#544)", exc_info=True)
+            self.ditch_bank_stats = {"failed": True}
+            return empty_stones()
+        self.ditch_bank_stats = stats
+        return stones
 
     def _clusters_follow_ground(self, stones, follow_ground):
         """Clusters lie along the ground (#529). On its own guard: if it
@@ -3906,6 +3930,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         self.stones_failed = False
         self.clusters_ground_follow_failed = 0
         self.rock_group_stats = {}
+        self.ditch_bank_stats = {}
         self.__dict__.pop("_large_stones_cache", None)
 
     def _rock_groups(self, raster):
@@ -4025,6 +4050,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             "blockig_polygons_on_map": len(self.blockig_polygons),
             "bare_rock_polygons_on_map": len(self.bare_rock_polygons),
             "rock_groups": dict(self.rock_group_stats),
+            "ditch_banks": dict(self.ditch_bank_stats),
             "failed": bool(self.stones_failed),
             "clusters_ground_follow_failed": int(self.clusters_ground_follow_failed),
         }
