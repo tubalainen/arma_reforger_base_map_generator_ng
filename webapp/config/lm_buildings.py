@@ -67,8 +67,10 @@ LM_OBJEKTTYP_BUILDING_TYPE: dict[int, str] = {
 # than the main class. Keys are the exact strings LM writes.
 LM_ANDAMAL_BUILDING_TYPE: dict[str, str] = {
     "Bostad;Småhus friliggande": "detached",
-    "Bostad;Småhus kedjehus": "house",
-    "Bostad;Småhus radhus": "house",
+    # #564: a terrace (and a row of linked houses) is laid as a row of
+    # houses wall to wall when its box holds more than two of them.
+    "Bostad;Småhus kedjehus": "terrace",
+    "Bostad;Småhus radhus": "terrace",
     "Bostad;Småhus med flera lägenheter": "residential",
     "Bostad;Flerfamiljshus": "apartments",
     "Bostad;Ospecificerad": "residential",
@@ -92,7 +94,8 @@ LM_ANDAMAL_BUILDING_TYPE: dict[str, str] = {
     "Samhällsfunktion;Badhus": "sports_hall",
     "Samhällsfunktion;Multiarena": "sports_hall",
     "Samhällsfunktion;Ridhus": "sports_hall",
-    "Samhällsfunktion;Järnvägsstation": "yes",
+    # #564: a station building is a public building (the municipal office).
+    "Samhällsfunktion;Järnvägsstation": "train_station",
     # Samfund: see LM_CHURCH_NAME_RE.
     "Samhällsfunktion;Samfund": "public",
     "Verksamhet;": "commercial",

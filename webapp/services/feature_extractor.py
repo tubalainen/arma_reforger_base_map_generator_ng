@@ -367,14 +367,21 @@ def extract_building_features(
         return {"buildings": [], "stats": {"total": 0, "by_type": {}}}
 
     buildings = []
+    skipped_open_roofs = 0
 
     # Building type -> prefab category: config.buildings.BUILDING_TYPE_CATEGORY,
     # the one table every source of a building's use extends (#388).
+    from config.buildings import BUILDING_SKIP_TYPES
     from config.buildings import BUILDING_TYPE_CATEGORY as prefab_categories
 
     for props, geom in _building_outlines(building_data["features"]):
 
         building_type = props.get("building_type", "yes")
+        if building_type in BUILDING_SKIP_TYPES:
+            # #564: a roof on posts (building=roof, carport) is not a closed
+            # building; no prefab is placed for it.
+            skipped_open_roofs += 1
+            continue
         height = props.get("height", 0)
         if not height:
             height_defaults = {
@@ -489,18 +496,31 @@ def extract_building_features(
         if props.get("door_bearing_deg") is not None:
             # #452: where a hangar's doors should face (services.aeroways).
             entry["door_bearing_deg"] = props["door_bearing_deg"]
-        from config.buildings import KNOWN_BUILDING_PREFABS
+        from config.buildings import KNOWN_BUILDING_PREFABS, terrace_row_units
         hangar = KNOWN_BUILDING_PREFABS["Building_Hangar"]
+        row_units = terrace_row_units(building_type, box_long)
         if prefab_category == "Building_Hangar" and box_long and validated_prefab == hangar:
             # #424: a big hangar is a row of Hangar_01 (the owner's choice).
             buildings.extend(_hangar_row_entries(entry, hangar))
+        elif row_units:
+            # #564: a terrace longer than two houses is a row of houses.
+            buildings.extend(_terrace_row_entries(entry, row_units))
         else:
+            if validated_prefab and box_long:
+                # #564: a church's tower to the west (or wherever the
+                # catalogue says), on the same footprint.
+                from config.buildings import church_tower_yaw
+                entry["rotation_deg"] = church_tower_yaw(validated_prefab, rotation)
             buildings.append(entry)
 
     stats = {
         "total": len(buildings),
         "by_type": {},
     }
+    if skipped_open_roofs:
+        # #564: only present when a roof or carport was skipped, so a map
+        # without one has exactly the stats it had.
+        stats["skipped_open_roofs"] = skipped_open_roofs
     for b in buildings:
         t = b["building_type"]
         stats["by_type"][t] = stats["by_type"].get(t, 0) + 1
@@ -573,6 +593,59 @@ def _hangar_row_entries(entry: dict, hangar: str) -> list[dict]:
             "row_count": n,
             "center": [lon0 + cx / m_lon, lat0 + cz / m_lat],
             "rotation_deg": yaw,
+            "footprint_area_m2": entry["footprint_area_m2"] / n,
+            "footprint_bbox_m2": step * box_short,
+            "footprint_box_m": [max(step, box_short), min(step, box_short)],
+            "geometry": {"type": "Polygon", "coordinates": [corners]},
+        })
+    return out
+
+
+def _terrace_row_entries(entry: dict, n: int) -> list[dict]:
+    """#564: a terrace box filled with ``n`` houses wall to wall along its
+    long side (config.buildings.terrace_row_units), one entry per house.
+    Each house is exactly one prefab width (its party walls touch its
+    neighbours'), the row is centred on the box, and the houses alternate
+    between the row's two colour variants (``terrace_row_prefab``). Each
+    entry has its own centre, the outline of its share and a box of its
+    share, so the pads, the yards and the overlap pass see one house each.
+    """
+    import math
+
+    from config.buildings import (
+        BUILDING_PREFAB_FOOTPRINT_M,
+        TERRACE_ROW_PREFABS,
+        terrace_row_prefab,
+        terrace_row_yaw,
+    )
+
+    box_long, box_short = entry["footprint_box_m"]
+    bearing = float(entry["footprint_bearing_deg"])
+    yaw = terrace_row_yaw(bearing)
+    width, depth = BUILDING_PREFAB_FOOTPRINT_M[TERRACE_ROW_PREFABS[0]]
+    step = width                               # party walls touch
+    lon0, lat0 = entry["center"]
+    m_lon = 111320.0 * math.cos(math.radians(lat0))
+    m_lat = 110540.0
+    t = math.radians(bearing)
+    ux, uz = math.sin(t), math.cos(t)          # along the row (east, north)
+    vx, vz = uz, -ux                           # across it
+    out = []
+    for k in range(n):
+        d = (k - (n - 1) / 2.0) * step
+        cx, cz = ux * d, uz * d
+        corners = []
+        for sa, sc in ((-1, -1), (1, -1), (1, 1), (-1, 1), (-1, -1)):
+            ex = cx + sa * step / 2 * ux + sc * box_short / 2 * vx
+            nz = cz + sa * step / 2 * uz + sc * box_short / 2 * vz
+            corners.append([lon0 + ex / m_lon, lat0 + nz / m_lat])
+        out.append({
+            **entry,
+            "row_index": k,
+            "row_count": n,
+            "center": [lon0 + cx / m_lon, lat0 + cz / m_lat],
+            "rotation_deg": yaw,
+            "enfusion_prefab": terrace_row_prefab(entry.get("osm_id"), k),
             "footprint_area_m2": entry["footprint_area_m2"] / n,
             "footprint_bbox_m2": step * box_short,
             "footprint_box_m": [max(step, box_short), min(step, box_short)],

@@ -174,8 +174,8 @@ YARD_SURFACES: dict[str, tuple[str, float]] = {
     "Building_Garage": ("asphalt", 4.0),
     "Building_Barn": ("dirt", 3.0),
 }
-# A building tagged only ``building=yes`` (and the types the table does not
-# know, such as ``semidetached_house`` and ``terrace``) gets the lawn when the
+# A building tagged only ``building=yes`` (and a type the table does not
+# know; ``semidetached_house`` and ``terrace`` are houses since #564) gets the lawn when the
 # base game's size ladder makes it a house (owner, 2026-12-13): on OSM maps
 # these are 48-100 % of the buildings. See services.building_yards.
 #

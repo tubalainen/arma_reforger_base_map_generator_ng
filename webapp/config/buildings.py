@@ -1250,6 +1250,214 @@ def _check_sunk_floors() -> None:
 _check_sunk_floors()
 
 
+# ---------------------------------------------------------------------------
+# More building types (issue #564)
+# ---------------------------------------------------------------------------
+# Every OSM ``building=*`` value below fell to Building_Generic, where a
+# building over ~435 m² becomes a cowshed or the factory hall and one under
+# ~34 m² a shed: a cathedral outside Sweden could be a cowshed, a 25 m²
+# cabin a shed. Each now has a row, mapped as the feature-mapping study
+# proposed (2026-12-16); the owner's decisions are listed in the #564 PR.
+BUILDING_TYPE_CATEGORY.update({
+    # A cathedral is a church (the church ladder below sizes it).
+    "cathedral": "Building_Church",
+    # Dwellings: the house ladder, which is never a shed or a hall. A
+    # terrace long enough is a row of houses (TERRACE_ROW_TYPES, below).
+    "terrace": "Building_House",
+    "semidetached_house": "Building_House",
+    "bungalow": "Building_House",
+    "cabin": "Building_House",
+    "hut": "Building_House",
+    "allotment_house": "Building_House",
+    # Animal houses: the outbuilding ladder (#397): shed | garage | barn,
+    # then the large stock by shape.
+    "cowshed": "Building_Outbuilding",
+    "stable": "Building_Outbuilding",
+    "sty": "Building_Outbuilding",
+    # Shops and a hotel: the shop, with the small-building rule (#388).
+    "supermarket": "Building_Commercial",
+    "kiosk": "Building_Commercial",
+    "hotel": "Building_Commercial",
+    # A station building is a public building (the municipal office).
+    "train_station": "Building_Civic",
+    # A boathouse is a shed.
+    "boathouse": "Building_Shed",
+    # A technical building: the transformer kiosk when it is that small,
+    # the outbuilding ladder above (Building_Service, below).
+    "service": "Building_Service",
+    "transformer_tower": "Building_Service",
+})
+
+# Provenance of every row below, Tools and game 1.9.0.42: path and GUID from
+# the game's own resourceDatabase.rdb; class, RELATIVE_Y, box, box centre and
+# foundation from the #564 probe (each prefab created at yaw 0 on a scratch
+# copy of the gate world, nothing saved), run with House_Village_E_1I01 as a
+# control, which came back with exactly its catalogued row; the floor by the
+# #540 method (median first hit straight down inside the box), which gave the
+# catalogued 0.34 / 0.20 / 0.19 for the village house, the town house and
+# ChurchSmall_E_01 in the same run. The raw rows are
+# tests/fixtures/buildings_564_measured.jsonl; test_building_types_564.py
+# holds every number here to them. Colour variants measured identical.
+_CHURCH = "Prefabs/Structures/Cultural/Churches/Church_01/Church_01_{}.et"
+_CHAPEL = "Prefabs/Structures/Cultural/Chapels/Chapel_01/Chapel_01_{}.et"
+_TOWN_HOUSE_ORANGE = (
+    "Prefabs/Structures/Houses/Town/House_Town_E_2I01/House_Town_E_2I01_orange.et"
+)
+_TRANSFORMER_KIOSK = (
+    "Prefabs/Structures/Infrastructure/Power/"
+    "TransformerSubstation_01/TransformerSubstation_01.et"
+)
+_ROWS_564: dict[str, tuple[str, tuple[float, float], tuple[float, float], float, float]] = {
+    # path: (GUID, (width X, depth Z), (box centre x, z), foundation, floor)
+    _CHURCH.format("white"): ("40BE566C8F18D8B3", (20.0, 33.8), (1.86, 1.80), 6.00, 0.00),
+    _CHURCH.format("red"): ("D645C54FF0E4D55E", (20.0, 33.8), (1.86, 1.80), 6.00, 0.00),
+    _CHURCH.format("yellow"): ("22D7D4C89F6AEDDF", (20.0, 33.8), (1.86, 1.80), 6.00, 0.00),
+    _CHURCH.format("blue"): ("A9BD0F3A7B7CFF9A", (20.0, 33.8), (1.86, 1.80), 6.00, 0.00),
+    _CHAPEL.format("white"): ("5378B50CC2AC5F2A", (4.7, 4.7), (0.01, -0.07), 1.38, 0.18),
+    _CHAPEL.format("yellow"): ("FC4C6642B6BF5564", (4.7, 4.7), (0.01, -0.07), 1.38, 0.18),
+    _CHAPEL.format("pink"): ("6C4146212E67FFD4", (4.7, 4.7), (0.01, -0.07), 1.38, 0.18),
+    _TOWN_HOUSE_ORANGE: ("C50CF821412A2E0F", (12.4, 16.8), (0.04, -0.32), 5.45, 0.20),
+    _TRANSFORMER_KIOSK: ("A54F6416C3A6A4D7", (4.1, 4.6), (0.11, 0.02), 3.00, 0.01),
+}
+for _path, (_guid, _size, _centre, _foundation, _floor) in _ROWS_564.items():
+    BUILDING_PREFAB_GUIDS[_path] = _guid
+    BUILDING_PREFAB_CLASS[_path] = "SCR_DestructibleBuildingEntity"  # measured, all nine
+    BUILDING_PREFAB_RELATIVE_Y[_path] = True                         # measured, all nine
+    BUILDING_PREFAB_FOOTPRINT_M[_path] = _size
+    BUILDING_PREFAB_CENTRE_M[_path] = _centre
+    BUILDING_PREFAB_FOUNDATION_M[_path] = _foundation
+    BUILDING_PREFAB_FLOOR_M[_path] = _floor
+del _path, _guid, _size, _centre, _foundation, _floor
+
+# --- The church ladder -------------------------------------------------------
+# Every church was ChurchSmall_E_01 (15.5 x 22.3 m), and one under half its
+# box was sized like building=yes (#388): a wayside chapel became a shed or a
+# village house, a cathedral the small church. The church now has its own
+# ladder, by box area as every ladder: Chapel_01 (4.7 x 4.7 m, 22 m²) |
+# ChurchSmall_E_01 (344 m²) | Church_01 (20.0 x 33.8 m, 676 m², tower 41 m).
+#   cuts: sqrt(22.1 * 344) = 87 m² | sqrt(344 * 676) = 482 m².
+# So a church is never a shed or a house again, and the #388 small-building
+# rule no longer applies to it (BUILDING_SMALL_PUBLIC_CATEGORIES, below).
+# Church_01's _reddecor/_yellowdecor and _nocellar variants are left out:
+# the four plain colours are enough, white leading as on a Swedish church.
+BUILDING_SIZE_CLASSES["Building_Church"] = (
+    _CHAPEL.format("white"), KNOWN_BUILDING_PREFABS["Building_Church"], _CHURCH.format("white"),
+)
+BUILDING_SMALL_PUBLIC_CATEGORIES = BUILDING_SMALL_PUBLIC_CATEGORIES - {"Building_Church"}
+BUILDING_PREFAB_VARIANTS[_CHURCH.format("white")] = (
+    *(_CHURCH.format("white"),) * 3,
+    _CHURCH.format("yellow"), _CHURCH.format("red"), _CHURCH.format("blue"),
+)
+BUILDING_PREFAB_VARIANTS[_CHAPEL.format("white")] = (
+    _CHAPEL.format("white"), _CHAPEL.format("white"),
+    _CHAPEL.format("yellow"), _CHAPEL.format("pink"),
+)
+
+# --- Technical buildings -----------------------------------------------------
+# building=service / transformer_tower: in Sweden mostly a 2-3 m nätstation,
+# which the base game has as TransformerSubstation_01 (the kiosk the power
+# step places, config.power_lines). Larger ones (pump houses, boiler houses)
+# take the outbuilding ladder above the kiosk: garage | barn, then the large
+# stock by shape; never a house.
+#   cuts: sqrt(18.9 * 57.4) = 33 m² | sqrt(57.4 * 129.8) = 86 m² | 344 m².
+KNOWN_BUILDING_PREFABS["Building_Service"] = _TRANSFORMER_KIOSK
+BUILDING_SIZE_CLASSES["Building_Service"] = (_TRANSFORMER_KIOSK, _GARAGE, _BARN)
+BUILDING_LARGE_STOCK["Building_Service"] = BUILDING_LARGE_STOCK["Building_Generic"]
+
+# Roofs on posts with no walls. There is no base-game prefab of their size
+# (the hayloft is 25 x 19 m, the metal shed 16 x 43 m), and a closed house
+# where a carport stands is worse than nothing: skipped, and counted.
+BUILDING_SKIP_TYPES: frozenset[str] = frozenset({"roof", "carport"})
+
+
+# --- Terrace rows ------------------------------------------------------------
+# A terrace (OSM building=terrace, Lantmäteriet Småhus radhus and kedjehus)
+# drawn as one outline became one house in the middle of the row. When its
+# box is longer than TERRACE_ROW_MIN_UNITS prefab widths along the row, it is
+# laid as a row: as many houses as fit, wall to wall, centred on the box,
+# alternating the two colour variants. Shorter boxes keep the house ladder.
+TERRACE_ROW_TYPES: frozenset[str] = frozenset({"terrace", "semidetached_house"})
+TERRACE_ROW_MIN_UNITS = 2
+# The row house: House_Town_E_2I01 and its orange variant (12.4 m along the
+# row). Of the five candidates the probe and the pictures looked at, its
+# +-X gables are bare walls (no window or door child within 1.5 m of either),
+# so two of them wall to wall read as one terrace; its ridge runs along X.
+# House_Town_E_2I02 (18.5 m) is bare at the gables too, but a third wider;
+# 2I03 and House_Prefab_2I01 have gable windows, and House_Prefab_2I01 a
+# lower wing on +X; House_Prefab_2I02t is bare but has no colour variant.
+TERRACE_ROW_PREFABS: tuple[str, str] = (_TOWN_HOUSE, _TOWN_HOUSE_ORANGE)
+
+
+def terrace_row_width_m() -> float:
+    """One row house's width along the row (its local X): the pitch."""
+    return BUILDING_PREFAB_FOOTPRINT_M[TERRACE_ROW_PREFABS[0]][0]
+
+
+def terrace_row_units(building_type: str | None, box_long: float) -> int:
+    """How many houses a terrace's box holds along its long side, or 0 when
+    it is not laid as a row (not a terrace, unknown size, or no longer than
+    TERRACE_ROW_MIN_UNITS houses)."""
+    if building_type not in TERRACE_ROW_TYPES:
+        return 0
+    try:
+        long_side = float(box_long)
+    except (TypeError, ValueError):
+        return 0
+    width = terrace_row_width_m()
+    if not math.isfinite(long_side) or long_side <= TERRACE_ROW_MIN_UNITS * width:
+        return 0
+    return int(math.floor(long_side / width + 1e-9))
+
+
+def terrace_row_yaw(bearing_deg: float) -> float:
+    """The yaw that lays a row house's local X (its party walls are its
+    +-X gables) along a row whose long side has compass ``bearing_deg``,
+    folded into [0, 180), as every building's yaw is (#294). The house has
+    doors on both long sides, so either way round is a front."""
+    return round((float(bearing_deg) - 90.0) % 180.0, 2) % 180.0
+
+
+def terrace_row_prefab(osm_id: object, index: int) -> str:
+    """The colour variant of house ``index`` in a row: the two variants
+    alternate, and which one the row starts with is fixed by its id."""
+    start = zlib.crc32(str(osm_id).encode("utf-8")) % 2 if osm_id is not None else 0
+    return TERRACE_ROW_PREFABS[(start + int(index)) % 2]
+
+
+# --- Church orientation --------------------------------------------------------
+# A church prefab's tower end, as the compass bearing of that end in the
+# prefab's own frame (0 = local +Z, 180 = local -Z). Of the two yaws that lay
+# its long side along the footprint, the one that turns the tower towards
+# CHURCH_TOWER_BEARING_DEG (west: a church's altar is to the east) is taken.
+# A prefab not here (the chapel, a square tower) keeps its yaw.
+# Both churches have their tower at local +Z and the rounded choir at -Z:
+# the #564 probe's roof profile (2 m grid, straight down) peaks at 38.7 m at
+# z +15 for Church_01 and 19.6 m at z +6 for ChurchSmall_E_01, and the
+# pictures from the south show the choir in front of the tower.
+CHURCH_TOWER_BEARING_DEG = 270.0
+CHURCH_TOWER_LOCAL_BEARING: dict[str, float] = {
+    **{_CHURCH.format(c): 0.0 for c in ("white", "red", "yellow", "blue")},
+    KNOWN_BUILDING_PREFABS["Building_Church"]: 0.0,
+}
+
+
+def church_tower_yaw(path: str | None, yaw_deg: float) -> float:
+    """``yaw_deg`` or its half turn, whichever puts ``path``'s tower nearer
+    CHURCH_TOWER_BEARING_DEG. Unchanged for a prefab with no tower entry, and
+    for an exact tie (a church whose long side runs north-south keeps the
+    yaw it had only if both ends are equally far; otherwise the nearer)."""
+    local = CHURCH_TOWER_LOCAL_BEARING.get(path or "")
+    if local is None:
+        return yaw_deg
+
+    def miss(yaw: float) -> float:
+        d = (yaw + local - CHURCH_TOWER_BEARING_DEG) % 360.0
+        return min(d, 360.0 - d)
+
+    turned = round((float(yaw_deg) + 180.0) % 360.0, 2)
+    return turned if miss(turned) < miss(float(yaw_deg)) - 1e-9 else yaw_deg
+
+
 def _check_measured_rows() -> None:
     """Import-time invariant: every GUID'd path, base game or pack, carries
     the whole measured row. A missing value is never a default."""

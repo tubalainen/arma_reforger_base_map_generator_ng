@@ -63,7 +63,10 @@ BUILDING_SIZE_CLASS_TAGS = {
     "Building_Generic": "`yes` (no detail)",
     # #397: Lantmäteriet's outbuildings, farm buildings and other small
     # structures on Swedish maps.
-    "Building_Outbuilding": "`outbuilding` (Sweden: Lantmäteriet outbuildings)",
+    "Building_Outbuilding": "`outbuilding` / `cowshed` / `stable` / `sty` (Sweden: Lantmäteriet outbuildings)",
+    # #564: the church ladder and the technical buildings.
+    "Building_Church": "`church` / `chapel` / `cathedral`",
+    "Building_Service": "`service` / `transformer_tower`",
 }
 
 
@@ -2419,17 +2422,20 @@ OSM `building=<type>` tags are mapped to verified stock Reforger prefabs:
 | {BUILDING_SIZE_CLASS_TAGS["Building_House"]} | by size: {building_size_class_cell("Building_House", self.object_pack_key)} |
 | {BUILDING_SIZE_CLASS_TAGS["Building_Residential"]} | by size: {building_size_class_cell("Building_Residential", self.object_pack_key)} |
 | `apartments`             | `Villa_E_2I01` |
-| `church` / `chapel`      | `ChurchSmall_E_01` |
-| `commercial` / `retail` / `office` | `ShopModern_E_01` |
+| `terrace` / `semidetached_house` / `bungalow` / `cabin` / `hut` / `allotment_house` | the house ladder; a terrace longer than two houses is a row of them (below) |
+| {BUILDING_SIZE_CLASS_TAGS["Building_Church"]} | by size: {building_size_class_cell("Building_Church", self.object_pack_key)} |
+| `commercial` / `retail` / `office` / `supermarket` / `kiosk` / `hotel` | `ShopModern_E_01` |
 | `school` / `kindergarten` / `college` / `university` | `MunicipalOffice_E_01_school` (or `_school_v2`) |
-| `hospital` / `civic` / `public` / `government` / `townhall` | `MunicipalOffice_E_01` (or `_beige`) |
+| `hospital` / `civic` / `public` / `government` / `townhall` / `train_station` | `MunicipalOffice_E_01` (or `_beige`) |
 | `fire_station`           | `FireStation_E_01` (or `_white`) |
 | `industrial` / `warehouse` | `Office_E_01` |
 | `garage` / `garages`     | `HouseAddon_Garage_E_01` |
 | `farm` (the farmhouse)   | {self._farmhouse_cell()} |
 | `barn`                   | {self._barn_cell()} |
-| `farm_auxiliary` / `shed` | `Shed_01` |
+| `farm_auxiliary` / `shed` / `boathouse` | `Shed_01` |
 | {BUILDING_SIZE_CLASS_TAGS["Building_Outbuilding"]} | by size: {building_size_class_cell("Building_Outbuilding", self.object_pack_key)} |
+| {BUILDING_SIZE_CLASS_TAGS["Building_Service"]} | by size: {building_size_class_cell("Building_Service", self.object_pack_key)} |
+| `roof` / `carport`       | not placed: a roof on posts has no prefab of its size |
 | {BUILDING_SIZE_CLASS_TAGS["Building_Generic"]} | by size: {building_size_class_cell("Building_Generic", self.object_pack_key)} |
 
 In Sweden the type comes from the building's purpose in Lantmäteriet's register
@@ -2439,9 +2445,15 @@ Sizes are the building's oriented bounding box, matched against each prefab's
 measured footprint (issue #214). Only an untagged `building=yes` can become a
 shed: a small `house` or `residential` is far more often a cottage. A
 `building=yes` takes the use of an amenity drawn on the same outline (a school,
-a hospital, a fire station). A school, civic building, fire station, church or
-shop under half its prefab's size is a kiosk, a chapel or a shelter, not the
-building, and is sized like `building=yes` instead. Buildings drawn in OpenStreetMap as multipolygon
+a hospital, a fire station). A school, civic building, fire station or
+shop under half its prefab's size is a kiosk or a shelter, not the
+building, and is sized like `building=yes` instead. A church is sized on its
+own ladder, from the wayside chapel (`Chapel_01`) to the large church
+(`Church_01`, 41 m tower), turned so its tower stands at the west end
+(issue #564). A `terrace` or `semidetached_house` (in Sweden Lantmäteriet's
+radhus and kedjehus) longer than two houses is laid as a row of
+`House_Town_E_2I01` houses wall to wall along its long side, alternating with
+the orange one; their gables are bare walls. Buildings drawn in OpenStreetMap as multipolygon
 relations (a block round a courtyard, a building of several wings) are placed
 too, one prefab per outline (issue #388).
 {self._object_pack_note()}{self._building_pads_note()}
