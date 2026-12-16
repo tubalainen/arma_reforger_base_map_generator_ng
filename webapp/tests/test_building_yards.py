@@ -467,3 +467,92 @@ def test_the_bed_polygons_hold_the_box():
         assert bed.contains(box)
         assert bed.area == pytest.approx(
             box.buffer(BUILDING_BED_M, join_style="mitre").area, rel=1e-6)
+
+
+# --- #549: a bed never costs a road its paint (the block merge) ---------------------
+
+def _block(**surfaces):
+    """One 32 x 32 block of uint8 masks; each value a (max, rows) pair or an
+    array. The grass fills the rest."""
+    out = {}
+    for name, value in surfaces.items():
+        if isinstance(value, np.ndarray):
+            out[name] = value.astype(np.uint8)
+            continue
+        level, rows = value
+        m = np.zeros((32, 32), dtype=np.uint8)
+        m[rows] = level
+        out[name] = m
+    out["grass"] = np.full((32, 32), 255, dtype=np.uint8)
+    return out
+
+
+def _merge(masks, bed):
+    from services.surface_mask_generator import auto_merge_violations, check_block_saturation
+
+    sat = check_block_saturation(masks)
+    assert sat["violations"] == 1                       # presence: over the limit
+    merged = {}
+    auto_merge_violations(masks, default_surface="grass", saturation=sat, merged=merged, bed=bed)
+    return merged
+
+
+BED_ROWS = slice(10, 14)
+
+
+def _bed():
+    bed = np.zeros((32, 32), dtype=bool)
+    bed[BED_ROWS] = True
+    return bed
+
+
+def _crowded(asphalt=40, meadow=200, gravel_off_bed=0):
+    gravel = np.zeros((32, 32), dtype=np.uint8)
+    gravel[BED_ROWS] = 255
+    gravel[30] = gravel_off_bed
+    return _block(asphalt=(asphalt, slice(0, 1)), meadow=(meadow, slice(2, 4)),
+                  crop=(255, slice(4, 7)), pine_floor=(255, slice(7, 9)), gravel=gravel)
+
+
+def test_without_a_bed_the_weakest_road_edge_goes():
+    """The control: the old rule takes the faint asphalt edge."""
+    masks = _crowded()
+    assert _merge(masks, bed=None) == {"asphalt": 1}
+    assert masks["asphalt"].max() == 0
+
+
+def test_a_bed_takes_itself_out_before_a_road_or_a_field():
+    masks = _crowded()
+    assert _merge(masks, bed=_bed()) == {"gravel": 1}
+    assert masks["asphalt"].max() == 40 and masks["crop"].max() == 255
+
+
+def test_a_faint_fringe_goes_before_the_bed():
+    masks = _crowded(meadow=30)
+    assert _merge(masks, bed=_bed()) == {"meadow": 1}
+    assert masks["asphalt"].max() == 40 and masks["gravel"][BED_ROWS].min() == 255
+
+
+def test_a_gravel_road_beside_a_bed_is_never_taken():
+    """The block's gravel is a road as well as a bed: neither goes, nor the
+    asphalt; the weakest land cover does."""
+    masks = _crowded(gravel_off_bed=255)
+    assert _merge(masks, bed=_bed()) == {"meadow": 1}
+    assert masks["asphalt"].max() == 40 and masks["gravel"][30].min() == 255
+
+
+def test_the_mask_step_hands_the_beds_to_the_merge(tmp_path, monkeypatch):
+    """Wiring: with the limit forced down, every merge call gets the beds."""
+    import services.surface_mask_generator as smg
+
+    calls = []
+    real = smg.auto_merge_violations
+
+    def spy(masks, *args, **kwargs):
+        calls.append(kwargs.get("bed"))
+        return real(masks, *args, **kwargs)
+
+    monkeypatch.setattr(smg, "auto_merge_violations", spy)
+    monkeypatch.setattr(smg, "MAX_SURFACES_PER_BLOCK", 2)
+    _run(tmp_path)
+    assert calls and all(b is not None and b.any() for b in calls)
