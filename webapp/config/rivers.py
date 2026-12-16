@@ -81,5 +81,11 @@ RIVER_MAX_SPLINE_POINTS = 400
 # LAKE_RING_BUFFER_M, so its edge reaches past the area).
 RIVER_AREA_MIN_LEVEL_COVERAGE = 0.5
 
+# No two points of a spline closer than this (the ends of a stretch apart):
+# point pairs a metre apart beside 10 m segments are where Workbench reported
+# degenerate triangles in the river mesh (86 on Lanna, drawn as red quads;
+# the level's steps are eased into slopes too, river_water._ease_steps).
+RIVER_MIN_POINT_SPACING_M = 3.0
+
 # The child's SplineOffsetUp: the spline is written at the water surface.
 RIVER_SPLINE_OFFSET_UP = 0.0

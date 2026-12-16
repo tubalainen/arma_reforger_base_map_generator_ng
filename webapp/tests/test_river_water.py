@@ -447,3 +447,41 @@ class TestTheWetBedIsGravel:
         assert (wet[row, cols] == 255).all()
         # No wider than the water and its margin: 3 m + 2 x 0.5 m on 2 m cells.
         assert not wet[row - 3, cols].any() and not wet[row + 3, cols].any()
+
+
+class TestTheLevelHasNoSteps:
+    """Workbench reported degenerate triangles (red quads across the river)
+    where the carve's stepped level put point pairs a metre apart with a
+    drop between them: the surface is eased through the foot of each step,
+    and no two points are closer than RIVER_MIN_POINT_SPACING_M."""
+
+    def test_the_surface_never_rises_above_the_level_and_has_no_steps(self):
+        from services.river_water import _ease_steps
+
+        level = np.repeat(np.arange(10.0, 0.0, -0.15), 10)      # 0.15 m steps every 10 m
+        along = np.arange(len(level), dtype=float)
+        eased = _ease_steps(level, along)
+        assert (eased <= level + 1e-9).all()
+        assert (level - eased).max() <= 0.15 + 1e-9
+        assert np.abs(np.diff(eased)).max() < 0.02           # no 0.15 m jump left
+        rising = _ease_steps(level[::-1], along)
+        assert np.allclose(rising, eased[::-1])
+
+    def test_a_level_that_rises_and_falls_is_left_alone(self):
+        from services.river_water import _ease_steps
+
+        level = np.array([5.0, 5.0, 4.0, 4.5, 4.0, 3.0])
+        assert np.array_equal(_ease_steps(level, np.arange(6.0)), level)
+
+    def test_no_two_written_points_are_closer_than_the_spacing(self):
+        from config.rivers import RIVER_MIN_POINT_SPACING_M
+
+        carved, profiles = _carve(_fc(STREAM_UP))
+        stretches, _ = plan_river_water(profiles, carved, SIZE)
+        assert stretches
+        for st in stretches:
+            p = np.array(st.points)
+            seg = np.hypot(np.diff(p[:, 0]), np.diff(p[:, 2]))
+            assert seg.min() >= RIVER_MIN_POINT_SPACING_M - 1e-6
+            assert (np.abs(np.diff(p[:, 1])) / seg).max() < 0.2
+

@@ -46,6 +46,7 @@ from config.rivers import (
     RIVER_GAP_FILL_M,
     RIVER_MAX_POINT_SPACING_M,
     RIVER_MAX_SPLINE_POINTS,
+    RIVER_MIN_POINT_SPACING_M,
     RIVER_MIN_DEPTH_M,
     RIVER_MIN_STRETCH_M,
     RIVER_SIMPLIFY_HEIGHT_WEIGHT,
@@ -183,7 +184,46 @@ def simplify_stretch(xyz: np.ndarray) -> list[tuple[float, float, float]]:
             out.append(nxt)
             a = nxt
         out.append(int(b))
-    return [(float(xyz[i, 0]), float(xyz[i, 1]), float(xyz[i, 2])) for i in out]
+    # No two points closer than RIVER_MIN_POINT_SPACING_M (a short segment
+    # beside long ones bends the spline's tangents into a fold).
+    kept = [out[0]]
+    for b in out[1:-1]:
+        if along[b] - along[kept[-1]] >= RIVER_MIN_POINT_SPACING_M:
+            kept.append(b)
+    if len(out) > 1:
+        if len(kept) > 1 and along[out[-1]] - along[kept[-1]] < RIVER_MIN_POINT_SPACING_M:
+            kept.pop()
+        kept.append(out[-1])
+    return [(float(xyz[i, 0]), float(xyz[i, 1]), float(xyz[i, 2])) for i in kept]
+
+
+def _ease_steps(level: np.ndarray, along_m: np.ndarray) -> np.ndarray:
+    """The carve's level falls in steps (a drop of a decimetre or two, then
+    flat for several metres). Written as it is, the spline gets point pairs
+    a metre apart with the drop between them, and Workbench reports
+    degenerate triangles in the river mesh there (drawn as red quads across
+    the river). This draws the water through the foot of every step
+    instead: a straight slope from each step's foot to the next one's. That
+    is never above the level (the level only falls downstream), so the
+    water stays in the channel the carve cut, and it is at most one step
+    lower. A level that does not fall all the way is left as it is.
+    ``along_m``: each sample's distance along the line."""
+    level = np.asarray(level, dtype=np.float64)
+    n = len(level)
+    if n < 3:
+        return level
+    rising = level[-1] > level[0]
+    v = level[::-1] if rising else level
+    a = np.asarray(along_m, dtype=np.float64)
+    a = (a[-1] - a[::-1]) if rising else a
+    d = np.diff(v)
+    if (d > 1e-6).any():
+        return level
+    knots = np.concatenate(([0], np.flatnonzero(d < -1e-6) + 1, [n - 1]))
+    knots = np.unique(knots)
+    eased = np.interp(a, a[knots], v[knots])
+    eased = np.minimum(eased, v)
+    return eased[::-1] if rising else eased
 
 
 def _split_long(points: list, limit: int) -> list[list]:
@@ -325,7 +365,10 @@ def plan_river_water(
         rows = np.clip(px[:, 1], 0.0, h - 1.0)
         x = cols * sx
         z = (h - 1 - rows) * sz
-        surface = level - RIVER_SURFACE_BELOW_LEVEL_M
+        step0 = np.hypot(np.diff(x), np.diff(z))
+        surface = _ease_steps(
+            level, np.concatenate(([0.0], np.cumsum(step0))),
+        ) - RIVER_SURFACE_BELOW_LEVEL_M
         width = _WIDTH_M.get(water_type, 5.0)
         step = np.hypot(np.diff(x), np.diff(z))
         seg_len = np.concatenate(([step[0]], step))
