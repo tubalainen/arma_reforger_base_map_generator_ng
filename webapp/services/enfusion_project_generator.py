@@ -412,6 +412,11 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         self.landmark_features = landmark_features
         self.landmark_counts: dict[str, int] = {}
         self.landmark_stats: dict[str, int] = {}
+        # #567: the buildings that are a landmark's claimed outline, held
+        # back for the object (by its OSM id), and the OSM ids placed.
+        self._held_buildings: dict[tuple[str, int], list[dict]] = {}
+        self._landmark_placed_ids: set[tuple[str, int]] = set()
+        self._hold_claimed_buildings()
         # #490: the place names (services.place_names.PlaceName, WGS84) and
         # what locations.layer wrote of them (by kind) and left out.
         # A named stone (PlaceName.stone: "Jättestenen", Kartverket "Stein",
@@ -578,6 +583,11 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         self._railways_kept: bool = False
         self._water_ground: list = []
         self._wetland_ids: set = set()
+        # #567: which clear ground is a road's verge and a building's box
+        # with its yard, so the roadside landmarks can keep off them as built.
+        self._road_ground_ids: set = set()
+        self._building_ground_ids: set = set()
+        self._landmark_roadside: list = []
         # Forests rendered with a generator, waiting to be planted.
         self._pending_forests: list[dict] = []
         # #316: what was planted outside the forests, and its layer text.
@@ -1093,6 +1103,13 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             files["landmarks.layer"] = self._write_file(
                 layers_dir / "landmarks.layer", landmarks_layer,
             )
+        # #567: a building held back for a landmark that was left out is
+        # placed after all, so no outline is left empty.
+        restored = self._restore_left_out_buildings()
+        if restored:
+            path = layers_dir / "buildings.layer"
+            path.write_text(path.read_text(encoding="utf-8").rstrip("\n") + "\n" + restored,
+                            encoding="utf-8")
 
         # #490: locations.layer exists only when a place name is written.
         locations_layer = self._generate_locations_layer()
@@ -1891,9 +1908,11 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
                     float(road.get("width_m") or 4.0),
                     float(road.get("built_width_m") or 0.0),
                 )
+                first = len(self._clear_ground)
                 self._keep_clear_line(
                     local_points, carriageway_m / 2.0 + TREE_ROAD_CLEARANCE_M,
                 )
+                self._road_ground_ids.update(id(g) for g in self._clear_ground[first:])
                 # #420: a short service stub keeps its clear ground (above),
                 # its paint and its bed, but gets no spline.
                 if road.get("paint_only"):
@@ -2826,6 +2845,14 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
                 yard = yard_of(building)
                 if yard is not None and yard[0] != "lawn":
                     yards.append(box.buffer(yard[1]))
+            # #567: an outline the landmarks claimed (a tank, a silo) is
+            # still no garden's: the fences keep off it as off a building.
+            for feature in (self.landmark_features or {}).get("features", []) or []:
+                ring = (feature.get("properties") or {}).get("claimed_outline")
+                if ring and len(ring) >= 4:
+                    local = _local_line(ring, self.transformer)
+                    if len(local) >= 4:
+                        cut_parts.append(Polygon(local).buffer(1.5))
             self._garden_yards = shapely.union_all(yards) if yards else None
             existing = []
             for collection in (self.barrier_features, self.tree_features):
@@ -3773,6 +3800,56 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             ).rstrip("\n"))
         return lines
 
+    def _hold_claimed_buildings(self) -> None:
+        """#567: hold back the buildings that are a landmark's claimed
+        outline (services.landmarks.hold_claimed_buildings): every layer
+        sees the map without them until the landmarks are placed."""
+        feats = (self.landmark_features or {}).get("features") or []
+        buildings = (self.building_data or {}).get("buildings") or []
+        if not feats or not buildings:
+            return
+        from services.landmarks import hold_claimed_buildings
+
+        try:
+            held, kept = hold_claimed_buildings(feats, buildings)
+        except Exception:  # noqa: BLE001 - then the buildings stay, as before #567
+            logger.warning("Buildings claimed by landmarks were not matched", exc_info=True)
+            return
+        if held:
+            self._held_buildings = held
+            self.building_data = {**self.building_data, "buildings": kept}
+
+    def _restore_left_out_buildings(self) -> str:
+        """#567: the buildings-layer entities of the held buildings whose
+        landmark was not placed (no room, in water, on a road), or "". They
+        join ``building_data``, so the later layers (lights, trees) keep off
+        them as off any building."""
+        held, self._held_buildings = self._held_buildings, {}
+        back = [b for owner, bs in held.items()
+                if owner not in self._landmark_placed_ids for b in bs]
+        if not back:
+            return ""
+        data = self.building_data or {}
+        usage = dict(self.object_pack_usage)
+        self.building_data = {**data, "buildings": back}
+        try:
+            text = self._generate_buildings_layer()
+        except Exception:  # noqa: BLE001 - a map short of a house is still a map
+            logger.warning("Buildings of left-out landmarks were not placed", exc_info=True)
+            text = ""
+        finally:
+            for key, n in self.object_pack_usage.items():
+                usage[key] = usage.get(key, 0) + n
+            self.object_pack_usage = usage
+            self.building_data = {**data, "buildings": list(data.get("buildings") or []) + back}
+        lines = text.splitlines()
+        while lines and lines[0].startswith("//"):
+            lines.pop(0)
+        if not lines:
+            return ""
+        logger.info(f"Landmarks: {len(back)} building(s) placed where their landmark was left out")
+        return "// #567: buildings whose tower, chimney, silo or tank was left out\n" + "\n".join(lines) + "\n"
+
     def _generate_landmarks_layer(self) -> Optional[str]:
         """Masts, communication towers and boulders where OSM maps them
         (#390, services.landmarks), as base-game prefabs, clear of the
@@ -3780,6 +3857,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         placed: a map without them is what it was."""
         self.landmark_counts = {}
         self.landmark_stats = {}
+        self._landmark_placed_ids = set()
+        self._landmark_roadside = []
         if not (self.landmark_features or {}).get("features") or self.transformer is None:
             return None
         from services.landmarks import (
@@ -3798,8 +3877,15 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             if not self.rock_groups:
                 spots = [s for s in spots if s.kind != "spring"]
             springs = [s for s in spots if s.kind == "spring"]
+            # #567: the new kinds keep off the roads as built, not the trees'
+            # verges, and off the buildings' boxes, not their yards.
+            from config.landmarks import LANDMARK_ROADSIDE_KINDS
+            roadside = [s for s in spots if s.kind in LANDMARK_ROADSIDE_KINDS]
+            spots = [s for s in spots if s.kind not in LANDMARK_ROADSIDE_KINDS]
             spots = keep_off_taken_ground([s for s in spots if s.kind != "spring"],
                                           list(self._clear_ground), stats)
+            if roadside:
+                spots = spots + self._place_roadside_landmarks(roadside, spots, stats)
             if springs:
                 # A spring is where a stream starts: the water's clear
                 # ground does not push it out, but it never stands in a lake,
@@ -3816,11 +3902,12 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
                     springs = [s for s, w in zip(springs, wet) if not w]
                 spots = spots + springs
             entities = landmark_entities(spots, self._built_ground()[0])
+            self._landmark_placed_ids = {(e["spot"].osm_type, e["spot"].osm_id) for e in entities}
             self._landmark_stone_xz = [(e["spot"].x, e["spot"].z) for e in entities
                                        if e["spot"].kind == "stone"]
             self._landmark_stone_ids = set()
         except Exception:  # noqa: BLE001 - a map without them is still a map
-            logger.warning("Masts, towers and boulders were not placed", exc_info=True)
+            logger.warning("Masts, towers, bus stops and other landmarks were not placed", exc_info=True)
             self.landmark_stats = {"failed": 1}
             return None
         self.landmark_stats = stats
@@ -3830,7 +3917,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             "// Landmarks layer: masts and communication towers (man_made=mast,",
             "// man_made=tower with tower:type=communication) and boulders",
             "// (natural=stone) from OpenStreetMap, as base-game prefabs",
-            "// (services/landmarks.py, config/landmarks.py, issue #390).",
+            "// (services/landmarks.py, config/landmarks.py, issue #390); bus stops,",
+            "// water towers, lighthouses, chimneys, silos, tanks, wayside crosses",
+            "// and wells (issue #567).",
         ]
         for ent in entities:
             spot = ent["spot"]
@@ -3847,6 +3936,43 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             if spot.kind == "stone" and len(self._clear_ground) > before:
                 self._landmark_stone_ids.add(id(self._clear_ground[-1]))
         return "\n".join(lines) + "\n"
+
+    def _place_roadside_landmarks(self, roadside: list, placed: list, stats: dict) -> list:
+        """#567: bus stops beside their road, crosses facing it, and the
+        towers, chimneys, silos, tanks and wells clear of the roads as built,
+        the buildings' boxes, the water and what is already placed. A
+        lighthouse in the water is left out."""
+        from shapely.geometry import LineString, Polygon
+
+        from services.landmarks import StopRoad, footprint, place_by_roads
+
+        roads = [StopRoad(LineString(coords), half, road.get("highway_type") or "",
+                          bool(road.get("is_bridge")), bool(road.get("is_tunnel")))
+                 for road, coords, half in self._written_roads()]
+        # Not the trees' verges and yards, nor the power lines' forest cuts:
+        # what keeps the trees back, not what stands there.
+        skip = (self._road_ground_ids | self._building_ground_ids
+                | self._power_corridor_ids)
+        water_ids = {id(g) for g in self._water_ground} | self._water_layer_ids
+        ground = [("water" if id(g) in water_ids else "ground", g)
+                  for g in self._clear_ground if id(g) not in skip]
+        ground += [("building", Polygon(r)) for r in self._building_boxes if len(r) >= 3]
+        ground += [("placed", footprint(s)) for s in placed]
+        # The sea and standing water only: a lighthouse may stand by a ditch.
+        beds = self._terrain_mask(self.water_bed_mask, "Water-bed")
+        lights = [s for s in roadside if s.kind == "lighthouse"]
+        if beds is not None and beds.any() and lights:
+            from services.forest_planter import GroundMask
+
+            beds = GroundMask(beds, self.cell_size)
+            wet = beds.touches(np.array([s.x for s in lights]), np.array([s.z for s in lights]))
+            if wet.any():
+                stats["lighthouse_in_water"] = int(wet.sum())
+            gone = {id(s) for s, w in zip(lights, wet) if w}
+            roadside = [s for s in roadside if id(s) not in gone]
+        kept = place_by_roads(roadside, roads, ground, self._built_ground()[0], stats)
+        self._landmark_roadside = [footprint(s) for s in kept]
+        return kept
 
     def _generate_locations_layer(self) -> Optional[str]:
         """The place names (#490, services.place_names): one base-game
@@ -4993,6 +5119,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         # Standing water, the railway beds and the decks, as the barriers
         # keep off them.
         keep_out += self._barrier_keep_out()
+        # #567: the bus sheds and signs, and the other roadside landmarks.
+        keep_out += [g.buffer(LAMP_BUILDING_CLEAR_M) for g in self._landmark_roadside]
         return roads, buildings, land_use, keep_out
 
     def _generate_lights_layer(self) -> Optional[str]:
@@ -5429,6 +5557,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
                     box_ring,
                     max(TREE_BUILDING_CLEARANCE_M, yard[1] if yard else 0.0),
                 )
+                self._building_ground_ids.update(id(g) for g in self._clear_ground[first:])
                 if yard is not None and yard[0] == "lawn":
                     # #466: a garden is planted in the lawn the forest keeps off.
                     self._lawn_ground_ids.update(id(g) for g in self._clear_ground[first:])

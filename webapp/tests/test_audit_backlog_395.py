@@ -186,7 +186,7 @@ class TestOsmCategoryFailure:
     @pytest.mark.parametrize("category,title", [
         ("barriers", "Fences and walls could not be downloaded"),
         ("aeroways", "Runways and taxiways could not be downloaded"),
-        ("landmarks", "Masts, towers and boulders could not be downloaded"),
+        ("landmarks", "Masts, towers, bus stops and other landmarks could not be downloaded"),
         ("places", "Place names could not be downloaded"),
         ("sites", "Golf courses, car parks and sports grounds could not be downloaded"),
     ])
