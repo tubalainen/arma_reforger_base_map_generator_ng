@@ -2411,11 +2411,16 @@ its channel; it runs on under a bridge. The wet channel is painted as gravel,
 so no grass grows up through it. Ditches, drains and waterways mapped as
 intermittent stay dry, as plain open splines. A river drawn as an area that
 the heightmap carved flat gets a closed spline with an `LG_Lake_01` Lake
-Generator at that level, as a lake does. **A river drawn as an area that
-slopes has no water yet**: its bed is
-carved across its whole width, and water that wide needs a width per point,
-which is the next step. `import_manifest.json` counts all of this under
-`rivers` (`dry_km.sloping_river_area`, `areas_without_level`).
+Generator at that level, as a lake does. A river drawn as an area that
+slopes (most large rivers in OpenStreetMap) gets its centre line's river
+water spread across the area: every point of that spline carries its own
+width (`RiverPointData` in the layer file, `WidthOverride Fixed` with a
+`FixedWidth`), measured from bank to
+bank, and the line is moved to the middle between the banks. The engine
+takes at most 100 m, so a river wider than that stays dry for now
+(`dry_km.too_wide`), and so does a stretch where the ground beside the area
+is lower than the water (`dry_km.unbanked`). `import_manifest.json` counts
+all of this under `rivers` (`across_areas`, `area_km`, `area_max_width_m`).
 
 > Keep each river spline where it is. Its points follow the carved channel
 > and its height is the water level the channel was cut below. Moving a

@@ -3417,6 +3417,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             RIVER_GENERATOR_CLASS,
             RIVER_GENERATOR_PATH,
             RIVER_PREFAB_GUIDS,
+            RIVER_POINT_DATA_ID,
             RIVER_SPLINE_OFFSET_UP,
         )
 
@@ -3437,17 +3438,38 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
                 "River", properties=namer_props,
                 x_local=origin["x"], z_local=origin["z"],
             )
-            # #308: no tree in the water as it is written here.
-            self._keep_clear_line(pts, stretch.width_m / 2.0 + TREE_WATER_CLEARANCE_M)
+            widths = getattr(stretch, "widths", None)
+            if widths is not None and len(widths) != len(pts):
+                widths = None
+            # #308: no tree in the water as it is written here (its widest
+            # point, for a river across an area).
+            widest = max(widths) if widths else stretch.width_m
+            self._keep_clear_line(pts, widest / 2.0 + TREE_WATER_CLEARANCE_M)
             # The wet channel is painted as the gravel bed (no grass).
             self._record_surface(entity_name, "gravel")
             river_guid = hashlib.sha1(
                 f"{self.project_guid}:{entity_name}".encode("utf-8")
             ).hexdigest()[:16].upper()
+            def _point_data(j):
+                # Step 2: a river across an area has a width at every point,
+                # the ends included (an end point without one takes the
+                # river's base Width).
+                if widths is None:
+                    return ""
+                return (
+                    "    Data {\n"
+                    f'     RiverPointData "{RIVER_POINT_DATA_ID}" {{\n'
+                    "      WidthOverride Fixed\n"
+                    f"      FixedWidth {widths[j]:g}\n"
+                    "     }\n"
+                    "    }\n"
+                )
+
             point_defs = "\n".join(
                 f"   ShapePoint sp_{j} {{\n"
                 f"    Position {p['x'] - origin['x']:.3f} {p['y'] - origin['y']:.3f} "
                 f"{p['z'] - origin['z']:.3f}\n"
+                f"{_point_data(j)}"
                 f"   }}"
                 for j, p in enumerate(pts)
             )
@@ -3463,14 +3485,20 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
                 " {\n" + "".join(f"  {line}\n" for line in child.splitlines()) + " }\n"
             )
             label = stretch.name or stretch.water_type
+            size = (
+                f"{min(widths):.0f}-{max(widths):.0f}m across its area" if widths
+                else f"~{stretch.width_m:.0f}m"
+            )
             entities.append(
-                f"SplineShapeEntity {entity_name} {{ // {label} (~{stretch.width_m:.0f}m)"
+                f"SplineShapeEntity {entity_name} {{ // {label} ({size})"
                 f" | water | paints: gravel\n"
                 f" coords {origin['x']:.3f} {origin['y']:.3f} {origin['z']:.3f}\n"
                 f" Points {{\n{point_defs}\n }}\n"
                 f"{child_block}"
                 f"}}"
             )
+            if widths:
+                self.river_stats["across_areas"] = self.river_stats.get("across_areas", 0) + 1
             self.generator_children[RIVER_GENERATOR_CLASS] = (
                 self.generator_children.get(RIVER_GENERATOR_CLASS, 0) + 1
             )
@@ -3491,8 +3519,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         """#569: a river drawn as an area (``water=river|canal|stream|
         rapids``) that the heightmap carved flat gets a closed spline at
         that level with an ``LG_Lake_01`` Lake Generator, as a lake does.
-        A sloping one has no single level and is not written, as before
-        (step 2 gives it flowing water); it is counted in ``no_level``."""
+        A sloping one has no single level and is not written as a lake: its
+        water is the river line's own RiverEntity, as wide as the area at
+        every point (step 2, ``plan_river_water``); it is counted in
+        ``no_level``."""
         from services.heightmap_generator import FLOWING_AREA_TYPES
 
         if not self.transformer or not self.water_features:
@@ -4920,6 +4950,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             "short_stretches_dropped": int(plan.get("short_stretches_dropped", 0)),
             "areas_with_generator": int(self.river_area_stats.get("with_generator", 0)),
             "areas_without_level": int(self.river_area_stats.get("no_level", 0)),
+            # Step 2: water across sloping river areas, a width per point.
+            "across_areas": int(self.river_stats.get("across_areas", 0)),
+            "area_km": float(plan.get("area_km", 0.0)),
+            "area_max_width_m": float(plan.get("area_max_width_m", 0.0)),
         }
 
     def barriers_block(self) -> dict:

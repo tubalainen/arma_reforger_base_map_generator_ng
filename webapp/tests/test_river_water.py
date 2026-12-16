@@ -373,10 +373,11 @@ class TestManifest:
 
 
 class TestSlopingRiverAreas:
-    """A wide river drawn as an area down a slope: its floor is carved flat
-    across the whole area, so a ribbon of the line's width would hang over
-    dry floor. Dry, under its own reason, until step 2."""
+    """Step 2: a wide river drawn as an area down a slope. Its floor is
+    carved across the whole area, so the water spans it: a width per point
+    from bank to bank, centred between them."""
 
+    HALF = 30.0
     AREA = {
         "type": "Feature",
         "geometry": {"type": "Polygon", "coordinates": [[
@@ -386,28 +387,167 @@ class TestSlopingRiverAreas:
         "properties": {"water_type": "river"},
     }
 
-    def test_a_line_through_a_sloping_area_is_dry_as_such(self):
-        line = _line("river", [[STREAM_X, 12.0], [STREAM_X, 228.0]])
+    @classmethod
+    def _plan(cls, line_x=STREAM_X, area=None):
+        from services.heightmap_generator import _rasterize_flowing_area_mask
+
+        area = area or cls.AREA
+        line = _line("river", [[line_x, 12.0], [line_x, 228.0]])
         profiles: list = []
         flat = np.full((H, W), np.nan)
         carved, stats = carve_flowing_water(
-            _slope(), _fc(line, self.AREA), BBOX, CELL,
+            _slope(), _fc(line, area), BBOX, CELL,
             profiles_out=profiles, flat_area_level_out=flat,
         )
         assert stats["areas"] == 1 and stats["areas_flat"] == 0    # presence
+        sloping = _rasterize_flowing_area_mask(_fc(area), W, H, BBOX)
+        stretches, plan = plan_river_water(
+            profiles, carved, SIZE, river_area_level=flat, sloping_area_mask=sloping,
+        )
+        return carved, stretches, plan
+
+    def test_the_water_spans_the_area(self):
+        carved, stretches, plan = self._plan()
+        assert stretches and plan["dry_km"]["spill"] == 0.0
+        assert sum(s.length_m for s in stretches) > 150.0
+        for st in stretches:
+            assert st.widths is not None and len(st.widths) == len(st.points)
+            # 60 m area: the water reaches its shore (and the carved bank
+            # just past it), never far past.
+            assert 2 * self.HALF - 2 <= np.median(st.widths) <= 2 * self.HALF + 10
+        assert plan["area_km"] > 0.15 and plan["area_max_width_m"] <= 100.0
+
+    # The area starts 60 m down the line: the line enters it from a channel.
+    LOWER = {
+        "type": "Feature",
+        "geometry": {"type": "Polygon", "coordinates": [[
+            [STREAM_X - 30, 0.0], [STREAM_X + 30, 0.0], [STREAM_X + 30, 180.0],
+            [STREAM_X - 30, 180.0], [STREAM_X - 30, 0.0],
+        ]]},
+        "properties": {"water_type": "river"},
+    }
+
+    @pytest.mark.parametrize("line_x, lower", [
+        (STREAM_X, False), (STREAM_X - 18.0, False), (STREAM_X - 18.0, True),
+    ])
+    def test_the_water_does_not_float_past_its_banks(self, line_x, lower):
+        """No water hangs over land: walking out from each written point to
+        the water's edge, once the ground has risen to the water surface (the
+        bank, under which the edge is tucked) it never drops below it again.
+        For a line down the middle, one off to a side, and one entering the
+        area off to a side (where the centre is still easing over)."""
+        from services.utils.terrain_surface import sample_surface
+
+        carved, stretches, _ = self._plan(line_x, self.LOWER if lower else None)
+        assert stretches
+        hh = H - 1
+        checked = 0
+        for st in stretches:
+            p = np.array(st.points)
+            wd = np.asarray(st.widths)
+            across = wd > 15.0 + 1.0            # the points across the area
+            t = np.gradient(p[:, [0, 2]], axis=0)
+            t /= np.hypot(t[:, 0], t[:, 1])[:, None]
+            nvec = np.column_stack((-t[:, 1], t[:, 0]))
+            for sign in (1.0, -1.0):
+                banked = np.zeros(len(p), dtype=bool)
+                floats = np.zeros(len(p), dtype=bool)
+                for d in np.arange(0.5, wd.max() / 2.0 + 0.01, 0.5):
+                    inside = d <= wd / 2.0
+                    ex = p[:, 0] + sign * nvec[:, 0] * d
+                    ez = p[:, 2] + sign * nvec[:, 1] * d
+                    ground = sample_surface(carved, ex / CELL, hh - ez / CELL)
+                    floats |= inside & banked & (ground < p[:, 1] - 0.05)
+                    banked |= inside & (ground >= p[:, 1])
+                assert not floats[across].any()
+                checked += int(across.sum())
+            mid = sample_surface(carved, p[:, 0] / CELL, hh - p[:, 2] / CELL)
+            assert (mid < p[:, 1]).all()
+        assert checked > 20
+
+    def test_the_water_reaches_both_banks_where_it_is_centred(self):
+        """Down the middle of the area, the water's edge is tucked under the
+        bank on both sides: no dry strip of floor along the shore."""
+        from services.utils.terrain_surface import sample_surface
+
+        carved, stretches, _ = self._plan()
+        p = np.array(stretches[0].points)
+        wd = np.asarray(stretches[0].widths)
+        mid = slice(len(p) // 4, 3 * len(p) // 4)
+        for sign in (1.0, -1.0):
+            ex = p[mid, 0] + sign * wd[mid] / 2.0
+            ground = sample_surface(carved, ex / CELL, (H - 1) - p[mid, 2] / CELL)
+            assert (ground >= p[mid, 1] - 0.05).all()
+
+    def test_an_off_centre_line_is_moved_to_the_middle(self):
+        """OSM's centre line is rarely in the middle of the area: the water
+        is centred between the banks, eased in at the ends."""
+        _, stretches, _ = self._plan(line_x=STREAM_X - 18.0)
+        xs = np.concatenate([np.array(st.points)[:, 0] for st in stretches])
+        mid = xs[len(xs) // 4: 3 * len(xs) // 4]
+        assert np.all(np.abs(mid - STREAM_X) < 3.0)
+
+    def test_no_sideways_jump_where_the_line_enters_the_area(self):
+        _, stretches, _ = self._plan(STREAM_X - 18.0, self.LOWER)
+        pts = np.concatenate([np.array(st.points) for st in stretches])
+        assert np.abs(pts[:, 0] - STREAM_X).min() < 3.0      # it does get centred
+        dx = np.abs(np.diff(pts[:, 0]))
+        dz = np.abs(np.diff(pts[:, 2]))
+        assert (dx / np.maximum(dz, 1e-6) < 0.8).all()        # no sideways jump
+
+    def test_a_bank_too_low_to_hold_the_water_is_dry(self):
+        """Ground outside the area below the water (a floodplain the carve
+        never cut): no bank on that side, so no water, rather than a sheet
+        hanging over the land."""
         from services.heightmap_generator import _rasterize_flowing_area_mask
-        sloping = _rasterize_flowing_area_mask(_fc(self.AREA), W, H, BBOX)
+
+        area = self.AREA
+        line = _line("river", [[STREAM_X, 12.0], [STREAM_X, 228.0]])
+        profiles: list = []
+        flat = np.full((H, W), np.nan)
+        ground = _slope()
+        carved, _ = carve_flowing_water(
+            ground, _fc(line, area), BBOX, CELL,
+            profiles_out=profiles, flat_area_level_out=flat,
+        )
+        cols = np.arange(W) * CELL
+        carved = carved.copy()
+        carved[:, cols > STREAM_X + self.HALF + 2] -= 5.0      # the east bank falls away
+        sloping = _rasterize_flowing_area_mask(_fc(area), W, H, BBOX)
         stretches, plan = plan_river_water(
             profiles, carved, SIZE, river_area_level=flat, sloping_area_mask=sloping,
         )
         assert stretches == []
-        assert plan["dry_km"]["sloping_river_area"] > 0.2
-        assert plan["dry_km"]["spill"] == 0.0
+        assert plan["dry_km"]["unbanked"] > 0.15
+
+    def test_the_layer_carries_a_width_on_every_point(self):
+        _, stretches, _ = self._plan()
+        gen = _gen(river_stretches=stretches)
+        layer = gen._generate_water_layer()
+        n_points = sum(len(st.points) for st in stretches)
+        assert layer.count("WidthOverride Fixed") == n_points
+        assert layer.count('RiverPointData "{0000000031BA958C}" {') == n_points
+        assert layer.count("FixedWidth ") == n_points
+        assert gen.rivers_block()["across_areas"] == len(stretches)
+
+    def test_a_narrow_stream_carries_no_point_data(self):
+        gen = _gen(river_stretches=[RiverStretch("stream", "", 3.0, [(0, 1, 0), (0, 1, 30)])])
+        assert "RiverPointData" not in gen._generate_water_layer()
 
     def test_sloping_areas_are_counted_without_a_level(self):
         gen = _gen(AREA, river_area_level=None)
         assert "LakeGeneratorEntity" not in gen._generate_water_layer()
         assert gen.rivers_block()["areas_without_level"] == 1
+
+    def test_the_bed_ribbon_follows_the_width(self):
+        from services.river_water import stretch_ribbon
+
+        st = RiverStretch("river", "", 40.0, [(0, 1, 0), (0, 1, 50), (0, 1, 100)],
+                          widths=[20.0, 60.0, 20.0])
+        poly = stretch_ribbon(st)
+        assert poly.is_valid
+        assert abs(poly.bounds[2] - poly.bounds[0] - 60.0) < 0.5
+        assert abs(poly.area - 0.5 * (20 + 60) * 50 * 2) < 50
 
 
 class TestTheWetBedIsGravel:
