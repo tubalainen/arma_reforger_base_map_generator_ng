@@ -600,6 +600,18 @@ ROAD_CLASS_RANK: dict[str, int] = {
 }
 ROAD_RANK_DEFAULT = 8
 
+# `highway=road` is OSM's tag for a road whose class the mapper did not know.
+# It is a real, drivable road, and a bridge is often the piece left with it:
+# on the Lanna map (E2E 2026-12-16) both ways tagged so were bridges over the
+# E18, one of them on road 204. Left out of the road query, each was a gap
+# between two road ends at the motorway bank, with no deck.
+#
+# Such a way is fetched and built as the road it is part of: the class of the
+# ways that end where it starts and where it stops, when both ends agree on
+# one, else the fallback. No table downstream ever sees the value itself.
+ROAD_UNKNOWN_CLASS = "road"
+ROAD_UNKNOWN_CLASS_FALLBACK = "unclassified"
+
 # Streets and roads proper: everything more important than a service way.
 # These keep the profile the heightmap gave them when the ground under a
 # building is levelled (#309). A service way, track or path is a driveway, a
