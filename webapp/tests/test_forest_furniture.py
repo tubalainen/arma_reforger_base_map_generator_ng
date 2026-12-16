@@ -294,6 +294,64 @@ def test_gentle_slope_still_gets_stacks(axis):
         assert rise <= ff.TIMBER_STACK_MAX_RISE_M + 1e-6
 
 
+def _ramp_across_tracks():
+    """A 5 % slope across the tracks (TerrainHeights row 0 is the north
+    edge, so it rises southward): the loose logs, which lie square to the
+    track, run down the fall line."""
+    n = int(W / CELL) + 1
+    ramp = 100.0 + 0.05 * np.arange(n) * CELL
+    return (TerrainHeights(np.tile(ramp[:, None], (1, n)), CELL),
+            (lambda x, z: 100.0 + 0.05 * (W - z)))
+
+
+def _log_line_gap(o, ground):
+    """Largest gap between a loose log's axis and the ground under it, over
+    its length (positive pitch lifts local +Z, forest_decor.axes_to_angles)."""
+    prefab = FURNITURE_PREFABS[o.key]
+    p, yaw = math.radians(o.pitch), math.radians(o.yaw)
+    worst = 0.0
+    for s in np.linspace(prefab.min_z, prefab.max_z, 7):
+        x = o.x + s * math.cos(p) * math.sin(yaw)
+        z = o.z + s * math.cos(p) * math.cos(yaw)
+        worst = max(worst, abs(o.y + s * math.sin(p) - ground(x, z)))
+    return worst
+
+
+def test_loose_logs_lie_along_a_slope():
+    """#535: a loose log down a slope lies tilted on the ground, as
+    vanilla's do. Upright and lowered to its lowest corner it sank by about
+    its own height at the middle, and the navmesh no longer carved it
+    (measured: 0 of 32 such logs carved, 21 of 32 tilted ones)."""
+    heights, ground = _ramp_across_tracks()
+    p = ff.plan_forest_furniture(_inputs(heights=heights))
+    logs = [o for o in _of(p, "timber_stack") if o.key.startswith("WoodLog")]
+    assert len(logs) >= 3, p.stats["timber_stack_sites"]          # presence first
+    tilted = [o for o in logs if abs(o.pitch) > 1.0]
+    assert len(tilted) == len(logs), [(o.key, o.pitch) for o in logs]
+    for o in logs:
+        # Down the fall line: the slope is about 2.9 degrees.
+        assert abs(abs(o.pitch) - math.degrees(math.atan(0.05))) < 1.5, o
+        assert _log_line_gap(o, ground) < 0.05, o
+        # The middle sits on the ground, not sunk into it.
+        assert o.y == pytest.approx(ground(o.x, o.z), abs=0.05), o
+
+
+def test_loose_logs_lie_flat_on_flat_ground(plan):
+    logs = [o for o in _of(plan, "timber_stack") if o.key.startswith("WoodLog")]
+    assert logs
+    for o in logs:
+        # The fixture's ground rises 1 % along X: the logs tilt with it a
+        # little, and every other piece stays upright.
+        assert abs(o.pitch) < 1.0 and abs(o.roll) < 1.0, o
+        assert _log_line_gap(o, lambda x, z: float(_ground(x, z))) < 0.05, o
+    for o in p_upright(plan):
+        assert o.pitch == 0.0 and o.roll == 0.0, o
+
+
+def p_upright(plan):
+    return [o for o in plan.objects if not o.key.startswith("WoodLog")]
+
+
 def test_taken_index_matches_brute_force():
     """The batched footprint index answers like a plain scan, across
     several rebuilds."""
@@ -348,6 +406,10 @@ def test_render(plan):
     trap = FURNITURE_PREFABS["BarkBeetleTrap_E_01"]
     assert f'SCR_DestructibleEntity : "{trap.reference}"' in text
     assert text.count(" coords ") == len(plan.objects)
+    # A loose log carries its tilt (#535); the rest are written upright.
+    log = next(o for o in plan.objects if o.key.startswith("WoodLog") and o.pitch)
+    assert f" angles {log.pitch:.3f} {log.yaw:.2f} {log.roll:.3f}\n" in text
+    assert re.search(r'DeerStand_01\.et" \{\n coords [^\n]+\n angles 0\.000 \S+ 0\.000\n', text)
 
 
 def test_probe_facts():
