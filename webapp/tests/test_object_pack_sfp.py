@@ -374,12 +374,17 @@ def test_pack_prefabs_are_written_with_their_own_guid_and_class():
         # nothing (#198).
         assert blocks[path]["guid"] != SFP_OBJECTS.addon_guid
     # RELATIVE_Y rows stand on the ground: layer Y is the height above the
-    # terrain at 12.5 m, 0 unless the floor is lifted clear of it (#540).
-    from config.buildings import building_floor_lift_m
+    # terrain at 12.5 m, 0 unless the floor is lifted clear of it (#540) or
+    # a stepless door is set down to a step (#541, the villa).
+    from config.buildings import building_floor_lift_m, building_sink_m
+    sunk = 0
     for path in PACK_PATHS:
         coords = re.search(
             re.escape(path) + r'" \{[^\n]*\n coords \S+ (\S+) \S+\n', layer)
-        assert float(coords.group(1)) == pytest.approx(building_floor_lift_m(path))
+        expected = building_floor_lift_m(path) - building_sink_m(path)
+        sunk += expected < 0
+        assert float(coords.group(1)) == pytest.approx(expected, abs=1e-3)
+    assert sunk                                                 # presence first
 
 
 def test_the_project_depends_on_the_addon_exactly_when_the_layer_uses_it(tmp_path):

@@ -1819,11 +1819,26 @@ def step_extract_buildings(
     building whose prefab has a shallow foundation, so the prefab has to be
     chosen first. Step 9 reuses this result instead of extracting again.
     """
+    from services.building_fronts import face_buildings_to_roads
     from services.feature_extractor import extract_building_features
 
-    return extract_building_features(
+    result = extract_building_features(
         osm_data.get("buildings", {}), primary_country, job, object_pack=object_pack,
     )
+    # #542: a house's entrance faces its road. A half turn about the box
+    # centre, so nothing downstream sees the box move.
+    try:
+        fronts = face_buildings_to_roads(result.get("buildings"), osm_data.get("roads"))
+    except Exception as exc:  # noqa: BLE001 - a step may not fail the job
+        logger.warning(f"House entrances not turned to their roads: {exc}")
+    else:
+        result.setdefault("stats", {})["entrances"] = fronts
+        if job and fronts["turned"]:
+            job.add_log(
+                f"Houses: {fronts['turned']} of {fronts['houses']} turned to face "
+                "their road with their front door"
+            )
+    return result
 
 
 def step_resolve_building_overlaps(

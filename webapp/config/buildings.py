@@ -448,10 +448,14 @@ def building_layer_y(path: str, terrain_altitude_m: float) -> float:
     absolute one. Both plus ``building_floor_lift_m`` (#540): a prefab whose
     floor lies at or under its origin is set a little higher. Raises ``KeyError`` for an unmeasured path: guessing either
     way puts a building in the sky or under the ground.
+
+    Less ``building_sink_m`` (#541): a prefab whose door has no steps is
+    set into the ground until its sill is a step up (the villa, -1.25 m).
     """
+    offset = building_floor_lift_m(path) - building_sink_m(path)
     if BUILDING_PREFAB_RELATIVE_Y[path]:
-        return building_floor_lift_m(path)
-    return terrain_altitude_m + building_floor_lift_m(path)
+        return round(offset, 2)
+    return terrain_altitude_m + offset
 
 
 # ---------------------------------------------------------------------------
@@ -983,6 +987,69 @@ for _path, _guid in _SFP_GUIDS.items():
     BUILDING_PREFAB_FOUNDATION_M[_path] = _foundation
 del _path, _guid, _size, _centre, _foundation
 
+# Entrances (issues #541, #542). Where a house's way in is, and how high its
+# door sill stands above the prefab's origin (= above the ground the engine
+# stands a RELATIVE_Y prefab on).
+#
+# Measured 2026-12-16 on Tools and game 1.9.0.42, SFP Objects 0.0.17: a
+# Workbench plugin created each prefab at yaw 0 and walked its child
+# entities (door leaves and frames, windows, the House04 porch), reading
+# each one's origin, yaw and world box relative to the root; nothing saved.
+# A door counts as an entrance when it stands in the plane of an outside
+# wall (the windows give the wall planes); then the prefab was looked at
+# from each side (workbench/sfp pictures, capture.py) for its steps.
+#
+#   villa sfp_house_01_*   five doors, sills all at y 1.50. One stands in the
+#       +X wall (x 6.92, windows at 6.95), z -1.45; the four others are
+#       inside the walls (x -1.42..6.95, z -7.26..7.19). No steps: on flat
+#       ground the door is 1.5 m up a bare concrete plinth (#541). Seen from
+#       -X: no door. Front: local +X.
+#   House04 *_Front        the porch child stands at z -5.59 with its door at
+#       z -6.80, sill 0.23, steps in front (seen). Two more outside doors
+#       (+X gable, +Z back) at 0.25, no porch. Front: local -Z.
+#   cottage SFP_Retex_House_Wooden_E_1I01   an open veranda across the +X
+#       end, steps and door on its +Z side (seen from +Z and from +X: the
+#       +X gable and the -Z side are closed). Door sill 1.16, reached by the
+#       veranda's steps. Front: local +Z.
+# The barn has no entrance here: its doors are a gable's width and any side
+# does. The variants of one model (colours, _Alt) measured the same.
+#
+# path -> (front: compass bearing of the entrance side in the prefab's own
+#          frame, clockwise from local +Z; sill height above the origin, m;
+#          whether steps lead up to it)
+BUILDING_PREFAB_ENTRANCE: dict[str, tuple[float, float, bool]] = {
+    **{
+        _SFP_VILLA.format(colour): (90.0, 1.50, False)
+        for colour in ("Red", "Yellow", "White", "Blue", "Gray", "Pink")
+    },
+    _SFP_HOUSE04: (180.0, 0.23, True),
+    _SFP_HOUSE04_YELLOW: (180.0, 0.23, True),
+    _SFP_COTTAGE: (0.0, 1.16, True),
+}
+
+# #541: a door with no steps is set down until its sill is one step above
+# the ground. The rest of the plinth goes into the ground (the villa reaches
+# only 0.15 m below its origin, so this is new depth, not a cut into the
+# model's own foundation).
+BUILDING_DOOR_STEP_M = 0.25
+
+# path -> metres the prefab is set into the ground: the layer writes
+# ``-sink`` (plus any floor lift) as its Y above the terrain, and its floor
+# then stands ``BUILDING_PREFAB_FLOOR_M - sink`` above the ground (the
+# villa's 0.15 m; services.building_pads keeps the ground under it).
+# Derived from the entrance table.
+BUILDING_PREFAB_SINK_M: dict[str, float] = {
+    path: round(sill - BUILDING_DOOR_STEP_M, 2)
+    for path, (_front, sill, steps) in BUILDING_PREFAB_ENTRANCE.items()
+    if not steps and sill > BUILDING_DOOR_STEP_M
+}
+
+
+def building_sink_m(path: str) -> float:
+    """How far a prefab is set into the ground (#541): 0 for any prefab
+    whose door has steps or is a step up already."""
+    return BUILDING_PREFAB_SINK_M.get(path, 0.0)
+
 # The pack's catalogue: what replaces the base tables above when a map is
 # generated with the pack. A category that is not named keeps the base
 # game's prefab, so the church, the shop, the office, the garage, the shed
@@ -1159,10 +1226,28 @@ def building_floor_lift_m(path: str) -> float:
 
 def building_floor_above_origin_m(path: str) -> float:
     """The floor's height above where the engine stands the building, once
-    it is lifted (``building_floor_lift_m``), capped at
-    ``BUILDING_FLOOR_SLACK_CAP_M``: never less than the clearance."""
-    floor = BUILDING_PREFAB_FLOOR_M[path] + building_floor_lift_m(path)
+    it is lifted (``building_floor_lift_m``) and sunk (``building_sink_m``,
+    #541), capped at ``BUILDING_FLOOR_SLACK_CAP_M``: never less than the
+    clearance (checked at import for a sunk prefab)."""
+    floor = (BUILDING_PREFAB_FLOOR_M[path] + building_floor_lift_m(path)
+             - building_sink_m(path))
     return round(min(floor, max(BUILDING_FLOOR_SLACK_CAP_M, BUILDING_FLOOR_CLEARANCE_M)), 2)
+
+
+def _check_sunk_floors() -> None:
+    """Import-time invariant (#541): a prefab set into the ground keeps its
+    floor at least ``BUILDING_FLOOR_CLEARANCE_M`` above the ground, or the
+    sink would bury the floor the #540 rule keeps clear."""
+    low = {
+        path: round(BUILDING_PREFAB_FLOOR_M[path] - sink, 2)
+        for path, sink in BUILDING_PREFAB_SINK_M.items()
+        if BUILDING_PREFAB_FLOOR_M[path] - sink < BUILDING_FLOOR_CLEARANCE_M
+    }
+    if low:  # pragma: no cover - import-time invariant
+        raise RuntimeError(f"config.buildings: a sink buries the floor (#541): {low}")
+
+
+_check_sunk_floors()
 
 
 def _check_measured_rows() -> None:
@@ -1412,6 +1497,41 @@ def building_yaw_deg(path: str | None, bearing_deg: float) -> float:
     """
     offset = 90.0 if prefab_long_axis(path) == "X" else 0.0
     return round((float(bearing_deg) - offset) % 180.0, 2) % 180.0
+
+
+# #542: a house turns its entrance to its road only when the road is clearly
+# on that side: the angle between the entrance side and the way to the road
+# must be under this. A road off the gable of a house whose door is on a
+# long side is the same distance from both long sides, and either turn is
+# as good; the house then keeps the yaw it had.
+BUILDING_FRONT_MAX_MISS_DEG = 75.0
+# The access road counts within this distance of the house's box centre
+# (config.gardens.GARDEN_ROAD_REACH_M, so the gate and the door look for
+# their road equally far).
+BUILDING_FRONT_ROAD_REACH_M = 150.0
+
+
+def building_front_yaw(path: str | None, yaw_deg: float,
+                       road_bearing_deg: float | None) -> float:
+    """Of ``yaw_deg`` and its half turn, the one that turns ``path``'s
+    entrance (``BUILDING_PREFAB_ENTRANCE``) towards ``road_bearing_deg``, the
+    compass bearing from the house to its road (#542). A half turn keeps the
+    box on the OSM outline. ``yaw_deg`` unchanged for a prefab with no
+    measured entrance, no bearing, or a road that neither turn faces within
+    ``BUILDING_FRONT_MAX_MISS_DEG``."""
+    entrance = BUILDING_PREFAB_ENTRANCE.get(path or "")
+    if entrance is None or road_bearing_deg is None:
+        return yaw_deg
+
+    def miss(yaw: float) -> float:
+        d = (yaw + entrance[0] - float(road_bearing_deg)) % 360.0
+        return min(d, 360.0 - d)
+
+    turned = round((float(yaw_deg) + 180.0) % 360.0, 2)
+    best = min((float(yaw_deg), turned), key=miss)
+    if miss(best) >= BUILDING_FRONT_MAX_MISS_DEG:
+        return yaw_deg
+    return best
 
 
 def written_yaw_deg(rotation_deg: float | None) -> float:
