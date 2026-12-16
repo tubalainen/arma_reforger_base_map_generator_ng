@@ -545,6 +545,26 @@ class TestSlopingRiverAreas:
                 assert max(p[0] for p in st.points) > STREAM_X + self.HALF
         assert plan["dry_km"]["joins_river"] > 0.02
 
+    def test_a_line_that_continues_another_keeps_its_water(self):
+        """End to end (a stream that becomes a river inside the area)
+        is no tributary: the river keeps its water across the area."""
+        from services.heightmap_generator import _rasterize_flowing_area_mask
+
+        up = _line("stream", [[STREAM_X, 236.0], [STREAM_X, 150.0]])
+        down = _line("river", [[STREAM_X, 150.0], [STREAM_X, 12.0]])
+        profiles: list = []
+        flat = np.full((H, W), np.nan)
+        carved, _ = carve_flowing_water(
+            _slope(), _fc(up, down, self.LOWER), BBOX, CELL,
+            profiles_out=profiles, flat_area_level_out=flat,
+        )
+        sloping = _rasterize_flowing_area_mask(_fc(self.LOWER), W, H, BBOX)
+        stretches, plan = plan_river_water(
+            profiles, carved, SIZE, river_area_level=flat, sloping_area_mask=sloping,
+        )
+        assert plan["dry_km"]["joins_river"] == 0.0
+        assert any(st.water_type == "river" and st.widths for st in stretches)
+
     def test_the_layer_carries_a_width_on_every_point(self):
         _, stretches, _ = self._plan()
         gen = _gen(river_stretches=stretches)

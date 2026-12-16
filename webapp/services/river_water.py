@@ -273,46 +273,66 @@ def _ease_steps(level: np.ndarray, along_m: np.ndarray) -> np.ndarray:
 
 def _tributaries_in_areas(profiles, sloping: np.ndarray, w: int, h: int) -> dict:
     """{id(profile): mask of its samples inside a sloping river area it only
-    flows into}. Each area (a connected part of ``sloping``) belongs to the
-    line with the most samples in it. Another line's part inside it is a
-    tributary's when that part reaches one of the line's ends (it joins the
-    main line there) and is less than half of the line; a second channel
-    that runs through the area keeps its water."""
-    from scipy import ndimage
+    flows into}. A tributary ends on the main line (OSM joins them at a
+    node): a line whose end lies inside a sloping area, within
+    ``_JOIN_PX`` of another line's sample that is not near that line's own
+    ends (``_END_GAP_PX``), is dry along the run of its samples inside the area that holds
+    that end. A line that merely continues another (end to end) and a
+    second channel through the area keep their water."""
+    from scipy.spatial import cKDTree
 
-    labels, count = ndimage.label(sloping)
-    if count == 0:
-        return {}
-    per_line = []
-    best: dict[int, tuple[int, int]] = {}
-    for k, prof in enumerate(profiles):
+    lines = []
+    for prof in profiles:
         if prof.get("water_type", "") not in WET_WATER_TYPES:
             continue
         px = np.asarray(prof.get("px"), dtype=np.float64)
         if px.ndim != 2 or len(px) < 2:
             continue
+        lines.append((prof, px))
+    if len(lines) < 2:
+        return {}
+    pts = np.concatenate([px for _, px in lines])
+    owner = np.concatenate([np.full(len(px), k) for k, (_, px) in enumerate(lines)])
+    alongs = [
+        np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(px, axis=0).T)))) for _, px in lines
+    ]
+    along = np.concatenate(alongs)
+    total = np.concatenate([np.full(len(a), a[-1]) for a in alongs])
+    tree = cKDTree(pts)
+    out = {}
+    for k, (prof, px) in enumerate(lines):
+        n = len(px)
         rc = np.rint(np.clip(px[:, 1], 0.0, h - 1.0)).astype(np.intp)
         cc = np.rint(np.clip(px[:, 0], 0.0, w - 1.0)).astype(np.intp)
-        lab = labels[rc, cc]
-        per_line.append((k, prof, lab))
-        ids, counts = np.unique(lab[lab > 0], return_counts=True)
-        for i, c in zip(ids.tolist(), counts.tolist()):
-            if c > best.get(i, (-1, -1))[1]:
-                best[i] = (k, c)
-    out = {}
-    for k, prof, lab in per_line:
-        n = len(lab)
+        inside = sloping[rc, cc]
         mask = np.zeros(n, dtype=bool)
-        for i in np.unique(lab[lab > 0]).tolist():
-            if best[i][0] == k:
+        for end in (0, n - 1):
+            if not inside[end]:
                 continue
-            part = lab == i
-            touches_end = bool(part[0] or part[-1])
-            if touches_end and part.sum() < 0.5 * n:
-                mask |= part
+            near = tree.query_ball_point(px[end], _JOIN_PX)
+            joins = any(
+                owner[q] != k and _END_GAP_PX < along[q] < total[q] - _END_GAP_PX
+                for q in near
+            )
+            if not joins:
+                continue
+            # The run of inside samples that holds this end.
+            a = b = end
+            while a > 0 and inside[a - 1]:
+                a -= 1
+            while b < n - 1 and inside[b + 1]:
+                b += 1
+            mask[a:b + 1] = True
         if mask.any():
             out[id(prof)] = mask
     return out
+
+
+# A tributary's end lies on the main line: within this many pixels of one
+# of its samples, and that sample is more than _END_GAP_PX along the main
+# line from its own ends (one line continuing another is no tributary).
+_JOIN_PX = 3.0
+_END_GAP_PX = 2.0 * _JOIN_PX
 
 
 def _limit_rate(values: np.ndarray, seg: np.ndarray, rate: float) -> np.ndarray:
