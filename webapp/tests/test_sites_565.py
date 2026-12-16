@@ -190,6 +190,21 @@ class TestTyping:
         [rel] = _sites([_relation(2, amenity="grave_yard")])
         assert way["properties"]["type"] == rel["properties"]["type"] == "cemetery"
 
+    @pytest.mark.parametrize("tags, kind", [
+        ({"landuse": "allotments"}, "allotments"),
+        ({"leisure": "playground"}, "playground"),
+        ({"landuse": "cemetery"}, "cemetery"),
+    ])
+    def test_gardens_keep_the_type_they_have_everywhere(self, tags, kind):
+        """#566 reads these on Swedish maps, where only this category brings
+        them: the same type as the land_use category gives them, and they
+        paint nothing of their own here."""
+        [site] = _sites([_way(1, **tags)])
+        [land] = _land_use([_way(1, **tags)])
+        assert site["properties"]["type"] == land["properties"]["type"] == kind
+        assert site_surface(site["properties"]) is None
+        assert kind not in SITE_TYPES
+
     def test_underground_parking_does_not_retype_the_land_use(self):
         [feature] = _land_use([_way(1, landuse="residential", amenity="parking",
                                     parking="underground")])
@@ -229,6 +244,49 @@ class TestTyping:
         assert path["properties"]["surface"] == "gravel"
         [paved] = _sites([_way(2, closed=False, golf="cartpath", surface="asphalt")])
         assert paved["properties"]["surface"] == "asphalt"
+
+
+def test_a_cartpath_is_a_road_generator_the_manifest_lists():
+    """Importer #21: the import builds every RoadGeneratorEntity in the world
+    and fails unless their number is the manifest's road splines (plus the
+    airfield's). A cart path goes the normal road way: roads.layer, listed
+    by name in ``roads.splines``."""
+    from services.enfusion_project_generator import EnfusionProjectGenerator
+    from services.import_manifest import build_import_manifest
+    from services.road_processor import process_roads
+    from tests.test_import_manifest import _IdentityTransformer, _metadata
+
+    def way(i, pts, **tags):
+        return {"type": "way", "id": i, "tags": tags,
+                "geometry": [{"lon": x, "lat": y} for x, y in pts]}
+
+    osm = merge_sites({
+        "roads": _build_feature_collection("roads", [way(2, [(0.2, 0.8), (1.5, 0.8)], highway="tertiary")]),
+        "sites": _build_feature_collection("sites", [way(1, [(0.3, 0.3), (0.6, 0.35), (0.9, 0.5)], golf="cartpath")]),
+    })
+    result = process_roads(osm["roads"], "SE")
+    cartpath = [r for r in result["roads"] if r.get("osm_id") == 1]
+    assert cartpath and cartpath[0]["highway_type"] == "path"      # presence first
+
+    gen = EnfusionProjectGenerator(map_name="TestMap", metadata=_metadata(), road_data=result,
+                                   transformer=_IdentityTransformer(), elevation_array=None)
+    gen._reset_naming_state()
+    layer = gen._generate_roads_layer()
+    manifest = build_import_manifest("TestMap", _metadata(), gen.road_splines, gen.forest_splines)
+    roads = manifest["roads"]
+
+    generators = []
+    current = None
+    for line in layer.splitlines():
+        m = re.match(r"^SplineShapeEntity (\S+) \{", line)
+        if m:
+            current = m.group(1)
+        elif "RoadGeneratorEntity :" in line:
+            generators.append(current)
+    assert len(generators) == 2
+    assert roads["spline_count"] == roads["generator_count"] == len(generators)
+    assert [s["entity"] for s in roads["splines"]] == generators
+    assert any("Gravel" in s["entity"] for s in roads["splines"])
 
 
 # --- the merge ---------------------------------------------------------------

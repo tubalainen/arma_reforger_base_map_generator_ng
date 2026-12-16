@@ -41,11 +41,13 @@ AMENITY_AREA_TYPES: dict[str, str] = {
 # Car parks with nothing on the ground: under it, in a building, on a roof.
 PARKING_NOT_ON_GROUND: tuple[str, ...] = ("underground", "multi-storey", "rooftop")
 
-# ``leisure=*`` and ``landuse=*`` the category fetches besides. The golf
-# course and the cemetery outline are fetched by ``land_use`` too outside
-# Sweden; the merge drops the second copy.
-SITE_LEISURE_VALUES: tuple[str, ...] = ("golf_course", "pitch", "track")
-SITE_LANDUSE_VALUES: tuple[str, ...] = ("cemetery",)
+# ``leisure=*`` and ``landuse=*`` the category fetches besides. All are
+# fetched by ``land_use`` too outside Sweden; the merge drops the second
+# copy. On a Swedish map they reach the land use only this way: cemeteries,
+# allotments and playgrounds for #566's gardens, typed and painted as they
+# are everywhere else (allotments: crop; playground: grass).
+SITE_LEISURE_VALUES: tuple[str, ...] = ("golf_course", "pitch", "track", "playground")
+SITE_LANDUSE_VALUES: tuple[str, ...] = ("cemetery", "allotments")
 
 # The land-use types this module adds. ``golf_course``, ``pitch`` and
 # ``cemetery`` were fetched before #565.
