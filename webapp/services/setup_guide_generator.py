@@ -2412,7 +2412,7 @@ so no grass grows up through it. Ditches, drains and waterways mapped as
 intermittent stay dry, as plain open splines. A river drawn as an area that
 the heightmap carved flat gets a closed spline with an `LG_Lake_01` Lake
 Generator at that level, as a lake does. A river drawn as an area that
-slopes (most large rivers in OpenStreetMap) gets its centre line's river
+slopes gets its centre line's river
 water spread across the area: every point of that spline carries its own
 width (`RiverPointData` in the layer file, `WidthOverride Fixed` with a
 `FixedWidth`), measured from bank to
