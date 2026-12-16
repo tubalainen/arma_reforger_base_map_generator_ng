@@ -164,7 +164,7 @@ already knows. Notes for anyone writing such a tool:
   the source stores it twice). OSM wins wherever both have a line. A failed source is a warning
   and a degraded-run note, and the map keeps OSM's lines alone. `detected` is true when either
   source has a line, and `ways` counts OSM's.
-- **`barriers` is always present** (#389). `{"detected": false}` on a map without a mapped fence, wall, retaining wall or guard rail; otherwise the OSM ways, the lines and pieces laid, the pieces per wall family, and the stats (by kind, gaps cut by roads and gates, guard rails moved). `failed: true`: planning raised and nothing was laid.
+- **`barriers` is always present** (#389). `{"detected": false}` on a map without a mapped fence, wall, retaining wall or guard rail; otherwise the OSM ways, the lines and pieces laid, the pieces per wall family, and the stats (by kind, gaps cut by roads and gates, guard rails moved). `failed: true`: planning raised and nothing was laid. `industrial_sites` (#562): the works' sites, how many were chosen for a fence or wall, how many of those a mapped fence encloses already, how many got one, by wall family.
 - `verification` holds plain post-import facts (face counts, tile counts, expected mask and spline
   counts) to compare against the imported world.
 
