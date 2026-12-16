@@ -41,6 +41,12 @@ from config.buildings import (  # noqa: E402
     world_to_local,
     written_yaw_deg,
 )
+import config.buildings as config_buildings  # noqa: E402
+from config.buildings import (  # noqa: E402
+    BUILDING_FLOOR_CLEARANCE_M,
+    BUILDING_PREFAB_FLOOR_M,
+    building_layer_y,
+)
 from services import building_pads  # noqa: E402
 from services.building_pads import (  # noqa: E402
     level_building_pads, place_building, seat_buildings,
@@ -160,14 +166,16 @@ def test_flat_ground_is_not_touched():
 
 
 def test_a_deep_foundation_on_a_gentle_slope_keeps_its_natural_ground():
-    """5 % under the village house: ~0.3 m of fall inside the box, 4.37 m of
-    foundation. No pad, and the raster comes back identical."""
-    ground = _slope(0.05)
+    """2 % under the village house: ~0.1 m of fall inside the box, 4.37 m of
+    foundation, and the uphill ground stays under its 0.34 m floor (#540).
+    No pad, and the raster comes back identical."""
+    ground = _slope(0.02)
     assert _gap_under(ground, VILLAGE_HOUSE, 200.14, 199.84, 0.0) < 0
     out, stats = level_building_pads(
         ground, [_building(VILLAGE_HOUSE, 200, 200)], _Transformer(), CELL,
     )
     assert stats["considered"] == 1 and stats["levelled"] == 0
+    assert stats["floor_breached"] == 0
     assert np.array_equal(out, ground)
 
 
@@ -192,7 +200,10 @@ def test_a_shallow_foundation_on_the_same_slope_is_levelled(monkeypatch):
 
 
 def test_the_trigger_is_the_measured_foundation_minus_the_clearance(monkeypatch):
-    """Just inside the limit: no pad. Just past it: a pad."""
+    """Just inside the limit: no pad. Just past it: a pad. The floor is put
+    out of the ground's reach, so the daylight trigger is tested alone."""
+    monkeypatch.setitem(BUILDING_PREFAB_FLOOR_M, VILLAGE_HOUSE, 3.0)
+    monkeypatch.setattr(config_buildings, "BUILDING_FLOOR_SLACK_CAP_M", 3.0)
     ground = _slope(0.05)
     building = _building(VILLAGE_HOUSE, 200, 200)
     placed = place_building(building, _Transformer())
@@ -951,3 +962,125 @@ def test_a_failing_step_does_not_fail_the_job_or_leave_half_a_swap(monkeypatch):
                for level, text in job.logs)
     assert [d["key"] for d in job.degradations] == ["building_pads_unavailable"]
 
+
+
+# --- #540: no ground in the floor --------------------------------------------
+
+HANGAR = "Prefabs/Structures/Airport/Hangar_01/Hangar_01.et"
+HAYLOFT = "Prefabs/Structures/Agriculture/Hayloft/Hayloft_E_01/Hayloft_E_01_wood_red.et"
+
+
+def _ground_in_floor(elevation, prefab, origin_x, origin_z, yaw) -> float:
+    """How far the highest ground in the building's box reaches above
+    ``BUILDING_FLOOR_CLEARANCE_M`` under its floor, measured from the layer's
+    own numbers (the Y it writes and the measured floor), at 0.5 m over the
+    box: > 0 is terrain and grass coming up through the floor."""
+    if BUILDING_PREFAB_RELATIVE_Y[prefab]:
+        origin_y = _height_at(elevation, origin_x, origin_z) + building_layer_y(prefab, 0.0)
+    else:
+        cx, cz = local_to_world(*BUILDING_PREFAB_CENTRE_M[prefab], yaw)
+        origin_y = building_layer_y(prefab, _height_at(elevation, origin_x + cx, origin_z + cz))
+    # A floor above 0.3 m is counted as 0.3 m (BUILDING_FLOOR_SLACK_CAP_M).
+    floor = origin_y + min(BUILDING_PREFAB_FLOOR_M[prefab], 0.3)
+    highest = max(_height_at(elevation, x, z)
+                  for x, z in _box_samples(prefab, origin_x, origin_z, yaw))
+    return highest - (floor - BUILDING_FLOOR_CLEARANCE_M)
+
+
+def test_every_prefab_with_a_guid_has_a_measured_floor():
+    assert set(BUILDING_PREFAB_FLOOR_M) == set(BUILDING_PREFAB_GUIDS)
+    assert all(-0.5 <= floor <= 2.0 for floor in BUILDING_PREFAB_FLOOR_M.values())
+
+
+def test_a_floor_at_the_origin_is_lifted_and_a_raised_one_is_not():
+    """The Workbench measurement: the hangar's floor lies 2 cm under its
+    origin, the village house's 0.34 m over it."""
+    assert config_buildings.building_floor_lift_m(HANGAR) == pytest.approx(0.12)
+    assert config_buildings.building_floor_lift_m(VILLAGE_HOUSE) == 0.0
+    assert building_layer_y(HANGAR, 0.0) == pytest.approx(0.12)
+    assert building_layer_y(HALL, 40.0) == pytest.approx(40.0)   # its floor is 0.10
+
+
+@pytest.mark.parametrize("prefab, per_m", [(HANGAR, 0.01), (HAYLOFT, 0.02), (HOUSE04, 0.03)])
+def test_ground_rising_into_the_floor_gets_a_pad(prefab, per_m):
+    """The owner's ESOK3 hangar: a gentle slope, metres of foundation, so no
+    daylight anywhere, but the uphill half of the box lies above the floor.
+    The pad levels it, and afterwards no ground reaches the floor."""
+    ground = _slope(per_m, 0.4 * per_m)
+    building = _building(prefab, 300, 300, rotation=25.0)
+    placed = place_building(building, _Transformer())
+    ox, oz = placed.origin
+    assert _gap_under(ground, prefab, ox, oz, placed.yaw_deg) < 0          # no daylight
+    before = _ground_in_floor(ground, prefab, ox, oz, placed.yaw_deg)
+    assert before > 0.05                                   # the defect is in the fixture
+
+    out, stats = level_building_pads(ground, [building], _Transformer(), CELL)
+    assert stats["levelled"] == 1 and stats["floor_breached"] == 1
+    assert stats["floor_still_breached"] == 0 and stats["made_worse"] == 0
+    assert _ground_in_floor(out, prefab, ox, oz, placed.yaw_deg) <= 1e-6
+
+
+def test_a_hangar_on_flat_ground_is_lifted_not_levelled():
+    """Flat ground at the origin's height would touch a floor that lies at
+    the origin: the lift clears it, so no pad and the raster is untouched."""
+    ground = _slope(0.0)
+    building = _building(HANGAR, 300, 300)
+    placed = place_building(building, _Transformer())
+    out, stats = level_building_pads(ground, [building], _Transformer(), CELL)
+    assert stats["considered"] == 1 and stats["levelled"] == 0 and stats["floor_breached"] == 0
+    assert np.array_equal(out, ground)
+    assert _ground_in_floor(out, HANGAR, *placed.origin, placed.yaw_deg) <= 1e-6
+
+
+def test_without_the_lift_flat_ground_would_reach_the_hangar_floor(monkeypatch):
+    """The lift is what clears it: with the floor taken at its measured
+    height alone, the flat ground lies above the clearance."""
+    ground = _slope(0.0)
+    placed = place_building(_building(HANGAR, 300, 300), _Transformer())
+    monkeypatch.setattr(config_buildings, "building_floor_lift_m", lambda path: 0.0)
+    assert _ground_in_floor(ground, HANGAR, *placed.origin, placed.yaw_deg) > 0
+
+
+def test_a_raised_floor_on_a_gentle_slope_keeps_its_natural_ground():
+    """The retextured cottage's floor is 1.16 m up (counted as 0.3 m): 1 %
+    of slope stays under it, and its foundation reaches 1.9 m. No pad."""
+    ground = _slope(0.01)
+    building = _building(COTTAGE, 300, 300)
+    out, stats = level_building_pads(ground, [building], _Transformer(), CELL)
+    assert stats["considered"] == 1 and stats["levelled"] == 0
+    assert stats["floor_breached"] == 0
+    assert np.array_equal(out, ground)
+
+
+def test_a_town_on_rough_ground_ends_with_less_ground_in_floors():
+    """The rough town again, judged by #540's measure: levelling only ever
+    takes ground out of floors overall, and fixes most of what it can."""
+    rng = np.random.default_rng(540)
+    cols = np.arange(SIZE) * CELL
+    north = ((SIZE - 1) - np.arange(SIZE)) * CELL
+    ground = (50.0 + 0.03 * cols[None, :] + 0.02 * north[:, None]
+              + 1.5 * np.sin((cols[None, :] - north[:, None]) / 31.0))
+    prefabs = [HANGAR, HAYLOFT, HOUSE04, VILLAGE_HOUSE, SHED, LONG_COWSHED]
+    buildings = []
+    for i in range(36):
+        x, z = rng.uniform(150, 620, size=2)
+        buildings.append(_building(prefabs[i % len(prefabs)], float(x), float(z),
+                                   rotation=float(rng.uniform(0, 360)), osm_id=5400 + i))
+    placed = [place_building(b, _Transformer()) for b in buildings]
+
+    def breached(elevation):
+        return np.array([
+            _ground_in_floor(elevation, b["enfusion_prefab"], *p.origin, p.yaw_deg)
+            for b, p in zip(buildings, placed)
+        ])
+
+    before = breached(ground)
+    assert (before > 0.05).sum() >= 10                  # the town has the defect
+    out, stats = level_building_pads(ground, buildings, _Transformer(), CELL)
+    after = breached(out)
+    # The stats read the vertices, the test 0.5 m samples between them: the
+    # vertices can only see more.
+    assert stats["floor_breached"] >= int((before > 1e-6).sum())
+    assert stats["floor_still_breached"] >= int((after > 1e-6).sum())
+    assert (after > 1e-6).sum() <= (before > 1e-6).sum() // 3
+    assert stats["made_worse"] == 0
