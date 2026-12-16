@@ -9,10 +9,13 @@ from services.osm_service import (
     _accept_overpass_payload,
     _is_valid_iso_timestamp,
     _pool_for_country,
+    _process_road_elements,
     _rank_mirrors,
     build_overpass_query,
+    build_sign_query,
     parse_slot_budget,
     probe_overpass_mirrors,
+    resolve_unknown_road_classes,
     split_elements_by_category,
 )
 
@@ -550,3 +553,100 @@ class TestWetlandSubtagIsKept:
         fc = _build_feature_collection("water", elements)
         got = {f["properties"]["osm_id"]: f["properties"]["wetland"] for f in fc["features"]}
         assert got == {1: "bog", 2: ""}
+
+
+BBOX = {"south": 59.22, "west": 14.88, "north": 59.26, "east": 14.96}
+
+
+def _road_way(osm_id, highway, points, **tags):
+    """A road way as Overpass returns it; `points` are (lon, lat)."""
+    return {"type": "way", "id": osm_id, "tags": {"highway": highway, **tags},
+            "geometry": [{"lon": lon, "lat": lat} for lon, lat in points]}
+
+
+class TestHighwayRoadIsARoad:
+    """`highway=road`: a road whose class the mapper did not know.
+
+    E2E 2026-12-16, the Lanna map: both ways tagged so were bridges over the
+    E18 (ways 200742848 and 118520376, the second on road 204). The road
+    query left the value out, so each bridge was a gap between two road ends
+    at the motorway bank and no deck was built.
+    """
+
+    # The road 204 bridge and the two ways it joins, as mapped.
+    SOUTH = _road_way(1067652427, "secondary", [(14.9460, 59.2460), (14.9462, 59.2464)],
+                      surface="asphalt", width="8.0")
+    BRIDGE = _road_way(118520376, "road", [(14.9462, 59.2464), (14.9463, 59.2468), (14.9464, 59.2470)],
+                       bridge="yes", layer="1", surface="asphalt", width="8.0", lanes="2")
+    NORTH = _road_way(192280079, "secondary", [(14.9464, 59.2470), (14.9466, 59.2475)],
+                      surface="asphalt", width="8.0")
+
+    def test_the_road_query_asks_for_it(self):
+        query = build_overpass_query(BBOX, ["roads"])
+        selector = query[query.index('way["highway"~'):].split(";")[0]
+        assert "|road)$" in selector
+
+    def test_the_client_side_split_keeps_it(self):
+        buckets = split_elements_by_category([self.SOUTH, self.BRIDGE, self.NORTH])
+        assert [e["id"] for e in buckets["roads"]] == [1067652427, 118520376, 192280079]
+
+    def test_the_bridge_becomes_a_feature_of_the_road_it_is_on(self):
+        features = _process_road_elements([self.SOUTH, self.BRIDGE, self.NORTH])
+        by_id = {f["properties"]["osm_id"]: f["properties"] for f in features}
+        assert set(by_id) == {1067652427, 118520376, 192280079}     # it is there at all
+        bridge = by_id[118520376]
+        assert bridge["highway"] == "secondary"
+        assert bridge["bridge"] == "yes"
+        assert (bridge["surface"], bridge["width"], bridge["lanes"]) == ("asphalt", "8.0", "2")
+
+    def test_no_feature_keeps_the_unknown_class(self):
+        # No table downstream knows "road": prefabs, ranks, ditches, signs.
+        from config.roads import OSM_ROAD_TAGS
+        lone = _road_way(5, "road", [(14.90, 59.20), (14.91, 59.21)])
+        features = _process_road_elements([self.SOUTH, self.BRIDGE, self.NORTH, lone])
+        classes = [f["properties"]["highway"] for f in features]
+        assert len(classes) == 4
+        assert all(c in OSM_ROAD_TAGS for c in classes)
+
+    def test_the_most_important_class_the_two_ends_share(self):
+        # A track joins at one end and a service way at the other: neither is
+        # at both ends, the secondary road is.
+        ways = [("secondary", [1, 2]), ("road", [2, 3, 4]), ("secondary", [4, 5]),
+                ("track", [2, 8]), ("service", [9, 4]), ("tertiary", [2, 10]), ("tertiary", [4, 11])]
+        assert resolve_unknown_road_classes(ways)[1] == "secondary"
+
+    def test_without_a_shared_class_it_is_unclassified(self):
+        cases = {
+            "nothing at either end": [("road", [1, 2])],
+            "a road at one end only": [("primary", [0, 1]), ("road", [1, 2])],
+            "different classes": [("primary", [0, 1]), ("road", [1, 2]), ("track", [2, 3])],
+            # A road the piece only touches mid-way is another road, crossed.
+            "touches mid-way": [("primary", [0, 1, 5]), ("road", [1, 2]), ("primary", [6, 2, 7])],
+            "a closed loop": [("primary", [0, 1]), ("road", [1, 2, 3, 1])],
+            "a chain of pieces": [("primary", [0, 1]), ("road", [1, 2]), ("road", [2, 3]), ("primary", [3, 4])],
+        }
+        for name, ways in cases.items():
+            built = resolve_unknown_road_classes(ways)
+            for (tagged, _), got in zip(ways, built):
+                assert got == ("unclassified" if tagged == "road" else tagged), name
+
+    def test_known_classes_are_never_touched(self):
+        ways = [("track", [1, 2]), ("secondary", [2, 3]), ("track", [3, 4]), ("path", [])]
+        assert resolve_unknown_road_classes(ways) == ["track", "secondary", "track", "path"]
+
+    def test_the_sign_network_gets_the_same_ways_and_classes(self, monkeypatch):
+        from services import osm_service
+
+        assert "|road)$" in build_sign_query(BBOX)
+
+        async def fake_query(query, **kwargs):
+            def way(osm_id, highway, nodes):
+                return {"type": "way", "id": osm_id, "nodes": nodes, "tags": {"highway": highway},
+                        "geometry": [{"lat": 59.0 + n / 1000, "lon": 15.0} for n in nodes]}
+            return {"elements": [way(1, "secondary", [1, 2]), way(2, "road", [2, 3]),
+                                 way(3, "secondary", [3, 4]), way(4, "road", [7, 8])]}
+
+        monkeypatch.setattr(osm_service, "_run_overpass_query", fake_query)
+        data = asyncio.run(osm_service.fetch_road_sign_points(BBOX))
+        assert {w["id"]: w["tags"]["highway"] for w in data["ways"]} == {
+            1: "secondary", 2: "secondary", 3: "secondary", 4: "unclassified"}

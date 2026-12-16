@@ -35,6 +35,10 @@ from config import (
     OVERPASS_REGIONAL_ENDPOINTS,
     overpass_planet_endpoints, overpass_status_url,
 )
+from config.roads import (
+    ROAD_CLASS_RANK, ROAD_RANK_DEFAULT,
+    ROAD_UNKNOWN_CLASS, ROAD_UNKNOWN_CLASS_FALLBACK,
+)
 from config.power_lines import LINE_VALUES as POWER_LINE_VALUES
 from config.power_lines import SUPPORT_VALUES as POWER_SUPPORT_VALUES
 from config.power_lines import SUBSTATION_VALUE as POWER_SUBSTATION
@@ -115,6 +119,9 @@ _ROAD_VALUES = (
     "motorway|motorway_link|trunk|trunk_link|primary|primary_link|"
     "secondary|secondary_link|tertiary|tertiary_link|residential|"
     "unclassified|service|track|path|footway|cycleway|bridleway|living_street"
+    # A road of a class the mapper did not know. Fetched, then given the
+    # class of the road it is part of (resolve_unknown_road_classes).
+    f"|{ROAD_UNKNOWN_CLASS}"
 )
 _WATERWAY_VALUES = "river|stream|canal|ditch|drain"
 _LANDUSE_VALUES = (
@@ -940,8 +947,63 @@ async def _run_overpass_query(
     return None
 
 
+def resolve_unknown_road_classes(ways: list) -> list:
+    """The class each way is built as: its own, unless OSM does not know it.
+
+    ``ways`` holds one ``(highway, vertex keys)`` per way, the keys in the
+    way's order. A key is anything that is equal for two ways exactly when
+    they share that vertex: a node id, or the node's coordinates.
+
+    A way tagged ``highway=road`` (config ``ROAD_UNKNOWN_CLASS``) is a piece
+    of some road, and the rest of that road ends where the piece starts and
+    stops, because a change of tags splits a way. So the piece takes the
+    class that a way ending at its first vertex and a way ending at its last
+    vertex have in common, the most important one if there are several. With
+    no class in common (a dead end, a chain of such pieces, a closed loop) it
+    takes ``ROAD_UNKNOWN_CLASS_FALLBACK``.
+    """
+    ending_at: dict = {}
+    for highway, keys in ways:
+        if highway == ROAD_UNKNOWN_CLASS or not keys:
+            continue
+        for key in (keys[0], keys[-1]):
+            ending_at.setdefault(key, set()).add(highway)
+
+    classes = []
+    for highway, keys in ways:
+        if highway != ROAD_UNKNOWN_CLASS:
+            classes.append(highway)
+            continue
+        common = set()
+        if len(keys) >= 2 and keys[0] != keys[-1]:
+            common = ending_at.get(keys[0], set()) & ending_at.get(keys[-1], set())
+        classes.append(
+            min(common, key=lambda c: (ROAD_CLASS_RANK.get(c, ROAD_RANK_DEFAULT), c))
+            if common else ROAD_UNKNOWN_CLASS_FALLBACK
+        )
+    return classes
+
+
+def _log_unknown_road_classes(before: list, after: list, what: str) -> None:
+    """Say how many ``highway=road`` ways there were and what they became."""
+    built: dict = {}
+    for old, new in zip(before, after):
+        if old == ROAD_UNKNOWN_CLASS:
+            built[new] = built.get(new, 0) + 1
+    if built:
+        logger.info(
+            "%d %s tagged highway=%s (class not known in OSM) built as: %s",
+            sum(built.values()), what, ROAD_UNKNOWN_CLASS,
+            ", ".join(f"{n} {c}" for c, n in sorted(built.items())),
+        )
+
+
 def _process_road_elements(elements: list) -> list:
-    """Convert Overpass road elements to GeoJSON features."""
+    """Convert Overpass road elements to GeoJSON features.
+
+    No feature leaves with ``highway=road``: see
+    ``resolve_unknown_road_classes``.
+    """
     features = []
     for elem in elements:
         if elem.get("type") != "way" or "geometry" not in elem:
@@ -988,6 +1050,15 @@ def _process_road_elements(elements: list) -> list:
             },
         }
         features.append(feature)
+
+    tagged = [f["properties"]["highway"] for f in features]
+    built = resolve_unknown_road_classes([
+        (f["properties"]["highway"], [tuple(c) for c in f["geometry"]["coordinates"]])
+        for f in features
+    ])
+    for feature, highway in zip(features, built):
+        feature["properties"]["highway"] = highway
+    _log_unknown_road_classes(tagged, built, "road ways")
 
     return features
 
@@ -1965,6 +2036,10 @@ SIGN_ROAD_VALUES = (
     "motorway|trunk|primary|secondary|tertiary|unclassified|residential|"
     "living_street|motorway_link|trunk_link|primary_link|secondary_link|"
     "tertiary_link|service"
+    # The same ways the road query takes, so the network a junction is read
+    # from has no hole where a bridge is. fetch_road_sign_points gives each
+    # the class of its road before a sign rule sees it.
+    f"|{ROAD_UNKNOWN_CLASS}"
 )
 
 
@@ -2020,4 +2095,12 @@ async def fetch_road_sign_points(bbox: dict, job=None, endpoints=None) -> Option
                 "id": elem["id"], "tags": elem.get("tags", {}), "nodes": list(ids),
                 "coords": [[float(p["lon"]), float(p["lat"])] for p in geometry],
             })
+    tagged = [w["tags"].get("highway", "") for w in ways]
+    built = resolve_unknown_road_classes(
+        [(highway, w["nodes"]) for highway, w in zip(tagged, ways)]
+    )
+    for way, old, new in zip(ways, tagged, built):
+        if new != old:
+            way["tags"] = {**way["tags"], "highway": new}
+    _log_unknown_road_classes(tagged, built, "sign network ways")
     return {"nodes": nodes, "ways": ways}
