@@ -468,12 +468,19 @@ class TestBuildingsKeepTheirGround:
         # Seated on level ground with a road nowhere near: neither.
         assert buildings_needing_their_ground(level, level, [pack, deep], transformer, CELL) == []
         # A cut of 1 m through both boxes: the pack house is undermined, the
-        # villa has 4.9 m of foundation and is not.
+        # villa has 4.9 m of foundation and is not. (The villa's cut stays
+        # clear of the vertices its origin is read from: see below.)
         cut = level.copy()
-        cut[(np.abs(x - 303.0) < 2.5) | (np.abs(x - 603.0) < 2.5)] -= 1.0
+        cut[(np.abs(x - 303.0) < 2.5) | (np.abs(x - 605.0) < 2.5)] -= 1.0
         assert buildings_needing_their_ground(level, cut, [pack, deep], transformer, CELL) == [pack]
+        # #540: a cut under the villa's origin sinks the whole villa with it,
+        # and the uncut ground in its box comes up through its floor.
+        sunk = level.copy()
+        sunk[np.abs(x - 603.0) < 2.5] -= 1.0
+        assert buildings_needing_their_ground(level, sunk, [deep], transformer, CELL) == [deep]
         # A plot that has to be levelled anyway keeps its ground too, whatever
-        # the bed does to it.
+        # the bed does to it. (The slope rises into the villa's floor too, but
+        # the bed does not make that worse: its pad comes after the bed, #540.)
         slope = 50.0 + 0.10 * x
         assert buildings_needing_their_ground(slope, slope, [pack, deep], transformer, CELL) == [pack]
         # Nothing to place, nothing to keep.

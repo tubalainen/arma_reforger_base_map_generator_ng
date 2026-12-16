@@ -445,12 +445,13 @@ def building_layer_y(path: str, terrain_altitude_m: float) -> float:
 
     0 for a ``RELATIVE_Y`` prefab, which the engine then stands on the
     terrain under the entity's own origin; the terrain altitude for an
-    absolute one. Raises ``KeyError`` for an unmeasured path: guessing either
+    absolute one. Both plus ``building_floor_lift_m`` (#540): a prefab whose
+    floor lies at or under its origin is set a little higher. Raises ``KeyError`` for an unmeasured path: guessing either
     way puts a building in the sky or under the ground.
     """
     if BUILDING_PREFAB_RELATIVE_Y[path]:
-        return 0.0
-    return terrain_altitude_m
+        return building_floor_lift_m(path)
+    return terrain_altitude_m + building_floor_lift_m(path)
 
 
 # ---------------------------------------------------------------------------
@@ -1076,6 +1077,94 @@ def building_variant(path: str | None, variant_key: object = None) -> str | None
     return variants[zlib.crc32(str(variant_key).encode("utf-8")) % len(variants)]
 
 
+# ---------------------------------------------------------------------------
+# The floor: how high the prefab's floor lies above its origin (issue #540)
+# ---------------------------------------------------------------------------
+# A building occludes the grass under its floor (Building_Base's MeshObject
+# has ClutterOccluder 1), but not the terrain: wherever the ground inside the
+# box rises above the floor, the terrain and its grass come up through it. On
+# the owner's ESOK3 world (v1.45.0) that was every hangar, hayloft and
+# cowshed and a third of all buildings, because the pads below only looked at
+# ground that fell away (daylight), never at ground that rose.
+#
+# Measured by a Workbench plugin (Tools and game 1.9.0.42, nothing saved):
+# each prefab created at yaw 0 on the gate map, traced straight down at a 1 m
+# grid inside its box from 0.6, 1.4 and 2.2 m above the origin, against that
+# entity only; a hit at the start height or at the box bottom is no floor.
+# The value is the median hit, or the 5th percentile when the low part is a
+# shallow trough within 0.5 m of it (the cowsheds' gutters, the warehouse
+# ramp) rather than a pit (the hangar's inspection pits reach -1.6 m).
+# Data and plugin: output/tmp/issue_540/wb (floors2.jsonl).
+#
+# A new prefab needs its own measurement; there is no default.
+BUILDING_PREFAB_FLOOR_M: dict[str, float] = {
+    "Prefabs/Structures/Houses/Village/House_Village_E_1I01/House_Village_E_1I01.et": 0.34,
+    "Prefabs/Structures/Houses/Town/House_Town_E_2I01/House_Town_E_2I01.et": 0.20,
+    "Prefabs/Structures/Houses/Villa/Villa_E_2I01/Villa_E_2I01.et": 0.00,
+    "Prefabs/Structures/Cultural/Churches/ChurchSmall_E_01/ChurchSmall_E_01.et": 0.19,
+    "Prefabs/Structures/Commercial/Shops/ShopModern_E_01/ShopModern_E_01.et": 0.00,
+    "Prefabs/Structures/Industrial/Houses/Office_E_01/Office_E_01.et": 1.05,
+    "Prefabs/Structures/Houses/Village/HouseAddon_Garage_E_01/HouseAddon_Garage_E_01.et": 0.30,
+    "Prefabs/Structures/Agriculture/Barn/Barn_E_03/Barn_E_03_closed.et": 0.10,
+    "Prefabs/Structures/Houses/Shed/Shed_01/Shed_01.et": 0.03,
+    "Prefabs/Structures/Agriculture/CowShed/CowShed_E_01/CowShed_E_01_short.et": -0.25,
+    "Prefabs/Structures/Agriculture/CowShed/CowShed_E_01/CowShed_E_01_long.et": -0.25,
+    "Prefabs/Structures/Industrial/Houses/FactoryHall_E_01/FactoryHall_E_01.et": 0.10,
+    _FARMHOUSE.format(""): 0.09,
+    _FARMHOUSE.format("_Green"): 0.09,
+    _FARMHOUSE.format("_Wood"): 0.09,
+    _MUNICIPAL.format(""): 0.20,
+    _MUNICIPAL.format("_beige"): 0.20,
+    _MUNICIPAL.format("_school"): 0.20,
+    _MUNICIPAL.format("_school_v2"): 0.20,
+    _FIRE_STATION.format(""): 0.05,
+    _FIRE_STATION.format("_white"): 0.05,
+    _GYM: 0.20,
+    _WAREHOUSE: -0.13,
+    _HANGAR: -0.02,
+    _CONTROL_TOWER: 0.17,
+    _SFP_VILLA.format("Red"): 1.40,
+    _SFP_VILLA.format("Yellow"): 1.40,
+    _SFP_VILLA.format("White"): 1.40,
+    _SFP_VILLA.format("Blue"): 1.40,
+    _SFP_VILLA.format("Gray"): 1.40,
+    _SFP_VILLA.format("Pink"): 1.40,
+    _SFP_HOUSE04: 0.23,
+    _SFP_HOUSE04_YELLOW: 0.23,
+    _SFP_COTTAGE: 1.16,
+    _SFP_BARN: 0.00,
+}
+
+# The ground under a building's box is kept this far below its floor
+# (services.building_pads). Grass rooted under the floor is hidden by the
+# building (ClutterOccluder); terrain that reaches the floor is not.
+# Measured in Workbench on ESOK3's hangars, lifted so the highest ground in
+# the box lay 0.5 m, 0.21 m, 0.09 m, 0.03 m, 0.004 m and -0.005 m under the
+# floor: all six clean, the unlifted one (0.33 m above) shows grass. 0.05 m
+# keeps a margin for the engine's triangles against the bilinear reading.
+BUILDING_FLOOR_CLEARANCE_M = 0.05
+# A floor higher than this above the origin counts as this high: the slack a
+# raised floor would give is not relied on beyond 0.3 m, so a sloping plot
+# under a house on a plinth is still levelled.
+BUILDING_FLOOR_SLACK_CAP_M = 0.30
+
+
+def building_floor_lift_m(path: str) -> float:
+    """How far a building is set above where the engine would stand it, so
+    that a flat plot lies ``BUILDING_FLOOR_CLEARANCE_M`` under its floor
+    (issue #540). 0 for a floor that high already; the hangar's floor lies
+    2 cm under its origin and gets 0.07 m. Its foundation hides the step."""
+    return round(max(0.0, BUILDING_FLOOR_CLEARANCE_M - BUILDING_PREFAB_FLOOR_M[path]), 2)
+
+
+def building_floor_above_origin_m(path: str) -> float:
+    """The floor's height above where the engine stands the building, once
+    it is lifted (``building_floor_lift_m``), capped at
+    ``BUILDING_FLOOR_SLACK_CAP_M``: never less than the clearance."""
+    floor = BUILDING_PREFAB_FLOOR_M[path] + building_floor_lift_m(path)
+    return round(min(floor, max(BUILDING_FLOOR_SLACK_CAP_M, BUILDING_FLOOR_CLEARANCE_M)), 2)
+
+
 def _check_measured_rows() -> None:
     """Import-time invariant: every GUID'd path, base game or pack, carries
     the whole measured row. A missing value is never a default."""
@@ -1086,6 +1175,7 @@ def _check_measured_rows() -> None:
         ("BUILDING_PREFAB_FOOTPRINT_M", BUILDING_PREFAB_FOOTPRINT_M),
         ("BUILDING_PREFAB_CENTRE_M", BUILDING_PREFAB_CENTRE_M),
         ("BUILDING_PREFAB_FOUNDATION_M", BUILDING_PREFAB_FOUNDATION_M),
+        ("BUILDING_PREFAB_FLOOR_M", BUILDING_PREFAB_FLOOR_M),
     ):
         if set(table) != paths:  # pragma: no cover - import-time invariant
             raise RuntimeError(

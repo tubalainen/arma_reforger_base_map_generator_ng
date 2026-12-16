@@ -373,11 +373,13 @@ def test_pack_prefabs_are_written_with_their_own_guid_and_class():
         # Never the addon's GUID in front of a path: that form resolves to
         # nothing (#198).
         assert blocks[path]["guid"] != SFP_OBJECTS.addon_guid
-    # RELATIVE_Y rows stand on the ground: layer Y 0 on terrain at 12.5 m.
+    # RELATIVE_Y rows stand on the ground: layer Y is the height above the
+    # terrain at 12.5 m, 0 unless the floor is lifted clear of it (#540).
+    from config.buildings import building_floor_lift_m
     for path in PACK_PATHS:
         coords = re.search(
             re.escape(path) + r'" \{[^\n]*\n coords \S+ (\S+) \S+\n', layer)
-        assert float(coords.group(1)) == 0.0
+        assert float(coords.group(1)) == pytest.approx(building_floor_lift_m(path))
 
 
 def test_the_project_depends_on_the_addon_exactly_when_the_layer_uses_it(tmp_path):
@@ -535,22 +537,25 @@ def test_the_villa_is_levelled_on_a_slope_the_village_house_shrugs_off():
     """Real table values, no patching: 3 % of slope, falling away from the
     villa's origin (its origin is 2.8 m off the middle of its box, so the far
     end hangs 10 m out). The villa has 0.15 m of foundation, House04 0.77 m,
-    the base game's village house 4.37 m."""
+    the base game's village house 4.37 m. House04's floor is only 0.23 m up,
+    so the uphill side of the slope rises into it and it is levelled too
+    (#540); the village house's box is short enough to keep its ground."""
     from services.building_pads import level_building_pads, place_building
     from tests.test_building_pads import (
         CELL, _Transformer, _building, _gap_under, _slope,
     )
 
     ground = _slope(-0.03)
-    for prefab, expect_pad in ((VILLA_RED, True), (HOUSE04, False), (VILLAGE_HOUSE, False)):
+    for prefab, expect_pad in ((VILLA_RED, True), (HOUSE04, True), (VILLAGE_HOUSE, False)):
         building = _building(prefab, 300, 300, rotation=20.0)
         placed = place_building(building, _Transformer())
         before = _gap_under(ground, prefab, *placed.origin, placed.yaw_deg)
         out, stats = level_building_pads(ground, [building], _Transformer(), CELL)
         assert (stats["levelled"] == 1) is expect_pad, prefab
         if expect_pad:
-            assert before > 0.05
+            assert before > 0.05 or stats["floor_breached"] == 1
             assert _gap_under(out, prefab, *placed.origin, placed.yaw_deg) <= 1e-6
+            assert stats["floor_still_breached"] == 0
         else:
             assert before <= 0.0 and np.array_equal(out, ground)
 

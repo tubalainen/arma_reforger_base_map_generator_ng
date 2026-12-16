@@ -7,7 +7,8 @@ Two things live here because they must never disagree:
   box the buildings layer writes. The layer emitter uses it, and so does the
   leveller below, so a pad is cut exactly where the building is put.
 * ``level_building_pads`` flattens the terrain under a building whose
-  foundation is shallower than the slope it stands on.
+  foundation is shallower than the slope it stands on, or whose floor the
+  ground inside its box rises into (#540).
 
 Why the second exists. The engine stands a building's *origin* on the terrain
 and the model hangs from there. A prefab reaches some distance below its
@@ -34,6 +35,7 @@ from typing import Optional
 import numpy as np
 
 from config.buildings import (
+    BUILDING_FLOOR_CLEARANCE_M,
     BUILDING_PAD_CLEARANCE_M,
     BUILDING_PAD_GROW_M,
     BUILDING_PAD_MAX_CHANGE_M,
@@ -43,6 +45,8 @@ from config.buildings import (
     BUILDING_PREFAB_FOOTPRINT_M,
     BUILDING_PREFAB_FOUNDATION_M,
     BUILDING_PREFAB_RELATIVE_Y,
+    building_floor_above_origin_m,
+    building_floor_lift_m,
     building_yaw_deg,
     local_to_world,
     prefab_placement_offset,
@@ -147,8 +151,11 @@ class _Plan:
     stand: np.ndarray           # ``under`` without water: the ground it stands on
     free: np.ndarray            # pad vertices (``stand`` and the apron) a pad may rewrite
     ref: tuple[float, float]    # (col, row) the building's height is read at
-    foundation: float
+    foundation: float           # below where it stands, its floor lift taken off
     gap_before: float           # see ``_gap``, on the natural terrain
+    floor: float = 0.0          # its floor's height above where it stands (#540)
+    rise_before: float = 0.0    # see ``_rise``, on the natural terrain
+    inside: Optional[tuple[np.ndarray, np.ndarray]] = None  # see ``_inside``
     pad: Optional[float] = None
     largest: float = 0.0        # the pad's largest cut or fill on its core
     shielded: bool = False      # keeps its natural ground (see below)
@@ -163,6 +170,78 @@ def _gap(terrain: np.ndarray, plan: _Plan, dry_only: bool = False) -> float:
     where = plan.stand if dry_only else plan.under
     lowest = float(terrain[plan.rows, plan.cols][where].min())
     return stands_at - plan.foundation - lowest
+
+
+def _rise(terrain: np.ndarray, plan: _Plan, window: Optional[np.ndarray] = None) -> float:
+    """How far the highest ground inside the building's box reaches above
+    ``BUILDING_FLOOR_CLEARANCE_M`` under its floor: > 0 is terrain, and its
+    grass, coming up through the floor (#540).
+
+    Unlike ``_gap`` this is not read at the vertices: the vertices of the
+    cells a box touches reach up to a cell beyond its walls, and ground
+    outside the walls may lie above the floor (on 651 buildings of the
+    owner's map the vertices saw 72 % of them breached, the ground inside
+    the box 38 %). The terrain is sampled inside the box (``_inside``).
+    ``window`` replaces the plan's window of ``terrain`` when given.
+    """
+    if plan.inside is None or not plan.stand.any():
+        return -math.inf
+    if window is None:
+        window = terrain[plan.rows, plan.cols]
+        stands_at = _bilinear(terrain, *plan.ref)
+    else:
+        stands_at = _bilinear_patched(terrain, plan, window)
+    highest = float(_bilinear_many(window, *plan.inside).max())
+    return highest - (stands_at + plan.floor - BUILDING_FLOOR_CLEARANCE_M)
+
+
+# Spacing of the points ``_rise`` reads inside a box.
+_INSIDE_STEP_M = 0.5
+
+
+def _inside(placed: PlacedBuilding, half: tuple[float, float], rows: slice,
+            cols: slice, cell: float, height: int) -> tuple[np.ndarray, np.ndarray]:
+    """(col, row) in the plan's window of points every ``_INSIDE_STEP_M``
+    over the placed box, edges included."""
+    def axis(h: float) -> np.ndarray:
+        n = max(int(math.ceil(2.0 * h / _INSIDE_STEP_M)), 1)
+        return np.linspace(-h, h, n + 1)
+    lx, lz = np.meshgrid(axis(half[0]), axis(half[1]))
+    t = math.radians(placed.yaw_deg)
+    c, s = math.cos(t), math.sin(t)
+    east = placed.centre_x + lx * c + lz * s          # local_to_world
+    north = placed.centre_z - lx * s + lz * c
+    col = east.ravel() / cell - cols.start
+    row = (height - 1) - north.ravel() / cell - rows.start
+    return col, row
+
+
+def _bilinear_many(window: np.ndarray, col: np.ndarray, row: np.ndarray) -> np.ndarray:
+    """``_bilinear`` at many fractional (col, row) of ``window``, clamped."""
+    h, w = window.shape
+    col = np.clip(col, 0.0, w - 1.0)
+    row = np.clip(row, 0.0, h - 1.0)
+    c0 = np.minimum(np.floor(col).astype(np.intp), max(w - 2, 0))
+    r0 = np.minimum(np.floor(row).astype(np.intp), max(h - 2, 0))
+    c1, r1 = np.minimum(c0 + 1, w - 1), np.minimum(r0 + 1, h - 1)
+    fc, fr = col - c0, row - r0
+    top = window[r0, c0] * (1 - fc) + window[r0, c1] * fc
+    bottom = window[r1, c0] * (1 - fc) + window[r1, c1] * fc
+    return top * (1 - fr) + bottom * fr
+
+
+# A rise below this is rounding, not ground in the floor.
+_RISE_EPS_M = 1e-6
+
+
+def _seat(prefab: str) -> tuple[Optional[float], float]:
+    """``(foundation, floor)`` of a prefab as the layer stands it: both
+    measured from where the engine puts its origin, after the floor lift
+    (``building_floor_lift_m``) raised it. ``(None, 0)`` when unmeasured."""
+    foundation = BUILDING_PREFAB_FOUNDATION_M.get(prefab)
+    if foundation is None or prefab not in BUILDING_PREFAB_RELATIVE_Y:
+        return None, 0.0
+    return foundation - building_floor_lift_m(prefab), building_floor_above_origin_m(prefab)
 
 
 def building_ground_masks(
@@ -230,7 +309,10 @@ def buildings_needing_their_ground(
     * ``shaped`` leaves more open ground under it than ``natural`` did, or
     * it needs a pad, on either terrain: a pad is worked out from the plot's
       own ground, and a plot half cut away by a driveway's bed is too steep
-      to level (``too_steep``), which costs an object-pack house its place.
+      to level (``too_steep``), which costs an object-pack house its place,
+      or
+    * ``shaped`` pushes ground further into its floor than ``natural`` did
+      (#540; a fill that raises the box).
 
     A building with foundation to spare on both terrains is not returned:
     the road beside it can be level right up to its wall.
@@ -246,7 +328,7 @@ def buildings_needing_their_ground(
         if placed is None or not placed.prefab:
             continue
         half = placed.half_size
-        foundation = BUILDING_PREFAB_FOUNDATION_M.get(placed.prefab)
+        foundation, floor = _seat(placed.prefab)
         relative = BUILDING_PREFAB_RELATIVE_Y.get(placed.prefab)
         if half is None or foundation is None or relative is None:
             continue
@@ -262,13 +344,18 @@ def buildings_needing_their_ground(
             building=building, placed=placed, half=half, reach=reach,
             rows=rows, cols=cols, under=under, stand=under, free=under,
             ref=(ref_x / cell_size_m, (height - 1) - ref_z / cell_size_m),
-            foundation=foundation, gap_before=0.0,
+            foundation=foundation, gap_before=0.0, floor=floor,
+            inside=_inside(placed, half, rows, cols, cell_size_m, height),
         )
         before, after = _gap(natural, plan), _gap(shaped, plan)
+        rise_before, rise_after = _rise(natural, plan), _rise(shaped, plan)
         if (
             after > max(before, 0.0) + 1e-6
             or before > -BUILDING_PAD_CLEARANCE_M
             or after > -BUILDING_PAD_CLEARANCE_M
+            # #540: ground pushed into the floor. Ground that was there
+            # already is the pads' to level, on whichever terrain.
+            or rise_after > max(rise_before, 0.0) + _RISE_EPS_M
         ):
             out.append(building)
     return out
@@ -299,7 +386,12 @@ def level_building_pads(
        interpolation of exactly those.
     2. It needs a pad when that ground falls more than
        ``foundation - BUILDING_PAD_CLEARANCE_M`` below the height its origin
-       stands at (the centroid's, for a prefab with absolute Y).
+       stands at (the centroid's, for a prefab with absolute Y), or when its
+       dry part rises to within ``BUILDING_FLOOR_CLEARANCE_M`` of the floor
+       (``_rise``, #540: the terrain and its grass come up through the
+       floor). Floor and foundation are measured per prefab, and a prefab
+       whose floor lies at its origin is written that much higher
+       (``building_floor_lift_m``), so a flat pad always clears its floor.
     3. The pad is flat at the median natural height of the box grown by
        ``BUILDING_PAD_GROW_M`` (the ground it stands on plus an apron), so
        cut and fill balance and the building keeps its altitude as nearly as
@@ -353,6 +445,9 @@ def level_building_pads(
         "blocked": 0,
         "still_open": 0,
         "made_worse": 0,
+        "floor_breached": 0,
+        "floor_still_breached": 0,
+        "floor_made_worse": 0,
         "max_cut_m": 0.0,
         "max_fill_m": 0.0,
         "median_change_m": 0.0,
@@ -379,7 +474,7 @@ def level_building_pads(
         if placed is None or not placed.prefab:
             continue
         half = placed.half_size
-        foundation = BUILDING_PREFAB_FOUNDATION_M.get(placed.prefab)
+        foundation, floor = _seat(placed.prefab)
         relative = BUILDING_PREFAB_RELATIVE_Y.get(placed.prefab)
         if half is None or foundation is None or relative is None:
             stats["unmeasured"] += 1
@@ -407,15 +502,23 @@ def level_building_pads(
             building=building, placed=placed, half=half, reach=reach,
             rows=rows, cols=cols, under=under, stand=stand, free=free,
             ref=(ref_x / cell_size_m, (height - 1) - ref_z / cell_size_m),
-            foundation=foundation, gap_before=0.0,
+            foundation=foundation, gap_before=0.0, floor=floor,
+            inside=_inside(placed, half, rows, cols, cell_size_m, height),
         )
         plan.gap_before = _gap(elevation, plan)
+        plan.rise_before = _rise(elevation, plan)
         plans.append(plan)
+        if plan.rise_before > _RISE_EPS_M:
+            stats["floor_breached"] += 1
         if not stand.any():
             stats["over_water"] += 1    # no pad, but it is still judged below
             continue
-        if _gap(elevation, plan, dry_only=True) <= -BUILDING_PAD_CLEARANCE_M:
-            continue                # seated, with the clearance to spare
+        if (
+            _gap(elevation, plan, dry_only=True) <= -BUILDING_PAD_CLEARANCE_M
+            and plan.rise_before <= _RISE_EPS_M
+        ):
+            continue                # seated, with the clearance to spare,
+                                    # and no ground in its floor (#540)
 
         ground = elevation[rows, cols]
         if not (free & under).any():
@@ -435,7 +538,11 @@ def level_building_pads(
             patch = ground.copy()
             patch[free] = pad
             stands_at = _bilinear_patched(elevation, plan, patch)
-            if stands_at - foundation - float(patch[under].min()) > max(plan.gap_before, 0.0):
+            rise = _rise(elevation, plan, window=patch)
+            if (
+                stands_at - foundation - float(patch[under].min()) > max(plan.gap_before, 0.0)
+                or rise > max(plan.rise_before, 0.0) + _RISE_EPS_M
+            ):
                 stats["blocked"] += 1
                 continue
         plan.pad, plan.largest = pad, largest
@@ -455,9 +562,20 @@ def level_building_pads(
             plan for plan in plans
             if _gap(result, plan) > max(plan.gap_before, 0.0) + 1e-6
         ]
-        if not harmed:
+        # A seated building that a neighbour's ring has pushed ground into
+        # the floor of keeps its natural ground (#540). A pad is never
+        # withdrawn for that: daylight under a wall is the worse lie.
+        raised = [
+            plan for plan in plans
+            if plan.pad is None and not plan.shielded and plan not in harmed
+            and _rise(result, plan) > max(plan.rise_before, 0.0) + _RISE_EPS_M
+        ]
+        if not harmed and not raised:
             break
         changed = False
+        for plan in raised:
+            plan.shielded = True
+            changed = True
         for plan in harmed:
             if plan.pad is not None:
                 plan.pad, plan.shielded = None, True
@@ -492,6 +610,12 @@ def level_building_pads(
                 f"({(plan.placed.prefab or '').rsplit('/', 1)[-1]}, "
                 f"{had:+.2f} m to {after:+.2f} m)"
             )
+        rise = _rise(result, plan)
+        if rise > _RISE_EPS_M:
+            stats["floor_still_breached"] += 1
+        rise_had = plan.rise_before if baseline is None else _rise(baseline, plan)
+        if rise > max(rise_had, 0.0) + _RISE_EPS_M:
+            stats["floor_made_worse"] += 1
         if plan.pad is not None:
             stats["levelled"] += 1
             largest_changes.append(plan.largest)
@@ -539,7 +663,8 @@ def level_building_pads(
         f"fill {stats['max_fill_m']:.2f} m, median largest change "
         f"{stats['median_change_m']:.2f} m, {stats['changed_vertices']} "
         f"vertices changed); {stats['still_open']} still stand over ground "
-        "lower than their foundation"
+        "lower than their foundation; ground reached into the floor of "
+        f"{stats['floor_breached']}, still {stats['floor_still_breached']}"
     )
     return result, stats
 

@@ -32,6 +32,7 @@ from config.buildings import (  # noqa: E402
     BUILDING_PREFAB_ADDON,
     BUILDING_PREFAB_GUIDS,
     BUILDING_PREFAB_RELATIVE_Y,
+    building_floor_lift_m,
     building_layer_y,
 )
 
@@ -137,7 +138,11 @@ def test_relative_prefabs_get_zero_and_absolute_ones_the_ground_altitude():
     assert relative and absolute
 
     for path in relative:
-        assert float(blocks[path].group("y")) == 0.0, path
+        # 0 above the ground, plus the #540 floor lift for a prefab whose
+        # floor lies at its origin (the hangar, the cowsheds).
+        assert float(blocks[path].group("y")) == building_floor_lift_m(path), path
+    assert any(building_floor_lift_m(p) > 0 for p in relative)
+    assert any(building_floor_lift_m(p) == 0 for p in relative)
 
     for path in absolute:
         m = blocks[path]
