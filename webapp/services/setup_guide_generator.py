@@ -1862,7 +1862,7 @@ with one of Bohemia's `PG_PowerLine_*` generators
 
     def _military_section(self) -> str:
         """Plan 5 C: the military areas' fences, gates, guard posts, bunkers
-        and firing-range posts. Empty on a map without a military area."""
+        and firing-range buildings. Empty on a map without a military area."""
         block = self.metadata.get("military") or {}
         if not block:
             return ""
@@ -1890,9 +1890,12 @@ with one of Bohemia's `PG_PowerLine_*` generators
                     "or training ground): only the gate and guard post are placed.")
             lines.append(
                 "* A bar gate (`BarGate_01`) stands across the main road just inside each "
-                "area, with a guard post beside it, off the carriageway. Buildings inside an "
-                "area become military buildings (barracks, garages, sheds, mess halls by "
-                "size); a church, school or the airfield's own buildings keep theirs.")
+                "area, with a guard box (`GuardBox_01`) beside it, off the carriageway; a road "
+                "wider than the gate gets none. Buildings inside an area become military "
+                "buildings by size (`ShedMilitary_E_01`, `GuardHouse_01`/`_02`, "
+                "`ClubMilitary_E_01`, `Barracks_01`, `Barracks_E_02`, `Cafeteria_E_01`, "
+                "`GarageMilitary_E_01`); a church, school or the airfield's own buildings "
+                "keep theirs.")
         if placed:
             detail = ", ".join(f"{n} `{name}`" for name, n in sorted(placed.items()))
             lines.append(f"* `military.layer` holds {detail}. The trees keep off them.")

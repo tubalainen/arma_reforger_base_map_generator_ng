@@ -15,8 +15,9 @@ Three parts, each usable without the next, all decided in ``config.military``:
    size ladder. Civilian-tagged buildings (a church, a school) keep theirs,
    and an airfield's buildings stay the airfield's (#424).
 3. **Points.** ``military=bunker`` nodes and small ways become bunkers;
-   ``military=range`` a range control post and a watchtower at its firing
-   end, when the geometry says which end that is.
+   ``military=range`` the range building (``WatchtowerRange_USSR_01``; the
+   base game has no control post building) behind its firing line, when the
+   geometry says which end fires.
 
 Everything after the buildings is in terrain-local metres (x east, z north).
 Pure geometry: no layer text here.
