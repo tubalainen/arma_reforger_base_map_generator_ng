@@ -33,7 +33,8 @@ from typing import Optional, Sequence
 from config.military import (
     BAR_GATE,
     BAR_GATE_POST_INNER_X,
-    BAR_GATE_TIP_X,
+    BAR_GATE_REST_INNER_X,
+    BAR_GATE_SPAN_M,
     MILITARY_AREA_SKIPPED,
     MILITARY_FENCE_FAMILIES,
     MILITARY_FENCE_MAX_AREA_M2,
@@ -195,6 +196,15 @@ class Placement:
     kind: str
     source: str
 
+    @classmethod
+    def centred(cls, prefab: "MilitaryPrefab", cx: float, cz: float, yaw: float,
+                kind: str, source: str) -> "Placement":
+        """The placement whose measured box is centred on (cx, cz)."""
+        c, s = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
+        ox = prefab.centre_x * c + prefab.centre_z * s
+        oz = -prefab.centre_x * s + prefab.centre_z * c
+        return cls(prefab, cx - ox, cz - oz, yaw, kind, source)
+
     def footprint(self, grow_m: float = 0.0):
         from shapely import affinity
         from shapely.geometry import box
@@ -335,21 +345,30 @@ def _crossings(base: Base, roads: Sequence[Road]):
     return out
 
 
-def plan_gate(base: Base, roads: Sequence[Road]) -> Optional[tuple]:
+def plan_gate(base: Base, roads: Sequence[Road], stats: Optional[dict] = None) -> Optional[tuple]:
     """``(gate Placement, road, station of the bar, inward sign, inward unit
     direction (x, z))`` at the opening on
     the best road into ``base``, or None when no road of a gate's class goes
     in. Best: class (``MILITARY_GATE_ROAD_RANK``), then built width, then
-    the road's id and station, so the same gate every run."""
+    the road's id and station, so the same gate every run. A road wider
+    than the gap between the gate's posts (``BAR_GATE_SPAN_M``) takes no
+    gate; the next best road may (counted in ``stats["gate_road_too_wide"]``
+    when none is left)."""
     best = None
+    too_wide = False
     for road, s, sign in _crossings(base, roads):
         rank = _road_rank(road)
         if rank is None:
+            continue
+        if 2.0 * road.half > BAR_GATE_SPAN_M:
+            too_wide = True
             continue
         key = (rank, -road.half, str(road.osm_id), round(s, 1))
         if best is None or key < best[0]:
             best = (key, road, s, sign)
     if best is None:
+        if too_wide and stats is not None:
+            stats["gate_road_too_wide"] = stats.get("gate_road_too_wide", 0) + 1
         return None
     _, road, s, sign = best
     at_s = min(road.line.length, max(0.0, s + sign * MILITARY_GATE_INSET_M))
@@ -360,11 +379,9 @@ def plan_gate(base: Base, roads: Sequence[Road]) -> Optional[tuple]:
     n = math.hypot(tx, tz) or 1.0
     tx, tz = tx / n, tz / n
     # Local +Z runs along the road, inward; local +X is then the right of an
-    # incoming driver (yaw + 90). The post stands left, off the built edge:
-    # the bar centred on the road where that leaves the post clear of it.
-    centred = -(BAR_GATE_POST_INNER_X + BAR_GATE_TIP_X) / 2.0
-    clear = -(road.half + MILITARY_GATE_EDGE_M) - BAR_GATE_POST_INNER_X
-    offset = min(centred, clear)
+    # incoming driver (yaw + 90). The hinge post stands left, the rest post
+    # right, the gap between them centred on the road.
+    offset = -(BAR_GATE_POST_INNER_X + BAR_GATE_REST_INNER_X) / 2.0
     rx, rz = tz, -tx                       # right of the direction (x east, z north)
     gate = Placement(BAR_GATE, at.x + rx * offset, at.y + rz * offset, _bearing(tx, tz),
                      "gate", f"base {base.key}")
@@ -390,10 +407,7 @@ def plan_guard_post(base: Base, road: Road, at_s: float, direction, taken=None) 
     cz = at.y + rz * side + tz * GUARD_POST_BACK_M
     # The front faces the road: towards -right.
     yaw = (_bearing(-rx, -rz) - GUARD_POST_FRONT_YAW) % 360.0
-    c, s_ = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
-    ox = GUARD_POST.centre_x * c + GUARD_POST.centre_z * s_
-    oz = -GUARD_POST.centre_x * s_ + GUARD_POST.centre_z * c
-    post = Placement(GUARD_POST, cx - ox, cz - oz, yaw, "guard_post", f"base {base.key}")
+    post = Placement.centred(GUARD_POST, cx, cz, yaw, "guard_post", f"base {base.key}")
     shape = post.footprint()
     if not base.ground.buffer(MILITARY_GATE_EDGE_M).contains(shape):
         return None
@@ -414,7 +428,8 @@ def plan_military(collection: Optional[dict], transformer, roads: Sequence[Road]
     import shapely
     from shapely.geometry import LineString
 
-    plan = MilitaryPlan(stats={"small": 0, "no_gate": 0, "no_guard_post": 0})
+    plan = MilitaryPlan(stats={"small": 0, "no_gate": 0, "gate_road_too_wide": 0,
+                               "no_guard_post": 0})
     near_mapped = (mapped.buffer(MILITARY_MAPPED_BARRIER_M)
                    if mapped is not None and not mapped.is_empty else None)
     road_cut = shapely.union_all(
@@ -424,7 +439,7 @@ def plan_military(collection: Optional[dict], transformer, roads: Sequence[Road]
             plan.stats["small"] += 1
             continue
         plan.bases.append(base)
-        gate = plan_gate(base, roads)
+        gate = plan_gate(base, roads, plan.stats)
         keep = []
         if gate is None:
             plan.stats["no_gate"] += 1
@@ -487,9 +502,9 @@ def plan_points(collection: Optional[dict], transformer, bounds, roads: Sequence
     from shapely.geometry import LineString, Point, Polygon, box, shape
 
     from config.military import (
-        BUNKER_LADDER, BUNKER_MAX_WAY_M2, BUNKER_POINT_PREFABS, RANGE_CONTROL_POST,
-        RANGE_INSET_M, RANGE_MIN_ASPECT, RANGE_MIN_LENGTH_M, RANGE_ROAD_REACH_M,
-        RANGE_TOWER, RANGE_TOWER_SIDE_M,
+        BUNKER_LADDER, BUNKER_MAX_WAY_M2, BUNKER_POINT_PREFABS, RANGE_MIN_ASPECT,
+        RANGE_MIN_LENGTH_M, RANGE_ROAD_REACH_M, RANGE_TOWER, RANGE_TOWER_FRONT_YAW,
+        RANGE_TOWER_INSET_M,
     )
 
     stats = {"bunker_points": 0, "bunker_ways": 0, "bunker_on_building": 0,
@@ -541,10 +556,11 @@ def plan_points(collection: Optional[dict], transformer, bounds, roads: Sequence
                     stats["bunker_too_large"] += 1
                     continue
                 long_s, short_s, bearing, centre = _min_rect(poly)
-                prefab = min(BUNKER_LADDER, key=lambda p: abs(
-                    math.log(max(long_s * short_s, 1.0) / (p.size_x * p.size_z))))
+                rung = min(BUNKER_LADDER, key=lambda r: abs(
+                    math.log(max(long_s * short_s, 1.0) / (r[0].size_x * r[0].size_z))))
+                prefab = rung[int(_unit(key, "bunker") * len(rung))]
                 yaw = bearing if prefab.size_z >= prefab.size_x else (bearing - 90.0) % 360.0
-                place = Placement(prefab, centre.x, centre.y, yaw, "bunker", key)
+                place = Placement.centred(prefab, centre.x, centre.y, yaw, "bunker", key)
                 stats["bunker_ways"] += 1
             if taken is not None and not taken.is_empty and place.footprint().intersects(taken):
                 stats["bunker_on_building"] += 1
@@ -562,7 +578,7 @@ def plan_points(collection: Optional[dict], transformer, bounds, roads: Sequence
         elif geom.geom_type == "Polygon":
             long_s, short_s, bearing, centre = _min_rect(geom)
             dx, dz = math.sin(math.radians(bearing)), math.cos(math.radians(bearing))
-            reach = long_s / 2.0 - RANGE_INSET_M
+            reach = long_s / 2.0
             a = Point(centre.x - dx * reach, centre.y - dz * reach)
             b = Point(centre.x + dx * reach, centre.y + dz * reach)
             length = long_s
@@ -582,21 +598,19 @@ def plan_points(collection: Optional[dict], transformer, bounds, roads: Sequence
         tx, tz = target.x - firing.x, target.y - firing.y
         n = math.hypot(tx, tz) or 1.0
         tx, tz = tx / n, tz / n
-        if geom.geom_type == "LineString":
-            firing = Point(firing.x + tx * RANGE_INSET_M, firing.y + tz * RANGE_INSET_M)
-        down = _bearing(tx, tz)
-        from config.military import RANGE_CONTROL_POST_FRONT_YAW, RANGE_TOWER_FRONT_YAW
-        cp = Placement(RANGE_CONTROL_POST, firing.x, firing.y,
-                       (down - RANGE_CONTROL_POST_FRONT_YAW) % 360.0, "range_control_post", key)
-        rx, rz = tz, -tx
-        tower = Placement(RANGE_TOWER, firing.x + rx * RANGE_TOWER_SIDE_M,
-                          firing.y + rz * RANGE_TOWER_SIDE_M,
-                          (down - RANGE_TOWER_FRONT_YAW) % 360.0, "range_tower", key)
-        for place in (cp, tower):
-            shape_ = place.footprint()
-            if not terrain.contains(shape_) or (taken is not None and not taken.is_empty
-                                                and shape_.intersects(taken)):
-                stats["outside"] += 1
-                continue
-            out.append(place)
+        # The building's door side (FRONT_YAW) faces back, away from the
+        # targets; its depth along the range is the box side that front
+        # faces along.
+        back = _bearing(-tx, -tz)
+        yaw = (back - RANGE_TOWER_FRONT_YAW) % 360.0
+        depth = RANGE_TOWER.size_z if round(RANGE_TOWER_FRONT_YAW) % 180 == 0 else RANGE_TOWER.size_x
+        inset = RANGE_TOWER_INSET_M + depth / 2.0
+        tower = Placement.centred(RANGE_TOWER, firing.x + tx * inset, firing.y + tz * inset,
+                                  yaw, "range_tower", key)
+        shape_ = tower.footprint()
+        if not terrain.contains(shape_) or (taken is not None and not taken.is_empty
+                                            and shape_.intersects(taken)):
+            stats["outside"] += 1
+            continue
+        out.append(tower)
     return out, stats

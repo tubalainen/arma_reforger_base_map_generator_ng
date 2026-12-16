@@ -186,6 +186,122 @@ class TestBuildings:
         assert [f["properties"] for f in data["buildings"]["features"]] == before
 
 
+class TestCatalogue:
+    """The retagged buildings take military prefabs by size, and no garden."""
+
+    def test_military_types_have_their_categories(self):
+        from config.buildings import BUILDING_TYPE_CATEGORY, KNOWN_BUILDING_PREFABS
+        assert BUILDING_TYPE_CATEGORY["military"] == "Building_Military"
+        assert BUILDING_TYPE_CATEGORY["barracks"] == "Building_Military"
+        assert BUILDING_TYPE_CATEGORY["bunker"] == "Building_Bunker"
+        assert KNOWN_BUILDING_PREFABS["Building_Military"] == cfg.MILITARY_DEFAULT
+
+    @pytest.mark.parametrize("area,sides,expected", [
+        (18.0, (4.6, 4.0), "ShedMilitary_E_01"),
+        (70.0, (9.0, 7.8), "GuardHouse_01"),
+        (480.0, (30.0, 16.0), "Barracks_01_military_white"),
+        (740.0, (46.0, 16.0), "Barracks_E_02"),
+        (1300.0, (50.0, 26.0), "GarageMilitary_E_01"),
+    ])
+    def test_size_picks_the_prefab(self, area, sides, expected):
+        from config.buildings import select_building_prefab
+        path = select_building_prefab("Building_Military", area, sides)
+        assert path.rsplit("/", 1)[-1] == expected + ".et"
+
+    def test_variants_by_osm_id(self):
+        from config.buildings import select_building_prefab
+        picks = {select_building_prefab("Building_Military", 480.0, (30.0, 16.0), variant_key=i)
+                 for i in range(60)}
+        assert picks == set(cfg.MILITARY_VARIANTS[cfg.MILITARY_BARRACKS.format("white")])
+
+    def test_a_retagged_building_gets_no_garden_or_lawn(self):
+        from config.buildings import select_building_prefab
+        from services.building_yards import yard_of
+        from services.gardens import has_garden
+        house = {"osm_id": 1, "building_type": "yes", "footprint_bbox_m2": 120.0,
+                 "footprint_box_m": [12.0, 10.0]}
+        house["enfusion_prefab"] = select_building_prefab("Building_Generic", 120.0, (12.0, 10.0))
+        assert has_garden(house)                      # presence: a house has one
+        military = dict(house, building_type="military",
+                        enfusion_prefab=select_building_prefab("Building_Military", 120.0, (12.0, 10.0)))
+        assert not has_garden(military) and yard_of(military) is None
+
+
+# ---------------------------------------------------------------------------
+# The measured rows (tests/fixtures/military_measured.jsonl)
+# ---------------------------------------------------------------------------
+
+import json as _json  # noqa: E402
+from pathlib import Path as _Path  # noqa: E402
+
+_FIXTURE = _Path(__file__).parent / "fixtures" / "military_measured.jsonl"
+_ROWS = {}
+for _line in _FIXTURE.read_text(encoding="utf-8").splitlines():
+    _r = _json.loads(_line)
+    _ROWS[_r["ref"][18:]] = (_r["ref"][1:17], _r)
+_CONTROL = "Prefabs/Structures/Houses/Village/House_Village_E_1I01/House_Village_E_1I01.et"
+_PLACED = [cfg.BAR_GATE, cfg.GUARD_POST, cfg.BUNKER_1FP, cfg.BUNKER_3FP, cfg.SHELTER_MILITARY,
+           cfg.SHELTER_MILITARY_LONG, cfg.RANGE_TOWER]
+
+
+class TestMeasured:
+    def test_the_control_reproduces(self):
+        import config.buildings as B
+        guid, row = _ROWS[_CONTROL]
+        mn, mx = row["mins"], row["maxs"]
+        assert B.BUILDING_PREFAB_GUIDS[_CONTROL] == guid
+        assert B.BUILDING_PREFAB_FOOTPRINT_M[_CONTROL] == (round(mx[0] - mn[0], 1), round(mx[2] - mn[2], 1))
+
+    @pytest.mark.parametrize("prefab", _PLACED, ids=lambda p: p.path.rsplit("/", 1)[-1])
+    def test_placed_prefabs_are_the_measurement(self, prefab):
+        guid, row = _ROWS[prefab.path]
+        assert row["created"] is True
+        assert prefab.guid == guid and prefab.cls == row["class"]
+        assert prefab.relative_y is bool(row["relative_y"])
+        mn, mx = row["tree_mins"], row["tree_maxs"]      # with its children
+        assert prefab.size_x == pytest.approx(mx[0] - mn[0], abs=0.002)
+        assert prefab.size_z == pytest.approx(mx[2] - mn[2], abs=0.002)
+        assert prefab.centre_x == pytest.approx((mn[0] + mx[0]) / 2, abs=0.002)
+        assert prefab.centre_z == pytest.approx((mn[2] + mx[2]) / 2, abs=0.002)
+
+    def test_the_gate_posts_are_inside_its_own_mesh(self):
+        _, row = _ROWS[cfg.BAR_GATE.path]
+        lo, hi = row["mins"][0], row["maxs"][0]
+        assert lo < cfg.BAR_GATE_POST_INNER_X < lo + 0.5
+        assert hi - 0.5 < cfg.BAR_GATE_REST_INNER_X < hi
+
+    @pytest.mark.parametrize("path", sorted(cfg.MILITARY_BUILDING_ROWS), ids=lambda p: p.rsplit("/", 1)[-1])
+    def test_catalogue_rows_are_the_measurement(self, path):
+        import config.buildings as B
+        guid, row = _ROWS[path]
+        assert row["created"] is True
+        assert B.BUILDING_PREFAB_GUIDS[path] == guid
+        assert B.BUILDING_PREFAB_CLASS[path] == row["class"]
+        assert B.BUILDING_PREFAB_RELATIVE_Y[path] is bool(row["relative_y"])
+        assert row["origin_y"] - row["terrain_y"] == pytest.approx(10.0, abs=0.01)
+        mn, mx = row["mins"], row["maxs"]
+        assert B.BUILDING_PREFAB_FOOTPRINT_M[path] == (round(mx[0] - mn[0], 1), round(mx[2] - mn[2], 1))
+        assert B.BUILDING_PREFAB_CENTRE_M[path] == pytest.approx(
+            ((mn[0] + mx[0]) / 2, (mn[2] + mx[2]) / 2), abs=0.01)
+        assert B.BUILDING_PREFAB_FOUNDATION_M[path] == pytest.approx(-mn[1], abs=0.01)
+
+    @pytest.mark.parametrize("path", sorted(cfg.MILITARY_BUILDING_ROWS), ids=lambda p: p.rsplit("/", 1)[-1])
+    def test_floors_follow_the_540_rule(self, path):
+        import config.buildings as B
+        _, row = _ROWS[path]
+        cols = []
+        for key, top in (("h06", 0.6), ("h14", 1.4), ("h22", 2.2)):
+            a = np.array([np.nan if v in ("n", "") else float(v) for v in row[key].split(",")])
+            a[(np.abs(a - top) < 0.015) | (a < row["mins"][1] + 0.05)] = np.nan
+            cols.append(a)
+        stack = np.vstack(cols)
+        stack[stack > 1.5] = np.nan
+        low = np.where(np.isnan(stack), np.inf, stack).min(axis=0)
+        hits = low[np.isfinite(low)]
+        assert len(hits) > 0.3 * len(low)
+        assert B.BUILDING_PREFAB_FLOOR_M[path] == pytest.approx(np.median(hits), abs=0.01)
+
+
 # ---------------------------------------------------------------------------
 # 1. Perimeter, gate and guard post
 # ---------------------------------------------------------------------------
@@ -209,9 +325,12 @@ class TestPerimeter:
         gate = next(p for p in plan.placements if p.kind == "gate")
         assert gate.z == pytest.approx(400 + cfg.MILITARY_GATE_INSET_M)
         assert gate.yaw == pytest.approx(0.0)
-        # The bar's post stands off the carriageway, on the left (west).
-        post_x = gate.x + cfg.BAR_GATE_POST_INNER_X
-        assert post_x <= 500 - road.half - cfg.MILITARY_GATE_EDGE_M + 1e-6
+        # Both posts stand off the carriageway: the hinge post on the left
+        # (west), the rest post on the right, the gap centred on the road.
+        assert gate.x + cfg.BAR_GATE_POST_INNER_X <= 500 - road.half + 1e-6
+        assert gate.x + cfg.BAR_GATE_REST_INNER_X >= 500 + road.half - 1e-6
+        assert (gate.x + cfg.BAR_GATE_POST_INNER_X + gate.x + cfg.BAR_GATE_REST_INNER_X) / 2 == (
+            pytest.approx(500.0))
         # The guard post is off the carriageway, inside the base.
         guard = next(p for p in plan.placements if p.kind == "guard_post")
         shape = guard.footprint()
@@ -238,6 +357,18 @@ class TestPerimeter:
         # Every road still opens the fence, the track too.
         for road in roads:
             assert min(f.line.distance(road.line) for f in plan.fences) >= road.half + 1.9
+
+    def test_a_road_wider_than_the_gate_takes_none(self, transformer):
+        coll = _fc(_base(transformer, _square(400, 400, 600, 600)))
+        wide = cfg.BAR_GATE_SPAN_M / 2 + 0.5
+        plan = mil.plan_military(coll, transformer, [_road(500, 200, 500, 500, "primary", wide)])
+        assert plan.placements == [] and plan.stats["gate_road_too_wide"] == 1
+        # A narrower road into the same base still gets it.
+        roads = [_road(500, 200, 500, 500, "primary", wide, osm_id=1),
+                 _road(450, 200, 450, 500, "service", 2.5, osm_id=2)]
+        plan = mil.plan_military(coll, transformer, roads)
+        gate = next(p for p in plan.placements if p.kind == "gate")
+        assert abs(gate.x - 450) < 1 and plan.stats["gate_road_too_wide"] == 0
 
     def test_no_gate_road_no_gate(self, transformer):
         coll = _fc(_base(transformer, _square(400, 400, 600, 600)))
@@ -323,9 +454,18 @@ class TestPoints:
         out, stats = mil.plan_points(coll, transformer, SIZE)
         assert len(out) == 2 and {p.kind for p in out} == {"bunker"}
         assert stats["bunker_points"] == 1 and stats["bunker_ways"] == 1
-        assert {p.prefab for p in out} <= set(cfg.BUNKER_POINT_PREFABS) | set(cfg.BUNKER_LADDER)
+        ladder = {p for rung in cfg.BUNKER_LADDER for p in rung}
+        assert {p.prefab for p in out} <= set(cfg.BUNKER_POINT_PREFABS) | ladder
         way = next(p for p in out if p.source == "way 2")
-        assert way.footprint().centroid.distance(Point(506, 503)) < 1.5
+        # Its measured box is centred on the way.
+        assert way.footprint().centroid.distance(Point(506, 503)) < 1e-6
+
+    def test_a_bunker_rung_of_two_cuts_uses_both(self, transformer):
+        # 13.7 x 6.2 m ways: the Bunker_01 rung; 1fp or 3fp by the OSM id.
+        coll = _fc(*(_object(transformer, "bunker", _square(100 + 30 * i, 500, 113.7 + 30 * i, 506.2),
+                             osm_id=i, geom="Polygon") for i in range(1, 40)))
+        out, _ = mil.plan_points(coll, transformer, SIZE)
+        assert {p.prefab for p in out} == {cfg.BUNKER_1FP, cfg.BUNKER_3FP}
 
     def test_bunker_skips(self, transformer):
         coll = _fc(
@@ -344,20 +484,24 @@ class TestPoints:
         coll = _fc(_object(transformer, "range", [(1000, 1000), (1000, 1300)], osm_id=9, geom="LineString"))
         road = _road(900, 980, 1100, 980, "track")
         out, stats = mil.plan_points(coll, transformer, SIZE, [road])
-        kinds = {p.kind: p for p in out}
-        assert set(kinds) == {"range_control_post", "range_tower"}
-        cp = kinds["range_control_post"]
-        assert cp.z == pytest.approx(1000 + cfg.RANGE_INSET_M) and cp.x == pytest.approx(1000)
-        assert cp.yaw == pytest.approx((0.0 - cfg.RANGE_CONTROL_POST_FRONT_YAW) % 360)
-        assert kinds["range_tower"].x == pytest.approx(1000 + cfg.RANGE_TOWER_SIDE_M)
+        assert [p.kind for p in out] == ["range_tower"] and stats["ranges"] == 1
+        tower = out[0]
+        # On the axis, inside the firing end, door (local +Z) back to the road.
+        assert tower.yaw == pytest.approx((180.0 - cfg.RANGE_TOWER_FRONT_YAW) % 360)
+        minx, minz, maxx, maxz = tower.footprint().bounds
+        assert (minx + maxx) / 2 == pytest.approx(1000.0, abs=1e-6)
+        assert minz == pytest.approx(1000 + cfg.RANGE_TOWER_INSET_M, abs=1e-6)
+        assert maxx - minx == pytest.approx(cfg.RANGE_TOWER.size_x, abs=1e-6)
 
     def test_range_polygon_reads_its_long_axis(self, transformer):
         coll = _fc(_object(transformer, "range", _square(1000, 1000, 1300, 1060), osm_id=9, geom="Polygon"))
         road = _road(1310, 900, 1310, 1100, "track")          # at the east end
         out, _ = mil.plan_points(coll, transformer, SIZE, [road])
-        cp = next(p for p in out if p.kind == "range_control_post")
-        assert cp.x == pytest.approx(1300 - cfg.RANGE_INSET_M, abs=0.5)
-        assert cp.yaw == pytest.approx((270.0 - cfg.RANGE_CONTROL_POST_FRONT_YAW) % 360, abs=0.5)
+        tower = next(p for p in out if p.kind == "range_tower")
+        minx, minz, maxx, maxz = tower.footprint().bounds
+        assert maxx == pytest.approx(1300 - cfg.RANGE_TOWER_INSET_M, abs=0.5)
+        assert (minz + maxz) / 2 == pytest.approx(1030, abs=0.5)
+        assert tower.yaw == pytest.approx((90.0 - cfg.RANGE_TOWER_FRONT_YAW) % 360, abs=0.5)
 
     def test_range_without_a_firing_end_gets_nothing(self, transformer):
         line = [(1000, 1000), (1000, 1300)]

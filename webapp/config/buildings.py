@@ -1281,6 +1281,43 @@ def _check_measured_rows() -> None:
                 )
 
 
+# ---------------------------------------------------------------------------
+# Military buildings (plan 5 C, issue #572)
+# ---------------------------------------------------------------------------
+# Rows, ladders and variants live in config.military (measured 2026-12-16,
+# tests/fixtures/military_measured.jsonl); services.military retags the
+# buildings inside a base (and tagged ones anywhere) "military".
+from config.military import (  # noqa: E402
+    MILITARY_BUILDING_CLASS as _MIL_CLASS,
+    MILITARY_BUILDING_ROWS as _MIL_ROWS,
+    MILITARY_BUNKER_DEFAULT as _MIL_BUNKER_DEFAULT,
+    MILITARY_BUNKER_LADDER as _MIL_BUNKER_LADDER,
+    MILITARY_DEFAULT as _MIL_DEFAULT,
+    MILITARY_LADDER as _MIL_LADDER,
+    MILITARY_LARGE_STOCK as _MIL_LARGE,
+    MILITARY_VARIANTS as _MIL_VARIANTS,
+)
+
+for _path, (_guid, _size, _centre, _foundation, _floor) in _MIL_ROWS.items():
+    BUILDING_PREFAB_GUIDS[_path] = _guid
+    BUILDING_PREFAB_CLASS[_path] = _MIL_CLASS        # measured
+    BUILDING_PREFAB_RELATIVE_Y[_path] = True         # measured
+    BUILDING_PREFAB_FOOTPRINT_M[_path] = _size
+    BUILDING_PREFAB_CENTRE_M[_path] = _centre
+    BUILDING_PREFAB_FOUNDATION_M[_path] = _foundation
+    BUILDING_PREFAB_FLOOR_M[_path] = _floor
+del _path, _guid, _size, _centre, _foundation, _floor
+KNOWN_BUILDING_PREFABS["Building_Military"] = _MIL_DEFAULT
+KNOWN_BUILDING_PREFABS["Building_Bunker"] = _MIL_BUNKER_DEFAULT
+BUILDING_SIZE_CLASSES["Building_Military"] = _MIL_LADDER
+BUILDING_LARGE_STOCK["Building_Military"] = _MIL_LARGE
+BUILDING_SIZE_CLASSES["Building_Bunker"] = _MIL_BUNKER_LADDER
+BUILDING_PREFAB_VARIANTS.update(_MIL_VARIANTS)
+BUILDING_TYPE_CATEGORY["military"] = "Building_Military"
+BUILDING_TYPE_CATEGORY["barracks"] = "Building_Military"
+BUILDING_TYPE_CATEGORY["bunker"] = "Building_Bunker"
+
+
 _missing_categories = sorted(set(BUILDING_TYPE_CATEGORY.values()) - set(KNOWN_BUILDING_PREFABS))
 if _missing_categories:  # pragma: no cover - import-time invariant
     # A building type mapped to a category with no prefab is dropped by the
