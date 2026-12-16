@@ -1655,6 +1655,15 @@ could be laid (planning failed, or nothing lies on the terrain clear of the road
             "slip road meets them and at the bridge decks (their own railings). There is none "
             "in the median: vanilla has no dual carriageway to copy one from (#467)."
             if rails.get("runs") else "")
+        works = block.get("industrial_sites") or {}
+        works_note = (
+            f"\n* {works['fenced']} of the map's {works['sites']} industrial site(s) have a fence "
+            "or wall round them (the `IndustrialFence` lines): a net fence with barbed wire, or "
+            "a concrete or brick wall, just outside the works' asphalt and along the edge of a "
+            "road that passes the site. It is open where a road ends in the site, or has an 8 m "
+            "gate towards the nearest road. These are not from OpenStreetMap; delete a line to "
+            "open a site (#562)."
+            if works.get("fenced") else "")
         return f"""
 ### Step 5.1d: Fences, walls and guard rails
 
@@ -1672,7 +1681,7 @@ makes Workbench build that line again with the same generator.
   ({stats.get('openings', 0)} on this map).
 * No piece stands on a road, a railway bed, a building, standing water or a bridge deck.
 * {stats.get('guard_rails_pushed', 0)} guard rail(s) mapped on the carriageway were moved
-  out to the road's edge.{rail_note}
+  out to the road's edge.{rail_note}{works_note}
 """
 
     def _lights_section(self) -> str:
