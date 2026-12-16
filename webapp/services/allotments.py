@@ -19,6 +19,7 @@ from config.land_use_sites import (
     ALLOTMENT_FENCE_INSET_M,
     ALLOTMENT_GATE_WIDTH_M,
     ALLOTMENT_MAX_PLOTS,
+    ALLOTMENT_MAX_VEGETABLES,
     ALLOTMENT_PATH_M,
     ALLOTMENT_PLOT_M,
     ALLOTMENT_PLOT_MIN_CLEAR,
@@ -139,9 +140,12 @@ def _beds(rng, along, across, bearing, u0, v0, right: bool, ground):
 
 
 def plan_allotments(key: str, area, roads=(), boxes=(), blocked=None, existing=None,
-                    max_plots: int = ALLOTMENT_MAX_PLOTS) -> SitePlan:
-    """The fence, the plots, their sheds and beds. ``max_plots``: what the
-    map's cap leaves; the plots nearest the middle are kept."""
+                    max_plots: int = ALLOTMENT_MAX_PLOTS,
+                    max_vegetables: int = ALLOTMENT_MAX_VEGETABLES) -> SitePlan:
+    """The fence, the plots, their sheds and beds. ``max_plots`` and
+    ``max_vegetables``: what the map's caps leave; the plots nearest the
+    middle are kept and planted first. A plot whose beds would pass
+    ``max_vegetables`` keeps its shed and gets no plants."""
     plan = SitePlan(ALLOTMENTS, key, area, family=ALLOTMENT_FENCE_FAMILY)
     plan.fence, plan.gate = enclosure(area, ALLOTMENT_FENCE_INSET_M, roads, ALLOTMENT_GATE_WIDTH_M,
                                       ALLOTMENT_ROAD_REACH_M, existing)
@@ -155,6 +159,8 @@ def plan_allotments(key: str, area, roads=(), boxes=(), blocked=None, existing=N
     houses = union(boxes)
     room = clear.difference(houses.buffer(ALLOTMENT_BED_BUILDING_M)) if houses is not None else clear
     sheds = skipped = 0
+    vegetables_left = max(0, int(max_vegetables))
+    unplanted = vegetables_capped = 0
     for n, (u0, v0, rect) in enumerate(kept):
         right = unit(key, f"shed {round(u0, 1)} {round(v0, 1)}") < 0.5
         rng = rng_for(key, f"plot {round(u0, 1)} {round(v0, 1)}")
@@ -172,10 +178,19 @@ def plan_allotments(key: str, area, roads=(), boxes=(), blocked=None, existing=N
             ground = ground.difference(taken)
         if ground.is_empty:
             continue
-        plan.plantings.extend(_beds(rng, along, across, bearing, u0, v0, right, ground))
+        beds = _beds(rng, along, across, bearing, u0, v0, right, ground)
+        n_veg = sum(len(p) for p in beds)
+        if n_veg > vegetables_left:
+            unplanted += 1
+            vegetables_capped += n_veg
+            continue
+        vegetables_left -= n_veg
+        plan.plantings.extend(beds)
     plan.stats = {"plots": len(kept), "sheds": sheds, "sheds_skipped": skipped,
                   "beds": len(plan.plantings),
                   "vegetables": sum(len(p) for p in plan.plantings),
-                  "capped": capped, "gate": plan.gate is not None,
+                  "capped": capped, "unplanted_plots": unplanted,
+                  "capped_vegetables": vegetables_capped,
+                  "gate": plan.gate is not None,
                   "bearing": round(bearing, 1)}
     return plan

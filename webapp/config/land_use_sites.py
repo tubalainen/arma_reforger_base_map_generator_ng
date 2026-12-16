@@ -282,6 +282,11 @@ ALLOTMENT_BED_FRONT_M = 1.0
 ALLOTMENT_BED_BUILDING_M = 1.5
 # Cap (owner default): plots nearest each area's middle first, then by key.
 ALLOTMENT_MAX_PLOTS = 2000
+# Cap on the vegetables in allotment beds per map (owner, 2026-12-16: "Tak på
+# 20 000"). They are top-level entities outside the tree budget. Plots are
+# planted nearest each area's middle first, in key order; a plot whose beds
+# would pass the cap keeps its shed and gets no plants.
+ALLOTMENT_MAX_VEGETABLES = 20_000
 
 # =============================================================================
 # Playgrounds

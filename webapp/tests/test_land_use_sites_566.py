@@ -261,6 +261,23 @@ class TestAllotments:
         plan = plan_allotments("allotments 8", ALLOTMENTS, max_plots=4)
         assert plan.stats["plots"] == 4 and plan.stats["capped"] > 0
 
+    def test_the_vegetable_cap_holds_and_the_sheds_stay(self, allotments):
+        full = allotments.stats["vegetables"]
+        assert full > 100, "the scene must plant enough to cap"
+        cap = full // 3
+        plan = plan_allotments("allotments 2", ALLOTMENTS, ROADS, [COTTAGE], max_vegetables=cap)
+        planted = sum(len(p) for p in plan.plantings)
+        assert 0 < planted <= cap
+        assert plan.stats["vegetables"] == planted
+        assert plan.stats["unplanted_plots"] > 0 and plan.stats["capped_vegetables"] > 0
+        # The plots still get their sheds: the cap takes the plants only.
+        assert len(plan.of_kind("shed")) == len(allotments.of_kind("shed"))
+
+    def test_the_owners_cap(self):
+        from config.land_use_sites import ALLOTMENT_MAX_VEGETABLES
+
+        assert ALLOTMENT_MAX_VEGETABLES == 20_000
+
 
 class TestPlayground:
     def test_three_to_five_pieces(self, playground):
@@ -331,6 +348,18 @@ class TestTheMap:
         assert sum(len(p.of_kind("grave")) for p in plans) <= 60
         assert plans[1].fence and not plans[1].of_kind("grave")
         assert stats["capped_graves"] > 0
+
+    def test_the_vegetable_cap_holds_over_the_map(self, monkeypatch):
+        import services.land_use_sites as lus
+
+        monkeypatch.setattr(lus, "ALLOTMENT_MAX_VEGETABLES", 300)
+        areas = [("allotments", "allotments 1", box(0, 0, 80, 60)),
+                 ("allotments", "allotments 2", box(200, 0, 280, 60))]
+        plans, stats = plan_sites(areas, ROADS)
+        planted = sum(len(p) for plan in plans for p in plan.plantings)
+        assert 0 < planted <= 300
+        assert stats["capped_vegetables"] > 0
+        assert all(plan.of_kind("shed") for plan in plans), "capped plots keep their sheds"
 
     def test_a_failing_site_costs_only_itself(self, monkeypatch):
         import services.playgrounds as pg

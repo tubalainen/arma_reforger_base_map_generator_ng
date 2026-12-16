@@ -31,6 +31,7 @@ from config.land_use_sites import (
     CEMETERY_TYPES,
     GRAVE_MAX_PER_MAP,
     ALLOTMENT_MAX_PLOTS,
+    ALLOTMENT_MAX_VEGETABLES,
     PLAY_MAX_DROP_M,
     PLAYGROUND_TYPES,
     SITES_SEED,
@@ -300,9 +301,10 @@ def plan_sites(areas, roads=(), boxes=(), blocked=None, existing=None) -> tuple[
         return r, b, k
 
     stats = {"cemeteries": 0, "allotments": 0, "playgrounds": 0, "failed": 0,
-             "capped_graves": 0, "capped_plots": 0}
+             "capped_graves": 0, "capped_plots": 0, "capped_vegetables": 0}
     plans: list[SitePlan] = []
     graves_left, plots_left = GRAVE_MAX_PER_MAP, ALLOTMENT_MAX_PLOTS
+    vegetables_left = ALLOTMENT_MAX_VEGETABLES
     for kind, key, area in areas:
         try:
             if kind == CEMETERY:
@@ -313,9 +315,12 @@ def plan_sites(areas, roads=(), boxes=(), blocked=None, existing=None) -> tuple[
                 stats["cemeteries"] += 1
             elif kind == ALLOTMENTS:
                 r, b, k = local(area, 160.0)
-                plan = plan_allotments(key, area, r, b, k, existing, max_plots=plots_left)
+                plan = plan_allotments(key, area, r, b, k, existing, max_plots=plots_left,
+                                       max_vegetables=vegetables_left)
                 plots_left -= int(plan.stats.get("plots", 0))
+                vegetables_left -= int(plan.stats.get("vegetables", 0))
                 stats["capped_plots"] += int(plan.stats.get("capped", 0))
+                stats["capped_vegetables"] += int(plan.stats.get("capped_vegetables", 0))
                 stats["allotments"] += 1
             else:
                 r, b, k = local(area, 10.0)
