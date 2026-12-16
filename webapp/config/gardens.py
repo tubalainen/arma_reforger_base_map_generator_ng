@@ -106,12 +106,14 @@ GARDEN_EDGES_ENABLED = True
 GARDEN_HEDGE_SHARE = 0.25
 # The vanilla fence families the generator lays (config.barriers), weighted
 # by what stands round Everon's and Arland's houses: wooden fences and walls
-# most, then net and pole fences, a few stone walls.
+# most, then pole fences, a few stone walls.
+# Owner, 2026-12-16 (#562): no house has NetFence_03 round it, a net fence
+# with barbed wire on top (it was 15 of 100 here). It stands round works
+# instead (config.industrial_fences).
 GARDEN_FENCE_FAMILIES: dict[str, float] = {
     "wooden_fence_01": 30.0,
     "wooden_fence_02": 25.0,
     "pole_fence_01": 20.0,
-    "net_fence_03": 15.0,
     "stone_wall_01": 10.0,
 }
 # The fence stands this far inside the lawn's reach.

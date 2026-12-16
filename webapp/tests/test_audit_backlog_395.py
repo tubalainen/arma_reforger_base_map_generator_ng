@@ -178,7 +178,7 @@ class TestOsmCategoryFailure:
 
         flagged = {"roads", "buildings", "water", "forests", "land_use",
                    "trees", "railways", "power", "barriers", "aeroways", "landmarks",
-                   "places"}
+                   "places", "sites"}
         assert job.osm_unfetched == flagged
         assert _keys(job) == {f"{c}_unavailable" for c in flagged}
 
@@ -188,6 +188,7 @@ class TestOsmCategoryFailure:
         ("aeroways", "Runways and taxiways could not be downloaded"),
         ("landmarks", "Masts, towers, bus stops and other landmarks could not be downloaded"),
         ("places", "Place names could not be downloaded"),
+        ("sites", "Golf courses, car parks and sports grounds could not be downloaded"),
     ])
     async def test_failed_untoggled_category_reaches_the_results_box(
         self, overpass, category, title

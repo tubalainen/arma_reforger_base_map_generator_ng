@@ -372,6 +372,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         # None. No tree stands on one.
         self.apron_features = apron_features
         self._aprons_kept = False
+        self._sites_kept = False
         # #355 step 2: lay Rail Enfusion Redux track on the main lines, with
         # the level crossings (``[lon, lat]``) the road network shares.
         self.rail_track = bool(rail_track)
@@ -489,6 +490,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         self.plant_gardens: bool = True
         # #479: trees, bushes and nettles round farm buildings and works.
         self.plant_yards: bool = True
+        # #562: a fence or wall round some industrial sites.
+        self.industrial_fences: bool = True
         # #481 B: hay bales on cut stubble fields (props.layer).
         self.plant_hay_bales: bool = True
         self.bale_counts: dict[str, int] = {}
@@ -602,6 +605,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         # #479: planting round farm buildings and works.
         self.yard_planting_counts: dict[str, int] = {}
         self._yard_sites = None
+        self._industrial_plan = None
+        self._industrial_planned: bool = False
         # #392: the shrubs in front of the forests' open-facing edges.
         self.edge_shrub_count: int = 0
         # #480: shrubs per kind of line, and how many were written.
@@ -753,8 +758,34 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         except Exception:  # noqa: BLE001 - the trees are planted all the same
             logger.warning("Could not keep the trees off the railways", exc_info=True)
 
+    def _keep_clear_sites(self) -> None:
+        """#565: trees and stones keep off a golf course's fairways, greens,
+        tees and bunkers, car parks and sports grounds (not the rough), by
+        the road clearance."""
+        if self._sites_kept:
+            return
+        self._sites_kept = True
+        if self.transformer is None:
+            return
+        from config.sites import SITE_KEEP_CLEAR_SURFACES
+        from services.sites import site_features_by_surface
+
+        for surface, collection in site_features_by_surface(self.land_use_features).items():
+            if surface not in SITE_KEEP_CLEAR_SURFACES:
+                continue
+            for feature in collection["features"]:
+                try:
+                    from shapely.geometry import shape
+
+                    local = self._local_polygon(shape(feature["geometry"]))
+                    if local is not None and not local.is_empty:
+                        self._keep_clear(local.buffer(TREE_ROAD_CLEARANCE_M))
+                except Exception:  # noqa: BLE001 - one bad outline must not cost the forests
+                    logger.warning("Could not keep the trees off a sports ground", exc_info=True)
+
     def _keep_clear_aprons(self) -> None:
         """Trees keep off the paved aprons (#425), by the road clearance."""
+        self._keep_clear_sites()
         if self._aprons_kept:
             return
         self._aprons_kept = True
@@ -2854,6 +2885,76 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             self._garden_plan = None
         return self._garden_plan
 
+    def _industrial_fences_for_map(self):
+        """The industrial sites and the fence or wall round some of them
+        (#562, ``services.industrial_fences``), made once, or None. Laid by
+        the barriers layer with the OSM barriers and the garden fences."""
+        if self._industrial_planned:
+            return self._industrial_plan
+        self._industrial_planned = True
+        buildings = (self.building_data or {}).get("buildings") or []
+        if not self.industrial_fences or not buildings or self.transformer is None:
+            return None
+        try:
+            import shapely
+            from shapely.geometry import LineString, Polygon
+
+            from config.industrial_fences import (
+                INDUSTRIAL_FENCE_BUILDING_CLEARANCE_M,
+                INDUSTRIAL_FENCES_ENABLED,
+            )
+            from services.barriers import _local_line
+            from services.building_pads import place_building
+            from services.building_yards import building_box_ring
+            from services.industrial_fences import SitePlan, industrial_sites, site_fences
+
+            if not INDUSTRIAL_FENCES_ENABLED:
+                return None
+            sites = industrial_sites(buildings, self.transformer)
+            if not any(site.family for site in sites):
+                self._industrial_plan = SitePlan(sites, [])
+                return self._industrial_plan
+            cut_parts = list(self._barrier_keep_out())
+            for building in buildings:
+                prefab = building.get("enfusion_prefab")
+                placed = place_building(building, self.transformer) if prefab else None
+                if placed is not None:
+                    cut_parts.append(Polygon(building_box_ring(placed, prefab)).buffer(
+                        INDUSTRIAL_FENCE_BUILDING_CLEARANCE_M))
+            mapped, existing = [], []
+            for collection in (self.barrier_features, self.tree_features):
+                for feature in (collection or {}).get("features", []) or []:
+                    g = feature.get("geometry") or {}
+                    if g.get("type") != "LineString":
+                        continue
+                    pts = _local_line(g.get("coordinates") or [], self.transformer)
+                    if len(pts) < 2:
+                        continue
+                    existing.append(LineString(pts))
+                    if collection is self.barrier_features and (
+                            feature.get("properties") or {}).get("type") in ("fence", "wall"):
+                        mapped.append(existing[-1])
+            gardens = self._garden_plan_for_map()
+            plots = [p.whole_edge for p in (gardens.plots if gardens is not None else [])
+                     if p.whole_edge is not None]
+            fences = site_fences(
+                sites, self._barrier_roads(),
+                cut=shapely.union_all(cut_parts) if cut_parts else None,
+                mapped=shapely.union_all(mapped) if mapped else None,
+                existing=shapely.union_all(existing) if existing else None,
+                plots=shapely.union_all(plots) if plots else None,
+            )
+            self._industrial_plan = SitePlan(sites, fences)
+            counts = self._industrial_plan.counts()
+            logger.info(
+                f"Industrial sites (#562): {counts['sites']} site(s), {counts['fenced']} with a "
+                f"fence or wall, {counts['already_fenced']} left to a mapped one"
+            )
+        except Exception:  # noqa: BLE001 - the fences must never cost the map
+            logger.warning("Planning the industrial fences failed", exc_info=True)
+            self._industrial_plan = None
+        return self._industrial_plan
+
     def _plant_gardens(self, heights, clear, index, water_beds) -> dict:
         """Plant every house garden (#466): the hedges along the plot edges
         and what grows in each plot. Written by ``_write_gardens``."""
@@ -4722,6 +4823,12 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             (edge.line, "garden_fence", FAMILIES.get(edge.family), f"garden {edge.key}")
             for edge in (plan.fences if plan is not None else [])
         ]
+        # #562: the fences and walls round industrial sites, laid the same way.
+        works = self._industrial_fences_for_map()
+        fences += [
+            (edge.line, "industrial_fence", FAMILIES.get(edge.family), f"works {edge.key}")
+            for edge in (works.fences if works is not None else [])
+        ]
         has_osm = bool((self.barrier_features or {}).get("features")) or bool(fences)
         carriageways = self._carriageway_roads()
         if not has_osm and not carriageways:
@@ -4763,7 +4870,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             "// wall generator as a child and its pieces built inside it, laid as the\n"
             "// generator lays them; gaps where a road, path or gate crosses.\n"
             "// GardenFence runs enclose house plots, with a gate towards the road\n"
-            "// (services/gardens.py, issue #466).\n"
+            "// (services/gardens.py, issue #466). IndustrialFence runs enclose some\n"
+            "// industrial sites: a net fence with barbed wire or a wall just outside\n"
+            "// the works' asphalt (services/industrial_fences.py, issue #562).\n"
         )
         blocks = []
         for run in runs:
@@ -4808,7 +4917,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
                 f"     angles {piece.pitch:.3f} {piece.yaw:.3f} 0\n"
                 f"    }}"
             )
-        source = (str(run.osm_id) if str(run.osm_id).startswith("garden ")   # #466
+        source = (str(run.osm_id) if str(run.osm_id).startswith(("garden ", "works "))   # #466, #562
                   else f"osm way {run.osm_id}")
         return (
             f"PolylineShapeEntity {name} {{ // {source} | {run.kind}\n"
@@ -4839,6 +4948,19 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             "without_level": int(self.lake_stats.get("no_level", 0)),
         }
 
+    def _industrial_sites_block(self, runs) -> dict:
+        """#562: the industrial sites, how many were chosen, and how many
+        have a line laid, by wall family."""
+        if self._industrial_plan is None:
+            return {}
+        counts = self._industrial_plan.counts()
+        laid = {str(run.osm_id): run.family.key for run in runs if run.kind == "industrial_fence"}
+        families: dict[str, int] = {}
+        for family in laid.values():
+            families[family] = families.get(family, 0) + 1
+        counts["fenced"], counts["families"] = len(laid), families
+        return counts
+
     def barriers_block(self) -> dict:
         """The ``barriers`` block of the metadata and the import manifest."""
         result = self.barrier_result or {}
@@ -4854,6 +4976,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             "pieces": sum(len(r.pieces) for r in runs),
             "families": families,
             "stats": stats,
+            # #562: the industrial sites and how many got a fence or wall
+            # (counted from the lines laid, not from those planned).
+            "industrial_sites": self._industrial_sites_block(runs),
             # #467: the guard rails along the dual carriageways.
             "carriageway_rails": {
                 "failed": bool(cw.get("failed")),

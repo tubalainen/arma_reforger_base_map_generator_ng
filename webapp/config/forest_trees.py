@@ -563,6 +563,9 @@ EDGE_BAND_NO_LAND_USE: tuple[str, ...] = (
     "cemetery", "allotments", "military", "quarry", "orchard", "vineyard",
     "park", "garden", "pitch", "playground", "golf_course",
     "beach", "sand", "bare_rock", "scree", "forest", "wood", "scrub",
+    # #565: car parks, tracks, and a golf course's mown parts and bunkers.
+    # The rough is inside the golf course outline above.
+    "parking", "track", "golf_fairway", "golf_green", "golf_tee", "golf_bunker",
 )
 
 
