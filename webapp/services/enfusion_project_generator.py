@@ -487,6 +487,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         self.plant_yards: bool = True
         # #481 B: hay bales on cut stubble fields (props.layer).
         self.plant_hay_bales: bool = True
+        # #566: walls, graves, plots and play equipment in cemeteries,
+        # allotments and playgrounds (props.layer and barriers.layer).
+        self.plant_land_use_sites: bool = True
         self.bale_counts: dict[str, int] = {}
         self.bale_stats: dict = {}
         # #480: shrub lines along roads, ponds, railways and poles.
@@ -590,6 +593,11 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         self._garden_hedge_ids: set[int] = set()
         self._lawn_ground_ids: set[int] = set()
         self.garden_counts: dict[str, int] = {}
+        # #566: the cemeteries', allotments' and playgrounds' plans, made
+        # once (the props layer asks first, the barriers layer after).
+        self._site_plans = None
+        self.land_use_site_counts: dict = {}
+        self.land_use_site_stats: dict = {}
         # #479: planting round farm buildings and works.
         self.yard_planting_counts: dict[str, int] = {}
         self._yard_sites = None
@@ -3571,6 +3579,15 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
                 "// And big square hay bales in rows on three in four cut stubble\n"
                 "// fields (services/hay_bales.py, issue #481).\n"
             )
+        sites = self._land_use_site_lines()
+        if sites:
+            header += (
+                "// And graves with headstones in rows and trees along the wall in the\n"
+                "// cemeteries, sheds and vegetable beds on the allotment plots, and\n"
+                "// play equipment on the playgrounds (services/land_use_sites.py,\n"
+                "// issue #566); their walls and fences are in the barriers layer.\n"
+            )
+        bales = bales + sites
         if not self.road_signs:
             return header + "".join(line + "\n" for line in bales)
         heights = self._built_ground()[0]
@@ -3698,6 +3715,125 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
                 extra_lines=[f" angles 0 {ent['yaw']:.2f} 0"] if ent["yaw"] else None,
             ).rstrip("\n"))
         return lines
+
+    def _land_use_site_plans(self) -> list:
+        """The map's cemeteries, allotments and playgrounds, planned once
+        (#566, services.land_use_sites), or []. Off the buildings (their
+        OSM outlines and the placed boxes), the roads as built, standing
+        water, the railway beds and the bridge decks; no wall where a
+        mapped barrier or hedge already runs."""
+        if self._site_plans is not None:
+            return self._site_plans
+        self._site_plans = []
+        if (not self.plant_land_use_sites or self.transformer is None
+                or not (self.land_use_features or {}).get("features")):
+            return self._site_plans
+        try:
+            import shapely
+            from shapely.geometry import LineString, Polygon, shape
+
+            from services.barriers import _local_line
+            from services.land_use_sites import plan_sites, site_areas
+
+            areas = site_areas(self.land_use_features, self._local_polygon,
+                               (self.terrain_width, self.terrain_depth))
+            if not areas:
+                return self._site_plans
+            boxes = [Polygon(r) for r in self._building_boxes if len(r) >= 3]
+            for building in (self.building_data or {}).get("buildings") or []:
+                if not building.get("geometry"):
+                    continue
+                try:
+                    local = self._local_polygon(shape(building["geometry"]))
+                except Exception:  # noqa: BLE001 - one bad footprint costs nothing
+                    local = None
+                if local is not None and not local.is_empty:
+                    boxes.append(local)
+            existing = []
+            for collection in (self.barrier_features, self.tree_features):
+                for feature in (collection or {}).get("features", []) or []:
+                    g = feature.get("geometry") or {}
+                    if g.get("type") != "LineString":
+                        continue
+                    pts = _local_line(g.get("coordinates") or [], self.transformer)
+                    if len(pts) >= 2:
+                        existing.append(LineString(pts))
+            keep_out = self._barrier_keep_out()
+            plans, stats = plan_sites(
+                areas, self._barrier_roads(), boxes,
+                shapely.union_all(keep_out) if keep_out else None,
+                shapely.union_all(existing) if existing else None,
+            )
+            self._site_plans = plans
+            self.land_use_site_stats = stats
+            logger.info(f"Cemeteries, allotments and playgrounds (#566): {stats}")
+        except Exception:  # noqa: BLE001 - they must never cost the map
+            logger.warning("Planning the cemeteries, allotments and playgrounds failed",
+                           exc_info=True)
+            self._site_plans = []
+            self.land_use_site_stats = {"failed": 1}
+        return self._site_plans
+
+    def _land_use_site_lines(self) -> list[str]:
+        """#566: the graves, headstones, sheds and play equipment, and the
+        trees and vegetables of the sites, as props.layer blocks. Their
+        ground joins the clear ground, so the trees, stones and lights
+        written later keep off them."""
+        self.land_use_site_counts = {}
+        plans = self._land_use_site_plans()
+        if not plans:
+            return []
+        try:
+            from shapely.geometry import MultiPoint
+
+            from services.forest_planter import forest_seed
+            from services.gardens import stand_planting
+            from services.land_use_sites import site_entities
+
+            heights = self._built_ground()[0]
+            labels = {"grave": "Grave", "headstone": "Headstone", "shed": "Shed",
+                      "play": "Playground"}
+            counts: dict[str, int] = {}
+            for plan in plans:
+                counts[plan.kind] = counts.get(plan.kind, 0) + 1
+                if plan.kind == "allotments":
+                    counts["plots"] = counts.get("plots", 0) + int(plan.stats.get("plots", 0))
+            lines = []
+            for ent in site_entities(plans, heights):
+                obj = ent["object"]
+                self._keep_clear(obj.footprint(0.3))
+                counts[obj.kind] = counts.get(obj.kind, 0) + 1
+                lines.append(self._render_prefab_instance(
+                    cls=ent["cls"], guid=ent["guid"], path=ent["path"], coords=ent["coords"],
+                    inline_comment=f"{labels[obj.kind]} | {obj.prefab.name} | {obj.site}",
+                    extra_lines=[f" angles 0 {ent['yaw']:.2f} 0"] if ent["yaw"] else None,
+                ).rstrip("\n"))
+            water_beds = None
+            try:
+                water_beds = self._water_beds()
+            except Exception:  # noqa: BLE001 - the beds only refine
+                logger.warning("No water beds for the sites' plants", exc_info=True)
+            for plan in plans:
+                for n, planting in enumerate(plan.plantings):
+                    rng = np.random.default_rng(
+                        forest_seed(f"site {plan.key} {planting.group} {n}", self.map_name))
+                    planted = stand_planting(planting, heights, rng)
+                    if water_beds is not None and len(planted):
+                        planted = _subset_planted(planted, ~water_beds.touches(planted.x, planted.z))
+                    if not len(planted):
+                        continue
+                    reach = 1.5 if planting.group == "cemetery_trees" else 0.5
+                    self._keep_clear(MultiPoint(list(zip(planted.x, planted.z))).buffer(reach))
+                    lines.append(self._single_tree_blocks(planted, planting.species))
+                    counts[planting.group] = counts.get(planting.group, 0) + len(planted)
+            self.land_use_site_counts = counts
+            return lines
+        except Exception:  # noqa: BLE001 - a map without them is still a map
+            logger.warning("The cemeteries, allotments and playgrounds were not written",
+                           exc_info=True)
+            self.land_use_site_stats = {**self.land_use_site_stats, "failed_writing": 1}
+            self.land_use_site_counts = {}
+            return []
 
     def _generate_landmarks_layer(self) -> Optional[str]:
         """Masts, communication towers and boulders where OSM maps them
@@ -4623,6 +4759,12 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             (edge.line, "garden_fence", FAMILIES.get(edge.family), f"garden {edge.key}")
             for edge in (plan.fences if plan is not None else [])
         ]
+        # #566: the cemetery walls and allotment fences.
+        site_plans = self._land_use_site_plans()
+        if site_plans:
+            from services.land_use_sites import fence_lines
+
+            fences += fence_lines(site_plans)
         has_osm = bool((self.barrier_features or {}).get("features")) or bool(fences)
         carriageways = self._carriageway_roads()
         if not has_osm and not carriageways:
@@ -4666,6 +4808,12 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
             "// GardenFence runs enclose house plots, with a gate towards the road\n"
             "// (services/gardens.py, issue #466).\n"
         )
+        if any(run.kind in ("cemetery_wall", "allotment_fence") for run in runs):
+            header += (
+                "// CemeteryWall and AllotmentFence runs enclose the cemeteries and\n"
+                "// allotments, with a gate towards the road (services/land_use_sites.py,\n"
+                "// issue #566).\n"
+            )
         blocks = []
         for run in runs:
             label = "".join(w.capitalize() for w in run.kind.split("_"))
@@ -4709,7 +4857,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
                 f"     angles {piece.pitch:.3f} {piece.yaw:.3f} 0\n"
                 f"    }}"
             )
-        source = (str(run.osm_id) if str(run.osm_id).startswith("garden ")   # #466
+        source = (str(run.osm_id)                                            # #466, #566
+                  if str(run.osm_id).startswith(("garden ", "cemetery ", "allotments "))
                   else f"osm way {run.osm_id}")
         return (
             f"PolylineShapeEntity {name} {{ // {source} | {run.kind}\n"
