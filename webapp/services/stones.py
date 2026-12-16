@@ -392,14 +392,17 @@ def follow_ground(stones: Stones, heights) -> Stones:
 
 
 def drop_on_clear_ground(stones: Stones, clear: Sequence, water_ids: set,
-                         keep_off=None, group_ids: frozenset = frozenset()) -> tuple[Stones, int]:
+                         keep_off=None, group_ids: frozenset = frozenset(),
+                         bank_keep_off=None) -> tuple[Stones, int]:
     """The stones that reach none of ``clear`` (shapely geometries, local
     metres) and are not on ``keep_off`` (a forest_planter.GroundMask of the
     water beds). Shore stones ignore the water: ``water_ids`` are the ids of
     the clear-ground shapes that are water, and the bed mask. Returns the
     stones kept and how many were dropped. Rock-group stones ignore the
     shapes in ``group_ids`` (the footprints of the OSM boulders they lie
-    round)."""
+    round). Stones on ditch banks (#544) lie on a ditch's cut, which
+    ``keep_off`` holds: they keep off ``bank_keep_off`` instead (the water
+    beds alone)."""
     import shapely
     from shapely.strtree import STRtree
 
@@ -423,9 +426,12 @@ def drop_on_clear_ground(stones: Stones, clear: Sequence, water_ids: set,
         tree = STRtree(shapes)
         hit_pts, _ = tree.query(points[idx], predicate="dwithin", distance=reach[idx])
         keep[idx[np.unique(hit_pts)]] = False
+    bank = stones.cls == STONE_CLASS_CODES["ditch_bank"]
     if keep_off is not None:
         dry = ~keep_off.touches(stones.x, stones.z)
-        keep &= dry | shore
+        keep &= dry | shore | bank
+    if bank_keep_off is not None and bank.any():
+        keep &= ~(bank & bank_keep_off.touches(stones.x, stones.z))
     return stones.take(keep), int(n - keep.sum())
 
 

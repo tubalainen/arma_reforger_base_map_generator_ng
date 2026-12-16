@@ -212,6 +212,8 @@ STONE_CLASS_CODES: dict[str, int] = {
     "blockig": 8,
     # Rock groups (phase 3): never painted, a code of their own for counts.
     "group": 9,
+    # Stones on ditch banks (#544): never painted, laid along the ditches.
+    "ditch_bank": 10,
     "none": 255,
 }
 
@@ -410,3 +412,48 @@ ROCK_GROUP_TRIES = 12
 ROCK_GROUP_MAX_SHARE = 0.5
 # A named stone this close to an OSM boulder is that boulder.
 ROCK_GROUP_NAMED_DEDUPE_M = 30.0
+
+# --- Stones on ditch banks (#544) -------------------------------------------
+#
+# Owner request 2026-12-16: stones of varied size along the banks of the
+# ditches between neighbouring fields (#488) and of the roadside ditches next
+# to fields (#332), in sparse clusters: what a farmer lifts off the field and
+# drops at its edge. On the bank (the slope between the ditch's bottom and its
+# top), never in the bottom, on the field or on the road. Vanilla has no field
+# ditch (#488), so nothing to measure: the numbers are provisional.
+#
+# Where: both banks of a field ditch; the outer (field) bank of a road ditch
+# where a crop field lies beyond it. The road's inner bank, between the
+# carriageway and the bottom, is left out.
+STONE_DITCH_BANK_CLASS = "ditch_bank"      # its code in STONE_CLASS_CODES
+# Clusters per 100 m of each bank, and how many stones one holds (1, 2, ...
+# stones, weights): about 5 stones per 100 m of bank.
+STONE_DITCH_BANK_CLUSTERS_PER_100M = 2.0
+STONE_DITCH_BANK_CLUSTER_SIZES: tuple[float, ...] = (25.0, 30.0, 25.0, 12.0, 8.0)
+# A cluster's stones lie within this far of its centre along the bank.
+STONE_DITCH_BANK_SPREAD_M = 4.0
+# Small to medium stones of #422's set, sized to the 3 m bank: a stone's
+# core (STONE_TREE_CORE_SHARE of its radius) stays on the bank.
+STONE_DITCH_BANK_KINDS: tuple[StoneKind, ...] = (
+    _k("GraniteStone_03", 35.0, 0.5, 1.0),
+    _k("GraniteStone_02", 30.0, 0.6, 1.2),
+    _k("GraniteStone_01", 25.0, 0.4, 0.8),
+    _k("Granite_Cluster_03", 10.0, 0.5, 0.9),
+)
+# A stone's centre lies from the bottom's edge plus its core up to this far
+# past the top of the bank (the field ditch's grass verge is 3 m, the road
+# strip's lies beyond): the lip of the bank, never the crop.
+STONE_DITCH_BANK_PAST_TOP_M = 0.5
+# Built heights: a stone lies between these shares of the way from the
+# bottom up to the top beside it, on a ditch at least this deep. Where the
+# ground was not cut (a road bed filled it, an entrance crosses it) there
+# is no bank and no stone.
+STONE_DITCH_BANK_RISE_SHARE: tuple[float, float] = (0.08, 1.1)
+STONE_DITCH_BANK_MIN_DEPTH_M = 0.25
+# A crop field must lie this far past the road ditch's top (the road side).
+STONE_DITCH_BANK_FIELD_PROBE_M = 4.0
+# Kept off the pipe ends (#334) and the entrances across a road ditch, as
+# the shrub lines are (#480).
+STONE_DITCH_BANK_CULVERT_CLEAR_M = 4.0
+# At most this share of STONE_MAX_OBJECTS; above it they are thinned.
+STONE_DITCH_BANK_MAX_SHARE = 0.1
