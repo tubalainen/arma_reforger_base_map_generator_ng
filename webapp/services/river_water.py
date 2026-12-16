@@ -271,15 +271,44 @@ def _ease_steps(level: np.ndarray, along_m: np.ndarray) -> np.ndarray:
     return eased[::-1] if rising else eased
 
 
-def _tributaries_in_areas(profiles, sloping: np.ndarray, w: int, h: int) -> dict:
+def _territories(profiles, sloping: np.ndarray, line_no: dict) -> np.ndarray:
+    """Per pixel of a river area, ``line_no`` of the nearest carved wet line
+    (0 outside the areas): where two lines share one area (a canal in its
+    own polygon touching the river's), each line's water spans its part."""
+    from scipy import ndimage
+
+    h, w = sloping.shape
+    seeds = np.zeros((h, w), dtype=np.int32)
+    for prof in profiles:
+        if prof.get("water_type", "") not in WET_WATER_TYPES:
+            continue
+        px = np.asarray(prof.get("px"), dtype=np.float64)
+        if px.ndim != 2 or len(px) < 2:
+            continue
+        rc = np.rint(np.clip(px[:, 1], 0.0, h - 1.0)).astype(np.intp)
+        cc = np.rint(np.clip(px[:, 0], 0.0, w - 1.0)).astype(np.intp)
+        seeds[rc, cc] = line_no[id(prof)]
+    if not seeds.any():
+        return np.zeros((h, w), dtype=np.int32)
+    _, (ir, ic) = ndimage.distance_transform_edt(seeds == 0, return_indices=True)
+    return np.where(sloping, seeds[ir, ic], 0).astype(np.int32)
+
+
+def _tributaries_in_areas(
+    profiles, sloping, reach_mask, elevation, sx, sz, territory, line_no,
+) -> dict:
     """{id(profile): mask of its samples inside a sloping river area it only
     flows into}. A tributary ends on the main line (OSM joins them at a
     node): a line whose end lies inside a sloping area, within
     ``_JOIN_PX`` of another line's sample that is not near that line's own
     ends (``_END_GAP_PX``), is dry along the run of its samples inside the area that holds
-    that end. A line that merely continues another (end to end) and a
-    second channel through the area keep their water."""
+    that end, as far as the main line's water reaches there (its banks,
+    found as ``plan_river_water`` finds them). A line that merely continues
+    another (end to end) and a second channel through the area keep their
+    water."""
     from scipy.spatial import cKDTree
+
+    h, w = elevation.shape
 
     lines = []
     for prof in profiles:
@@ -288,19 +317,23 @@ def _tributaries_in_areas(profiles, sloping: np.ndarray, w: int, h: int) -> dict
         px = np.asarray(prof.get("px"), dtype=np.float64)
         if px.ndim != 2 or len(px) < 2:
             continue
-        lines.append((prof, px))
+        level = np.asarray(prof.get("level"), dtype=np.float64)
+        if len(level) != len(px):
+            continue
+        lines.append((prof, px, level))
     if len(lines) < 2:
         return {}
-    pts = np.concatenate([px for _, px in lines])
-    owner = np.concatenate([np.full(len(px), k) for k, (_, px) in enumerate(lines)])
+    pts = np.concatenate([px for _, px, _ in lines])
+    owner = np.concatenate([np.full(len(px), k) for k, (_, px, _) in enumerate(lines)])
+    local = np.concatenate([np.arange(len(px)) for _, px, _ in lines])
     alongs = [
-        np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(px, axis=0).T)))) for _, px in lines
+        np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(px, axis=0).T)))) for _, px, _ in lines
     ]
     along = np.concatenate(alongs)
     total = np.concatenate([np.full(len(a), a[-1]) for a in alongs])
     tree = cKDTree(pts)
     out = {}
-    for k, (prof, px) in enumerate(lines):
+    for k, (prof, px, _) in enumerate(lines):
         n = len(px)
         rc = np.rint(np.clip(px[:, 1], 0.0, h - 1.0)).astype(np.intp)
         cc = np.rint(np.clip(px[:, 0], 0.0, w - 1.0)).astype(np.intp)
@@ -310,17 +343,33 @@ def _tributaries_in_areas(profiles, sloping: np.ndarray, w: int, h: int) -> dict
             if not inside[end]:
                 continue
             near = tree.query_ball_point(px[end], _JOIN_PX)
-            joins = any(
-                owner[q] != k and _END_GAP_PX < along[q] < total[q] - _END_GAP_PX
-                for q in near
-            )
-            if not joins:
+            hits = [
+                q for q in near
+                if owner[q] != k and _END_GAP_PX < along[q] < total[q] - _END_GAP_PX
+            ]
+            if not hits:
                 continue
-            # The run of inside samples that holds this end.
+            # How far the main line's water reaches at the join: its banks.
+            q = hits[0]
+            _, mpx, mlevel = lines[owner[q]]
+            i = int(local[q])
+            j0, j1 = max(i - 2, 0), min(i + 2, len(mpx) - 1)
+            t = (mpx[j1] - mpx[j0]) * np.array([sx, -sz])
+            t /= max(float(np.hypot(*t)), 1e-9)
+            mx, mz = mpx[i, 0] * sx, (h - 1 - mpx[i, 1]) * sz
+            (dp, _), (dn, _) = _bank_distances(
+                elevation, np.array([mx]), np.array([mz]),
+                np.array([-t[1]]), np.array([t[0]]),
+                np.array([mlevel[i] - RIVER_SURFACE_BELOW_LEVEL_M]), sx, sz,
+                RIVER_AREA_MAX_WIDTH_M, reach_mask, territory, line_no[id(lines[owner[q]][0])],
+            )
+            reach = float(max(dp[0], dn[0])) + RIVER_AREA_EDGE_OVERLAP_M
+            # The run of inside samples that holds this end, as far as that.
+            dist = np.hypot((px[:, 0] - mpx[i, 0]) * sx, (px[:, 1] - mpx[i, 1]) * sz)
             a = b = end
-            while a > 0 and inside[a - 1]:
+            while a > 0 and inside[a - 1] and dist[a - 1] <= reach:
                 a -= 1
-            while b < n - 1 and inside[b + 1]:
+            while b < n - 1 and inside[b + 1] and dist[b + 1] <= reach:
                 b += 1
             mask[a:b + 1] = True
         if mask.any():
@@ -354,13 +403,18 @@ def _limit_rate(values: np.ndarray, seg: np.ndarray, rate: float) -> np.ndarray:
     return out
 
 
-def _bank_distances(elevation, x, z, nx, nz, surface, sx, sz, max_half_m, limit):
+def _bank_distances(
+    elevation, x, z, nx, nz, surface, sx, sz, max_half_m, limit, territory=None, own=0,
+):
     """For each sample, how far out along +n and -n the ground first rises
     to the water ``surface``, in steps of ``RIVER_AREA_BANK_STEP_M``.
 
     Returns, per side, (distance, status): status 0 found, 1 the search left
     ``limit`` (the river area and its bank ramp) without finding ground that
-    high, 2 no bank within ``max_half_m``."""
+    high, 2 no bank within ``max_half_m``. With ``territory`` (per pixel of
+    a river area, 1 + the index of the nearest line; 0 elsewhere) the search
+    also stops, as at a bank, where it enters another line's part of the
+    area: two lines in one area share it, half and half."""
     h, w = elevation.shape
     steps = np.arange(RIVER_AREA_BANK_STEP_M, max_half_m + 1e-9, RIVER_AREA_BANK_STEP_M)
     out = []
@@ -378,6 +432,12 @@ def _bank_distances(elevation, x, z, nx, nz, surface, sx, sz, max_half_m, limit)
             rows = (h - 1) - bz / sz
             ground = sample_surface(elevation, cols, rows)
             hit = ground >= surface[idx]
+            if territory is not None:
+                tr = territory[
+                    np.clip(np.rint(rows).astype(np.intp), 0, h - 1),
+                    np.clip(np.rint(cols).astype(np.intp), 0, w - 1),
+                ]
+                hit |= (tr != 0) & (tr != own)
             dist[idx[hit]] = d
             status[idx[hit]] = 0
             open_[idx[hit]] = False
@@ -492,7 +552,16 @@ def plan_river_water(
     # one (a tributary ends at the main line, inside the area): the area's
     # water is its own line's, spread bank to bank, and a tributary widened
     # across it as well would lay a second sheet of water over the first.
-    joins = _tributaries_in_areas(profiles, sloping, w, h) if sloping is not None else {}
+    territory = None
+    line_no = {id(p): k + 1 for k, p in enumerate(profiles)}
+    if sloping is not None:
+        territory = _territories(profiles, sloping, line_no)
+    joins = (
+        _tributaries_in_areas(
+            profiles, sloping, sloping_reach, elevation, sx, sz, territory, line_no,
+        )
+        if sloping is not None else {}
+    )
 
     crossings = [
         (float(c["x"]), float(c["z"]), float(c.get("road_half_m") or 0.0) + RIVER_CROSSING_CLEAR_M)
@@ -571,6 +640,7 @@ def plan_river_water(
             (d_pos, st_pos), (d_neg, st_neg) = _bank_distances(
                 elevation, x[in_area], z[in_area], ax[in_area], az[in_area],
                 surface[in_area], sx, sz, RIVER_AREA_MAX_WIDTH_M, sloping_reach,
+                territory, line_no[id(prof)],
             )
             dp = np.zeros(n)
             dn = np.zeros(n)

@@ -565,6 +565,45 @@ class TestSlopingRiverAreas:
         assert plan["dry_km"]["joins_river"] == 0.0
         assert any(st.water_type == "river" and st.widths for st in stretches)
 
+    def test_two_lines_in_one_area_share_it(self):
+        """A canal in its own polygon touching the river's (one area once
+        they are joined) with its end on the river: each line's water spans
+        its own part, the two sheets do not lie on each other, and the
+        canal's water stops where the river's begins."""
+        from services.heightmap_generator import _rasterize_flowing_area_mask
+        from services.river_water import stretch_ribbon
+
+        x = STREAM_X
+        canal_area = {
+            "type": "Feature",
+            "geometry": {"type": "Polygon", "coordinates": [[
+                [x + 30, 0.0], [x + 70, 0.0], [x + 70, SIZE[1]], [x + 30, SIZE[1]], [x + 30, 0.0],
+            ]]},
+            "properties": {"water_type": "canal"},
+        }
+        main = _line("river", [[x, 12.0], [x, 228.0]])
+        canal = _line("canal", [[x + 50, 228.0], [x + 50, 60.0], [x, 40.0]])
+        profiles: list = []
+        flat = np.full((H, W), np.nan)
+        carved, _ = carve_flowing_water(
+            _slope(), _fc(main, canal, self.AREA, canal_area), BBOX, CELL,
+            profiles_out=profiles, flat_area_level_out=flat,
+        )
+        sloping = _rasterize_flowing_area_mask(_fc(self.AREA, canal_area), W, H, BBOX)
+        stretches, plan = plan_river_water(
+            profiles, carved, SIZE, river_area_level=flat, sloping_area_mask=sloping,
+        )
+        river = [st for st in stretches if st.water_type == "river"]
+        canals = [st for st in stretches if st.water_type == "canal"]
+        assert river and canals
+        assert sum(st.length_m for st in canals) > 120.0
+        assert plan["dry_km"]["too_wide"] + plan["dry_km"]["unbanked"] < 0.05
+        overlap = sum(
+            stretch_ribbon(a).intersection(stretch_ribbon(b)).area
+            for a in river for b in canals
+        )
+        assert overlap < 0.05 * sum(stretch_ribbon(a).area for a in river)
+
     def test_the_layer_carries_a_width_on_every_point(self):
         _, stretches, _ = self._plan()
         gen = _gen(river_stretches=stretches)
