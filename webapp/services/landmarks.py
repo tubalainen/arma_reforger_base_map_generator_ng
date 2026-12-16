@@ -1,4 +1,6 @@
-"""Masts, towers and boulders from OSM, as base-game prefabs (#390).
+"""Masts, towers and boulders from OSM, as base-game prefabs (#390), and
+the point objects of #567: bus stops, water towers, lighthouses, chimneys,
+silos and tanks, wayside crosses and wells.
 
 ``plan_landmarks`` decides, per OSM point, whether it is placed and as which
 prefab (config.landmarks), and ``landmark_entities`` turns the plan into the
@@ -14,13 +16,40 @@ from dataclasses import dataclass
 from typing import Optional
 
 from config.landmarks import (
+    BUS_SHED_EDGE_GAP_M,
+    BUS_SHED_MAX_DROP_M,
+    BUS_SHEDS,
+    BUS_SHELTER_UNTAGGED_SHARE,
+    BUS_SIGN,
+    BUS_SIGN_ALONG_M,
+    BUS_SIGN_EDGE_GAP_M,
+    BUS_SIGN_WITH_SHED,
+    BUS_STOP_NO_ROAD,
+    BUS_STOP_ON_LINE_M,
+    BUS_STOP_ROAD_REACH_M,
+    LANDMARK_CLAIM_MAX_AREA_M2,
     LANDMARK_CLEARANCE_M,
+    LANDMARK_CROSSES,
+    LANDMARK_FACE_ROAD_REACH_M,
+    LANDMARK_HEIGHT_DEFAULT,
+    LANDMARK_HEIGHT_LADDERS,
+    LANDMARK_HIGHWAY_NODE_VALUES,
+    LANDMARK_HISTORIC_VALUES,
+    LANDMARK_MAN_MADE_KIND,
     LANDMARK_PREFABS,
+    LANDMARK_SHRINES,
+    LANDMARK_SILO_02_COLOURS,
+    LANDMARK_SILO_BY_DIAMETER_M,
+    LANDMARK_SILO_TALL_M,
     LANDMARK_SPRING_SINK_M,
     LANDMARK_STONES,
+    LANDMARK_TANK_BY_DIAMETER_M,
+    LANDMARK_TANK_DEFAULT,
     LANDMARK_TOWER_DEFAULT,
     LANDMARK_TOWER_LADDER,
     LANDMARK_TOWER_TYPES,
+    LANDMARK_WELL_01_SINK_M,
+    LANDMARK_WELLS,
 )
 
 logger = logging.getLogger(__name__)
@@ -28,7 +57,9 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class LandmarkSpot:
-    kind: str          # "tower", "stone", "spring" or "control_tower" (#424)
+    kind: str          # "tower", "stone", "spring", "control_tower" (#424), or
+                       # #567: "bus_stop", "water_tower", "lighthouse",
+                       # "chimney", "silo", "storage_tank", "cross", "well"
     prefab: str        # a key of LANDMARK_PREFABS
     osm_id: int
     osm_type: str
@@ -36,6 +67,8 @@ class LandmarkSpot:
     z: float           # terrain-local metres, north
     yaw: float         # degrees, compass bearing of local +Z
     name: str = ""
+    # #567: a bus stop that should get a shed (else the sign alone).
+    shelter: bool = False
 
 
 def _parse_height_m(value) -> Optional[float]:
@@ -80,9 +113,21 @@ def landmark_kind(props: dict, forest_furniture: bool = True) -> tuple[Optional[
 
 
 def _landmark_kind(props: dict) -> tuple[Optional[str], str]:
+    man_made = props.get("man_made") or ""
+    # #567: these stand where a building may be mapped too; whether the
+    # building or the object is kept is decided by claim_buildings.
+    if (props.get("highway") or "") in LANDMARK_HIGHWAY_NODE_VALUES:
+        if (props.get("osm_type") or "node") != "node":
+            return None, "bus_stop_way"
+        return "bus_stop", ""
+    if (props.get("historic") or "") in LANDMARK_HISTORIC_VALUES:
+        return "cross", ""
+    if man_made in LANDMARK_MAN_MADE_KIND:
+        if props.get("inside_building"):
+            return None, "inside_building"
+        return LANDMARK_MAN_MADE_KIND[man_made], ""
     if props.get("building"):
         return None, "building"
-    man_made = props.get("man_made") or ""
     # #424: an airfield control tower.
     if (props.get("aeroway") or "") == "tower" or (
             man_made == "tower" and (props.get("service") or "") == "aircraft_control"):
@@ -98,6 +143,80 @@ def _landmark_kind(props: dict) -> tuple[Optional[str], str]:
     if (props.get("natural") or "") == "spring":
         return "spring", ""
     return None, "other"
+
+
+def _parse_m(value) -> Optional[float]:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) and v > 0 else None
+
+
+def _by_height(kind: str, height_tag) -> str:
+    """#567: the prefab of the kind's height ladder for the tagged height."""
+    height = _parse_height_m(height_tag)
+    if height is None:
+        return LANDMARK_HEIGHT_DEFAULT[kind]
+    ladder = LANDMARK_HEIGHT_LADDERS[kind]
+    for prefab in ladder:
+        if LANDMARK_PREFABS[prefab].height >= height:
+            return prefab
+    return ladder[-1]
+
+
+def _by_diameter(table, diameter) -> Optional[str]:
+    d = _parse_m(diameter)
+    if d is None:
+        return None
+    for limit, prefab in table:
+        if d <= limit:
+            return prefab
+    return table[-1][1]
+
+
+def wants_shelter(props: dict, osm_id: int) -> bool:
+    """#567: does a bus stop get a shed? ``shelter=yes`` yes, ``shelter=no``
+    no; untagged, at Everon's share, by the OSM id."""
+    tag = (props.get("shelter") or "").strip().lower()
+    if tag == "yes":
+        return True
+    if tag == "no":
+        return False
+    return ((int(osm_id) * 2654435761) % 1000) / 1000.0 < BUS_SHELTER_UNTAGGED_SHARE
+
+
+def landmark_prefab(kind: str, props: dict, osm_id: int) -> str:
+    """The prefab (a key of LANDMARK_PREFABS) for a point of ``kind``."""
+    if kind == "control_tower":
+        return "ControlTower_01"
+    if kind == "tower":
+        return tower_prefab(props.get("height"))
+    if kind == "spring":
+        return "Spring_01"
+    if kind == "stone":
+        return LANDMARK_STONES[osm_id % len(LANDMARK_STONES)]
+    if kind in LANDMARK_HEIGHT_LADDERS:
+        return _by_height(kind, props.get("height"))
+    if kind == "silo":
+        prefab = _by_diameter(LANDMARK_SILO_BY_DIAMETER_M, props.get("diameter_m"))
+        if prefab is None:
+            height = _parse_height_m(props.get("height"))
+            prefab = "Silo_01" if height is not None and height <= LANDMARK_SILO_TALL_M else "Silo_02"
+        if prefab == "Silo_02":
+            prefab = LANDMARK_SILO_02_COLOURS[osm_id % len(LANDMARK_SILO_02_COLOURS)]
+        return prefab
+    if kind == "storage_tank":
+        return (_by_diameter(LANDMARK_TANK_BY_DIAMETER_M, props.get("diameter_m"))
+                or LANDMARK_TANK_DEFAULT)
+    if kind == "cross":
+        pool = LANDMARK_SHRINES if props.get("historic") == "wayside_shrine" else LANDMARK_CROSSES
+        return pool[osm_id % len(pool)]
+    if kind == "well":
+        return LANDMARK_WELLS[osm_id % len(LANDMARK_WELLS)]
+    if kind == "bus_stop":
+        return BUS_SHEDS[osm_id % len(BUS_SHEDS)] if wants_shelter(props, osm_id) else BUS_SIGN
+    raise ValueError(f"unknown landmark kind {kind!r}")
 
 
 def _yaw(osm_id: int) -> float:
@@ -140,18 +259,12 @@ def plan_landmarks(
             count("off_terrain")
             continue
         osm_id = int(props.get("osm_id") or 0)
-        if kind == "control_tower":
-            prefab = "ControlTower_01"
-        elif kind == "tower":
-            prefab = tower_prefab(props.get("height"))
-        elif kind == "spring":
-            prefab = "Spring_01"
-        else:
-            prefab = LANDMARK_STONES[osm_id % len(LANDMARK_STONES)]
+        prefab = landmark_prefab(kind, props, osm_id)
         spots.append(LandmarkSpot(
             kind=kind, prefab=prefab, osm_id=osm_id,
             osm_type=props.get("osm_type") or "node", x=x, z=z,
             yaw=_yaw(osm_id), name=props.get("name") or "",
+            shelter=prefab in BUS_SHEDS,
         ))
     return spots, stats
 
@@ -202,7 +315,8 @@ def landmark_entities(spots: list[LandmarkSpot], heights) -> list[dict]:
     for spot in spots:
         p = LANDMARK_PREFABS[spot.prefab]
         if p.relative_y:
-            y = 0.0
+            # #567: a Well_01 stands sunk in, as the base game's.
+            y = -LANDMARK_WELL_01_SINK_M if spot.prefab == "Well_01" else 0.0
         elif spot.kind == "spring":
             # Set into the ground at its origin, as the base game's springs.
             if heights is None:
@@ -226,3 +340,297 @@ def landmark_entities(spots: list[LandmarkSpot], heights) -> list[dict]:
             "coords": (spot.x, y, spot.z), "yaw": spot.yaw, "spot": spot,
         })
     return out
+
+
+# ---------------------------------------------------------------------------
+# #567: a building that is the object
+# ---------------------------------------------------------------------------
+
+def _area_m2(geom) -> float:
+    """Area of a lon/lat geometry in m2, on a local equirectangular plane."""
+    from shapely import affinity
+
+    lat0 = math.radians(geom.centroid.y)
+    return affinity.scale(geom, 111320.0 * math.cos(lat0), 110540.0, origin=(0, 0)).area
+
+
+def claim_buildings(landmarks: Optional[dict], buildings: Optional[dict]) -> tuple[Optional[dict], dict]:
+    """``(buildings, stats)``: a water tower, lighthouse, chimney, silo or
+    tank that stands in a building outline no larger than its kind's
+    LANDMARK_CLAIM_MAX_AREA_M2 is that building: the building is dropped,
+    so no house or barn is placed for it, and the object gets its size
+    (``diameter_m``) from the outline when it was a node. One in a larger
+    building stands on or in it (a chimney on a factory) and is marked
+    ``inside_building`` and left out. Matched by geometry, in WGS84, so it
+    works on Lantmäteriet footprints, which carry no OSM tags. ``landmarks``
+    is changed in place; ``buildings`` is returned as a new collection."""
+    stats = {"claimed": 0, "inside_building": 0}
+    feats = (landmarks or {}).get("features") or []
+    bfeats = (buildings or {}).get("features") or []
+    if not feats or not bfeats:
+        return buildings, stats
+    from shapely.geometry import Point, shape
+    from shapely.strtree import STRtree
+
+    shapes, index = [], []
+    for i, f in enumerate(bfeats):
+        try:
+            g = shape(f["geometry"])
+        except Exception:  # noqa: BLE001 - a bad outline is not a claim
+            continue
+        if g.is_empty or g.geom_type not in ("Polygon", "MultiPolygon"):
+            continue
+        shapes.append(g)
+        index.append(i)
+    if not shapes:
+        return buildings, stats
+    tree = STRtree(shapes)
+    dropped: set[int] = set()
+    for f in feats:
+        props = f.get("properties") or {}
+        geom = f.get("geometry") or {}
+        if geom.get("type") != "Point":
+            continue
+        kind, _ = _landmark_kind(props)
+        if kind not in LANDMARK_CLAIM_MAX_AREA_M2:
+            continue
+        pt = Point(geom["coordinates"][:2])
+        hits = [int(k) for k in tree.query(pt, predicate="intersects")
+                if index[int(k)] not in dropped]
+        if not hits:
+            continue
+        k = min(hits, key=lambda h: shapes[h].area)
+        area = _area_m2(shapes[k])
+        if area <= LANDMARK_CLAIM_MAX_AREA_M2[kind]:
+            dropped.add(index[k])
+            stats["claimed"] += 1
+            props["claimed_building_m2"] = round(area, 1)
+            if _parse_m(props.get("diameter_m")) is None:
+                props["diameter_m"] = round(2.0 * math.sqrt(area / math.pi), 2)
+        else:
+            props["inside_building"] = True
+            stats["inside_building"] += 1
+    if not dropped:
+        return buildings, stats
+    kept = [f for i, f in enumerate(bfeats) if i not in dropped]
+    return {**buildings, "features": kept}, stats
+
+
+# ---------------------------------------------------------------------------
+# #567: by the road: bus stops, and crosses that face it
+# ---------------------------------------------------------------------------
+
+@dataclass
+class StopRoad:
+    """A road as built: centre line (shapely LineString, terrain metres),
+    half its built width, its OSM class and whether it is on a bridge or in
+    a tunnel."""
+
+    line: object
+    half: float
+    highway: str = ""
+    bridge: bool = False
+    tunnel: bool = False
+
+
+def _bearing(dx: float, dz: float) -> float:
+    """Enfusion yaw (compass bearing of local +Z) of the direction (dx, dz)."""
+    return math.degrees(math.atan2(dx, dz)) % 360.0
+
+
+def _tangent(line, s: float) -> tuple[float, float]:
+    a = line.interpolate(max(0.0, s - 1.0))
+    b = line.interpolate(min(line.length, s + 1.0))
+    tx, tz = b.x - a.x, b.y - a.y
+    n = math.hypot(tx, tz) or 1.0
+    return tx / n, tz / n
+
+
+def _ground_drop(spot: LandmarkSpot, heights) -> float:
+    """The fall of the built ground under the spot's box (0 without
+    heights)."""
+    if heights is None:
+        return 0.0
+    import numpy as np
+
+    poly = footprint(spot)
+    xs, zs = poly.exterior.coords.xy
+    xs = np.append(np.asarray(xs), poly.centroid.x)
+    zs = np.append(np.asarray(zs), poly.centroid.y)
+    ground = np.asarray(heights.at(xs, zs), dtype=float)
+    ground = ground[np.isfinite(ground)]
+    return float(ground.max() - ground.min()) if ground.size else 0.0
+
+
+class _Taken:
+    """What a roadside object keeps off: the given ground and every road's
+    built carriageway. The objects' own footprints are grown by
+    LANDMARK_CLEARANCE_M when they are tested, so that is the gap kept."""
+
+    def __init__(self, ground: list, roads: list[StopRoad]):
+        from shapely.strtree import STRtree
+
+        self.geoms = [g for g in ground if g is not None and not g.is_empty]
+        self.geoms += [r.line.buffer(r.half) for r in roads]
+        self.tree = STRtree(self.geoms) if self.geoms else None
+
+    def hits(self, shape) -> bool:
+        return self.tree is not None and bool(len(self.tree.query(shape, predicate="intersects")))
+
+    def add(self, shape) -> None:
+        from shapely.strtree import STRtree
+
+        self.geoms.append(shape)
+        self.tree = STRtree(self.geoms)
+
+
+def place_by_roads(
+    spots: list[LandmarkSpot], roads: list[StopRoad], ground: list, heights,
+    stats: dict, notes: Optional[dict] = None,
+) -> list[LandmarkSpot]:
+    """The #567 roadside rules, and the keep-off for every new kind.
+
+    * A bus stop belongs to the nearest road that carries buses within
+      BUS_STOP_ROAD_REACH_M, on the node's side (the right of the way when
+      the node is on the centre line). Its shed stands BUS_SHED_EDGE_GAP_M
+      outside the built edge, its +Z towards the road; with it, or alone,
+      the sign BUS_SIGN_EDGE_GAP_M outside the edge. A shed that would
+      reach taken ground or stand on a fall of the ground larger than
+      BUS_SHED_MAX_DROP_M gives way to the sign; a sign with no room, to
+      nothing.
+    * A cross turns its +Z to the nearest road within
+      LANDMARK_FACE_ROAD_REACH_M.
+    * Every new kind is left out when its footprint, grown by
+      LANDMARK_CLEARANCE_M, reaches ``ground`` (buildings' boxes, water and
+      what is already placed, without the trees' road verges) or a road as
+      built.
+
+    ``stats`` counts what was left out, and why (the setup guide prints it
+    as such); ``notes`` counts what was done: sheds and signs placed, crosses
+    turned to a road.
+
+    Other kinds pass through untouched."""
+    from shapely.geometry import Point
+    from shapely.strtree import STRtree
+
+    from config.landmarks import LANDMARK_ROADSIDE_KINDS
+
+    notes = {} if notes is None else notes
+
+    def count(key: str) -> None:
+        stats[key] = stats.get(key, 0) + 1
+
+    mine = [s for s in spots if s.kind in LANDMARK_ROADSIDE_KINDS]
+    if not mine:
+        return list(spots)
+    out = [s for s in spots if s.kind not in LANDMARK_ROADSIDE_KINDS]
+    roads = [r for r in roads if r.line is not None and not r.line.is_empty and r.line.length > 0]
+    taken = _Taken(ground, roads)
+    bus = [r for r in roads if r.highway not in BUS_STOP_NO_ROAD and not r.tunnel]
+    bus_tree = STRtree([r.line for r in bus]) if bus else None
+    road_tree = STRtree([r.line for r in roads]) if roads else None
+
+    def fits(spot: LandmarkSpot) -> bool:
+        return not taken.hits(footprint(spot, LANDMARK_CLEARANCE_M))
+
+    def keep(spot: LandmarkSpot) -> None:
+        taken.add(footprint(spot))
+        out.append(spot)
+
+    for spot in mine:
+        if spot.kind == "bus_stop":
+            placed = _place_stop(spot, bus, bus_tree, fits, heights, stats, notes)
+            for s in placed:
+                keep(s)
+            continue
+        if spot.kind == "cross" and road_tree is not None:
+            p = Point(spot.x, spot.z)
+            road = roads[int(road_tree.nearest(p))]
+            if road.line.distance(p) <= LANDMARK_FACE_ROAD_REACH_M:
+                foot = road.line.interpolate(road.line.project(p))
+                if math.hypot(foot.x - spot.x, foot.y - spot.z) > 1e-6:
+                    spot.yaw = _bearing(foot.x - spot.x, foot.y - spot.z)
+                    notes["cross_facing_road"] = notes.get("cross_facing_road", 0) + 1
+        if fits(spot):
+            keep(spot)
+        else:
+            count("on_taken_ground")
+    return out
+
+
+def _place_stop(spot: LandmarkSpot, roads: list[StopRoad], tree, fits, heights,
+                stats: dict, notes: dict) -> list[LandmarkSpot]:
+    """The shed and sign (or the sign alone, or nothing) of one stop."""
+    from shapely.geometry import Point
+
+    def count(key: str) -> None:
+        stats[key] = stats.get(key, 0) + 1
+
+    if tree is None:
+        count("bus_stop_no_road")
+        return []
+    p = Point(spot.x, spot.z)
+    road = roads[int(tree.nearest(p))]
+    if road.line.distance(p) > BUS_STOP_ROAD_REACH_M:
+        count("bus_stop_no_road")
+        return []
+    if road.bridge:
+        count("bus_stop_on_bridge")
+        return []
+    line = road.line
+    s = line.project(p)
+    tx, tz = _tangent(line, s)
+    foot = line.interpolate(s)
+    cross = tx * (spot.z - foot.y) - tz * (spot.x - foot.x)
+    # Left of the way's direction is +1; on the line, the right.
+    side = 1 if cross > 0 else -1
+    if abs(cross) < BUS_STOP_ON_LINE_M:
+        side = -1
+    nx, nz = -tz * side, tx * side           # outwards, away from the road
+
+    def at(station: float, out_m: float, prefab: str, kind_yaw: float) -> LandmarkSpot:
+        t = min(max(station, 0.0), line.length)
+        fx, fz = _tangent(line, t)
+        f = line.interpolate(t)
+        ox, oz = -fz * side, fx * side
+        x, z = f.x + ox * out_m, f.y + oz * out_m
+        return LandmarkSpot(
+            kind="bus_stop", prefab=prefab, osm_id=spot.osm_id, osm_type=spot.osm_type,
+            x=x, z=z, yaw=(_bearing(-ox, -oz) + kind_yaw) % 360.0, name=spot.name,
+            shelter=prefab in BUS_SHEDS)
+
+    from config.landmarks import BUS_SHED_YAW_FROM_ROAD_DEG, BUS_SIGN_YAW_FROM_ROAD_DEG
+
+    placed: list[LandmarkSpot] = []
+    if spot.shelter:
+        shed_p = LANDMARK_PREFABS[spot.prefab]
+        # Its +Z faces the road, so the box's +Z face is the one nearest the
+        # road: that face stands BUS_SHED_EDGE_GAP_M outside the built edge.
+        out = road.half + BUS_SHED_EDGE_GAP_M + shed_p.centre_z + shed_p.size_z / 2.0
+        shed = at(s, out, spot.prefab, BUS_SHED_YAW_FROM_ROAD_DEG)
+        if not fits(shed):
+            count("bus_shed_no_room")
+        elif _ground_drop(shed, heights) > BUS_SHED_MAX_DROP_M:
+            count("bus_shed_on_slope")
+        else:
+            placed.append(shed)
+            notes["bus_shed"] = notes.get("bus_shed", 0) + 1
+    if placed and not BUS_SIGN_WITH_SHED:
+        return placed
+    sign_out = road.half + BUS_SIGN_EDGE_GAP_M
+    # Ahead of the shed in the direction of travel on its side: along the
+    # way on the right (side -1), against it on the left.
+    ahead = -side
+    stations = [s + ahead * BUS_SIGN_ALONG_M, s - ahead * BUS_SIGN_ALONG_M] if placed else [s]
+    for station in stations:
+        sign = at(station, sign_out, BUS_SIGN, BUS_SIGN_YAW_FROM_ROAD_DEG)
+        if placed and footprint(sign).intersects(footprint(placed[0], LANDMARK_CLEARANCE_M)):
+            continue
+        if fits(sign):
+            placed.append(sign)
+            notes["bus_sign"] = notes.get("bus_sign", 0) + 1
+            break
+    else:
+        if not placed:
+            count("bus_stop_no_room")
+    return placed

@@ -723,6 +723,28 @@ def _write_osm_geojson(osm_data: dict, output_dir: Path) -> None:
             json.dump(data, f)
 
 
+def claim_landmark_buildings(osm_data: dict, job=None) -> None:
+    """#567: drop the building outline that is a water tower, lighthouse,
+    chimney, silo or tank (services.landmarks.claim_buildings). Never fails
+    the job: on an error the buildings stay as they were."""
+    if not (osm_data.get("landmarks") or {}).get("features"):
+        return
+    from services.landmarks import claim_buildings
+
+    try:
+        buildings, stats = claim_buildings(osm_data.get("landmarks"), osm_data.get("buildings"))
+    except Exception:  # noqa: BLE001 - a map with an extra house is still a map
+        logger.warning("Landmark buildings were not matched", exc_info=True)
+        return
+    if buildings is not None:
+        osm_data["buildings"] = buildings
+    if job is not None and (stats["claimed"] or stats["inside_building"]):
+        job.add_log(
+            f"Landmarks: {stats['claimed']} building outline(s) are a tower, silo or tank "
+            f"and get that prefab; {stats['inside_building']} stand in a larger building "
+            "and are left out")
+
+
 def landmarks_block(job, enfusion_gen) -> dict:
     """The ``landmarks`` block of the metadata (#390): runway and taxiway
     ways built (and left out), and the masts, towers and boulders placed by
@@ -743,7 +765,7 @@ def landmarks_log(block: dict) -> Optional[str]:
     detail = ", ".join(f"{name}: {n}" for name, n in sorted(placed.items()))
     left = sum((block.get("left_out") or {}).values())
     return (
-        f"Masts, towers and boulders: {total} placed ({detail})"
+        f"Masts, towers, bus stops and other landmarks: {total} placed ({detail})"
         + (f"; {left} left out" if left else "")
     )
 
@@ -2562,6 +2584,10 @@ async def _run_pipeline(job: MapGenerationJob):
         # reads them (the bed, the masks, the splines).
         from services.aeroways import merge_aeroways_into_roads
         merge_aeroways_into_roads(osm_data, job)
+        # #567: a water tower, silo or tank mapped as a building too is the
+        # object, not a house: its building is dropped before the prefabs
+        # are chosen.
+        claim_landmark_buildings(osm_data, job)
 
         job.progress = 40
         feature_counts = {k: len(v.get("features", [])) for k, v in osm_data.items()}

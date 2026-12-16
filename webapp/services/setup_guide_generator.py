@@ -1854,11 +1854,21 @@ with one of Bohemia's `PG_PowerLine_*` generators
                 f"* `landmarks.layer` holds {detail}: masts and communication towers by "
                 "their mapped height, and boulders (`natural=stone`). They keep off "
                 "buildings, roads and water, and the trees keep off them.")
+            lines.append(
+                "* Bus stops (`highway=bus_stop`) are a `BusShed_E_01` beside the road, "
+                "its open side to the road, with a `SignBusStop_01`, or the sign alone "
+                "(`shelter=no`, no room, or a ditch). Water towers, lighthouses and "
+                "chimneys are chosen by their mapped `height`, silos and tanks by the size "
+                "of their outline; one mapped as a building is that prefab, not a house. "
+                "Wayside crosses and shrines face the nearest road; wells "
+                "(`man_made=water_well`) stand where mapped. A lighthouse in the water and "
+                "a chimney inside a larger building are left out.")
         left = block.get("left_out") or {}
         if left:
             lines.append("* Left out: " + ", ".join(
                 f"{n} ({why.replace('_', ' ')})" for why, n in sorted(left.items())) + ".")
-        return "\n### Step 5.1e: Airfields, masts and boulders (base game)\n\n" + "\n".join(lines) + "\n"
+        return ("\n### Step 5.1e: Airfields, masts, bus stops and other landmarks (base game)\n\n"
+                + "\n".join(lines) + "\n")
 
     def _place_names_section(self) -> str:
         """#490: the place names on the in-game map. Empty when none."""

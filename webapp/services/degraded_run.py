@@ -121,8 +121,9 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "to try again.",
     ),
     "landmarks_unavailable": (
-        "Masts, towers and boulders could not be downloaded — regenerate",
-        "The OpenStreetMap query for masts, towers and boulders failed, so "
+        "Masts, towers, bus stops and other landmarks could not be downloaded — regenerate",
+        "The OpenStreetMap query for masts, towers, boulders, bus stops, water "
+        "towers, lighthouses, chimneys, silos, crosses and wells failed, so "
         "none were placed. Regenerate to try again.",
     ),
     "places_unavailable": (
