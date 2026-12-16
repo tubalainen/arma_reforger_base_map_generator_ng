@@ -604,26 +604,20 @@ def _hangar_row_entries(entry: dict, hangar: str) -> list[dict]:
 def _terrace_row_entries(entry: dict, n: int) -> list[dict]:
     """#564: a terrace box filled with ``n`` houses wall to wall along its
     long side (config.buildings.terrace_row_units), one entry per house.
-    Each house is exactly one prefab width (its party walls touch its
-    neighbours'), the row is centred on the box, and the houses alternate
+    Each house is one prefab width along the row (TERRACE_ROW_PITCH_M: its
+    party walls meet its neighbours'), the row is centred on the box, and the houses alternate
     between the row's two colour variants (``terrace_row_prefab``). Each
     entry has its own centre, the outline of its share and a box of its
     share, so the pads, the yards and the overlap pass see one house each.
     """
     import math
 
-    from config.buildings import (
-        BUILDING_PREFAB_FOOTPRINT_M,
-        TERRACE_ROW_PREFABS,
-        terrace_row_prefab,
-        terrace_row_yaw,
-    )
+    from config.buildings import terrace_row_prefab, terrace_row_width_m, terrace_row_yaw
 
     box_long, box_short = entry["footprint_box_m"]
     bearing = float(entry["footprint_bearing_deg"])
     yaw = terrace_row_yaw(bearing)
-    width, depth = BUILDING_PREFAB_FOOTPRINT_M[TERRACE_ROW_PREFABS[0]]
-    step = width                               # party walls touch
+    step = terrace_row_width_m()               # party walls touch
     lon0, lat0 = entry["center"]
     m_lon = 111320.0 * math.cos(math.radians(lat0))
     m_lat = 110540.0

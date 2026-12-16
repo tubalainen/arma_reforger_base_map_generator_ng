@@ -1379,18 +1379,28 @@ BUILDING_SKIP_TYPES: frozenset[str] = frozenset({"roof", "carport"})
 TERRACE_ROW_TYPES: frozenset[str] = frozenset({"terrace", "semidetached_house"})
 TERRACE_ROW_MIN_UNITS = 2
 # The row house: House_Town_E_2I01 and its orange variant (12.4 m along the
-# row). Of the five candidates the probe and the pictures looked at, its
-# +-X gables are bare walls (no window or door child within 1.5 m of either),
-# so two of them wall to wall read as one terrace; its ridge runs along X.
+# row). Of the five candidates (probe children, and pictures of four rows of
+# each on the gate world, output/tmp/564/shots), its +-X gables are bare
+# walls (no window or door child within 1.5 m of either; seen), so two of
+# them wall to wall read as one terrace; its ridge runs along X.
 # House_Town_E_2I02 (18.5 m) is bare at the gables too, but a third wider;
-# 2I03 and House_Prefab_2I01 have gable windows, and House_Prefab_2I01 a
-# lower wing on +X; House_Prefab_2I02t is bare but has no colour variant.
+# 2I03 and House_Prefab_2I01 have gable windows (seen), House_Prefab_2I01 an
+# outside stair and a lower wing on +X; House_Prefab_2I02t (10.0 m) is bare
+# and looks most like a Swedish radhus, but has no colour variant.
 TERRACE_ROW_PREFABS: tuple[str, str] = (_TOWN_HOUSE, _TOWN_HOUSE_ORANGE)
+# The distance between two houses' centres. At the box width (12.36 m
+# measured, 12.4 catalogued) the pictures show a strip of sky between two
+# roofs: the gable walls stand a few centimetres inside the box. 12.25 m sets
+# the gables into each other; the two boxes then share 0.15 x 16.8 m, 1.2 %
+# of either, under BUILDING_OVERLAP_MAX_SHARE, so the overlap pass keeps
+# every house. Not photographed again at this pitch.
+TERRACE_ROW_PITCH_M = 12.25
 
 
 def terrace_row_width_m() -> float:
-    """One row house's width along the row (its local X): the pitch."""
-    return BUILDING_PREFAB_FOOTPRINT_M[TERRACE_ROW_PREFABS[0]][0]
+    """One row house's place along the row: TERRACE_ROW_PITCH_M, a little
+    under its measured width along the row (its local X)."""
+    return TERRACE_ROW_PITCH_M
 
 
 def terrace_row_units(building_type: str | None, box_long: float) -> int:
@@ -1500,6 +1510,9 @@ if _missing_categories:  # pragma: no cover - import-time invariant
 del _missing_categories
 
 _check_measured_rows()
+if not (0.9 * BUILDING_PREFAB_FOOTPRINT_M[TERRACE_ROW_PREFABS[0]][0] < TERRACE_ROW_PITCH_M
+        <= BUILDING_PREFAB_FOOTPRINT_M[TERRACE_ROW_PREFABS[0]][0]):  # pragma: no cover
+    raise RuntimeError("config.buildings: TERRACE_ROW_PITCH_M is not a row house's width")
 
 
 def _check_size_classes(pack: str | None = None) -> None:
