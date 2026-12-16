@@ -19,7 +19,9 @@ and stones planted after keep off every object (no planter change).
 
 Heights follow the probe (config.forest_furniture): the deer stand carries
 RELATIVE_Y (coords Y 0 stands it on the ground); every other prefab is
-written at an absolute height.
+written at an absolute height. Every piece stands upright except the loose
+logs beside a timber stack: they lie tilted along the ground, as vanilla's
+do (#535).
 """
 
 from __future__ import annotations
@@ -83,6 +85,7 @@ from config.forest_furniture import (
     TIMBER_STACK_TREE_MARGIN_M,
     FurniturePrefab,
 )
+from services.forest_decor import lay_on_ground
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +127,8 @@ class Placed:
     yaw: float
     group: int = -1            # a timber stack's pieces share one number
     source: str = "rule"       # "rule" or "osm"
+    pitch: float = 0.0         # Enfusion angles x and z; only a loose log
+    roll: float = 0.0          # lies tilted (with the ground, #535)
 
 
 @dataclass
@@ -849,6 +854,18 @@ class _Planner:
             for key, x, z, yaw, ly, prefab in rows:
                 y, rise = ground_y(prefab, self.inp.heights, x, z, yaw)
                 rises.append(float(rise))
+                if key.startswith("WoodLog") and y is not None:
+                    # A loose log lies along the ground, tilted with it, as
+                    # vanilla's do. Upright and lowered to its lowest corner
+                    # (ground_y), a log down a slope sank by its own height
+                    # and the navmesh no longer saw it (#535).
+                    laid = lay_on_ground(x, z, yaw, "z", prefab.min_z, prefab.max_z, 1.0,
+                                         self.inp.heights)
+                    if laid is not None:
+                        objs.append(Placed(key, "timber_stack", x, float(laid.y) + ly, z,
+                                           _wrap(laid.yaw), group=group,
+                                           pitch=float(laid.pitch), roll=float(laid.roll)))
+                        continue
                 objs.append(Placed(key, "timber_stack", x, float(y) + ly, z, _wrap(yaw),
                                    group=group))
             if max(rises) > TIMBER_STACK_MAX_RISE_M:
@@ -982,7 +999,7 @@ def render_layer(plan: FurniturePlan) -> list[str]:
         out.append(
             f'{p.cls} : "{p.reference}" {{\n'
             f" coords {o.x:.3f} {o.y:.3f} {o.z:.3f}\n"
-            f" angles 0 {o.yaw:.2f} 0\n"
+            f" angles {o.pitch:.3f} {o.yaw:.2f} {o.roll:.3f}\n"
             "}"
         )
     return out
