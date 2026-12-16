@@ -436,9 +436,20 @@ def test_new_kinds_keep_off_the_built_road_but_not_its_verge():
     verge = LineString([(0.0, 500.0), (1000.0, 500.0)]).buffer(3.0 + 5.0)
     # The trees' verge is not passed in as ground: only the road as built.
     kept, stats = _place([beside, on])
-    assert kept == [beside] and stats == {"on_taken_ground": 1}
+    assert kept == [beside] and stats == {"on_road": 1}
     kept, _ = _place([well(100, 505.0)], ground=[verge])
     assert kept == []
+
+
+def test_the_left_out_count_names_what_was_reached():
+    def well(x, z, i):
+        return LandmarkSpot(kind="well", prefab="Well_01", osm_id=i, osm_type="node", x=x, z=z, yaw=0.0)
+
+    house, pond = box(95, 595, 105, 605), box(195, 595, 205, 605)
+    kept, stats = _place([well(100, 600, 1), well(200, 600, 2), well(300, 600, 3), well(300.5, 600, 4)],
+                         ground=[("building", house), pond])
+    assert [s.osm_id for s in kept] == [3]
+    assert stats == {"on_building": 1, "on_taken_ground": 1, "on_placed": 1}
 
 
 def test_old_kinds_pass_through():
@@ -540,7 +551,7 @@ def test_layer_leaves_out_by_the_rules(transformer):
     stats = gen.landmark_stats
     assert stats["bus_shed_no_room"] == 1
     assert stats["lighthouse_in_water"] == 1
-    assert stats["on_taken_ground"] == 1          # the well on the road
+    assert stats["on_road"] == 1                  # the well on the road
     assert stats["skipped_inside_building"] == 1
     assert stats["bus_stop_no_road"] == 1
 
@@ -556,3 +567,59 @@ def test_a_map_without_them_is_unchanged(transformer):
     assert "BusShed" not in text and "SignBusStop" not in text
     spots, stats = plan(_fc(mast), transformer, SIZE)
     assert [s.kind for s in spots] == ["tower"] and stats == {}
+
+
+# ---------------------------------------------------------------------------
+# A claimed outline: kept, its smaller prefab, the garden fences off it
+# ---------------------------------------------------------------------------
+
+def test_the_claim_keeps_the_outline():
+    tank = _lm(16.01, 59.005, man_made="storage_tank")
+    claim_buildings(_fc(tank), _fc(_square(16.01, 59.005, 12)))
+    ring = tank["properties"]["claimed_outline"]
+    assert len(ring) == 5 and ring[0] == ring[-1]
+    assert min(x for x, _ in ring) < 16.01 < max(x for x, _ in ring)
+
+
+def test_a_big_tank_with_no_room_is_the_small_one():
+    def tank(i):
+        return LandmarkSpot(kind="storage_tank", prefab="FuelTank_03_grey", osm_id=i,
+                            osm_type="way", x=300, z=700, yaw=0.0)
+
+    shed = box(305, 690, 312, 710)        # 5 m east: room for 5 m, not 16 m
+    notes: dict = {}
+    (kept,), stats = _place([tank(1)], ground=[("building", shed)], notes=notes)
+    assert kept.prefab == "FuelTank_01_grey" and stats == {} and notes == {"smaller_prefab": 1}
+    wall = box(301, 690, 312, 710)
+    kept, stats = _place([tank(2)], ground=[("building", wall)])
+    assert kept == [] and stats == {"on_building": 1}
+
+
+def test_garden_fences_keep_off_a_claimed_outline(tmp_path):
+    import tests.test_forest_planter as T
+    from tests.test_gardens import _houses
+    from services.enfusion_project_generator import EnfusionProjectGenerator
+
+    def plan(name, landmarks=None):
+        gen = EnfusionProjectGenerator(
+            map_name="T", metadata=T._metadata(), road_data={"roads": [T._road()]},
+            transformer=T._Transformer(), elevation_array=T._plane(2049, 2049),
+            forest_features=T._collection(), water_features=T._collection(),
+            building_data={"buildings": _houses(["house"], at=[(1.10, 1.15)])},
+            landmark_features=landmarks,
+        )
+        gen.generate_all(tmp_path / name)
+        return gen._garden_plan
+
+    before = plan("a")
+    assert before is not None and before.edges
+    mid = before.edges[0].line.interpolate(0.5, normalized=True)
+    square = box(mid.x - 3, mid.y - 3, mid.x + 3, mid.y + 3)
+    assert any(e.line.intersects(square) for e in before.edges)
+    ring = [[x / 1000.0, z / 1000.0] for x, z in square.exterior.coords]
+    tank = {"type": "Feature", "geometry": {"type": "Point", "coordinates": [mid.x / 1000.0, mid.y / 1000.0]},
+            "properties": {"osm_id": 5, "osm_type": "node", "man_made": "storage_tank",
+                           "claimed_building_m2": 36.0, "diameter_m": 6.8, "claimed_outline": ring}}
+    after = plan("b", _fc(tank))
+    assert after is not None and after.edges
+    assert not any(e.line.intersects(square.buffer(1.4)) for e in after.edges)

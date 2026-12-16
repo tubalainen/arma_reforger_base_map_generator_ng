@@ -373,6 +373,15 @@ LANDMARK_TANK_BY_DIAMETER_M: tuple[tuple[float, str], ...] = (
     (15.5, "FuelTank_01_grey"),            # 5.2 x 4.6 m, 8.5 m tall
     (float("inf"), "FuelTank_03_grey"),    # 16.0 x 17.5 m, 10.5 m tall
 )
+# A tank or silo with no room for its prefab tries this smaller one before
+# it is left out: its outline was claimed, so leaving it out leaves the
+# ground empty where a building stood.
+LANDMARK_SMALLER: dict[str, str] = {
+    "FuelTank_03_grey": "FuelTank_01_grey",
+    "Silo_02_white": "Silo_01",
+    "Silo_02_blue_red": "Silo_01",
+    "Silo_02_red_yellow": "Silo_01",
+}
 # A tank with no outline.
 LANDMARK_TANK_DEFAULT = "FuelTank_01_grey"
 

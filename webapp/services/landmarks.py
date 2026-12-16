@@ -41,6 +41,7 @@ from config.landmarks import (
     LANDMARK_SILO_02_COLOURS,
     LANDMARK_SILO_BY_DIAMETER_M,
     LANDMARK_SILO_TALL_M,
+    LANDMARK_SMALLER,
     LANDMARK_SPRING_SINK_M,
     LANDMARK_STONES,
     LANDMARK_TANK_BY_DIAMETER_M,
@@ -406,6 +407,13 @@ def claim_buildings(landmarks: Optional[dict], buildings: Optional[dict]) -> tup
             dropped.add(index[k])
             stats["claimed"] += 1
             props["claimed_building_m2"] = round(area, 1)
+            # The outline itself, WGS84: the garden fences keep off it as
+            # off the building it was (EnfusionProjectGenerator).
+            outline = shapes[k]
+            if outline.geom_type == "MultiPolygon":
+                outline = max(outline.geoms, key=lambda g: g.area)
+            if outline.geom_type == "Polygon":
+                props["claimed_outline"] = [[float(x), float(y)] for x, y in outline.exterior.coords]
             if _parse_m(props.get("diameter_m")) is None:
                 props["diameter_m"] = round(2.0 * math.sqrt(area / math.pi), 2)
         else:
@@ -466,23 +474,41 @@ def _ground_drop(spot: LandmarkSpot, heights) -> float:
 class _Taken:
     """What a roadside object keeps off: the given ground and every road's
     built carriageway. The objects' own footprints are grown by
-    LANDMARK_CLEARANCE_M when they are tested, so that is the gap kept."""
+    LANDMARK_CLEARANCE_M when they are tested, so that is the gap kept.
+
+    ``ground`` holds geometries, or ``(label, geometry)`` pairs; a road is
+    labelled "road" and an object added here "placed". ``what`` names what a
+    shape reaches, for the left-out count."""
 
     def __init__(self, ground: list, roads: list[StopRoad]):
         from shapely.strtree import STRtree
 
-        self.geoms = [g for g in ground if g is not None and not g.is_empty]
-        self.geoms += [r.line.buffer(r.half) for r in roads]
+        pairs = [g if isinstance(g, tuple) else ("ground", g) for g in ground]
+        pairs += [("road", r.line.buffer(r.half)) for r in roads]
+        pairs = [(label, g) for label, g in pairs if g is not None and not g.is_empty]
+        self.labels = [label for label, _ in pairs]
+        self.geoms = [g for _, g in pairs]
         self.tree = STRtree(self.geoms) if self.geoms else None
 
+    def what(self, shape) -> Optional[str]:
+        if self.tree is None:
+            return None
+        hit = self.tree.query(shape, predicate="intersects")
+        return self.labels[int(min(hit))] if len(hit) else None
+
     def hits(self, shape) -> bool:
-        return self.tree is not None and bool(len(self.tree.query(shape, predicate="intersects")))
+        return self.what(shape) is not None
 
     def add(self, shape) -> None:
         from shapely.strtree import STRtree
 
+        self.labels.append("placed")
         self.geoms.append(shape)
         self.tree = STRtree(self.geoms)
+
+
+# What a left-out object reached, as the left-out count names it.
+_ON = {"road": "on_road", "building": "on_building", "placed": "on_placed", "water": "in_water"}
 
 
 def place_by_roads(
@@ -562,10 +588,20 @@ def place_by_roads(
                 if math.hypot(foot.x - spot.x, foot.y - spot.z) > 1e-6:
                     spot.yaw = _bearing(foot.x - spot.x, foot.y - spot.z)
                     notes["cross_facing_road"] = notes.get("cross_facing_road", 0) + 1
-        if fits(spot):
+        why = taken.what(footprint(spot, LANDMARK_CLEARANCE_M))
+        smaller = LANDMARK_SMALLER.get(spot.prefab)
+        if why is not None and smaller is not None:
+            # A tank or silo with no room: the smaller one, where it fits.
+            prefab, spot.prefab = spot.prefab, smaller
+            if taken.what(footprint(spot, LANDMARK_CLEARANCE_M)) is None:
+                notes["smaller_prefab"] = notes.get("smaller_prefab", 0) + 1
+                why = None
+            else:
+                spot.prefab = prefab
+        if why is None:
             keep(spot)
         else:
-            count("on_taken_ground")
+            count(_ON.get(why, "on_taken_ground"))
     return out
 
 

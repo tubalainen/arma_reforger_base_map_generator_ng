@@ -2802,6 +2802,14 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
                 yard = yard_of(building)
                 if yard is not None and yard[0] != "lawn":
                     yards.append(box.buffer(yard[1]))
+            # #567: an outline the landmarks claimed (a tank, a silo) is
+            # still no garden's: the fences keep off it as off a building.
+            for feature in (self.landmark_features or {}).get("features", []) or []:
+                ring = (feature.get("properties") or {}).get("claimed_outline")
+                if ring and len(ring) >= 4:
+                    local = _local_line(ring, self.transformer)
+                    if len(local) >= 4:
+                        cut_parts.append(Polygon(local).buffer(1.5))
             self._garden_yards = shapely.union_all(yards) if yards else None
             existing = []
             for collection in (self.barrier_features, self.tree_features):
@@ -3776,10 +3784,15 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         roads = [StopRoad(LineString(coords), half, road.get("highway_type") or "",
                           bool(road.get("is_bridge")), bool(road.get("is_tunnel")))
                  for road, coords, half in self._written_roads()]
-        skip = self._road_ground_ids | self._building_ground_ids
-        ground = [g for g in self._clear_ground if id(g) not in skip]
-        ground += [Polygon(r) for r in self._building_boxes if len(r) >= 3]
-        ground += [footprint(s) for s in placed]
+        # Not the trees' verges and yards, nor the power lines' forest cuts:
+        # what keeps the trees back, not what stands there.
+        skip = (self._road_ground_ids | self._building_ground_ids
+                | self._power_corridor_ids)
+        water_ids = {id(g) for g in self._water_ground} | self._water_layer_ids
+        ground = [("water" if id(g) in water_ids else "ground", g)
+                  for g in self._clear_ground if id(g) not in skip]
+        ground += [("building", Polygon(r)) for r in self._building_boxes if len(r) >= 3]
+        ground += [("placed", footprint(s)) for s in placed]
         # The sea and standing water only: a lighthouse may stand by a ditch.
         beds = self._terrain_mask(self.water_bed_mask, "Water-bed")
         lights = [s for s in roadside if s.kind == "lighthouse"]
