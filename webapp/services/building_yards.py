@@ -30,7 +30,7 @@ from config.buildings import (
     local_to_world,
     select_building_prefab,
 )
-from config.surfaces import LAWN_CATEGORIES, LAWN_REACH_M, YARD_SURFACES
+from config.surfaces import BUILDING_BED_M, LAWN_CATEGORIES, LAWN_REACH_M, YARD_SURFACES
 
 logger = logging.getLogger(__name__)
 
@@ -61,8 +61,8 @@ DWELLING_PREFABS: frozenset[str] = _dwelling_prefabs()
 # (enfusion_project_generator, #308).
 _UNMEASURED_BOX_M = (12.0, 12.0)
 
-# The surfaces a yard can be.
-YARD_KINDS = ("lawn", "asphalt", "dirt")
+# The surfaces a yard can be, and the gravel bed under a building (#549).
+YARD_KINDS = ("lawn", "asphalt", "dirt", "bed")
 
 
 def use_category(building: dict) -> str:
@@ -147,6 +147,11 @@ def yard_features(buildings: Optional[list[dict]], transformer) -> dict[str, dic
     surface (``YARD_KINDS``), in the transformer's projected CRS: the frame
     the surface masks rasterise in (``terrain_bounds_projected``).
 
+    ``bed`` (#549) is the gravel under a building with a lawn or no yard,
+    reaching ``BUILDING_BED_M`` from its walls; the masks start its lawn
+    there. A building with an asphalt or dirt yard has no bed: the yard
+    covers its box already.
+
     Only buildings the layer places: a building without a prefab gets
     nothing. Empty collections without a projected transformer.
     """
@@ -163,14 +168,25 @@ def yard_features(buildings: Optional[list[dict]], transformer) -> dict[str, dic
         if not prefab:
             continue
         yard = yard_of(building)
-        if yard is None:
-            continue
-        surface, reach = yard
         placed = place_building(building, transformer)
         if placed is None:
             continue
         ring = [(x + origin_x, z + origin_z) for x, z in building_box_ring(placed, prefab)]
-        area = Polygon(ring).buffer(reach, quad_segs=4)
+        box = Polygon(ring)
+        if yard is None or yard[0] == "lawn":
+            # Mitred: the bed keeps the box's square corners.
+            bed = box.buffer(BUILDING_BED_M, join_style="mitre")
+            out["bed"]["features"].append({
+                "type": "Feature",
+                "geometry": mapping(bed),
+                "properties": {"surface": "bed", "reach_m": BUILDING_BED_M,
+                               "osm_id": building.get("osm_id")},
+            })
+        if yard is None:
+            continue
+        surface, reach = yard
+        # Its lawn covers the bed too; the masks clear the lawn off the bed.
+        area = box.buffer(reach, quad_segs=4)
         if area.is_empty:
             continue
         out[surface]["features"].append({

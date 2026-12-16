@@ -26,7 +26,7 @@ import shapely  # noqa: E402
 from shapely.geometry import Polygon  # noqa: E402
 
 from config.enfusion import SURFACE_IMPORT_ORDER, SURFACE_MATERIAL_MAP  # noqa: E402
-from config.surfaces import LAWN_REACH_M, YARD_EDGE_M, YARD_SURFACES  # noqa: E402
+from config.surfaces import BUILDING_BED_M, LAWN_REACH_M, YARD_EDGE_M, YARD_SURFACES  # noqa: E402
 from services.building_pads import place_building  # noqa: E402
 from services.building_yards import (  # noqa: E402
     building_box_ring,
@@ -43,6 +43,11 @@ M_PER_DEG_LAT = 110540.0
 M_PER_DEG_LON = 111320.0 * math.cos(math.radians(LAT0))
 CELL = 2.0
 N = 512                               # faces a side: 1024 m
+# #549: the gravel bed reaches BED from the walls. The masks are drawn with
+# every cell an outline touches, so the bed's gravel and the hole it leaves in
+# the lawn reach up to a cell and a half further (a turned box's corners).
+BED = BUILDING_BED_M
+LAWN_FROM = BED + 1.5 * CELL
 
 
 def _ll(x, y):
@@ -270,7 +275,8 @@ class TestYardOf:
 
 def test_presence(scene, bare):
     assert "lawn" not in bare["masks"]
-    assert scene["result"]["yards"] == {"lawn": 5, "asphalt": 1, "dirt": 1}
+    # #549: a bed under the five lawn houses and the two sheds.
+    assert scene["result"]["yards"] == {"lawn": 5, "asphalt": 1, "dirt": 1, "bed": 7}
     assert int((_mask(scene, "lawn") >= 250).sum()) > 400
     # The control keeps forest floor where the forest house's lawn goes.
     near = _distance_to_box(scene, 4) < LAWN_REACH_M[0] - 1.0
@@ -289,11 +295,13 @@ def test_the_lawn_lies_round_the_house_where_it_stands(scene):
     centre_z = (N - rows.mean() - 0.5) * CELL
     local = _local(HOUSE)
     assert abs(centre_x - local[0]) < CELL and abs(centre_z - local[1]) < CELL
-    # And on the footprint itself: the whole house stands on lawn.
+    # And on the footprint itself: the whole house stands on its gravel bed
+    # (#549), with no lawn under it.
     footprint = Polygon([_transformer().wgs84_to_local(*p) for p in _box(*HOUSE, 12.0, 9.0, 30.0)])
     inside = shapely.contains_xy(footprint, _X, _Z)
     assert inside.sum() > 15
-    assert (lawn[inside] >= 250).all()
+    assert (_mask(scene, "gravel")[inside] == 255).all()
+    assert (lawn[inside] == 0).all()
 
 
 def test_the_lawn_reaches_its_own_reach(scene):
@@ -301,14 +309,14 @@ def test_the_lawn_reaches_its_own_reach(scene):
     reach = lawn_reach_m(house)
     dist = _distance_to_box(scene, 1)
     lawn = _mask(scene, "lawn")
-    assert (lawn[dist < reach - CELL] >= 250).all()
+    assert (lawn[(dist > LAWN_FROM) & (dist < reach - CELL)] >= 250).all()
     beyond = (dist > reach + YARD_EDGE_M + CELL) & _within(HOUSE, 80.0)
     assert beyond.sum() > 100 and (lawn[beyond] == 0).all()
 
 
 def test_the_lawn_wins_over_a_forest_mapped_up_to_the_house(scene):
     near = _distance_to_box(scene, 4) < LAWN_REACH_M[0] - 1.0
-    assert (_mask(scene, "lawn")[near] >= 250).all()
+    assert (_mask(scene, "lawn")[near & (_distance_to_box(scene, 4) > LAWN_FROM)] >= 250).all()
     assert (_mask(scene, "forest_floor")[near] == 0).all()
     # Past the lawn the forest is still there.
     far = _distance_to_box(scene, 4) > LAWN_REACH_M[1] + YARD_EDGE_M + CELL
@@ -325,8 +333,10 @@ def test_no_lawn_on_the_water(scene):
     total = sum(_mask(scene, n) for n in scene["masks"])
     assert (total[lake] == 0).all()
     # The dry side of the house has its lawn.
-    dry = (_distance_to_box(scene, 5) < LAWN_REACH_M[0] - 1.0) & ~lake & (_X < local_x0 - 4.0)
-    assert dry.sum() > 20 and (_mask(scene, "lawn")[dry] >= 250).all()
+    dist = _distance_to_box(scene, 5)
+    dry = ((dist > LAWN_FROM) & (dist < lawn_reach_m(_by_id(scene, 5)) - CELL)
+           & ~lake & (_X < local_x0 - 4.0))
+    assert dry.sum() > 5 and (_mask(scene, "lawn")[dry] >= 250).all()
 
 
 def test_a_road_through_a_lawn_keeps_its_surface(scene, bare):
@@ -353,7 +363,10 @@ def test_the_shop_yard_is_asphalt_and_its_road_stays_gravel(scene, bare):
     assert (_mask(scene, "asphalt")[yard & ~gravel & (_mask(bare, "gravel") == 0)] >= 250).all()
     full = _mask(scene, "gravel") == 255
     assert (full & yard).sum() > 0 and (_mask(scene, "asphalt")[full & yard] == 0).all()
-    assert np.array_equal(_mask(scene, "gravel") >= 250, _mask(bare, "gravel") >= 250)
+    # No gravel bed round a building with a paved yard (#549).
+    around = _within(SHOP, 40.0)
+    assert np.array_equal((_mask(scene, "gravel") >= 250) & around,
+                          (_mask(bare, "gravel") >= 250) & around)
     assert (_mask(scene, "asphalt")[dist > 10.0 + YARD_EDGE_M + CELL] == 0).all()
 
 
@@ -369,8 +382,10 @@ def test_a_shed_keeps_the_ground_it_stands_on(scene):
         around = _within(centre, 14.0)
         for name in ("lawn", "asphalt", "dirt"):
             assert (_mask(scene, name)[around] == 0).all(), (centre, name)
-    # The untagged house-sized building has its lawn.
-    assert (_mask(scene, "lawn")[_within(GENERIC_HOUSE, 6.0)] >= 250).all()
+    # The untagged house-sized building has its lawn, round its gravel bed.
+    near = _within(GENERIC_HOUSE, 6.0)
+    assert ((_mask(scene, "lawn") + _mask(scene, "gravel"))[near] >= 250).all()
+    assert (_mask(scene, "lawn")[near & (_distance_to_box(scene, 7) > LAWN_FROM)] >= 250).all()
 
 
 def test_every_land_pixel_sums_to_255(scene):
@@ -378,3 +393,166 @@ def test_every_land_pixel_sums_to_255(scene):
     land = total > 0
     assert land.mean() > 0.9
     assert (total[land] == 255).all()
+
+
+# --- #549: the gravel bed ---------------------------------------------------------
+
+LAWN_HOUSES = (1, 4, 5, 7, 9)
+SHEDS = (6, 8)
+
+
+def test_the_bed_is_the_gravel_with_no_clutter():
+    """Pebbles_01, the one base-game gravel whose .emat names no
+    ClutterConfig; the owner's strip of 0.5-1 m."""
+    assert SURFACE_MATERIAL_MAP["gravel"].endswith("/Pebbles_01.emat")
+    assert 0.5 <= BUILDING_BED_M <= 1.0
+
+
+def test_every_house_and_shed_stands_on_gravel(scene, bare):
+    """Presence: the box and the strip round it are gravel at full weight,
+    where the control has none."""
+    gravel, control = _mask(scene, "gravel"), _mask(bare, "gravel")
+    for osm_id in LAWN_HOUSES + SHEDS:
+        dist = _distance_to_box(scene, osm_id)
+        box, strip = dist == 0.0, (dist > 0.0) & (dist <= BED)
+        assert box.sum() >= 2 and (box | strip).sum() >= 6, osm_id
+        # Dry ground, off the dirt track's paint (a road keeps its surface).
+        dry = (sum(scene["masks"][n] for n in scene["masks"]) > 0) & (_mask(bare, "dirt") == 0)
+        assert (gravel[(box | strip) & dry] == 255).all(), osm_id
+        assert (control[box | strip] == 0).all(), osm_id
+
+
+def test_the_lawn_starts_outside_the_bed(scene):
+    lawn = _mask(scene, "lawn")
+    for osm_id in LAWN_HOUSES:
+        dist = _distance_to_box(scene, osm_id)
+        assert (lawn[dist <= BED] == 0).all(), osm_id
+        assert (lawn[(dist > LAWN_FROM) & (dist < LAWN_REACH_M[0] - CELL)
+                     & (_mask(scene, "dirt") == 0)
+                     & (sum(scene["masks"][n] for n in scene["masks"]) > 0)] >= 250).all(), osm_id
+
+
+def test_the_bed_stops_short_of_the_lawn(scene, bare):
+    """The strip is narrow: past the bed's corners no gravel of its own."""
+    gravel, control = _mask(scene, "gravel"), _mask(bare, "gravel")
+    for osm_id in LAWN_HOUSES + SHEDS:
+        dist = _distance_to_box(scene, osm_id)
+        beyond = (dist > LAWN_FROM) & (dist < 20.0)
+        assert beyond.sum() > 50
+        assert np.array_equal(gravel[beyond], control[beyond]), osm_id
+
+
+def test_a_paved_or_dirt_yard_keeps_its_surface(scene, bare):
+    """#549 leaves the shop's asphalt and the barn's dirt as they were."""
+    for osm_id, name in ((2, "asphalt"), (3, "dirt")):
+        # (Off the gravel road's paint, which keeps its surface.)
+        box = (_distance_to_box(scene, osm_id) == 0.0) & (_mask(bare, "gravel") == 0)
+        assert box.sum() > 20
+        assert (_mask(scene, name)[box] >= 250).all(), osm_id
+        assert (_mask(scene, "gravel")[box] == 0).all(), osm_id
+
+
+def test_the_bed_polygons_hold_the_box():
+    buildings = [b for b in _buildings()["buildings"] if b.get("enfusion_prefab")]
+    tr = _transformer()
+    beds = yard_features(buildings, tr)["bed"]["features"]
+    assert len(beds) == 7
+    ox, oz = tr._origin
+    by_id = {b["osm_id"]: b for b in buildings}
+    for f in beds:
+        building = by_id[f["properties"]["osm_id"]]
+        placed = place_building(building, tr)
+        box = Polygon([(x + ox, z + oz) for x, z in building_box_ring(placed, building["enfusion_prefab"])])
+        bed = shapely.geometry.shape(f["geometry"])
+        assert bed.contains(box)
+        assert bed.area == pytest.approx(
+            box.buffer(BUILDING_BED_M, join_style="mitre").area, rel=1e-6)
+
+
+# --- #549: a bed never costs a road its paint (the block merge) ---------------------
+
+def _block(**surfaces):
+    """One 32 x 32 block of uint8 masks; each value a (max, rows) pair or an
+    array. The grass fills the rest."""
+    out = {}
+    for name, value in surfaces.items():
+        if isinstance(value, np.ndarray):
+            out[name] = value.astype(np.uint8)
+            continue
+        level, rows = value
+        m = np.zeros((32, 32), dtype=np.uint8)
+        m[rows] = level
+        out[name] = m
+    out["grass"] = np.full((32, 32), 255, dtype=np.uint8)
+    return out
+
+
+def _merge(masks, bed):
+    from services.surface_mask_generator import auto_merge_violations, check_block_saturation
+
+    sat = check_block_saturation(masks)
+    assert sat["violations"] == 1                       # presence: over the limit
+    merged = {}
+    auto_merge_violations(masks, default_surface="grass", saturation=sat, merged=merged, bed=bed)
+    return merged
+
+
+BED_ROWS = slice(10, 14)
+
+
+def _bed():
+    bed = np.zeros((32, 32), dtype=bool)
+    bed[BED_ROWS] = True
+    return bed
+
+
+def _crowded(asphalt=40, meadow=200, gravel_off_bed=0):
+    gravel = np.zeros((32, 32), dtype=np.uint8)
+    gravel[BED_ROWS] = 255
+    gravel[30] = gravel_off_bed
+    return _block(asphalt=(asphalt, slice(0, 1)), meadow=(meadow, slice(2, 4)),
+                  crop=(255, slice(4, 7)), pine_floor=(255, slice(7, 9)), gravel=gravel)
+
+
+def test_without_a_bed_the_weakest_road_edge_goes():
+    """The control: the old rule takes the faint asphalt edge."""
+    masks = _crowded()
+    assert _merge(masks, bed=None) == {"asphalt": 1}
+    assert masks["asphalt"].max() == 0
+
+
+def test_a_bed_takes_itself_out_before_a_road_or_a_field():
+    masks = _crowded()
+    assert _merge(masks, bed=_bed()) == {"gravel": 1}
+    assert masks["asphalt"].max() == 40 and masks["crop"].max() == 255
+
+
+def test_a_faint_fringe_goes_before_the_bed():
+    masks = _crowded(meadow=30)
+    assert _merge(masks, bed=_bed()) == {"meadow": 1}
+    assert masks["asphalt"].max() == 40 and masks["gravel"][BED_ROWS].min() == 255
+
+
+def test_a_gravel_road_beside_a_bed_is_never_taken():
+    """The block's gravel is a road as well as a bed: neither goes, nor the
+    asphalt; the weakest land cover does."""
+    masks = _crowded(gravel_off_bed=255)
+    assert _merge(masks, bed=_bed()) == {"meadow": 1}
+    assert masks["asphalt"].max() == 40 and masks["gravel"][30].min() == 255
+
+
+def test_the_mask_step_hands_the_beds_to_the_merge(tmp_path, monkeypatch):
+    """Wiring: with the limit forced down, every merge call gets the beds."""
+    import services.surface_mask_generator as smg
+
+    calls = []
+    real = smg.auto_merge_violations
+
+    def spy(masks, *args, **kwargs):
+        calls.append(kwargs.get("bed"))
+        return real(masks, *args, **kwargs)
+
+    monkeypatch.setattr(smg, "auto_merge_violations", spy)
+    monkeypatch.setattr(smg, "MAX_SURFACES_PER_BLOCK", 2)
+    _run(tmp_path)
+    assert calls and all(b is not None and b.any() for b in calls)

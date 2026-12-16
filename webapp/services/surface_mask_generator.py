@@ -536,6 +536,16 @@ def carriageway_median_cover(
 # drops one of the surfaces beside it instead.
 MERGE_PROTECTED_SURFACES = ("concrete",)
 
+# The surfaces a road paints (#549): in a block that holds a building's
+# gravel bed, the merge never takes one of these out while it can take a
+# surface no road paints, or the bed itself, instead. A bed must never cost
+# a road its paint (coordinator, 2026-12-16).
+ROAD_SURFACES = ("asphalt", "gravel", "dirt")
+# In such a block, before the beds go: a lawn (Grass_01, merged into the
+# base grass) or any surface no stronger than BED_MERGE_FRINGE of 255 there.
+BED_MERGE_CHEAP = ("lawn",)
+BED_MERGE_FRINGE = 64
+
 
 def auto_merge_violations(
     masks: dict[str, np.ndarray],
@@ -544,6 +554,7 @@ def auto_merge_violations(
     default_surface: str = "grass",
     saturation: dict | None = None,
     merged: dict[str, int] | None = None,
+    bed: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
     """
     Auto-merge surfaces in blocks that exceed the 5-surface limit.
@@ -551,6 +562,13 @@ def auto_merge_violations(
     In each violating block, the surface with the lowest maximum coverage
     is merged into the default surface; never one of
     ``MERGE_PROTECTED_SURFACES``.
+
+    ``bed`` (#549) marks the cells of the buildings' gravel beds. In a block
+    with bed cells no road surface (``ROAD_SURFACES``) is taken out while
+    another can be. The weakest of a lawn and the faint fringes goes first
+    (``BED_MERGE_CHEAP``, ``BED_MERGE_FRINGE``); then the gravel when the
+    block's gravel is all bed, which takes the beds out there; then the
+    weakest other surface no road paints.
 
     Args:
         masks: Dict mapping surface name to uint8 mask array.
@@ -585,9 +603,37 @@ def auto_merge_violations(
         min_max_val = 256
         min_surface = None
 
-        for name in detail["surface_names"]:
-            if name == default_surface or name in MERGE_PROTECTED_SURFACES:
-                continue
+        candidates = [
+            n for n in detail["surface_names"]
+            if n != default_surface and n not in MERGE_PROTECTED_SURFACES
+        ]
+        if bed is not None:
+            block_bed = bed[by:by + block_size, bx:bx + block_size]
+            if block_bed.any():
+                spared = [n for n in candidates if n not in ROAD_SURFACES]
+                gravel = masks.get("gravel")
+                bed_only = False
+                if gravel is not None and "gravel" in candidates:
+                    off_bed = gravel[by:by + block_size, bx:bx + block_size][~block_bed]
+                    bed_only = off_bed.size == 0 or int(off_bed.max()) <= threshold
+
+                def _max(name):
+                    if block_max is not None and name in order:
+                        return int(block_max[order[name], detail["block_y"], detail["block_x"]])
+                    return int(masks[name][by:by + block_size, bx:bx + block_size].max())
+
+                # Cheapest first: a lawn (it merges into grass) or a faint
+                # fringe; then the beds themselves; then a land cover that
+                # holds ground in the block. Never a road while one is left.
+                cheap = [n for n in spared if n in BED_MERGE_CHEAP or _max(n) <= BED_MERGE_FRINGE]
+                if cheap:
+                    candidates = cheap
+                elif bed_only:
+                    candidates = ["gravel"]
+                elif spared:
+                    candidates = spared
+
+        for name in candidates:
             if block_max is not None and name in order:
                 max_val = int(
                     block_max[order[name], detail["block_y"], detail["block_x"]]
@@ -1506,6 +1552,13 @@ def generate_surface_masks(
     lawn_float = _yard_float("lawn")
     yard_asphalt_float = _yard_float("asphalt")
     yard_dirt_float = _yard_float("dirt")
+    # #549: the gravel bed under a building and round its walls, full weight
+    # on its cells with no fade: it is a narrow strip by design, and the lawn
+    # starts where it ends.
+    bed_binary = _rasterize_polygons(yards.get("bed"), bounds, w, h)
+    bed_float = bed_binary.astype(np.float32)
+    # The lawn's fade does not reach into the bed it is cut round.
+    lawn_float[bed_binary] = 0.0
 
     # =========================================================================
     # Step 3: Compute soft-edge float masks [0.0, 1.0]
@@ -1711,7 +1764,7 @@ def generate_surface_masks(
         rock_float, forest_float, pine_float, asphalt_float, gravel_float,
         crop_float, dirt_float, sand_float, water_edge_float,
         heath_float, fell_float, meadow_float, wetland_float, row_crop_float,
-        lawn_float, yard_asphalt_float, yard_dirt_float,
+        lawn_float, yard_asphalt_float, yard_dirt_float, bed_float,
     ):
         cover[water_mask_bool] = 0
 
@@ -1724,6 +1777,13 @@ def generate_surface_masks(
     yard_dirt_float *= 1.0 - np.maximum(asphalt_float, gravel_float)
     asphalt_float = np.maximum(asphalt_float, yard_asphalt_float)
     dirt_float = np.maximum(dirt_float, yard_dirt_float)
+    # #549: the gravel bed joins the gravel the same way. An asphalt or dirt
+    # road, or a neighbour's paved or dirt yard, keeps its own ground through
+    # it; over everything else (the lawn, the land cover) it wins as a road
+    # does, below.
+    bed_float *= 1.0 - np.maximum(asphalt_float, dirt_float)
+    gravel_float = np.maximum(gravel_float, bed_float)
+    bed_cells = bed_float > 0.0     # for the block merge (ROAD_SURFACES)
 
     # Roads win their own footprint (#271). Land cover is cleared under a road
     # in proportion to the road's weight there, before the normalisation
@@ -1955,6 +2015,7 @@ def generate_surface_masks(
             default_surface=default_surface,
             saturation=saturation,
             merged=merged_by_surface,
+            bed=bed_cells,
         )
 
     saturation_final = check_block_saturation(mask_arrays)
@@ -2184,7 +2245,7 @@ def generate_surface_masks(
         "crop_stage": crop_stage,
         # #428: how many lawns and yards were painted, by surface.
         "yards": {kind: len((yards.get(kind) or {}).get("features") or [])
-                  for kind in ("lawn", "asphalt", "dirt")},
+                  for kind in ("lawn", "asphalt", "dirt", "bed")},
         "block_saturation": {
             "violations": saturation_final["violations"],
             "total_blocks": saturation_final["total_blocks"],
