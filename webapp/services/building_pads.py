@@ -47,6 +47,7 @@ from config.buildings import (
     BUILDING_PREFAB_RELATIVE_Y,
     building_floor_above_origin_m,
     building_floor_lift_m,
+    building_sink_m,
     building_yaw_deg,
     local_to_world,
     prefab_placement_offset,
@@ -237,10 +238,14 @@ _RISE_EPS_M = 1e-6
 def _seat(prefab: str) -> tuple[Optional[float], float]:
     """``(foundation, floor)`` of a prefab as the layer stands it: both
     measured from where the engine puts its origin, after the floor lift
-    (``building_floor_lift_m``) raised it. ``(None, 0)`` when unmeasured."""
+    (``building_floor_lift_m``) raised it; the floor also after the sink
+    (``building_sink_m``, #541) lowered it. ``(None, 0)`` when unmeasured."""
     foundation = BUILDING_PREFAB_FOUNDATION_M.get(prefab)
     if foundation is None or prefab not in BUILDING_PREFAB_RELATIVE_Y:
         return None, 0.0
+    # Not the sink (#541): the villa set down reaches deeper, but its door
+    # is on one side, and ground falling away there would leave the door up
+    # in the air again. Its pad is judged on its own 0.15 m of foundation.
     return foundation - building_floor_lift_m(prefab), building_floor_above_origin_m(prefab)
 
 
@@ -448,6 +453,7 @@ def level_building_pads(
         "floor_breached": 0,
         "floor_still_breached": 0,
         "floor_made_worse": 0,
+        "floor_buried": 0,
         "max_cut_m": 0.0,
         "max_fill_m": 0.0,
         "median_change_m": 0.0,
@@ -598,7 +604,16 @@ def level_building_pads(
     worse: list[str] = []
     for plan in plans:
         after = _gap(result, plan)
-        if after > 1e-6:
+        # #541: a house set into the ground (building_sink_m) with ground
+        # still in its floor is not seated either; like an open one, it
+        # goes back to the base game.
+        buried = (
+            building_sink_m(plan.placed.prefab or "") > 0.0
+            and _rise(result, plan) > _RISE_EPS_M
+        )
+        if buried:
+            stats["floor_buried"] += 1
+        if after > 1e-6 or buried:
             stats["still_open"] += 1
             if still_open is not None:
                 still_open.append(plan.building)
