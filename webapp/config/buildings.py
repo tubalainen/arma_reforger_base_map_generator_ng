@@ -1137,9 +1137,12 @@ BUILDING_PREFAB_FLOOR_M: dict[str, float] = {
 
 # The ground under a building's box is kept this far below its floor
 # (services.building_pads). Grass rooted under the floor is hidden by the
-# building; terrain that reaches the floor is not. The engine stores heights
-# in steps of up to 3 cm and fills each 2 m cell from its corners, so 0.10 m.
-BUILDING_FLOOR_CLEARANCE_M = 0.10
+# building (ClutterOccluder); terrain that reaches the floor is not.
+# Measured in Workbench on ESOK3's hangars, lifted so the highest ground in
+# the box lay 0.5 m, 0.21 m, 0.09 m, 0.03 m, 0.004 m and -0.005 m under the
+# floor: all six clean, the unlifted one (0.33 m above) shows grass. 0.05 m
+# keeps a margin for the engine's triangles against the bilinear reading.
+BUILDING_FLOOR_CLEARANCE_M = 0.05
 # A floor higher than this above the origin counts as this high: the slack a
 # raised floor would give is not relied on beyond 0.3 m, so a sloping plot
 # under a house on a plinth is still levelled.
@@ -1150,7 +1153,7 @@ def building_floor_lift_m(path: str) -> float:
     """How far a building is set above where the engine would stand it, so
     that a flat plot lies ``BUILDING_FLOOR_CLEARANCE_M`` under its floor
     (issue #540). 0 for a floor that high already; the hangar's floor lies
-    2 cm under its origin and gets 0.12 m. Its foundation hides the step."""
+    2 cm under its origin and gets 0.07 m. Its foundation hides the step."""
     return round(max(0.0, BUILDING_FLOOR_CLEARANCE_M - BUILDING_PREFAB_FLOOR_M[path]), 2)
 
 

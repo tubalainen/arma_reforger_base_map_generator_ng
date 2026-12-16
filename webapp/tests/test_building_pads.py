@@ -167,7 +167,8 @@ def test_flat_ground_is_not_touched():
 
 def test_a_deep_foundation_on_a_gentle_slope_keeps_its_natural_ground():
     """2 % under the village house: ~0.1 m of fall inside the box, 4.37 m of
-    foundation, and the uphill ground stays under its 0.34 m floor (#540).
+    foundation, and the uphill ground stays well under its 0.34 m floor
+    (#540).
     No pad, and the raster comes back identical."""
     ground = _slope(0.02)
     assert _gap_under(ground, VILLAGE_HOUSE, 200.14, 199.84, 0.0) < 0
@@ -995,13 +996,13 @@ def test_every_prefab_with_a_guid_has_a_measured_floor():
 def test_a_floor_at_the_origin_is_lifted_and_a_raised_one_is_not():
     """The Workbench measurement: the hangar's floor lies 2 cm under its
     origin, the village house's 0.34 m over it."""
-    assert config_buildings.building_floor_lift_m(HANGAR) == pytest.approx(0.12)
+    assert config_buildings.building_floor_lift_m(HANGAR) == pytest.approx(0.07)
     assert config_buildings.building_floor_lift_m(VILLAGE_HOUSE) == 0.0
-    assert building_layer_y(HANGAR, 0.0) == pytest.approx(0.12)
+    assert building_layer_y(HANGAR, 0.0) == pytest.approx(0.07)
     assert building_layer_y(HALL, 40.0) == pytest.approx(40.0)   # its floor is 0.10
 
 
-@pytest.mark.parametrize("prefab, per_m", [(HANGAR, 0.01), (HAYLOFT, 0.02), (HOUSE04, 0.03)])
+@pytest.mark.parametrize("prefab, per_m", [(HANGAR, 0.01), (HAYLOFT, 0.02), (HOUSE04, 0.04)])
 def test_ground_rising_into_the_floor_gets_a_pad(prefab, per_m):
     """The owner's ESOK3 hangar: a gentle slope, metres of foundation, so no
     daylight anywhere, but the uphill half of the box lies above the floor.
