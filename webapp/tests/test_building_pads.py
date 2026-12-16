@@ -712,11 +712,12 @@ def test_the_pad_lies_under_the_box_the_layer_text_describes(monkeypatch):
     ground = _slope(0.05, -0.03)
     buildings = []
     for i, path in enumerate(paths):
-        # Eight to a row (#388 brought the measured set to 31, plan 5 C to
-        # 54): every box, turned any way, stays on the 768 m terrain and off
-        # its neighbours (the largest, GarageMilitary_E_01, is 56 m across).
-        x = 60.0 + (i % 8) * 86.0 + 0.5 * i
-        z = 70.0 + (i // 8) * 95.0 + 0.4 * i
+        # Eight to a row (#564 and plan 5 C brought the measured set past 60):
+        # every box, turned any way, stays on the 768 m terrain, and no two
+        # neighbours' boxes (the long cowshed's reaches 37 m from its centre,
+        # GarageMilitary_E_01 is 56 m across) meet.
+        x = 50.0 + (i % 8) * 88.0 + 0.5 * i
+        z = 45.0 + (i // 8) * 80.0 + 0.3 * i
         buildings.append(_building(path, x, z, rotation=(17.0 * i + 5.0) % 180.0,
                                    osm_id=309000 + i))
 

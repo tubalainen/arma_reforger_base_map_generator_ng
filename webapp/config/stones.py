@@ -248,6 +248,10 @@ STONE_LAND_CLASS: dict[str, str] = {
     "military": "none", "park": "none", "garden": "none", "pitch": "none",
     "playground": "none", "golf_course": "none", "cemetery": "none",
     "recreation_ground": "none",
+    # #565: golf course parts (the rough too: no stones on a course), car
+    # parks and running tracks.
+    "golf_fairway": "none", "golf_green": "none", "golf_tee": "none",
+    "golf_rough": "none", "golf_bunker": "none", "parking": "none", "track": "none",
     # Water features that are land cover. An open mire has no stones; a wooded
     # wetland is planted like the forest around it and keeps its forest class.
     "wetland": "open",

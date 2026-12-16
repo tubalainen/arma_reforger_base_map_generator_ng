@@ -57,6 +57,7 @@ from config.enfusion import (
     SURFACE_IMPORT_ORDER,
 )
 from config.lakes import LAKE_SHORE_BLEND_PX
+from config.sites import SITE_TYPES
 from services.crop_stage import staged
 from services.grass_variety import dry_slope_weight, grass_patch_weight
 from services.heightmap_generator import (
@@ -82,6 +83,7 @@ from services.road_processor import (
 )
 from services.utils.parallel import parallel_gaussian_filter, parallel_edt
 from services.airfield_paint import airfield_zone
+from services.sites import site_features_by_surface
 from services.utils.rasterize import (
     rasterize_lines_coverage, rasterize_lines_per_feature_width,
 )
@@ -1230,7 +1232,9 @@ def generate_surface_masks(
     forests = osm_data.get("forests")
 
     def _land_cover_binary(surface: str) -> np.ndarray:
-        types = land_cover_types_for(surface)
+        # #565: the golf course parts, car parks and pitches are painted
+        # below, hard-edged, each after its own tags.
+        types = [t for t in land_cover_types_for(surface) if t not in SITE_TYPES]
         return (
             _rasterize_polygons(_features_of_type(land_use, types), bounds, w, h)
             | _rasterize_polygons(_features_of_type(forests, types), bounds, w, h)
@@ -1255,6 +1259,20 @@ def generate_surface_masks(
     wetland_open_binary = _rasterize_polygons(
         _wetland_polygons(osm_data.get("water"), kept_open_only=True), bounds, w, h,
     )
+    # #565: golf course parts, car parks, pitches and tracks, by the surface
+    # each paints (services.sites.site_surface). Where two overlap (a bunker
+    # in a fairway in the rough) the first in SITE_PAINT_PRIORITY wins.
+    site_binary: dict[str, np.ndarray] = {}
+    site_taken = np.zeros((h, w), dtype=bool)
+    for surface, collection in site_features_by_surface(land_use).items():
+        binary = _rasterize_polygons(collection, bounds, w, h) & ~site_taken
+        site_taken |= binary
+        site_binary[surface] = binary
+    if site_binary:
+        logger.info(
+            "Golf, parking and sports grounds: "
+            + ", ".join(f"{int(b.sum())} px {n}" for n, b in site_binary.items())
+        )
 
     # Forest polygons (all types; heath is taken out below)
     logger.info("Rasterizing forest areas...")
@@ -1277,6 +1295,11 @@ def generate_surface_masks(
         heath_binary | fell_binary | meadow_binary | tall_field_binary | rock_cover_binary
         | sand_cover_binary | wetland_open_binary
     )
+    # #565: a fairway, a green, a car park or a pitch is not forest floor
+    # either. The rough is: it is where a course's trees stand.
+    for surface, binary in site_binary.items():
+        if surface != "fell":
+            not_forest = not_forest | binary
     forest_binary &= ~not_forest
     coniferous_binary &= ~not_forest
     wetland_binary &= ~forest_binary
@@ -1552,6 +1575,23 @@ def generate_surface_masks(
     lawn_float = _yard_float("lawn")
     yard_asphalt_float = _yard_float("asphalt")
     yard_dirt_float = _yard_float("dirt")
+
+    # #565: the sites paint like a yard: full weight on their cells, fading
+    # out over one cell beyond. Lawn joins the lawns round the houses, asphalt
+    # and dirt the yards of their kind, so a road keeps its own surface
+    # through a car park; gravel and sand are added below.
+    def _site_float(surface: str) -> np.ndarray:
+        binary = site_binary.get(surface)
+        if binary is None or not binary.any():
+            return np.zeros((h, w), dtype=np.float32)
+        return road_paint_mask(binary)
+
+    site_gravel_float = _site_float("gravel")
+    site_sand_float = _site_float("sand")
+    if site_binary:
+        lawn_float = np.maximum(lawn_float, _site_float("lawn"))
+        yard_asphalt_float = np.maximum(yard_asphalt_float, _site_float("asphalt"))
+        yard_dirt_float = np.maximum(yard_dirt_float, _site_float("dirt"))
     # #549: the gravel bed under a building and round its walls, full weight
     # on its cells with no fade: it is a narrow strip by design, and the lawn
     # starts where it ends.
@@ -1578,6 +1618,12 @@ def generate_surface_masks(
     # still rock everywhere.
     heath_float = soft_edge_mask(heath_binary, transition_px=cover_transition_px)
     fell_float = soft_edge_mask(fell_binary, transition_px=cover_transition_px)
+    # #565: a golf course's rough is the tall grass, where no forest stands
+    # in it (a wood mapped over the rough keeps its floor and its trees).
+    if "fell" in site_binary:
+        fell_float = np.maximum(
+            fell_float, road_paint_mask(site_binary["fell"] & ~forest_binary),
+        )
     meadow_float = soft_edge_mask(meadow_binary, transition_px=cover_transition_px)
     wetland_float = soft_edge_mask(wetland_binary, transition_px=cover_transition_px)
     # A bog mapped inside a heath, a fell or a meadow is the more specific
@@ -1765,6 +1811,7 @@ def generate_surface_masks(
         crop_float, dirt_float, sand_float, water_edge_float,
         heath_float, fell_float, meadow_float, wetland_float, row_crop_float,
         lawn_float, yard_asphalt_float, yard_dirt_float, bed_float,
+        site_gravel_float, site_sand_float,
     ):
         cover[water_mask_bool] = 0
 
@@ -1784,6 +1831,10 @@ def generate_surface_masks(
     bed_float *= 1.0 - np.maximum(asphalt_float, dirt_float)
     gravel_float = np.maximum(gravel_float, bed_float)
     bed_cells = bed_float > 0.0     # for the block merge (ROAD_SURFACES)
+    # #565: a gravel car park or court the same way, but it is not a bed.
+    if site_gravel_float.any():
+        site_gravel_float *= 1.0 - np.maximum(asphalt_float, dirt_float)
+        gravel_float = np.maximum(gravel_float, site_gravel_float)
 
     # Roads win their own footprint (#271). Land cover is cleared under a road
     # in proportion to the road's weight there, before the normalisation
@@ -1812,6 +1863,19 @@ def generate_surface_masks(
             heath_float, fell_float, meadow_float, wetland_float, row_crop_float,
         ):
             cover *= under_lawn
+
+    # #565: a bunker, or a beach-volleyball court, is sand over everything but
+    # a road: over the fairway round it as much as over the land cover.
+    if site_sand_float.any():
+        site_sand_float *= under_road
+        under_sand = 1.0 - site_sand_float
+        for cover in (
+            rock_float, forest_float, pine_float, crop_float, water_edge_float,
+            heath_float, fell_float, meadow_float, wetland_float, row_crop_float,
+            lawn_float,
+        ):
+            cover *= under_sand
+        sand_float = np.maximum(sand_float, site_sand_float)
 
     # Stack all non-grass masks
     mask_stack = np.stack([

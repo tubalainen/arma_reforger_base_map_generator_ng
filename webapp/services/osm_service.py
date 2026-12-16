@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
 import time
 from datetime import datetime
@@ -45,9 +46,16 @@ from config.power_lines import SUBSTATION_VALUE as POWER_SUBSTATION
 from config.power_lines import TRANSFORMER_VALUE as POWER_TRANSFORMER
 from config.barriers import BARRIER_OPENING_VALUES, BARRIER_WAY_VALUES
 from config.railways import RAILWAY_VALUES
+from config.sites import (
+    AMENITY_AREA_TYPES as _SITE_AMENITY_TYPES,
+    GOLF_AREA_TYPES as _GOLF_AREA_TYPES,
+    GOLF_CARTPATH, GOLF_CARTPATH_HIGHWAY, GOLF_CARTPATH_SURFACE,
+    GOLF_WATER_VALUES, PARKING_NOT_ON_GROUND, SITE_LANDUSE_VALUES, SITE_LEISURE_VALUES,
+)
 from config.military import MILITARY_LANDUSE, MILITARY_POINT_VALUES
 from config.landmarks import (
     AEROWAY_AREA_VALUES, AEROWAY_WAY_VALUES, LANDMARK_AEROWAY_VALUES, LANDMARK_MAN_MADE_VALUES, LANDMARK_NATURAL_VALUES,
+    LANDMARK_BUS_PLATFORM_VALUE, LANDMARK_HIGHWAY_NODE_VALUES, LANDMARK_HISTORIC_VALUES,
 )
 from config.place_names import (
     OSM_LANDUSE_KINDS as _PLACE_LANDUSE_KINDS,
@@ -145,6 +153,8 @@ _AEROWAY_AREA_VALUES = "|".join(AEROWAY_AREA_VALUES)
 _LANDMARK_AEROWAY_VALUES = "|".join(LANDMARK_AEROWAY_VALUES)
 _LANDMARK_MAN_MADE_VALUES = "|".join(LANDMARK_MAN_MADE_VALUES)
 _LANDMARK_NATURAL_VALUES = "|".join(LANDMARK_NATURAL_VALUES)
+_LANDMARK_HISTORIC_VALUES = "|".join(LANDMARK_HISTORIC_VALUES)
+_LANDMARK_HIGHWAY_NODE_VALUES = "|".join(LANDMARK_HIGHWAY_NODE_VALUES)
 # #490: named places. Points for places and peaks; areas (label at the pole
 # of inaccessibility) for islands, lakes, bays, woods and named fields.
 _PLACE_NODE_VALUES = "|".join(_PLACE_KINDS)
@@ -152,6 +162,11 @@ _PLACE_AREA_VALUES = "island|islet|archipelago|locality"
 _PLACE_NATURAL_VALUES = "|".join(_PLACE_NATURAL_KINDS)
 _PLACE_NATURAL_RELATION_VALUES = "water|bay|strait|wood|wetland|peninsula"
 _PLACE_LANDUSE_VALUES = "|".join(_PLACE_LANDUSE_KINDS)
+# #565: golf course parts, car parks, sports pitches and tracks, cemeteries.
+_GOLF_AREA_VALUES = "|".join([*_GOLF_AREA_TYPES, *GOLF_WATER_VALUES])
+_SITE_LEISURE_VALUES = "|".join(SITE_LEISURE_VALUES)
+_SITE_LANDUSE_VALUES = "|".join(SITE_LANDUSE_VALUES)
+_PARKING_NOT_ON_GROUND = "|".join(PARKING_NOT_ON_GROUND)
 # Military areas: the bases (landuse) and the objects placed in them.
 _MILITARY_POINT_VALUES = "|".join(MILITARY_POINT_VALUES)
 
@@ -238,6 +253,11 @@ CATEGORY_SELECTORS: dict[str, list[str]] = {
         # by services.forest_furniture (extra input to its rule).
         'node["amenity"="hunting_stand"];',
         'way["amenity"="hunting_stand"];',
+        # #567: wayside crosses and shrines, and bus stops (nodes only).
+        f'node["historic"~"^({_LANDMARK_HISTORIC_VALUES})$"];',
+        f'way["historic"~"^({_LANDMARK_HISTORIC_VALUES})$"];',
+        f'node["highway"~"^({_LANDMARK_HIGHWAY_NODE_VALUES})$"];',
+        f'node["public_transport"="{LANDMARK_BUS_PLATFORM_VALUE}"]["bus"="yes"];',
     ],
     # #490: named places for the map's labels (services.place_names). Only
     # named elements; the water and wood areas are in the water and forest
@@ -250,6 +270,23 @@ CATEGORY_SELECTORS: dict[str, list[str]] = {
         f'way["natural"~"^({_PLACE_NATURAL_VALUES})$"]["name"];',
         f'relation["natural"~"^({_PLACE_NATURAL_RELATION_VALUES})$"]["name"];',
         f'way["landuse"~"^({_PLACE_LANDUSE_VALUES})$"]["name"];',
+    ],
+    # #565: areas with a surface of their own, fetched in every country
+    # (Lantmäteriet's land cover has none of them) and merged into the land
+    # use by services.sites.merge_sites. Golf water hazards become water and
+    # untagged cart paths gravel paths there.
+    "sites": [
+        f'way["golf"~"^({_GOLF_AREA_VALUES})$"];',
+        f'relation["golf"~"^({_GOLF_AREA_VALUES})$"];',
+        f'way["golf"="{GOLF_CARTPATH}"][!"highway"];',
+        f'way["leisure"~"^({_SITE_LEISURE_VALUES})$"];',
+        f'relation["leisure"~"^({_SITE_LEISURE_VALUES})$"];',
+        f'way["landuse"~"^({_SITE_LANDUSE_VALUES})$"];',
+        f'relation["landuse"~"^({_SITE_LANDUSE_VALUES})$"];',
+        'way["amenity"="grave_yard"];',
+        'relation["amenity"="grave_yard"];',
+        f'way["amenity"="parking"]["parking"!~"^({_PARKING_NOT_ON_GROUND})$"];',
+        f'relation["amenity"="parking"]["parking"!~"^({_PARKING_NOT_ON_GROUND})$"];',
     ],
     # Military areas (plan 5 C): the bases (services.military fences them,
     # gates them and turns their buildings military), and bunkers and
@@ -283,11 +320,26 @@ _AEROWAY_AREA_SET = set(AEROWAY_AREA_VALUES)
 _LANDMARK_AEROWAY_SET = set(LANDMARK_AEROWAY_VALUES)
 _LANDMARK_MAN_MADE_SET = set(LANDMARK_MAN_MADE_VALUES)
 _LANDMARK_NATURAL_SET = set(LANDMARK_NATURAL_VALUES)
+_LANDMARK_HISTORIC_SET = set(LANDMARK_HISTORIC_VALUES)
+_LANDMARK_HIGHWAY_NODE_SET = set(LANDMARK_HIGHWAY_NODE_VALUES)
 _PLACE_NODE_SET = set(_PLACE_KINDS)
 _PLACE_AREA_SET = set(_PLACE_AREA_VALUES.split("|"))
 _PLACE_NATURAL_SET = set(_PLACE_NATURAL_KINDS)
 _PLACE_NATURAL_RELATION_SET = set(_PLACE_NATURAL_RELATION_VALUES.split("|"))
 _PLACE_LANDUSE_SET = set(_PLACE_LANDUSE_KINDS)
+_GOLF_AREA_SET = set(_GOLF_AREA_VALUES.split("|"))
+_SITE_LEISURE_SET = set(SITE_LEISURE_VALUES)
+_SITE_LANDUSE_SET = set(SITE_LANDUSE_VALUES)
+_PARKING_NOT_ON_GROUND_SET = set(PARKING_NOT_ON_GROUND)
+
+
+def _is_ground_parking(tags: dict) -> bool:
+    """``amenity=parking`` on the ground (not under it, in a building or on
+    a roof): what the ``sites`` selector's ``parking!~`` filter keeps."""
+    return (
+        tags.get("amenity", "") == "parking"
+        and tags.get("parking", "") not in _PARKING_NOT_ON_GROUND_SET
+    )
 _MILITARY_POINT_SET = set(MILITARY_POINT_VALUES)
 
 
@@ -369,11 +421,17 @@ def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
         return elem_type == "way" and tags.get("aeroway", "") in _AEROWAY_SET
 
     if category == "landmarks":
+        if elem_type == "node" and tags.get("highway", "") in _LANDMARK_HIGHWAY_NODE_SET:
+            return True
+        if (elem_type == "node" and tags.get("public_transport", "") == LANDMARK_BUS_PLATFORM_VALUE
+                and tags.get("bus", "") == "yes"):
+            return True
         return elem_type in ("node", "way") and (
             tags.get("man_made", "") in _LANDMARK_MAN_MADE_SET
             or natural in _LANDMARK_NATURAL_SET
             or tags.get("aeroway", "") in _LANDMARK_AEROWAY_SET
             or tags.get("amenity", "") == "hunting_stand"
+            or tags.get("historic", "") in _LANDMARK_HISTORIC_SET
         )
 
     if category == "places":
@@ -389,6 +447,20 @@ def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
             return place in _PLACE_AREA_SET or natural in _PLACE_NATURAL_RELATION_SET
         return False
 
+    if category == "sites":
+        if elem_type not in ("way", "relation"):
+            return False
+        golf = tags.get("golf", "")
+        if golf in _GOLF_AREA_SET:
+            return True
+        if elem_type == "way" and golf == GOLF_CARTPATH and "highway" not in tags:
+            return True
+        return (
+            tags.get("leisure", "") in _SITE_LEISURE_SET
+            or landuse in _SITE_LANDUSE_SET
+            or tags.get("amenity", "") == "grave_yard"
+            or _is_ground_parking(tags)
+        )
     if category == "military":
         if tags.get("military", "") in _MILITARY_POINT_SET:
             return elem_type in ("node", "way", "relation")
@@ -1170,6 +1242,16 @@ _BUILDING_FROM_AMENITY = {
     "hospital": "hospital",
     "townhall": "townhall",
     "fire_station": "fire_station",
+    # #564 (owner, 2026-12-16): police stations and the public services
+    # that had no row; each type has its row in config.buildings.
+    "police": "police",
+    "prison": "prison",
+    "courthouse": "courthouse",
+    "library": "library",
+    "community_centre": "community_centre",
+    "post_office": "post_office",
+    "clinic": "clinic",
+    "doctors": "doctors",
 }
 
 # #413: ``building=yes`` drawn as a sports hall or a swimming bath. A
@@ -1306,6 +1388,40 @@ def _process_building_elements(elements: list, dropped: Optional[list] = None) -
     return features
 
 
+def _area_type(tags: dict, category: str) -> str:
+    """The ``type`` of an area feature.
+
+    #565: outside the forests, a golf course part (``golf=*``) and a car park
+    or grave yard (``amenity=*``) say what the ground is more precisely than
+    the landuse, natural or leisure tag beside them: a bunker is usually
+    drawn ``natural=sand`` + ``golf=bunker``, and is typed ``golf_bunker``.
+    A wood that is also a rough stays a forest.
+    """
+    if category != "forest":
+        golf = tags.get("golf", "")
+        if golf in _GOLF_AREA_TYPES:
+            return _GOLF_AREA_TYPES[golf]
+        amenity = tags.get("amenity", "")
+        if amenity == "grave_yard" or (amenity == "parking" and _is_ground_parking(tags)):
+            return _SITE_AMENITY_TYPES[amenity]
+    return (
+        tags.get("landuse", "")
+        or tags.get("natural", "")
+        or tags.get("leisure", "")
+        or "unknown"
+    )
+
+
+def _area_tags(tags: dict) -> dict:
+    """#565: the tags later work reads off an area (goal posts by sport,
+    the surface of a court or a car park), carried as they are."""
+    return {
+        "golf": tags.get("golf", ""),
+        "sport": tags.get("sport", ""),
+        "surface": tags.get("surface", ""),
+    }
+
+
 def _process_area_elements(
     elements: list, category: str, dropped: Optional[list] = None
 ) -> list:
@@ -1321,12 +1437,7 @@ def _process_area_elements(
 
             close_ring(coords)
 
-            area_type = (
-                tags.get("landuse", "")
-                or tags.get("natural", "")
-                or tags.get("leisure", "")
-                or "unknown"
-            )
+            area_type = _area_type(tags, category)
 
             leaf_type = tags.get("leaf_type", "")
             wood_type = tags.get("wood", "")
@@ -1339,11 +1450,15 @@ def _process_area_elements(
                 },
                 "properties": {
                     "osm_id": elem["id"],
+                    # Way and relation ids are separate number series:
+                    # the site merge tells two areas apart by both.
+                    "osm_type": "way",
                     "category": category,
                     "type": area_type,
                     "leaf_type": leaf_type,
                     "wood_type": wood_type,
                     "name": tags.get("name", ""),
+                    **_area_tags(tags),
                 },
             }
             features.append(feature)
@@ -1354,26 +1469,91 @@ def _process_area_elements(
                 dropped.append((elem["id"], tags.get("name", ""), open_chains))
 
             if polygons:
-                area_type = (
-                    tags.get("landuse", "")
-                    or tags.get("natural", "")
-                    or tags.get("leisure", "")
-                    or "unknown"
-                )
+                area_type = _area_type(tags, category)
 
                 feature = {
                     "type": "Feature",
                     "geometry": make_polygon_or_multi(polygons),
                     "properties": {
                         "osm_id": elem["id"],
+                        "osm_type": "relation",
                         "category": category,
                         "type": area_type,
                         "leaf_type": tags.get("leaf_type", ""),
                         "name": tags.get("name", ""),
+                        **_area_tags(tags),
                     },
                 }
                 features.append(feature)
 
+    return features
+
+
+def _is_closed_way(elem: dict) -> bool:
+    geometry = elem.get("geometry") or []
+    return (
+        len(geometry) >= 4
+        and (geometry[0].get("lon"), geometry[0].get("lat"))
+        == (geometry[-1].get("lon"), geometry[-1].get("lat"))
+    )
+
+
+def _process_site_elements(elements: list, dropped: Optional[list] = None) -> list:
+    """#565: the ``sites`` category. Every feature carries ``site``, what it
+    is to ``services.sites.merge_sites``:
+
+    * ``area``: a land-use area (``_process_area_elements``, category
+      ``land_use``): golf course parts, car parks, pitches, tracks,
+      cemeteries and golf course outlines. A way must be closed; a
+      ``leisure=track`` way only with ``area=yes`` (otherwise it is the line
+      round a field, which OSM draws as a closed way too).
+    * ``water``: a golf water hazard, as a pond.
+    * ``road``: a cart path with no ``highway`` tag, as a gravel path.
+    """
+    features: list = []
+    areas: list = []
+    for elem in elements:
+        tags = elem.get("tags", {}) or {}
+        golf = tags.get("golf", "")
+        kind = elem.get("type")
+        if golf == GOLF_CARTPATH and kind == "way":
+            if "geometry" not in elem or "highway" in tags:
+                continue
+            road_tags = {
+                **tags, "highway": GOLF_CARTPATH_HIGHWAY,
+                "surface": tags.get("surface") or GOLF_CARTPATH_SURFACE,
+            }
+            for road in _process_road_elements([{**elem, "tags": road_tags}]):
+                road["properties"]["golf"] = golf
+                road["properties"]["site"] = "road"
+                road["properties"]["site_kind"] = "golf_cartpath"
+                features.append(road)
+            continue
+        if golf in GOLF_WATER_VALUES:
+            for water in _process_water_elements(
+                [{**elem, "tags": {**tags, "natural": "water", "water": "pond"}}], dropped,
+            ):
+                if (water.get("geometry") or {}).get("type") not in ("Polygon", "MultiPolygon"):
+                    continue
+                water["properties"]["water_type"] = "pond"
+                water["properties"]["golf"] = golf
+                water["properties"]["site"] = "water"
+                water["properties"]["site_kind"] = "golf_water_hazard"
+                features.append(water)
+            continue
+        if kind == "way":
+            if not _is_closed_way(elem):
+                continue
+            if (
+                tags.get("leisure") == "track" and golf not in _GOLF_AREA_TYPES
+                and not tags.get("amenity") and tags.get("area") != "yes"
+            ):
+                continue
+        areas.append(elem)
+    for area in _process_area_elements(areas, "land_use", dropped):
+        area["properties"]["site"] = "area"
+        area["properties"]["site_kind"] = area["properties"]["type"]
+        features.append(area)
     return features
 
 
@@ -1613,13 +1793,23 @@ def _aeroway_area_feature(elem: dict, tags: dict) -> Optional[dict]:
     }
 
 
+def _outline_diameter_m(ring: list) -> float:
+    """The largest extent of a way's outline in metres (#567: a silo's or a
+    tank's size), on a local equirectangular plane."""
+    lat0 = math.radians(sum(c[1] for c in ring) / len(ring))
+    pts = [(c[0] * 111320.0 * math.cos(lat0), c[1] * 110540.0) for c in ring]
+    return max((math.hypot(a[0] - b[0], a[1] - b[1]) for a in pts for b in pts), default=0.0)
+
+
 def _process_landmark_elements(elements: list) -> list:
-    """Masts, towers and boulders (#390) as points; a way is put at the
-    middle of its outline. Which ones are placed, and as what, is
+    """Masts, towers, boulders (#390) and the point objects of #567 as
+    points; a way is put at the middle of its outline, and its largest
+    extent kept as ``diameter_m``. Which ones are placed, and as what, is
     ``services.landmarks``'s business: every tag it reads is kept."""
     features = []
     for elem in elements:
         tags = elem.get("tags", {}) or {}
+        diameter = ""
         if elem.get("type") == "node":
             if "lat" not in elem or "lon" not in elem:
                 continue
@@ -1631,6 +1821,8 @@ def _process_landmark_elements(elements: list) -> list:
             ring = coords[:-1] if len(coords) > 2 and coords[0] == coords[-1] else coords
             lon = sum(c[0] for c in ring) / len(ring)
             lat = sum(c[1] for c in ring) / len(ring)
+            if len(ring) >= 3:
+                diameter = round(_outline_diameter_m(ring), 2)
         else:
             continue
         features.append({
@@ -1648,8 +1840,16 @@ def _process_landmark_elements(elements: list) -> list:
                 "building": tags.get("building", ""),
                 "name": tags.get("name", ""),
                 "amenity": tags.get("amenity", ""),
+                # #567
+                "highway": tags.get("highway", ""),
+                "historic": tags.get("historic", ""),
+                "shelter": tags.get("shelter", ""),
+                "public_transport": tags.get("public_transport", ""),
+                "bus": tags.get("bus", ""),
+                "diameter_m": diameter,
                 "kind": (tags.get("man_made") or tags.get("natural") or tags.get("aeroway")
-                         or tags.get("amenity", "")),
+                         or tags.get("historic") or tags.get("highway")
+                         or tags.get("amenity") or tags.get("public_transport", "")),
             },
         })
     return features
@@ -1845,6 +2045,7 @@ def _processor(category: str, dropped: Optional[list] = None):
         "aeroways": lambda els: _process_aeroway_elements(els),
         "landmarks": lambda els: _process_landmark_elements(els),
         "places": lambda els: _process_place_elements(els),
+        "sites": lambda els: _process_site_elements(els, dropped),
         "military": lambda els: _process_military_elements(els, dropped),
     }[category]
 
@@ -1861,8 +2062,10 @@ _CATEGORY_LOG = {
     "power": ("power", "power line ways", "Power lines", "ways"),
     "barriers": ("type", "fences, walls and guard rails", "Barriers", "features"),
     "aeroways": ("aeroway", "runway and taxiway ways", "Runways and taxiways", "ways"),
-    "landmarks": ("kind", "masts, towers and boulders", "Masts, towers, boulders", "objects"),
+    "landmarks": ("kind", "masts, towers, boulders and other landmarks",
+                  "Masts, towers, bus stops and other landmarks", "objects"),
     "places": ("kind", "named places", "Place names", "names"),
+    "sites": ("site_kind", "golf, parking and sports areas", "Golf, parking, sports grounds", "features"),
     "military": ("kind", "military areas, bunkers and ranges", "Military", "features"),
 }
 

@@ -2520,6 +2520,17 @@ def generate_heightmap(
         )
     del before_bed
 
+    # 5b'. #565: level the ground under sports pitches and tracks. After the
+    # buildings, whose ground (and streets, water, rail beds) it never moves.
+    site_pad_stats: dict | None = None
+    if land_use_features and land_use_features.get("features"):
+        from services.site_pads import level_site_pads_step
+
+        elevation, site_pad_stats = level_site_pads_step(
+            elevation, land_use_features, buildings, transformer, metadata,
+            target_resolution_m, road_features, water_mask_union, street_bed, job,
+        )
+
     # 5c. Re-datum the terrain so the lowest LAND point becomes world Y = 0
     # (issue #165). For a coastal map the lowest land is already ~0 m, so this
     # is a no-op and sea level still lines up with the engine ocean plane. For
@@ -2579,6 +2590,9 @@ def generate_heightmap(
     # #309: how much ground was moved to seat buildings, for the metadata.
     if pad_stats is not None:
         height_info["building_pads"] = pad_stats
+    # #565: and to level the pitches. Absent on a map without one.
+    if site_pad_stats is not None:
+        height_info["site_pads"] = site_pad_stats
     # #317: how much ground the road bed moved.
     if bed_stats is not None:
         height_info["road_bed"] = bed_stats
