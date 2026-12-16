@@ -208,23 +208,23 @@ def test_one_type_table_and_every_category_in_it_has_a_prefab():
         encoding="utf-8")
 
 
-# --- the church and the shop (owner's decision 2026-12-12) ------------------
+# --- the shop (owner's decision 2026-12-12) ----------------------------------
+# The church was in this rule too until #564 gave it its own ladder (chapel,
+# small church, large church): test_building_types_564.py.
 
 @pytest.mark.parametrize("btype, prefab", [
-    ("church", "ChurchSmall_E_01"),
-    ("chapel", "ChurchSmall_E_01"),
     ("commercial", "ShopModern_E_01"),
     ("retail", "ShopModern_E_01"),
     ("office", "ShopModern_E_01"),
 ])
-def test_small_church_and_shop_get_the_ladder_normal_ones_keep_their_prefab(btype, prefab):
+def test_small_shop_gets_the_ladder_normal_ones_keep_their_prefab(btype, prefab):
     category = B.BUILDING_TYPE_CATEGORY[btype]
     width, depth = B.BUILDING_PREFAB_FOOTPRINT_M[B.KNOWN_BUILDING_PREFABS[category]]
     # Presence first: at its own prefab's size the tag's prefab is kept.
     [normal] = _extract(_feature(btype, _ring(0, 0, width, depth)))
     assert normal["prefab_category"] == category
     assert _model(normal["enfusion_prefab"]) == prefab
-    # A 6 x 7 m chapel or kiosk is sized like building=yes.
+    # A 6 x 7 m kiosk is sized like building=yes.
     [small] = _extract(_feature(btype, _ring(0, 0, 6, 7)))
     assert small["prefab_category"] == "Building_Generic"
     assert _model(small["enfusion_prefab"]) == "House_Village_E_1I01"
@@ -255,10 +255,19 @@ class TestRealChurchesAndShopsUppsala:
         checked = 0
         for b in placed:
             category = B.BUILDING_TYPE_CATEGORY.get(b["building_type"])
-            if category not in ("Building_Church", "Building_Commercial"):
+            if category == "Building_Church":
+                # #564: a church of any size stays a church (its own ladder).
+                assert b["prefab_category"] == category, b
+                checked += 1
+                continue
+            if category != "Building_Commercial":
                 continue
             w, d = B.BUILDING_PREFAB_FOOTPRINT_M[B.KNOWN_BUILDING_PREFABS[category]]
             small = 0 < b["footprint_bbox_m2"] < 0.5 * w * d
-            assert b["prefab_category"] == ("Building_Generic" if small else category), b
+            # #564 (owner 2026-12-16): a shop over twice the box is a hall.
+            large = (b["building_type"] in B.LARGE_SHOP_TYPES
+                     and b["footprint_bbox_m2"] > 2.0 * w * d)
+            expected = "Building_Generic" if small else "Building_Hall" if large else category
+            assert b["prefab_category"] == expected, b
             checked += 1
         assert checked >= 3
