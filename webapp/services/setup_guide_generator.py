@@ -115,6 +115,26 @@ def building_size_class_cell(category: str, pack: str | None = None) -> str:
     return ", ".join(parts)
 
 
+# #565: what the golf courses, car parks and sports grounds add to each
+# surface, appended to the guide's import checks and its file table.
+SITE_GUIDE_VERIFICATION: dict[str, str] = {
+    "asphalt": "; so should car parks, hard courts and running tracks",
+    "gravel": "; so should gravel car parks and courts, and golf cart paths",
+    "dirt": "; so should clay courts and horse tracks",
+    "sand": "; golf bunkers and beach-volleyball courts are sand too",
+    "fell": "; so should a golf course's rough",
+    "lawn": "; golf fairways, greens and tees and grass sports pitches are lawn too, and their ground is level",
+}
+SITE_GUIDE_MASKS: dict[str, str] = {
+    "asphalt": ", car parks, hard courts",
+    "gravel": ", gravel car parks, golf cart paths",
+    "dirt": ", clay courts",
+    "sand": ", golf bunkers",
+    "fell": ", golf rough",
+    "lawn": ", golf fairways, greens and tees, grass pitches",
+}
+
+
 class SetupGuideGenerator:
     """
     Generates a comprehensive, context-aware SETUP_GUIDE.md.
@@ -1003,6 +1023,9 @@ Import masks in this specific order (most specific surfaces first).
             "crop": "About seven in ten cereal, oilseed and pulse fields should show standing wheat (the first field texture), stopping short of forests (4 m) and roads (past the road bed and ditch, then 2 m) with a strip of grass between",
             "row_crop": "Potato, beet, vegetable, orchard and energy-wood fields, and the other three in ten grain fields (harvested), should show stubble (the second field texture), with the same grass strip as the crop fields",
         }
+        # #565: golf courses, car parks and sports grounds paint these too.
+        for surface_name, more in SITE_GUIDE_VERIFICATION.items():
+            verification_text[surface_name] += more
 
         for i, surface_name in enumerate(present_ordered, 1):
             material = SURFACE_MATERIAL_MAP.get(surface_name, "Unknown.emat")
@@ -2870,6 +2893,9 @@ about 12 s. The number of insects did not change, only which kind appears where.
             "crop": "Surface mask: crop fields (Crop_Field_01)",
             "row_crop": "Surface mask: row crops, vegetables, orchards (Crop_Field_02)",
         }
+        # #565
+        for surface_name, more in SITE_GUIDE_MASKS.items():
+            descriptions[surface_name] += more
         rows = []
         for name in SURFACE_IMPORT_ORDER:
             if name in self.surfaces_present:

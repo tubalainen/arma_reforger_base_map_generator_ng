@@ -701,9 +701,12 @@ async def step_fetch_osm(
 ) -> dict:
     """Step 3 (fallback): Fetch all features from OSM and save raw GeoJSON."""
     from services.osm_service import fetch_all_features
+    from services.sites import merge_sites
 
+    # #565: golf course parts, car parks and pitches join the land use (and
+    # water hazards the water, cart paths the roads) as soon as they arrive.
     osm_data = _drop_empty_landmarks(_drop_empty_barriers(_drop_empty_power(_drop_empty_railways(
-        await fetch_all_features(bbox, job, country)
+        merge_sites(await fetch_all_features(bbox, job, country))
     ))))
 
     # Tens of MB of GeoJSON on a large map: written off the event loop (#418).
@@ -1167,7 +1170,7 @@ async def _fetch_features_sweden(
     # everywhere too.
     osm_task = fetch_categories(
         bbox, ["roads", "buildings", "trees", "railways", "power", "barriers", "aeroways",
-               "landmarks", "places"],
+               "landmarks", "places", "sites"],
         job, overpass_endpoints,
     )
 
@@ -1189,7 +1192,7 @@ async def _fetch_features_sweden(
         from services.osm_service import note_unfetched
         note_unfetched(job, "roads")
         for _category in ("trees", "railways", "power", "barriers", "aeroways", "landmarks",
-                          "places"):
+                          "places", "sites"):
             mark_category_unavailable(job, _category)
             note_unfetched(job, _category)
         osm_features = {}
@@ -1289,6 +1292,18 @@ async def _fetch_features_sweden(
             # If Hydrografi already gave us water, note the supplement.
             if sources["water"] == "Lantmäteriet Hydrografi":
                 sources["water"] = "Lantmäteriet Hydrografi + Marktäcke"
+
+    # --- Golf course parts, car parks, pitches (#565): OSM everywhere, merged
+    # into the land use (Marktäcke has none of them), water and roads ---
+    osm_sites = osm_features.get("sites")
+    if osm_sites and osm_sites.get("features"):
+        from services.sites import merge_sites
+
+        before = len(result["land_use"].get("features") or [])
+        result["sites"] = osm_sites
+        merge_sites(result)
+        if len(result["land_use"].get("features") or []) > before and "OpenStreetMap" not in sources["land_use"]:
+            sources["land_use"] += f" + {osm_label} (golf, parking, sports grounds)"
 
     # Save GeoJSON files (same naming as OSM path for downstream compatibility),
     # off the event loop (#418).
@@ -2065,6 +2080,9 @@ def build_metadata(
             # #309: how many buildings had the ground levelled under them,
             # and by how much. None when the step did not run.
             "building_pads": heightmap_result.get("building_pads"),
+            # #565: the pitches and tracks levelled. Absent without one.
+            **({"site_pads": heightmap_result["site_pads"]}
+               if heightmap_result.get("site_pads") else {}),
             # #317: how much ground the road bed moved. None without a bed.
             "road_bed": heightmap_result.get("road_bed"),
             # #324: False when the user switched road levelling off, which

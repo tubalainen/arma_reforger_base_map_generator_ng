@@ -372,6 +372,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         # None. No tree stands on one.
         self.apron_features = apron_features
         self._aprons_kept = False
+        self._sites_kept = False
         # #355 step 2: lay Rail Enfusion Redux track on the main lines, with
         # the level crossings (``[lon, lat]``) the road network shares.
         self.rail_track = bool(rail_track)
@@ -743,8 +744,34 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting):
         except Exception:  # noqa: BLE001 - the trees are planted all the same
             logger.warning("Could not keep the trees off the railways", exc_info=True)
 
+    def _keep_clear_sites(self) -> None:
+        """#565: trees and stones keep off a golf course's fairways, greens,
+        tees and bunkers, car parks and sports grounds (not the rough), by
+        the road clearance."""
+        if self._sites_kept:
+            return
+        self._sites_kept = True
+        if self.transformer is None:
+            return
+        from config.sites import SITE_KEEP_CLEAR_SURFACES
+        from services.sites import site_features_by_surface
+
+        for surface, collection in site_features_by_surface(self.land_use_features).items():
+            if surface not in SITE_KEEP_CLEAR_SURFACES:
+                continue
+            for feature in collection["features"]:
+                try:
+                    from shapely.geometry import shape
+
+                    local = self._local_polygon(shape(feature["geometry"]))
+                    if local is not None and not local.is_empty:
+                        self._keep_clear(local.buffer(TREE_ROAD_CLEARANCE_M))
+                except Exception:  # noqa: BLE001 - one bad outline must not cost the forests
+                    logger.warning("Could not keep the trees off a sports ground", exc_info=True)
+
     def _keep_clear_aprons(self) -> None:
         """Trees keep off the paved aprons (#425), by the road clearance."""
+        self._keep_clear_sites()
         if self._aprons_kept:
             return
         self._aprons_kept = True
