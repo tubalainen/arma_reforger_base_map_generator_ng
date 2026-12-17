@@ -312,9 +312,15 @@ def delineators_log(block: dict) -> Optional[tuple[str, str]]:
     stats = block.get("stats") or {}
     km = stats.get("lined_m", 0) / 1000
     per_km = block["posts"] / km if km else 0.0
+    by = stats.get("skipped_by") or {}
+    numbered = stats.get("by_number", 0)
+    why = ", ".join(f"{k} {v}" for k, v in sorted(by.items(), key=lambda kv: -kv[1]))
     return (f"Edge posts: {block['posts']} white post(s) along {stats.get('roads', 0)} "
-            f"motorway/trunk/primary way(s) ({km:.1f} km, {per_km:.0f} per km); "
-            f"{stats.get('skipped', 0)} left out at junctions, bridges, rails and lamps",
+            f"motorway/trunk/primary"
+            + (f" and {numbered} numbered" if numbered else "")
+            + f" way(s) ({km:.1f} km, {per_km:.0f} per km); "
+            f"{stats.get('skipped', 0)} left out at junctions, bridges, rails and lamps"
+            + (f" ({why})" if why else ""),
             "success")
 
 
