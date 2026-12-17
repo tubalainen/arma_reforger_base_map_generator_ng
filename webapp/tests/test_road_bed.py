@@ -922,3 +922,93 @@ class TestRoadPaint:
         # the built edge: full weight across the 5 m built, then a cell of ramp.
         assert int((column == 255).sum()) in (5, 6)
         assert int((column > 0).sum()) <= 8
+
+
+class TestThroughRoadIsSmoothedThroughItsJunctions:
+    """#591: the network splits a through road at every junction a side road
+    joins it at. Each half used to end on the raw ground of the junction, so
+    a dip in the ground there came back in the bed as a pothole."""
+
+    NODE = (500.0, 500.0)
+
+    def _ground(self, depth):
+        x, z = _grid()
+        nx, nz = self.NODE
+        return 50.0 - depth * np.exp(-((x - nx) ** 2 + (z - nz) ** 2) / (2 * 3.0 ** 2))
+
+    def _roads(self, transformer, split, flip_south=False, flip_north=False):
+        nx, nz = self.NODE
+        south = [(nx, float(z)) for z in range(100, int(nz) + 1, 8)]
+        north = [(nx, float(z)) for z in range(int(nz), 925, 8)]
+        if split:
+            # OSM ways point either way: each half may end or start here.
+            south = south[::-1] if flip_south else south
+            north = north[::-1] if flip_north else north
+        if split:
+            main = [
+                _road(transformer, south, highway="tertiary"),
+                _road(transformer, north, highway="tertiary"),
+            ]
+        else:
+            main = [_road(transformer, south + north[1:], highway="tertiary")]
+        side = _road(
+            transformer, [(nx + d, nz) for d in range(0, 201, 8)],
+            highway="residential", width=3.5,
+        )
+        return main + [side]
+
+    def _dip(self, terrain):
+        """The main road's centre height at the junction minus the mean of
+        its heights 10 m either side."""
+        nx, nz = self.NODE
+        at = lambda z: float(sample_surface_local(terrain, nx, z, SIZE))
+        return at(nz) - (at(nz - 10.0) + at(nz + 10.0)) / 2.0
+
+    def test_the_fixture_has_a_dip_at_the_junction(self):
+        assert self._dip(self._ground(0.6)) < -0.55
+
+    @pytest.mark.parametrize("flip_south, flip_north", [
+        (False, False), (True, False), (False, True), (True, True),
+    ])
+    def test_a_split_through_road_gets_no_pothole(self, transformer, flip_south, flip_north):
+        before = self._ground(0.6)
+        whole, _ = build_road_bed(before, _collection(*self._roads(transformer, False)), transformer, CELL)
+        split, _ = build_road_bed(
+            before, _collection(*self._roads(transformer, True, flip_south, flip_north)),
+            transformer, CELL,
+        )
+        # Split the same as whole, within a centimetre, all along the road.
+        zs = np.arange(300.0, 700.0, 1.0)
+        xs = np.full_like(zs, self.NODE[0])
+        assert np.abs(
+            sample_surface_local(split, xs, zs, SIZE) - sample_surface_local(whole, xs, zs, SIZE)
+        ).max() < 0.01
+        # Before #591 the split road kept -0.52 m of the 0.6 m dip; whole or
+        # split it now keeps -0.235 m.
+        assert self._dip(split) > -0.3
+
+    def test_the_side_road_starts_on_the_main_roads_height(self, transformer):
+        from services.road_bed import _join_at_junctions, _pieces
+
+        pieces = _pieces(_collection(*self._roads(transformer, True)), transformer,
+                         self._ground(0.6), None, CELL)
+        assert len(pieces) == 3
+        south, north, side = pieces
+        at = lambda piece, s: float(np.interp(s, piece.s, piece.profile))
+        main_here = at(south, float(south.s[-1]))
+        assert main_here == pytest.approx(at(north, 0.0), abs=1e-6)
+        assert main_here > 50.0 - 0.4          # smoothed, not the raw 49.4
+        _join_at_junctions(pieces)
+        assert at(south, float(south.s[-1])) == pytest.approx(main_here)
+        assert abs(at(side, 0.0) - main_here) < 0.01
+
+    def test_a_dead_end_still_ends_on_its_own_ground(self, transformer):
+        """Point reflection at a real end stays: a road that ends in the dip
+        ends on the bottom of it."""
+        from services.road_bed import _pieces
+
+        nx, nz = self.NODE
+        road = _road(transformer, [(nx, float(z)) for z in range(int(nz), 925, 8)],
+                     highway="tertiary")
+        pieces = _pieces(_collection(road), transformer, self._ground(0.6), None, CELL)
+        assert float(pieces[0].profile[0]) == pytest.approx(50.0 - 0.6, abs=0.02)
