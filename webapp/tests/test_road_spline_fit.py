@@ -189,3 +189,34 @@ class TestGeneratorCheck:
         assert check["splines_expected_invalid"] == 1
         assert check["splines"][0]["entity"] == "Road_X"
         assert check["segments_expected_invalid"] > 0
+
+
+class TestCurveFollowsTheRoad:
+    """The heightmap levels the road's bed along its mapped line (#317), so the built curve must
+    not leave that line further than the engine's own curve did, or than the fit's tolerance."""
+
+    def test_no_census_road_strays_further_than_before(self):
+        import numpy as np
+
+        from services.road_spline_fit import (
+            DROP_TOLERANCE_M, DROP_TOLERANCE_MAX_M, DROP_TOLERANCE_PER_WIDTH,
+            _polyline_distance, _sample, catmull_rom_tangents,
+        )
+
+        def stray(P, tin, tout, line):
+            curve = np.concatenate([_sample(P, tout, tin, j) for j in range(len(P) - 1)])
+            return _polyline_distance(curve, line)
+
+        over = []
+        for r in _karlstad():
+            P = np.asarray(r["points"], dtype=float)
+            T, _ = catmull_rom_tangents(P)
+            before = stray(P, T, T, P)
+            tol = min(max(DROP_TOLERANCE_M, DROP_TOLERANCE_PER_WIDTH * r["width_m"]), DROP_TOLERANCE_MAX_M)
+            for piece in fit_road_pieces(r["points"], r["width_m"]):
+                Q = np.asarray(piece.points)
+                tin = np.asarray([t[0] for t in piece.tangents])
+                tout = np.asarray([t[1] for t in piece.tangents])
+                if stray(Q, tin, tout, P) > max(before, tol) + 0.5:
+                    over.append(r["name"])
+        assert over == []

@@ -44,7 +44,7 @@ DROP_TOLERANCE_MAX_M = 2.0
 # on the ground (the simplifier's vertical tolerance, #161): it is never dropped.
 DROP_VERTICAL_TOLERANCE_M = 0.05
 # Tangent length factors tried per point (1.0: the adjacent segment's length).
-_K_GRID = (1.0, 0.8, 0.65, 0.5, 0.4, 0.3)
+_K_GRID = (1.0, 0.8, 0.65, 0.5, 0.4, 0.3, 0.2, 0.12, 0.06)
 _STEPS = 48
 
 _u = np.linspace(0.0, 1.0, _STEPS)
@@ -127,33 +127,108 @@ def _tangents(P: np.ndarray, k: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     L = np.linalg.norm(P[1:] - P[:-1], axis=1)
     lin = np.concatenate([[L[0]], L])
     lout = np.concatenate([L, [L[-1]]])
-    return d * (k * lin)[:, None], d * (k * lout)[:, None]
+    k = k if k.ndim == 2 else np.stack([k, k], axis=1)
+    return d * (k[:, 0] * lin)[:, None], d * (k[:, 1] * lout)[:, None]
 
 
-def _tune(P: np.ndarray, k: np.ndarray, lim: float) -> np.ndarray:
-    """Per point, the tangent factor that best opens up its two segments' tightest radius."""
+def _segment_deviation(P: np.ndarray, Tout: np.ndarray, Tin: np.ndarray) -> np.ndarray:
+    """Per segment, how far its curve strays (in plan) from the segment's own chord."""
+    if len(P) < 2:
+        return np.zeros(0)
+    a, b = P[:-1], P[1:]
+    ctrl = np.stack([a, Tout[:-1], b, Tin[1:]], axis=1)  # (n, 4, 3)
+    pts = np.einsum("ks,nkc->nsc", _H, ctrl)[..., [0, 2]]  # (n, steps, 2)
+    a2, ab = a[:, [0, 2]], (b - a)[:, [0, 2]]
+    ll = np.maximum((ab**2).sum(axis=1), 1e-12)
+    t = np.clip(((pts - a2[:, None]) * ab[:, None]).sum(axis=2) / ll[:, None], 0.0, 1.0)
+    proj = a2[:, None] + t[..., None] * ab[:, None]
+    return np.linalg.norm(pts - proj, axis=2).max(axis=1)
+
+
+def _ctrl_metrics(ctrl: np.ndarray, free_start: bool, free_end: bool) -> tuple[np.ndarray, np.ndarray]:
+    """For G versions of one segment (``ctrl``: (G, 4, 3) as start, its out tangent, end, its
+    in tangent): each version's tightest plan radius and largest plan distance from its chord.
+    ``free_start`` / ``free_end``: zero speed there is a spline end, not a cusp."""
+    d1 = np.einsum("ks,gkc->gsc", _D1, ctrl)
+    d2 = np.einsum("ks,gkc->gsc", _D2, ctrl)
+    x1, z1, x2, z2 = d1[..., 0], d1[..., 2], d2[..., 0], d2[..., 2]
+    speed = np.hypot(x1, z1)
+    cross = np.abs(x1 * z2 - z1 * x2)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r = np.where(cross > 1e-12, speed**3 / cross, np.inf)
+    stop = speed < 1e-6
+    if free_start:
+        stop[:, 0] = False
+    if free_end:
+        stop[:, -1] = False
+    r = np.where(stop, 0.0, r).min(axis=1)
+    pts = np.einsum("ks,gkc->gsc", _H, ctrl)[..., [0, 2]]
+    a2 = ctrl[:, 0, [0, 2]]
+    ab = ctrl[:, 2, [0, 2]] - a2
+    ll = np.maximum((ab**2).sum(axis=1), 1e-12)
+    t = np.clip(((pts - a2[:, None]) * ab[:, None]).sum(axis=2) / ll[:, None], 0.0, 1.0)
+    dev = np.linalg.norm(pts - (a2[:, None] + t[..., None] * ab[:, None]), axis=2).max(axis=1)
+    return r, dev
+
+
+def _tune(P: np.ndarray, k: np.ndarray, lim: float, tol: float | None = None) -> np.ndarray:
+    """Per point, the tangent factors (in and out, each its own) that best open up its two
+    segments' tightest radius and, once they are wide enough, keep their curve closest to the
+    road's line (the bed under it is levelled along that line). With ``tol``, also the points of
+    segments whose curve strays further than that from their chord (a long segment leaving a
+    corner along the corner's bisector swings wide)."""
+    n = len(P)
+    if n < 2:
+        return k
+    d = _directions(P)
+    L = np.linalg.norm(P[1:] - P[:-1], axis=1)
+    lin = np.concatenate([[L[0]], L])
+    lout = np.concatenate([L, [L[-1]]])
+    grid = np.asarray(_K_GRID)
     for _ in range(2):
         Tin, Tout = _tangents(P, k)
         r = _min_radii(P, Tout, Tin)
+        dev = _segment_deviation(P, Tout, Tin)
         tight = set()
         for s in np.nonzero(r < lim)[0]:
             tight.update((int(s), int(s) + 1))
+        if tol is not None:
+            for s in np.nonzero(dev > tol)[0]:
+                tight.update((int(s), int(s) + 1))
         if not tight:
             break
         for i in sorted(tight):
-            lo, hi = max(i - 2, 0), min(i + 3, len(P))
-            best_k, best_r = k[i], -1.0
-            for kk in _K_GRID:
-                k[i] = kk
-                Tin, Tout = _tangents(P[lo:hi], k[lo:hi])
-                rr = _min_radii(P[lo:hi], Tout, Tin)
-                # only the two segments that touch point i
-                j = i - lo
-                touch = rr[max(j - 1, 0):j + 1]
-                m = float(touch.min()) if len(touch) else math.inf
-                if m > best_r + 1e-9:
-                    best_r, best_k = m, kk
-            k[i] = best_k
+            for side in (0, 1):
+                # The in tangent shapes only the segment before the point, the out tangent only
+                # the one after it.
+                s = i - 1 if side == 0 else i
+                if s < 0 or s > n - 2:
+                    continue
+                o = i if side == 0 else i - 1  # the point's other segment, unchanged here
+                other_r = r[o] if 0 <= o <= n - 2 else math.inf
+                other_dev = dev[o] if 0 <= o <= n - 2 else 0.0
+                own, nb = (lin[i], lout[i]) if side == 0 else (lout[i], lin[i])
+                # Lengths scaled from this side's segment and from the point's other one: a
+                # 6 m arm meeting a 1 km stretch needs a tangent nearer 6 m than 60 m.
+                mags = np.concatenate([grid * own, grid * nb])
+                tang = d[i][None] * mags[:, None]
+                ctrl = np.empty((len(mags), 4, 3))
+                ctrl[:, 0], ctrl[:, 2] = P[s], P[s + 1]
+                if side == 0:
+                    ctrl[:, 1], ctrl[:, 3] = Tout[s], tang
+                else:
+                    ctrl[:, 1], ctrl[:, 3] = tang, Tin[s + 1]
+                rs, ds = _ctrl_metrics(ctrl, s == 0, s == n - 2)
+                m = np.minimum(np.minimum(rs, other_r), lim)
+                dv = np.maximum(ds, other_dev)
+                # Wide enough first; then closest to the line.
+                best = max(range(len(mags)), key=lambda g: (m[g], -dv[g]))
+                k[i, side] = mags[best] / own if own > 1e-9 else 1.0
+                if side == 0:
+                    Tin[i] = tang[best]
+                else:
+                    Tout[i] = tang[best]
+                r[s], dev[s] = rs[best], ds[best]
     return k
 
 
@@ -203,7 +278,7 @@ def _candidates(P: np.ndarray, k: np.ndarray, fixed: np.ndarray, src: np.ndarray
         if i == 0 or i == n - 1 or fixed[i]:
             continue
         if _vertical_error(P, i) <= DROP_VERTICAL_TOLERANCE_M:
-            yield np.delete(P, i, axis=0), np.delete(k, i), np.delete(fixed, i), np.delete(src, i), i
+            yield np.delete(P, i, axis=0), np.delete(k, i, axis=0), np.delete(fixed, i), np.delete(src, i), i
         u = P[i] - P[i - 1]
         v = P[i + 1] - P[i]
         u2, v2 = u[[0, 2]], v[[0, 2]]
@@ -249,7 +324,7 @@ def fit_road_spline(points, width_m: float, fixed=None, tolerance_m: float | Non
     if tolerance_m is None:
         tolerance_m = min(max(DROP_TOLERANCE_M, DROP_TOLERANCE_PER_WIDTH * float(width_m)), DROP_TOLERANCE_MAX_M)
     tol = float(tolerance_m)
-    k = _tune(P, np.ones(len(P)), lim)
+    k = _tune(P, np.ones((len(P), 2)), lim)
     dropped = moved = 0
     for _ in range(4 * len(P)):
         if len(P) <= 2:
@@ -282,6 +357,7 @@ def fit_road_spline(points, width_m: float, fixed=None, tolerance_m: float | Non
         _, P, k, fx, src, was_drop = best
         dropped += was_drop
         moved += not was_drop
+    k = _tune(P, k, lim, tol)
     Tin, Tout = _tangents(P, k)
     r = _min_radii(P, Tout, Tin)
     bad = [int(i) for i in np.nonzero(r < CHECK_RADIUS_PER_WIDTH * float(width_m))[0]]
