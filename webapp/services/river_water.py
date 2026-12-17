@@ -218,7 +218,36 @@ def simplify_indices(xyz: np.ndarray, widths: Optional[np.ndarray] = None) -> li
             kept.pop()
         kept.append(out[-1])
     out = kept
+    if widths is not None:
+        out = _unfold_indices(xyz[:, [0, 2]], np.asarray(widths, dtype=np.float64), out)
     return out
+
+
+def _unfold_indices(xz: np.ndarray, widths: np.ndarray, idx: list[int]) -> list[int]:
+    """Drop interior points of ``idx`` where the water's inner edge would
+    fold over itself, the sharpest turn first: where the two end cuts
+    h * tan(turn / 2) of a segment (h half the width) exceed its length.
+    Workbench reports a fold as "Degenerated triangles detected" in the
+    river mesh: on Munich's Isar (importer E2E, 2026-12-17) at 6 points,
+    each a bend tighter than half the width or a 170 deg double-back."""
+    keep = list(idx)
+    while len(keep) > 2:
+        pts = xz[keep]
+        seg = np.diff(pts, axis=0)
+        seg_len = np.hypot(seg[:, 0], seg[:, 1])
+        unit = seg / np.maximum(seg_len, 1e-9)[:, None]
+        turn = np.zeros(len(keep))
+        turn[1:-1] = np.arccos(np.clip(np.sum(unit[:-1] * unit[1:], axis=1), -1.0, 1.0))
+        cut = widths[keep] / 2.0 * np.tan(np.minimum(turn, math.radians(179.0)) / 2.0)
+        fold = cut[:-1] + cut[1:] > seg_len
+        bad = np.zeros(len(keep), dtype=bool)
+        bad[:-1] |= fold
+        bad[1:] |= fold
+        bad[0] = bad[-1] = False
+        if not bad.any():
+            break
+        del keep[int(np.argmax(np.where(bad, turn, -1.0)))]
+    return keep
 
 
 def _split_long(points: list, limit: int) -> list[list]:

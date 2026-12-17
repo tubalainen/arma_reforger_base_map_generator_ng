@@ -32,6 +32,7 @@ from services.heightmap_generator import (  # noqa: E402
 from services.river_water import (  # noqa: E402
     RiverStretch,
     plan_river_water,
+    simplify_indices,
     simplify_stretch,
     stretch_polygons_projected,
 )
@@ -709,3 +710,56 @@ class TestTheLevelHasNoSteps:
             assert seg.min() >= RIVER_MIN_POINT_SPACING_M - 1e-6
             assert (np.abs(np.diff(p[:, 1])) / seg).max() < 0.2
 
+
+def _folds(xz, widths):
+    """Segments whose inner offset edge folds: the end cuts h*tan(turn/2)
+    of a segment exceed its length."""
+    seg = np.diff(xz, axis=0)
+    seg_len = np.hypot(seg[:, 0], seg[:, 1])
+    unit = seg / seg_len[:, None]
+    turn = np.zeros(len(xz))
+    turn[1:-1] = np.arccos(np.clip(np.sum(unit[:-1] * unit[1:], axis=1), -1.0, 1.0))
+    cut = np.asarray(widths) / 2.0 * np.tan(np.minimum(turn, np.radians(179.0)) / 2.0)
+    return int(np.sum(cut[:-1] + cut[1:] > seg_len)), float(np.degrees(turn.max()))
+
+
+class TestWideWaterDoesNotFold:
+    """Isar E2E, 2026-12-17: Workbench reported degenerate triangles where a
+    river spread across its area bent tighter than half its width, or the
+    line doubled back. The kept points must give an edge that never folds."""
+
+    def _line(self, xz, width):
+        xyz = np.column_stack((xz[:, 0], np.zeros(len(xz)), xz[:, 1]))
+        widths = np.full(len(xz), float(width))
+        idx = simplify_indices(xyz, widths)
+        return idx, xz[idx], widths[idx]
+
+    def test_a_tight_bend_in_wide_water_keeps_no_fold(self):
+        # 40 m wide, a quarter turn round a 12 m radius, 1 m samples.
+        a = np.linspace(0.0, np.pi / 2, 20)
+        bend = np.column_stack((12.0 * np.sin(a), 12.0 - 12.0 * np.cos(a)))
+        lead = np.column_stack((np.linspace(-60.0, -1.0, 60), np.zeros(60)))
+        tail = np.column_stack((np.full(60, 12.0), np.linspace(13.0, 72.0, 60)))
+        xz = np.vstack((lead, bend, tail))
+        idx, kept, w = self._line(xz, 40.0)
+        assert idx[0] == 0 and idx[-1] == len(xz) - 1
+        assert _folds(kept, w)[0] == 0
+
+    def test_a_double_back_is_dropped(self):
+        # the line runs east, jumps 3 m back west, then on east (170 deg twice)
+        xz = np.array([[0.0, 0.0], [10.0, 0.0], [20.0, 0.0], [23.0, 0.5], [20.5, 0.6],
+                       [30.0, 0.0], [40.0, 0.0], [50.0, 0.0]])
+        xz = np.vstack([np.linspace(xz[i], xz[i + 1], 4, endpoint=False) for i in range(len(xz) - 1)] + [xz[-1:]])
+        idx, kept, w = self._line(xz, 34.0)
+        folds, worst = _folds(kept, w)
+        assert folds == 0
+
+    def test_a_gentle_bend_keeps_its_points(self):
+        # 60 m wide round a 300 m radius: nothing folds, nothing is dropped.
+        a = np.linspace(0.0, 0.6, 181)
+        xz = np.column_stack((300.0 * np.sin(a), 300.0 - 300.0 * np.cos(a)))
+        xyz = np.column_stack((xz[:, 0], np.zeros(len(xz)), xz[:, 1]))
+        before = simplify_indices(xyz, None)
+        idx, kept, w = self._line(xz, 60.0)
+        assert _folds(kept, w)[0] == 0
+        assert len(idx) >= len(before)
