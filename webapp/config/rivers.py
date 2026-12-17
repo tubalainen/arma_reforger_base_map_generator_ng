@@ -87,5 +87,45 @@ RIVER_AREA_MIN_LEVEL_COVERAGE = 0.5
 # the level's steps are eased into slopes too, river_water._ease_steps).
 RIVER_MIN_POINT_SPACING_M = 3.0
 
+# A river spread across its area (per-point widths) keeps no segment more
+# than this many times as long as its neighbour. Workbench smooths the spline,
+# and a short segment beside a long one swings the curve wide enough to fold
+# the water's edge. Isar E2E, 2026-12-17: dropping points at tight bends left
+# a 16.8 m segment beside a 3.3 m one, and Workbench reported degenerate
+# triangles there. Segments 2.5 times their neighbour were drawn cleanly.
+RIVER_AREA_SEGMENT_RATIO = 3.0
+
+# Step 2 (#569): a river drawn as an area that slopes. Its floor is carved
+# across the whole area (``_carve_flowing_areas``: a bowl below the level of
+# the nearest centre-line sample, at that level on the shore), so the water
+# spans the area: at each sample of the centre line, from the bank on one side
+# to the bank on the other (where the ground rises to the water), centred
+# between them, as a width per spline point (``RiverPointData`` with
+# ``WidthOverride Fixed`` and ``FixedWidth``, as GRAD Zuhak writes it and as
+# Arland carries it; the engine takes 0.1-100 m).
+RIVER_AREA_MAX_WIDTH_M = 100.0
+# The water reaches this far past each bank, under the rising ground, so no
+# dry strip shows at the shore.
+RIVER_AREA_EDGE_OVERLAP_M = 0.5
+# The bank search steps out from the centre line this far at a time.
+RIVER_AREA_BANK_STEP_M = 1.0
+# Widths and centre shifts are a running median over this length of river:
+# a tributary's mouth or a bay must not make the water bulge.
+RIVER_AREA_SMOOTH_M = 24.0
+# The water is moved over to the middle of the area by at most this much per
+# metre along the river (0.5: 27 degrees), from nothing where the line enters
+# the area: the spline's cross-section, and the water's edge, tilt with it.
+RIVER_AREA_SHIFT_RATE = 0.5
+# Douglas-Peucker weight on the width (a width change of 1/weight metres
+# counts as RIVER_SIMPLIFY_TOLERANCE_M), so the spline keeps a point where
+# the river widens or narrows.
+RIVER_SIMPLIFY_WIDTH_WEIGHT = 0.25
+
+# The per-point width block, as Workbench saves it (GRAD Zuhak's water layer,
+# every point; Arland carries the same class and fields). The quoted ID is
+# what Zuhak writes on every RiverPointData; it is not in Arland's binary
+# world, so it is not a class constant we have seen twice.
+RIVER_POINT_DATA_ID = "{0000000031BA958C}"
+
 # The child's SplineOffsetUp: the spline is written at the water surface.
 RIVER_SPLINE_OFFSET_UP = 0.0
