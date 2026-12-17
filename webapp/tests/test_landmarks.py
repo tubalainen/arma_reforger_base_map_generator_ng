@@ -319,14 +319,14 @@ class TestReported:
             "placed": {"TransmitterTower_01_small": 4, "Granite_Boulder_02": 1},
             "left_out": {"skipped_tower_type": 3},
         })
-        assert "Airfields, masts and boulders" in text
+        assert "Airfields, masts, bus stops and other landmarks" in text
         assert "**1** runway and **35** taxiway" in text
         assert "4 `TransmitterTower_01_small`" in text
         assert "3 (skipped tower type)" in text
 
     def test_guide_is_unchanged_without_them(self, tmp_path):
-        assert "Airfields, masts and boulders" not in self._guide(tmp_path, None)
-        assert "Airfields, masts and boulders" not in self._guide(
+        assert "Airfields, masts, bus stops and other landmarks" not in self._guide(tmp_path, None)
+        assert "Airfields, masts, bus stops and other landmarks" not in self._guide(
             tmp_path, {"aeroways": {}, "placed": {}, "left_out": {"off_terrain": 2}})
 
     def test_block_and_log_line(self):
@@ -342,7 +342,7 @@ class TestReported:
         assert block == {"aeroways": {"runway": 1}, "placed": {"Granite_Boulder_01": 2},
                          "left_out": {"on_taken_ground": 1}}
         assert landmarks_log(block) == (
-            "Masts, towers and boulders: 2 placed (Granite_Boulder_01: 2); 1 left out")
+            "Masts, towers, bus stops and other landmarks: 2 placed (Granite_Boulder_01: 2); 1 left out")
         assert landmarks_log({"placed": {}}) is None
 
     def test_manifest_block(self):

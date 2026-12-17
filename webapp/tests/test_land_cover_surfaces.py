@@ -79,6 +79,15 @@ def fetched_land_cover_types() -> set[str]:
     # #394 C2: Jordbruksverket's fields, as services.jordbruksverket types them.
     from config.jordbruksverket import FIELD_TYPES
     types |= FIELD_TYPES
+    # #565: golf course parts, car parks and sports grounds, fetched in
+    # every country and merged into the land use. The golf and amenity
+    # values are typed through the tables in config.sites.
+    from config.sites import AMENITY_AREA_TYPES, GOLF_AREA_TYPES
+    types |= _selector_values("sites", ("landuse", "leisure"))
+    golf = _selector_values("sites", ("golf",))
+    types |= {kind for value, kind in GOLF_AREA_TYPES.items() if value in golf}
+    amenity = _selector_values("sites", ("amenity",))
+    types |= {kind for value, kind in AMENITY_AREA_TYPES.items() if value in amenity}
     return types
 
 
@@ -88,7 +97,10 @@ class TestInventory:
         types = fetched_land_cover_types()
         for expected in ("farmland", "meadow", "golf_course", "bare_rock", "scree",
                          "fell", "beach", "heath", "scrub", "wood", "wetland",
-                         "coastline", "grassland", "forest"):
+                         "coastline", "grassland", "forest",
+                         # #565
+                         "golf_fairway", "golf_green", "golf_tee", "golf_rough",
+                         "golf_bunker", "parking", "pitch", "track", "cemetery"):
             assert expected in types, expected
         assert len(types) >= 30
 

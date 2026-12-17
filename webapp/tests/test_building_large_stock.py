@@ -156,7 +156,6 @@ class TestOnlyGenericBuildings:
     @pytest.mark.parametrize("building_type,expected", [
         ("house", TOWN),                                  # house ladder has no large stock
         ("barn", KNOWN_BUILDING_PREFABS["Building_Barn"]),
-        ("church", KNOWN_BUILDING_PREFABS["Building_Church"]),
         ("industrial", KNOWN_BUILDING_PREFABS["Building_Industrial"]),
     ])
     def test_tagged_large_buildings_keep_their_category(self, building_type, expected):
@@ -167,7 +166,17 @@ class TestOnlyGenericBuildings:
     def test_large_stock_tops_only_the_generic_ladder(self):
         # #397: Lantmäteriet's outbuildings top their ladder with the same
         # large stock; a tagged house, barn or church still does not get it.
-        assert set(BUILDING_LARGE_STOCK) == {"Building_Generic", "Building_Outbuilding"}
+        # #564 the service stock; plan 5 C (#572): military buildings top theirs
+        # with their own stock.
+        assert set(BUILDING_LARGE_STOCK) == {"Building_Generic", "Building_Outbuilding",
+                                             "Building_Service", "Building_Military"}
+        assert not set(BUILDING_LARGE_STOCK["Building_Military"]) & set(
+            BUILDING_LARGE_STOCK["Building_Generic"])
+
+    def test_a_large_church_is_the_large_church_not_the_large_stock(self):
+        # #564: the church ladder tops out at Church_01, never a cowshed.
+        got = _extract(_footprint(20, 60.3, 18.5, building_type="church"))
+        assert "/Church_01/" in got[293020]["enfusion_prefab"]
 
 
 class TestLargeStockCatalogue:

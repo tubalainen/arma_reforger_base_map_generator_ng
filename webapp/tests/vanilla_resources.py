@@ -256,6 +256,15 @@ def collect_config_references() -> dict[str, str | None]:
     for prefab in hay_bales.BALE_PREFABS.values():
         add(prefab.path, prefab.guid)
 
+    # #566: graves, headstones, play equipment and the cemeteries' trees.
+    from config import land_use_sites
+
+    for prefab in (*land_use_sites.GRAVE_FRAMES.values(), *land_use_sites.GRAVE_STONES.values(),
+                   *land_use_sites.PLAY_PIECES.values(), land_use_sites.SHED):
+        add(prefab.path, prefab.guid)
+    for kind in land_use_sites.CEMETERY_TREE_SPECIES:
+        add(kind.path, kind.guid)
+
     # #422: the granite stones scattered over the land.
     from config import stones
 
@@ -381,6 +390,13 @@ def collect_config_references() -> dict[str, str | None]:
 
     for location in place_names.LOCATION_PREFABS.values():
         add(location.path, location.guid)
+
+    # Plan 5 C (#572): the gate, guard post, bunkers and range building.
+    from config import military
+
+    for prefab in (military.BAR_GATE, military.GUARD_POST, *military.BUNKER_POINT_PREFABS,
+                   *(p for rung in military.BUNKER_LADDER for p in rung), military.RANGE_TOWER):
+        add(prefab.path, prefab.guid)
 
     # #305: the mapped materials carry a GUID; the alternatives are paths only.
     for material in surface_material_paths():

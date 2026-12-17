@@ -751,6 +751,24 @@
         "stats": { "type": "object" }
       }
     },
+    "military": {
+      "description": "Military areas (plan FEATURE_MAPPING_PLAN.md 5 C), present only on a map with one. bases: landuse=military areas (touching ones joined) that are no training ground, danger area, airfield or range; fenced: those enclosed by a fence or wall, whose runs (fence_runs, by family in fence_families) are in barriers.layer as wall generators with source 'military <osm id>'; too_large_to_fence: those only gated. placed counts by prefab what military.layer holds: BarGate_01 across the main road into each base and a guard post beside it, bunkers (military=bunker) and range control posts and towers (military=range), all base-game RELATIVE_Y prefabs (coords Y 0 lies on the ground) turned with angleY. skipped counts what was left out by reason. failed: planning raised and nothing was placed. detected is false when nothing was planned.",
+      "type": "object",
+      "required": ["detected"],
+      "additionalProperties": false,
+      "properties": {
+        "detected": { "type": "boolean" },
+        "failed": { "type": "boolean" },
+        "bases": { "type": "integer", "minimum": 0 },
+        "fenced": { "type": "integer", "minimum": 0 },
+        "too_large_to_fence": { "type": "integer", "minimum": 0 },
+        "fence_runs": { "type": "integer", "minimum": 0 },
+        "fence_families": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+        "placed": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+        "skipped": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+        "layer": { "type": "string" }
+      }
+    },
     "place_names": {
       "description": "Place names (#490) in locations.layer: one base-game location prefab per name (Prefabs/World/Locations/Common/*, GenericEntity) with SCR_MapDescriptorComponent.DisplayName and the Game Master label set to the literal name, standing on the ground. source is the gazetteer the names came from (osm, topografi50, kartverket, nls); national_source/national_status say which national gazetteer was tried and why it was not used; candidates is the names read; placed counts the names written by kind; left_out counts the rest by reason (off_terrain, duplicate, over_cap, crowded, unknown_kind, failed). detected is false when no name was written.",
       "type": "object",

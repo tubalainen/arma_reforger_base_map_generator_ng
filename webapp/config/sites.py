@@ -1,0 +1,133 @@
+"""Golf courses, car parks and sports grounds: their own surfaces (#565).
+
+OSM maps the parts of a golf course (``golf=*``), car parks (``amenity=parking``)
+and sports pitches and tracks (``leisure=pitch|track``) as areas. They are
+fetched in every country by the ``sites`` Overpass category
+(``services.osm_service``) and merged into the land use
+(``services.sites.merge_sites``): on a Swedish map the rest of the land use is
+Lantmäteriet Marktäcke, which has no such areas.
+
+Every surface here is a base-game material already on the map's surface list
+(``config.enfusion.SURFACE_MATERIAL_MAP``). The choices are the owner's to
+change; the defaults below were picked by the #565 session (2026-12-16) and
+listed in its PR.
+"""
+
+# --- What is fetched, and the land-use ``type`` it gets ---------------------
+
+# ``golf=*`` areas -> land-use type. Prefixed, so a bunker is not the ``sand``
+# of a beach.
+GOLF_AREA_TYPES: dict[str, str] = {
+    "fairway": "golf_fairway",
+    "green": "golf_green",
+    "tee": "golf_tee",
+    "rough": "golf_rough",
+    "bunker": "golf_bunker",
+}
+# Water hazards become water (a pond), like a small OSM lake.
+GOLF_WATER_VALUES: tuple[str, ...] = ("water_hazard", "lateral_water_hazard")
+# A cart path with no ``highway`` tag is built as a gravel path. One that has
+# one is a road already.
+GOLF_CARTPATH = "cartpath"
+GOLF_CARTPATH_HIGHWAY = "path"
+GOLF_CARTPATH_SURFACE = "gravel"
+
+# ``amenity=*`` areas -> land-use type. A grave yard (a churchyard) is a
+# cemetery in everything it paints and plants.
+AMENITY_AREA_TYPES: dict[str, str] = {
+    "parking": "parking",
+    "grave_yard": "cemetery",
+}
+# Car parks with nothing on the ground: under it, in a building, on a roof.
+PARKING_NOT_ON_GROUND: tuple[str, ...] = ("underground", "multi-storey", "rooftop")
+
+# ``leisure=*`` and ``landuse=*`` the category fetches besides. All are
+# fetched by ``land_use`` too outside Sweden; the merge drops the second
+# copy. On a Swedish map they reach the land use only this way: cemeteries,
+# allotments and playgrounds for #566's gardens, typed and painted as they
+# are everywhere else (allotments: crop; playground: grass).
+SITE_LEISURE_VALUES: tuple[str, ...] = ("golf_course", "pitch", "track", "playground")
+SITE_LANDUSE_VALUES: tuple[str, ...] = ("cemetery", "allotments")
+
+# The land-use types this module adds. ``golf_course``, ``pitch`` and
+# ``cemetery`` were fetched before #565.
+SITE_TYPES: frozenset[str] = frozenset({
+    *GOLF_AREA_TYPES.values(), "parking", "pitch", "track",
+})
+
+# --- What each paints ---------------------------------------------------------
+
+# Golf. Fairway, green and tee: the mown lawn (Grass_01). Rough: the tall
+# grass (MountainGrass_01, the fell surface), and the only part of a course
+# where trees may stand. Bunker: sand.
+GOLF_SURFACES: dict[str, str] = {
+    "golf_fairway": "lawn",
+    "golf_green": "lawn",
+    "golf_tee": "lawn",
+    "golf_rough": "fell",
+    "golf_bunker": "sand",
+}
+
+# ``surface=*`` of a car park, a pitch or a track -> the surface painted.
+# Grass in any form is the lawn; clay is dirt (the base game has no red
+# clay); a running track's tartan and a court's acrylic are asphalt (no
+# rubber surface either).
+SITE_SURFACE_TAGS: dict[str, str] = {
+    **{v: "lawn" for v in ("grass", "artificial_turf", "artificial_grass", "grass_paver")},
+    **{v: "asphalt" for v in (
+        "asphalt", "paved", "concrete", "concrete:plates", "concrete:lanes",
+        "paving_stones", "sett", "cobblestone", "tartan", "acrylic", "rubber",
+        "carpet", "metal", "wood",
+    )},
+    **{v: "gravel" for v in (
+        "gravel", "fine_gravel", "compacted", "pebblestone", "unpaved",
+    )},
+    **{v: "dirt" for v in ("clay", "dirt", "earth", "ground", "mud", "woodchips")},
+    "sand": "sand",
+}
+# No ``surface`` tag: a car park is asphalt; a pitch is grass unless its
+# sport is played on a hard court or on sand; a track is asphalt (tartan),
+# a horse track dirt.
+PARKING_DEFAULT_SURFACE = "asphalt"
+PITCH_DEFAULT_SURFACE = "lawn"
+PITCH_SPORT_SURFACES: dict[str, str] = {
+    **{v: "asphalt" for v in (
+        "tennis", "basketball", "multi", "skateboard", "padel", "streetball",
+        "table_tennis", "roller_skating", "netball", "futsal",
+    )},
+    **{v: "sand" for v in ("beachvolleyball", "beach_volleyball", "beach_soccer", "boules", "petanque")},
+}
+TRACK_DEFAULT_SURFACE = "asphalt"
+TRACK_SPORT_SURFACES: dict[str, str] = {
+    "horse_racing": "dirt", "equestrian": "dirt", "harness_racing": "dirt",
+}
+
+# Where two of these overlap (a bunker in a fairway in the rough), the
+# first in this list wins its ground.
+SITE_PAINT_PRIORITY: tuple[str, ...] = ("sand", "asphalt", "gravel", "dirt", "lawn", "fell")
+
+# The painted sites trees and stones keep off: all but the rough.
+SITE_KEEP_CLEAR_SURFACES: frozenset[str] = frozenset(SITE_PAINT_PRIORITY) - {"fell"}
+
+# --- Level ground under pitches and tracks --------------------------------
+# Like a building's pad (services.building_pads): flat at the median height
+# of the natural ground inside, returning to the natural terrain over a ring
+# outside. Buildings, streets, rail beds, bridge decks and water keep their
+# ground, so no building ends with more open ground under it than before.
+SITE_PAD_TYPES: tuple[str, ...] = ("pitch", "track")
+# A pad that would move the ground more than this anywhere inside is not cut.
+SITE_PAD_MAX_CHANGE_M = 3.0
+# The ring: this wide, or this many metres per metre of the largest cut or
+# fill when that is more. 3 m per m is an 18 degree bank, under the 25
+# degrees where slope rock starts (surface_mask_generator).
+SITE_PAD_RING_M = 4.0
+SITE_PAD_RING_PER_M = 3.0
+# A football pitch is about 7 000 m2, an athletics stadium's oval 18 000 m2.
+# Larger areas (a horse track, a whole sports park) are not levelled.
+SITE_PAD_MAX_AREA_M2 = 25_000.0
+# Sports whose ground is not flat by nature.
+SITE_PAD_SKIP_SPORTS: frozenset[str] = frozenset({
+    "motor", "motocross", "karting", "rc_car", "horse_racing", "equestrian",
+    "harness_racing", "skiing", "ski_jumping", "biathlon", "bmx", "cycling",
+    "mtb", "golf", "shooting", "archery",
+})
