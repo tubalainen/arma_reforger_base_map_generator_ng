@@ -39,13 +39,17 @@ def _way(osm_id, points=((18.05, 59.31), (18.06, 59.32)), **tags):
 
 
 # As the Stockholm box (59.30-59.34 N, 18.02-18.10 E) returned them on
-# 2026-12-17: two footbridge stairs, pedestrian bridges, a proposed bridge
-# and a skyway corridor, between a listed road and a listed footbridge.
+# 2026-12-17: two footbridge stairs, a pedestrian square on a bridge, a
+# proposed bridge and a skyway corridor, between a listed road, a listed
+# footbridge and a pedestrian street bridge (Riksbron), which #584 builds.
 LISTED_ROAD = _way(1, highway="residential")
 LISTED_BRIDGE = _way(2, highway="footway", bridge="yes")
 STEPS = _way(11, highway="steps", bridge="yes")
 STEPS_2 = _way(12, highway="steps", bridge="yes")
-PEDESTRIAN = _way(13, highway="pedestrian", bridge="viaduct")
+# #584: a pedestrian street is a road; a pedestrian square (area=yes) on a
+# bridge is not, and is still reported (way 1275345661 in Stockholm).
+PEDESTRIAN = _way(13, highway="pedestrian", bridge="viaduct", area="yes")
+PEDESTRIAN_STREET = _way(14, highway="pedestrian", bridge="yes", name="Riksbron")
 PROPOSED = _way(21, highway="proposed", bridge="yes")
 CORRIDOR = _way(22, highway="corridor", bridge="yes")
 NOT_A_BRIDGE = _way(31, highway="steps", bridge="no")
@@ -55,7 +59,8 @@ RAILWAY_BRIDGE = _way(34, railway="rail", bridge="yes")
 NODE = {"type": "node", "id": 35, "tags": {"highway": "steps", "bridge": "yes"}}
 
 STOCKHOLM = [LISTED_ROAD, LISTED_BRIDGE, STEPS, STEPS_2, PEDESTRIAN, PROPOSED, CORRIDOR,
-             NOT_A_BRIDGE, STEPS_NO_BRIDGE, STEPS_TUNNEL, RAILWAY_BRIDGE, NODE]
+             NOT_A_BRIDGE, STEPS_NO_BRIDGE, STEPS_TUNNEL, RAILWAY_BRIDGE, NODE,
+             PEDESTRIAN_STREET]
 
 
 class TestTheRoadQueryAsksForThem:
@@ -91,7 +96,7 @@ class TestWhichWaysCount:
 
     def test_none_of_them_is_built(self):
         roads = split_elements_by_category(STOCKHOLM)["roads"]
-        assert [e["id"] for e in roads] == [1, 2]
+        assert [e["id"] for e in roads] == [1, 2, 14]
 
 
 class TestSummary:
@@ -147,7 +152,7 @@ class TestTheFetchReportsThem:
         job, result, queries = self._fetch(monkeypatch, ["roads", "buildings"], [_payload(STOCKHOLM)])
         assert len(queries) == 1
         built = [f["properties"]["osm_id"] for f in result["roads"]["features"]]
-        assert built == [1, 2]
+        assert built == [1, 2, 14]
         assert job.unlisted_bridges["by_value"] == {"steps": 2, "pedestrian": 1}
         warnings = [m for level, m in job.logs if level == "warning"]
         assert len(warnings) == 1
@@ -162,7 +167,7 @@ class TestTheFetchReportsThem:
             monkeypatch, ["roads", "buildings"], [None, _payload(STOCKHOLM), _payload([])])
         assert len(queries) == 3
         built = [f["properties"]["osm_id"] for f in result["roads"]["features"]]
-        assert built == [1, 2]
+        assert built == [1, 2, 14]
         assert job.unlisted_bridges["by_value"] == {"steps": 2, "pedestrian": 1}
 
     def test_a_clean_map_says_none_and_warns_nothing(self, monkeypatch):

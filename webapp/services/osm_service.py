@@ -37,7 +37,7 @@ from config import (
     overpass_planet_endpoints, overpass_status_url,
 )
 from config.roads import (
-    ROAD_CLASS_RANK, ROAD_RANK_DEFAULT,
+    ROAD_CLASS_RANK, ROAD_LINE_ONLY_CLASSES, ROAD_RANK_DEFAULT,
     ROAD_UNKNOWN_CLASS, ROAD_UNKNOWN_CLASS_FALLBACK,
     ROAD_UNLISTED_BRIDGE_EXPECTED, ROAD_UNLISTED_BRIDGE_MAX_IDS,
 )
@@ -174,10 +174,18 @@ _MILITARY_POINT_VALUES = "|".join(MILITARY_POINT_VALUES)
 # #578: the amenities that are a shop, a pub, a restaurant or a snack bar.
 _SHOP_AMENITY_VALUES = "|".join(sorted(SHOP_GROUP_FROM_AMENITY))
 
+# #584: road classes built only as a line (a pedestrian street); the same
+# value with `area=yes` is a square. Mirrored by is_road_way.
+_ROAD_LINE_ONLY_SELECTORS = [
+    f'way["highway"="{value}"]["area"!="yes"];' for value in ROAD_LINE_ONLY_CLASSES
+]
+
 # #570: bridges on ways whose highway value is not in the list above. Asked
 # for only to be reported (note_unlisted_bridges), never built: the roads
 # classifier does not claim them. `["highway"]` first, or `!~` would match a
 # way with no highway tag (a railway bridge). Mirrored by is_unlisted_bridge.
+# It also fetches the bridges of ROAD_LINE_ONLY_CLASSES, lines and areas: a
+# line is a road (is_road_way), a square on a bridge is still reported.
 _UNLISTED_BRIDGE_SELECTOR = (
     f'way["highway"]["highway"!~"^({_ROAD_VALUES})$"]["bridge"]["bridge"!="no"];'
 )
@@ -185,6 +193,7 @@ _UNLISTED_BRIDGE_SELECTOR = (
 CATEGORY_SELECTORS: dict[str, list[str]] = {
     "roads": [
         f'way["highway"~"^({_ROAD_VALUES})$"];',
+        *_ROAD_LINE_ONLY_SELECTORS,
         _UNLISTED_BRIDGE_SELECTOR,
     ],
     "water": [
@@ -326,6 +335,17 @@ CATEGORY_SELECTORS: dict[str, list[str]] = {
 ALL_CATEGORIES = tuple(CATEGORY_SELECTORS)
 
 _ROAD_SET = set(_ROAD_VALUES.split("|"))
+_ROAD_LINE_ONLY_SET = set(ROAD_LINE_ONLY_CLASSES)
+
+
+def is_road_way(tags: dict) -> bool:
+    """Is a way with ``tags`` built as a road: a highway value of the road
+    query, or a pedestrian street that is a line, not a square (#584,
+    ``ROAD_LINE_ONLY_CLASSES``)? Mirrors the road selectors."""
+    highway = tags.get("highway", "")
+    if highway in _ROAD_SET:
+        return True
+    return highway in _ROAD_LINE_ONLY_SET and tags.get("area", "") != "yes"
 _WATERWAY_SET = set(_WATERWAY_VALUES.split("|"))
 _LANDUSE_SET = set(_LANDUSE_VALUES.split("|"))
 _LEISURE_SET = set(_LEISURE_VALUES.split("|"))
@@ -377,7 +397,7 @@ def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
     landuse = tags.get("landuse", "")
 
     if category == "roads":
-        return elem_type == "way" and tags.get("highway", "") in _ROAD_SET
+        return elem_type == "way" and is_road_way(tags)
 
     if category == "water":
         if elem_type == "way":
@@ -421,7 +441,7 @@ def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
         return (
             elem_type == "way"
             and tags.get("railway", "") in _RAILWAY_SET
-            and tags.get("highway", "") not in _ROAD_SET
+            and not is_road_way(tags)
         )
 
     if category == "power":
@@ -498,13 +518,14 @@ def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
 def is_unlisted_bridge(elem: dict) -> bool:
     """Does ``elem`` match ``_UNLISTED_BRIDGE_SELECTOR`` (#570): a way with a
     ``highway`` value outside the road list, and a ``bridge`` tag other than
-    ``no``?"""
+    ``no``? A pedestrian street is in the list (#584), a pedestrian square
+    (``area=yes``) is not: it is fetched and reported, never built."""
     if elem.get("type") != "way":
         return False
     tags = elem.get("tags") or {}
     return (
         "highway" in tags
-        and tags["highway"] not in _ROAD_SET
+        and not is_road_way(tags)
         and "bridge" in tags
         and tags["bridge"] != "no"
     )

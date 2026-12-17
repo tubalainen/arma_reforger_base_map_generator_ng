@@ -327,6 +327,10 @@ OSM_ROAD_TAGS: dict[str, dict] = {
     # --- Service / narrow: narrow asphalt ---
     "service":       {"width": 3.5, "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
     "living_street": {"width": 4,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
+    # #584: a pedestrian street (a town's shopping street, the lanes of an
+    # old town, a street bridge such as Riksbron) is a paved street, built
+    # like a living street. Only as a line: ROAD_LINE_ONLY_CLASSES.
+    "pedestrian":    {"width": 6,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
     "cycleway":      {"width": 2,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
     # --- Tracks: gravel forest road by default (#465: a road, not a trail) ---
     "track":         {"width": 4.5, "surface": "gravel",      "enfusion_prefab": "RG_Road_Forest_01"},
@@ -592,7 +596,7 @@ ROAD_CLASS_RANK: dict[str, int] = {
     "secondary": 4, "secondary_link": 5,
     "tertiary": 6, "tertiary_link": 7,
     "unclassified": 8, "residential": 8,
-    "living_street": 9, "service": 10,
+    "living_street": 9, "pedestrian": 9, "service": 10,
     "track": 11,
     "path": 12, "footway": 12, "cycleway": 12, "bridleway": 12,
     # #390: a runway outranks every road, a taxiway every road but a motorway.
@@ -611,6 +615,13 @@ ROAD_RANK_DEFAULT = 8
 # one, else the fallback. No table downstream ever sees the value itself.
 ROAD_UNKNOWN_CLASS = "road"
 ROAD_UNKNOWN_CLASS_FALLBACK = "unclassified"
+
+# #584: road classes OSM also maps as an area. Such a way is a road only as
+# a line; with `area=yes` it is the outline of a square, and built as a
+# spline it would be a ring road round the square. The road query asks for
+# the lines only. Central Stockholm (59.30-59.34 N, 18.02-18.10 E): 413
+# pedestrian streets and 136 pedestrian squares (area=yes).
+ROAD_LINE_ONLY_CLASSES: tuple[str, ...] = ("pedestrian",)
 
 # #570: a bridge on a way whose `highway` value is not in the road query is
 # not built, and #563 was one found only by eye. The road query therefore
@@ -727,6 +738,10 @@ if _unmeasured:  # pragma: no cover - a config error, caught at import
 ROAD_ASPHALT_MAIN_MIN_WIDTH_M = 10.0
 ROAD_ASPHALT_MAIN_PREFAB = "RG_Road_Asphalt_E_01_DashedLine"
 ROAD_ASPHALT_MINOR_PREFAB = "RG_Road_Asphalt_E_01_Narrow"
+# #584: classes that never get the 12 m main road, whose mesh has a dashed
+# centre line: a pedestrian street tagged 10 or 15 m wide (4 of Stockholm's
+# 413) is built 8 m on the minor road instead.
+ROAD_MINOR_PREFAB_ONLY_CLASSES: frozenset[str] = frozenset({"pedestrian"})
 
 
 def road_built_width_m(prefab_name: str) -> float:
