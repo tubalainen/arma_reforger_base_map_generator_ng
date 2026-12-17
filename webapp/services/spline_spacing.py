@@ -11,11 +11,15 @@ its own chord.
 
 The road generator builds its mesh along that curve and conforms it to the
 terrain grid. On SE_59N_15E (v1.48.1) one such segment, 2.0 m between
-segments of 13.3 m and 7.2 m on a tertiary road (the curve stalls and
-backs up 1.8 cm in its middle), crashed Workbench in Game Master every time
-the camera came near it: an access violation reading a vertex index the
-engine never wrote, at the same instruction in both minidumps. ESOK2 had
-the same crash from a 0.5 m segment between 70 m and 137 m ones (#509).
+segments of 13.3 m and 7.2 m where a tertiary road meets a bridge deck
+(``hold_on_decks``' edge and inner point; the curve stalls and backs up
+1.8 cm), crashed Workbench whenever the camera came near it, in the editor
+or Game Master: an access violation reading a vertex index the engine never
+wrote (0x7ff60f23ebd6, Tools 1.9.0.42). Sthlm584 crashed the same way at
+load from a 7.7 m segment beside a 56 m one; ESOK2 had a Workbench crash
+from a 0.5 m segment between 70 m and 137 m ones (#509). Splines that back
+up metres at a sharp bend flew clean, so the engine's exact trigger is not
+isolated; grading the spacing removed both crashes.
 
 The fix keeps the drawn road on the same line and grades the spacing
 instead: a segment longer than ``max_ratio`` times a neighbour gets a point

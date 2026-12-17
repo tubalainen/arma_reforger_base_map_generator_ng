@@ -120,6 +120,9 @@ _ON_DECK_TOLERANCE_M = 1.0
 # 4 of 5 starts; 0 of 5 with the two short points gone). Spline points are
 # now never closer than _MIN_POINT_GAP_M (an original point that near an
 # edge or inner point goes), and the inner point is that far inside.
+# #598: 2 m is not safe on its own either: a 2 m edge/inner pair between
+# 13 m and 7 m segments crashed Workbench the same way. The roads writer
+# grades the spacing afterwards (services.spline_spacing).
 _MIN_POINT_GAP_M = 2.0
 _INSIDE_STEP_M = _MIN_POINT_GAP_M
 # A road this near a bridge way's end meets it there (a junction), and does

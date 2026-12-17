@@ -4,10 +4,19 @@
 SE_59N_15E (v1.48.1) crashed Workbench in Game Master twice at the same
 instruction, building the road mesh of a tertiary road at (2599, 4520). The
 spline there had a 2.0 m segment between segments of 13.3 m and 7.2 m
-(points 21-24 of ``Road_Asphalt_NE_004``, kept by the vertical tolerance of
-the road simplifier): drawn as Workbench draws it (uniform Catmull-Rom), the
-curve over the short segment stalls and runs backwards. Those points are the
-fixture here, as written to ``roads.layer`` (relative to the spline origin).
+(points 21-24 of ``Road_Asphalt_NE_004``, where the road meets a bridge
+deck: ``hold_on_decks`` puts a point on the deck's end and one
+``_INSIDE_STEP_M`` = 2 m from it): drawn as Workbench draws it (uniform
+Catmull-Rom), the curve over the short segment stalls and backs up 1.8 cm.
+Those points are the fixture here, as written to ``roads.layer`` (relative
+to the spline origin).
+
+What the runs showed (Tools 1.9.0.42): this spline, and Sthlm584's
+Vasagatan_013 (a 7.7 m segment beside a 56 m one), crash at load or in the
+editor every time; with the spacing graded both load and fly clean. Splines
+that back up metres at a sharp bend did not crash, so the engine's exact
+trigger is not isolated: the rule is the graded spacing, and "no segment
+backs up" is how the tests see that it holds.
 """
 
 from __future__ import annotations
@@ -132,8 +141,8 @@ class _HeightTransformer:
 
 def test_roads_layer_writes_no_backing_up_spline():
     """The writer grades the spacing: the NE_004 end, written through the
-    roads layer, keeps its points (the vertical tolerance holds the 2 m
-    pair) and no longer backs up anywhere, in ShapePoints or SplinePoints."""
+    roads layer (its heights keep the 2 m pair through the simplifier here),
+    no longer backs up anywhere, in ShapePoints or SplinePoints."""
     from services.enfusion_project_generator import EnfusionProjectGenerator
 
     origin = (2651.01, 3909.472)
