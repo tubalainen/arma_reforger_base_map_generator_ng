@@ -1212,7 +1212,7 @@ Bohemia moved the files and kept the GUIDs, so both spellings resolve.)
    Bridges, tunnels, roads at the water's edge and the ground under
    buildings are left as they are. A wider prefab than the suggested
    one reaches past the levelled strip.
-{self._ditch_note()}{self._stream_crossing_note()}{self._bridge_note()}{self._railways_section()}{self._powerlines_section()}{self._barriers_section()}{self._landmarks_section()}{self._military_section()}{self._place_names_section()}{self._stones_section()}{self._forest_furniture_section()}{self._lights_section()}
+{self._ditch_note()}{self._stream_crossing_note()}{self._bridge_note()}{self._railways_section()}{self._powerlines_section()}{self._barriers_section()}{self._landmarks_section()}{self._military_section()}{self._place_names_section()}{self._stones_section()}{self._forest_furniture_section()}{self._lights_section()}{self._delineators_section()}
 ### Step 5.2: {step}
 
 {self._road_build_steps()}
@@ -1755,6 +1755,34 @@ not a generator.
   a power pole or a bridge deck; {stats.get('street_skipped', 0)} had no room and were left out.
 * A farm (a house with farm buildings by its fields) gets a light beside the yard end of its
   driveway, and a big yard a second one; vanilla has no yard lights, so these are ours.
+"""
+
+    def _delineators_section(self) -> str:
+        """#590: the white edge posts along the major roads. Empty on a map
+        without any."""
+        from config.road_delineators import (
+            DELINEATOR_EDGE_OFFSET_M, DELINEATOR_JUNCTION_CLEAR_M, DELINEATOR_SPACING_M,
+        )
+
+        block = self.metadata.get("road_delineators") or {}
+        if not block.get("posts"):
+            return ""
+        stats = block.get("stats") or {}
+        classes = ", ".join(f"`{k}` {v}" for k, v in sorted((stats.get("by_class") or {}).items()))
+        return f"""
+### Step 5.1h: Edge posts (base game)
+
+`delineators.layer` holds **{block['posts']}** white edge posts (`PlasticVergePost_01`)
+along {stats.get('roads', 0)} motorway, trunk and primary way(s)
+({stats.get('lined_m', 0) / 1000:.1f} km; {classes or 'none'}). There is nothing to do: each is
+a plain base-game prop, not a generator.
+
+* The posts stand {DELINEATOR_EDGE_OFFSET_M:g} m outside the road's built edge,
+  {DELINEATOR_SPACING_M:g} m apart on the straight and closer in curves; a one-way
+  carriageway gets its outer edge only.
+* None stands within {DELINEATOR_JUNCTION_CLEAR_M:g} m of a junction, on or beside a bridge
+  deck, in a tunnel or at its mouth, along a guard rail or by a lamp;
+  {stats.get('skipped', 0)} had no room and were left out.
 """
 
     def _powerlines_section(self) -> str:

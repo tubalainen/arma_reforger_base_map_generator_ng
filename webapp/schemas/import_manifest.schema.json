@@ -722,6 +722,19 @@
         "stats": { "type": "object" }
       }
     },
+    "road_delineators": {
+      "description": "White edge posts in delineators.layer (#590): the base-game PlasticVergePost_01 (SCR_DestructibleEntity, not RELATIVE_Y: coords Y is the ground's height), turned with angleY, in pairs 30 m apart just outside the built edge of the motorway, trunk and primary roads (a one-way carriageway its outer edge only), as Everon lines its main road. addon is null: no addon dependency. stats say how many roads were lined, their metres, the posts by road class, the posts left out for want of room (junctions, bridges, tunnels, guard rails, lamps), the motorroad=yes ways and the road numbers (ref). failed: planning raised and nothing was placed. detected is false when no post was placed.",
+      "type": "object",
+      "required": ["detected"],
+      "additionalProperties": false,
+      "properties": {
+        "detected": { "type": "boolean" },
+        "failed": { "type": "boolean" },
+        "addon": { "type": "null" },
+        "posts": { "type": "integer", "minimum": 0 },
+        "stats": { "type": "object" }
+      }
+    },
     "military": {
       "description": "Military areas (plan FEATURE_MAPPING_PLAN.md 5 C), present only on a map with one. bases: landuse=military areas (touching ones joined) that are no training ground, danger area, airfield or range; fenced: those enclosed by a fence or wall, whose runs (fence_runs, by family in fence_families) are in barriers.layer as wall generators with source 'military <osm id>'; too_large_to_fence: those only gated. placed counts by prefab what military.layer holds: BarGate_01 across the main road into each base and a guard post beside it, bunkers (military=bunker) and range control posts and towers (military=range), all base-game RELATIVE_Y prefabs (coords Y 0 lies on the ground) turned with angleY. skipped counts what was left out by reason. failed: planning raised and nothing was placed. detected is false when nothing was planned.",
       "type": "object",
