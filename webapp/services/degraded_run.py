@@ -121,14 +121,27 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "to try again.",
     ),
     "landmarks_unavailable": (
-        "Masts, towers and boulders could not be downloaded — regenerate",
-        "The OpenStreetMap query for masts, towers and boulders failed, so "
+        "Masts, towers, bus stops and other landmarks could not be downloaded — regenerate",
+        "The OpenStreetMap query for masts, towers, boulders, bus stops, water "
+        "towers, lighthouses, chimneys, silos, crosses and wells failed, so "
         "none were placed. Regenerate to try again.",
+    ),
+    "sites_unavailable": (
+        "Golf courses, car parks and sports grounds could not be downloaded — regenerate",
+        "The OpenStreetMap query for golf course parts, car parks and sports "
+        "pitches failed, so they are painted as the land around them. "
+        "Regenerate to try again.",
     ),
     "places_unavailable": (
         "Place names could not be downloaded — regenerate",
         "The OpenStreetMap query for named places failed, so the map shows "
         "only the names a national gazetteer gave, if any. Regenerate to try again.",
+    ),
+    "military_unavailable": (
+        "Military areas could not be downloaded — regenerate",
+        "The OpenStreetMap query for military areas, bunkers and firing ranges "
+        "failed, so no base has its fence, gate or military buildings. "
+        "Regenerate to try again.",
     ),
     "satellite_not_reprojected": (
         "Satellite image may be offset from the terrain — regenerate",
@@ -303,7 +316,7 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
 FEATURE_CATEGORIES = (
     "roads", "buildings", "water", "forests", "land_use",
     "trees", "railways", "power", "barriers", "aeroways", "landmarks",
-    "places",
+    "places", "sites", "military",
 )
 
 
@@ -361,6 +374,10 @@ CATEGORY_TOGGLE = {
     "landmarks": "landmarks",
     # #490: place names have no toggle; always requested.
     "places": "places",
+    # #565: golf course parts, car parks and pitches feed the surface masks.
+    "sites": "surface_masks",
+    # Military areas have no toggle; always requested.
+    "military": "military",
 }
 
 

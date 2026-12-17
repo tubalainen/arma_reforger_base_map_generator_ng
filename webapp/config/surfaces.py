@@ -1,6 +1,13 @@
 """Surface classes for Enfusion masks, and which land cover paints which."""
 
 from config.jordbruksverket import FIELD_LEVELS, field_type
+from config.sites import (
+    GOLF_SURFACES,
+    PARKING_DEFAULT_SURFACE,
+    PITCH_DEFAULT_SURFACE,
+    SITE_TYPES,
+    TRACK_DEFAULT_SURFACE,
+)
 
 SURFACE_CLASSES: dict[str, dict] = {
     "asphalt":      {"color": 128, "description": "Paved roads and urban areas"},
@@ -70,6 +77,15 @@ LAND_COVER_SURFACES: dict[str, str] = {
     # below, and take the field away from the crop surfaces.
     **{field_type(level, "crop"): "crop" for level in FIELD_LEVELS},
     **{field_type(level, "row_crop"): "row_crop" for level in FIELD_LEVELS},
+    # #565: golf course parts, car parks, pitches and tracks. Painted by
+    # services.sites.site_surface, hard-edged like a yard (a 12 m bunker is
+    # sand at full weight), not by the soft-edged land-cover path above; the
+    # surface here is the one they paint without a ``surface`` or ``sport``
+    # tag. A pitch was base grass before #565.
+    **GOLF_SURFACES,
+    "parking": PARKING_DEFAULT_SURFACE,
+    "pitch": PITCH_DEFAULT_SURFACE,
+    "track": TRACK_DEFAULT_SURFACE,
 }
 
 # Fetched, and painted as the base grass (Grass_02 since #428) on purpose.
@@ -78,7 +94,7 @@ LAND_COVER_GRASS: frozenset[str] = frozenset({
     "residential", "industrial", "commercial", "retail", "military",
     # Mown grass. The lawn surface (#428) is painted round houses only, not
     # from land use: a whole park or garden polygon is the base grass.
-    "park", "garden", "pitch", "playground", "golf_course",
+    "park", "garden", "playground", "golf_course",
     "cemetery", "recreation_ground",
     # Rows of vines on grass; no vanilla vineyard surface.
     "vineyard",
@@ -174,8 +190,8 @@ YARD_SURFACES: dict[str, tuple[str, float]] = {
     "Building_Garage": ("asphalt", 4.0),
     "Building_Barn": ("dirt", 3.0),
 }
-# A building tagged only ``building=yes`` (and the types the table does not
-# know, such as ``semidetached_house`` and ``terrace``) gets the lawn when the
+# A building tagged only ``building=yes`` (and a type the table does not
+# know; ``semidetached_house`` and ``terrace`` are houses since #564) gets the lawn when the
 # base game's size ladder makes it a house (owner, 2026-12-13): on OSM maps
 # these are 48-100 % of the buildings. See services.building_yards.
 #
@@ -243,7 +259,9 @@ DRY_SLOPE_SMOOTH_M = 8.0
 # slopes reach: LAND_COVER_GRASS but the open grassland (OSM grassland and
 # Lantmäteriet Öppen mark), which is the open land they are for. Airfields
 # (aeroway=aerodrome) are kept out too.
-GRASS_VARIETY_EXCLUDED: frozenset[str] = LAND_COVER_GRASS - {"grassland"}
+# #565: nor the golf course parts, car parks and sports grounds, which paint
+# surfaces of their own.
+GRASS_VARIETY_EXCLUDED: frozenset[str] = (LAND_COVER_GRASS - {"grassland"}) | SITE_TYPES
 
 
 # ---------------------------------------------------------------------------

@@ -701,9 +701,12 @@ async def step_fetch_osm(
 ) -> dict:
     """Step 3 (fallback): Fetch all features from OSM and save raw GeoJSON."""
     from services.osm_service import fetch_all_features
+    from services.sites import merge_sites
 
+    # #565: golf course parts, car parks and pitches join the land use (and
+    # water hazards the water, cart paths the roads) as soon as they arrive.
     osm_data = _drop_empty_landmarks(_drop_empty_barriers(_drop_empty_power(_drop_empty_railways(
-        await fetch_all_features(bbox, job, country)
+        merge_sites(await fetch_all_features(bbox, job, country))
     ))))
 
     # Tens of MB of GeoJSON on a large map: written off the event loop (#418).
@@ -721,6 +724,45 @@ def _write_osm_geojson(osm_data: dict, output_dir: Path) -> None:
     for name, data in osm_data.items():
         with open(output_dir / f"osm_{name}.geojson", "w") as f:
             json.dump(data, f)
+
+
+def claim_landmark_buildings(osm_data: dict, job=None) -> None:
+    """#567: mark the building outline that is a water tower, lighthouse,
+    chimney, silo or tank (services.landmarks.claim_buildings); the
+    generator places the object there instead of the building, or the
+    building when the object is left out. Never fails the job."""
+    if not (osm_data.get("landmarks") or {}).get("features"):
+        return
+    from services.landmarks import claim_buildings
+
+    try:
+        buildings, stats = claim_buildings(osm_data.get("landmarks"), osm_data.get("buildings"))
+    except Exception:  # noqa: BLE001 - a map with an extra house is still a map
+        logger.warning("Landmark buildings were not matched", exc_info=True)
+        return
+    if buildings is not None:
+        osm_data["buildings"] = buildings
+    if job is not None and (stats["claimed"] or stats["inside_building"]):
+        job.add_log(
+            f"Landmarks: {stats['claimed']} building outline(s) are a tower, silo or tank "
+            f"and get that prefab where it has room; {stats['inside_building']} stand in a larger building "
+            "and are left out")
+def military_log(block: dict) -> Optional[tuple[str, str]]:
+    """One activity-log line for the military areas (plan 5 C), or None."""
+    if block.get("failed"):
+        return ("Military areas: planning failed; no fence, gate or bunker was placed", "warning")
+    placed = block.get("placed") or {}
+    if not block.get("bases") and not placed:
+        return None
+    detail = ", ".join(f"{name}: {n}" for name, n in sorted(placed.items()))
+    return (
+        f"Military areas: {block.get('bases', 0)} base(s), {block.get('fenced', 0)} fenced "
+        f"({block.get('fence_runs', 0)} run(s) in barriers.layer)"
+        + (f", {block['too_large_to_fence']} too large to fence (gate only)"
+           if block.get("too_large_to_fence") else "")
+        + (f"; military.layer: {detail}" if detail else ""),
+        "success",
+    )
 
 
 def landmarks_block(job, enfusion_gen) -> dict:
@@ -743,7 +785,7 @@ def landmarks_log(block: dict) -> Optional[str]:
     detail = ", ".join(f"{name}: {n}" for name, n in sorted(placed.items()))
     left = sum((block.get("left_out") or {}).values())
     return (
-        f"Masts, towers and boulders: {total} placed ({detail})"
+        f"Masts, towers, bus stops and other landmarks: {total} placed ({detail})"
         + (f"; {left} left out" if left else "")
     )
 
@@ -820,8 +862,9 @@ def note_stones(job, metadata: dict, summary: dict, blockig: Optional[dict]) -> 
 def _drop_empty_landmarks(osm_data: dict) -> dict:
     """#390: a map without runways, masts, towers or boulders is left
     exactly as it was: the empty ``aeroways`` and ``landmarks`` categories
-    are dropped as soon as they are fetched (and ``places``, #490)."""
-    for category in ("aeroways", "landmarks", "places"):
+    are dropped as soon as they are fetched (and ``places``, #490, and
+    ``military``, plan 5 C)."""
+    for category in ("aeroways", "landmarks", "places", "military"):
         collection = osm_data.get(category)
         if collection is not None and not collection.get("features"):
             osm_data.pop(category)
@@ -1167,7 +1210,7 @@ async def _fetch_features_sweden(
     # everywhere too.
     osm_task = fetch_categories(
         bbox, ["roads", "buildings", "trees", "railways", "power", "barriers", "aeroways",
-               "landmarks", "places"],
+               "landmarks", "places", "sites", "military"],
         job, overpass_endpoints,
     )
 
@@ -1189,7 +1232,7 @@ async def _fetch_features_sweden(
         from services.osm_service import note_unfetched
         note_unfetched(job, "roads")
         for _category in ("trees", "railways", "power", "barriers", "aeroways", "landmarks",
-                          "places"):
+                          "places", "sites", "military"):
             mark_category_unavailable(job, _category)
             note_unfetched(job, _category)
         osm_features = {}
@@ -1234,7 +1277,7 @@ async def _fetch_features_sweden(
         sources["barriers"] = osm_label
     # --- Runways, masts, towers, boulders (#390), place names (#490):
     # OSM, only when any ---
-    for _category in ("aeroways", "landmarks", "places"):
+    for _category in ("aeroways", "landmarks", "places", "military"):
         _collection = osm_features.get(_category)
         if _collection and _collection.get("features"):
             result[_category] = _collection
@@ -1289,6 +1332,18 @@ async def _fetch_features_sweden(
             # If Hydrografi already gave us water, note the supplement.
             if sources["water"] == "Lantmäteriet Hydrografi":
                 sources["water"] = "Lantmäteriet Hydrografi + Marktäcke"
+
+    # --- Golf course parts, car parks, pitches (#565): OSM everywhere, merged
+    # into the land use (Marktäcke has none of them), water and roads ---
+    osm_sites = osm_features.get("sites")
+    if osm_sites and osm_sites.get("features"):
+        from services.sites import merge_sites
+
+        before = len(result["land_use"].get("features") or [])
+        result["sites"] = osm_sites
+        merge_sites(result)
+        if len(result["land_use"].get("features") or []) > before and "OpenStreetMap" not in sources["land_use"]:
+            sources["land_use"] += f" + {osm_label} (golf, parking, sports grounds)"
 
     # Save GeoJSON files (same naming as OSM path for downstream compatibility),
     # off the event loop (#418).
@@ -1872,9 +1927,21 @@ def step_extract_buildings(
     from services.building_fronts import face_buildings_to_roads
     from services.feature_extractor import extract_building_features
 
+    # Plan 5 C: a building inside a military area becomes a military one
+    # before the catalogue picks its prefab. A map without one is untouched.
+    military_stats = None
+    if (osm_data.get("military") or {}).get("features"):
+        try:
+            from services.military import mark_military_buildings
+
+            military_stats = mark_military_buildings(osm_data, job)
+        except Exception as exc:  # noqa: BLE001 - a step may not fail the job
+            logger.warning(f"Military buildings not marked: {exc}")
     result = extract_building_features(
         osm_data.get("buildings", {}), primary_country, job, object_pack=object_pack,
     )
+    if military_stats:
+        result.setdefault("stats", {})["military"] = military_stats
     # #542: a house's entrance faces its road. A half turn about the box
     # centre, so nothing downstream sees the box move.
     try:
@@ -2115,6 +2182,9 @@ def build_metadata(
             # #309: how many buildings had the ground levelled under them,
             # and by how much. None when the step did not run.
             "building_pads": heightmap_result.get("building_pads"),
+            # #565: the pitches and tracks levelled. Absent without one.
+            **({"site_pads": heightmap_result["site_pads"]}
+               if heightmap_result.get("site_pads") else {}),
             # #317: how much ground the road bed moved. None without a bed.
             "road_bed": heightmap_result.get("road_bed"),
             # #324: False when the user switched road levelling off, which
@@ -2612,6 +2682,10 @@ async def _run_pipeline(job: MapGenerationJob):
         # reads them (the bed, the masks, the splines).
         from services.aeroways import merge_aeroways_into_roads
         merge_aeroways_into_roads(osm_data, job)
+        # #567: a water tower, silo or tank mapped as a building too is the
+        # object, not a house: its outline is marked, and the generator
+        # places the object there, or the building if the object has no room.
+        claim_landmark_buildings(osm_data, job)
 
         job.progress = 40
         feature_counts = {k: len(v.get("features", [])) for k, v in osm_data.items()}
@@ -3261,6 +3335,7 @@ async def _run_pipeline(job: MapGenerationJob):
             road_bridge_plan_stats=heightmap_result.get("_road_bridge_plan_stats"),
             road_bridge_seat_stats=(heightmap_result.get("road_bed") or {}).get("bridges"),
             landmark_features=landmark_features,
+            military_features=osm_data.get("military"),
             place_names=place_names,
             blockig_polygons=blockig_local,
             bare_rock_polygons=bare_rock_local,
@@ -3343,6 +3418,19 @@ async def _run_pipeline(job: MapGenerationJob):
             "placed": dict(getattr(enfusion_gen, "bale_counts", None) or {}),
             **dict(getattr(enfusion_gen, "bale_stats", None) or {}),
         }
+        # #566: cemeteries, allotments and playgrounds; said only when one
+        # got something.
+        site_counts = dict(getattr(enfusion_gen, "land_use_site_counts", None) or {})
+        if site_counts:
+            from services.land_use_sites import sites_summary
+
+            metadata["land_use_sites"] = {
+                "placed": site_counts,
+                **dict(getattr(enfusion_gen, "land_use_site_stats", None) or {}),
+            }
+            summary = sites_summary(site_counts)
+            if summary:
+                job.add_log(f"Cemeteries, allotments and playgrounds: {summary}", "success")
         # #490: the names on the map.
         place_block["placed"] = dict(getattr(enfusion_gen, "place_counts", None) or {})
         place_block["left_out"] = dict(getattr(enfusion_gen, "place_stats", None) or {})
@@ -3445,6 +3533,14 @@ async def _run_pipeline(job: MapGenerationJob):
         rails_msg = carriageway_rails_log(metadata["barriers"])
         if rails_msg:
             job.add_log(*rails_msg)
+        # Plan 5 C: the military areas' fences, gates and objects; no block
+        # on a map without one.
+        military = enfusion_gen.military_block()
+        if military is not None:
+            metadata["military"] = military
+            military_msg = military_log(military)
+            if military_msg:
+                job.add_log(*military_msg)
         # #467: the street lights and yard lights placed.
         metadata["street_lights"] = enfusion_gen.lights_block()
         lights_msg = lights_log(metadata["street_lights"])
