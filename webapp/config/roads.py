@@ -618,8 +618,10 @@ ROAD_UNKNOWN_CLASS_FALLBACK = "unclassified"
 # about each with its OSM id. These values are left out on purpose and are
 # only counted: a road not built yet or no longer there, a race track, a bus
 # platform, and a corridor or a lift inside a building (a skyway).
-# Tunnels are not asked for: a road in a tunnel is left out of the map
-# anyway (#396), so a dropped one leaves no gap.
+# Tunnels are not asked for. A road in a tunnel (`tunnel=yes`) is left out of
+# the map anyway (#396), and an unlisted way through a building passage is
+# no different from any other unlisted way. In central Stockholm they were
+# 223 ways, mostly stairs in metro stations, against 18 bridges.
 ROAD_UNLISTED_BRIDGE_EXPECTED: tuple[str, ...] = (
     "proposed", "construction", "abandoned", "disused", "razed",
     "raceway", "platform", "corridor", "elevator",
