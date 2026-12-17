@@ -260,8 +260,10 @@ def _smooth_along(height: np.ndarray, weight: np.ndarray, sigma: float) -> tuple
 
     The ends are extended by point reflection, so a road that climbs steadily
     keeps its grade right up to its end, and ends exactly on the ground it
-    starts from. Every road that ends at a junction therefore ends at the
-    same height there.
+    starts from. ``_smooth_profiles`` calls it once per road: a road split
+    at a junction it runs through is smoothed as one (#591), so only a real
+    end (a dead end, a side road's end at a junction, the map's edge, the
+    water) is reflected.
     """
     n = len(height)
     want = int(math.ceil(4.0 * sigma))

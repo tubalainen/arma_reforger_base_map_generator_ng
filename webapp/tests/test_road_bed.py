@@ -936,10 +936,14 @@ class TestThroughRoadIsSmoothedThroughItsJunctions:
         nx, nz = self.NODE
         return 50.0 - depth * np.exp(-((x - nx) ** 2 + (z - nz) ** 2) / (2 * 3.0 ** 2))
 
-    def _roads(self, transformer, split):
+    def _roads(self, transformer, split, flip_south=False, flip_north=False):
         nx, nz = self.NODE
         south = [(nx, float(z)) for z in range(100, int(nz) + 1, 8)]
         north = [(nx, float(z)) for z in range(int(nz), 925, 8)]
+        if split:
+            # OSM ways point either way: each half may end or start here.
+            south = south[::-1] if flip_south else south
+            north = north[::-1] if flip_north else north
         if split:
             main = [
                 _road(transformer, south, highway="tertiary"),
@@ -963,18 +967,25 @@ class TestThroughRoadIsSmoothedThroughItsJunctions:
     def test_the_fixture_has_a_dip_at_the_junction(self):
         assert self._dip(self._ground(0.6)) < -0.55
 
-    def test_a_split_through_road_gets_no_pothole(self, transformer):
+    @pytest.mark.parametrize("flip_south, flip_north", [
+        (False, False), (True, False), (False, True), (True, True),
+    ])
+    def test_a_split_through_road_gets_no_pothole(self, transformer, flip_south, flip_north):
         before = self._ground(0.6)
         whole, _ = build_road_bed(before, _collection(*self._roads(transformer, False)), transformer, CELL)
-        split, _ = build_road_bed(before, _collection(*self._roads(transformer, True)), transformer, CELL)
+        split, _ = build_road_bed(
+            before, _collection(*self._roads(transformer, True, flip_south, flip_north)),
+            transformer, CELL,
+        )
         # Split the same as whole, within a centimetre, all along the road.
         zs = np.arange(300.0, 700.0, 1.0)
         xs = np.full_like(zs, self.NODE[0])
         assert np.abs(
             sample_surface_local(split, xs, zs, SIZE) - sample_surface_local(whole, xs, zs, SIZE)
         ).max() < 0.01
-        # Before #591 the split road kept -0.67 m of the 0.6 m dip.
-        assert self._dip(split) > -0.4
+        # Before #591 the split road kept -0.52 m of the 0.6 m dip; whole or
+        # split it now keeps -0.235 m.
+        assert self._dip(split) > -0.3
 
     def test_the_side_road_starts_on_the_main_roads_height(self, transformer):
         from services.road_bed import _join_at_junctions, _pieces
