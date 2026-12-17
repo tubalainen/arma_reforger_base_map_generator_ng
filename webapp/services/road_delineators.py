@@ -85,21 +85,28 @@ def wants_posts(road: LightRoad) -> bool:
 
 
 def stations(length: float, step: float = DELINEATOR_SPACING_M) -> list[float]:
-    """The posts' stations along a road ``length`` long: exactly ``step``
-    apart, centred, the slack shared by both ends."""
+    """The posts' stations along a road ``length`` long: the length divided
+    evenly into ``round(length / step)`` steps, a post in the middle of
+    each, so two ways that meet end to end keep about ``step`` across the
+    joint (as the street lamps divide a stretch)."""
     if length <= 0.0:
         return []
-    count = max(1, int(length // step))
-    start = (length - step * (count - 1)) / 2.0
-    return [start + step * k for k in range(count)]
+    count = max(1, int(round(length / step)))
+    gap = length / count
+    return [gap * (k + 0.5) for k in range(count)]
 
 
 def _sides(road: LightRoad) -> tuple[int, ...]:
     """+1 left of the way's direction, -1 right. A one-way carriageway gets
-    its right (outer) edge only; ``oneway=-1`` runs against the way."""
-    if road.oneway in ("yes", "true", "1"):
+    its right (outer) edge only; ``oneway=-1`` runs against the way. A
+    motorway is one-way unless OSM says ``oneway=no`` (OSM's implied
+    oneway, as ``services.barriers.is_carriageway_candidate`` reads it)."""
+    oneway = road.oneway
+    if road.highway == "motorway" and oneway not in ("no", "-1"):
+        oneway = "yes"
+    if oneway in ("yes", "true", "1"):
         return (-1,)
-    if road.oneway == "-1":
+    if oneway == "-1":
         return (1,)
     return (1, -1)
 

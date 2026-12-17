@@ -73,7 +73,7 @@ class TestClasses:
     @pytest.mark.parametrize("highway", ["motorway", "trunk", "primary"])
     def test_major_roads_get_posts(self, highway):
         result = plan_delineators([_road(highway=highway)], bounds=BOUNDS)
-        assert result["stats"]["posts"] > 50
+        assert result["stats"]["posts"] >= 33
         assert result["stats"]["by_class"] == {highway: result["stats"]["posts"]}
 
     @pytest.mark.parametrize("highway", ["secondary", "tertiary", "residential", "track",
@@ -98,9 +98,14 @@ class TestLayout:
     def test_stations_keep_vanilla_spacing(self):
         s = stations(1000.0)
         assert len(s) == 33
-        assert np.allclose(np.diff(s), cfg.DELINEATOR_SPACING_M)
+        assert np.allclose(np.diff(s), 1000.0 / 33)
         assert s[0] == pytest.approx(1000.0 - s[-1])
         assert stations(10.0) == [5.0] and stations(0.0) == []
+
+    def test_ways_meeting_end_to_end_keep_the_spacing_across_the_joint(self):
+        for a, b in ((140.0, 95.0), (1000.0, 61.0), (44.0, 44.0)):
+            sa, sb = stations(a), stations(b)
+            assert abs((a - sa[-1]) + sb[0] - cfg.DELINEATOR_SPACING_M) <= 0.5 * cfg.DELINEATOR_SPACING_M
 
     def test_straight_road_pairs_at_vanilla_spacing(self):
         road = _road()
@@ -154,6 +159,12 @@ class TestLayout:
         posts = plan_delineators([back], bounds=BOUNDS)["posts"]
         assert posts and all(p.side == 1 and p.z > 1000.0 for p in posts)
 
+    def test_a_motorway_is_one_way_unless_tagged_otherwise(self):
+        posts = plan_delineators([_road(highway="motorway")], bounds=BOUNDS)["posts"]
+        assert posts and all(p.side == -1 for p in posts)
+        posts = plan_delineators([_road(highway="motorway", oneway="no")], bounds=BOUNDS)["posts"]
+        assert {p.side for p in posts} == {1, -1}
+
 
 # ---------------------------------------------------------------------------
 # Where not
@@ -167,7 +178,7 @@ class TestExceptions:
         posts = plan_delineators([main, side], bounds=BOUNDS)["posts"]
         assert posts
         for p in posts:
-            assert side.line.distance(Point(p.x, p.z)) >= 3.0 + 4.5 - 1e-6
+            assert side.line.distance(Point(p.x, p.z)) >= 3.0 + cfg.DELINEATOR_JUNCTION_CLEAR_M - 1e-6
 
     def test_a_footway_beside_blocks_nothing(self):
         main = _road()
@@ -193,7 +204,11 @@ class TestExceptions:
             assert Point(p.x, p.z).distance(Point(700.0, 1000.0)) >= HALF + cfg.DELINEATOR_TUNNEL_CLEAR_M - 1e-6
 
     def test_none_along_a_guard_rail(self):
-        rail = LineString([(800.0, 1000.0 + REACH + 0.5), (1200.0, 1000.0 + REACH + 0.5)])
+        from config.barriers import GUARD_RAIL_EDGE_M
+
+        # Where the barriers lay a guard rail: GUARD_RAIL_EDGE_M outside the edge.
+        rail = LineString([(800.0, 1000.0 + HALF + GUARD_RAIL_EDGE_M),
+                           (1200.0, 1000.0 + HALF + GUARD_RAIL_EDGE_M)])
         posts = plan_delineators([_road()], keep_out=[rail.buffer(cfg.DELINEATOR_RAIL_CLEAR_M)],
                                  bounds=BOUNDS)["posts"]
         north = [p for p in posts if p.side > 0]

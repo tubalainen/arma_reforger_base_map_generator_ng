@@ -15,10 +15,13 @@ crossing survey and the #428 structure census; ``output/tmp/590/analyse.py``,
   poles 15 m apart along dirt roads and tracks: neither is an edge post of
   a major road. Arland has no plastic post.
 * 915 of the 962 plastic posts line ``RG_Road_Asphalt_E_01_DashedLine``
-  (12 m wide), Everon's widest road, the one the generator builds a
-  motorway, trunk or primary road like: 15.8 of its 18.1 km are lined. A
+  (12 m wide), Everon's widest road: 15.8 of its 18.1 km are lined. A
   handful stand by an 8 m asphalt or a dirt road; none along the 56 km of
-  ``RG_Road_Asphalt_E_02``/``_E_03``.
+  ``RG_Road_Asphalt_E_02``/``_E_03``. ``config.roads`` builds a motorway
+  and a trunk road with that generator, a primary road with
+  ``RG_Road_Asphalt_E_01_Narrow``, which neither vanilla map has: the
+  primary roads keep the issue's class table (Swedish riksvägar are often
+  primary), with the main road's numbers.
 * Spacing in rows of three or more along one road and side: 29.9 m (p25
   29.6, p75 30.2), the same on the straight and in curves (median 29.9 m
   for R >= 1000, 500, 250-500, 125-250 and < 125 m): vanilla does not set
