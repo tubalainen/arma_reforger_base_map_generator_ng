@@ -607,7 +607,7 @@ Import order is in `surface_assignments.json` (`surface_import_order`). Per Atla
 ### Vegetation, water, buildings
 
 {self._vegetation_quick_line()}
-- `water.layer` — closed splines for lakes (`Lake_<name|quadrant>_NNN`), each flat at its water level with an `LG_Lake_01` Lake Generator; open splines for rivers (drag `R_RiverMedium_01.et` onto one by hand if you want river water).
+- `water.layer` — closed splines for lakes (`Lake_<name|quadrant>_NNN`), each flat at its water level with an `LG_Lake_01` Lake Generator; open splines for streams, rivers and canals, each wet stretch at its water surface with an `R_RiverMedium_01` river generator (water at once), the dry ones (ditches, drains, intermittent) bare.
 - `buildings.layer` — every building footprint (OpenStreetMap; in Sweden Lantmäteriet Byggnader) is **already placed** as a stock Reforger prefab (`House_Village_E_1I01`, `ChurchSmall_E_01`, etc.). Buildings whose centroid landed on an asphalt road have been dropped (L12 de-conflict). Override per-category in `webapp/config/buildings.py::KNOWN_BUILDING_PREFABS`.
 - `props.layer` — road signs from the SFP Objects pack on Swedish maps, where OSM marks a stop, a level crossing, a marked pedestrian crossing or a change of speed limit, and give-way triangles where a minor road meets a major one. No signs on other maps. On any map, the graves, headstones, sheds, vegetables and play equipment of the cemeteries, allotments and playgrounds (#566).{self._road_signs_note()}
 
@@ -2461,16 +2461,16 @@ Measured on a test map, worth knowing before you build:
 > Reference prefabs Atlas 2 calls out by name
 > ([`docs/Atlas2.pdf`](../docs/Atlas2.pdf)):
 >
-> - Rivers: drag `R_RiverMedium_01.et` onto the river spline (Resource
->   Browser → search "RiverMedium" or navigate
->   `ArmaReforger > Prefabs > WEGenerators > Water > River`).
+> - Rivers: `R_RiverMedium_01.et`
+>   (`ArmaReforger > Prefabs > WEGenerators > Water > River`). Every wet
+>   stretch of a stream, river or canal already carries one (Step 6.2).
 > - Forests: {self._forest_preamble()}
 
 The vegetation and water layers contain pre-drawn splines projected to
 Enfusion local coordinates and clipped to the terrain. Every coniferous,
 deciduous or mixed forest spline carries the forest generator for its
-type. Every lake, pond and reservoir spline carries a Lake Generator
-(Step 6.2).
+type. Every lake, pond and reservoir spline carries a Lake Generator, and
+every wet stretch of a stream, river or canal a river generator (Step 6.2).
 
 ### Step 6.1: Forests
 
@@ -2514,10 +2514,34 @@ above the shore. `import_manifest.json` counts both under `lakes`.
 > Keep the spline flat. The water surface follows the spline's height, and
 > the bed below it is already carved into the heightmap.
 
-**Rivers (open splines)**: The water layer also contains one open
-`SplineShapeEntity` per river/stream/canal LineString, labelled with the
-OSM name and estimated width. These are pre-positioned markers — add a
-river generator child manually if your project uses one.
+**Rivers, streams and canals (open splines)**: every stretch where the
+heightmap's carved channel holds water is one open `SplineShapeEntity`,
+written **at the water surface**, with an `R_RiverMedium_01` river generator
+child (`RiverEntity`, base game). Its `Width` is the water's width (a stream
+3 m, a canal 8 m, a river 15 m), `SplineOffsetUp` is 0, and it carries a
+`GUID` of its own. The water shows as soon as the world loads: no build step.
+The water breaks where a road crosses on its embankment over a culvert, where
+the stream runs into a lake or the sea, and wherever it would not stand in
+its channel; it runs on under a bridge. The wet channel is painted as gravel,
+so no grass grows up through it. Ditches, drains and waterways mapped as
+intermittent stay dry, as plain open splines. A river drawn as an area that
+the heightmap carved flat gets a closed spline with an `LG_Lake_01` Lake
+Generator at that level, as a lake does. **A river drawn as an area that
+slopes has no water yet**: its bed is
+carved across its whole width, and water that wide needs a width per point,
+which is the next step. `import_manifest.json` counts all of this under
+`rivers` (`dry_km.sloping_river_area`, `areas_without_level`).
+
+> Keep each river spline where it is. Its points follow the carved channel
+> and its height is the water level the channel was cut below. Moving a
+> point up or down moves the water with it.
+
+> The flow map (how the water moves) is not in the package. Workbench builds
+> one per river, named after its `GUID` (`.Rivers/<GUID>_flow.edds` beside
+> the world), with the `GenerateFlowMaps` plugin, from the command line:
+> `-wbmodule=ResourceManager -plugin=GenerateFlowMaps -run -world="worlds/<map>.ent"`.
+> Not yet tried on a generated map: until it is built, expect the water to
+> stand still.
 
 ### Step 6.3: Buildings
 

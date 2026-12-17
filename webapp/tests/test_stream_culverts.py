@@ -584,3 +584,65 @@ class TestTheLayer:
             water = _collection(_water(transformer, tunnel=tunnel))
             gen = self._generator(transformer, _plain(), water=water)
             assert ("SplineShapeEntity" in gen._generate_river_splines()) is drawn, tunnel
+
+
+class TestTheWaterOnThePipeline:
+    """#569: the stream's water, planned from the real heightmap step: on the
+    terrain's datum (an inland map is shifted so its lowest land is Y=0),
+    broken at the culvert, carried on under the bridge."""
+
+    @pytest.fixture(scope="class")
+    def plan(self, pipeline):
+        from services.river_water import plan_river_water
+
+        result = pipeline["water"]
+        stretches, stats = plan_river_water(
+            result["_river_profiles"], result["_elevation_array"], SIZE,
+            lake_level=result.get("_lake_level"),
+            river_area_level=result.get("_river_area_level"),
+            sea_mask=result.get("_sea_mask"),
+            stream_crossings=result["_stream_crossings"],
+        )
+        return result, stretches, stats
+
+    def test_the_stream_holds_water(self, plan):
+        _, stretches, stats = plan
+        assert stretches and stats["wet_km"] > 0.5
+        # A metre or so at the culvert's edge, where the embankment's toe
+        # lifts the channel.
+        assert stats["dry_km"]["spill"] + stats["dry_km"]["shallow"] < 0.01
+
+    def test_the_water_is_on_the_terrains_datum(self, plan):
+        result, stretches, _ = plan
+        g = result["_elevation_array"]
+        assert {st.water_type for st in stretches} == {"stream", "river"}
+        for st in stretches:
+            # Both run east-west: the banks are north and south, beyond the
+            # channel and its bank ramp.
+            reach = st.width_m / 2.0 + 8.0
+            pts = np.array(st.points)
+            bed = sample_surface_local(g, pts[:, 0], pts[:, 2], SIZE)
+            banks = np.minimum(
+                sample_surface_local(g, pts[:, 0], pts[:, 2] - reach, SIZE),
+                sample_surface_local(g, pts[:, 0], pts[:, 2] + reach, SIZE),
+            )
+            # Within the planner's own tolerance: under the bridge the ground
+            # is cut to the water (#375).
+            from config.rivers import RIVER_SPILL_TOLERANCE_M
+            bad = ~((pts[:, 1] > bed) & (pts[:, 1] < banks + RIVER_SPILL_TOLERANCE_M))
+            assert not bad.any(), (st.water_type, pts[bad].round(2).tolist(),
+                                   bed[bad].round(2).tolist(), banks[bad].round(2).tolist())
+
+    def test_the_culvert_breaks_it_and_the_bridge_does_not(self, plan):
+        result, stretches, stats = plan
+        (c,) = result["_stream_crossings"]
+        assert stats["dry_km"]["crossing"] > 0
+        pts = np.array([p for st in stretches for p in st.points])
+        on_stream = np.abs(pts[:, 2] - Z) < 4.0
+        assert np.all(np.abs(pts[on_stream, 0] - c["x"]) > c["road_half_m"])
+        # Under the bridge, 200 m on, the water runs through.
+        under_bridge = [
+            st for st in stretches
+            if min(p[0] for p in st.points) < X + 190.0 < X + 210.0 < max(p[0] for p in st.points)
+        ]
+        assert under_bridge

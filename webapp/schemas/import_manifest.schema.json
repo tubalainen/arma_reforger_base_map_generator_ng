@@ -677,6 +677,32 @@
         "without_level": {"type": "integer", "minimum": 0}
       }
     },
+    "rivers": {
+      "description": "Flowing water (#569). Every stretch of a stream, river or canal where the heightmap's carved channel holds water is an open SplineShapeEntity in water.layer, written at the water surface, with an R_RiverMedium_01 RiverEntity child (Width, SplineOffsetUp 0 and a GUID of its own, which names the flow map a Workbench build writes). It draws its water straight from the layer: no build step is needed for the water. with_water counts those stretches, wet_km their length. Ditches, drains and intermittent waterways get no water (lines_dry_type, lines_intermittent); dry_km gives the dry length of the others by reason: standing_water (inside a lake, the sea or a river area with a Lake Generator), crossing (a road on its embankment, a culvert), intermittent (an intermittent way merged into the line), sloping_river_area (inside a river area with no single level: water across a sloping area is a later step), shallow and spill (the water would not stand in its channel). A river area the heightmap carved flat gets an LG_Lake_01 Lake Generator at that level, as a lake does (areas_with_generator); a sloping one is not written (areas_without_level). detected: any river water was written.",
+      "type": "object",
+      "required": ["detected"],
+      "additionalProperties": false,
+      "properties": {
+        "detected": {"type": "boolean"},
+        "generator_entity_class": {"type": "string"},
+        "generator_fq": {"type": "string"},
+        "layer": {"type": "string"},
+        "planned": {"type": "boolean"},
+        "with_water": {"type": "integer", "minimum": 0},
+        "wet_km": {"type": "number", "minimum": 0},
+        "lines": {"type": "integer", "minimum": 0},
+        "lines_wet": {"type": "integer", "minimum": 0},
+        "lines_dry_type": {"type": "integer", "minimum": 0},
+        "lines_intermittent": {"type": "integer", "minimum": 0},
+        "dry_km": {
+          "type": "object",
+          "additionalProperties": {"type": "number", "minimum": 0}
+        },
+        "short_stretches_dropped": {"type": "integer", "minimum": 0},
+        "areas_with_generator": {"type": "integer", "minimum": 0},
+        "areas_without_level": {"type": "integer", "minimum": 0}
+      }
+    },
     "in_game_map": {
       "description": "The in-game map (#492): what Workbench's own exporter (MapDataExporter: the World Editor tool 'Export Map data', the CLI plugin WorldDataExport) needs and writes. Export from export_world (the scenario, which holds the map entity; the base world is refused with 'Map Entity not found') into a folder of the project: the geometry export writes geometry_file, the rasterization raster_file (a 4096 x 4096 TGA, to import as .edds). Then set the two properties named in properties on the map entity, and save. water_expected: lakes were given a Lake Generator, so the geometry's water chunk should not be empty.",
       "type": "object",
