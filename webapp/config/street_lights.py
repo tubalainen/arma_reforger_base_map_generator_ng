@@ -56,10 +56,12 @@ class LampPrefab:
 
 _L = "Prefabs/Structures/Infrastructure/Lamps/"
 # Spacing: vanilla's rows stand 26 m (E_01_4m) and 36 m (E_02/E_03)
-# apart. The owner wants towns sparser, "about half" (2026-12-13), so
-# each street lamp stands twice vanilla's spacing from the next. The yard
+# apart. The owner first wanted towns sparser, "about half" (2026-12-13,
+# factor 2.0); after the 2026-12-17 E2E test they want twice as many lamps,
+# so the spacing is halved back to vanilla's (factor 1.0). LAMP_MIN_GAP_M
+# (12 m) stays below the shortest spacing, so the count doubles. The yard
 # light's spacing is unused: one or two per farm.
-LAMP_SPACING_FACTOR = 2.0
+LAMP_SPACING_FACTOR = 1.0
 LAMP_VILLAGE = LampPrefab("LampStreet_E_01_4m", _L + "LampStreet_E_01/LampStreet_E_01_4m.et", "E021E2FFF02ADF0C", 26.0 * LAMP_SPACING_FACTOR)
 LAMP_YARD = LampPrefab("LampStreet_E_01_6m", _L + "LampStreet_E_01/LampStreet_E_01_6m.et", "0E3533EE196F01EC", 32.0)
 LAMP_STREET = LampPrefab("LampStreet_E_02_single", _L + "LampStreet_E_02/LampStreet_E_02_single.et", "B9003EF716A534D4", 36.0 * LAMP_SPACING_FACTOR)
