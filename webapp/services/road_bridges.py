@@ -457,8 +457,9 @@ def plan_bridges(road_features: Optional[dict], transformer) -> tuple[list[Bridg
             stats["unconnected"] += 1
             continue
         if (props.get("highway") or "") in BRIDGE_NO_DECK_CLASSES:
-            # #601 (owner, 2026-12-17): no deck for a path or footway bridge;
-            # the road deck is far too big and there is no vanilla footbridge.
+            # #601 (owner, 2026-12-17): no deck for a path, footway, steps or
+            # bridleway bridge; the road deck is far too big and there is no
+            # vanilla footbridge.
             stats["footpaths"] += 1
             continue
         wide = built >= BRIDGE_WIDE_MIN_BUILT_M

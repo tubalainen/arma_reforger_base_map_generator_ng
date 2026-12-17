@@ -26,11 +26,12 @@ Owner decisions, 2026-12-11 (issue #375):
   catenary's messenger wire, with approaches no steeper than 6 %.
 * (Q2) Footways, paths, cycleways, tracks and bridleways get the same Narrow
   deck. A way running alongside a bridge that already has a deck gets none.
-  Superseded for paths and footways by #601 (below).
+  Superseded for paths, footways, steps and bridleways by #601 (below).
 
 Owner decision, 2026-12-17 (issue #601, "Ingen bro alls"):
 
-* A ``highway=path`` or ``footway`` bridge gets no deck of its own: the
+* A ``highway=path``, ``footway``, ``steps`` or ``bridleway`` bridge gets
+  no deck of its own: the
   concrete road deck is far too big for it and the base game has no
   footbridge. It still rides a road bridge's deck when it lies along one.
 * A bridge way that no other way meets at either end (a lone structure in
@@ -214,7 +215,10 @@ BRIDGE_SHARED_PATH_CLASSES = frozenset({
 BRIDGE_DUPLICATE_M = 2.5
 # #601 (owner, 2026-12-17): bridges of these classes get no deck of their
 # own (they still share a road bridge's deck they lie along, above).
-BRIDGE_NO_DECK_CLASSES = frozenset({"path", "footway"})
+# Later the same day (coordinator, for the owner): steps and bridleways too.
+# Pedestrian streets keep theirs (#584 builds them as roads; city pedestrian
+# bridges are wide), as do cycleways and tracks.
+BRIDGE_NO_DECK_CLASSES = frozenset({"path", "footway", "steps", "bridleway"})
 # A way bending more than this between two spans gets no deck: straight
 # 26 m spans would gape at the joint. On Lillehammer 5 of 163 decks
 # (footway and cycleway bridges, one a 423 m hairpin) bend more.

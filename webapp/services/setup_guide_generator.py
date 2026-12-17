@@ -2328,7 +2328,7 @@ with one of Bohemia's `PG_PowerLine_*` generators
         unconnected = int(self.bridges.get("unconnected") or 0)
         if footpaths:
             skipped += (
-                f" {footpaths} of them are path or footway bridges: the base game has no"
+                f" {footpaths} of them are path, footway, steps or bridleway bridges: the base game has no"
                 " footbridge, and a road deck is far too big for a path, so the path"
                 " crosses as the ground lies."
             )

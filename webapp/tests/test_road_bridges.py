@@ -343,12 +343,13 @@ class TestWhichWays:
         assert plans == [] and stats["unconnected"] == 1
 
     @pytest.mark.parametrize("highway, deck", [
-        ("path", False), ("footway", False), ("cycleway", True), ("track", True),
-        ("bridleway", True),
+        ("path", False), ("footway", False), ("steps", False), ("bridleway", False),
+        ("cycleway", True), ("track", True), ("pedestrian", True),
     ])
     def test_path_and_footway_bridges_get_no_deck(self, transformer, highway, deck):
-        """#601 (owner, 2026-12-17): a path or footway bridge joined to its
-        paths at both ends still gets no deck; the other classes keep Q2's."""
+        """#601 (owner, 2026-12-17): a path, footway, steps or bridleway
+        bridge joined at both ends still gets no deck; cycleways, tracks and
+        pedestrian streets keep Q2's."""
         joined = [[(-30.0, -2.0), (0.0, 0.0)], [(13.4, 6.8), (40.0, 20.0)]]
         plans, stats = plan_bridges(
             self._lone_path_bridge(transformer, joined, highway), transformer)
