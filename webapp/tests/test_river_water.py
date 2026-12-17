@@ -721,8 +721,14 @@ class TestTheWetBedIsGravel:
         cols = slice(int(320 / yards.CELL), int(680 / yards.CELL))
         assert (dry[row, cols] == 0).all()           # control: no gravel there
         assert (wet[row, cols] == 255).all()
-        # No wider than the water and its margin: 3 m + 2 x 0.5 m on 2 m cells.
-        assert not wet[row - 3, cols].any() and not wet[row + 3, cols].any()
+        # #600: past the water and its margin (3 m + 2 x 0.5 m on 2 m cells)
+        # the gravel thins out over an irregular fringe: part of the ground
+        # one and two cells out, varying along the bank, none three out.
+        for side in (-1, 1):
+            beside, second = wet[row + 2 * side, cols], wet[row + 3 * side, cols]
+            assert beside.max() > 0 and beside.min() < 255 and np.unique(beside).size > 5
+            assert second.max() <= 128
+            assert not wet[row + 4 * side, cols].any()
 
 
 class TestTheLevelHasNoSteps:
