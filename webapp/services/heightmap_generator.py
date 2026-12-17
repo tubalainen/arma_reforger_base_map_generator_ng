@@ -1851,7 +1851,9 @@ def _plan_bridges_step(road_features_wgs84, transformer, job):
             f"Bridges: {stats['ways']} bridge way(s) -> {stats['decks']} deck(s) of "
             f"{stats['spans']} span(s), {stats['shared']} way(s) sharing a deck, "
             f"{stats['off_terrain']} off the terrain, {stats['too_curved']} bending too sharply "
-            f"for straight spans, {stats.get('twins_parted', 0)} twin pair(s) pushed apart"
+            f"for straight spans, {stats.get('unconnected', 0)} that no way meets at either end, "
+            f"{stats.get('footpaths', 0)} path, footway, steps or bridleway bridge(s) left without one, "
+            f"{stats.get('twins_parted', 0)} twin pair(s) pushed apart"
         )
     return plans, stats
 

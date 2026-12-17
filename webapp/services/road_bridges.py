@@ -98,6 +98,7 @@ from config.bridges import (
     BRIDGE_DUPLICATE_M,
     BRIDGE_END_STEP_OK_M,
     BRIDGE_MAX_JOINT_TURN_DEG,
+    BRIDGE_NO_DECK_CLASSES,
     BRIDGE_SHARED_PATH_CLASSES,
     BRIDGE_SHARED_SHARE,
     BRIDGE_TWIN_GAP_M,
@@ -128,6 +129,9 @@ _JUNCTION_M = 1.0
 # #447: how far along an approach past the deck's overhang a junction is
 # looked for; a lifted deck's ramp is done well within it.
 _RAMP_SEARCH_M = 100.0
+# #601: a bridge way's end is met by another way that shares its end node
+# or passes this near it (an approach drawn a hair off the bridge's node).
+_END_MET_M = 1.5
 
 
 def is_deck_bridge(props: dict) -> bool:
@@ -334,18 +338,73 @@ def _run_projection(plan: BridgePlan, x: float, z: float) -> tuple[float, float]
     return s_run + float(plan.joint_s[0]), dist
 
 
+def _ends_met(features: list, transformer) -> dict[int, tuple[bool, bool]]:
+    """#601: for each deck bridge way (by index into ``features``), whether
+    another way meets its first and its last point. A bridge no way meets at
+    either end is a lone structure in OSM (SE_59N_15E: way 305437861, a
+    15 m path bridge over a forest stream, joined to nothing): a deck there
+    is a road bridge in the forest with no road on or near it."""
+    lines = []
+    for feature in features:
+        geom = feature.get("geometry") or {}
+        coords = (geom.get("coordinates") or []) if geom.get("type") == "LineString" else []
+        lines.append([tuple(c[:2]) for c in coords] if len(coords) >= 2 else None)
+    nodes: dict[tuple, set] = {}
+    for i, coords in enumerate(lines):
+        for c in coords or ():
+            nodes.setdefault(_node_key(c), set()).add(i)
+    local: dict[int, np.ndarray] = {}
+
+    def local_line(i):
+        if i not in local:
+            arr = np.asarray(lines[i], dtype=np.float64)
+            vx, vz = transformer.wgs84_to_local_arrays(arr[:, 0], arr[:, 1])
+            local[i] = np.column_stack([vx, vz])
+        return local[i]
+
+    def near(i, point) -> bool:
+        p = np.asarray(transformer.wgs84_to_local_arrays(
+            np.array([point[0]]), np.array([point[1]])), dtype=np.float64).ravel()
+        for j, coords in enumerate(lines):
+            if j == i or coords is None:
+                continue
+            line = local_line(j)
+            lo, hi = line.min(axis=0) - _END_MET_M, line.max(axis=0) + _END_MET_M
+            if (p < lo).any() or (p > hi).any():
+                continue
+            a, b = line[:-1], line[1:]
+            d = b - a
+            t = np.clip(((p - a) * d).sum(axis=1) / np.maximum((d * d).sum(axis=1), 1e-12), 0.0, 1.0)
+            if np.hypot(*(a + d * t[:, None] - p).T).min() <= _END_MET_M:
+                return True
+        return False
+
+    out = {}
+    for i, feature in enumerate(features):
+        if lines[i] is None or not is_deck_bridge(feature.get("properties") or {}):
+            continue
+        out[i] = tuple(
+            len(nodes.get(_node_key(end), ()) - {i}) > 0 or near(i, end)
+            for end in (lines[i][0], lines[i][-1])
+        )
+    return out
+
+
 def plan_bridges(road_features: Optional[dict], transformer) -> tuple[list[BridgePlan], dict]:
     """Where the decks go, in plan (step 1). Returns ``(plans, stats)``."""
     from services.road_processor import feature_built_width_m
     from services.road_topology import road_rank
 
-    stats = {"ways": 0, "decks": 0, "shared": 0, "off_terrain": 0, "too_curved": 0, "spans": 0}
+    stats = {"ways": 0, "decks": 0, "shared": 0, "off_terrain": 0, "too_curved": 0, "spans": 0,
+             "unconnected": 0, "footpaths": 0}
     size = getattr(transformer, "terrain_size_m", None)
     if not size or not road_features:
         return [], stats
     width_m, depth_m = size
+    features = road_features.get("features") or []
+    ends_met = _ends_met(features, transformer)
     candidates = []
-    for feature in road_features.get("features") or []:
+    for index, feature in enumerate(features):
         props = feature.get("properties") or {}
         geom = feature.get("geometry") or {}
         if geom.get("type") != "LineString" or not is_deck_bridge(props):
@@ -376,13 +435,13 @@ def plan_bridges(road_features: Optional[dict], transformer) -> tuple[list[Bridg
         ids = list(props.get("osm_ids") or [props.get("osm_id")])
         candidates.append((
             road_rank(props.get("highway")), -built, -length, ids, props, built, line, length,
-            _node_key(coords[0]), _node_key(coords[-1]),
+            _node_key(coords[0]), _node_key(coords[-1]), ends_met.get(index, (True, True)),
         ))
     candidates.sort(key=lambda c: c[:3])
 
     plans: list[BridgePlan] = []
-    for _, _, _, ids, props, built, line, length, node_a, node_b in candidates:
-        # A path beside a road bridge rides on its deck (Q2); any other way
+    for _, _, _, ids, props, built, line, length, node_a, node_b, met in candidates:
+        # A path beside a road bridge rides on its deck (Q2, #601); any other way
         # only when it is the same structure mapped twice. Two carriageways
         # side by side get a deck each, pushed apart (_part_twins).
         path_like = (props.get("highway") or "") in BRIDGE_SHARED_PATH_CLASSES
@@ -390,6 +449,18 @@ def plan_bridges(road_features: Optional[dict], transformer) -> tuple[list[Bridg
         if host is not None:
             host.shared_ids.extend(i for i in ids if i is not None)
             stats["shared"] += 1
+            continue
+        if not any(met):
+            # #601: no way meets the bridge at either end, so no road leads
+            # onto a deck here: it would stand alone in the field or forest.
+            # Left as the ground is (the way itself is still built).
+            stats["unconnected"] += 1
+            continue
+        if (props.get("highway") or "") in BRIDGE_NO_DECK_CLASSES:
+            # #601 (owner, 2026-12-17): no deck for a path, footway, steps or
+            # bridleway bridge; the road deck is far too big and there is no
+            # vanilla footbridge.
+            stats["footpaths"] += 1
             continue
         wide = built >= BRIDGE_WIDE_MIN_BUILT_M
         keys, joints, joint_s, turn = _layout(line, length, wide)
@@ -1793,6 +1864,8 @@ def bridge_summary(plans: list[BridgePlan], plan_stats: dict, seat_stats: dict, 
         "shared_ways": plan_stats.get("shared", 0),
         "off_terrain": plan_stats.get("off_terrain", 0),
         "too_curved": plan_stats.get("too_curved", 0),
+        "unconnected": plan_stats.get("unconnected", 0),
+        "footpaths": plan_stats.get("footpaths", 0),
         "spans": sum(by_kind.values()),
         "spans_by_kind": by_kind,
         "pillars": place_stats.get("pillars", 0),
