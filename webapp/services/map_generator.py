@@ -1082,12 +1082,43 @@ async def step_fetch_features(
     if fields_task is not None:
         _attach_fields(result, await fields_task, output_dir, job)
 
+    await _add_river_area_centrelines(result, bbox, output_dir, job)
+
     # #394 G5: outside the Nordics, ESA WorldCover fills the land cover where
     # OSM (any polygon) has none. After the OSM fetch, which it is cut against.
     from services.worldcover import applies_to
     if applies_to(primary_country):
         result = await _add_worldcover(result, bbox, output_dir, job)
     return result
+
+
+async def _add_river_area_centrelines(result: dict, bbox: dict, output_dir: Path, job) -> None:
+    """#602: a river drawn only as an area (Lantmäteriet Hydrografi's
+    WatercoursePolygon, with no WatercourseLine through it) gets a centre
+    line, so the heightmap carves it along a profile and it gets water.
+    Never fails the job: a map without the line is the map as it was."""
+    from services.river_area_centrelines import add_area_centrelines
+
+    water = result.get("water")
+    if not (water or {}).get("features"):
+        return
+    try:
+        stats = await asyncio.to_thread(
+            add_area_centrelines, water,
+            (bbox["west"], bbox["south"], bbox["east"], bbox["north"]),
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("River area centre lines failed; areas keep no line", exc_info=True)
+        return
+    if not stats["added"]:
+        return
+    if job is not None:
+        job.add_log(
+            f"Rivers: {stats['added']} river area(s) with no line through them "
+            f"got a centre line ({stats['km']:.1f} km)"
+        )
+    with open(output_dir / "osm_water.geojson", "w") as f:
+        json.dump(water, f)
 
 
 async def _add_worldcover(result: dict, bbox: dict, output_dir: Path, job) -> dict:
