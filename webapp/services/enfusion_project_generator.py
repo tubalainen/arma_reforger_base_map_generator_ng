@@ -126,6 +126,7 @@ from services.entity_naming import EntityNamer, expected_surface, terrain_entity
 from services.forest_decor_planting import ForestDecorPlanting
 from services.military_layer import MilitaryLayer
 from services.shrub_line_planting import ShrubLinePlanting
+from services.spline_spacing import grade_spacing
 from services.spline_cleanup import (
     CLIP_PAD_M,
     ElevationIndex,
@@ -475,6 +476,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
         self._landmark_stone_ids: set = set()
         self._reset_stone_state()
         self.road_points_on_decks = 0
+        # #598: points added to even out a road spline's spacing.
+        self.road_points_graded = 0
         # #386: bridge roads written with AdjustHeightMap 0.
         self.roads_on_decks_unflattened = 0
         self.roads_near_decks_unflattened = 0
@@ -1929,6 +1932,13 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
                 # Lillehammer). Vanilla roads over ConcreteBridge_01 decks
                 # mostly carry 0 as well (contract §11.50).
                 on_own_deck = own is not None and held > 0
+            # #598: a short segment between long ones makes Workbench's
+            # Catmull-Rom curve stall and back up over it, and the road
+            # mesh built along it crashed Workbench (Game Master, access
+            # violation). Grade the spacing with points on the same line.
+            graded = grade_spacing(simplified)
+            self.road_points_graded += len(graded) - len(simplified)
+            simplified = graded
             chunks = self._chunk_polyline(simplified, max_pts=MAX_SPLINE_POINTS)
             if len(chunks) > 1:
                 chunked += 1
@@ -2158,6 +2168,11 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
             logger.info(
                 f"{self.road_stubs_paint_only} short service stub(s) painted, "
                 f"not written as splines (#420)"
+            )
+        if self.road_points_graded:
+            logger.info(
+                f"{self.road_points_graded} point(s) added on long road segments "
+                f"beside short ones, so no road curve backs up (#598)"
             )
         if chunked > 0:
             logger.info(
