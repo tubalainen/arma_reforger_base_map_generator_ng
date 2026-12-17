@@ -2322,8 +2322,21 @@ with one of Bohemia's `PG_PowerLine_*` generators
             "railway (and its wires) under them; the approaches climb to them."
             if lifted else ""
         )
-        not_laid = sum(int(self.bridges.get(k) or 0) for k in ("off_terrain", "unseated", "too_curved", "unconnected"))
+        not_laid = sum(int(self.bridges.get(k) or 0) for k in ("off_terrain", "unseated", "too_curved", "unconnected", "footpaths"))
         skipped = f" {not_laid} bridge way(s) got no deck." if not_laid else ""
+        footpaths = int(self.bridges.get("footpaths") or 0)
+        unconnected = int(self.bridges.get("unconnected") or 0)
+        if footpaths:
+            skipped += (
+                f" {footpaths} of them are path or footway bridges: the base game has no"
+                " footbridge, and a road deck is far too big for a path, so the path"
+                " crosses as the ground lies."
+            )
+        if unconnected:
+            skipped += (
+                f" {unconnected} of them no road or path meets at either end (a lone"
+                " bridge in OSM)."
+            )
         cut_cells = int(self.bridges.get("ground_cut_cells") or 0)
         if cut_cells:
             skipped += (

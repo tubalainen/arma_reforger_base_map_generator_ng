@@ -98,6 +98,7 @@ from config.bridges import (
     BRIDGE_DUPLICATE_M,
     BRIDGE_END_STEP_OK_M,
     BRIDGE_MAX_JOINT_TURN_DEG,
+    BRIDGE_NO_DECK_CLASSES,
     BRIDGE_SHARED_PATH_CLASSES,
     BRIDGE_SHARED_SHARE,
     BRIDGE_TWIN_GAP_M,
@@ -395,7 +396,7 @@ def plan_bridges(road_features: Optional[dict], transformer) -> tuple[list[Bridg
     from services.road_topology import road_rank
 
     stats = {"ways": 0, "decks": 0, "shared": 0, "off_terrain": 0, "too_curved": 0, "spans": 0,
-             "unconnected": 0}
+             "unconnected": 0, "footpaths": 0}
     size = getattr(transformer, "terrain_size_m", None)
     if not size or not road_features:
         return [], stats
@@ -440,7 +441,7 @@ def plan_bridges(road_features: Optional[dict], transformer) -> tuple[list[Bridg
 
     plans: list[BridgePlan] = []
     for _, _, _, ids, props, built, line, length, node_a, node_b, met in candidates:
-        # A path beside a road bridge rides on its deck (Q2); any other way
+        # A path beside a road bridge rides on its deck (Q2, #601); any other way
         # only when it is the same structure mapped twice. Two carriageways
         # side by side get a deck each, pushed apart (_part_twins).
         path_like = (props.get("highway") or "") in BRIDGE_SHARED_PATH_CLASSES
@@ -454,6 +455,11 @@ def plan_bridges(road_features: Optional[dict], transformer) -> tuple[list[Bridg
             # onto a deck here: it would stand alone in the field or forest.
             # Left as the ground is (the way itself is still built).
             stats["unconnected"] += 1
+            continue
+        if (props.get("highway") or "") in BRIDGE_NO_DECK_CLASSES:
+            # #601 (owner, 2026-12-17): no deck for a path or footway bridge;
+            # the road deck is far too big and there is no vanilla footbridge.
+            stats["footpaths"] += 1
             continue
         wide = built >= BRIDGE_WIDE_MIN_BUILT_M
         keys, joints, joint_s, turn = _layout(line, length, wide)
@@ -1858,6 +1864,7 @@ def bridge_summary(plans: list[BridgePlan], plan_stats: dict, seat_stats: dict, 
         "off_terrain": plan_stats.get("off_terrain", 0),
         "too_curved": plan_stats.get("too_curved", 0),
         "unconnected": plan_stats.get("unconnected", 0),
+        "footpaths": plan_stats.get("footpaths", 0),
         "spans": sum(by_kind.values()),
         "spans_by_kind": by_kind,
         "pillars": place_stats.get("pillars", 0),

@@ -646,7 +646,8 @@ def note_bridges(job, metadata: dict, summary: dict) -> None:
         mark(job, "road_bridges_unavailable")
     elif job is not None:
         not_laid = (summary.get("off_terrain", 0) + summary.get("unseated", 0)
-                    + summary.get("too_curved", 0) + summary.get("unconnected", 0))
+                    + summary.get("too_curved", 0) + summary.get("unconnected", 0)
+                    + summary.get("footpaths", 0))
         job.add_log(
             f"Bridges: {summary['decks']} concrete deck(s), {summary['spans']} span(s) "
             f"and {summary['pillars']} pillar(s) over {summary['bridge_ways']} bridge "

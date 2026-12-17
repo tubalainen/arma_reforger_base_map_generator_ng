@@ -211,7 +211,7 @@ class TestCrossStreet:
         assert plans[0].height_a == pytest.approx(TOP, abs=0.05)
 
     def test_a_footbridge_keeps_its_seat(self, transformer):
-        deck, _, stats, _ = _seat(transformer, stub=3.0, deck_class="footway")
+        deck, _, stats, _ = _seat(transformer, stub=3.0, deck_class="cycleway")
         assert stats["ends_to_junction"] == 0
         assert deck.height_a > TOP - 0.5
 
