@@ -325,6 +325,41 @@ async def _download_all(client: httpx.AsyncClient, items: list[dict]) -> list[Pa
 # Public entry points
 # ---------------------------------------------------------------------------
 
+def _whole_buildings(records: Iterable[dict]) -> list[dict]:
+    """One record per building id, its rows' outlines unioned (#604).
+
+    Lantmäteriet stores one building as several rows under one
+    ``objektidentitet``, every attribute equal: pieces of the roof outline
+    (Hidinge nya kyrka is 63 + 645 + 33 m²). Keeping only the first row kept
+    the 63 m² porch and dropped the church. About 7 % of ids have several
+    rows (Lekeberg 1012 of 14 932, Karlstad 3311 of 59 453), and the first is
+    not the largest in almost half of them. A row repeated with the same
+    outline (one building read from two files) counts once. Parts that do
+    not touch stay parts, and the caller places them one by one. First-seen
+    id order is kept.
+    """
+    from shapely.ops import unary_union
+
+    groups: dict[str, list[dict]] = {}
+    for rec in records:
+        groups.setdefault(rec["id"], []).append(rec)
+    out: list[dict] = []
+    for rows in groups.values():
+        if len(rows) == 1:
+            out.append(rows[0])
+            continue
+        geoms: list = []
+        for row in rows:
+            if not any(row["geom"].equals(g) for g in geoms):
+                geoms.append(row["geom"])
+        if len(geoms) == 1:
+            out.append(rows[0])
+            continue
+        valid = [g if g.is_valid else g.buffer(0) for g in geoms]
+        out.append(dict(rows[0], geom=unary_union(valid)))
+    return out
+
+
 def _to_wgs84_features(records: Iterable[dict], bbox_3006) -> tuple[list[dict], collections.Counter]:
     """GeoJSON building features (WGS84) in the osm_service schema."""
     from pyproj import Transformer
@@ -342,11 +377,7 @@ def _to_wgs84_features(records: Iterable[dict], bbox_3006) -> tuple[list[dict], 
     clip = box(*bbox_3006)
     unknown: collections.Counter = collections.Counter()
     features: list[dict] = []
-    seen: set[str] = set()
-    for rec in records:
-        if rec["id"] in seen:
-            continue
-        seen.add(rec["id"])
+    for rec in _whole_buildings(records):
         geom = rec["geom"]
         if not geom.intersects(clip):
             continue
