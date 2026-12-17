@@ -60,6 +60,8 @@ from config.lakes import LAKE_SHORE_BLEND_PX
 from config.sites import SITE_TYPES
 from services.crop_stage import staged
 from services.grass_variety import dry_slope_weight, grass_patch_weight
+from services.river_banks import river_bank_paint
+from config.river_banks import RIVER_BANKS_ENABLED
 from services.heightmap_generator import (
     FLOW_BANK_PX,
     STANDING_WATER_TAGS,
@@ -1526,6 +1528,22 @@ def generate_surface_masks(
         )
         farmland_binary = farmland_binary & ~field_ditch_faces
         row_crop_binary = row_crop_binary & ~field_ditch_faces
+    # #569: the wet channel of every stream, river and canal that holds
+    # water (services.river_water). #600: its bank, painted below, is no
+    # crop field's: a field stops RIVER_BANK_CROP_FREE_M short of the bed.
+    river_bed_binary = _rasterize_polygons(osm_data.get("river_bed"), bounds, w, h)
+    river_paint = (
+        river_bank_paint(river_bed_binary, bounds, cell_size_m)
+        if RIVER_BANKS_ENABLED and river_bed_binary.any() else None
+    )
+    if river_paint is not None:
+        crop_free = river_paint.crop_free
+        field_margin_stats["river_bank_m2"] = round(
+            float((crop_free & (farmland_binary.astype(bool) | row_crop_binary.astype(bool))).sum())
+            * cell_size_m ** 2, 1,
+        )
+        farmland_binary = farmland_binary & ~crop_free
+        row_crop_binary = row_crop_binary & ~crop_free
     # #453: the same zone is the grass verge of a road through a forest, for
     # every road but a trail.
     verge_zone = rasterize_lines_per_feature_width(
@@ -1600,12 +1618,19 @@ def generate_surface_masks(
     # water (services.river_water) is the same gravel, with no grass: grass
     # stood up through the water where the channel was painted as land
     # cover. It is the stretches the water layer writes, nothing more.
-    river_bed_binary = _rasterize_polygons(osm_data.get("river_bed"), bounds, w, h)
     if river_bed_binary.any():
         bed_binary = bed_binary | river_bed_binary
     bed_float = bed_binary.astype(np.float32)
     # The lawn's fade does not reach into the bed it is cut round.
     lawn_float[bed_binary] = 0.0
+    # #600: past the channel the river's gravel thins out over an irregular
+    # fringe instead of stopping on a cell edge (the building beds of #549
+    # keep their hard edge). The lawn gives way to it in proportion.
+    river_bank_float = np.zeros((h, w), dtype=np.float32)
+    if river_paint is not None:
+        bed_float = np.maximum(bed_float, river_paint.bed)
+        lawn_float *= 1.0 - river_paint.bed
+        river_bank_float = river_paint.bank
 
     # =========================================================================
     # Step 3: Compute soft-edge float masks [0.0, 1.0]
@@ -1842,6 +1867,21 @@ def generate_surface_masks(
     if site_gravel_float.any():
         site_gravel_float *= 1.0 - np.maximum(asphalt_float, dirt_float)
         gravel_float = np.maximum(gravel_float, site_gravel_float)
+
+    # #600: the tall wild grass along a river's bank (Grass_03, the meadow
+    # surface), sharing the ground with the land cover there. Optional, like
+    # the #449 grass: only in a block that holds the surface already or has
+    # room for one more. Added before the roads take their footprint, so a
+    # road, a yard or a lawn keeps its own ground.
+    if river_bank_float.any():
+        river_bank_float[water_mask_bool] = 0.0
+        bank_room = _room_in_blocks([
+            rock_float, forest_float, pine_float, asphalt_float, gravel_float, crop_float,
+            dirt_float, sand_float, water_edge_float, heath_float, fell_float, meadow_float,
+            wetland_float, row_crop_float, lawn_float, np.ones((h, w), dtype=np.float32),
+        ], [(river_bank_float, np.maximum(meadow_float, wetland_float))])[0]
+        river_bank_float = river_bank_float * bank_room
+        meadow_float = np.maximum(meadow_float, river_bank_float)
 
     # Roads win their own footprint (#271). Land cover is cleared under a road
     # in proportion to the road's weight there, before the normalisation
@@ -2316,6 +2356,12 @@ def generate_surface_masks(
         "crop_stage": crop_stage,
         # #569: the mask cells painted as a river's wet gravel bed.
         "river_bed_cells": int(river_bed_binary.sum()),
+        # #600: cells where the bed's fringe or the bank's tall grass took
+        # at least half the ground.
+        "river_bank": {
+            "fringe_cells": int(((bed_float >= 0.5) & ~bed_binary).sum()) if river_paint is not None else 0,
+            "grass_cells": int((river_bank_float >= 0.5).sum()),
+        },
         # #428: how many lawns and yards were painted, by surface.
         "yards": {kind: len((yards.get(kind) or {}).get("features") or [])
                   for kind in ("lawn", "asphalt", "dirt", "bed")},

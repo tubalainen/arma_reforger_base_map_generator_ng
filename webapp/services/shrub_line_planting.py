@@ -47,6 +47,17 @@ from config.shrub_lines import (
     scaled,
 )
 
+from config.river_banks import (
+    RIVER_BANK_CROP_FREE_M,
+    RIVER_BANK_PROFILE,
+    RIVER_BANK_SPECIES,
+    RIVER_BANKS_ENABLED,
+    RIVER_FOREST_BANK_PROFILE,
+    RIVER_REED_IN_WATER_M,
+    RIVER_REED_PROFILE,
+    RIVER_REED_SPECIES,
+)
+
 logger = logging.getLogger(__name__)
 
 # Clear ground round what the lines must leave open, beyond what the clear
@@ -68,6 +79,11 @@ FOREST_LAND_USE = ("forest", "wood")
 SHRUB_LINE_SPECIES = tuple(
     {k.guid: k for k in ROAD_SPECIES + POND_SPECIES + FOREST_ROAD_SPECIES
      + FOREST_TRAIL_SPECIES}.values()
+)
+# #600: the reeds and bank plants along rivers, the kinds not yet in it.
+SHRUB_LINE_SPECIES = SHRUB_LINE_SPECIES + tuple(
+    {k.guid: k for k in RIVER_REED_SPECIES + RIVER_BANK_SPECIES
+     if k.guid not in {s.guid for s in SHRUB_LINE_SPECIES}}.values()
 )
 # Along a ditch between two crop fields (#488): the road kinds of the genera
 # vanilla's field-boundary bushes are.
@@ -112,6 +128,7 @@ class ShrubLinePlanting:
             or (getattr(self, "power_result", None) or {}).get("poles")
             or (POND_LINES_ENABLED and (getattr(self, "water_features", None) or {}).get("features"))
             or getattr(self, "field_ditch_lines", None)
+            or (RIVER_BANKS_ENABLED and getattr(self, "river_stretches", None))
         )
 
     # --- what the lines grow along -------------------------------------
@@ -207,6 +224,38 @@ class ShrubLinePlanting:
             ring = np.asarray(poly.exterior.coords)[:, :2]
             out.append(Edge(ring, start_m=0.0, sides=outside_sides(ring), key=f"pond{len(out)}"))
         return out
+
+    def _shrub_river_edges(self) -> list:
+        """One edge per wet stretch of a stream, river or canal (#600): the
+        water's centre line, ``start_m`` the water's edge (half its width; the
+        median width of a river spread across its area). Both sides."""
+        from services.shrub_lines import Edge
+
+        if not RIVER_BANKS_ENABLED:
+            return []
+        out = []
+        for stretch in getattr(self, "river_stretches", None) or []:
+            points = getattr(stretch, "points", None) or []
+            if len(points) < 2:
+                continue
+            coords = np.array([(float(p[0]), float(p[2])) for p in points], dtype=np.float64)
+            out.append(Edge(coords, start_m=float(stretch.width_m) / 2.0, key=f"river{len(out)}"))
+        return out
+
+    def _river_bank_strip(self, rivers):
+        """The ground beside the water that no crop field holds (#600): the
+        bed's margin and RIVER_BANK_CROP_FREE_M beyond, as the masks paint it."""
+        import shapely
+        from shapely.geometry import LineString
+
+        from config.rivers import RIVER_BED_MARGIN_M
+
+        if not rivers:
+            return None
+        return shapely.union_all([
+            LineString(e.coords).buffer(e.start_m + RIVER_BED_MARGIN_M + RIVER_BANK_CROP_FREE_M)
+            for e in rivers
+        ])
 
     def _field_ditch_edges(self) -> list:
         """One edge per ditch between two crop fields (#488): its centre line,
@@ -370,6 +419,27 @@ class ShrubLinePlanting:
         import dataclasses
         self._shrub_ditch_ground = dataclasses.replace(
             ground(lines_clear, no_crops), keep_off=self._field_ditch_keep_off(water_beds))
+        # #600: the bank of a stream or river. A crop field is closed but for
+        # the strip along the water the masks keep free of crop; the reeds
+        # stand at the water's edge, in the clear ground the water keeps for
+        # the forests (the stream's own), but not in a lake or a road ditch.
+        self._shrub_river_ground = None
+        rivers = self._shrub_river_edges()
+        if rivers:
+            strip = self._river_bank_strip(rivers)
+            crops_off = []
+            for crop in crops:
+                if strip is not None and crop.intersects(strip):
+                    crop = crop.difference(strip)
+                if crop is not None and not crop.is_empty:
+                    crops_off.append(crop)
+            water_ids = {id(g) for g in getattr(self, "_water_ground", []) or []} | set(
+                getattr(self, "_water_layer_ids", set()) or set())
+            reed_clear = [g for g in lines_clear if id(g) not in water_ids]
+            self._shrub_river_ground = (
+                ground(lines_clear, no_crops + crops_off),
+                ground(reed_clear, no_crops + crops_off),
+            )
         return (ground(lines_clear, closed + mown), ground(poles_clear, closed + mown),
                 ground(lines_clear, closed))
 
@@ -437,6 +507,23 @@ class ShrubLinePlanting:
         step("ponds", lambda: plant_lines(ponds, POND_PROFILE, POND_SPECIES, heights,
                                           seed("ponds"), ponds_ground, ditches=water_beds,
                                           ditch_search_m=POND_BED_SEARCH_M), POND_SPECIES)
+        # #600: reeds at the water's edge of streams and rivers, then the
+        # willow, hazel and alder along the bank (open ground here; inside a
+        # planted forest below, with the forest-road band).
+        rivers = self._shrub_river_edges()
+        river_grounds = getattr(self, "_shrub_river_ground", None)
+        if rivers and river_grounds is not None:
+            from services.shrub_lines import Edge
+
+            bank_ground, reed_ground = river_grounds
+            reed_edges = [Edge(e.coords, start_m=max(0.0, e.start_m - RIVER_REED_IN_WATER_M),
+                               key=e.key) for e in rivers]
+            step("river_reeds", lambda: plant_lines(
+                reed_edges, RIVER_REED_PROFILE, RIVER_REED_SPECIES, heights,
+                seed("river reeds"), reed_ground, others=reed_edges), RIVER_REED_SPECIES)
+            step("river_banks", lambda: plant_lines(
+                rivers, RIVER_BANK_PROFILE, RIVER_BANK_SPECIES, heights,
+                seed("river banks"), bank_ground, others=rivers), RIVER_BANK_SPECIES)
         roads, trails = self._shrub_road_edges()
         everything = roads + trails
         step("roads", lambda: plant_lines(
@@ -470,6 +557,11 @@ class ShrubLinePlanting:
             step("forest_trails", lambda: in_forest(plant_lines(
                 trails, planted_profile(FOREST_TRAIL_PROFILE), FOREST_TRAIL_SPECIES, heights, seed("forest trails"),
                 forest_ground, others=everything)), FOREST_TRAIL_SPECIES)
+            if rivers:
+                # #600: the bushes along the water inside a planted forest.
+                step("forest_river_banks", lambda: in_forest(plant_lines(
+                    rivers, planted_profile(RIVER_FOREST_BANK_PROFILE), RIVER_BANK_SPECIES, heights,
+                    seed("forest river banks"), forest_ground, others=rivers)), RIVER_BANK_SPECIES)
         strip_ground, crop_union = getattr(self, "_shrub_strip_ground", (None, None))
         if FIELD_STRIP_LINES_ENABLED and crop_union is not None and not crop_union.is_empty:
             def strip_line():
@@ -554,7 +646,8 @@ class ShrubLinePlanting:
         self._extras_text += (
             "\n// Shrub lines (#480): bushes and young trees along roads, ponds and\n"
             "// railways, ditches between fields and at the foot of power-line poles,\n"
-            "// and along roads through forest (#487).\n"
+            "// along roads through forest (#487), and reeds and bank plants along\n"
+            "// streams and rivers (#600).\n"
             + self._single_tree_blocks(shrubs, SHRUB_LINE_SPECIES) + "\n"
         )
         return len(shrubs)
