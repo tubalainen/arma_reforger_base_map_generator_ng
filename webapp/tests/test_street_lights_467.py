@@ -73,6 +73,20 @@ class TestWhichStreets:
         assert gaps.min() >= 0.8 * cfg.LAMP_VILLAGE.spacing_m
         assert gaps.max() <= 1.2 * cfg.LAMP_VILLAGE.spacing_m
 
+    def test_lamps_stand_at_vanillas_spacing(self):
+        # 2026-12-17 (E2E): twice as many lamps as the sparser factor 2.0,
+        # i.e. vanilla's 26 m (E_01) and 36 m (E_02/E_03) rows.
+        assert cfg.LAMP_VILLAGE.spacing_m == pytest.approx(26.0)
+        assert cfg.LAMP_STREET.spacing_m == pytest.approx(36.0)
+        assert cfg.LAMP_MAIN.spacing_m == pytest.approx(36.0)
+        assert cfg.LAMP_MIN_GAP_M < cfg.LAMP_VILLAGE.spacing_m
+        # An 800 m street lined with houses: round(800 / 26) = 31 lamps
+        # (62 m spacing gave 15).
+        road = _street(x0=300.0, x1=1100.0)
+        lamps, stats = _plan([road], [_house(x, 1020.0) for x in range(320, 1100, 30)])
+        assert stats["street_skipped"] == 0
+        assert len(lamps) == round(800.0 / 26.0)
+
     def test_houses_on_the_south_put_the_lamps_south(self):
         lamps, _ = _plan([_street()], _row(980.0, [560, 600, 640, 700, 760, 820]))
         assert lamps and all(lamp.z < 1000.0 for lamp in lamps)
