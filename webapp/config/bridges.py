@@ -26,6 +26,8 @@ Owner decisions, 2026-12-11 (issue #375):
   catenary's messenger wire, with approaches no steeper than 6 %.
 * (Q2) Footways, paths, cycleways, tracks and bridleways get the same Narrow
   deck. A way running alongside a bridge that already has a deck gets none.
+  (#601, 2026-12-17) A bridge way that no other way meets at either end (a
+  lone structure in OSM) gets no deck: it would be a road bridge with no road.
 * (Q3) The road stays on the deck, its spline held just under the deck's
   drive surface (the deck shows its own asphalt; a road mesh on it would
   z-fight).

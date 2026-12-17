@@ -2322,7 +2322,7 @@ with one of Bohemia's `PG_PowerLine_*` generators
             "railway (and its wires) under them; the approaches climb to them."
             if lifted else ""
         )
-        not_laid = sum(int(self.bridges.get(k) or 0) for k in ("off_terrain", "unseated", "too_curved"))
+        not_laid = sum(int(self.bridges.get(k) or 0) for k in ("off_terrain", "unseated", "too_curved", "unconnected"))
         skipped = f" {not_laid} bridge way(s) got no deck." if not_laid else ""
         cut_cells = int(self.bridges.get("ground_cut_cells") or 0)
         if cut_cells:
