@@ -259,15 +259,17 @@ def barriers_block(osm_data: dict, enfusion_gen) -> dict:
 
 
 def road_tags_by_way(road_features: Optional[dict]) -> dict:
-    """#467: ``{osm way id: {"oneway", "lit"}}`` from the OSM road features,
-    for the tags the road classifier does not carry."""
+    """#467: ``{osm way id: {"oneway", "lit", "motorroad", "ref"}}`` from
+    the OSM road features, for the tags the road classifier does not carry
+    (#590: ``motorroad`` and ``ref`` for the edge posts)."""
     out: dict = {}
     for f in (road_features or {}).get("features") or []:
         props = f.get("properties") or {}
         way = props.get("osm_id")
         if way is None:
             continue
-        tags = {k: str(props.get(k) or "") for k in ("oneway", "lit") if props.get(k)}
+        tags = {k: str(props.get(k) or "") for k in ("oneway", "lit", "motorroad", "ref")
+                if props.get(k)}
         if tags:
             out[way] = tags
     return out
@@ -299,6 +301,21 @@ def lights_log(block: dict) -> Optional[tuple[str, str]]:
             f"{stats.get('roads_lit', 0)} street(s) with houses "
             f"({stats.get('lit_m', 0) / 1000:.1f} km lit), and {block['yard_lamps']} yard "
             f"light(s) on {stats.get('farms_lit', 0)} farm(s)", "success")
+
+
+def delineators_log(block: dict) -> Optional[tuple[str, str]]:
+    """#590: the job-log line for the white edge posts, or None."""
+    if (block or {}).get("failed"):
+        return ("Edge posts: planning failed; no post was placed", "warning")
+    if not (block or {}).get("posts"):
+        return None
+    stats = block.get("stats") or {}
+    km = stats.get("lined_m", 0) / 1000
+    per_km = block["posts"] / km if km else 0.0
+    return (f"Edge posts: {block['posts']} white post(s) along {stats.get('roads', 0)} "
+            f"motorway/trunk/primary way(s) ({km:.1f} km, {per_km:.0f} per km); "
+            f"{stats.get('skipped', 0)} left out at junctions, bridges, rails and lamps",
+            "success")
 
 
 def barriers_log(block: dict) -> Optional[tuple[str, str]]:
@@ -3578,6 +3595,11 @@ async def _run_pipeline(job: MapGenerationJob):
         lights_msg = lights_log(metadata["street_lights"])
         if lights_msg:
             job.add_log(*lights_msg)
+        # #590: the white edge posts along the major roads.
+        metadata["road_delineators"] = enfusion_gen.delineators_block()
+        delineators_msg = delineators_log(metadata["road_delineators"])
+        if delineators_msg:
+            job.add_log(*delineators_msg)
         with open(output_dir / "metadata.json", "w") as f:
             json.dump(metadata, f, indent=2)
 

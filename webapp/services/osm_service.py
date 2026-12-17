@@ -1254,6 +1254,10 @@ def _process_road_elements(elements: list) -> list:
                 # says so. Read by the street lights and the guard rails.
                 "oneway": tags.get("oneway", ""),
                 "lit": tags.get("lit", ""),
+                # #590: a motortrafikled is trunk + motorroad=yes; the road
+                # number rides along for the edge posts' log.
+                "motorroad": tags.get("motorroad", ""),
+                "ref": tags.get("ref", ""),
             },
         }
         features.append(feature)

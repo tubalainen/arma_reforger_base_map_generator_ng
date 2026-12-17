@@ -491,6 +491,8 @@ def build_import_manifest(
         "forest_furniture": _forest_furniture(metadata.get("forest_furniture")),
         # #467: the street lights and farm yard lights placed (base game).
         "street_lights": _street_lights(metadata.get("street_lights")),
+        # #590: the white edge posts along the major roads (base game).
+        "road_delineators": _road_delineators(metadata.get("road_delineators")),
         # #490: the place names in locations.layer (base game), and their
         # source. Always present: `{"detected": false}` states a map without.
         "place_names": _place_names(metadata.get("place_names")),
@@ -546,6 +548,13 @@ def _street_lights(block: Optional[dict]) -> dict:
     """#467: ``detected`` is true when lights.layer holds a lamp."""
     block = dict(block or {})
     return {"detected": bool(block.get("lamps")), **block}
+
+
+def _road_delineators(block: Optional[dict]) -> dict:
+    """#590: ``detected`` is true when delineators.layer holds a post; the
+    posts are base-game, so no addon dependency."""
+    block = dict(block or {})
+    return {"detected": bool(block.get("posts")), "addon": None, **block}
 
 
 def _stones(block: Optional[dict]) -> dict:

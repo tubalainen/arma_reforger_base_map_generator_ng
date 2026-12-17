@@ -234,6 +234,11 @@ def collect_config_references() -> dict[str, str | None]:
     for path in road_signs.SIGN_BASE_GAME:
         add(path, road_signs.SIGN_PREFAB_GUIDS[path])
 
+    # #590: the white edge post along the major roads.
+    from config import road_delineators
+
+    add(road_delineators.DELINEATOR_PREFAB.path, road_delineators.DELINEATOR_PREFAB.guid)
+
     # #375: the bridge decks and the pillars under their joints.
     from config import bridges
 
