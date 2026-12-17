@@ -2009,6 +2009,54 @@ def _road_bed_step(
     return bedded, stats, flat, street_flat, ditch, entrances
 
 
+def _raise_dams_step(
+    elevation, dam_features, transformer, metadata, cell_size_m,
+    lake_level, flat_area_level, river_profiles, job,
+):
+    """Step 5' of ``generate_heightmap``: the dams as embankments (#605).
+    Returns ``services.dams.raise_dams``' result with the new raster under
+    ``elevation``, or ``None`` when there is no dam on the raster or the step
+    failed (the water then runs through where the dam is, as before)."""
+    if not (dam_features or {}).get("features"):
+        return None
+    if (
+        transformer is None
+        or not metadata.get("warped_to_terrain")
+        or not getattr(transformer, "terrain_size_m", None)
+    ):
+        return None
+    try:
+        from services.dams import raise_dams
+
+        levels = None
+        for raster in (lake_level, flat_area_level):
+            if raster is None:
+                continue
+            levels = raster.copy() if levels is None else np.where(
+                np.isfinite(raster), raster, levels,
+            )
+        raised, result = raise_dams(
+            elevation, dam_features, transformer, cell_size_m,
+            levels=levels, river_profiles=river_profiles,
+        )
+    except Exception:  # noqa: BLE001 - the map is built without the dams
+        logger.warning("The dams could not be raised", exc_info=True)
+        if job:
+            job.add_log("Dams could not be raised; the water runs through them", "warning")
+        return None
+    if result is None:
+        return None
+    if job:
+        stats = result["stats"]
+        job.add_log(
+            f"Raised {stats['raised']} dam(s) as embankments "
+            f"(up to {stats['max_fill_m']:.1f} m of fill)",
+            "info",
+        )
+    result["elevation"] = raised
+    return result
+
+
 def _seat_buildings_step(
     elevation, buildings, transformer, metadata, cell_size_m,
     road_features, road_mask, water_mask_union, job,
@@ -2187,6 +2235,7 @@ def generate_heightmap(
     rail_features: Optional[dict] = None,
     field_features: Optional[dict] = None,
     field_ditches: bool = False,
+    dam_features: Optional[dict] = None,
 ) -> dict:
     """
     Main heightmap generation pipeline.
@@ -2214,6 +2263,8 @@ def generate_heightmap(
         field_ditches: cut those ditches (the map's country has ditches,
             ``FIELD_DITCH_COUNTRIES``). They are cut with the road bed, so
             only where there is one.
+        dam_features: OSM dams (#605, WGS84), raised as embankments across
+            the carved water (``services.dams``). Needs the transformer.
 
     Returns:
         Dict with heightmap data and metadata
@@ -2549,6 +2600,19 @@ def generate_heightmap(
         job.progress = 55
     elevation = parallel_gaussian_filter(elevation, sigma=0.5)
 
+    # 5'. #605: the dams, raised as embankments over the carved water. After
+    # the smoothing, so the crest stays level, and before the road bed, so a
+    # road along a dam is laid on its crest.
+    dam_result = _raise_dams_step(
+        elevation, dam_features, transformer, metadata, target_resolution_m,
+        lake_level, flat_area_level, river_profiles, job,
+    )
+    if dam_result is not None:
+        elevation = dam_result.pop("elevation")
+        if water_mask_union is not None:
+            # The crest is dry land now: the road bed and the pads treat it so.
+            water_mask_union = water_mask_union & ~dam_result["crest"]
+
     # 5a. The road bed (#317): level ground under every road, at the height
     # the road's spline will read from this same raster. After the final
     # smoothing pass, which would tilt it again, and before the plots are
@@ -2639,6 +2703,11 @@ def generate_heightmap(
                 street_bed = decks if street_bed is None else (street_bed | decks)
             except Exception:  # noqa: BLE001 - the plots are levelled all the same
                 logger.warning("Could not keep the plots off the bridge decks", exc_info=True)
+
+    if dam_result is not None:
+        # #605: the crest is kept as it is by the plots levelled next, as a
+        # street's is.
+        street_bed = dam_result["crest"] if street_bed is None else (street_bed | dam_result["crest"])
 
     # 5b. Level the ground under buildings with a shallow foundation (#309).
     # After the roads, the water and the final smoothing pass: each of those
@@ -2739,6 +2808,9 @@ def generate_heightmap(
     # #355: and the track bed. Absent on a map without rail.
     if rail_bed is not None:
         height_info["rail_bed"] = rail_bed
+    # #605: and the dams. Absent on a map without one.
+    if dam_result is not None:
+        height_info["dams"] = dam_result["stats"]
 
     # 7. Export
     if job:
@@ -2797,6 +2869,10 @@ def generate_heightmap(
         # bed step moved (bed, shoulders, ditches, fills); None without one.
         # The surface masks paint no slope rock on it.
         "_road_bed_reshaped": bed_reshaped,
+        # #605: bool, the shape of _elevation_array: the dams' crests and
+        # every cell their embankments raised; None without a dam.
+        "_dam_crest": None if dam_result is None else dam_result["crest"],
+        "_dam_reshaped": None if dam_result is None else dam_result["reshaped"],
         "_ditch_entrances": ditch_entrances,
         # #336: the road/stream crossings the bed was laid over, where the
         # culverts go (``stream_crossings.find_stream_crossings``).

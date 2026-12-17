@@ -143,6 +143,11 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "failed, so no base has its fence, gate or military buildings. "
         "Regenerate to try again.",
     ),
+    "dams_unavailable": (
+        "Dams could not be downloaded — regenerate",
+        "The OpenStreetMap query for dams failed, so no dam embankment was "
+        "raised across the water. Regenerate to try again.",
+    ),
     "shops_unavailable": (
         "Shops, pubs and kiosks could not be downloaded — regenerate",
         "The OpenStreetMap query for shop, pub, restaurant and kiosk points "
@@ -322,7 +327,7 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
 FEATURE_CATEGORIES = (
     "roads", "buildings", "water", "forests", "land_use",
     "trees", "railways", "power", "barriers", "aeroways", "landmarks",
-    "places", "sites", "military", "shops",
+    "places", "sites", "military", "shops", "dams",
 )
 
 
@@ -386,6 +391,8 @@ CATEGORY_TOGGLE = {
     "military": "military",
     # #578: shop and amenity points only change buildings.
     "shops": "buildings",
+    # #605: dams are built into the terrain; no toggle of their own.
+    "dams": "dams",
 }
 
 

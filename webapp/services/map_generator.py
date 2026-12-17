@@ -883,8 +883,8 @@ def _drop_empty_landmarks(osm_data: dict) -> dict:
     """#390: a map without runways, masts, towers or boulders is left
     exactly as it was: the empty ``aeroways`` and ``landmarks`` categories
     are dropped as soon as they are fetched (and ``places``, #490, and
-    ``military``, plan 5 C, and ``shops``, #578)."""
-    for category in ("aeroways", "landmarks", "places", "military", "shops"):
+    ``military``, plan 5 C, ``shops``, #578, and ``dams``, #605)."""
+    for category in ("aeroways", "landmarks", "places", "military", "shops", "dams"):
         collection = osm_data.get(category)
         if collection is not None and not collection.get("features"):
             osm_data.pop(category)
@@ -1230,7 +1230,7 @@ async def _fetch_features_sweden(
     # everywhere too.
     osm_task = fetch_categories(
         bbox, ["roads", "buildings", "trees", "railways", "power", "barriers", "aeroways",
-               "landmarks", "places", "sites", "military", "shops"],
+               "landmarks", "places", "sites", "military", "shops", "dams"],
         job, overpass_endpoints,
     )
 
@@ -1252,7 +1252,7 @@ async def _fetch_features_sweden(
         from services.osm_service import note_unfetched
         note_unfetched(job, "roads")
         for _category in ("trees", "railways", "power", "barriers", "aeroways", "landmarks",
-                          "places", "sites", "military", "shops"):
+                          "places", "sites", "military", "shops", "dams"):
             mark_category_unavailable(job, _category)
             note_unfetched(job, _category)
         osm_features = {}
@@ -1297,7 +1297,7 @@ async def _fetch_features_sweden(
         sources["barriers"] = osm_label
     # --- Runways, masts, towers, boulders (#390), place names (#490):
     # OSM, only when any ---
-    for _category in ("aeroways", "landmarks", "places", "military", "shops"):
+    for _category in ("aeroways", "landmarks", "places", "military", "shops", "dams"):
         _collection = osm_features.get(_category)
         if _collection and _collection.get("features"):
             result[_category] = _collection
@@ -1432,6 +1432,8 @@ def step_generate_heightmap(
         rail_features=_rail_bed_features(osm_data, rail_track) if road_flatten else None,
         field_features=osm_data.get("fields"),
         field_ditches=(primary_country or "").upper() in FIELD_DITCH_COUNTRIES,
+        # #605: raised as embankments; with the water, whatever the roads.
+        dam_features=osm_data.get("dams"),
     )
 
 
@@ -1687,8 +1689,14 @@ def step_generate_surface_masks(
     building_features: Optional[dict] = None,
     field_ditch_mask=None,
     river_stretches=None,
+    dam_crest=None,
+    dam_reshaped=None,
 ) -> dict:
     """Step 5: Generate surface masks using the elevation array from step 4.
+
+    ``dam_crest`` / ``dam_reshaped`` (#605, the shape of ``elevation_array``):
+    the dams' tops, painted gravel, and their embankments, which are land
+    and get no slope rock.
 
     ``river_stretches`` (``step_plan_river_water``, #569): the wet channel of
     each is painted as the gravel bed, with no grass.
@@ -1750,6 +1758,8 @@ def step_generate_surface_masks(
         sea_mask=sea_mask,
         road_bed_reshaped=road_bed_reshaped,
         field_ditch_mask=field_ditch_mask,
+        dam_crest=dam_crest,
+        dam_reshaped=dam_reshaped,
     )
 
 
@@ -2232,6 +2242,10 @@ def build_metadata(
             # #565: the pitches and tracks levelled. Absent without one.
             **({"site_pads": heightmap_result["site_pads"]}
                if heightmap_result.get("site_pads") else {}),
+            # #605: the dams raised as embankments (heights in metres above
+            # sea, before the land datum). Absent without one.
+            **({"dams": heightmap_result["dams"]}
+               if heightmap_result.get("dams") else {}),
             # #317: how much ground the road bed moved. None without a bed.
             "road_bed": heightmap_result.get("road_bed"),
             # #324: False when the user switched road levelling off, which
@@ -2971,6 +2985,8 @@ async def _run_pipeline(job: MapGenerationJob):
             field_ditch_mask=heightmap_result.get("_field_ditch_mask"),
             building_features=building_features,
             river_stretches=river_stretches,
+            dam_crest=heightmap_result.get("_dam_crest"),
+            dam_reshaped=heightmap_result.get("_dam_reshaped"),
         )
 
         job.progress = 75

@@ -1058,6 +1058,8 @@ def generate_surface_masks(
     road_bed_reshaped: Optional[np.ndarray] = None,
     field_ditch_mask: Optional[np.ndarray] = None,
     grass_variety: bool = True,
+    dam_crest: Optional[np.ndarray] = None,
+    dam_reshaped: Optional[np.ndarray] = None,
 ) -> dict:
     """
     Generate all surface masks for Enfusion.
@@ -1076,6 +1078,9 @@ def generate_surface_masks(
     ``field_ditch_mask`` (same resolution) is the ditches between crop
     fields (#488): no crop is painted in them, nor ``FIELD_DITCH_VERGE_M``
     beside them.
+    ``dam_crest`` and ``dam_reshaped`` (same resolution, #605) are the dams'
+    tops and their whole embankments. The embankment is land even where it
+    crosses a water polygon, and earthwork (no slope rock); the top is gravel.
 
     Since #394 (C2) Jordbruksverket's parcels and blocks decide the fields
     of a Swedish map (``field_surfaces``): two field materials, crop and
@@ -1660,6 +1665,11 @@ def generate_surface_masks(
     bed_faces = _vertices_to_faces(road_bed_reshaped, (h, w), min_corners=1)
     if bed_faces.any():
         carved_banks = carved_banks | ndimage.binary_dilation(bed_faces, iterations=1)
+    # #605: the dams' embankments, the same way.
+    dam_faces = _vertices_to_faces(dam_reshaped, (h, w), min_corners=1)
+    crest_faces = _vertices_to_faces(dam_crest, (h, w), min_corners=2)
+    if dam_faces.any():
+        carved_banks = carved_banks | ndimage.binary_dilation(dam_faces, iterations=1)
 
     def _compute_rock():
         rock = slope_ramp_mask(slope, start_deg=25.0, full_deg=40.0)
@@ -1812,6 +1822,10 @@ def generate_surface_masks(
     # #391: the sea too. It was painted before (grass, or rock on the
     # carved shelf's slope) because only lake polygons were "water" here.
     water_mask_bool = water_binary.astype(bool) | sea_binary
+    # #605: a dam crossing a water polygon is land: its embankment is
+    # painted, its top gravel.
+    if dam_faces.any():
+        water_mask_bool &= ~dam_faces
 
     for cover in (
         rock_float, forest_float, pine_float, asphalt_float, gravel_float,
@@ -1842,6 +1856,9 @@ def generate_surface_masks(
     if site_gravel_float.any():
         site_gravel_float *= 1.0 - np.maximum(asphalt_float, dirt_float)
         gravel_float = np.maximum(gravel_float, site_gravel_float)
+    # #605: the dam's top, gravel over the land cover as a road is.
+    if crest_faces.any():
+        gravel_float = np.maximum(gravel_float, crest_faces.astype(np.float32))
 
     # Roads win their own footprint (#271). Land cover is cleared under a road
     # in proportion to the road's weight there, before the normalisation
