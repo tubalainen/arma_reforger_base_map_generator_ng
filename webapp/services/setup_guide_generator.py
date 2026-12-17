@@ -1415,7 +1415,7 @@ generated maps (2 494 and 280 roads):
         splits = int(check.get("roads_split") or 0)
         text = """- **Every road spline carries its own tangents** (`InTangent` and
   `OutTangent` on each point, in the spline and in its road), fitted so that
-  no road bends tighter than about half its built width. Without them the
+  no road bends tighter than three quarters of its built width. Without them the
   engine rounds each point itself, overshoots where a short stretch meets a
   long one, and logs "There are N invalid segments on the road of …" there,
   with red fans at the bend in the editor. On Workbench 1.9.0.42 the 90 roads

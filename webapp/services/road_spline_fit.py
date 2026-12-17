@@ -26,9 +26,13 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-# The curve may bend no tighter than this share of the built width (the mesh folds at 0.5).
-# Ten per cent of margin over the measured threshold.
-MIN_RADIUS_PER_WIDTH = 0.55
+# How tight a road may bend, as a share of its built width. With the engine's own tangents no
+# road with a plan radius above 0.53 x width logged invalid segments (Karlstad, Lanna2 censuses);
+# with explicit tangents one Forest_01 road at 0.58 did, while five others at 0.55-0.58 did not
+# (Workbench 1.9.0.42, 2026-12-17). The engine's rule is not plan radius alone, so the fit aims
+# well clear of it, and a spline is counted (and a bend split) only below CHECK_RADIUS_PER_WIDTH.
+MIN_RADIUS_PER_WIDTH = 0.75
+CHECK_RADIUS_PER_WIDTH = 0.6
 # How far the fitted curve may stray from the road's polyline where a point is dropped or moved:
 # half the built width (the built road still covers the mapped centre line), at least
 # DROP_TOLERANCE_M and at most DROP_TOLERANCE_MAX_M, the flat shoulder the road bed levels beyond
@@ -226,7 +230,8 @@ def _as_tuples(points) -> list:
 
 def fit_road_spline(points, width_m: float, fixed=None, tolerance_m: float | None = None) -> FittedSpline:
     """Fit explicit tangents (and drop or move points where needed) so that no segment of the
-    road's spline bends tighter than ``MIN_RADIUS_PER_WIDTH * width_m``. ``points`` are
+    road's spline bends tighter than ``MIN_RADIUS_PER_WIDTH * width_m``; ``bad_segments`` are
+    those left tighter than ``CHECK_RADIUS_PER_WIDTH * width_m``. ``points`` are
     ``(x, y, z)`` tuples or ``{"x", "y", "z"}`` dicts in local metres; ``fixed`` marks points
     that must stay where they are. The first and last points are always kept.
     ``tolerance_m``: how far the curve may stray from the polyline (default from the width)."""
@@ -279,7 +284,7 @@ def fit_road_spline(points, width_m: float, fixed=None, tolerance_m: float | Non
         moved += not was_drop
     Tin, Tout = _tangents(P, k)
     r = _min_radii(P, Tout, Tin)
-    bad = [int(i) for i in np.nonzero(r < lim)[0]]
+    bad = [int(i) for i in np.nonzero(r < CHECK_RADIUS_PER_WIDTH * float(width_m))[0]]
     return FittedSpline(
         points=[tuple(map(float, p)) for p in P],
         tangents=[(tuple(map(float, a)), tuple(map(float, b))) for a, b in zip(Tin, Tout)],
@@ -301,7 +306,7 @@ def auto_tangent_bad_segments(points, width_m: float) -> list[int]:
         return []
     Tin, Tout = catmull_rom_tangents(P)
     r = _min_radii(P, Tout, Tin)
-    return [int(i) for i in np.nonzero(r < 0.5 * float(width_m))[0]]
+    return [int(i) for i in np.nonzero(r < CHECK_RADIUS_PER_WIDTH * float(width_m))[0]]
 
 
 def _turn(P: np.ndarray, i: int) -> float:
@@ -337,7 +342,7 @@ def fit_road_pieces(points, width_m: float, fixed=None, tolerance_m: float | Non
 
 def expected_invalid_segments(points, tangents, width_m: float) -> list[int]:
     """The segments of a spline as written that the engine is expected to build invalid: its
-    curve bends tighter than half the built width (the measured threshold, no margin).
+    curve bends tighter than ``CHECK_RADIUS_PER_WIDTH`` x the built width.
     ``tangents``: per point ``(in, out)``, or ``None`` for a spline written without them (the
     engine's own Catmull-Rom tangents). The check behind ``import_manifest.json``'s
     ``road_spline_check`` (#589)."""
@@ -350,4 +355,4 @@ def expected_invalid_segments(points, tangents, width_m: float) -> list[int]:
     Tin = np.asarray([t[0] for t in tangents], dtype=float)
     Tout = np.asarray([t[1] for t in tangents], dtype=float)
     r = _min_radii(P, Tout, Tin)
-    return [int(i) for i in np.nonzero(r < 0.5 * float(width_m))[0]]
+    return [int(i) for i in np.nonzero(r < CHECK_RADIUS_PER_WIDTH * float(width_m))[0]]

@@ -292,7 +292,7 @@
       }
     },
     "road_spline_check": {
-      "description": "#589: the road and runway-decal splines (roads.layer, airfield.layer) the engine is expected to build with invalid segments, which Workbench marks with red fans: their curve bends tighter than half the road's built width. The generator writes every spline with explicit tangents (SplinePointData) and opens up or splits too-tight bends, so splines_expected_invalid is 0 on a normal map. splines lists the ones left, with the place of their first tight segment (terrain-local metres). roads_split, splits, points_dropped and points_moved say how much the fit changed. splines_checked 0 alone: the check did not run.",
+      "description": "#589: the road and runway-decal splines (roads.layer, airfield.layer) the engine is expected to build with invalid segments, which Workbench marks with red fans: their curve bends tighter than 0.6 x the road's built width (the engine logs them below about half; the margin covers a rule that is not plan radius alone). The generator writes every spline with explicit tangents (SplinePointData) and opens up or splits too-tight bends, so splines_expected_invalid is 0 on a normal map. splines lists the ones left, with the place of their first tight segment (terrain-local metres). roads_split, splits, points_dropped and points_moved say how much the fit changed. splines_checked 0 alone: the check did not run.",
       "type": "object",
       "required": ["splines_checked"],
       "properties": {
