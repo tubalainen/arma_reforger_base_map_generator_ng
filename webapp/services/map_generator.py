@@ -1957,6 +1957,19 @@ def step_extract_buildings(
     from services.building_fronts import face_buildings_to_roads
     from services.feature_extractor import extract_building_features
 
+    # #605 (owner): the small hut or shed at a dam goes with it; the dam is
+    # an embankment now, not a garage.
+    if (osm_data.get("dams") or {}).get("features"):
+        try:
+            from services.dams import drop_buildings_at_dams
+
+            osm_data["buildings"], at_dams = drop_buildings_at_dams(
+                osm_data.get("buildings"), osm_data["dams"],
+            )
+            if at_dams and job:
+                job.add_log(f"Dams: {len(at_dams)} small building(s) at a dam left out")
+        except Exception as exc:  # noqa: BLE001 - a step may not fail the job
+            logger.warning(f"Buildings at dams not checked: {exc}")
     # Plan 5 C: a building inside a military area becomes a military one
     # before the catalogue picks its prefab. A map without one is untouched.
     military_stats = None

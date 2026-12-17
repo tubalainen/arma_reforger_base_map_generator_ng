@@ -36,3 +36,10 @@ DAM_MAX_SLOPE_REACH_M = 30.0
 # line drawn in the wrong place (across a valley it does not hold) must not
 # build a wall across the map.
 DAM_MAX_HEIGHT_M = 15.0
+
+# The small buildings at a dam (owner, 2026-12-17, #605: "Ta bort"): a hut
+# or shed within this distance of a dam is the dam's gate house, and goes
+# with it rather than standing as a garage on the embankment.
+DAM_BUILDING_CLEAR_M = 5.0
+# Only buildings this small (footprint): a house beside a dam stays.
+DAM_BUILDING_MAX_AREA_M2 = 100.0

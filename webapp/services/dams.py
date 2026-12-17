@@ -267,3 +267,55 @@ def raise_dams(
         f"bank or water to set a crest by"
     )
     return out, {"crest": crest_all, "reshaped": reshaped, "stats": stats}
+
+
+def _metres(lat0: float):
+    """Local metres (east, north) of WGS84 lon/lat round latitude ``lat0``:
+    an equirectangular plane, exact enough over a few metres."""
+    k = 111_320.0
+    kx = k * math.cos(math.radians(lat0))
+
+    def to_m(x, y, z=None):
+        return np.asarray(x) * kx, np.asarray(y) * k
+    return to_m
+
+
+def drop_buildings_at_dams(buildings: Optional[dict], dams: Optional[dict]) -> tuple[Optional[dict], list]:
+    """``buildings`` (a WGS84 FeatureCollection) without the small ones at a
+    dam (owner, #605): footprint at most ``DAM_BUILDING_MAX_AREA_M2`` and
+    within ``DAM_BUILDING_CLEAR_M`` of a dam of ``dams``. Returns the
+    collection (the same object when nothing goes) and the dropped
+    features."""
+    from shapely.geometry import shape
+    from shapely.ops import transform, unary_union
+
+    from config.dams import DAM_BUILDING_CLEAR_M, DAM_BUILDING_MAX_AREA_M2
+
+    features = (buildings or {}).get("features") or []
+    dam_geoms = []
+    for feature in (dams or {}).get("features") or []:
+        try:
+            dam_geoms.append(shape(feature["geometry"]))
+        except Exception:  # noqa: BLE001 - a broken dam outline drops nothing
+            continue
+    if not features or not dam_geoms:
+        return buildings, []
+    lat0 = unary_union(dam_geoms).centroid.y
+    to_m = _metres(lat0)
+    dam_m = unary_union([transform(to_m, g) for g in dam_geoms])
+    near = dam_m.buffer(DAM_BUILDING_CLEAR_M)
+    keep, dropped = [], []
+    for feature in features:
+        try:
+            footprint = transform(to_m, shape(feature["geometry"]))
+        except Exception:  # noqa: BLE001 - not ours to judge
+            keep.append(feature)
+            continue
+        if footprint.area <= DAM_BUILDING_MAX_AREA_M2 and footprint.intersects(near):
+            dropped.append(feature)
+        else:
+            keep.append(feature)
+    if not dropped:
+        return buildings, []
+    logger.info(f"Dams: {len(dropped)} small building(s) at a dam left out")
+    return {**buildings, "features": keep}, dropped

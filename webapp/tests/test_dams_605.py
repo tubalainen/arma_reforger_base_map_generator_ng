@@ -326,3 +326,69 @@ class TestSurfaces:
         assert int(out["grass"][58, 60]) + int(out["gravel"][58, 60]) == 255
         # The rest of the river stays unpainted.
         assert out["grass"][20, 60] == 0 and out["gravel"][20, 60] == 0
+
+
+# --- the small buildings at a dam (owner, 2026-12-17: "Ta bort") ------------
+
+# The owner's SE_59N_15E dam (OSM way 218440492) and the Lantmäteriet
+# footprints beside it.
+DAM_WAY = {"type": "Feature", "geometry": {"type": "LineString", "coordinates": [
+    [14.899246, 59.2175878], [14.8993562, 59.2175878],
+    [14.8994843, 59.2176792], [14.8997811, 59.2178911]]},
+    "properties": {"osm_id": 218440492, "kind": "line"}}
+HUT = {"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [[
+    [14.899572886, 59.21757901], [14.899639053, 59.217624161],
+    [14.899545672, 59.217660145], [14.899479488, 59.217614994],
+    [14.899572886, 59.21757901]]]},
+    "properties": {"osm_id": "f850544d", "building_type": "outbuilding"}}      # 42 m², 3.9 m off
+SHED = {"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [[
+    [14.899705287, 59.217437672], [14.899592604, 59.217539009],
+    [14.899295817, 59.217452263], [14.899408518, 59.217350926],
+    [14.899705287, 59.217437672]]]},
+    "properties": {"osm_id": "1b4c6889", "building_type": "outbuilding"}}      # 253 m², 11 m off
+
+
+def _shifted(feature, dlon=0.0, dlat=0.0, scale=1.0):
+    ring = feature["geometry"]["coordinates"][0]
+    cx = sum(c[0] for c in ring[:-1]) / (len(ring) - 1)
+    cy = sum(c[1] for c in ring[:-1]) / (len(ring) - 1)
+    moved = [[cx + (x - cx) * scale + dlon, cy + (y - cy) * scale + dlat] for x, y in ring]
+    return {**feature, "geometry": {"type": "Polygon", "coordinates": [moved]}}
+
+
+class TestBuildingsAtDams:
+    def test_the_owners_hut_goes_and_the_shed_stays(self):
+        from services.dams import drop_buildings_at_dams
+
+        kept, dropped = drop_buildings_at_dams(_fc(HUT, SHED), _fc(DAM_WAY))
+        assert [f["properties"]["osm_id"] for f in dropped] == ["f850544d"]
+        assert [f["properties"]["osm_id"] for f in kept["features"]] == ["1b4c6889"]
+
+    def test_a_large_building_at_a_dam_stays(self):
+        from services.dams import drop_buildings_at_dams
+
+        big = _shifted(HUT, scale=2.0)       # 4 x 42 m², still touching the band
+        _, dropped = drop_buildings_at_dams(_fc(big), _fc(DAM_WAY))
+        assert dropped == []
+
+    def test_a_small_building_further_off_stays(self):
+        from services.dams import drop_buildings_at_dams
+
+        away = _shifted(HUT, dlon=0.0002)    # ~11 m further east
+        kept, dropped = drop_buildings_at_dams(_fc(away), _fc(DAM_WAY))
+        assert dropped == [] and len(kept["features"]) == 1
+
+    def test_no_dams_no_change(self):
+        from services.dams import drop_buildings_at_dams
+
+        buildings = _fc(HUT)
+        kept, dropped = drop_buildings_at_dams(buildings, _fc())
+        assert kept is buildings and dropped == []
+
+    def test_extract_step_leaves_the_hut_out(self):
+        from services.map_generator import step_extract_buildings
+
+        osm = {"buildings": _fc(HUT, SHED), "dams": _fc(DAM_WAY), "roads": _fc()}
+        result = step_extract_buildings(osm, "SE")
+        assert len(osm["buildings"]["features"]) == 1
+        assert len(result["buildings"]) == 1
