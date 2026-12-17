@@ -19,7 +19,7 @@ The generated ZIP package is organized into an Enfusion-ready project structure:
 | `*_barriers.layer` | Enfusion layer | Fences, walls, retaining walls and guard rails along the OpenStreetMap `barrier=fence/wall/retaining_wall/guard_rail` ways (#389), and the fence round each house plot with a gate gap towards the road (`garden_fence`, #466): each run a `PolylineShapeEntity` with the vanilla wall generator (`Prefabs/WEGenerators/Walls/WG_*.et`) as a child and its pieces (`SCR_DestructibleEntity`, origin on the ground) already built inside it. Gaps where a road crosses and at mapped gates; kept off buildings, water, railways and bridge decks; guard rails on the carriageway moved to its edge, beam towards the road. The fence or wall round each military area (`military_fence`, plan 5 C) is laid the same way. Only when a piece is laid. No mod needed |
 | `*_military.layer` | Enfusion layer | Military areas (plan 5 C): `BarGate_01` across the main road just inside each `landuse=military` area with a guard post beside it, bunkers (`military=bunker`, `Bunker_01_*` / `ShelterMilitary_E_01`) and the range building `WatchtowerRange_USSR_01` behind the firing line of a `military=range` whose firing end a road marks; base-game RELATIVE_Y prefabs turned with `angles`. Only on a map with one of them. No mod needed |
 | `*_stones.layer` | Enfusion layer | Granite stones (`SCR_IndestructibleEnvironmentalEntity`, `Prefabs/Rocks/Granite/`, RELATIVE_Y, written at y 0) scattered by land class (#422): forest, fell/heath/scrub, bare rock and scree, meadow and grassland, an 8 m band along shores, and Lantmäteriet's Blockig mark in Sweden when its file is supplied. None on cropland, ley or built-up land; kept off roads, buildings, landmarks, railways and water; the trees keep off the large ones. At most 250 000 stones, block fields thinned first. Only when a stone is placed. No mod needed |
-| `*_buildings.layer` | Enfusion layer | One positioned `Building_*.et` prefab instance per OSM building (rotation-aligned to longest wall) — no spline wiring needed |
+| `*_buildings.layer` | Enfusion layer | One positioned `Building_*.et` prefab instance per OSM building (rotation-aligned to longest wall) — no spline wiring needed. Shops at a base-game shop's size are that shop (#578): `ShopHouse_E_2I01t_*` for food, clothes, pharmacy, household and shoe shops, `PubVillage_E_*` for pubs and restaurants, `MountainHotel_01_*` for hotels and `NewspaperBooth_E_01_*` for kiosks, also a booth beside the road for a free-standing kiosk point; all `SCR_DestructibleBuildingEntity`, RELATIVE_Y |
 | `Worlds/Navmeshes/GM_*.nmn.meta` | Enfusion metadata | The three navmesh files of the Game Master scenario (`GM_<Map>.nmn` soldiers, `GM_<Map>_vehicles.nmn`, `GM_<Map>_LowRes.nmn`), written ahead with their GUIDs and no `.nmn` (#496). The scenario's `SCR_AIWorld` names them, so building the navmesh saves each project to its own file. Until it is built, opening the scenario logs `(E)` lines about them; they are harmless |
 | `*.conf` | Enfusion config | Mission configuration |
 | `*.meta` | Enfusion metadata | Resource metadata for each asset |
@@ -60,11 +60,20 @@ The generated ZIP package is organized into an Enfusion-ready project structure:
 | `osm_forests.geojson` | GeoJSON | Raw OSM forest/woodland areas |
 | `osm_buildings.geojson` | GeoJSON | Raw OSM building footprints |
 | `osm_land_use.geojson` | GeoJSON | Raw OSM land use polygons |
+| `osm_shops.geojson` | GeoJSON | Raw OSM shop and amenity points (`shop=*`, `amenity=bar/cafe/fast_food/ice_cream/pharmacy/pub/restaurant`) with their `group` (#578): a point inside a building outline names what that shop is, a free-standing kiosk or snack bar gets a booth. Only on a map with one |
 | `osm_railways.geojson` | GeoJSON | Raw OSM railway ways (only on a map with rail, #355) |
 | `osm_power.geojson` | GeoJSON | Raw OSM power lines (`power=line|minor_line`, overhead only), with `supports`: per vertex, whether OSM maps a tower or pole there (only on a map with lines, #361); also substations (fence polygons or points) and transformers (points, #369) |
 | `national_power.geojson` | GeoJSON | National power lines that fill OSM's gaps (#370): in Norway NVE's overhead lines (open data, NLOD), with `voltage` in volts, `national_source` and `supports` (a vertex on an NVE mast); in Sweden Lantmäteriet's Topografi 50 lines (CC0, bundled), with a class voltage from the line type and `lm_objekttypnr`. The planner drops them where OSM has a line within 30 m (50 m for Topografi 50). Only on a Norwegian or Swedish map with lines |
 | `features.json` | JSON | Processed feature data (water, forests, buildings with metadata) |
 | `metadata.json` | JSON | Complete generation metadata + Enfusion import settings |
+
+`metadata.json` → `roads.unlisted_bridges` (#570) lists the bridges that OpenStreetMap maps on a way
+whose `highway` value the generator does not build (`pedestrian`, `steps`, `busway`, …). None of them
+is built, so the road or path may stop at each bank. `by_value` counts them per value, and `osm_ids` lists
+up to 20 way ids per value. The same list goes to the activity log as a warning and into a note in
+`SETUP_GUIDE.md` Phase 6. `left_out_on_purpose` only counts the values that are not worth a warning:
+`proposed`, `construction`, `abandoned`, `disused`, `razed`, `raceway`, `platform`, `corridor` and `elevator`.
+`{"fetched": false}` says no road query landed, which is not the same as none.
 
 ---
 

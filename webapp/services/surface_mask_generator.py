@@ -1596,6 +1596,13 @@ def generate_surface_masks(
     # on its cells with no fade: it is a narrow strip by design, and the lawn
     # starts where it ends.
     bed_binary = _rasterize_polygons(yards.get("bed"), bounds, w, h)
+    # #569: the wet channel of every stream, river and canal that holds
+    # water (services.river_water) is the same gravel, with no grass: grass
+    # stood up through the water where the channel was painted as land
+    # cover. It is the stretches the water layer writes, nothing more.
+    river_bed_binary = _rasterize_polygons(osm_data.get("river_bed"), bounds, w, h)
+    if river_bed_binary.any():
+        bed_binary = bed_binary | river_bed_binary
     bed_float = bed_binary.astype(np.float32)
     # The lawn's fade does not reach into the bed it is cut round.
     lawn_float[bed_binary] = 0.0
@@ -2307,6 +2314,8 @@ def generate_surface_masks(
         "grass_variety": variety,
         # #450: how many fields stand and how many are cut.
         "crop_stage": crop_stage,
+        # #569: the mask cells painted as a river's wet gravel bed.
+        "river_bed_cells": int(river_bed_binary.sum()),
         # #428: how many lawns and yards were painted, by surface.
         "yards": {kind: len((yards.get(kind) or {}).get("features") or [])
                   for kind in ("lawn", "asphalt", "dirt", "bed")},

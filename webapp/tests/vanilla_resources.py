@@ -234,6 +234,11 @@ def collect_config_references() -> dict[str, str | None]:
     for path in road_signs.SIGN_BASE_GAME:
         add(path, road_signs.SIGN_PREFAB_GUIDS[path])
 
+    # #590: the white edge post along the major roads.
+    from config import road_delineators
+
+    add(road_delineators.DELINEATOR_PREFAB.path, road_delineators.DELINEATOR_PREFAB.guid)
+
     # #375: the bridge decks and the pillars under their joints.
     from config import bridges
 
@@ -302,6 +307,11 @@ def collect_config_references() -> dict[str, str | None]:
         add(path, guid)
     for path in lakes.KNOWN_LAKE_PREFABS.values():
         add(path, lakes.LAKE_PREFAB_GUIDS.get(path))
+
+    # #569: the river generator every wet stretch of a stream gets.
+    from config import rivers
+    for path, guid in rivers.RIVER_PREFAB_GUIDS.items():
+        add(path, guid)
 
     # #308: every tree and bush the planter writes under a forest generator.
     for recipe in forest_trees.FOREST_RECIPES.values():

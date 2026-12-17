@@ -466,6 +466,11 @@ def build_import_manifest(
         # #492: the lake splines given a Lake Generator. Its water is
         # drawn once the generator is built (OnShapeChanged), like a forest.
         "lakes": lakes,
+        # #569: the streams, rivers and canals given water, one spline per
+        # wet stretch with a RiverEntity (`with_water`), and the river areas
+        # carved flat given a Lake Generator. Always present:
+        # `{"detected": false}` states a map without flowing water planned.
+        "rivers": _rivers(metadata.get("rivers")),
         # #492: the in-game map, exported by Workbench from the scenario.
         "in_game_map": _in_game_map(map_name, lakes),
         # #389: the fences, walls and guard rails laid (base game), each a
@@ -486,6 +491,8 @@ def build_import_manifest(
         "forest_furniture": _forest_furniture(metadata.get("forest_furniture")),
         # #467: the street lights and farm yard lights placed (base game).
         "street_lights": _street_lights(metadata.get("street_lights")),
+        # #590: the white edge posts along the major roads (base game).
+        "road_delineators": _road_delineators(metadata.get("road_delineators")),
         # #490: the place names in locations.layer (base game), and their
         # source. Always present: `{"detected": false}` states a map without.
         "place_names": _place_names(metadata.get("place_names")),
@@ -504,6 +511,17 @@ def _place_names(block: Optional[dict]) -> dict:
     """#490: ``detected`` is true when locations.layer holds a name."""
     block = dict(block or {})
     return {"detected": bool(sum((block.get("placed") or {}).values())), **block}
+
+
+def _rivers(block: Optional[dict]) -> dict:
+    """#569: ``detected`` is true when the water layer has river water: a
+    RiverEntity on a stretch, or a Lake Generator on a river area. A
+    RiverEntity draws its water straight from the layer (measured in the
+    World Editor, Tools 1.9.0.42); its flow map is a Workbench build
+    (``WorldEditorAPI.RegenerateFlowMaps``), named after its ``GUID``."""
+    block = dict(block or {})
+    detected = bool(block.get("with_water") or block.get("areas_with_generator"))
+    return {"detected": detected, **block}
 
 
 def _in_game_map(map_name: str, lakes: dict) -> dict:
@@ -530,6 +548,13 @@ def _street_lights(block: Optional[dict]) -> dict:
     """#467: ``detected`` is true when lights.layer holds a lamp."""
     block = dict(block or {})
     return {"detected": bool(block.get("lamps")), **block}
+
+
+def _road_delineators(block: Optional[dict]) -> dict:
+    """#590: ``detected`` is true when delineators.layer holds a post; the
+    posts are base-game, so no addon dependency."""
+    block = dict(block or {})
+    return {"detected": bool(block.get("posts")), "addon": None, **block}
 
 
 def _stones(block: Optional[dict]) -> dict:

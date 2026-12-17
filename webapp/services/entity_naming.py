@@ -50,6 +50,11 @@ _LAKE_TYPE_DISPLAY: dict[str, str] = {
     "pond": "Pond",
     "reservoir": "Reservoir",
     "water": "Water",
+    # #569: river areas carved flat carry a Lake Generator too.
+    "river": "RiverArea",
+    "canal": "CanalArea",
+    "stream": "StreamArea",
+    "rapids": "Rapids",
 }
 
 # Building category → display token.

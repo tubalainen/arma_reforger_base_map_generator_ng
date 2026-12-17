@@ -259,15 +259,17 @@ def barriers_block(osm_data: dict, enfusion_gen) -> dict:
 
 
 def road_tags_by_way(road_features: Optional[dict]) -> dict:
-    """#467: ``{osm way id: {"oneway", "lit"}}`` from the OSM road features,
-    for the tags the road classifier does not carry."""
+    """#467: ``{osm way id: {"oneway", "lit", "motorroad", "ref"}}`` from
+    the OSM road features, for the tags the road classifier does not carry
+    (#590: ``motorroad`` and ``ref`` for the edge posts)."""
     out: dict = {}
     for f in (road_features or {}).get("features") or []:
         props = f.get("properties") or {}
         way = props.get("osm_id")
         if way is None:
             continue
-        tags = {k: str(props.get(k) or "") for k in ("oneway", "lit") if props.get(k)}
+        tags = {k: str(props.get(k) or "") for k in ("oneway", "lit", "motorroad", "ref")
+                if props.get(k)}
         if tags:
             out[way] = tags
     return out
@@ -299,6 +301,21 @@ def lights_log(block: dict) -> Optional[tuple[str, str]]:
             f"{stats.get('roads_lit', 0)} street(s) with houses "
             f"({stats.get('lit_m', 0) / 1000:.1f} km lit), and {block['yard_lamps']} yard "
             f"light(s) on {stats.get('farms_lit', 0)} farm(s)", "success")
+
+
+def delineators_log(block: dict) -> Optional[tuple[str, str]]:
+    """#590: the job-log line for the white edge posts, or None."""
+    if (block or {}).get("failed"):
+        return ("Edge posts: planning failed; no post was placed", "warning")
+    if not (block or {}).get("posts"):
+        return None
+    stats = block.get("stats") or {}
+    km = stats.get("lined_m", 0) / 1000
+    per_km = block["posts"] / km if km else 0.0
+    return (f"Edge posts: {block['posts']} white post(s) along {stats.get('roads', 0)} "
+            f"motorway/trunk/primary way(s) ({km:.1f} km, {per_km:.0f} per km); "
+            f"{stats.get('skipped', 0)} left out at junctions, bridges, rails and lamps",
+            "success")
 
 
 def barriers_log(block: dict) -> Optional[tuple[str, str]]:
@@ -394,6 +411,9 @@ class MapGenerationJob:
         self.fields_summary: Optional[dict] = None
         # #394 G5: what ESA WorldCover added in the OSM gaps, per class.
         self.worldcover_summary: Optional[dict] = None
+        # #570: bridges on OSM ways the road query does not build, set by
+        # osm_service.note_unlisted_bridges; None until a road query lands.
+        self.unlisted_bridges: Optional[dict] = None
 
     @property
     def current_step(self) -> str:
@@ -863,8 +883,8 @@ def _drop_empty_landmarks(osm_data: dict) -> dict:
     """#390: a map without runways, masts, towers or boulders is left
     exactly as it was: the empty ``aeroways`` and ``landmarks`` categories
     are dropped as soon as they are fetched (and ``places``, #490, and
-    ``military``, plan 5 C)."""
-    for category in ("aeroways", "landmarks", "places", "military"):
+    ``military``, plan 5 C, and ``shops``, #578)."""
+    for category in ("aeroways", "landmarks", "places", "military", "shops"):
         collection = osm_data.get(category)
         if collection is not None and not collection.get("features"):
             osm_data.pop(category)
@@ -1210,7 +1230,7 @@ async def _fetch_features_sweden(
     # everywhere too.
     osm_task = fetch_categories(
         bbox, ["roads", "buildings", "trees", "railways", "power", "barriers", "aeroways",
-               "landmarks", "places", "sites", "military"],
+               "landmarks", "places", "sites", "military", "shops"],
         job, overpass_endpoints,
     )
 
@@ -1232,7 +1252,7 @@ async def _fetch_features_sweden(
         from services.osm_service import note_unfetched
         note_unfetched(job, "roads")
         for _category in ("trees", "railways", "power", "barriers", "aeroways", "landmarks",
-                          "places", "sites", "military"):
+                          "places", "sites", "military", "shops"):
             mark_category_unavailable(job, _category)
             note_unfetched(job, _category)
         osm_features = {}
@@ -1277,7 +1297,7 @@ async def _fetch_features_sweden(
         sources["barriers"] = osm_label
     # --- Runways, masts, towers, boulders (#390), place names (#490):
     # OSM, only when any ---
-    for _category in ("aeroways", "landmarks", "places", "military"):
+    for _category in ("aeroways", "landmarks", "places", "military", "shops"):
         _collection = osm_features.get(_category)
         if _collection and _collection.get("features"):
             result[_category] = _collection
@@ -1611,6 +1631,47 @@ def step_classify_roads(
     return {**osm_data, "roads": roads}
 
 
+def step_plan_river_water(heightmap_result: dict, transformer, job=None):
+    """#569: the stretches of the streams, rivers and canals that hold water
+    (``services.river_water.plan_river_water``), from the heightmap step's
+    carved lines and the finished heightmap. One plan serves the water layer
+    and the surface masks, so the masks paint the water the layer writes.
+
+    Returns ``(stretches, stats)``; ``(None, {})`` when there is nothing to
+    plan from (no terrain box), and on a failure, which flags the run and
+    leaves every flowing line a bare spline as before (never fails the job).
+    """
+    terrain_size = getattr(transformer, "terrain_size_m", None) if transformer else None
+    if not terrain_size or heightmap_result.get("_elevation_array") is None:
+        return None, {}
+    try:
+        from services.river_water import plan_river_water
+
+        stretches, stats = plan_river_water(
+            heightmap_result.get("_river_profiles"),
+            heightmap_result["_elevation_array"],
+            terrain_size,
+            lake_level=heightmap_result.get("_lake_level"),
+            river_area_level=heightmap_result.get("_river_area_level"),
+            sea_mask=heightmap_result.get("_sea_mask"),
+            sloping_area_mask=heightmap_result.get("_sloping_river_area_mask"),
+            stream_crossings=heightmap_result.get("_stream_crossings") or (),
+        )
+        logger.info(
+            f"River water: {stats['stretches']} wet stretch(es), {stats['wet_km']:.2f} km "
+            f"on {stats['lines_wet']} of {stats['lines']} carved line(s); dry km by "
+            f"reason {stats['dry_km']}; {stats['lines_dry_type']} ditch/drain and "
+            f"{stats['lines_intermittent']} intermittent line(s) dry by type"
+        )
+        return stretches, stats
+    except Exception:  # noqa: BLE001 - a failed step must not fail the job
+        logger.warning("Planning the water in rivers and streams failed", exc_info=True)
+        from services.degraded_run import mark
+
+        mark(job, "river_water_unavailable")
+        return None, {}
+
+
 def step_generate_surface_masks(
     elevation_array,
     osm_data: dict,
@@ -1625,8 +1686,12 @@ def step_generate_surface_masks(
     road_bed_reshaped=None,
     building_features: Optional[dict] = None,
     field_ditch_mask=None,
+    river_stretches=None,
 ) -> dict:
     """Step 5: Generate surface masks using the elevation array from step 4.
+
+    ``river_stretches`` (``step_plan_river_water``, #569): the wet channel of
+    each is painted as the gravel bed, with no grass.
 
     ``field_ditch_mask``: the ditches cut between crop fields (#488), the
     shape of ``elevation_array``; no crop is painted in them.
@@ -1664,6 +1729,11 @@ def step_generate_surface_masks(
         osm_data["yards"] = yard_features(
             (building_features or {}).get("buildings"), transformer,
         )
+        if river_stretches:
+            from services.river_water import stretch_polygons_projected
+            osm_data["river_bed"] = stretch_polygons_projected(
+                river_stretches, tuple(bounds[:2]),
+            )
     else:
         bounds = (bbox["west"], bbox["south"], bbox["east"], bbox["north"])
 
@@ -1887,11 +1957,26 @@ def step_extract_buildings(
             military_stats = mark_military_buildings(osm_data, job)
         except Exception as exc:  # noqa: BLE001 - a step may not fail the job
             logger.warning(f"Military buildings not marked: {exc}")
+    # #578: shop nodes name the shop they stand in, and a free-standing kiosk
+    # gets a booth; every building's shop group is read from its tags.
+    shop_stats = None
+    if (osm_data.get("buildings") or {}).get("features"):
+        try:
+            from services.shops import mark_shop_buildings
+
+            shop_stats = mark_shop_buildings(osm_data)
+        except Exception as exc:  # noqa: BLE001 - a step may not fail the job
+            logger.warning(f"Shops not matched to their buildings: {exc}")
     result = extract_building_features(
         osm_data.get("buildings", {}), primary_country, job, object_pack=object_pack,
     )
     if military_stats:
         result.setdefault("stats", {})["military"] = military_stats
+    if shop_stats:
+        from services.shops import shop_placed_counts
+
+        shop_stats["placed"] = shop_placed_counts(result.get("buildings"))
+        result.setdefault("stats", {})["shops"] = shop_stats
     # #542: a house's entrance faces its road. A half turn about the box
     # centre, so nothing downstream sees the box move.
     try:
@@ -1933,6 +2018,13 @@ def step_resolve_building_overlaps(
         kind = building.get("building_type")
         by_type[kind] = by_type.get(kind, 0) + 1
     summary["by_type"] = by_type
+    if summary.get("shops"):
+        # #578: what stands after the overlap pass, beside what was chosen.
+        from services.shops import log_shops_placed, shop_placed_counts
+
+        summary["shops"]["extracted"] = summary["shops"].get("placed", {})
+        summary["shops"]["placed"] = shop_placed_counts(buildings)
+        log_shops_placed(summary["shops"]["placed"])
     if job and stats["dropped"]:
         job.add_log(
             f"Buildings: skipped {stats['dropped']} of {stats['considered']} "
@@ -2079,11 +2171,16 @@ def build_metadata(
     fields: dict = None,
     osm_unfetched=None,
     worldcover: dict = None,
+    unlisted_bridges: dict = None,
 ) -> dict:
     """Assemble the output metadata.json content.
 
     ``railways`` (#355): the ``railways.summary`` block of a map with rail;
     a map without rail has no such key (it is made exactly as before).
+
+    ``unlisted_bridges`` (#570): what ``osm_service.note_unlisted_bridges``
+    counted, written as ``roads.unlisted_bridges``; ``{"fetched": false}``
+    when no road query landed, which is not the same as none.
     """
     from config.enfusion import SURFACE_BASE, mask_import_order, pick_clean_height_scale
 
@@ -2179,6 +2276,7 @@ def build_metadata(
             "total_segments": road_result.get("stats", {}).get("total", 0),
             "by_surface": road_result.get("stats", {}).get("by_surface", {}),
             "by_type": road_result.get("stats", {}).get("by_type", {}),
+            "unlisted_bridges": dict(unlisted_bridges) if unlisted_bridges else {"fetched": False},
         },
         "features": features["summary"],
         "enfusion_import": {
@@ -2826,6 +2924,17 @@ async def _run_pipeline(job: MapGenerationJob):
             "success"
         )
 
+        # #569: where the streams, rivers and canals hold water. Planned once,
+        # for the surface masks (their wet bed) and the water layer.
+        river_stretches, river_plan_stats = await asyncio.to_thread(
+            step_plan_river_water, heightmap_result, transformer, job,
+        )
+        if river_plan_stats.get("stretches"):
+            job.add_log(
+                f"Planned water in {river_plan_stats['stretches']} stretch(es) of streams, "
+                f"rivers and canals ({river_plan_stats['wet_km']:.1f} km)"
+            )
+
         # Step 5: Generate surface masks (60% -> 75%)
         # Reuses the elevation array from step 4 — no DEM re-parsing needed.
         job.current_step = "Generating surface masks..."
@@ -2861,6 +2970,7 @@ async def _run_pipeline(job: MapGenerationJob):
             road_bed_reshaped=heightmap_result.get("_road_bed_reshaped"),
             field_ditch_mask=heightmap_result.get("_field_ditch_mask"),
             building_features=building_features,
+            river_stretches=river_stretches,
         )
 
         job.progress = 75
@@ -3139,6 +3249,7 @@ async def _run_pipeline(job: MapGenerationJob):
             ),
             fields=job.fields_summary,
             worldcover=job.worldcover_summary,
+            unlisted_bridges=getattr(job, "unlisted_bridges", None),
         )
 
         # Step 10b: Validate the raster dimension/encoding contract and harden
@@ -3254,6 +3365,9 @@ async def _run_pipeline(job: MapGenerationJob):
             ditch_entrances=heightmap_result.get("_ditch_entrances"),
             road_signs=road_signs,
             stream_crossings=heightmap_result.get("_stream_crossings"),
+            river_stretches=river_stretches,
+            river_plan_stats=river_plan_stats,
+            river_area_level=heightmap_result.get("_river_area_level"),
             field_ditch_crossings=heightmap_result.get("_field_ditch_crossings"),
             field_ditch_lines=heightmap_result.get("_field_ditch_lines"),
             field_ditch_mask=heightmap_result.get("_field_ditch_mask"),
@@ -3434,6 +3548,20 @@ async def _run_pipeline(job: MapGenerationJob):
             job.add_log(power_ok, "success")
         if power_warn:
             job.add_log(power_warn, "warning")
+        # #569: the streams, rivers and canals given water (a RiverEntity on
+        # each wet stretch), and the river areas given a Lake Generator.
+        metadata["rivers"] = enfusion_gen.rivers_block()
+        rivers = metadata["rivers"]
+        if rivers["with_water"] or rivers["areas_with_generator"]:
+            job.add_log(
+                f"Rivers: {rivers['with_water']} stretch(es) of streams, rivers and canals "
+                f"with water ({rivers['wet_km']:.1f} km)"
+                + (
+                    f", {rivers['areas_with_generator']} river area(s) with a Lake Generator"
+                    if rivers["areas_with_generator"] else ""
+                ),
+                "success",
+            )
         # #492: the lakes given water (a Lake Generator at their level).
         metadata["lakes"] = enfusion_gen.lakes_block()
         lakes = metadata["lakes"]
@@ -3467,6 +3595,11 @@ async def _run_pipeline(job: MapGenerationJob):
         lights_msg = lights_log(metadata["street_lights"])
         if lights_msg:
             job.add_log(*lights_msg)
+        # #590: the white edge posts along the major roads.
+        metadata["road_delineators"] = enfusion_gen.delineators_block()
+        delineators_msg = delineators_log(metadata["road_delineators"])
+        if delineators_msg:
+            job.add_log(*delineators_msg)
         with open(output_dir / "metadata.json", "w") as f:
             json.dump(metadata, f, indent=2)
 

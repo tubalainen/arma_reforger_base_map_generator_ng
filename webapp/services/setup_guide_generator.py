@@ -607,7 +607,7 @@ Import order is in `surface_assignments.json` (`surface_import_order`). Per Atla
 ### Vegetation, water, buildings
 
 {self._vegetation_quick_line()}
-- `water.layer` — closed splines for lakes (`Lake_<name|quadrant>_NNN`), each flat at its water level with an `LG_Lake_01` Lake Generator; open splines for rivers (drag `R_RiverMedium_01.et` onto one by hand if you want river water).
+- `water.layer` — closed splines for lakes (`Lake_<name|quadrant>_NNN`), each flat at its water level with an `LG_Lake_01` Lake Generator; open splines for streams, rivers and canals, each wet stretch at its water surface with an `R_RiverMedium_01` river generator (water at once), the dry ones (ditches, drains, intermittent) bare.
 - `buildings.layer` — every building footprint (OpenStreetMap; in Sweden Lantmäteriet Byggnader) is **already placed** as a stock Reforger prefab (`House_Village_E_1I01`, `ChurchSmall_E_01`, etc.). Buildings whose centroid landed on an asphalt road have been dropped (L12 de-conflict). Override per-category in `webapp/config/buildings.py::KNOWN_BUILDING_PREFABS`.
 - `props.layer` — road signs from the SFP Objects pack on Swedish maps, where OSM marks a stop, a level crossing, a marked pedestrian crossing or a change of speed limit, and give-way triangles where a minor road meets a major one. No signs on other maps. On any map, the graves, headstones, sheds, vegetables and play equipment of the cemeteries, allotments and playgrounds (#566).{self._road_signs_note()}
 
@@ -1151,7 +1151,8 @@ failed for the road query, so there are no road splines — this does not mean
 the area has no roads. Regenerate the map to try again.""" + self._stones_section()
             return """## Phase 6: Roads (Skipped)
 
-No roads were found in the selected area.""" + self._stones_section()
+No roads were found in the selected area.
+""" + self._unlisted_bridge_note() + self._stones_section()
 
         by_surface = self.roads.get("by_surface", {})
         surface_str = ", ".join(f"{k}: {v}" for k, v in by_surface.items())
@@ -1168,7 +1169,7 @@ No roads were found in the selected area.""" + self._stones_section()
         return f"""## Phase 6: Roads ({title})
 
 Your terrain has **{road_count}** road segments ({surface_str}).
-{self._road_flatten_off_note()}
+{self._road_flatten_off_note()}{self._unlisted_bridge_note()}
 The roads layer (`Worlds/{self.map_name}_Layers/roads.layer`) carries one
 **SplineShapeEntity** per road segment, projected to Enfusion local
 coordinates and following terrain elevation.
@@ -1212,7 +1213,7 @@ Bohemia moved the files and kept the GUIDs, so both spellings resolve.)
    Bridges, tunnels, roads at the water's edge and the ground under
    buildings are left as they are. A wider prefab than the suggested
    one reaches past the levelled strip.
-{self._ditch_note()}{self._stream_crossing_note()}{self._bridge_note()}{self._railways_section()}{self._powerlines_section()}{self._barriers_section()}{self._landmarks_section()}{self._military_section()}{self._place_names_section()}{self._stones_section()}{self._forest_furniture_section()}{self._lights_section()}
+{self._ditch_note()}{self._stream_crossing_note()}{self._bridge_note()}{self._railways_section()}{self._powerlines_section()}{self._barriers_section()}{self._landmarks_section()}{self._military_section()}{self._place_names_section()}{self._stones_section()}{self._forest_furniture_section()}{self._lights_section()}{self._delineators_section()}
 ### Step 5.2: {step}
 
 {self._road_build_steps()}
@@ -1544,6 +1545,25 @@ generated maps (2 494 and 280 roads):
                 parts.append(f"{forest_type} {recipe.objects_per_ha:g}")
         return ", ".join(parts)
 
+    def _unlisted_bridge_note(self) -> str:
+        """#570: the bridges OpenStreetMap has on ways the road query does
+        not build, with their OSM ids; empty when there are none (or only
+        values left out on purpose)."""
+        from services.osm_service import unlisted_bridge_text
+
+        block = self.roads.get("unlisted_bridges") or {}
+        ways = int(block.get("ways") or 0)
+        if not ways:
+            return ""
+        return f"""
+> **{ways} bridge(s) in OpenStreetMap were not built.** Each is on a way whose
+> `highway` value the generator does not build as a road or path, so the
+> road or path on either side may stop at the bank with no deck between:
+> {unlisted_bridge_text(block)}. Look each one up at
+> `https://www.openstreetmap.org/way/<id>`; lay a road over the gap by hand
+> where one is needed, and report the value so it can be added.
+"""
+
     def _road_flatten_off_note(self) -> str:
         """#324: the note for a map made with "Flatten terrain along roads"
         switched off; empty otherwise."""
@@ -1755,6 +1775,34 @@ not a generator.
   a power pole or a bridge deck; {stats.get('street_skipped', 0)} had no room and were left out.
 * A farm (a house with farm buildings by its fields) gets a light beside the yard end of its
   driveway, and a big yard a second one; vanilla has no yard lights, so these are ours.
+"""
+
+    def _delineators_section(self) -> str:
+        """#590: the white edge posts along the major roads. Empty on a map
+        without any."""
+        from config.road_delineators import (
+            DELINEATOR_EDGE_OFFSET_M, DELINEATOR_JUNCTION_CLEAR_M, DELINEATOR_SPACING_M,
+        )
+
+        block = self.metadata.get("road_delineators") or {}
+        if not block.get("posts"):
+            return ""
+        stats = block.get("stats") or {}
+        classes = ", ".join(f"`{k}` {v}" for k, v in sorted((stats.get("by_class") or {}).items()))
+        return f"""
+### Step 5.1h: Edge posts (base game)
+
+`delineators.layer` holds **{block['posts']}** white edge posts (`PlasticVergePost_01`)
+along {stats.get('roads', 0)} motorway, trunk and primary way(s)
+({stats.get('lined_m', 0) / 1000:.1f} km; {classes or 'none'}). There is nothing to do: each is
+a plain base-game prop, not a generator.
+
+* The posts stand {DELINEATOR_EDGE_OFFSET_M:g} m outside the road's built edge,
+  {DELINEATOR_SPACING_M:g} m apart on the straight and closer in curves; a one-way
+  carriageway gets its outer edge only.
+* None stands within {DELINEATOR_JUNCTION_CLEAR_M:g} m of a junction, on or beside a bridge
+  deck, in a tunnel or at its mouth, along a guard rail or by a lamp;
+  {stats.get('skipped', 0)} had no room and were left out.
 """
 
     def _powerlines_section(self) -> str:
@@ -2461,16 +2509,16 @@ Measured on a test map, worth knowing before you build:
 > Reference prefabs Atlas 2 calls out by name
 > ([`docs/Atlas2.pdf`](../docs/Atlas2.pdf)):
 >
-> - Rivers: drag `R_RiverMedium_01.et` onto the river spline (Resource
->   Browser → search "RiverMedium" or navigate
->   `ArmaReforger > Prefabs > WEGenerators > Water > River`).
+> - Rivers: `R_RiverMedium_01.et`
+>   (`ArmaReforger > Prefabs > WEGenerators > Water > River`). Every wet
+>   stretch of a stream, river or canal already carries one (Step 6.2).
 > - Forests: {self._forest_preamble()}
 
 The vegetation and water layers contain pre-drawn splines projected to
 Enfusion local coordinates and clipped to the terrain. Every coniferous,
 deciduous or mixed forest spline carries the forest generator for its
-type. Every lake, pond and reservoir spline carries a Lake Generator
-(Step 6.2).
+type. Every lake, pond and reservoir spline carries a Lake Generator, and
+every wet stretch of a stream, river or canal a river generator (Step 6.2).
 
 ### Step 6.1: Forests
 
@@ -2514,10 +2562,39 @@ above the shore. `import_manifest.json` counts both under `lakes`.
 > Keep the spline flat. The water surface follows the spline's height, and
 > the bed below it is already carved into the heightmap.
 
-**Rivers (open splines)**: The water layer also contains one open
-`SplineShapeEntity` per river/stream/canal LineString, labelled with the
-OSM name and estimated width. These are pre-positioned markers — add a
-river generator child manually if your project uses one.
+**Rivers, streams and canals (open splines)**: every stretch where the
+heightmap's carved channel holds water is one open `SplineShapeEntity`,
+written **at the water surface**, with an `R_RiverMedium_01` river generator
+child (`RiverEntity`, base game). Its `Width` is the water's width (a stream
+3 m, a canal 8 m, a river 15 m), `SplineOffsetUp` is 0, and it carries a
+`GUID` of its own. The water shows as soon as the world loads: no build step.
+The water breaks where a road crosses on its embankment over a culvert, where
+the stream runs into a lake or the sea, and wherever it would not stand in
+its channel; it runs on under a bridge. The wet channel is painted as gravel,
+so no grass grows up through it. Ditches, drains and waterways mapped as
+intermittent stay dry, as plain open splines. A river drawn as an area that
+the heightmap carved flat gets a closed spline with an `LG_Lake_01` Lake
+Generator at that level, as a lake does. A river drawn as an area that
+slopes gets its centre line's river
+water spread across the area: every point of that spline carries its own
+width (`RiverPointData` in the layer file, `WidthOverride Fixed` with a
+`FixedWidth`), measured from bank to
+bank, and the line is moved to the middle between the banks. The engine
+takes at most 100 m, so a river wider than that stays dry for now
+(`dry_km.too_wide`), and so does a stretch where the ground beside the area
+is lower than the water (`dry_km.unbanked`). `import_manifest.json` counts
+all of this under `rivers` (`across_areas`, `area_km`, `area_max_width_m`).
+
+> Keep each river spline where it is. Its points follow the carved channel
+> and its height is the water level the channel was cut below. Moving a
+> point up or down moves the water with it.
+
+> The flow map (how the water moves) is not in the package. Workbench builds
+> one per river, named after its `GUID` (`.Rivers/<GUID>_flow.edds` beside
+> the world), with the `GenerateFlowMaps` plugin, from the command line:
+> `-wbmodule=ResourceManager -plugin=GenerateFlowMaps -run -world="worlds/<map>.ent"`.
+> Not yet tried on a generated map: until it is built, expect the water to
+> stand still.
 
 ### Step 6.3: Buildings
 
@@ -2573,7 +2650,11 @@ own ladder, from the wayside chapel (`Chapel_01`) to the large church
 (issue #564). A `terrace` or `semidetached_house` (in Sweden Lantmäteriet's
 radhus and kedjehus) longer than two houses is laid as a row of
 `House_Town_E_2I01` houses wall to wall along its long side, alternating with
-the orange one; their gables are bare walls. Buildings drawn in OpenStreetMap as multipolygon
+the orange one; their gables are bare walls. Where a terrace is drawn one
+unit at a time (Lantmäteriet always does; OpenStreetMap sometimes), the units
+that share a wall are first merged into one row, which is laid across their
+party walls with as many of those houses as fit in its length; a row bent at
+an angle becomes two rows (issue #574). Buildings drawn in OpenStreetMap as multipolygon
 relations (a block round a courtyard, a building of several wings) are placed
 too, one prefab per outline (issue #388).
 {self._object_pack_note()}{self._building_pads_note()}
@@ -2597,7 +2678,7 @@ methodology and the per-entry provenance count.
 Buildings whose centroid would have fallen on top of an asphalt road have
 been dropped automatically (so traffic/pathing isn't broken — known as the
 "L12 de-conflict" step).
-{self._building_overlaps_note()}
+{self._terrace_rows_note()}{self._building_overlaps_note()}
 
 **To swap a variant** (e.g. use a wooden house instead of `House_Village_E_1I01`
 for `Building_House`): edit `webapp/config/buildings.py` and change **both**
@@ -2665,6 +2746,18 @@ so the same map always comes out the same. The pack's prefabs in use:
 class, box, foundation) on addon version {pack.measured_version}; a later
 version of the addon that renames one will leave those buildings missing
 without an error, so check the entity count as described below.
+"""
+
+    def _terrace_rows_note(self) -> str:
+        """How many terrace units were merged into rows (#574)."""
+        rows = self.features.get("terrace_rows") or {}
+        if not rows.get("rows"):
+            return ""
+        return f"""
+**{rows['units_merged']} of {rows['units']} terrace units that share a wall
+were merged into {rows['rows']} rows of {rows['row_houses']} row houses.** A
+short row holds one house; the houses stand over the units they replace, not
+one per unit, so count rows, not units, when you compare with the map.
 """
 
     def _building_overlaps_note(self) -> str:
