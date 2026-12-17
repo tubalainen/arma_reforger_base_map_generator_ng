@@ -160,7 +160,16 @@ class TestRoadsLayerSplineOnly:
         )
         assert children == [fully_qualified_road_prefab(p) for p in prefabs]
         # The anonymous child block sits after Points, inside the spline, and
-        # (#353) carries the road built, in the form Workbench saves (§11.41).
+        # (#353) carries the road built, in the form Workbench saves (§11.41),
+        # (#589) with the spline's explicit tangents on every point.
+        tangents = (
+            '       Data {\n'
+            '        SplinePointData SplinePointData {\n'
+            '         InTangent 1000.000 0.000 1000.000\n'
+            '         OutTangent 1000.000 0.000 1000.000\n'
+            '        }\n'
+            '       }\n'
+        )
         block = (
             ' }\n'
             ' {\n'
@@ -172,9 +181,11 @@ class TestRoadsLayerSplineOnly:
             '     SplinePoints {\n'
             '      ShapePoint "{556C6554868CB1B0}" {\n'
             '       Position 0.000 0.000 0.000\n'
+            + tangents +
             '      }\n'
             '      ShapePoint "{556C6554868CB0CE}" {\n'
             '       Position 1000.000 0.000 1000.000\n'
+            + tangents +
             '      }\n'
             '     }\n'
             '     IsClosedSpline 0\n'
