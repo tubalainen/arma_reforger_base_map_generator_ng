@@ -16,6 +16,8 @@ degrades to the public mirror pool, which is the normal configuration.
 from __future__ import annotations
 
 import logging
+import random
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -42,7 +44,23 @@ logger = logging.getLogger(__name__)
 # it is slow — and this runs once per generation, so it must not linger.
 _STATUS_TIMEOUT = 3.0
 
-_PROBE_QUERY = "[out:json][timeout:10];node(1);out ids;"
+# The probe asks for a random node, never a fixed one. Overpass's dispatcher
+# rejects a query identical to one it believes is still running from the same
+# client IP (`duplicate_query`), and a reader that dies without releasing its
+# slot keeps that belief alive until the dispatcher restarts. With a fixed probe
+# that turned a healthy sidecar into "still importing" for most generations.
+def _probe_query() -> str:
+    return f"[out:json][timeout:10];node({random.randint(1, 2**31)});out ids;"
+
+
+def _overpass_error(text: str) -> Optional[str]:
+    """The error line of an Overpass HTML error page, if that is what this is.
+
+    Overpass answers runtime errors with HTTP 200 and an HTML body even for
+    [out:json], so a decode failure alone does not mean "not up yet".
+    """
+    match = re.search(r"Error</strong>:\s*([^<]+)", text or "")
+    return match.group(1).strip() if match else None
 
 
 def _parse_timestamp(value: str) -> Optional[datetime]:
@@ -91,13 +109,20 @@ async def get_local_status() -> dict:
         async with httpx.AsyncClient(timeout=_STATUS_TIMEOUT) as client:
             resp = await client.post(
                 local_url(),
-                data={"data": _PROBE_QUERY},
+                data={"data": _probe_query()},
                 headers={"User-Agent": "ArmaReforgerMapGenerator/1.0"},
             )
         if resp.status_code != 200:
             status["message"] = (
                 f"Sidecar answered HTTP {resp.status_code} — still importing "
                 f"the {region} extract, or the import failed."
+            )
+            return status
+        error = _overpass_error(resp.text)
+        if error:
+            status["message"] = (
+                f"Sidecar answered with an Overpass error ({error}). "
+                f"Public mirrors are being used meanwhile."
             )
             return status
         payload = resp.json()
