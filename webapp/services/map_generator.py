@@ -3420,6 +3420,16 @@ async def _run_pipeline(job: MapGenerationJob):
         note_bridges(job, metadata, enfusion_gen.bridge_summary())
         # #314: the road generators written under the road splines.
         metadata["road_generators"] = enfusion_gen.road_generator_summary()
+        # #589: splines expected to build with invalid segments (red fans).
+        check = enfusion_gen.spline_check_summary()
+        metadata["road_spline_check"] = check
+        if check["splines_expected_invalid"]:
+            job.add_log(
+                f"{check['splines_expected_invalid']} of {check['splines_checked']} road "
+                "spline(s) bend tighter than half their width: Workbench will draw red "
+                "fans on them (import_manifest.json, road_spline_check)",
+                "warning",
+            )
         # #357: ruined base-game track on disused lines, laid with or without
         # the Railway track switch (the owner's choice).
         if isinstance(metadata.get("railways"), dict) and metadata["railways"].get("detected"):

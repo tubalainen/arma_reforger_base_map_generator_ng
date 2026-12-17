@@ -234,6 +234,32 @@ def _is_open_wetland(feature: dict) -> bool:
     return (props.get("wetland") or "") in WETLAND_KEPT_OPEN
 
 
+
+# #589: a point within this distance of a bridge deck keeps its place when a
+# road's spline is fitted (the deck's edge and inner points, #375).
+DECK_FIXED_DISTANCE_M = 1.0
+# #589: how far a runway decal's fitted spline may stray from its line.
+DECAL_FIT_TOLERANCE_M = 0.5
+
+
+def _tangent_text(point: dict) -> Optional[tuple[str, str]]:
+    """A fitted point's ``(in, out)`` tangents as written (#589), or ``None``."""
+    if "tin" not in point:
+        return None
+    return tuple(f"{c[0]:.3f} {c[1]:.3f} {c[2]:.3f}" for c in (point["tin"], point["tout"]))
+
+
+def _shape_point_block(index: int, position: str, tangent: Optional[tuple[str, str]],
+                       indent: str = "   ") -> str:
+    """A spline's ``ShapePoint``, with its explicit tangents when it has them (#589)."""
+    from config.roads import spline_point_data_lines
+
+    lines = [f"{indent}ShapePoint sp_{index} {{", f"{indent} Position {position}"]
+    if tangent is not None:
+        lines += [f"{indent} {line}" for line in spline_point_data_lines(tangent)]
+    lines.append(f"{indent}}}")
+    return "\n".join(lines)
+
 class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryLayer):
     """
     Generates all Enfusion Workbench project files from map generation metadata.
@@ -475,6 +501,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
         self._landmark_stone_ids: set = set()
         self._reset_stone_state()
         self.road_points_on_decks = 0
+        # #589: the roads' splines as fitted, and the check behind the manifest.
+        self._reset_spline_check()
         # #386: bridge roads written with AdjustHeightMap 0.
         self.roads_on_decks_unflattened = 0
         self.roads_near_decks_unflattened = 0
@@ -576,6 +604,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
         self.surface_assignments = {}
         self.road_splines = []
         self._road_lines_written = []
+        self._reset_spline_check()
         self._building_boxes = []
         self.forest_splines = []
         self._reset_military()
@@ -1929,16 +1958,32 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
                 # Lillehammer). Vanilla roads over ConcreteBridge_01 decks
                 # mostly carry 0 as well (contract §11.50).
                 on_own_deck = own is not None and held > 0
-            chunks = self._chunk_polyline(simplified, max_pts=MAX_SPLINE_POINTS)
-            if len(chunks) > 1:
-                chunked += 1
-            self._road_lines_written.append(
-                (road, [(float(p["x"]), float(p["z"])) for p in simplified]))
-
             road_name = road.get("name", "").replace('"', "'")
             prefab_name = validate_road_prefab(
                 road.get("enfusion_prefab", "")
             )
+            # #589: the spline the engine builds without invalid segments:
+            # explicit tangents on every point, a too-tight bend opened up
+            # (a point dropped or moved, none added), a hairpin split into
+            # pieces that end there. Bridge deck edges stay where they are.
+            fit_width = road.get("built_width_m")
+            if fit_width is None:
+                fit_width = road_built_width_m(prefab_name)
+            pieces = self._fit_road(
+                simplified, float(fit_width), self._deck_fixed(simplified, deck_ground),
+            )
+            if len(pieces) > 1:
+                self.spline_fit_stats["roads_split"] += 1
+                self.spline_fit_stats["splits"] += len(pieces) - 1
+            chunks = []
+            for piece in pieces:
+                piece_chunks = self._chunk_polyline(piece, max_pts=MAX_SPLINE_POINTS)
+                chunked += len(piece_chunks) > 1
+                chunks.extend(piece_chunks)
+            # The pieces share their end points: the road's line has each once.
+            line = pieces[0] + [pt for piece in pieces[1:] for pt in piece[1:]]
+            self._road_lines_written.append(
+                (road, [(float(p["x"]), float(p["z"])) for p in line]))
 
             # Descriptive entity name (v1.4.0 — Atlas 2 alignment).
             namer_props = {
@@ -2002,16 +2047,14 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
 
                 point_defs = []
                 positions = []
+                tangents = []
                 for j, pt in enumerate(local_points):
                     rel_x = pt["x"] - origin["x"]
                     rel_y = pt["y"] - origin["y"]
                     rel_z = pt["z"] - origin["z"]
                     positions.append(f"{rel_x:.3f} {rel_y:.3f} {rel_z:.3f}")
-                    point_defs.append(
-                        f'   ShapePoint sp_{j} {{\n'
-                        f'    Position {positions[-1]}\n'
-                        f'   }}'
-                    )
+                    tangents.append(_tangent_text(pt))
+                    point_defs.append(_shape_point_block(j, positions[-1], tangents[-1]))
 
                 # Descriptive entity name (v1.4.0 — Atlas 2 alignment).
                 entity_name = self._namer.make_name(
@@ -2023,6 +2066,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
                 if len(chunks) > 1:
                     entity_name = f"{entity_name}_part{part_idx + 1}"
                 self._record_surface(entity_name, paints)
+                self._check_spline(entity_name, "roads", local_points, float(fit_width))
 
                 comment_parts = []
                 if road_name:
@@ -2078,6 +2122,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
                         built_width = road_built_width_m(prefab_name)
                     road_lines = road_entity_lines(
                         prefab_name, positions, float(built_width), entity_name,
+                        tangents if None not in tangents else None,
                     )
                     if road_lines:
                         extra += [f" {line}" for line in road_lines]
@@ -4903,31 +4948,42 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
         ys = heights.at(xs, zs)
         if not np.all(np.isfinite(ys)):
             return None
-        ox, oy, oz = float(xs[0]), float(ys[0]), float(zs[0])
-        positions = [f"{x - ox:.3f} {float(y) - oy:.3f} {z - oz:.3f}"
-                     for x, y, z in zip(xs, ys, zs)]
-        name = self._namer.make_name(name_kind, properties={}, x_local=ox, z_local=oz)
-        entity_lines = built_road_entity_lines(child, positions, width, name)
-        extra = [" AdjustHeightMap 0", f" RoadWidth {width:g}"]
-        extra += [f" {line}" for line in entity_lines or []]
-        instance = self._render_prefab_instance(cls=cls, guid=guid, path=path, extra_lines=extra)
-        if cls == "RoadGeneratorEntity":
-            self.airfield_road_generators.append({
-                "entity": name,
-                "prefab": Path(path).stem,
-                "prefab_fq": f"{{{guid}}}{path}",
-            })
-        shape_points = "\n".join(
-            f"   ShapePoint sp_{j} {{\n    Position {pos}\n   }}"
-            for j, pos in enumerate(positions)
+        # #589: fitted like a road's, so the decal draws no red fans. A decal
+        # keeps to its line (DECAL_FIT_TOLERANCE_M): a bend that cannot be
+        # opened up that close splits it there.
+        pieces = self._fit_spline_pieces(
+            [{"x": float(x), "y": float(y), "z": float(z)} for x, y, z in zip(xs, ys, zs)],
+            float(width), tolerance_m=DECAL_FIT_TOLERANCE_M, stats=self.spline_fit_stats,
         )
-        return (
-            f"SplineShapeEntity {name} {{ // {comment}\n"
-            f" coords {ox:.3f} {oy:.3f} {oz:.3f}\n"
-            f" Points {{\n{shape_points}\n }}\n"
-            " {\n" + "".join(f"  {line}\n" for line in instance.splitlines()) + " }\n"
-            "}"
-        )
+        blocks = []
+        for piece in pieces:
+            ox, oy, oz = piece[0]["x"], piece[0]["y"], piece[0]["z"]
+            positions = [f"{p['x'] - ox:.3f} {p['y'] - oy:.3f} {p['z'] - oz:.3f}" for p in piece]
+            tangents = [_tangent_text(p) for p in piece]
+            name = self._namer.make_name(name_kind, properties={}, x_local=ox, z_local=oz)
+            self._check_spline(name, "airfield", piece, float(width))
+            entity_lines = built_road_entity_lines(child, positions, width, name, tangents)
+            extra = [" AdjustHeightMap 0", f" RoadWidth {width:g}"]
+            extra += [f" {line}" for line in entity_lines or []]
+            instance = self._render_prefab_instance(cls=cls, guid=guid, path=path, extra_lines=extra)
+            if cls == "RoadGeneratorEntity":
+                self.airfield_road_generators.append({
+                    "entity": name,
+                    "prefab": Path(path).stem,
+                    "prefab_fq": f"{{{guid}}}{path}",
+                })
+            shape_points = "\n".join(
+                _shape_point_block(j, pos, tan)
+                for j, (pos, tan) in enumerate(zip(positions, tangents))
+            )
+            blocks.append(
+                f"SplineShapeEntity {name} {{ // {comment}\n"
+                f" coords {ox:.3f} {oy:.3f} {oz:.3f}\n"
+                f" Points {{\n{shape_points}\n }}\n"
+                " {\n" + "".join(f"  {line}\n" for line in instance.splitlines()) + " }\n"
+                "}"
+            )
+        return "\n".join(blocks)
 
     def _edge_line_blocks(self, runways, heights) -> list[str]:
         """The white edge line down both sides of every runway (#462, as
@@ -6635,6 +6691,84 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
             result = _rdp(pts, h_tol * scale, v_tol * scale)
             scale *= 2.0
         return result
+
+    # --- #589: splines the engine builds without invalid segments -------------
+
+    def _reset_spline_check(self) -> None:
+        self.spline_fit_stats = {
+            "roads_split": 0, "splits": 0, "points_dropped": 0, "points_moved": 0,
+        }
+        self._spline_check = {"splines": 0, "expected_invalid": []}
+
+    @staticmethod
+    def _fit_spline_pieces(points: list[dict], width_m: float, fixed=None,
+                           tolerance_m: Optional[float] = None,
+                           stats: Optional[dict] = None) -> list[list[dict]]:
+        """``points`` fitted by ``services.road_spline_fit.fit_road_pieces``:
+        one list of points per piece, each point carrying its explicit
+        tangents as ``tin`` / ``tout``."""
+        from services.road_spline_fit import fit_road_pieces
+
+        fits = fit_road_pieces(points, width_m, fixed, tolerance_m)
+        if stats is not None:
+            stats["points_dropped"] += sum(f.points_dropped for f in fits)
+            stats["points_moved"] += sum(f.points_moved for f in fits)
+        return [
+            [{"x": p[0], "y": p[1], "z": p[2], "tin": t[0], "tout": t[1]}
+             for p, t in zip(f.points, f.tangents)]
+            for f in fits
+        ]
+
+    def _fit_road(self, points, width_m, fixed=None):
+        return self._fit_spline_pieces(points, width_m, fixed, stats=self.spline_fit_stats)
+
+    @staticmethod
+    def _deck_fixed(points: list[dict], deck_ground) -> Optional[list[bool]]:
+        """Per point: on or beside a bridge deck (#375), where the fit must
+        not move it (``hold_on_decks`` put the deck edges there)."""
+        if deck_ground is None:
+            return None
+        from shapely.geometry import Point
+
+        return [
+            len(deck_ground.query(Point(p["x"], p["z"]), predicate="dwithin",
+                                  distance=DECK_FIXED_DISTANCE_M)) > 0
+            for p in points
+        ]
+
+    def _check_spline(self, entity: str, layer: str, points: list[dict], width_m: float) -> None:
+        """Count a spline as written for ``road_spline_check`` (#589): its
+        segments the engine is expected to build invalid."""
+        from services.road_spline_fit import expected_invalid_segments
+
+        tangents = None
+        if points and all("tin" in p for p in points):
+            tangents = [(p["tin"], p["tout"]) for p in points]
+        segments = expected_invalid_segments(points, tangents, width_m)
+        self._spline_check["splines"] += 1
+        if segments:
+            first = points[segments[0]]
+            self._spline_check["expected_invalid"].append({
+                "entity": entity,
+                "layer": layer,
+                "segments": len(segments),
+                "width_m": width_m,
+                "x": round(float(first["x"]), 1),
+                "z": round(float(first["z"]), 1),
+            })
+
+    def spline_check_summary(self) -> dict:
+        """``import_manifest.json``'s ``road_spline_check`` (#589): how many
+        road and decal splines were written, how many the engine is expected
+        to build with invalid segments (the red fans), and which."""
+        bad = self._spline_check["expected_invalid"]
+        return {
+            "splines_checked": self._spline_check["splines"],
+            "splines_expected_invalid": len(bad),
+            "segments_expected_invalid": sum(b["segments"] for b in bad),
+            "splines": bad,
+            **self.spline_fit_stats,
+        }
 
     @staticmethod
     def _chunk_polyline(

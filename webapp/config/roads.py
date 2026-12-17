@@ -258,22 +258,38 @@ ROAD_GENERATOR_ONLY: frozenset[str] = frozenset({
 
 def road_entity_lines(
     prefab_name: str, positions: list[str], width_m: float, seed: str,
+    tangents: list[tuple[str, str]] | None = None,
 ) -> list[str] | None:
     """The built road's lines, to go after the generator's own properties:
     an anonymous child block with the ``RoadEntity`` in the form Workbench
     saves (ENFUSION_CONTRACT 11.41). ``positions`` are the spline's points as
     printed (``"x y z"``, relative to its first point). A later point equal to
     the first is left out, as the engine's build does (a loop back to the
-    start); every other point is kept. ``None`` when the prefab's child is not
-    known: the generator is then written empty, to be built in Workbench."""
+    start); every other point is kept. ``tangents``: per point the
+    ``("x y z", "x y z")`` in and out tangents the spline carries (#589); the
+    generator copies them into its road, so the road written built carries
+    them too. ``None`` when the prefab's child is not known: the generator is
+    then written empty, to be built in Workbench."""
     child = ROAD_ENTITY_CHILD.get(prefab_name)
     if child is None:
         return None
-    return built_road_entity_lines(child, positions, width_m, seed)
+    return built_road_entity_lines(child, positions, width_m, seed, tangents)
+
+
+def spline_point_data_lines(tangent: tuple[str, str]) -> list[str]:
+    """A spline point's explicit tangents (#589), as the lines of its ``Data``
+    block in the form the game's own prefabs carry them
+    (Prefabs/Animals/Birds/MovementSplines/*.et, 1.9): the road generator
+    copies them from the spline into its ``RoadEntity``
+    (RoadGeneratorEntity.UpdateRoadEntity, core data.pak)."""
+    tin, tout = tangent
+    return ["Data {", " SplinePointData SplinePointData {", f"  InTangent {tin}",
+            f"  OutTangent {tout}", " }", "}"]
 
 
 def built_road_entity_lines(
     child: tuple[str, tuple[str, ...]], positions: list[str], width_m: float, seed: str,
+    tangents: list[tuple[str, str]] | None = None,
 ) -> list[str] | None:
     """``road_entity_lines`` for a generator whose ``RoadEntity`` child is
     given directly as ``(child ID, its ShapePoint names)``: any spline
@@ -281,14 +297,17 @@ def built_road_entity_lines(
     if not positions or not math.isfinite(width_m) or width_m <= 0:
         return None
     child_id, first_names = child
-    kept = positions[:1] + [p for p in positions[1:] if p != positions[0]]
+    keep = [0] + [j for j in range(1, len(positions)) if positions[j] != positions[0]]
     lines = ["{", " RoadEntity {", f'  ID "{child_id}"', "  SplinePoints {"]
-    for k, pos in enumerate(kept):
+    for k, j in enumerate(keep):
         if k < len(first_names):
             name = first_names[k]
         else:
             name = hashlib.sha256(f"{seed}|{k}".encode()).hexdigest()[:16].upper()
-        lines += [f'   ShapePoint "{{{name}}}" {{', f"    Position {pos}", "   }"]
+        lines += [f'   ShapePoint "{{{name}}}" {{', f"    Position {positions[j]}"]
+        if tangents is not None:
+            lines += [f"    {line}" for line in spline_point_data_lines(tangents[j])]
+        lines += ["   }"]
     lines += ["  }", "  IsClosedSpline 0", f"  Width {width_m:g}", " }", "}"]
     return lines
 

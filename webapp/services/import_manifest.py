@@ -451,6 +451,11 @@ def build_import_manifest(
         "satellite": satellite_block,
         "paved": paved_block,
         "roads": roads,
+        # #589: the road and decal splines the engine is expected to build
+        # with "invalid segments" (Workbench's red fans): their curve bends
+        # tighter than half the road's width. 0 is the goal; the generator
+        # fits every spline for it. Absent counts mean the check did not run.
+        "road_spline_check": metadata.get("road_spline_check") or {"splines_checked": 0},
         "airfield": airfield_block,
         "forests": forests,
         "verification": verification,

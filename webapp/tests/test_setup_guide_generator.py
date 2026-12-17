@@ -638,16 +638,26 @@ class TestForExpertsSection:
         assert "click **Create**" not in section.lower()
 
 
-class TestRedFansNote:
-    """#478: the red fans/quads are Workbench-only. Both road paths (roads
-    written built, roads to build in Workbench) carry the same note."""
+class TestRoadSplineNote:
+    """#589: both road paths (roads written built, roads to build in Workbench)
+    say the splines carry their own tangents, and give the manifest's count."""
 
     @pytest.mark.parametrize("built", [12, None])
-    def test_both_road_paths_say_workbench_only(self, built):
+    def test_both_road_paths_carry_the_note_once(self, built):
         phase = TestRoadsPhaseGuide._guide(12, built=built)._phase_roads()
-        assert phase.count("**Red fans, quads and diamonds are drawn by Workbench only.**") == 1
-        assert "Workbench **Play mode**" in phase
-        assert "They are not in the game" in phase
-        assert "adding\n  spline points" in phase
+        assert phase.count("**Every road spline carries its own tangents**") == 1
+        assert "road_spline_check" in phase
+        assert "none on this map." in phase
+        # #478's note is gone: there are no red fans left to explain.
+        assert "Red fans, quads and diamonds" not in phase
+        assert "Some roads log" not in phase
         # The note is a bullet of the list, not a paragraph glued to the one before.
-        assert "still there.\n- **Red fans" in phase or "yet.\n- **Red fans" in phase
+        assert "\n- **Every road spline" in phase
+
+    def test_a_map_with_splines_left_says_how_many(self):
+        guide = TestRoadsPhaseGuide._guide(12, built=12)
+        guide.metadata["road_spline_check"] = {
+            "splines_checked": 12, "splines_expected_invalid": 2, "roads_split": 3}
+        phase = guide._phase_roads()
+        assert "2 on this map, listed there" in phase
+        assert "**3 road(s) bend too sharply" in phase
