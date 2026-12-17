@@ -84,8 +84,32 @@ def _road(x0, y0, x1, y1, highway="residential", osm_id=900):
             "properties": {"osm_id": osm_id, "highway": highway}}
 
 
-def _extract(*features, pack=None):
+def _long_side_bearing(feature):
+    """The compass bearing of ``feature``'s box long side, as the extractor
+    measures it."""
+    from shapely import affinity
+    from shapely.geometry import shape
+
+    from services.feature_extractor import _footprint_box
+    poly = shape(feature["geometry"])
+    c = poly.centroid
+    poly_m = affinity.scale(poly, xfact=111320.0 * math.cos(math.radians(c.y)),
+                            yfact=110540.0, origin=(c.x, c.y))
+    return _footprint_box(poly_m)[3]
+
+
+def _extract(*features, pack=None, gable_road=True):
+    """The extractor's entries for ``features``. ``gable_road``: an outline
+    that has no road bearing (#588) gets one off its gable, so a shop house
+    here is judged on its group and size alone; test_shop_house_gable_588
+    tests the road."""
+    from services.building_fronts import SHOP_ROAD_BEARING_KEY
     from services.feature_extractor import extract_building_features
+    if gable_road:
+        for feature in features:
+            props = feature["properties"]
+            if SHOP_ROAD_BEARING_KEY not in props:
+                props[SHOP_ROAD_BEARING_KEY] = _long_side_bearing(feature)
     fc = {"type": "FeatureCollection", "features": list(features)}
     return extract_building_features(fc, "SE", object_pack=pack)["buildings"]
 

@@ -312,9 +312,15 @@ def delineators_log(block: dict) -> Optional[tuple[str, str]]:
     stats = block.get("stats") or {}
     km = stats.get("lined_m", 0) / 1000
     per_km = block["posts"] / km if km else 0.0
+    by = stats.get("skipped_by") or {}
+    numbered = stats.get("by_number", 0)
+    why = ", ".join(f"{k} {v}" for k, v in sorted(by.items(), key=lambda kv: -kv[1]))
     return (f"Edge posts: {block['posts']} white post(s) along {stats.get('roads', 0)} "
-            f"motorway/trunk/primary way(s) ({km:.1f} km, {per_km:.0f} per km); "
-            f"{stats.get('skipped', 0)} left out at junctions, bridges, rails and lamps",
+            f"motorway/trunk/primary"
+            + (f" and {numbered} numbered" if numbered else "")
+            + f" way(s) ({km:.1f} km, {per_km:.0f} per km); "
+            f"{stats.get('skipped', 0)} left out at junctions, bridges, rails and lamps"
+            + (f" ({why})" if why else ""),
             "success")
 
 
@@ -646,7 +652,8 @@ def note_bridges(job, metadata: dict, summary: dict) -> None:
         mark(job, "road_bridges_unavailable")
     elif job is not None:
         not_laid = (summary.get("off_terrain", 0) + summary.get("unseated", 0)
-                    + summary.get("too_curved", 0))
+                    + summary.get("too_curved", 0) + summary.get("unconnected", 0)
+                    + summary.get("footpaths", 0))
         job.add_log(
             f"Bridges: {summary['decks']} concrete deck(s), {summary['spans']} span(s) "
             f"and {summary['pillars']} pillar(s) over {summary['bridge_ways']} bridge "
@@ -883,8 +890,8 @@ def _drop_empty_landmarks(osm_data: dict) -> dict:
     """#390: a map without runways, masts, towers or boulders is left
     exactly as it was: the empty ``aeroways`` and ``landmarks`` categories
     are dropped as soon as they are fetched (and ``places``, #490, and
-    ``military``, plan 5 C, and ``shops``, #578)."""
-    for category in ("aeroways", "landmarks", "places", "military", "shops"):
+    ``military``, plan 5 C, ``shops``, #578, and ``dams``, #605)."""
+    for category in ("aeroways", "landmarks", "places", "military", "shops", "dams"):
         collection = osm_data.get(category)
         if collection is not None and not collection.get("features"):
             osm_data.pop(category)
@@ -1082,12 +1089,43 @@ async def step_fetch_features(
     if fields_task is not None:
         _attach_fields(result, await fields_task, output_dir, job)
 
+    await _add_river_area_centrelines(result, bbox, output_dir, job)
+
     # #394 G5: outside the Nordics, ESA WorldCover fills the land cover where
     # OSM (any polygon) has none. After the OSM fetch, which it is cut against.
     from services.worldcover import applies_to
     if applies_to(primary_country):
         result = await _add_worldcover(result, bbox, output_dir, job)
     return result
+
+
+async def _add_river_area_centrelines(result: dict, bbox: dict, output_dir: Path, job) -> None:
+    """#602: a river drawn only as an area (Lantmäteriet Hydrografi's
+    WatercoursePolygon, with no WatercourseLine through it) gets a centre
+    line, so the heightmap carves it along a profile and it gets water.
+    Never fails the job: a map without the line is the map as it was."""
+    from services.river_area_centrelines import add_area_centrelines
+
+    water = result.get("water")
+    if not (water or {}).get("features"):
+        return
+    try:
+        stats = await asyncio.to_thread(
+            add_area_centrelines, water,
+            (bbox["west"], bbox["south"], bbox["east"], bbox["north"]),
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("River area centre lines failed; areas keep no line", exc_info=True)
+        return
+    if not stats["added"]:
+        return
+    if job is not None:
+        job.add_log(
+            f"Rivers: {stats['added']} river area(s) with no line through them "
+            f"got a centre line ({stats['km']:.1f} km)"
+        )
+    with open(output_dir / "osm_water.geojson", "w") as f:
+        json.dump(water, f)
 
 
 async def _add_worldcover(result: dict, bbox: dict, output_dir: Path, job) -> dict:
@@ -1230,7 +1268,7 @@ async def _fetch_features_sweden(
     # everywhere too.
     osm_task = fetch_categories(
         bbox, ["roads", "buildings", "trees", "railways", "power", "barriers", "aeroways",
-               "landmarks", "places", "sites", "military", "shops"],
+               "landmarks", "places", "sites", "military", "shops", "dams"],
         job, overpass_endpoints,
     )
 
@@ -1252,7 +1290,7 @@ async def _fetch_features_sweden(
         from services.osm_service import note_unfetched
         note_unfetched(job, "roads")
         for _category in ("trees", "railways", "power", "barriers", "aeroways", "landmarks",
-                          "places", "sites", "military", "shops"):
+                          "places", "sites", "military", "shops", "dams"):
             mark_category_unavailable(job, _category)
             note_unfetched(job, _category)
         osm_features = {}
@@ -1297,7 +1335,7 @@ async def _fetch_features_sweden(
         sources["barriers"] = osm_label
     # --- Runways, masts, towers, boulders (#390), place names (#490):
     # OSM, only when any ---
-    for _category in ("aeroways", "landmarks", "places", "military", "shops"):
+    for _category in ("aeroways", "landmarks", "places", "military", "shops", "dams"):
         _collection = osm_features.get(_category)
         if _collection and _collection.get("features"):
             result[_category] = _collection
@@ -1432,6 +1470,8 @@ def step_generate_heightmap(
         rail_features=_rail_bed_features(osm_data, rail_track) if road_flatten else None,
         field_features=osm_data.get("fields"),
         field_ditches=(primary_country or "").upper() in FIELD_DITCH_COUNTRIES,
+        # #605: raised as embankments; with the water, whatever the roads.
+        dam_features=osm_data.get("dams"),
     )
 
 
@@ -1687,8 +1727,14 @@ def step_generate_surface_masks(
     building_features: Optional[dict] = None,
     field_ditch_mask=None,
     river_stretches=None,
+    dam_crest=None,
+    dam_reshaped=None,
 ) -> dict:
     """Step 5: Generate surface masks using the elevation array from step 4.
+
+    ``dam_crest`` / ``dam_reshaped`` (#605, the shape of ``elevation_array``):
+    the dams' tops, painted gravel, and their embankments, which are land
+    and get no slope rock.
 
     ``river_stretches`` (``step_plan_river_water``, #569): the wet channel of
     each is painted as the gravel bed, with no grass.
@@ -1750,6 +1796,8 @@ def step_generate_surface_masks(
         sea_mask=sea_mask,
         road_bed_reshaped=road_bed_reshaped,
         field_ditch_mask=field_ditch_mask,
+        dam_crest=dam_crest,
+        dam_reshaped=dam_reshaped,
     )
 
 
@@ -1947,6 +1995,19 @@ def step_extract_buildings(
     from services.building_fronts import face_buildings_to_roads
     from services.feature_extractor import extract_building_features
 
+    # #605 (owner): the small hut or shed at a dam goes with it; the dam is
+    # an embankment now, not a garage.
+    if (osm_data.get("dams") or {}).get("features"):
+        try:
+            from services.dams import drop_buildings_at_dams
+
+            osm_data["buildings"], at_dams = drop_buildings_at_dams(
+                osm_data.get("buildings"), osm_data["dams"],
+            )
+            if at_dams and job:
+                job.add_log(f"Dams: {len(at_dams)} small building(s) at a dam left out")
+        except Exception as exc:  # noqa: BLE001 - a step may not fail the job
+            logger.warning(f"Buildings at dams not checked: {exc}")
     # Plan 5 C: a building inside a military area becomes a military one
     # before the catalogue picks its prefab. A map without one is untouched.
     military_stats = None
@@ -1967,6 +2028,17 @@ def step_extract_buildings(
             shop_stats = mark_shop_buildings(osm_data)
         except Exception as exc:  # noqa: BLE001 - a step may not fail the job
             logger.warning(f"Shops not matched to their buildings: {exc}")
+        # #588: a shop house's front is its gable, so the extractor needs
+        # each candidate's road before it chooses the prefab. Without it a
+        # candidate has no road to face and keeps the generic rule.
+        try:
+            from services.building_fronts import mark_shop_house_roads
+
+            road_stats = mark_shop_house_roads(osm_data)
+            if shop_stats is not None:
+                shop_stats["shop_house_roads"] = road_stats
+        except Exception as exc:  # noqa: BLE001 - a step may not fail the job
+            logger.warning(f"Shop-house candidates have no road bearing: {exc}")
     result = extract_building_features(
         osm_data.get("buildings", {}), primary_country, job, object_pack=object_pack,
     )
@@ -1976,6 +2048,9 @@ def step_extract_buildings(
         from services.shops import shop_placed_counts
 
         shop_stats["placed"] = shop_placed_counts(result.get("buildings"))
+        fallbacks = (result.get("stats") or {}).get("shop_house_fallbacks")
+        if fallbacks:
+            shop_stats["shop_house_fallbacks"] = fallbacks
         result.setdefault("stats", {})["shops"] = shop_stats
     # #542: a house's entrance faces its road. A half turn about the box
     # centre, so nothing downstream sees the box move.
@@ -2232,6 +2307,10 @@ def build_metadata(
             # #565: the pitches and tracks levelled. Absent without one.
             **({"site_pads": heightmap_result["site_pads"]}
                if heightmap_result.get("site_pads") else {}),
+            # #605: the dams raised as embankments (heights in metres above
+            # sea, before the land datum). Absent without one.
+            **({"dams": heightmap_result["dams"]}
+               if heightmap_result.get("dams") else {}),
             # #317: how much ground the road bed moved. None without a bed.
             "road_bed": heightmap_result.get("road_bed"),
             # #324: False when the user switched road levelling off, which
@@ -2971,6 +3050,8 @@ async def _run_pipeline(job: MapGenerationJob):
             field_ditch_mask=heightmap_result.get("_field_ditch_mask"),
             building_features=building_features,
             river_stretches=river_stretches,
+            dam_crest=heightmap_result.get("_dam_crest"),
+            dam_reshaped=heightmap_result.get("_dam_reshaped"),
         )
 
         job.progress = 75

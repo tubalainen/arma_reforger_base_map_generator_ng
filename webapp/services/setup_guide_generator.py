@@ -129,7 +129,7 @@ SITE_GUIDE_VERIFICATION: dict[str, str] = {
     "dirt": "; so should clay courts and horse tracks",
     "sand": "; golf bunkers and beach-volleyball courts are sand too",
     "fell": "; so should a golf course's rough",
-    "lawn": "; golf fairways, greens and tees and grass sports pitches are lawn too, and their ground is level",
+    "lawn": "; golf fairways, greens and tees and grass sports pitches are lawn too, and their ground is level; the rest of a golf course, outside its woods and its rough, is lawn as well",
 }
 SITE_GUIDE_MASKS: dict[str, str] = {
     "asphalt": ", car parks, hard courts",
@@ -137,7 +137,7 @@ SITE_GUIDE_MASKS: dict[str, str] = {
     "dirt": ", clay courts",
     "sand": ", golf bunkers",
     "fell": ", golf rough",
-    "lawn": ", golf fairways, greens and tees, grass pitches",
+    "lawn": ", golf courses (fairways, greens, tees and the unmapped rest), grass pitches",
 }
 
 
@@ -1789,15 +1789,17 @@ not a generator.
 ### Step 5.1h: Edge posts (base game)
 
 `delineators.layer` holds **{block['posts']}** white edge posts (`PlasticVergePost_01`)
-along {stats.get('roads', 0)} motorway, trunk and primary way(s)
+along {stats.get('roads', 0)} motorway, trunk and primary way(s) and, on a Swedish map, every
+numbered road (Europaväg, riksväg, länsväg: {stats.get('by_number', 0)} way(s) by number alone)
 ({stats.get('lined_m', 0) / 1000:.1f} km; {classes or 'none'}). There is nothing to do: each is
 a plain base-game prop, not a generator.
 
 * The posts stand {DELINEATOR_EDGE_OFFSET_M:g} m outside the road's built edge,
-  {DELINEATOR_SPACING_M:g} m apart on the straight and closer in curves; a one-way
+  {DELINEATOR_SPACING_M:g} m apart, in curves too (as vanilla); a one-way
   carriageway gets its outer edge only.
 * None stands within {DELINEATOR_JUNCTION_CLEAR_M:g} m of a junction, on or beside a bridge
-  deck, in a tunnel or at its mouth, along a guard rail or by a lamp;
+  deck, in a tunnel or at its mouth, along a guard rail (also those laid along a dual
+  carriageway: a rail has its own reflectors) or by a lamp;
   {stats.get('skipped', 0)} had no room and were left out.
 """
 
@@ -2318,8 +2320,21 @@ with one of Bohemia's `PG_PowerLine_*` generators
             "railway (and its wires) under them; the approaches climb to them."
             if lifted else ""
         )
-        not_laid = sum(int(self.bridges.get(k) or 0) for k in ("off_terrain", "unseated", "too_curved"))
+        not_laid = sum(int(self.bridges.get(k) or 0) for k in ("off_terrain", "unseated", "too_curved", "unconnected", "footpaths"))
         skipped = f" {not_laid} bridge way(s) got no deck." if not_laid else ""
+        footpaths = int(self.bridges.get("footpaths") or 0)
+        unconnected = int(self.bridges.get("unconnected") or 0)
+        if footpaths:
+            skipped += (
+                f" {footpaths} of them are path, footway, steps or bridleway bridges: the base game has no"
+                " footbridge, and a road deck is far too big for a path, so the path"
+                " crosses as the ground lies."
+            )
+        if unconnected:
+            skipped += (
+                f" {unconnected} of them no road or path meets at either end (a lone"
+                " bridge in OSM)."
+            )
         cut_cells = int(self.bridges.get("ground_cut_cells") or 0)
         if cut_cells:
             skipped += (

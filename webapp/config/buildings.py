@@ -2168,6 +2168,46 @@ def building_front_yaw(path: str | None, yaw_deg: float,
     return best
 
 
+# #588: a shop house (ShopHouse_E_2I01t_*) has its shop front on the 12.4 m
+# gable, its short end, and the #542 half turn can only swap one gable for
+# the other. So it is chosen only for an outline whose gable faces its road:
+# the angle between the front, turned the better way, and the way to the
+# road must be under this. 45 degrees is "the road is off the short side,
+# not off a long one"; a gable up to 75 degrees off (the #542 limit) would
+# still pass for a long side to the street. An outline that misses, or has
+# no road within BUILDING_FRONT_ROAD_REACH_M, keeps the rule it had before
+# #578 (ShopModern_E_01 and the generic ladder).
+SHOP_HOUSE_FRONT_MAX_MISS_DEG = 45.0
+
+
+def front_miss_deg(path: str | None, box_bearing_deg: float,
+                   road_bearing_deg: float | None) -> float | None:
+    """How far, in degrees, ``path``'s entrance (``BUILDING_PREFAB_ENTRANCE``)
+    misses ``road_bearing_deg`` once it is laid along a box whose long side
+    has compass bearing ``box_bearing_deg`` (``building_yaw_deg``) and given
+    the better of the two half-turn yaws (``building_front_yaw``). None for
+    a prefab with no measured entrance or no road bearing."""
+    entrance = BUILDING_PREFAB_ENTRANCE.get(path or "")
+    if entrance is None or road_bearing_deg is None:
+        return None
+    yaw = building_yaw_deg(path, box_bearing_deg)
+
+    def miss(y: float) -> float:
+        d = (y + entrance[0] - float(road_bearing_deg)) % 360.0
+        return min(d, 360.0 - d)
+
+    return round(min(miss(yaw), miss(yaw + 180.0)), 2)
+
+
+def shop_house_faces_road(path: str | None, box_bearing_deg: float,
+                          road_bearing_deg: float | None) -> bool:
+    """#588: whether shop house ``path`` on a box of long-side bearing
+    ``box_bearing_deg`` can turn its front to a road at ``road_bearing_deg``
+    within ``SHOP_HOUSE_FRONT_MAX_MISS_DEG``. False without a road."""
+    miss = front_miss_deg(path, box_bearing_deg, road_bearing_deg)
+    return miss is not None and miss < SHOP_HOUSE_FRONT_MAX_MISS_DEG
+
+
 def written_yaw_deg(rotation_deg: float | None) -> float:
     """The yaw a building actually gets in the layer.
 

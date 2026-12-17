@@ -15,6 +15,11 @@ the box centre, the way the garden gate is (#466), so the gate and the door
 end up on the same side. The box does not move: a half turn about the box
 centre keeps it where it was, so the overlap pass, the pads and the clear
 ground are unchanged.
+
+A shop house has its front on a gable, which no half turn moves to a long
+side, so its road is found earlier, on the outline, before the prefab is
+chosen (``mark_shop_house_roads``, issue #588), by the same rule
+(``road_bearings``).
 """
 
 from __future__ import annotations
@@ -61,6 +66,49 @@ def _access_lines(road_features: Optional[dict]):
     return lines
 
 
+def road_bearings(points, road_features: Optional[dict]) -> list[Optional[float]]:
+    """For each ``(lon, lat)`` in ``points``, the compass bearing in degrees
+    (clockwise from north) to the nearest point of the nearest access road
+    in ``road_features`` within ``BUILDING_FRONT_ROAD_REACH_M``, or None
+    when there is none or the point is on the road. One definition of a
+    building's road, for the #542 turn and the #588 shop-house choice."""
+    import numpy as np
+    import shapely
+    from shapely.geometry import Point
+    from shapely.ops import nearest_points
+
+    from config.buildings import BUILDING_FRONT_ROAD_REACH_M
+
+    points = [(float(lon), float(lat)) for lon, lat in points]
+    out: list[Optional[float]] = [None] * len(points)
+    if not points:
+        return out
+    lines = _access_lines(road_features)
+    if not lines:
+        return out
+
+    # Local metres about the points' mean latitude: a bearing over 150 m.
+    lat0 = float(np.mean([lat for _, lat in points]))
+    scale = np.array([111320.0 * math.cos(math.radians(lat0)), 110540.0])
+
+    def to_m(geom):
+        return shapely.transform(geom, lambda xy: xy * scale)
+
+    lines_m = [to_m(line) for line in lines]
+    tree = shapely.STRtree(lines_m)
+    for i, (lon, lat) in enumerate(points):
+        centre = Point(lon * scale[0], lat * scale[1])
+        hits = tree.query_nearest(centre, max_distance=BUILDING_FRONT_ROAD_REACH_M)
+        if not len(hits):
+            continue
+        near = nearest_points(centre, lines_m[int(hits[0])])[1]
+        dx, dy = near.x - centre.x, near.y - centre.y
+        if math.hypot(dx, dy) < 1e-6:
+            continue  # on the road itself: no side to face
+        out[i] = round(math.degrees(math.atan2(dx, dy)) % 360.0, 2)
+    return out
+
+
 def face_buildings_to_roads(buildings: Optional[list[dict]],
                             road_features: Optional[dict]) -> dict:
     """Turn every house with a measured entrance in ``buildings``
@@ -68,11 +116,6 @@ def face_buildings_to_roads(buildings: Optional[list[dict]],
     ``road_features``. Sets ``road_bearing_deg`` on each house that has a
     road within ``BUILDING_FRONT_ROAD_REACH_M``, and ``rotation_deg`` when
     the other yaw faces it better. Returns the counts."""
-    import numpy as np
-    import shapely
-    from shapely.geometry import Point
-    from shapely.ops import nearest_points
-
     from config.buildings import (
         BUILDING_FRONT_ROAD_REACH_M,
         BUILDING_PREFAB_ENTRANCE,
@@ -87,30 +130,12 @@ def face_buildings_to_roads(buildings: Optional[list[dict]],
     stats["houses"] = len(houses)
     if not houses:
         return stats
-    lines = _access_lines(road_features)
-    if not lines:
-        return stats
-
-    # Local metres about the houses' mean latitude: a bearing over 150 m.
-    lat0 = float(np.mean([float(b["center"][1]) for b in houses]))
-    scale = np.array([111320.0 * math.cos(math.radians(lat0)), 110540.0])
-
-    def to_m(geom):
-        return shapely.transform(geom, lambda xy: xy * scale)
-
-    lines_m = [to_m(line) for line in lines]
-    tree = shapely.STRtree(lines_m)
-    for house in houses:
-        lon, lat = float(house["center"][0]), float(house["center"][1])
-        centre = Point(lon * scale[0], lat * scale[1])
-        hits = tree.query_nearest(centre, max_distance=BUILDING_FRONT_ROAD_REACH_M)
-        if not len(hits):
+    bearings = road_bearings(
+        [(b["center"][0], b["center"][1]) for b in houses], road_features,
+    )
+    for house, bearing in zip(houses, bearings):
+        if bearing is None:
             continue
-        near = nearest_points(centre, lines_m[int(hits[0])])[1]
-        dx, dy = near.x - centre.x, near.y - centre.y
-        if math.hypot(dx, dy) < 1e-6:
-            continue  # on the road itself: no side to face
-        bearing = round(math.degrees(math.atan2(dx, dy)) % 360.0, 2)
         house["road_bearing_deg"] = bearing
         stats["with_road"] += 1
         yaw = float(house.get("rotation_deg") or 0.0)
@@ -124,4 +149,54 @@ def face_buildings_to_roads(buildings: Optional[list[dict]],
         f"{BUILDING_FRONT_ROAD_REACH_M:.0f} m; {stats['turned']} turned half "
         "round to face it"
     )
+    return stats
+
+
+# The key a shop-house candidate's outline carries its road bearing under
+# (#588): set by ``mark_shop_house_roads``, None when no road is in reach.
+SHOP_ROAD_BEARING_KEY = "shop_road_bearing_deg"
+
+
+def mark_shop_house_roads(osm_data: dict) -> dict:
+    """#588: give every building outline in ``osm_data["buildings"]`` whose
+    shop group would make it a shop house (``config.buildings
+    .SHOP_HOUSE_FOR_GROUP``) the bearing from its centroid to its access
+    road, under ``SHOP_ROAD_BEARING_KEY`` (None: no road in reach). Run
+    after ``services.shops.mark_shop_buildings`` and before the extractor,
+    which gives a shop house only to an outline whose gable can face that
+    road. The centroid is the one the extractor places the building on, so
+    the #542 turn later looks for the same road from the same point.
+    Returns counts."""
+    from shapely.geometry import shape
+
+    from config.buildings import SHOP_HOUSE_FOR_GROUP
+    from services.shops import building_shop_group
+
+    def group(props: dict):
+        # The extractor's own reading (feature_extractor._shop_choice): the
+        # group services.shops gave, else the building's own tags.
+        return props["shop_group"] if "shop_group" in props else building_shop_group(props)
+
+    stats = {"candidates": 0, "with_road": 0}
+    features = [
+        f for f in (osm_data.get("buildings") or {}).get("features") or []
+        if group(f.get("properties") or {}) in SHOP_HOUSE_FOR_GROUP
+    ]
+    points, owners = [], []
+    for feature in features:
+        props = feature["properties"]
+        props[SHOP_ROAD_BEARING_KEY] = None
+        stats["candidates"] += 1
+        try:
+            centre = shape(feature["geometry"]).centroid
+        except Exception:  # noqa: BLE001 - a bad outline has no road
+            continue
+        if centre.is_empty:
+            continue
+        points.append((centre.x, centre.y))
+        owners.append(props)
+    for props, bearing in zip(owners, road_bearings(points, osm_data.get("roads"))):
+        props[SHOP_ROAD_BEARING_KEY] = bearing
+        if bearing is not None:
+            stats["with_road"] += 1
     return stats

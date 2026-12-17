@@ -1,5 +1,6 @@
-"""#590: white edge posts along the motorways, trunk and primary roads, as
-Everon lines its main road (``config.road_delineators``)."""
+"""#590: white edge posts along the motorways, trunk and primary roads and
+(#603) every numbered road of a Swedish map, as Everon lines its main road
+(``config.road_delineators``)."""
 
 import math
 import re
@@ -11,6 +12,7 @@ from shapely.geometry import LineString, Point, box
 import config.road_delineators as cfg
 from services.road_delineators import (
     DelineatorRoad,
+    numbered,
     plan_delineators,
     stations,
     wants_posts,
@@ -69,6 +71,45 @@ class TestPrefab:
 # Which roads
 # ---------------------------------------------------------------------------
 
+class TestRoadNumbers:
+    """#603, owner: every Europaväg, riksväg and länsväg on a Swedish map."""
+
+    @pytest.mark.parametrize("highway,ref", [
+        ("secondary", "204"),          # primär länsväg (SE_59N_15E)
+        ("tertiary", "T 562"),         # övrig länsväg
+        ("unclassified", "AC 123"),
+        ("secondary", "70"),           # riksväg
+        ("trunk", "E 18"), ("secondary", "E18"),
+        ("tertiary", "T 562;T 565"),
+    ])
+    def test_numbered_roads_get_posts(self, highway, ref):
+        road = _road(highway=highway, ref=ref)
+        result = plan_delineators([road], bounds=BOUNDS, by_number=True)
+        assert len(result["posts"]) == 66
+        assert numbered(road) and wants_posts(road, True)
+
+    def test_not_without_the_country(self):
+        road = _road(highway="secondary", ref="204")
+        assert plan_delineators([road], bounds=BOUNDS)["posts"] == []
+        assert not wants_posts(road)
+
+    @pytest.mark.parametrize("highway,ref", [
+        ("secondary", ""), ("tertiary", ""), ("residential", "Storgatan"),
+        ("service", "E 18"),           # a rest area carries the road's ref
+        ("track", "T 562"), ("cycleway", "204"), ("secondary_link", "204"),
+    ])
+    def test_others_get_none(self, highway, ref):
+        road = _road(highway=highway, ref=ref)
+        assert plan_delineators([road], bounds=BOUNDS, by_number=True)["posts"] == []
+
+    def test_counted_by_number(self):
+        roads = [_road(highway="primary"),
+                 _road(((500.0, 1500.0), (1500.0, 1500.0)), highway="tertiary", ref="T 562", osm_id=2)]
+        stats = plan_delineators(roads, bounds=BOUNDS, by_number=True)["stats"]
+        assert stats["roads"] == 2 and stats["by_number"] == 1
+        assert stats["by_class"] == {"primary": 66, "tertiary": 66}
+
+
 class TestClasses:
     @pytest.mark.parametrize("highway", ["motorway", "trunk", "primary"])
     def test_major_roads_get_posts(self, highway):
@@ -83,6 +124,7 @@ class TestClasses:
 
     def test_classes_are_config(self):
         assert cfg.DELINEATOR_CLASSES == frozenset({"motorway", "trunk", "primary"})
+        assert cfg.DELINEATOR_NUMBERED_COUNTRIES == frozenset({"SE"})
 
     def test_motorroad_and_ref_are_counted(self):
         road = _road(highway="trunk", motorroad="yes", ref="E18")
@@ -216,6 +258,25 @@ class TestExceptions:
         # The other side keeps its posts.
         assert any(800.0 <= p.x <= 1200.0 for p in posts if p.side < 0)
 
+    def test_none_along_a_carriageway_rail(self):
+        """#603, owner: none along the rail the generator lays on a
+        carriageway's outer edge either (keep-out like any guard rail)."""
+        from config.barriers import GUARD_RAIL_EDGE_M
+
+        road = _road(highway="motorway")                     # one-way: right (south) edge
+        rail = LineString([(500.0, 1000.0 - HALF - GUARD_RAIL_EDGE_M),
+                           (1500.0, 1000.0 - HALF - GUARD_RAIL_EDGE_M)])
+        result = plan_delineators([road], keep_out=[rail.buffer(cfg.DELINEATOR_RAIL_CLEAR_M)],
+                                  bounds=BOUNDS)
+        assert result["posts"] == []
+        assert result["stats"]["skipped_by"] == {"keep_out": 33}
+
+    def test_skips_are_counted_by_reason(self):
+        road = _road()
+        wall = box(500.0, 1000.0 + HALF, 1500.0, 1010.0)
+        stats = plan_delineators([road], keep_out=[wall], bounds=BOUNDS)["stats"]
+        assert stats["skipped_by"] == {"keep_out": 33}
+
     def test_none_by_a_lamp(self):
         lamp = Point(1000.0, 1000.0 + REACH)
         posts = plan_delineators([_road()], keep_out=[lamp.buffer(cfg.DELINEATOR_LAMP_CLEAR_M)],
@@ -301,7 +362,7 @@ def transformer():
     return CoordinateTransformer(bbox=BBOX, crs="EPSG:25833", terrain_size_m=SIZE)
 
 
-def _generator(transformer, road_tags=None):
+def _generator(transformer, road_tags=None, countries=None):
     from services.enfusion_project_generator import EnfusionProjectGenerator
 
     g = np.full((N, N), 40.0, dtype=np.float32)
@@ -313,7 +374,7 @@ def _generator(transformer, road_tags=None):
             "elevation": {"min_elevation_m": 0, "max_elevation_m": 100},
         },
         transformer=transformer, elevation_array=g, road_tags=road_tags,
-        building_data={"buildings": []},
+        building_data={"buildings": []}, country_codes=countries or [],
     )
 
 
@@ -347,7 +408,7 @@ class TestLayer:
         assert any(g.contains(Point(x0, z0)) for g in gen._clear_ground)
 
     def test_no_post_no_layer(self, transformer):
-        gen = self._gen(transformer, highway="secondary")
+        gen = self._gen(transformer, highway="tertiary")
         assert gen._generate_delineators_layer() is None
         assert gen.delineators_block() == {"failed": False, "posts": 0, "stats": {}}
 
@@ -424,3 +485,96 @@ class TestBlocksAndGuide:
         assert "delineators.layer" in text and "**12**" in text and "PlasticVergePost_01" in text
         guide.metadata = {}
         assert guide._delineators_section() == ""
+
+
+# ---------------------------------------------------------------------------
+# #603: a map shaped like SE_59N_15E
+# ---------------------------------------------------------------------------
+
+class TestShapedLikeSE59N15E:
+    """SE_59N_15E (v1.48.1) got 7 posts, all on E 18: road 204, a primär
+    länsväg, is ``secondary`` in OSM, the T roads ``tertiary``, and the map
+    has no trunk or primary road. Owner, #603: every numbered road gets
+    posts, and none along a guard rail, also the #467 rails the generator
+    lays along E 18's carriageways. Here: a curving dual-carriageway
+    motorway, its rails laid by the real ``plan_carriageway_rails``, a
+    two-way secondary ``204``, a tertiary ``T 562`` off it, an unnumbered
+    road and a rest-area service way tagged ``E 18``, all through the
+    generator's own inputs."""
+
+    @staticmethod
+    def _wave(x0, x1, z0, amp, n=180):
+        return [(x0 + (x1 - x0) * k / n, z0 + amp * math.sin((x0 + (x1 - x0) * k / n) / 300.0))
+                for k in range(n + 1)]
+
+    def _gen(self, transformer, countries=("SE",)):
+        east = self._wave(100.0, 1900.0, 1500.0, 40.0)
+        west = [(x, z + 16.0) for x, z in east][::-1]               # right-hand traffic
+        r204 = [(x, 0.2 * (x - 100.0) + 650.0 + 30.0 * math.sin(x / 250.0))
+                for x, _ in self._wave(100.0, 1900.0, 0.0, 0.0)]
+        tags = {11: {"oneway": "yes", "ref": "E 18"}, 12: {"oneway": "yes", "ref": "E 18"},
+                21: {"ref": "204"}, 31: {"ref": "T 562"}, 41: {"ref": "E 18"}}
+        gen = _generator(transformer, tags, list(countries))
+        line204 = LineString(r204)
+        foot = line204.interpolate(line204.project(Point(1000.0, 1100.0)))
+        t562 = [(foot.x, foot.y), (1000.0, 1200.0)]
+        gen._road_lines_written = [
+            ({"osm_id": 11, "highway_type": "motorway", "width_m": 8.0}, east),
+            ({"osm_id": 12, "highway_type": "motorway", "width_m": 8.0}, west),
+            ({"osm_id": 21, "highway_type": "secondary", "width_m": 9.0, "built_width_m": 8.0}, r204),
+            ({"osm_id": 31, "highway_type": "tertiary", "width_m": 6.0}, t562),
+            ({"osm_id": 41, "highway_type": "service", "width_m": 5.0},
+             [(300.0, 1400.0), (600.0, 1400.0)]),
+            ({"osm_id": 51, "highway_type": "unclassified", "width_m": 5.0},
+             [(300.0, 300.0), (900.0, 300.0)]),
+        ]
+        gen._reset_tree_state()
+        return gen, LineString(east), LineString(west), line204, LineString(t562)
+
+    def _run(self, transformer, countries=("SE",)):
+        gen, east, west, line204, t562 = self._gen(transformer, countries)
+        rails = gen._plan_carriageway_rails(gen._carriageway_roads(), gen._built_ground()[0], [], [])
+        gen.barrier_result = {"runs": rails["runs"]}
+        layer = gen._generate_delineators_layer()
+        return gen, layer, rails, east, west, line204, t562
+
+    def test_the_rails_line_the_motorway(self, transformer):
+        """The input as on the owner's map: rails along nearly all of both
+        carriageways' outer edges."""
+        _, _, rails, east, west, _, _ = self._run(transformer)
+        assert {run.kind for run in rails["runs"]} == {"carriageway_rail"}
+        assert sum(run.length_m for run in rails["runs"]) >= 0.9 * (east.length + west.length)
+
+    def test_posts_per_class(self, transformer):
+        gen, layer, _, east, west, line204, t562 = self._run(transformer)
+        assert layer
+        stats = gen.delineators_block()["stats"]
+        by = stats["by_class"]
+        # Road 204 (secondary) and T 562 (tertiary): both sides, by number;
+        # only the junction between them stays clear.
+        sec_want = 2 * len(stations(line204.length))
+        ter_want = 2 * len(stations(t562.length))
+        assert 0.9 * sec_want <= by.get("secondary", 0) <= sec_want
+        assert 0.6 * ter_want <= by.get("tertiary", 0) <= ter_want
+        assert stats["by_number"] == 2
+        # E 18: none along its guard rails, only where the rail has a gap.
+        mw_want = len(stations(east.length)) + len(stations(west.length))
+        assert by.get("motorway", 0) <= 0.1 * mw_want
+        assert stats["skipped_by"].get("keep_out", 0) >= 0.85 * mw_want
+        # No rest area, no unnumbered road.
+        assert "service" not in by and "unclassified" not in by
+        assert stats["refs"] == ["204", "E 18", "T 562"]
+        assert stats["skipped"] == sum(stats["skipped_by"].values())
+
+    def test_no_post_along_a_rail(self, transformer):
+        gen, _, rails, *_ = self._run(transformer)
+        rail_lines = [LineString([(p[0], p[2]) for p in run.points]) for run in rails["runs"]]
+        for p in gen.delineator_result["posts"]:
+            assert min(r.distance(Point(p.x, p.z)) for r in rail_lines) >= cfg.DELINEATOR_RAIL_CLEAR_M - 1e-6
+
+    def test_elsewhere_the_class_rule_stands(self, transformer):
+        """A map outside Sweden: no post by number, the motorway's class
+        rule unchanged (and its rails still keep them off)."""
+        gen, *_ = self._run(transformer, countries=("NO",))
+        by = gen.delineators_block()["stats"].get("by_class", {})
+        assert "secondary" not in by and "tertiary" not in by

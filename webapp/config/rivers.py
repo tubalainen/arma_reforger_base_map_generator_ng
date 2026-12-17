@@ -12,6 +12,11 @@ build step and no flow map. Written as Workbench saves it on GRAD Zuhak and
 GITFur: the child carries ``coords 0 0 0``, ``Width``, ``SplineOffsetUp`` and
 a ``GUID`` of its own (the flow map a Workbench build writes is named after
 that GUID, ``.Rivers/<GUID>_flow.edds``).
+
+The water flows from the spline's last point to its first (#599): on GRAD
+Zuhak and GITFur every spline drawn source first carries ``ReverseFlow 1``
+and every one drawn mouth first the default, and Bad Orb's are all mouth
+first. The project generator writes each stretch mouth first.
 """
 
 from __future__ import annotations

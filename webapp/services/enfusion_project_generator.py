@@ -126,6 +126,7 @@ from services.entity_naming import EntityNamer, expected_surface, terrain_entity
 from services.forest_decor_planting import ForestDecorPlanting
 from services.military_layer import MilitaryLayer
 from services.shrub_line_planting import ShrubLinePlanting
+from services.spline_spacing import grade_spacing
 from services.spline_cleanup import (
     CLIP_PAD_M,
     ElevationIndex,
@@ -501,6 +502,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
         self._landmark_stone_ids: set = set()
         self._reset_stone_state()
         self.road_points_on_decks = 0
+        # #598: points added to even out a road spline's spacing.
+        self.road_points_graded = 0
         # #589: the roads' splines as fitted, and the check behind the manifest.
         self._reset_spline_check()
         # #386: bridge roads written with AdjustHeightMap 0.
@@ -1203,7 +1206,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
             )
 
         # #590: delineators.layer exists only when an edge post is placed
-        # along a motorway, trunk or primary road. After the lights, which
+        # along a motorway, trunk or primary road (#603: or a numbered one). After the lights, which
         # it keeps off; before the trees, which keep off it.
         delineators_layer = self._generate_delineators_layer()
         if delineators_layer is not None:
@@ -1958,6 +1961,14 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
                 # Lillehammer). Vanilla roads over ConcreteBridge_01 decks
                 # mostly carry 0 as well (contract §11.50).
                 on_own_deck = own is not None and held > 0
+            # #598: a short segment between long ones makes Workbench's
+            # Catmull-Rom curve stall and back up over it, and the road
+            # mesh built along it crashed Workbench (Game Master, access
+            # violation). Grade the spacing with points on the same line,
+            # before the #589 fit, so the fit's tangents see the graded line.
+            graded = grade_spacing(simplified)
+            self.road_points_graded += len(graded) - len(simplified)
+            simplified = graded
             road_name = road.get("name", "").replace('"', "'")
             prefab_name = validate_road_prefab(
                 road.get("enfusion_prefab", "")
@@ -2203,6 +2214,11 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
             logger.info(
                 f"{self.road_stubs_paint_only} short service stub(s) painted, "
                 f"not written as splines (#420)"
+            )
+        if self.road_points_graded:
+            logger.info(
+                f"{self.road_points_graded} point(s) added on long road segments "
+                f"beside short ones, so no road curve backs up (#598)"
             )
         if chunked > 0:
             logger.info(
@@ -3635,9 +3651,14 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
         for stretch in self.river_stretches:
             if len(stretch.points) < 2:
                 continue
+            # #599: a RiverEntity's water flows from the spline's last point
+            # to its first (Workbench-saved GRAD Zuhak and GITFur: every
+            # spline drawn source first carries ReverseFlow 1, every one drawn
+            # mouth first the default; Bad Orb's are all mouth first). The
+            # stretch runs downstream, so the spline is written mouth first.
             pts = [
                 {"x": float(x), "y": float(y), "z": float(z)}
-                for x, y, z in stretch.points
+                for x, y, z in reversed(stretch.points)
             ]
             origin = pts[0]
             namer_props = {"name": stretch.name, "water_type": stretch.water_type}
@@ -3648,6 +3669,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
             widths = getattr(stretch, "widths", None)
             if widths is not None and len(widths) != len(pts):
                 widths = None
+            if widths is not None:
+                widths = list(reversed(widths))
             # #308: no tree in the water as it is written here (its widest
             # point, for a river across an area).
             widest = max(widths) if widths else stretch.width_m
@@ -5698,7 +5721,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
             if local is not None and not local.is_empty:
                 keep_out.append(local.buffer(DELINEATOR_BUILDING_CLEAR_M))
         keep_out += [Polygon(ring).buffer(DELINEATOR_BUILDING_CLEAR_M) for ring in self._building_boxes]
-        # A guard rail has its own reflectors: no post along it.
+        # A guard rail has its own reflectors: no post along it, OSM's or
+        # the carriageway rails the generator lays (#467; owner, #603).
         for run in (self.barrier_result or {}).get("runs") or []:
             if len(run.points) >= 2:
                 keep_out.append(LineString([(p[0], p[2]) for p in run.points])
@@ -5733,16 +5757,19 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
         if self.transformer is None or not self._road_lines_written:
             return None
         from config.road_delineators import (
-            DELINEATOR_CLASSES, DELINEATOR_PREFAB, DELINEATOR_TREE_CLEARANCE_M,
+            DELINEATOR_NUMBERED_COUNTRIES, DELINEATOR_PREFAB, DELINEATOR_TREE_CLEARANCE_M,
         )
-        from services.road_delineators import plan_delineators
+        from services.road_delineators import plan_delineators, wants_posts
 
         try:
             roads, keep_out = self._delineator_inputs()
-            if not any(r.highway in DELINEATOR_CLASSES for r in roads):
+            # #603: on a Swedish map every numbered road, too.
+            by_number = bool(DELINEATOR_NUMBERED_COUNTRIES & {c.upper() for c in self.country_codes})
+            if not any(wants_posts(r, by_number) for r in roads):
                 self.delineator_result = {"posts": [], "stats": {}}
                 return None
-            result = plan_delineators(roads, keep_out, (self.terrain_width, self.terrain_depth))
+            result = plan_delineators(roads, keep_out, (self.terrain_width, self.terrain_depth),
+                                      by_number=by_number)
         except Exception:  # noqa: BLE001 - edge posts must never cost the map
             logger.warning("Planning the edge posts failed", exc_info=True)
             self.delineator_result = {"failed": True, "posts": [], "stats": {}}
@@ -5781,8 +5808,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
             return None
         header = (
             "// Delineators layer: white edge posts along the motorways, trunk and\n"
-            "// primary roads (services/road_delineators.py, config/road_delineators.py,\n"
-            "// issue #590). Base-game PlasticVergePost_01, absolute Y (the ground's\n"
+            "// primary roads and, on a Swedish map, every numbered road\n"
+            "// (services/road_delineators.py, config/road_delineators.py,\n"
+            "// issues #590, #603). Base-game PlasticVergePost_01, absolute Y (the\n"
+            "// ground's\n"
             "// height) and turned with angleY. No generator: nothing rebuilds them.\n"
         )
         return header + "\n".join(lines) + "\n"
