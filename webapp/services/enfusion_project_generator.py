@@ -1174,7 +1174,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
             )
 
         # #590: delineators.layer exists only when an edge post is placed
-        # along a motorway, trunk, primary or secondary road. After the lights, which
+        # along a motorway, trunk or primary road (#603: or a numbered one). After the lights, which
         # it keeps off; before the trees, which keep off it.
         delineators_layer = self._generate_delineators_layer()
         if delineators_layer is not None:
@@ -5605,16 +5605,12 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
     # #590: white edge posts along the major roads
     # ------------------------------------------------------------------
 
-    def _delineator_inputs(self) -> tuple[list, list, list]:
-        """Every written road, what no edge post stands on, and the
-        carriageway rails a post stands behind, for
+    def _delineator_inputs(self) -> tuple[list, list]:
+        """Every written road and what no edge post stands on, for
         ``services.road_delineators`` (#590), in terrain metres: the
         lamps' keep-out (buildings, barriers, poles, decks, water, railway
         beds, roadside landmarks), the decks and tunnel mouths grown to
-        their clear distance, the OSM guard rails and fences and the lamps
-        placed. #603: the rails laid along a dual carriageway's outer edge
-        (#467, kind ``carriageway_rail``) are not keep-out but the third
-        list: they line nearly all of a motorway."""
+        their clear distance, the guard rails and the lamps placed."""
         from shapely.geometry import LineString, Point, Polygon
 
         from config.road_delineators import (
@@ -5646,16 +5642,12 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
             if local is not None and not local.is_empty:
                 keep_out.append(local.buffer(DELINEATOR_BUILDING_CLEAR_M))
         keep_out += [Polygon(ring).buffer(DELINEATOR_BUILDING_CLEAR_M) for ring in self._building_boxes]
-        # A guard rail has its own reflectors: no post along it. The
-        # carriageway rails the generator lays (#467) get a post behind them.
-        rails = []
+        # A guard rail has its own reflectors: no post along it, OSM's or
+        # the carriageway rails the generator lays (#467; owner, #603).
         for run in (self.barrier_result or {}).get("runs") or []:
             if len(run.points) >= 2:
-                line = LineString([(p[0], p[2]) for p in run.points])
-                if getattr(run, "kind", "") == "carriageway_rail":
-                    rails.append(line)
-                else:
-                    keep_out.append(line.buffer(DELINEATOR_RAIL_CLEAR_M))
+                keep_out.append(LineString([(p[0], p[2]) for p in run.points])
+                                .buffer(DELINEATOR_RAIL_CLEAR_M))
         for pole in (self.power_result or {}).get("poles") or []:
             x, _, z = pole["coords"]
             keep_out.append(Point(x, z).buffer(DELINEATOR_POLE_CLEAR_M))
@@ -5675,28 +5667,30 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
         # keep off them; the bus sheds, signs and other roadside landmarks.
         keep_out += self._barrier_keep_out()
         keep_out += [g.buffer(DELINEATOR_BUILDING_CLEAR_M) for g in self._landmark_roadside]
-        return roads, keep_out, rails
+        return roads, keep_out
 
     def _generate_delineators_layer(self) -> Optional[str]:
-        """White edge posts along the motorways, trunk, primary and secondary
-        roads (#590, #603, ``services.road_delineators``), or ``None`` when no post is
+        """White edge posts along the motorways, trunk and primary roads
+        (#590, ``services.road_delineators``), or ``None`` when no post is
         placed. Each is the base-game ``PlasticVergePost_01``, absolute Y
         (the built ground's height), turned with ``angleY``."""
         self.delineator_result = None
         if self.transformer is None or not self._road_lines_written:
             return None
         from config.road_delineators import (
-            DELINEATOR_CLASSES, DELINEATOR_PREFAB, DELINEATOR_TREE_CLEARANCE_M,
+            DELINEATOR_NUMBERED_COUNTRIES, DELINEATOR_PREFAB, DELINEATOR_TREE_CLEARANCE_M,
         )
-        from services.road_delineators import plan_delineators
+        from services.road_delineators import plan_delineators, wants_posts
 
         try:
-            roads, keep_out, rails = self._delineator_inputs()
-            if not any(r.highway in DELINEATOR_CLASSES for r in roads):
+            roads, keep_out = self._delineator_inputs()
+            # #603: on a Swedish map every numbered road, too.
+            by_number = bool(DELINEATOR_NUMBERED_COUNTRIES & {c.upper() for c in self.country_codes})
+            if not any(wants_posts(r, by_number) for r in roads):
                 self.delineator_result = {"posts": [], "stats": {}}
                 return None
             result = plan_delineators(roads, keep_out, (self.terrain_width, self.terrain_depth),
-                                      rails=rails)
+                                      by_number=by_number)
         except Exception:  # noqa: BLE001 - edge posts must never cost the map
             logger.warning("Planning the edge posts failed", exc_info=True)
             self.delineator_result = {"failed": True, "posts": [], "stats": {}}
@@ -5734,10 +5728,11 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
         if not kept:
             return None
         header = (
-            "// Delineators layer: white edge posts along the motorways, trunk, primary\n"
-            "// and secondary roads (services/road_delineators.py,\n"
-            "// config/road_delineators.py, issues #590, #603). Base-game\n"
-            "// PlasticVergePost_01, absolute Y (the ground's\n"
+            "// Delineators layer: white edge posts along the motorways, trunk and\n"
+            "// primary roads and, on a Swedish map, every numbered road\n"
+            "// (services/road_delineators.py, config/road_delineators.py,\n"
+            "// issues #590, #603). Base-game PlasticVergePost_01, absolute Y (the\n"
+            "// ground's\n"
             "// height) and turned with angleY. No generator: nothing rebuilds them.\n"
         )
         return header + "\n".join(lines) + "\n"

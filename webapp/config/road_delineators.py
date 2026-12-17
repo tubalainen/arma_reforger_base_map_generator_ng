@@ -79,13 +79,28 @@ DELINEATOR_PREFAB = DelineatorPrefab(
 # --- Which roads ---------------------------------------------------------------
 
 # The OSM classes built like vanilla's 12 m main road. Swedish OSM tags a
-# riksväg trunk or primary, a motortrafikled trunk + motorroad=yes. #603:
-# a primär länsväg (numbered 100-499, e.g. road 204 on SE_59N_15E) is
-# ``secondary`` in Swedish OSM and lined with edge posts too; a map with
-# no trunk or primary road (SE_59N_15E has none) got posts on its motorway
-# only. Tertiary and smaller roads get none. Slip roads (*_link) get none
-# for now: short and full of junctions.
-DELINEATOR_CLASSES: frozenset = frozenset({"motorway", "trunk", "primary", "secondary"})
+# riksväg trunk or primary, a motortrafikled trunk + motorroad=yes. Slip
+# roads (*_link) get none for now: short and full of junctions.
+DELINEATOR_CLASSES: frozenset = frozenset({"motorway", "trunk", "primary"})
+
+# #603, owner 2026-12-17: "Alla Europavägar, riksvägar och länsvägar ska
+# få pinnar." On a map in one of these countries a road also gets posts by
+# its road number (OSM ``ref``), whatever its class: SE_59N_15E's road 204
+# (a primär länsväg) is ``secondary``, its T 562 ... T 728 (övriga
+# länsvägar) ``tertiary``. Swedish refs: ``E 18`` (Europaväg), ``1``-``99``
+# (riksväg), ``100``+ (primär länsväg), a county letter or two and a
+# number (``T 562``, ``AC 123``: övrig länsväg). Elsewhere the numbers mean
+# other things (a German ``K`` road is a district road, a Norwegian ``Fv``
+# a county road) and the class rule above stands alone.
+DELINEATOR_NUMBERED_COUNTRIES: frozenset = frozenset({"SE"})
+DELINEATOR_REF_PATTERN = r"^(?:E ?\d+|\d+|[A-Z]{1,2} ?\d+)$"
+# A numbered road of these classes gets none: a rest area or a lay-by
+# carries the road's ref (SE_59N_15E: a service way tagged E 18), a path
+# or a track never has edge posts. Slip roads (*_link) none, as above.
+DELINEATOR_NUMBERED_EXCLUDED: frozenset = frozenset({
+    "service", "track", "path", "footway", "cycleway", "bridleway", "steps",
+    "pedestrian", "living_street", "busway", "construction", "proposed",
+})
 
 # --- Where along the road --------------------------------------------------------
 
@@ -100,21 +115,10 @@ DELINEATOR_EDGE_OFFSET_M = 0.3
 # not count (``config.street_lights.LAMP_PATH_CLASSES``).
 DELINEATOR_JUNCTION_CLEAR_M = 4.5
 # Clear of a guard rail's line, a lamp, a power pole, a building's box.
-# The guard rails mapped in OSM keep posts off (vanilla's: a rail carries
-# its own reflectors).
+# Every guard rail: OSM's and those the generator lays along a dual
+# carriageway's outer edge (#467). Owner, #603: "Vi stuntar i pinnar när vi
+# har satt ut räcken": a rail carries its own reflectors, as on Everon.
 DELINEATOR_RAIL_CLEAR_M = 1.5
-# #603: the rails the generator lays itself along a dual carriageway's
-# outer edge (#467, ``services.barriers.plan_carriageway_rails``, at the
-# built edge + ``GUARD_RAIL_EDGE_M``) run along nearly all of a motorway:
-# on SE_59N_15E 8.9 of E 18's 9.3 km, which left 7 posts and 303 skipped.
-# There the post stands this far behind the rail's line instead, on the
-# field side. CrashBarrier_01 (Everon, #428 census) has local bounds
-# z -0.308..0.036, laid with the road on its +Z side: it reaches 0.31 m
-# toward the field; the post is 0.14 m deep, so 0.6 m leaves 0.2 m between.
-DELINEATOR_BEHIND_RAIL_M = 0.6
-# Where the rail's chords run closer than that (a curve, a joint), the post
-# steps out by these extras before it is left out ("rail").
-DELINEATOR_BEHIND_RAIL_STEPS_M = (0.0, 0.25, 0.5, 0.75)
 DELINEATOR_LAMP_CLEAR_M = 3.0
 DELINEATOR_POLE_CLEAR_M = 2.0
 DELINEATOR_BUILDING_CLEAR_M = 1.0
