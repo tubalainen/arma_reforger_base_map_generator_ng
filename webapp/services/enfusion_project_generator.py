@@ -3590,9 +3590,14 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
         for stretch in self.river_stretches:
             if len(stretch.points) < 2:
                 continue
+            # #599: a RiverEntity's water flows from the spline's last point
+            # to its first (Workbench-saved GRAD Zuhak and GITFur: every
+            # spline drawn source first carries ReverseFlow 1, every one drawn
+            # mouth first the default; Bad Orb's are all mouth first). The
+            # stretch runs downstream, so the spline is written mouth first.
             pts = [
                 {"x": float(x), "y": float(y), "z": float(z)}
-                for x, y, z in stretch.points
+                for x, y, z in reversed(stretch.points)
             ]
             origin = pts[0]
             namer_props = {"name": stretch.name, "water_type": stretch.water_type}
@@ -3603,6 +3608,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
             widths = getattr(stretch, "widths", None)
             if widths is not None and len(widths) != len(pts):
                 widths = None
+            if widths is not None:
+                widths = list(reversed(widths))
             # #308: no tree in the water as it is written here (its widest
             # point, for a river across an area).
             widest = max(widths) if widths else stretch.width_m
