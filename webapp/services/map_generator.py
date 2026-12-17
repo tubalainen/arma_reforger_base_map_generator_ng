@@ -1967,6 +1967,17 @@ def step_extract_buildings(
             shop_stats = mark_shop_buildings(osm_data)
         except Exception as exc:  # noqa: BLE001 - a step may not fail the job
             logger.warning(f"Shops not matched to their buildings: {exc}")
+        # #588: a shop house's front is its gable, so the extractor needs
+        # each candidate's road before it chooses the prefab. Without it a
+        # candidate has no road to face and keeps the generic rule.
+        try:
+            from services.building_fronts import mark_shop_house_roads
+
+            road_stats = mark_shop_house_roads(osm_data)
+            if shop_stats is not None:
+                shop_stats["shop_house_roads"] = road_stats
+        except Exception as exc:  # noqa: BLE001 - a step may not fail the job
+            logger.warning(f"Shop-house candidates have no road bearing: {exc}")
     result = extract_building_features(
         osm_data.get("buildings", {}), primary_country, job, object_pack=object_pack,
     )
@@ -1976,6 +1987,9 @@ def step_extract_buildings(
         from services.shops import shop_placed_counts
 
         shop_stats["placed"] = shop_placed_counts(result.get("buildings"))
+        fallbacks = (result.get("stats") or {}).get("shop_house_fallbacks")
+        if fallbacks:
+            shop_stats["shop_house_fallbacks"] = fallbacks
         result.setdefault("stats", {})["shops"] = shop_stats
     # #542: a house's entrance faces its road. A half turn about the box
     # centre, so nothing downstream sees the box move.
