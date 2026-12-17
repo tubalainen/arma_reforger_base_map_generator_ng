@@ -143,6 +143,12 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "failed, so no base has its fence, gate or military buildings. "
         "Regenerate to try again.",
     ),
+    "shops_unavailable": (
+        "Shops, pubs and kiosks could not be downloaded — regenerate",
+        "The OpenStreetMap query for shop, pub, restaurant and kiosk points "
+        "failed, so the buildings they stand in kept their plain prefab and no "
+        "free-standing kiosk was placed. Regenerate to try again.",
+    ),
     "satellite_not_reprojected": (
         "Satellite image may be offset from the terrain — regenerate",
         "The satellite image could not be warped onto the terrain grid, so it "
@@ -310,7 +316,7 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
 FEATURE_CATEGORIES = (
     "roads", "buildings", "water", "forests", "land_use",
     "trees", "railways", "power", "barriers", "aeroways", "landmarks",
-    "places", "sites", "military",
+    "places", "sites", "military", "shops",
 )
 
 
@@ -372,6 +378,8 @@ CATEGORY_TOGGLE = {
     "sites": "surface_masks",
     # Military areas have no toggle; always requested.
     "military": "military",
+    # #578: shop and amenity points only change buildings.
+    "shops": "buildings",
 }
 
 

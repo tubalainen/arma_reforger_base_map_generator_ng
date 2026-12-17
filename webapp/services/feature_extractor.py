@@ -438,6 +438,11 @@ def extract_building_features(
             footprint_area = 0
             footprint_bbox, box_long, box_short, bearing = 0.0, 0.0, 0.0, 0.0
 
+        # #578: a shop, pub, restaurant, hotel or kiosk at its model's size
+        # takes that model, decided on the category its type gives, before
+        # the size rules below send a small shop to the house ladder.
+        shop = _shop_choice(props, prefab_categories.get(building_type, "Building_Generic"),
+                            building_type, footprint_bbox, (box_long, box_short))
         from config.buildings import small_public_fallback
         prefab_category = small_public_fallback(
             prefab_categories.get(building_type, "Building_Generic"), footprint_bbox,
@@ -450,8 +455,11 @@ def extract_building_features(
         # #564 (owner, 2026-12-16): a large shop is a closed hall, from any source.
         from config.buildings import large_shop_fallback
         prefab_category = large_shop_fallback(prefab_category, building_type, footprint_bbox)
+        if shop:
+            prefab_category = shop[0]
 
-        if props.get("in_aerodrome") and prefab_category in ("Building_Generic", "Building_Outbuilding"):
+        if (not shop and props.get("in_aerodrome")
+                and prefab_category in ("Building_Generic", "Building_Outbuilding")):
             # #424: a building on an aerodrome big enough for the large
             # stock (a cowshed, the factory hall) is a hangar there.
             from config.buildings import building_catalogue, select_building_prefab as _pick
@@ -468,7 +476,7 @@ def extract_building_features(
         # buildings-layer emitter then skips the building rather than
         # fabricating a path that fails to resolve in Workbench.
         from config.buildings import building_yaw_deg, select_building_prefab
-        validated_prefab = select_building_prefab(
+        validated_prefab = shop[1] if shop else select_building_prefab(
             prefab_category, footprint_bbox, (box_long, box_short),
             pack=object_pack, variant_key=props.get("osm_id"),
         )
@@ -496,6 +504,11 @@ def extract_building_features(
             "enfusion_prefab": validated_prefab,
             "geometry": geom,
         }
+        if shop:
+            # #578: what made it a shop, for the counts and the tests.
+            entry["shop_group"] = props.get("shop_group") or _own_shop_group(props)
+            if props.get("shop_from_node"):
+                entry["shop_from_node"] = True
         if props.get("door_bearing_deg") is not None:
             # #452: where a hangar's doors should face (services.aeroways).
             entry["door_bearing_deg"] = props["door_bearing_deg"]
@@ -547,6 +560,29 @@ def extract_building_features(
         "buildings": buildings,
         "stats": stats,
     }
+
+
+def _own_shop_group(props: dict):
+    from services.shops import building_shop_group
+
+    return building_shop_group(props)
+
+
+def _shop_choice(props: dict, type_category: str, building_type: str,
+                 footprint_bbox: float, sides) -> Optional[tuple[str, str]]:
+    """#578: ``(category, prefab)`` when the building is a shop, pub,
+    restaurant, hotel or kiosk at its model's size (config.buildings
+    .shop_choice), else None. Its group is the one services.shops gave it
+    (its own tags, or a shop node inside it); without that step, its own
+    tags. Never an airfield building or a terrace laid as a row."""
+    from config.buildings import TERRACE_ROW_TYPES, shop_choice
+
+    group = props["shop_group"] if "shop_group" in props else _own_shop_group(props)
+    if not group or props.get("in_aerodrome") or building_type in TERRACE_ROW_TYPES:
+        return None
+    return shop_choice(group, type_category, footprint_bbox, sides,
+                       variant_key=props.get("osm_id"),
+                       from_node=bool(props.get("shop_from_node")))
 
 
 def _hangar_row_entries(entry: dict, hangar: str) -> list[dict]:

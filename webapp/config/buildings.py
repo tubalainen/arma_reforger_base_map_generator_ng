@@ -1596,6 +1596,283 @@ BUILDING_TYPE_CATEGORY["barracks"] = "Building_Military"
 BUILDING_TYPE_CATEGORY["bunker"] = "Building_Bunker"
 
 
+# ---------------------------------------------------------------------------
+# Shops, pubs, restaurants, hotels and kiosks (issue #578)
+# ---------------------------------------------------------------------------
+# Every shop was one ShopModern_E_01, and a building's shop, amenity and
+# hotel tags were read only as "commercial". The feature-mapping study
+# (docs/plans/feature_mapping/SHOPS_ANALYSIS.md, 2026-12-16) mapped them onto
+# the base game's shop houses, pubs, mountain hotel and newspaper booths; the
+# owner's decisions the same day: Czech signs are fine, Cyrillic never (the
+# ShopModern_USSR_01_* shops, NewspaperBooth_USSR_01_grey and the military
+# Cafeteria_* are not used), a shop house on a map with SFP Objects only for a
+# building with a shop tag or a shop node (always so here: a group comes only
+# from a tag), no interior furniture.
+#
+# Provenance, Tools and game 1.9.0.42: path and GUID from the game's own
+# resourceDatabase.rdb; class, RELATIVE_Y, box, box centre, foundation, floor
+# and the door children from the #578 probe (each prefab created at yaw 0 on
+# the gate world, nothing saved), run with House_Village_E_1I01,
+# House_Town_E_2I01 and ShopModern_E_01 as controls, which came back with
+# their catalogued rows. The raw rows are tests/fixtures/shops_578_measured.jsonl
+# and test_shops_578.py holds every number here to them. Colour and sign
+# variants of one model measured identical.
+_SHOP_HOUSE = "Prefabs/Structures/Commercial/Shops/ShopHouse_E_2l01/ShopHouse_E_2I01t_{}.et"
+_PUB_1L = "Prefabs/Structures/Commercial/Pubs/PubVillage_E_1L01/PubVillage_E_1L01.et"
+_PUB_2L = "Prefabs/Structures/Commercial/Pubs/PubVillage_E_2L01/PubVillage_E_2L01_{}.et"
+_HOTEL = "Prefabs/Structures/Services/Hotels/MountainHotel_01/MountainHotel_01_{}.et"
+_BOOTH = "Prefabs/Structures/Commercial/Booth/NewspaperBooth_E_01/NewspaperBooth_E_01_{}.et"
+_SHOP_MODERN = KNOWN_BUILDING_PREFABS["Building_Commercial"]
+_SHOP_HOUSE_ROW = ((12.4, 16.8), (0.04, -0.32), 5.45, 0.20)
+_PUB_2L_ROW = ((17.9, 17.0), (-0.55, -1.18), 6.20, 0.00)
+_HOTEL_ROW = ((33.1, 18.9), (-3.03, -5.24), 6.01, 0.00)
+_BOOTH_ROW = ((4.1, 5.0), (-0.14, -0.14), 1.06, 0.05)
+_ROWS_578: dict[str, tuple[str, tuple[tuple[float, float], tuple[float, float], float, float]]] = {
+    # path: (GUID, ((width X, depth Z), (box centre x, z), foundation, floor))
+    _SHOP_HOUSE.format("foodstore"): ("2F830B9B3A7D4855", _SHOP_HOUSE_ROW),
+    _SHOP_HOUSE.format("clothesstore"): ("92E8F78BCF17D93D", _SHOP_HOUSE_ROW),
+    _SHOP_HOUSE.format("drugstore"): ("FF48B5059EB0AC65", _SHOP_HOUSE_ROW),
+    _SHOP_HOUSE.format("householdwares"): ("F51B9B9BD15BBE64", _SHOP_HOUSE_ROW),
+    _SHOP_HOUSE.format("shoestore"): ("7A1C57051B31036D", _SHOP_HOUSE_ROW),
+    _PUB_1L: ("DD6953233EB10B88", ((16.5, 13.8), (0.00, 0.00), 5.83, 0.21)),
+    _PUB_2L.format("V1"): ("1B68F3EE279C97A1", _PUB_2L_ROW),
+    _PUB_2L.format("V2"): ("C7B11EF2ABFDF49F", _PUB_2L_ROW),
+    _PUB_2L.format("V3_UCeperu"): ("7BFECEE28B046E72", _PUB_2L_ROW),
+    _PUB_2L.format("V4_UGrocha"): ("2727C76FA6C96B21", _PUB_2L_ROW),
+    _PUB_2L.format("V5_Mortonka"): ("D13E0BC1C8B07819", _PUB_2L_ROW),
+    _PUB_2L.format("V6_Upirata"): ("DA1AA1BD5CBCD864", _PUB_2L_ROW),
+    _PUB_2L.format("V8_ProgresBar"): ("965AFAD159CB0C8A", _PUB_2L_ROW),
+    _HOTEL.format("green"): ("39FC44E47347DF5D", _HOTEL_ROW),
+    _HOTEL.format("red"): ("FC4BFDB06DC30F3F", _HOTEL_ROW),
+    _BOOTH.format("grey"): ("DD59BEBA94390C10", _BOOTH_ROW),
+    _BOOTH.format("redwhite"): ("B0C7B3A0C937328B", _BOOTH_ROW),
+    _BOOTH.format("redyellow"): ("DA33ED8E94FD68DF", _BOOTH_ROW),
+}
+for _path, (_guid, (_size, _centre, _foundation, _floor)) in _ROWS_578.items():
+    BUILDING_PREFAB_GUIDS[_path] = _guid
+    BUILDING_PREFAB_CLASS[_path] = "SCR_DestructibleBuildingEntity"  # measured, all eighteen
+    BUILDING_PREFAB_RELATIVE_Y[_path] = True                         # measured, all eighteen
+    BUILDING_PREFAB_FOOTPRINT_M[_path] = _size
+    BUILDING_PREFAB_CENTRE_M[_path] = _centre
+    BUILDING_PREFAB_FOUNDATION_M[_path] = _foundation
+    BUILDING_PREFAB_FLOOR_M[_path] = _floor
+del _path, _guid, _size, _centre, _foundation, _floor
+
+# One category per kind, so the size rules of a shop (#388, #397, #564) never
+# send a pub to the house ladder, and the stats say what was placed.
+KNOWN_BUILDING_PREFABS["Building_Shop"] = _SHOP_HOUSE.format("foodstore")
+KNOWN_BUILDING_PREFABS["Building_Pub"] = _PUB_1L
+KNOWN_BUILDING_PREFABS["Building_Restaurant"] = _PUB_2L.format("V3_UCeperu")
+KNOWN_BUILDING_PREFABS["Building_Hotel"] = _HOTEL.format("green")
+KNOWN_BUILDING_PREFABS["Building_Kiosk"] = _BOOTH.format("grey")
+# A booth services.shops stands on a free-standing kiosk node. Its own type,
+# so it gets no yard of asphalt (config.surfaces) as a shop would.
+BUILDING_TYPE_CATEGORY["booth"] = "Building_Kiosk"
+
+# Variants by the building's id: the pubs' names (V3 "RESTAURACE" is the
+# restaurant's own; V7's green script sign was never read, so it is left
+# out), the hotel's two colours, the kiosk's two booths (the red and yellow
+# "OBČERSTVENÍ", refreshments, is the snack bar's).
+BUILDING_PREFAB_VARIANTS[_PUB_2L.format("V1")] = tuple(
+    _PUB_2L.format(v) for v in ("V1", "V2", "V4_UGrocha", "V5_Mortonka", "V6_Upirata", "V8_ProgresBar")
+)
+BUILDING_PREFAB_VARIANTS[_HOTEL.format("green")] = (_HOTEL.format("green"), _HOTEL.format("red"))
+BUILDING_PREFAB_VARIANTS[_BOOTH.format("grey")] = (_BOOTH.format("grey"), _BOOTH.format("redwhite"))
+
+# --- Shop groups ---------------------------------------------------------------
+# What a shop sells, from its OSM tags: the study's table (section 3). A group
+# with a shop house of its own takes it at shop-house size; the rest (a
+# hairdresser, a bank, a plain building=retail) have no group and keep the
+# shop rule they had.
+SHOP_GROUP_FROM_SHOP: dict[str, str] = {
+    **dict.fromkeys((
+        "convenience", "greengrocer", "deli", "bakery", "pastry", "butcher", "seafood",
+        "health_food", "general", "farm", "confectionery", "chocolate", "beverages",
+        "alcohol", "wine",
+    ), "food"),
+    **dict.fromkeys(("supermarket", "department_store", "mall", "wholesale"), "supermarket"),
+    **dict.fromkeys((
+        "clothes", "boutique", "fashion_accessories", "bag", "second_hand", "charity", "fabric",
+    ), "clothes"),
+    "shoes": "shoes",
+    **dict.fromkeys(("chemist", "cosmetics", "perfumery", "medical_supply"), "drugstore"),
+    **dict.fromkeys((
+        "hardware", "doityourself", "houseware", "furniture", "interior_decoration",
+        "electronics", "variety_store", "garden_centre", "paint", "trade",
+    ), "household"),
+    **dict.fromkeys(("kiosk", "newsagent", "tobacco", "lottery"), "kiosk"),
+}
+SHOP_GROUP_FROM_AMENITY: dict[str, str] = {
+    "pharmacy": "drugstore",
+    "pub": "pub",
+    "bar": "pub",
+    "restaurant": "restaurant",
+    "cafe": "restaurant",
+    "fast_food": "snack",
+    "ice_cream": "snack",
+}
+SHOP_GROUP_FROM_BUILDING: dict[str, str] = {
+    "supermarket": "supermarket",
+    "kiosk": "kiosk",
+    "hotel": "hotel",
+}
+
+
+def shop_group_of(tags: dict) -> str | None:
+    """The shop group of a building or a node from its OSM tags
+    (``building`` or ``building_type``, ``tourism``, ``amenity``, ``shop``),
+    the building's own kind first. None for anything else."""
+    building = str(tags.get("building_type") or tags.get("building") or "")
+    if building in SHOP_GROUP_FROM_BUILDING:
+        return SHOP_GROUP_FROM_BUILDING[building]
+    if tags.get("tourism") == "hotel":
+        return "hotel"
+    group = SHOP_GROUP_FROM_AMENITY.get(str(tags.get("amenity") or ""))
+    if group:
+        return group
+    return SHOP_GROUP_FROM_SHOP.get(str(tags.get("shop") or ""))
+
+
+# group -> the shop house that sells it.
+SHOP_HOUSE_FOR_GROUP: dict[str, str] = {
+    "food": _SHOP_HOUSE.format("foodstore"),
+    "supermarket": _SHOP_HOUSE.format("foodstore"),
+    "clothes": _SHOP_HOUSE.format("clothesstore"),
+    "shoes": _SHOP_HOUSE.format("shoestore"),
+    "drugstore": _SHOP_HOUSE.format("drugstore"),
+    "household": _SHOP_HOUSE.format("householdwares"),
+}
+# A shop node inside a building names its shop; one per building, the first
+# group in this order (the study's: food, pharmacy, clothes, home, shoes, pub).
+SHOP_NODE_PRIORITY: tuple[str, ...] = (
+    "food", "supermarket", "drugstore", "clothes", "household", "shoes", "pub", "restaurant",
+)
+# Groups a node lends its building. A kiosk or snack bar node inside a
+# building is a counter in it, and the hotel is taken from outlines only.
+SHOP_NODE_GROUPS: frozenset[str] = frozenset(SHOP_NODE_PRIORITY)
+# Groups a kiosk booth stands for, from an outline or a free-standing node.
+SHOP_BOOTH_FOR_GROUP: dict[str, str] = {
+    "kiosk": _BOOTH.format("grey"),
+    "snack": _BOOTH.format("redyellow"),
+}
+
+# --- Size bands ---------------------------------------------------------------
+# By box area, as every ladder (#214): a model from half its own box, and up
+# to the geometric mean with the next model or twice its box.
+#   shop house 208 m²: 104 | sqrt(208 * 483) = 317 m², then ShopModern_E_01
+#     to 966 m² (#397) and a hall above (#564, owner's decision A);
+#   pubs 228 / 304 m²: 114 | 609 m²; the restaurant the same;
+#   hotel 626 m²: 313 | 1251 m²;  booth 20.5 m²: 10 | 41 m².
+# Outside its band a building keeps the rule it had, which for one tagged as
+# a shop is the shop's own (ShopModern_E_01, small ones the generic ladder).
+
+
+def _band(low_path: str, high_path: str | None = None) -> tuple[float, float]:
+    low = BUILDING_PREFAB_FOOTPRINT_M[low_path][0] * BUILDING_PREFAB_FOOTPRINT_M[low_path][1]
+    if high_path is None:
+        return round(0.5 * low, 1), round(2.0 * low, 1)
+    high = BUILDING_PREFAB_FOOTPRINT_M[high_path][0] * BUILDING_PREFAB_FOOTPRINT_M[high_path][1]
+    return round(0.5 * low, 1), round(math.sqrt(low * high), 1)
+
+
+SHOP_HOUSE_BAND_M2 = _band(_SHOP_HOUSE.format("foodstore"), _SHOP_MODERN)
+SHOP_PUB_BAND_M2 = (_band(_PUB_1L)[0], _band(_PUB_2L.format("V1"))[1])
+SHOP_HOTEL_BAND_M2 = _band(_HOTEL.format("green"))
+SHOP_BOOTH_BAND_M2 = _band(_BOOTH.format("grey"))
+# The building categories a shop group may change: what its type gives before
+# any size rule. Never a public building, a church, a hall, an apartment
+# block (no model has a shop on the ground floor of a block of flats), the
+# military's or an airfield's buildings. A booth may also stand for a small
+# outbuilding (Lantmäteriet's Övrig byggnad holds the kiosks).
+SHOP_CATEGORIES: frozenset[str] = frozenset({
+    "Building_Generic", "Building_House", "Building_Residential", "Building_Commercial",
+})
+SHOP_BOOTH_CATEGORIES: frozenset[str] = SHOP_CATEGORIES | {"Building_Outbuilding", "Building_Kiosk"}
+
+
+def _in_band(size: float, band: tuple[float, float]) -> bool:
+    return band[0] <= size <= band[1]
+
+
+def shop_choice(group: str | None, category: str | None, footprint_bbox_m2: float,
+                footprint_sides: tuple[float, float] | None = None,
+                variant_key: object = None, from_node: bool = False,
+                ) -> tuple[str, str] | None:
+    """``(category, prefab)`` for a building of shop ``group`` whose type
+    gives ``category`` and whose box is ``footprint_bbox_m2`` (#578), or None
+    to keep the rule it had. ``from_node``: the group comes from a shop node
+    inside the building, which only swaps a shop house or a pub, at their
+    size. ``variant_key`` (the OSM id) picks a pub's name, the hotel's colour
+    and the kiosk's booth."""
+    try:
+        size = float(footprint_bbox_m2)
+    except (TypeError, ValueError):
+        return None
+    if not group or not math.isfinite(size) or size <= 0:
+        return None
+    if from_node and group not in SHOP_NODE_GROUPS:
+        return None
+    if group in SHOP_BOOTH_FOR_GROUP:
+        if category in SHOP_BOOTH_CATEGORIES and _in_band(size, SHOP_BOOTH_BAND_M2):
+            return "Building_Kiosk", building_variant(SHOP_BOOTH_FOR_GROUP[group], variant_key)
+        return None
+    if category not in SHOP_CATEGORIES:
+        return None
+    if group in SHOP_HOUSE_FOR_GROUP:
+        if _in_band(size, SHOP_HOUSE_BAND_M2):
+            return "Building_Shop", SHOP_HOUSE_FOR_GROUP[group]
+        return None
+    if group in ("pub", "restaurant"):
+        if not _in_band(size, SHOP_PUB_BAND_M2):
+            return None
+        if group == "restaurant":
+            return "Building_Restaurant", KNOWN_BUILDING_PREFABS["Building_Restaurant"]
+        # The one-storey pub or the two-storey one, by shape (#293).
+        pub = _pick_large((_PUB_1L, _PUB_2L.format("V1")), size, footprint_sides)
+        return "Building_Pub", building_variant(pub, variant_key)
+    if group == "hotel" and _in_band(size, SHOP_HOTEL_BAND_M2):
+        return "Building_Hotel", building_variant(_HOTEL.format("green"), variant_key)
+    return None
+
+
+# A free-standing kiosk or snack-bar node (not in a building outline) gets a
+# booth on the node when it has room: its box keeps this far from every
+# building outline and from the edge of every road as built. A booth closer
+# to a road than that is moved straight away from it, up to
+# SHOP_BOOTH_MAX_SHIFT_M; one that still has no room is left out.
+SHOP_BOOTH_CLEAR_M = 0.5
+SHOP_BOOTH_MAX_SHIFT_M = 3.0
+
+# Entrances (#542): the side the shop's front faces, turned to its road. All
+# of them have steps or stand at ground level, so none is set into the
+# ground (#541). Measured by the #578 probe's door children (door leaves
+# 2.4-2.6 m tall, 1.3-1.6 m wide, standing in an outside wall) and, for the
+# side, seen in the study's pictures:
+#   ShopModern_E_01     the double door (sill 0.00) and the porch with its
+#       two flights of steps, +Z; a single back door with steps on -Z
+#   ShopHouse_E_2I01t_* the shop window and the double door (sill 0.21) with
+#       its steps on the +Z gable (12.4 m); a back door (0.20) on -Z. The
+#       four variants have the foodstore's door and steps children at the
+#       same places (the probe's rows)
+#   PubVillage_E_1L01   two doors (0.20) with steps on +Z, none elsewhere
+#   PubVillage_E_2L01_* the door (0.00) with steps on its -Z long side, the
+#       sign's side; a second door with steps on the +X side
+#   NewspaperBooth_E_01 the glazed counter is its -X side (panes 1.23-2.23 m
+#       up along the whole side), its door (0.05, no steps: a step up) is
+#       round the corner on +Z: the counter faces the road
+# The mountain hotel is an L with three outside doors, each with its steps
+# (+Z, and the two wings' ends): no one front, no row here.
+BUILDING_PREFAB_ENTRANCE.update({
+    _SHOP_MODERN: (0.0, 0.00, True),
+    **{_SHOP_HOUSE.format(v): (0.0, 0.21, True)
+       for v in ("foodstore", "clothesstore", "drugstore", "householdwares", "shoestore")},
+    _PUB_1L: (0.0, 0.20, True),
+    **{_PUB_2L.format(v): (180.0, 0.00, True)
+       for v in ("V1", "V2", "V3_UCeperu", "V4_UGrocha", "V5_Mortonka", "V6_Upirata", "V8_ProgresBar")},
+    **{_BOOTH.format(v): (270.0, 0.05, False) for v in ("grey", "redwhite", "redyellow")},
+})
+
+
 _missing_categories = sorted(set(BUILDING_TYPE_CATEGORY.values()) - set(KNOWN_BUILDING_PREFABS))
 if _missing_categories:  # pragma: no cover - import-time invariant
     # A building type mapped to a category with no prefab is dropped by the

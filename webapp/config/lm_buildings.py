@@ -116,3 +116,13 @@ OSM_CHURCH_TYPES = frozenset({"church", "chapel", "cathedral"})
 # Airport); only OSM knows what they are. An OSM building over an LM one
 # lends it these types, whatever the LM purpose says.
 OSM_AIRFIELD_TYPES = frozenset({"hangar", "terminal", "control_tower"})
+
+# #578: Lantmäteriet's purpose for a shop, a pub or a hotel is Verksamhet
+# (business), with no detail; only the OSM outline over it says what it
+# sells. It lends these tags (config.buildings.shop_group_of reads them) and
+# these building types (as ``osm_building_type``): a kiosk, a hotel or a
+# supermarket drawn as such. A business building drawn as building=retail
+# becomes retail, the same shop as before, sized by the same rules.
+OSM_SHOP_TAGS = ("shop", "amenity", "tourism")
+OSM_SHOP_BUILDING_TYPES = frozenset({"retail", "supermarket", "kiosk", "hotel"})
+LM_RETAIL_FROM_OSM_TYPES = frozenset({"commercial"})

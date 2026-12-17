@@ -53,6 +53,7 @@ from config.sites import (
     GOLF_WATER_VALUES, PARKING_NOT_ON_GROUND, SITE_LANDUSE_VALUES, SITE_LEISURE_VALUES,
 )
 from config.military import MILITARY_LANDUSE, MILITARY_POINT_VALUES
+from config.buildings import SHOP_GROUP_FROM_AMENITY, shop_group_of
 from config.landmarks import (
     AEROWAY_AREA_VALUES, AEROWAY_WAY_VALUES, LANDMARK_AEROWAY_VALUES, LANDMARK_MAN_MADE_VALUES, LANDMARK_NATURAL_VALUES,
     LANDMARK_BUS_PLATFORM_VALUE, LANDMARK_HIGHWAY_NODE_VALUES, LANDMARK_HISTORIC_VALUES,
@@ -169,6 +170,8 @@ _SITE_LANDUSE_VALUES = "|".join(SITE_LANDUSE_VALUES)
 _PARKING_NOT_ON_GROUND = "|".join(PARKING_NOT_ON_GROUND)
 # Military areas: the bases (landuse) and the objects placed in them.
 _MILITARY_POINT_VALUES = "|".join(MILITARY_POINT_VALUES)
+# #578: the amenities that are a shop, a pub, a restaurant or a snack bar.
+_SHOP_AMENITY_VALUES = "|".join(sorted(SHOP_GROUP_FROM_AMENITY))
 
 CATEGORY_SELECTORS: dict[str, list[str]] = {
     "roads": [
@@ -300,6 +303,14 @@ CATEGORY_SELECTORS: dict[str, list[str]] = {
         f'way["military"~"^({_MILITARY_POINT_VALUES})$"];',
         f'relation["military"~"^({_MILITARY_POINT_VALUES})$"];',
     ],
+    # #578: shop and amenity nodes. One inside a building tells which shop
+    # it is (services.shops); a kiosk or snack bar standing free gets a
+    # booth. Outlines with these tags are in "buildings" already. Dropped
+    # like the military areas when empty.
+    "shops": [
+        'node["shop"];',
+        f'node["amenity"~"^({_SHOP_AMENITY_VALUES})$"];',
+    ],
 }
 
 ALL_CATEGORIES = tuple(CATEGORY_SELECTORS)
@@ -341,6 +352,7 @@ def _is_ground_parking(tags: dict) -> bool:
         and tags.get("parking", "") not in _PARKING_NOT_ON_GROUND_SET
     )
 _MILITARY_POINT_SET = set(MILITARY_POINT_VALUES)
+_SHOP_AMENITY_SET = set(SHOP_GROUP_FROM_AMENITY)
 
 
 def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
@@ -465,6 +477,10 @@ def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
         if tags.get("military", "") in _MILITARY_POINT_SET:
             return elem_type in ("node", "way", "relation")
         return elem_type in ("way", "relation") and landuse == MILITARY_LANDUSE
+    if category == "shops":
+        return elem_type == "node" and (
+            "shop" in tags or tags.get("amenity", "") in _SHOP_AMENITY_SET
+        )
 
     return False
 
@@ -1316,12 +1332,17 @@ def _building_properties(tags: dict, osm_id, osm_type: str) -> dict:
             building_type = _BUILDING_FROM_AMENITY[tags["amenity"]]
         elif tags.get("leisure") in _BUILDING_FROM_LEISURE:
             building_type = _BUILDING_FROM_LEISURE[tags["leisure"]]
+        elif tags.get("amenity") in SHOP_GROUP_FROM_AMENITY:
+            # #578: a pharmacy, pub, restaurant, cafe or snack bar is a shop.
+            building_type = "commercial"
+        elif tags.get("tourism") == "hotel":
+            building_type = "hotel"                  # #578
         elif tags.get("shop"):
             building_type = "commercial"
         elif tags.get("office"):
             building_type = "office"
 
-    return {
+    props = {
         "osm_id": osm_id,
         # Way and relation ids are separate number series in OSM: a
         # relation's id can equal some way's (#388).
@@ -1333,6 +1354,12 @@ def _building_properties(tags: dict, osm_id, osm_type: str) -> dict:
         "material": tags.get("building:material", ""),
         "roof_shape": tags.get("roof:shape", ""),
     }
+    # #578: what the shop sells; kept so that a Lantmäteriet building that
+    # replaces this one can borrow it (merge_with_osm). Only when tagged.
+    for key in ("shop", "amenity", "tourism"):
+        if tags.get(key):
+            props[key] = tags[key]
+    return props
 
 
 def _process_building_elements(elements: list, dropped: Optional[list] = None) -> list:
@@ -1801,6 +1828,35 @@ def _outline_diameter_m(ring: list) -> float:
     return max((math.hypot(a[0] - b[0], a[1] - b[1]) for a in pts for b in pts), default=0.0)
 
 
+def _process_shop_elements(elements: list) -> list:
+    """#578: shop and amenity nodes as points, with their shop group
+    (``config.buildings.shop_group_of``; empty for a shop with no model of
+    its own, a hairdresser, say). ``shop=vacant`` is no shop."""
+    features = []
+    for elem in elements:
+        tags = elem.get("tags", {}) or {}
+        if elem.get("type") != "node" or "lat" not in elem or "lon" not in elem:
+            continue
+        if tags.get("shop") == "vacant" and not tags.get("amenity"):
+            continue
+        group = shop_group_of({"shop": tags.get("shop"), "amenity": tags.get("amenity")}) or ""
+        features.append({
+            "type": "Feature",
+            "geometry": {"type": "Point", "coordinates": [elem["lon"], elem["lat"]]},
+            "properties": {
+                "osm_id": elem["id"],
+                "osm_type": "node",
+                "shop": tags.get("shop", ""),
+                "amenity": tags.get("amenity", ""),
+                "name": tags.get("name", ""),
+                "group": group,
+                # For the log's count: the group, or "other" (a hairdresser).
+                "kind": group or "other",
+            },
+        })
+    return features
+
+
 def _process_landmark_elements(elements: list) -> list:
     """Masts, towers, boulders (#390) and the point objects of #567 as
     points; a way is put at the middle of its outline, and its largest
@@ -2047,6 +2103,7 @@ def _processor(category: str, dropped: Optional[list] = None):
         "places": lambda els: _process_place_elements(els),
         "sites": lambda els: _process_site_elements(els, dropped),
         "military": lambda els: _process_military_elements(els, dropped),
+        "shops": lambda els: _process_shop_elements(els),
     }[category]
 
 
@@ -2067,6 +2124,7 @@ _CATEGORY_LOG = {
     "places": ("kind", "named places", "Place names", "names"),
     "sites": ("site_kind", "golf, parking and sports areas", "Golf, parking, sports grounds", "features"),
     "military": ("kind", "military areas, bunkers and ranges", "Military", "features"),
+    "shops": ("kind", "shop and amenity nodes", "Shops, pubs and kiosks", "nodes"),
 }
 
 
