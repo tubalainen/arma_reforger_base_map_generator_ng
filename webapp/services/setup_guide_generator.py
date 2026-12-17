@@ -1151,7 +1151,8 @@ failed for the road query, so there are no road splines — this does not mean
 the area has no roads. Regenerate the map to try again.""" + self._stones_section()
             return """## Phase 6: Roads (Skipped)
 
-No roads were found in the selected area.""" + self._stones_section()
+No roads were found in the selected area.
+""" + self._unlisted_bridge_note() + self._stones_section()
 
         by_surface = self.roads.get("by_surface", {})
         surface_str = ", ".join(f"{k}: {v}" for k, v in by_surface.items())
@@ -1168,7 +1169,7 @@ No roads were found in the selected area.""" + self._stones_section()
         return f"""## Phase 6: Roads ({title})
 
 Your terrain has **{road_count}** road segments ({surface_str}).
-{self._road_flatten_off_note()}
+{self._road_flatten_off_note()}{self._unlisted_bridge_note()}
 The roads layer (`Worlds/{self.map_name}_Layers/roads.layer`) carries one
 **SplineShapeEntity** per road segment, projected to Enfusion local
 coordinates and following terrain elevation.
@@ -1543,6 +1544,25 @@ generated maps (2 494 and 280 roads):
             if recipe:
                 parts.append(f"{forest_type} {recipe.objects_per_ha:g}")
         return ", ".join(parts)
+
+    def _unlisted_bridge_note(self) -> str:
+        """#570: the bridges OpenStreetMap has on ways the road query does
+        not build, with their OSM ids; empty when there are none (or only
+        values left out on purpose)."""
+        from services.osm_service import unlisted_bridge_text
+
+        block = self.roads.get("unlisted_bridges") or {}
+        ways = int(block.get("ways") or 0)
+        if not ways:
+            return ""
+        return f"""
+> **{ways} bridge(s) in OpenStreetMap were not built.** Each is on a way whose
+> `highway` value the generator does not build as a road or path, so the
+> road or path on either side may stop at the bank with no deck between:
+> {unlisted_bridge_text(block)}. Look each one up at
+> `https://www.openstreetmap.org/way/<id>`; lay a road over the gap by hand
+> where one is needed, and report the value so it can be added.
+"""
 
     def _road_flatten_off_note(self) -> str:
         """#324: the note for a map made with "Flatten terrain along roads"

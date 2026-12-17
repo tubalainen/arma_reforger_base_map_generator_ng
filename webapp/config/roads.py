@@ -612,6 +612,21 @@ ROAD_RANK_DEFAULT = 8
 ROAD_UNKNOWN_CLASS = "road"
 ROAD_UNKNOWN_CLASS_FALLBACK = "unclassified"
 
+# #570: a bridge on a way whose `highway` value is not in the road query is
+# not built, and #563 was one found only by eye. The road query therefore
+# also asks for those bridge ways (and builds none of them), and a run warns
+# about each with its OSM id. These values are left out on purpose and are
+# only counted: a road not built yet or no longer there, a race track, a bus
+# platform, and a corridor or a lift inside a building (a skyway).
+# Tunnels are not asked for: a road in a tunnel is left out of the map
+# anyway (#396), so a dropped one leaves no gap.
+ROAD_UNLISTED_BRIDGE_EXPECTED: tuple[str, ...] = (
+    "proposed", "construction", "abandoned", "disused", "razed",
+    "raceway", "platform", "corridor", "elevator",
+)
+# OSM ids listed per value in the log line and metadata.json.
+ROAD_UNLISTED_BRIDGE_MAX_IDS = 20
+
 # Streets and roads proper: everything more important than a service way.
 # These keep the profile the heightmap gave them when the ground under a
 # building is levelled (#309). A service way, track or path is a driveway, a
