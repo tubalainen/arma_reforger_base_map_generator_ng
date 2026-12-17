@@ -39,6 +39,7 @@ from config import (
 from config.roads import (
     ROAD_CLASS_RANK, ROAD_RANK_DEFAULT,
     ROAD_UNKNOWN_CLASS, ROAD_UNKNOWN_CLASS_FALLBACK,
+    ROAD_UNLISTED_BRIDGE_EXPECTED, ROAD_UNLISTED_BRIDGE_MAX_IDS,
 )
 from config.power_lines import LINE_VALUES as POWER_LINE_VALUES
 from config.power_lines import SUPPORT_VALUES as POWER_SUPPORT_VALUES
@@ -53,6 +54,7 @@ from config.sites import (
     GOLF_WATER_VALUES, PARKING_NOT_ON_GROUND, SITE_LANDUSE_VALUES, SITE_LEISURE_VALUES,
 )
 from config.military import MILITARY_LANDUSE, MILITARY_POINT_VALUES
+from config.buildings import SHOP_GROUP_FROM_AMENITY, shop_group_of
 from config.landmarks import (
     AEROWAY_AREA_VALUES, AEROWAY_WAY_VALUES, LANDMARK_AEROWAY_VALUES, LANDMARK_MAN_MADE_VALUES, LANDMARK_NATURAL_VALUES,
     LANDMARK_BUS_PLATFORM_VALUE, LANDMARK_HIGHWAY_NODE_VALUES, LANDMARK_HISTORIC_VALUES,
@@ -169,10 +171,21 @@ _SITE_LANDUSE_VALUES = "|".join(SITE_LANDUSE_VALUES)
 _PARKING_NOT_ON_GROUND = "|".join(PARKING_NOT_ON_GROUND)
 # Military areas: the bases (landuse) and the objects placed in them.
 _MILITARY_POINT_VALUES = "|".join(MILITARY_POINT_VALUES)
+# #578: the amenities that are a shop, a pub, a restaurant or a snack bar.
+_SHOP_AMENITY_VALUES = "|".join(sorted(SHOP_GROUP_FROM_AMENITY))
+
+# #570: bridges on ways whose highway value is not in the list above. Asked
+# for only to be reported (note_unlisted_bridges), never built: the roads
+# classifier does not claim them. `["highway"]` first, or `!~` would match a
+# way with no highway tag (a railway bridge). Mirrored by is_unlisted_bridge.
+_UNLISTED_BRIDGE_SELECTOR = (
+    f'way["highway"]["highway"!~"^({_ROAD_VALUES})$"]["bridge"]["bridge"!="no"];'
+)
 
 CATEGORY_SELECTORS: dict[str, list[str]] = {
     "roads": [
         f'way["highway"~"^({_ROAD_VALUES})$"];',
+        _UNLISTED_BRIDGE_SELECTOR,
     ],
     "water": [
         'way["natural"="water"];',
@@ -300,6 +313,14 @@ CATEGORY_SELECTORS: dict[str, list[str]] = {
         f'way["military"~"^({_MILITARY_POINT_VALUES})$"];',
         f'relation["military"~"^({_MILITARY_POINT_VALUES})$"];',
     ],
+    # #578: shop and amenity nodes. One inside a building tells which shop
+    # it is (services.shops); a kiosk or snack bar standing free gets a
+    # booth. Outlines with these tags are in "buildings" already. Dropped
+    # like the military areas when empty.
+    "shops": [
+        'node["shop"];',
+        f'node["amenity"~"^({_SHOP_AMENITY_VALUES})$"];',
+    ],
 }
 
 ALL_CATEGORIES = tuple(CATEGORY_SELECTORS)
@@ -341,6 +362,7 @@ def _is_ground_parking(tags: dict) -> bool:
         and tags.get("parking", "") not in _PARKING_NOT_ON_GROUND_SET
     )
 _MILITARY_POINT_SET = set(MILITARY_POINT_VALUES)
+_SHOP_AMENITY_SET = set(SHOP_GROUP_FROM_AMENITY)
 
 
 def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
@@ -465,8 +487,100 @@ def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
         if tags.get("military", "") in _MILITARY_POINT_SET:
             return elem_type in ("node", "way", "relation")
         return elem_type in ("way", "relation") and landuse == MILITARY_LANDUSE
+    if category == "shops":
+        return elem_type == "node" and (
+            "shop" in tags or tags.get("amenity", "") in _SHOP_AMENITY_SET
+        )
 
     return False
+
+
+def is_unlisted_bridge(elem: dict) -> bool:
+    """Does ``elem`` match ``_UNLISTED_BRIDGE_SELECTOR`` (#570): a way with a
+    ``highway`` value outside the road list, and a ``bridge`` tag other than
+    ``no``?"""
+    if elem.get("type") != "way":
+        return False
+    tags = elem.get("tags") or {}
+    return (
+        "highway" in tags
+        and tags["highway"] not in _ROAD_SET
+        and "bridge" in tags
+        and tags["bridge"] != "no"
+    )
+
+
+def unlisted_bridge_summary(elements: list) -> dict:
+    """The ``roads.unlisted_bridges`` block of metadata.json (#570): the
+    bridges on ways the road query does not build, counted by highway value.
+    ``by_value`` and ``osm_ids`` hold the values worth a warning;
+    ``left_out_on_purpose`` counts the values of
+    ``ROAD_UNLISTED_BRIDGE_EXPECTED``."""
+    by_value: dict[str, int] = {}
+    osm_ids: dict[str, list] = {}
+    expected: dict[str, int] = {}
+    seen: set = set()
+    for elem in elements:
+        if not is_unlisted_bridge(elem) or elem.get("id") in seen:
+            continue
+        seen.add(elem.get("id"))
+        value = elem["tags"]["highway"]
+        if value in ROAD_UNLISTED_BRIDGE_EXPECTED:
+            expected[value] = expected.get(value, 0) + 1
+            continue
+        by_value[value] = by_value.get(value, 0) + 1
+        ids = osm_ids.setdefault(value, [])
+        if len(ids) < ROAD_UNLISTED_BRIDGE_MAX_IDS:
+            ids.append(elem.get("id"))
+    return {
+        "fetched": True,
+        "ways": sum(by_value.values()),
+        "by_value": dict(sorted(by_value.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "osm_ids": osm_ids,
+        "left_out_on_purpose": dict(sorted(expected.items())),
+    }
+
+
+def unlisted_bridge_text(summary: dict) -> str:
+    """``steps 2 (ways 1, 2), pedestrian 1 (way 3)``: the warned values of
+    ``summary`` with their OSM ids, as the log and SETUP_GUIDE.md print them."""
+    parts = []
+    for value, count in (summary.get("by_value") or {}).items():
+        ids = list((summary.get("osm_ids") or {}).get(value) or [])
+        listed = ", ".join(str(i) for i in ids)
+        more = f" and {count - len(ids)} more" if count > len(ids) else ""
+        noun = "way" if len(ids) == 1 and not more else "ways"
+        parts.append(f"{value} {count} ({noun} {listed}{more})")
+    return ", ".join(parts)
+
+
+def note_unlisted_bridges(job, elements: list) -> dict:
+    """Count the bridges the road query fetched but does not build (#570),
+    keep the count on ``job.unlisted_bridges`` for metadata.json, and warn
+    about those worth a look. Called once per road query that landed."""
+    summary = unlisted_bridge_summary(elements)
+    expected = summary["left_out_on_purpose"]
+    if expected:
+        logger.info(
+            "Bridges on OSM ways not built as roads, left out on purpose: %s",
+            ", ".join(f"{k} {v}" for k, v in expected.items()),
+        )
+    if summary["ways"]:
+        text = unlisted_bridge_text(summary)
+        logger.warning(
+            f"{summary['ways']} bridge way(s) in OpenStreetMap have a highway "
+            f"value the road query does not build: {text}"
+        )
+        if job:
+            job.add_log(
+                f"Roads: {summary['ways']} bridge(s) in OpenStreetMap are on a way "
+                f"whose highway value is not built as a road, so the road or path "
+                f"may stop at each bank: {text}",
+                "warning",
+            )
+    if job is not None:
+        job.unlisted_bridges = summary
+    return summary
 
 
 def split_elements_by_category(
@@ -1320,12 +1434,17 @@ def _building_properties(tags: dict, osm_id, osm_type: str) -> dict:
             building_type = _BUILDING_FROM_AMENITY[tags["amenity"]]
         elif tags.get("leisure") in _BUILDING_FROM_LEISURE:
             building_type = _BUILDING_FROM_LEISURE[tags["leisure"]]
+        elif tags.get("amenity") in SHOP_GROUP_FROM_AMENITY:
+            # #578: a pharmacy, pub, restaurant, cafe or snack bar is a shop.
+            building_type = "commercial"
+        elif tags.get("tourism") == "hotel":
+            building_type = "hotel"                  # #578
         elif tags.get("shop"):
             building_type = "commercial"
         elif tags.get("office"):
             building_type = "office"
 
-    return {
+    props = {
         "osm_id": osm_id,
         # Way and relation ids are separate number series in OSM: a
         # relation's id can equal some way's (#388).
@@ -1337,6 +1456,12 @@ def _building_properties(tags: dict, osm_id, osm_type: str) -> dict:
         "material": tags.get("building:material", ""),
         "roof_shape": tags.get("roof:shape", ""),
     }
+    # #578: what the shop sells; kept so that a Lantmäteriet building that
+    # replaces this one can borrow it (merge_with_osm). Only when tagged.
+    for key in ("shop", "amenity", "tourism"):
+        if tags.get(key):
+            props[key] = tags[key]
+    return props
 
 
 def _process_building_elements(elements: list, dropped: Optional[list] = None) -> list:
@@ -1805,6 +1930,35 @@ def _outline_diameter_m(ring: list) -> float:
     return max((math.hypot(a[0] - b[0], a[1] - b[1]) for a in pts for b in pts), default=0.0)
 
 
+def _process_shop_elements(elements: list) -> list:
+    """#578: shop and amenity nodes as points, with their shop group
+    (``config.buildings.shop_group_of``; empty for a shop with no model of
+    its own, a hairdresser, say). ``shop=vacant`` is no shop."""
+    features = []
+    for elem in elements:
+        tags = elem.get("tags", {}) or {}
+        if elem.get("type") != "node" or "lat" not in elem or "lon" not in elem:
+            continue
+        if tags.get("shop") == "vacant" and not tags.get("amenity"):
+            continue
+        group = shop_group_of({"shop": tags.get("shop"), "amenity": tags.get("amenity")}) or ""
+        features.append({
+            "type": "Feature",
+            "geometry": {"type": "Point", "coordinates": [elem["lon"], elem["lat"]]},
+            "properties": {
+                "osm_id": elem["id"],
+                "osm_type": "node",
+                "shop": tags.get("shop", ""),
+                "amenity": tags.get("amenity", ""),
+                "name": tags.get("name", ""),
+                "group": group,
+                # For the log's count: the group, or "other" (a hairdresser).
+                "kind": group or "other",
+            },
+        })
+    return features
+
+
 def _process_landmark_elements(elements: list) -> list:
     """Masts, towers, boulders (#390) and the point objects of #567 as
     points; a way is put at the middle of its outline, and its largest
@@ -2051,6 +2205,7 @@ def _processor(category: str, dropped: Optional[list] = None):
         "places": lambda els: _process_place_elements(els),
         "sites": lambda els: _process_site_elements(els, dropped),
         "military": lambda els: _process_military_elements(els, dropped),
+        "shops": lambda els: _process_shop_elements(els),
     }[category]
 
 
@@ -2071,6 +2226,7 @@ _CATEGORY_LOG = {
     "places": ("kind", "named places", "Place names", "names"),
     "sites": ("site_kind", "golf, parking and sports areas", "Golf, parking, sports grounds", "features"),
     "military": ("kind", "military areas, bunkers and ranges", "Military", "features"),
+    "shops": ("kind", "shop and amenity nodes", "Shops, pubs and kiosks", "nodes"),
 }
 
 
@@ -2135,10 +2291,17 @@ async def _fetch_category(
     )
 
     if result and "elements" in result:
+        elements = result["elements"]
+        if category == "roads":
+            # #570: the bridges on unlisted values come back with the roads;
+            # they are reported, and must not be built.
+            note_unlisted_bridges(job, elements)
+            elements = [e for e in elements if _matches_category(
+                "roads", e.get("type", ""), e.get("tags", {}) or {})]
         # Building the geometries is seconds of CPU on a large area: off the
         # event loop (#418).
         return await asyncio.to_thread(
-            _build_feature_collection, category, result["elements"], job
+            _build_feature_collection, category, elements, job
         )
 
     logger.warning(f"No {category.replace('_', ' ')} data returned from Overpass API")
@@ -2226,6 +2389,8 @@ async def fetch_categories(
 
     if result and "elements" in result:
         def build() -> dict:
+            if "roads" in categories:
+                note_unlisted_bridges(job, result["elements"])
             buckets = split_elements_by_category(result["elements"], categories)
             return {
                 category: _build_feature_collection(category, elements, job)
