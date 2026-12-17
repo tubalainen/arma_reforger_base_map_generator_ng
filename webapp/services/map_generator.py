@@ -394,6 +394,9 @@ class MapGenerationJob:
         self.fields_summary: Optional[dict] = None
         # #394 G5: what ESA WorldCover added in the OSM gaps, per class.
         self.worldcover_summary: Optional[dict] = None
+        # #570: bridges on OSM ways the road query does not build, set by
+        # osm_service.note_unlisted_bridges; None until a road query lands.
+        self.unlisted_bridges: Optional[dict] = None
 
     @property
     def current_step(self) -> str:
@@ -2129,11 +2132,16 @@ def build_metadata(
     fields: dict = None,
     osm_unfetched=None,
     worldcover: dict = None,
+    unlisted_bridges: dict = None,
 ) -> dict:
     """Assemble the output metadata.json content.
 
     ``railways`` (#355): the ``railways.summary`` block of a map with rail;
     a map without rail has no such key (it is made exactly as before).
+
+    ``unlisted_bridges`` (#570): what ``osm_service.note_unlisted_bridges``
+    counted, written as ``roads.unlisted_bridges``; ``{"fetched": false}``
+    when no road query landed, which is not the same as none.
     """
     from config.enfusion import SURFACE_BASE, mask_import_order, pick_clean_height_scale
 
@@ -2229,6 +2237,7 @@ def build_metadata(
             "total_segments": road_result.get("stats", {}).get("total", 0),
             "by_surface": road_result.get("stats", {}).get("by_surface", {}),
             "by_type": road_result.get("stats", {}).get("by_type", {}),
+            "unlisted_bridges": dict(unlisted_bridges) if unlisted_bridges else {"fetched": False},
         },
         "features": features["summary"],
         "enfusion_import": {
@@ -3201,6 +3210,7 @@ async def _run_pipeline(job: MapGenerationJob):
             ),
             fields=job.fields_summary,
             worldcover=job.worldcover_summary,
+            unlisted_bridges=getattr(job, "unlisted_bridges", None),
         )
 
         # Step 10b: Validate the raster dimension/encoding contract and harden
