@@ -71,7 +71,8 @@ The generated ZIP package is organized into an Enfusion-ready project structure:
 whose `highway` value the generator does not build (`steps`, `busway`, …). None of them
 is built, so the road or path may stop at each bank. A pedestrian street is built as a road since #584
 (`RG_Road_Asphalt_E_01_Narrow`, 6 m unless tagged, its bridges with a deck); a pedestrian square
-(`highway=pedestrian` + `area=yes`) is not, and a square on a bridge is still listed under `pedestrian`. `by_value` counts them per value, and `osm_ids` lists
+(`highway=pedestrian` + `area=yes`, or a multipolygon) is not: it is painted as paved ground by its
+`surface` tag, like a car park, and a square on a bridge is still listed under `pedestrian`. `by_value` counts them per value, and `osm_ids` lists
 up to 20 way ids per value. The same list goes to the activity log as a warning and into a note in
 `SETUP_GUIDE.md` Phase 6. `left_out_on_purpose` only counts the values that are not worth a warning:
 `proposed`, `construction`, `abandoned`, `disused`, `razed`, `raceway`, `platform`, `corridor` and `elevator`.
