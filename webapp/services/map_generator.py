@@ -394,6 +394,9 @@ class MapGenerationJob:
         self.fields_summary: Optional[dict] = None
         # #394 G5: what ESA WorldCover added in the OSM gaps, per class.
         self.worldcover_summary: Optional[dict] = None
+        # #570: bridges on OSM ways the road query does not build, set by
+        # osm_service.note_unlisted_bridges; None until a road query lands.
+        self.unlisted_bridges: Optional[dict] = None
 
     @property
     def current_step(self) -> str:
@@ -1611,6 +1614,47 @@ def step_classify_roads(
     return {**osm_data, "roads": roads}
 
 
+def step_plan_river_water(heightmap_result: dict, transformer, job=None):
+    """#569: the stretches of the streams, rivers and canals that hold water
+    (``services.river_water.plan_river_water``), from the heightmap step's
+    carved lines and the finished heightmap. One plan serves the water layer
+    and the surface masks, so the masks paint the water the layer writes.
+
+    Returns ``(stretches, stats)``; ``(None, {})`` when there is nothing to
+    plan from (no terrain box), and on a failure, which flags the run and
+    leaves every flowing line a bare spline as before (never fails the job).
+    """
+    terrain_size = getattr(transformer, "terrain_size_m", None) if transformer else None
+    if not terrain_size or heightmap_result.get("_elevation_array") is None:
+        return None, {}
+    try:
+        from services.river_water import plan_river_water
+
+        stretches, stats = plan_river_water(
+            heightmap_result.get("_river_profiles"),
+            heightmap_result["_elevation_array"],
+            terrain_size,
+            lake_level=heightmap_result.get("_lake_level"),
+            river_area_level=heightmap_result.get("_river_area_level"),
+            sea_mask=heightmap_result.get("_sea_mask"),
+            sloping_area_mask=heightmap_result.get("_sloping_river_area_mask"),
+            stream_crossings=heightmap_result.get("_stream_crossings") or (),
+        )
+        logger.info(
+            f"River water: {stats['stretches']} wet stretch(es), {stats['wet_km']:.2f} km "
+            f"on {stats['lines_wet']} of {stats['lines']} carved line(s); dry km by "
+            f"reason {stats['dry_km']}; {stats['lines_dry_type']} ditch/drain and "
+            f"{stats['lines_intermittent']} intermittent line(s) dry by type"
+        )
+        return stretches, stats
+    except Exception:  # noqa: BLE001 - a failed step must not fail the job
+        logger.warning("Planning the water in rivers and streams failed", exc_info=True)
+        from services.degraded_run import mark
+
+        mark(job, "river_water_unavailable")
+        return None, {}
+
+
 def step_generate_surface_masks(
     elevation_array,
     osm_data: dict,
@@ -1625,8 +1669,12 @@ def step_generate_surface_masks(
     road_bed_reshaped=None,
     building_features: Optional[dict] = None,
     field_ditch_mask=None,
+    river_stretches=None,
 ) -> dict:
     """Step 5: Generate surface masks using the elevation array from step 4.
+
+    ``river_stretches`` (``step_plan_river_water``, #569): the wet channel of
+    each is painted as the gravel bed, with no grass.
 
     ``field_ditch_mask``: the ditches cut between crop fields (#488), the
     shape of ``elevation_array``; no crop is painted in them.
@@ -1664,6 +1712,11 @@ def step_generate_surface_masks(
         osm_data["yards"] = yard_features(
             (building_features or {}).get("buildings"), transformer,
         )
+        if river_stretches:
+            from services.river_water import stretch_polygons_projected
+            osm_data["river_bed"] = stretch_polygons_projected(
+                river_stretches, tuple(bounds[:2]),
+            )
     else:
         bounds = (bbox["west"], bbox["south"], bbox["east"], bbox["north"])
 
@@ -2101,11 +2154,16 @@ def build_metadata(
     fields: dict = None,
     osm_unfetched=None,
     worldcover: dict = None,
+    unlisted_bridges: dict = None,
 ) -> dict:
     """Assemble the output metadata.json content.
 
     ``railways`` (#355): the ``railways.summary`` block of a map with rail;
     a map without rail has no such key (it is made exactly as before).
+
+    ``unlisted_bridges`` (#570): what ``osm_service.note_unlisted_bridges``
+    counted, written as ``roads.unlisted_bridges``; ``{"fetched": false}``
+    when no road query landed, which is not the same as none.
     """
     from config.enfusion import SURFACE_BASE, mask_import_order, pick_clean_height_scale
 
@@ -2201,6 +2259,7 @@ def build_metadata(
             "total_segments": road_result.get("stats", {}).get("total", 0),
             "by_surface": road_result.get("stats", {}).get("by_surface", {}),
             "by_type": road_result.get("stats", {}).get("by_type", {}),
+            "unlisted_bridges": dict(unlisted_bridges) if unlisted_bridges else {"fetched": False},
         },
         "features": features["summary"],
         "enfusion_import": {
@@ -2848,6 +2907,17 @@ async def _run_pipeline(job: MapGenerationJob):
             "success"
         )
 
+        # #569: where the streams, rivers and canals hold water. Planned once,
+        # for the surface masks (their wet bed) and the water layer.
+        river_stretches, river_plan_stats = await asyncio.to_thread(
+            step_plan_river_water, heightmap_result, transformer, job,
+        )
+        if river_plan_stats.get("stretches"):
+            job.add_log(
+                f"Planned water in {river_plan_stats['stretches']} stretch(es) of streams, "
+                f"rivers and canals ({river_plan_stats['wet_km']:.1f} km)"
+            )
+
         # Step 5: Generate surface masks (60% -> 75%)
         # Reuses the elevation array from step 4 — no DEM re-parsing needed.
         job.current_step = "Generating surface masks..."
@@ -2883,6 +2953,7 @@ async def _run_pipeline(job: MapGenerationJob):
             road_bed_reshaped=heightmap_result.get("_road_bed_reshaped"),
             field_ditch_mask=heightmap_result.get("_field_ditch_mask"),
             building_features=building_features,
+            river_stretches=river_stretches,
         )
 
         job.progress = 75
@@ -3161,6 +3232,7 @@ async def _run_pipeline(job: MapGenerationJob):
             ),
             fields=job.fields_summary,
             worldcover=job.worldcover_summary,
+            unlisted_bridges=getattr(job, "unlisted_bridges", None),
         )
 
         # Step 10b: Validate the raster dimension/encoding contract and harden
@@ -3276,6 +3348,9 @@ async def _run_pipeline(job: MapGenerationJob):
             ditch_entrances=heightmap_result.get("_ditch_entrances"),
             road_signs=road_signs,
             stream_crossings=heightmap_result.get("_stream_crossings"),
+            river_stretches=river_stretches,
+            river_plan_stats=river_plan_stats,
+            river_area_level=heightmap_result.get("_river_area_level"),
             field_ditch_crossings=heightmap_result.get("_field_ditch_crossings"),
             field_ditch_lines=heightmap_result.get("_field_ditch_lines"),
             field_ditch_mask=heightmap_result.get("_field_ditch_mask"),
@@ -3456,6 +3531,20 @@ async def _run_pipeline(job: MapGenerationJob):
             job.add_log(power_ok, "success")
         if power_warn:
             job.add_log(power_warn, "warning")
+        # #569: the streams, rivers and canals given water (a RiverEntity on
+        # each wet stretch), and the river areas given a Lake Generator.
+        metadata["rivers"] = enfusion_gen.rivers_block()
+        rivers = metadata["rivers"]
+        if rivers["with_water"] or rivers["areas_with_generator"]:
+            job.add_log(
+                f"Rivers: {rivers['with_water']} stretch(es) of streams, rivers and canals "
+                f"with water ({rivers['wet_km']:.1f} km)"
+                + (
+                    f", {rivers['areas_with_generator']} river area(s) with a Lake Generator"
+                    if rivers["areas_with_generator"] else ""
+                ),
+                "success",
+            )
         # #492: the lakes given water (a Lake Generator at their level).
         metadata["lakes"] = enfusion_gen.lakes_block()
         lakes = metadata["lakes"]

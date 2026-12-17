@@ -67,6 +67,14 @@ The generated ZIP package is organized into an Enfusion-ready project structure:
 | `features.json` | JSON | Processed feature data (water, forests, buildings with metadata) |
 | `metadata.json` | JSON | Complete generation metadata + Enfusion import settings |
 
+`metadata.json` → `roads.unlisted_bridges` (#570) lists the bridges that OpenStreetMap maps on a way
+whose `highway` value the generator does not build (`pedestrian`, `steps`, `busway`, …). None of them
+is built, so the road or path may stop at each bank. `by_value` counts them per value, and `osm_ids` lists
+up to 20 way ids per value. The same list goes to the activity log as a warning and into a note in
+`SETUP_GUIDE.md` Phase 6. `left_out_on_purpose` only counts the values that are not worth a warning:
+`proposed`, `construction`, `abandoned`, `disused`, `razed`, `raceway`, `platform`, `corridor` and `elevator`.
+`{"fetched": false}` says no road query landed, which is not the same as none.
+
 ---
 
 ## `import_manifest.json` — the import contract

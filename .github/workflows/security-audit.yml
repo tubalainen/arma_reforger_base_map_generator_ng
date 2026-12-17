@@ -82,8 +82,9 @@ jobs:
     # Not on pull requests. This job scans the *published* image, which a pull
     # request has not changed, so on a PR it would report the state of main's
     # last build and fail for something the PR cannot fix. docker-publish.yml
-    # already builds the image on every PR, which is what catches a broken
-    # build; this catches a vulnerable published one.
+    # builds and smoke-tests the image on a release tag (not on PRs since
+    # 2026-12-17), which is what catches a broken build; this catches a
+    # vulnerable published one.
     if: github.event_name != 'pull_request'
     # The kit's runner pattern. CI_RUNNER stays UNSET here: this repo is public,
     # and a fork's PR must never reach a self-hosted lab runner (#521).

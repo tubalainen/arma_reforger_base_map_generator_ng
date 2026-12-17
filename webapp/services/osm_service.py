@@ -39,6 +39,7 @@ from config import (
 from config.roads import (
     ROAD_CLASS_RANK, ROAD_RANK_DEFAULT,
     ROAD_UNKNOWN_CLASS, ROAD_UNKNOWN_CLASS_FALLBACK,
+    ROAD_UNLISTED_BRIDGE_EXPECTED, ROAD_UNLISTED_BRIDGE_MAX_IDS,
 )
 from config.power_lines import LINE_VALUES as POWER_LINE_VALUES
 from config.power_lines import SUPPORT_VALUES as POWER_SUPPORT_VALUES
@@ -173,9 +174,18 @@ _MILITARY_POINT_VALUES = "|".join(MILITARY_POINT_VALUES)
 # #578: the amenities that are a shop, a pub, a restaurant or a snack bar.
 _SHOP_AMENITY_VALUES = "|".join(sorted(SHOP_GROUP_FROM_AMENITY))
 
+# #570: bridges on ways whose highway value is not in the list above. Asked
+# for only to be reported (note_unlisted_bridges), never built: the roads
+# classifier does not claim them. `["highway"]` first, or `!~` would match a
+# way with no highway tag (a railway bridge). Mirrored by is_unlisted_bridge.
+_UNLISTED_BRIDGE_SELECTOR = (
+    f'way["highway"]["highway"!~"^({_ROAD_VALUES})$"]["bridge"]["bridge"!="no"];'
+)
+
 CATEGORY_SELECTORS: dict[str, list[str]] = {
     "roads": [
         f'way["highway"~"^({_ROAD_VALUES})$"];',
+        _UNLISTED_BRIDGE_SELECTOR,
     ],
     "water": [
         'way["natural"="water"];',
@@ -483,6 +493,94 @@ def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
         )
 
     return False
+
+
+def is_unlisted_bridge(elem: dict) -> bool:
+    """Does ``elem`` match ``_UNLISTED_BRIDGE_SELECTOR`` (#570): a way with a
+    ``highway`` value outside the road list, and a ``bridge`` tag other than
+    ``no``?"""
+    if elem.get("type") != "way":
+        return False
+    tags = elem.get("tags") or {}
+    return (
+        "highway" in tags
+        and tags["highway"] not in _ROAD_SET
+        and "bridge" in tags
+        and tags["bridge"] != "no"
+    )
+
+
+def unlisted_bridge_summary(elements: list) -> dict:
+    """The ``roads.unlisted_bridges`` block of metadata.json (#570): the
+    bridges on ways the road query does not build, counted by highway value.
+    ``by_value`` and ``osm_ids`` hold the values worth a warning;
+    ``left_out_on_purpose`` counts the values of
+    ``ROAD_UNLISTED_BRIDGE_EXPECTED``."""
+    by_value: dict[str, int] = {}
+    osm_ids: dict[str, list] = {}
+    expected: dict[str, int] = {}
+    seen: set = set()
+    for elem in elements:
+        if not is_unlisted_bridge(elem) or elem.get("id") in seen:
+            continue
+        seen.add(elem.get("id"))
+        value = elem["tags"]["highway"]
+        if value in ROAD_UNLISTED_BRIDGE_EXPECTED:
+            expected[value] = expected.get(value, 0) + 1
+            continue
+        by_value[value] = by_value.get(value, 0) + 1
+        ids = osm_ids.setdefault(value, [])
+        if len(ids) < ROAD_UNLISTED_BRIDGE_MAX_IDS:
+            ids.append(elem.get("id"))
+    return {
+        "fetched": True,
+        "ways": sum(by_value.values()),
+        "by_value": dict(sorted(by_value.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "osm_ids": osm_ids,
+        "left_out_on_purpose": dict(sorted(expected.items())),
+    }
+
+
+def unlisted_bridge_text(summary: dict) -> str:
+    """``steps 2 (ways 1, 2), pedestrian 1 (way 3)``: the warned values of
+    ``summary`` with their OSM ids, as the log and SETUP_GUIDE.md print them."""
+    parts = []
+    for value, count in (summary.get("by_value") or {}).items():
+        ids = list((summary.get("osm_ids") or {}).get(value) or [])
+        listed = ", ".join(str(i) for i in ids)
+        more = f" and {count - len(ids)} more" if count > len(ids) else ""
+        noun = "way" if len(ids) == 1 and not more else "ways"
+        parts.append(f"{value} {count} ({noun} {listed}{more})")
+    return ", ".join(parts)
+
+
+def note_unlisted_bridges(job, elements: list) -> dict:
+    """Count the bridges the road query fetched but does not build (#570),
+    keep the count on ``job.unlisted_bridges`` for metadata.json, and warn
+    about those worth a look. Called once per road query that landed."""
+    summary = unlisted_bridge_summary(elements)
+    expected = summary["left_out_on_purpose"]
+    if expected:
+        logger.info(
+            "Bridges on OSM ways not built as roads, left out on purpose: %s",
+            ", ".join(f"{k} {v}" for k, v in expected.items()),
+        )
+    if summary["ways"]:
+        text = unlisted_bridge_text(summary)
+        logger.warning(
+            f"{summary['ways']} bridge way(s) in OpenStreetMap have a highway "
+            f"value the road query does not build: {text}"
+        )
+        if job:
+            job.add_log(
+                f"Roads: {summary['ways']} bridge(s) in OpenStreetMap are on a way "
+                f"whose highway value is not built as a road, so the road or path "
+                f"may stop at each bank: {text}",
+                "warning",
+            )
+    if job is not None:
+        job.unlisted_bridges = summary
+    return summary
 
 
 def split_elements_by_category(
@@ -2189,10 +2287,17 @@ async def _fetch_category(
     )
 
     if result and "elements" in result:
+        elements = result["elements"]
+        if category == "roads":
+            # #570: the bridges on unlisted values come back with the roads;
+            # they are reported, and must not be built.
+            note_unlisted_bridges(job, elements)
+            elements = [e for e in elements if _matches_category(
+                "roads", e.get("type", ""), e.get("tags", {}) or {})]
         # Building the geometries is seconds of CPU on a large area: off the
         # event loop (#418).
         return await asyncio.to_thread(
-            _build_feature_collection, category, result["elements"], job
+            _build_feature_collection, category, elements, job
         )
 
     logger.warning(f"No {category.replace('_', ' ')} data returned from Overpass API")
@@ -2280,6 +2385,8 @@ async def fetch_categories(
 
     if result and "elements" in result:
         def build() -> dict:
+            if "roads" in categories:
+                note_unlisted_bridges(job, result["elements"])
             buckets = split_elements_by_category(result["elements"], categories)
             return {
                 category: _build_feature_collection(category, elements, job)

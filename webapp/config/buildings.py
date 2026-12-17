@@ -1479,6 +1479,45 @@ def terrace_row_units(building_type: str | None, box_long: float) -> int:
     return int(math.floor(long_side / width + 1e-9))
 
 
+# --- Terrace units merged into rows (#574) -------------------------------------
+# Lantmäteriet (and OSM where it is mapped so) draws a terrace one unit at a
+# time: in Uppsala 732 radhus/kedjehus outlines, median 12.1 x 6.9 m, the 12 m
+# side the party wall. Each unit became a house of its own and the overlap
+# pass dropped 326 of them. The owner decided (2026-12-16) to merge the units
+# that share a wall into one row before the prefab is chosen, so the row
+# above is laid along the merged run. Measured on that Uppsala box
+# (output/tmp/574): 542 of 543 touching pairs meet within 0.1 m (none between
+# 0.1 and 0.5 m); a shared wall is 4-15 m, a corner touch well under 1 m.
+TERRACE_MERGE_TYPES: frozenset[str] = frozenset({"terrace"})
+# Two units share a wall when their outlines come within this distance of
+# each other along at least TERRACE_WALL_MIN_M.
+TERRACE_WALL_SNAP_M = 0.3
+TERRACE_WALL_MIN_M = 3.0
+# A run of units is straight while the direction across its party walls
+# stays within this angle of where the run began; a larger turn (a row bent
+# at an angle, an L) starts a new row at that wall.
+TERRACE_ROW_BEND_DEG = 20.0
+# How far the row houses together may stand past the two ends of the units
+# they replace (half at each end): an outline's own accuracy. Uppsala has
+# two-unit kedjehus 11.2-11.8 m long, a row house's pitch short; without it
+# they stayed two units and the overlap pass dropped one.
+TERRACE_ROW_END_SLACK_M = 1.0
+
+
+def terrace_merged_row_units(along_m: float) -> int:
+    """How many row houses a run of merged units holds: as many as fit
+    wall to wall in its length along the row, standing at most
+    TERRACE_ROW_END_SLACK_M past its ends together. 0 when not even one
+    fits (the units then stay as they were)."""
+    try:
+        along = float(along_m)
+    except (TypeError, ValueError):
+        return 0
+    if not math.isfinite(along) or along <= 0:
+        return 0
+    return int(math.floor((along + TERRACE_ROW_END_SLACK_M) / terrace_row_width_m() + 1e-9))
+
+
 def terrace_row_yaw(bearing_deg: float) -> float:
     """The yaw that lays a row house's local X (its party walls are its
     +-X gables) along a row whose long side has compass ``bearing_deg``,
