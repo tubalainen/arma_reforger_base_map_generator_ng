@@ -7,11 +7,12 @@
 * each site paints its surface (every fixture is asserted to paint what the
   test is about first), at the sizes they really have: a 12 m bunker inside a
   fairway inside the rough, a tennis court, a car park;
-* a map without any of them, and a golf course without its parts, come out
-  as they did (here: the site path changes nothing; against ``main`` the
+* a map without any of them comes out as it did (here: the site path changes nothing; against ``main`` the
   masks were compared byte for byte when #565 was built);
 * the ground under a pitch is level, and no building ends with more open
-  ground under it than it had.
+  ground under it than it had;
+* #606: the rest of a golf course outline, outside its mapped parts, woods,
+  water, fields and mapped land cover, is lawn.
 """
 
 from __future__ import annotations
@@ -546,11 +547,62 @@ class TestMasks:
             assert masks["meadow"][r0 + 2:r1 - 2, c0 + 2:c1 - 2].max() == 0, cell
 
 
-class TestUnchanged:
-    def test_golf_course_without_parts_is_base_grass(self, tmp_path):
-        _, masks = _run(tmp_path, {"land_use": _fc([_rect(*GOLF_COURSE, {"type": "golf_course"})])})
-        assert (masks["grass"] == 255).all()
+class TestGolfCourseGround:
+    """#606: what the mapped parts leave of a golf course is mown lawn, not
+    the base grass (Lanna Lodge: one hole of 18 mapped, 89 % base grass)."""
 
+    def test_a_course_without_parts_is_lawn(self, tmp_path):
+        _, masks = _run(tmp_path, {"land_use": _fc([_rect(*GOLF_COURSE, {"type": "golf_course"})])})
+        c0, r0, c1, r1 = GOLF_COURSE
+        inside = (slice(r0 + 1, r1 - 1), slice(c0 + 1, c1 - 1))
+        assert masks["lawn"][inside].min() == 255
+        assert masks["grass"][inside].max() == 0
+        # Outside the outline nothing changed: the base grass.
+        assert masks["lawn"][r1 + 5:, :].max() == 0
+        assert masks["lawn"][:, c1 + 5:].max() == 0
+        assert masks["grass"][r1 + 5, c1 + 5] == 255
+
+    def test_the_parts_keep_their_surfaces_and_the_rest_is_lawn(self, sites):
+        _, masks = sites
+        assert masks["lawn"][15, 15] == 255                # course, outside the rough
+        assert masks["fell"][100, 100] == 255              # tagged rough: tall grass
+        assert masks["lawn"][100, 100] == 0
+        assert masks["sand"][62, 103] == 255               # bunker
+        assert masks["lawn"][70, 60] == 255                # fairway
+
+    def test_a_wood_in_the_course_keeps_its_floor(self, sites):
+        """Outside the rough too: the course's lawn does not take a wood."""
+        _, masks = sites
+        assert masks["forest_floor"][145, 195] == 255
+        assert masks["lawn"][145, 195] == 0
+
+    def test_water_fields_and_mapped_cover_in_the_course_keep_theirs(self, tmp_path):
+        land_use = [
+            _rect(*GOLF_COURSE, {"type": "golf_course"}),
+            _rect(30, 30, 70, 70, {"type": "farmland"}),
+            _rect(120, 30, 170, 70, {"type": "heath"}),
+        ]
+        water = [_rect(30, 100, 70, 140, {"water_type": "wetland", "wetland": "bog"})]
+        _, masks = _run(tmp_path, {"land_use": _fc(land_use), "water": _fc(water)})
+        assert masks["lawn"][15, 100] == 255               # presence: the course is lawn
+        assert masks["crop"][50, 50] + masks["row_crop"][50, 50] == 255
+        assert masks["heath"][50, 145] == 255
+        assert masks["wetland"][120, 50] == 255
+        for row, col in ((50, 50), (50, 145), (120, 50)):
+            assert masks["lawn"][row, col] == 0, (row, col)
+
+    def test_masks_still_sum_to_255(self, tmp_path):
+        result, masks = _run(tmp_path, {"land_use": _fc([
+            _rect(*GOLF_COURSE, {"type": "golf_course"}),
+            _rect(*FAIRWAY, {"type": "golf_fairway"}),
+            _rect(*BUNKER, {"type": "golf_bunker"}),
+        ])}, grass_variety=True)
+        total = sum(masks.values())
+        assert (total == 255).all(), np.unique(total)
+        assert result["block_saturation"]["violations"] == 0
+
+
+class TestUnchanged:
     @pytest.mark.parametrize("land_use", [
         [],
         [_rect(*GOLF_COURSE, {"type": "golf_course", "golf": "", "sport": "", "surface": ""}),
