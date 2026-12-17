@@ -866,8 +866,8 @@ def _drop_empty_landmarks(osm_data: dict) -> dict:
     """#390: a map without runways, masts, towers or boulders is left
     exactly as it was: the empty ``aeroways`` and ``landmarks`` categories
     are dropped as soon as they are fetched (and ``places``, #490, and
-    ``military``, plan 5 C)."""
-    for category in ("aeroways", "landmarks", "places", "military"):
+    ``military``, plan 5 C, and ``shops``, #578)."""
+    for category in ("aeroways", "landmarks", "places", "military", "shops"):
         collection = osm_data.get(category)
         if collection is not None and not collection.get("features"):
             osm_data.pop(category)
@@ -1213,7 +1213,7 @@ async def _fetch_features_sweden(
     # everywhere too.
     osm_task = fetch_categories(
         bbox, ["roads", "buildings", "trees", "railways", "power", "barriers", "aeroways",
-               "landmarks", "places", "sites", "military"],
+               "landmarks", "places", "sites", "military", "shops"],
         job, overpass_endpoints,
     )
 
@@ -1235,7 +1235,7 @@ async def _fetch_features_sweden(
         from services.osm_service import note_unfetched
         note_unfetched(job, "roads")
         for _category in ("trees", "railways", "power", "barriers", "aeroways", "landmarks",
-                          "places", "sites", "military"):
+                          "places", "sites", "military", "shops"):
             mark_category_unavailable(job, _category)
             note_unfetched(job, _category)
         osm_features = {}
@@ -1280,7 +1280,7 @@ async def _fetch_features_sweden(
         sources["barriers"] = osm_label
     # --- Runways, masts, towers, boulders (#390), place names (#490):
     # OSM, only when any ---
-    for _category in ("aeroways", "landmarks", "places", "military"):
+    for _category in ("aeroways", "landmarks", "places", "military", "shops"):
         _collection = osm_features.get(_category)
         if _collection and _collection.get("features"):
             result[_category] = _collection
@@ -1940,11 +1940,26 @@ def step_extract_buildings(
             military_stats = mark_military_buildings(osm_data, job)
         except Exception as exc:  # noqa: BLE001 - a step may not fail the job
             logger.warning(f"Military buildings not marked: {exc}")
+    # #578: shop nodes name the shop they stand in, and a free-standing kiosk
+    # gets a booth; every building's shop group is read from its tags.
+    shop_stats = None
+    if (osm_data.get("buildings") or {}).get("features"):
+        try:
+            from services.shops import mark_shop_buildings
+
+            shop_stats = mark_shop_buildings(osm_data)
+        except Exception as exc:  # noqa: BLE001 - a step may not fail the job
+            logger.warning(f"Shops not matched to their buildings: {exc}")
     result = extract_building_features(
         osm_data.get("buildings", {}), primary_country, job, object_pack=object_pack,
     )
     if military_stats:
         result.setdefault("stats", {})["military"] = military_stats
+    if shop_stats:
+        from services.shops import shop_placed_counts
+
+        shop_stats["placed"] = shop_placed_counts(result.get("buildings"))
+        result.setdefault("stats", {})["shops"] = shop_stats
     # #542: a house's entrance faces its road. A half turn about the box
     # centre, so nothing downstream sees the box move.
     try:
@@ -1986,6 +2001,13 @@ def step_resolve_building_overlaps(
         kind = building.get("building_type")
         by_type[kind] = by_type.get(kind, 0) + 1
     summary["by_type"] = by_type
+    if summary.get("shops"):
+        # #578: what stands after the overlap pass, beside what was chosen.
+        from services.shops import log_shops_placed, shop_placed_counts
+
+        summary["shops"]["extracted"] = summary["shops"].get("placed", {})
+        summary["shops"]["placed"] = shop_placed_counts(buildings)
+        log_shops_placed(summary["shops"]["placed"])
     if job and stats["dropped"]:
         job.add_log(
             f"Buildings: skipped {stats['dropped']} of {stats['considered']} "

@@ -437,8 +437,11 @@ def merge_with_osm(lm_fc: dict, osm_fc: Optional[dict], sweden) -> tuple[dict, d
     An OSM building is replaced when its centre is inside ``sweden`` (a
     shapely geometry, or None for "the whole map is Sweden") or it overlaps
     an LM building. Replaced OSM buildings lend the LM building they overlap
-    most a name (when LM has none), a height, a church tag (Samfund) and an
-    airfield type (hangar, terminal, control tower: #424).
+    most a name (when LM has none), a height, a church tag (Samfund), an
+    airfield type (hangar, terminal, control tower: #424) and what a shop
+    is (#578): its ``shop``, ``amenity`` and ``tourism`` tags and its OSM
+    building type as ``osm_building_type``; a business building drawn in OSM
+    as ``building=retail`` becomes ``retail``.
     Returns ``(FeatureCollection, stats)``.
     """
     from shapely.geometry import shape
@@ -472,6 +475,7 @@ def merge_with_osm(lm_fc: dict, osm_fc: Optional[dict], sweden) -> tuple[dict, d
             hints[best_i] = (best_a, props)
     churches = 0
     airfield = 0
+    shops = 0
     for i, (_, props) in hints.items():
         lm_props = lm_feats[i]["properties"]
         if not lm_props.get("name") and props.get("name"):
@@ -488,6 +492,17 @@ def merge_with_osm(lm_fc: dict, osm_fc: Optional[dict], sweden) -> tuple[dict, d
                 and lm_props.get("building_type") != props["building_type"]):
             lm_props["building_type"] = props["building_type"]
             airfield += 1
+        lent = [key for key in cfg.OSM_SHOP_TAGS if props.get(key) and not lm_props.get(key)]
+        for key in lent:
+            lm_props[key] = props[key]
+        if str(props.get("building_type")) in cfg.OSM_SHOP_BUILDING_TYPES:
+            lm_props["osm_building_type"] = props["building_type"]
+            lent.append("building")
+            if (props["building_type"] == "retail"
+                    and lm_props.get("building_type") in cfg.LM_RETAIL_FROM_OSM_TYPES):
+                lm_props["building_type"] = "retail"
+        if lent:
+            shops += 1
     by_type = collections.Counter(f["properties"]["building_type"] for f in lm_feats)
     stats = {
         "lm_buildings": len(lm_feats),
@@ -495,6 +510,7 @@ def merge_with_osm(lm_fc: dict, osm_fc: Optional[dict], sweden) -> tuple[dict, d
         "osm_kept_outside_sweden": len(kept_osm),
         "churches_from_osm": churches,
         "airfield_from_osm": airfield,
+        "shops_from_osm": shops,
         "by_type": dict(by_type),
         "unknown_purposes": lm_fc.get("lm_unknown_purposes", {}),
     }
