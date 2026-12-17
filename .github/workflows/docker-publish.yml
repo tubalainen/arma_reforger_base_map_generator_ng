@@ -1,14 +1,17 @@
 name: Build and Publish Docker Image
 
-# Publish only on a release tag. A merge to main builds nothing: the PR build
-# already ran the smoke test on that code, and the image users pull (`latest`)
-# moves only when a release is tagged. Pull requests still build and run the
-# smoke test, without pushing. workflow_dispatch on a tag re-publishes it.
+# Build only for a release (owner, 2026-12-17: "bara vid ny release"). Neither a
+# pull request nor a merge to main builds an image; that kept hitting Docker
+# Hub's pull cap (401/429). The tag build runs the smoke test (the whole suite
+# inside the image) BEFORE it pushes, so a failing release publishes nothing:
+# fix it and tag a new patch. Before tagging, run the full host suite and
+# build + smoke-test the release candidate on a lab host
+# (.github/scripts/smoke-test-image.sh), so the tag build is not the first time
+# the suite meets the pinned wheels.
+# workflow_dispatch on a tag re-publishes it.
 on:
   push:
     tags: ['v*']
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 env:
