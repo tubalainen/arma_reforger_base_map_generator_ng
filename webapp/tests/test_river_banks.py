@@ -154,12 +154,13 @@ class TestSpecies:
 # The plants (services.shrub_line_planting)
 # ---------------------------------------------------------------------------
 
-def _planting(crops=(), water=()):
+def _planting(crops=(), water=(), land=()):
     """A stub generator with one 3 m stream along z = 0, x 0..400."""
     from services.river_water import RiverStretch
     from services.shrub_line_planting import ShrubLinePlanting
 
     crop_list = list(crops)
+    land_list = list(land)        # (type, polygon): the edge band's closed land use
 
     class Stub(ShrubLinePlanting):
         _power_corridor_ids = set()
@@ -167,7 +168,7 @@ def _planting(crops=(), water=()):
         _water_layer_ids = set()
 
         def _edge_closed_land(self, skip=()):
-            return []
+            return [poly for kind, poly in land_list if kind not in skip]
 
         def _crop_fields_local(self):
             return crop_list
@@ -230,6 +231,18 @@ class TestPlants:
         strip = 1.5 + RIVER_BED_MARGIN_M + RIVER_BANK_CROP_FREE_M
         assert len(planted) > 10                                   # presence
         assert (np.abs(planted.z) <= strip + 1e-6).all()
+
+    def test_a_stream_through_a_village_keeps_its_banks(self):
+        """OSM's residential outline covers the meadows a stream runs through
+        in a village: open to the reeds and bushes, while a cemetery stays
+        closed."""
+        from shapely.geometry import box
+
+        village = box(-50.0, -100.0, 200.0, 100.0)
+        cemetery = box(200.0, -100.0, 450.0, 100.0)
+        planted, reed = _planted(_planting(land=[("residential", village), ("cemetery", cemetery)]))
+        assert reed.sum() > 5 and (~reed).sum() > 10                # presence
+        assert (planted.x < 200.0 + 1e-6).all()
 
     def test_off_when_disabled(self, monkeypatch):
         import services.shrub_line_planting as slp

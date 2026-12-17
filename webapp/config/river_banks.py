@@ -58,7 +58,7 @@ RIVER_BANKS_ENABLED = True
 # Past that it reaches out a further 0 to RIVER_BED_FRINGE_M, by a smooth
 # random field of wavelength RIVER_BANK_NOISE_M along the bank, and fades
 # out over RIVER_BED_FADE_M: an irregular edge, not a ruled line.
-RIVER_BED_FRINGE_M = 3.0
+RIVER_BED_FRINGE_M = 2.0
 RIVER_BED_FADE_M = 2.0
 RIVER_BANK_NOISE_M = 12.0
 # A second, finer field breaks the edge up at the scale of the mask cells.
@@ -86,6 +86,12 @@ RIVER_BANK_SEED = "river-banks-600"
 # and ponds (2x); the banks are planted at RIVER_BANK_DENSITY_FACTOR times
 # what was measured, the measured shape kept.
 RIVER_BANK_DENSITY_FACTOR = 3.0
+
+# Land use the #392 edge-band list keeps closed but a river bank opens:
+# OSM's residential outline often covers the open meadows a stream runs
+# through in a village, and closing it left those banks bare. Houses,
+# their surround and every other closed land use stay closed.
+RIVER_BANK_OPEN_LAND_USE: tuple[str, ...] = ("residential",)
 
 # Reeds at the water's edge: from RIVER_REED_IN_WATER_M inside the water
 # (they stand in the shallows) out over the bank. Open ground only.

@@ -49,6 +49,7 @@ from config.shrub_lines import (
 
 from config.river_banks import (
     RIVER_BANK_CROP_FREE_M,
+    RIVER_BANK_OPEN_LAND_USE,
     RIVER_BANK_PROFILE,
     RIVER_BANK_SPECIES,
     RIVER_BANKS_ENABLED,
@@ -388,6 +389,11 @@ class ShrubLinePlanting:
         # rest of that list (towns, yards, scrub...) stays closed to it.
         not_forest = (scrub + self._edge_closed_land(skip=FOREST_LAND_USE)
                       + closed[n_land:])
+        # #600: a stream through a village keeps its reeds and bank plants:
+        # the town's outline is open to them, its houses and yards are not.
+        river_closed = (closed[:n_forest] + self._edge_closed_land(skip=RIVER_BANK_OPEN_LAND_USE)
+                        + closed[n_land:])
+        river_closed = [g for g in river_closed if g is not None and not g.is_empty]
         closed = [g for g in closed if g is not None and not g.is_empty]
         not_forest = [g for g in not_forest if g is not None and not g.is_empty]
         no_crops = list(closed)
@@ -437,8 +443,8 @@ class ShrubLinePlanting:
                 getattr(self, "_water_layer_ids", set()) or set())
             reed_clear = [g for g in lines_clear if id(g) not in water_ids]
             self._shrub_river_ground = (
-                ground(lines_clear, no_crops + crops_off),
-                ground(reed_clear, no_crops + crops_off),
+                ground(lines_clear, river_closed + crops_off),
+                ground(reed_clear, river_closed + crops_off),
             )
         return (ground(lines_clear, closed + mown), ground(poles_clear, closed + mown),
                 ground(lines_clear, closed))
