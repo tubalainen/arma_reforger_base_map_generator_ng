@@ -57,7 +57,7 @@ from config.enfusion import (
     SURFACE_IMPORT_ORDER,
 )
 from config.lakes import LAKE_SHORE_BLEND_PX
-from config.sites import SITE_TYPES
+from config.sites import GOLF_COURSE_TYPE, SITE_TYPES
 from services.crop_stage import staged
 from services.grass_variety import dry_slope_weight, grass_patch_weight
 from services.heightmap_generator import (
@@ -1597,6 +1597,26 @@ def generate_surface_masks(
         lawn_float = np.maximum(lawn_float, _site_float("lawn"))
         yard_asphalt_float = np.maximum(yard_asphalt_float, _site_float("asphalt"))
         yard_dirt_float = np.maximum(yard_dirt_float, _site_float("dirt"))
+    # #606: the rest of a golf course is mown lawn too, where nothing more
+    # specific is mapped: last of all the sites, so a tagged part (the rough
+    # included) keeps its own surface, and off the woods (the lawn would win
+    # over their floor below), the water, the fields and mapped land cover.
+    golf_course_binary = _rasterize_polygons(
+        _features_of_type(land_use, [GOLF_COURSE_TYPE]), bounds, w, h,
+    )
+    if golf_course_binary.any():
+        golf_ground = golf_course_binary & ~(
+            site_taken | forest_binary | water_binary | sea_binary | wetland_binary
+            | farmland_binary | row_crop_binary | tall_field_binary
+            | heath_binary | fell_binary | meadow_binary | rock_cover_binary
+            | sand_cover_binary
+        )
+        logger.info(
+            f"Golf courses: {int(golf_ground.sum())} px of "
+            f"{int(golf_course_binary.sum())} px outside their mapped parts painted lawn"
+        )
+        if golf_ground.any():
+            lawn_float = np.maximum(lawn_float, road_paint_mask(golf_ground))
     # #549: the gravel bed under a building and round its walls, full weight
     # on its cells with no fade: it is a narrow strip by design, and the lawn
     # starts where it ends.

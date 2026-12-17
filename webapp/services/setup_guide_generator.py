@@ -129,7 +129,7 @@ SITE_GUIDE_VERIFICATION: dict[str, str] = {
     "dirt": "; so should clay courts and horse tracks",
     "sand": "; golf bunkers and beach-volleyball courts are sand too",
     "fell": "; so should a golf course's rough",
-    "lawn": "; golf fairways, greens and tees and grass sports pitches are lawn too, and their ground is level",
+    "lawn": "; golf fairways, greens and tees and grass sports pitches are lawn too, and their ground is level; the rest of a golf course, outside its woods and its rough, is lawn as well",
 }
 SITE_GUIDE_MASKS: dict[str, str] = {
     "asphalt": ", car parks, hard courts",
@@ -137,7 +137,7 @@ SITE_GUIDE_MASKS: dict[str, str] = {
     "dirt": ", clay courts",
     "sand": ", golf bunkers",
     "fell": ", golf rough",
-    "lawn": ", golf fairways, greens and tees, grass pitches",
+    "lawn": ", golf courses (fairways, greens, tees and the unmapped rest), grass pitches",
 }
 
 
