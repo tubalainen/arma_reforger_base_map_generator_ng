@@ -4,6 +4,8 @@ from config.jordbruksverket import FIELD_LEVELS, field_type
 from config.sites import (
     GOLF_SURFACES,
     PARKING_DEFAULT_SURFACE,
+    PEDESTRIAN_AREA_DEFAULT_SURFACE,
+    PEDESTRIAN_AREA_TYPE,
     PITCH_DEFAULT_SURFACE,
     SITE_TYPES,
     TRACK_DEFAULT_SURFACE,
@@ -86,6 +88,8 @@ LAND_COVER_SURFACES: dict[str, str] = {
     "parking": PARKING_DEFAULT_SURFACE,
     "pitch": PITCH_DEFAULT_SURFACE,
     "track": TRACK_DEFAULT_SURFACE,
+    # #584: a pedestrian square.
+    PEDESTRIAN_AREA_TYPE: PEDESTRIAN_AREA_DEFAULT_SURFACE,
 }
 
 # Fetched, and painted as the base grass (Grass_02 since #428) on purpose.

@@ -124,7 +124,7 @@ def building_size_class_cell(category: str, pack: str | None = None) -> str:
 # #565: what the golf courses, car parks and sports grounds add to each
 # surface, appended to the guide's import checks and its file table.
 SITE_GUIDE_VERIFICATION: dict[str, str] = {
-    "asphalt": "; so should car parks, hard courts and running tracks",
+    "asphalt": "; so should car parks, pedestrian squares, hard courts and running tracks",
     "gravel": "; so should gravel car parks and courts, and golf cart paths",
     "dirt": "; so should clay courts and horse tracks",
     "sand": "; golf bunkers and beach-volleyball courts are sand too",
@@ -132,7 +132,7 @@ SITE_GUIDE_VERIFICATION: dict[str, str] = {
     "lawn": "; golf fairways, greens and tees and grass sports pitches are lawn too, and their ground is level; the rest of a golf course, outside its woods and its rough, is lawn as well",
 }
 SITE_GUIDE_MASKS: dict[str, str] = {
-    "asphalt": ", car parks, hard courts",
+    "asphalt": ", car parks, pedestrian squares, hard courts",
     "gravel": ", gravel car parks, golf cart paths",
     "dirt": ", clay courts",
     "sand": ", golf bunkers",

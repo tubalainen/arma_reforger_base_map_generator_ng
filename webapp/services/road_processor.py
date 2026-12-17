@@ -29,6 +29,7 @@ from config.roads import (
     ROAD_ASPHALT_MAIN_MIN_WIDTH_M,
     ROAD_ASPHALT_MAIN_PREFAB,
     ROAD_ASPHALT_MINOR_PREFAB,
+    ROAD_MINOR_PREFAB_ONLY_CLASSES,
     ROAD_CLIP_MARGIN_M,
     ROAD_LANES_SHOULDER_M,
     ROAD_TAGGED_WIDTH_FLOOR_M,
@@ -139,6 +140,11 @@ def infer_road_surface(
     if highway_type == "cycleway":
         return "asphalt" if is_in_urban else "gravel"
 
+    # #584: a pedestrian street is a town's paved street, in town or not
+    # (a street bridge lies over water, outside any land use).
+    if highway_type == "pedestrian":
+        return "asphalt"
+
     return "gravel"
 
 
@@ -238,7 +244,8 @@ def select_road_prefab(highway_type: str, surface: str, width: float) -> str:
     And an asphalt prefab follows the width it builds (#317): a 12 m one only
     for a road at least ``ROAD_ASPHALT_MAIN_MIN_WIDTH_M`` wide, an 8 m one for
     anything narrower. That holds for a ``width`` or ``lanes`` tag too, not
-    only for the highway type's default.
+    only for the highway type's default. A pedestrian street never gets the
+    12 m one, whose mesh has a centre line (#584).
 
     A runway or taxiway (#390) gets the concrete runway nearest its width.
     """
@@ -252,7 +259,9 @@ def select_road_prefab(highway_type: str, surface: str, width: float) -> str:
     prefab = validate_road_prefab(prefab or "")
     if PREFAB_SURFACE.get(prefab) == "asphalt":
         is_main = road_built_width_m(prefab) >= ROAD_ASPHALT_MAIN_MIN_WIDTH_M
-        if width >= ROAD_ASPHALT_MAIN_MIN_WIDTH_M and not is_main:
+        if highway_type in ROAD_MINOR_PREFAB_ONLY_CLASSES:
+            prefab = ROAD_ASPHALT_MINOR_PREFAB
+        elif width >= ROAD_ASPHALT_MAIN_MIN_WIDTH_M and not is_main:
             prefab = ROAD_ASPHALT_MAIN_PREFAB
         elif width < ROAD_ASPHALT_MAIN_MIN_WIDTH_M and is_main:
             prefab = ROAD_ASPHALT_MINOR_PREFAB

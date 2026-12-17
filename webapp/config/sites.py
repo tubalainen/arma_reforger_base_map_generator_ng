@@ -41,6 +41,16 @@ AMENITY_AREA_TYPES: dict[str, str] = {
 # Car parks with nothing on the ground: under it, in a building, on a roof.
 PARKING_NOT_ON_GROUND: tuple[str, ...] = ("underground", "multi-storey", "rooftop")
 
+# #584: a pedestrian square, ``highway=pedestrian`` drawn as an area (a way
+# with ``area=yes``, or a multipolygon relation). Its streets are built as
+# roads (config.roads.ROAD_LINE_ONLY_CLASSES); the square itself is paved
+# ground, painted by its ``surface`` tag like a car park, asphalt without
+# one. Central Stockholm (59.30-59.34 N, 18.02-18.10 E): 136 ways and 50
+# relations, Stureplan, Norrmalmstorg and Medborgarplatsen among them.
+PEDESTRIAN_AREA_HIGHWAY = "pedestrian"
+PEDESTRIAN_AREA_TYPE = "pedestrian_area"
+PEDESTRIAN_AREA_DEFAULT_SURFACE = "asphalt"
+
 # ``leisure=*`` and ``landuse=*`` the category fetches besides. All are
 # fetched by ``land_use`` too outside Sweden; the merge drops the second
 # copy. On a Swedish map they reach the land use only this way: cemeteries,
@@ -52,7 +62,7 @@ SITE_LANDUSE_VALUES: tuple[str, ...] = ("cemetery", "allotments")
 # The land-use types this module adds. ``golf_course``, ``pitch`` and
 # ``cemetery`` were fetched before #565.
 SITE_TYPES: frozenset[str] = frozenset({
-    *GOLF_AREA_TYPES.values(), "parking", "pitch", "track",
+    *GOLF_AREA_TYPES.values(), "parking", "pitch", "track", PEDESTRIAN_AREA_TYPE,
 })
 
 # --- What each paints ---------------------------------------------------------
