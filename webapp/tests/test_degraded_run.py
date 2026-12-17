@@ -226,7 +226,9 @@ class TestSwedishPath:
                               "landmarks_unavailable", "places_unavailable",
                               # #565: golf, parking and pitches are OSM in Sweden too.
                               "sites_unavailable", "military_unavailable",
-                              "shops_unavailable"}
+                              "shops_unavailable",
+                              # #605: dams are OSM in Sweden too.
+                              "dams_unavailable"}
         assert job.feature_sources["buildings"] == "Lantmäteriet Byggnader"
 
     @pytest.mark.asyncio
@@ -247,7 +249,7 @@ class TestSwedishPath:
                               "barriers_unavailable", "aeroways_unavailable",
                               "landmarks_unavailable", "places_unavailable",
                               "sites_unavailable", "military_unavailable",
-                              "shops_unavailable"}
+                              "shops_unavailable", "dams_unavailable"}
 
     @pytest.mark.asyncio
     async def test_dead_byggnader_falls_back_to_osm_buildings(
@@ -283,7 +285,7 @@ class TestSwedishPath:
                               "barriers_unavailable", "aeroways_unavailable",
                               "landmarks_unavailable", "places_unavailable",
                               "sites_unavailable", "military_unavailable",
-                              "shops_unavailable"}
+                              "shops_unavailable", "dams_unavailable"}
 
     @pytest.mark.asyncio
     async def test_clean_swedish_job_has_no_flag(self, overpass, lantmateriet_ok, tmp_path):

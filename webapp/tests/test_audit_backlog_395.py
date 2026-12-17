@@ -178,7 +178,7 @@ class TestOsmCategoryFailure:
 
         flagged = {"roads", "buildings", "water", "forests", "land_use",
                    "trees", "railways", "power", "barriers", "aeroways", "landmarks",
-                   "places", "sites", "military", "shops"}
+                   "places", "sites", "military", "shops", "dams"}
         assert job.osm_unfetched == flagged
         assert _keys(job) == {f"{c}_unavailable" for c in flagged}
 

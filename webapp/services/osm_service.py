@@ -321,6 +321,12 @@ CATEGORY_SELECTORS: dict[str, list[str]] = {
         'node["shop"];',
         f'node["amenity"~"^({_SHOP_AMENITY_VALUES})$"];',
     ],
+    # #605: dams, as a line across the water or as an area. Raised as an
+    # embankment in the heightmap (services.dams). Ways only: a dam node has
+    # no line to build along. Dropped like the shops when empty.
+    "dams": [
+        'way["waterway"="dam"];',
+    ],
 }
 
 ALL_CATEGORIES = tuple(CATEGORY_SELECTORS)
@@ -491,6 +497,8 @@ def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
         return elem_type == "node" and (
             "shop" in tags or tags.get("amenity", "") in _SHOP_AMENITY_SET
         )
+    if category == "dams":
+        return elem_type == "way" and tags.get("waterway", "") == "dam"
 
     return False
 
@@ -1769,6 +1777,42 @@ def _process_barrier_elements(elements: list) -> list:
     return features
 
 
+def _process_dam_elements(elements: list) -> list:
+    """Dams (#605) as GeoJSON: a closed way of four or more points is the
+    dam's outline (Polygon, ``kind`` ``area``), any other way its crest line
+    (LineString, ``kind`` ``line``)."""
+    features = []
+    for elem in elements:
+        tags = elem.get("tags", {}) or {}
+        if elem.get("type") != "way" or "geometry" not in elem:
+            continue
+        if tags.get("waterway", "") != "dam":
+            continue
+        coords = extract_coords_from_geometry(elem["geometry"])
+        if len(coords) < 2:
+            continue
+        if len(coords) > 3 and coords[0] == coords[-1]:
+            geometry = {"type": "Polygon", "coordinates": [coords]}
+            kind = "area"
+        else:
+            geometry = {"type": "LineString", "coordinates": coords}
+            kind = "line"
+        features.append({
+            "type": "Feature",
+            "geometry": geometry,
+            "properties": {
+                "osm_id": elem["id"],
+                "category": "dams",
+                "kind": kind,
+                "name": tags.get("name", ""),
+                "width": tags.get("width", ""),
+                "height": tags.get("height", ""),
+                "ele": tags.get("ele", ""),
+            },
+        })
+    return features
+
+
 def _process_military_elements(elements: list, dropped: Optional[list] = None) -> list:
     """Military areas, bunkers and firing ranges as GeoJSON (plan 5 C).
 
@@ -2206,6 +2250,7 @@ def _processor(category: str, dropped: Optional[list] = None):
         "sites": lambda els: _process_site_elements(els, dropped),
         "military": lambda els: _process_military_elements(els, dropped),
         "shops": lambda els: _process_shop_elements(els),
+        "dams": lambda els: _process_dam_elements(els),
     }[category]
 
 
@@ -2227,6 +2272,7 @@ _CATEGORY_LOG = {
     "sites": ("site_kind", "golf, parking and sports areas", "Golf, parking, sports grounds", "features"),
     "military": ("kind", "military areas, bunkers and ranges", "Military", "features"),
     "shops": ("kind", "shop and amenity nodes", "Shops, pubs and kiosks", "nodes"),
+    "dams": ("kind", "dams", "Dams", "dams"),
 }
 
 
