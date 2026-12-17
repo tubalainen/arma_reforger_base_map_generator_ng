@@ -2573,7 +2573,11 @@ own ladder, from the wayside chapel (`Chapel_01`) to the large church
 (issue #564). A `terrace` or `semidetached_house` (in Sweden Lantmäteriet's
 radhus and kedjehus) longer than two houses is laid as a row of
 `House_Town_E_2I01` houses wall to wall along its long side, alternating with
-the orange one; their gables are bare walls. Buildings drawn in OpenStreetMap as multipolygon
+the orange one; their gables are bare walls. Where a terrace is drawn one
+unit at a time (Lantmäteriet always does; OpenStreetMap sometimes), the units
+that share a wall are first merged into one row, which is laid across their
+party walls with as many of those houses as fit in its length; a row bent at
+an angle becomes two rows (issue #574). Buildings drawn in OpenStreetMap as multipolygon
 relations (a block round a courtyard, a building of several wings) are placed
 too, one prefab per outline (issue #388).
 {self._object_pack_note()}{self._building_pads_note()}
@@ -2597,7 +2601,7 @@ methodology and the per-entry provenance count.
 Buildings whose centroid would have fallen on top of an asphalt road have
 been dropped automatically (so traffic/pathing isn't broken — known as the
 "L12 de-conflict" step).
-{self._building_overlaps_note()}
+{self._terrace_rows_note()}{self._building_overlaps_note()}
 
 **To swap a variant** (e.g. use a wooden house instead of `House_Village_E_1I01`
 for `Building_House`): edit `webapp/config/buildings.py` and change **both**
@@ -2665,6 +2669,18 @@ so the same map always comes out the same. The pack's prefabs in use:
 class, box, foundation) on addon version {pack.measured_version}; a later
 version of the addon that renames one will leave those buildings missing
 without an error, so check the entity count as described below.
+"""
+
+    def _terrace_rows_note(self) -> str:
+        """How many terrace units were merged into rows (#574)."""
+        rows = self.features.get("terrace_rows") or {}
+        if not rows.get("rows"):
+            return ""
+        return f"""
+**{rows['units_merged']} of {rows['units']} terrace units that share a wall
+were merged into {rows['rows']} rows of {rows['row_houses']} row houses.** A
+short row holds one house; the houses stand over the units they replace, not
+one per unit, so count rows, not units, when you compare with the map.
 """
 
     def _building_overlaps_note(self) -> str:

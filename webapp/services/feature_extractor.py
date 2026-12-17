@@ -374,7 +374,11 @@ def extract_building_features(
     from config.buildings import BUILDING_SKIP_TYPES
     from config.buildings import BUILDING_TYPE_CATEGORY as prefab_categories
 
-    for props, geom in _building_outlines(building_data["features"]):
+    # #574: terrace units that share a wall become one row first.
+    from services.terrace_rows import ROW_KEY, merge_terrace_units
+    outlines, terrace_rows = merge_terrace_units(_building_outlines(building_data["features"]))
+
+    for props, geom in outlines:
 
         building_type = props.get("building_type", "yes")
         if building_type in BUILDING_SKIP_TYPES:
@@ -437,6 +441,15 @@ def extract_building_features(
                 continue
             footprint_area = 0
             footprint_bbox, box_long, box_short, bearing = 0.0, 0.0, 0.0, 0.0
+
+        merged_row = props.get(ROW_KEY)
+        if merged_row and box_long:
+            # #574: units merged into a row. The row runs across their party
+            # walls, which on a short row can be its short side, so its
+            # length, depth and direction are the merge's, not the box's.
+            box_long = float(merged_row["along"])
+            box_short = float(merged_row["depth"])
+            bearing = float(merged_row["bearing"])
 
         from config.buildings import small_public_fallback
         prefab_category = small_public_fallback(
@@ -502,6 +515,9 @@ def extract_building_features(
         from config.buildings import KNOWN_BUILDING_PREFABS, terrace_row_units
         hangar = KNOWN_BUILDING_PREFABS["Building_Hangar"]
         row_units = terrace_row_units(building_type, box_long)
+        if merged_row and box_long:
+            row_units = int(merged_row["units"])
+            entry["terrace_units_merged"] = int(merged_row["merged"])
         if prefab_category == "Building_Hangar" and box_long and validated_prefab == hangar:
             # #424: a big hangar is a row of Hangar_01 (the owner's choice).
             buildings.extend(_hangar_row_entries(entry, hangar))
@@ -520,6 +536,9 @@ def extract_building_features(
         "total": len(buildings),
         "by_type": {},
     }
+    if terrace_rows:
+        # #574: only present when units were merged into a row.
+        stats["terrace_rows"] = terrace_rows
     if skipped_open_roofs:
         # #564: only present when a roof or carport was skipped, so a map
         # without one has exactly the stats it had.
@@ -726,6 +745,9 @@ def extract_all_features(
             buildings.get("buildings") or [], (osm_data.get("buildings") or {}).get("lm_stats"),
         ),
     }
+    if buildings["stats"].get("terrace_rows"):
+        # #574: terrace units merged into rows; only on a map that has some.
+        summary["terrace_rows"] = buildings["stats"]["terrace_rows"]
 
     if job:
         job.add_log(
