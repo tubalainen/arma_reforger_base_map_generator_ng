@@ -314,6 +314,138 @@ def _smooth_short(height: np.ndarray, weight: np.ndarray, sigma: float, pad: int
     return smoothed, support
 
 
+def _end_key(piece: _Piece, end: int) -> tuple[float, float]:
+    c = piece.feature["geometry"]["coordinates"][end]
+    return (round(float(c[0]), 7), round(float(c[1]), 7))
+
+
+def _end_heading(piece: _Piece, end: int, reach_m: float = 10.0) -> np.ndarray:
+    """Unit vector from the end ``end`` (0 or -1) into the piece, over the
+    first ``reach_m`` of it."""
+    length = float(piece.s[-1])
+    at = min(reach_m, length)
+    if end == 0:
+        x0, z0 = piece.x[0], piece.z[0]
+        x1, z1 = np.interp(at, piece.s, piece.x), np.interp(at, piece.s, piece.z)
+    else:
+        x0, z0 = piece.x[-1], piece.z[-1]
+        x1 = np.interp(length - at, piece.s, piece.x)
+        z1 = np.interp(length - at, piece.s, piece.z)
+    v = np.array([x1 - x0, z1 - z0], dtype=np.float64)
+    norm = float(np.hypot(*v))
+    return v / norm if norm > 0.0 else v
+
+
+def _through_pairs(sampled) -> dict[tuple[int, int], tuple[int, int]]:
+    """#591: at each point where pieces end, the ends that carry one road
+    through it: the most important class there, the same road class, and
+    the straightest pairs first, turning by at most 90 degrees. Returns
+    ``(piece, end) -> (other piece, other end)`` both ways."""
+    ends: dict[tuple[float, float], list[tuple[int, int]]] = {}
+    for index, (piece, _, _, _) in enumerate(sampled):
+        for end in (0, -1):
+            ends.setdefault(_end_key(piece, end), []).append((index, end))
+    # Every piece through a point, ending there or not, sets its top class.
+    through_level: dict[tuple[float, float], int] = {}
+    for piece, _, _, _ in sampled:
+        for c in piece.feature["geometry"]["coordinates"]:
+            key = (round(float(c[0]), 7), round(float(c[1]), 7))
+            if key in ends:
+                through_level[key] = max(through_level.get(key, piece.level), piece.level)
+
+    def _kind(piece):
+        props = piece.feature.get("properties") or {}
+        return (piece.rail, props.get("rail_kind") if piece.rail else props.get("highway"))
+
+    pairs: dict[tuple[int, int], tuple[int, int]] = {}
+    for key, members in ends.items():
+        top = through_level[key]
+        here = [
+            (index, end) for index, end in members
+            if sampled[index][0].level == top
+            and float(sampled[index][0].weight[end]) > 0.0
+        ]
+        if len(here) < 2:
+            continue
+        candidates = []
+        for a in range(len(here)):
+            for b in range(a + 1, len(here)):
+                (ia, ea), (ib, eb) = here[a], here[b]
+                pa, pb = sampled[ia][0], sampled[ib][0]
+                if ia == ib or _kind(pa) != _kind(pb):
+                    continue
+                # Straight on: the two headings point away from each other.
+                turn = float(np.dot(_end_heading(pa, ea), _end_heading(pb, eb)))
+                if turn <= 0.0:
+                    candidates.append((turn, here[a], here[b]))
+        for _, one, two in sorted(candidates, key=lambda c: c[0]):
+            if one in pairs or two in pairs:
+                continue
+            pairs[one] = two
+            pairs[two] = one
+    return pairs
+
+
+def _smooth_profiles(sampled) -> list[np.ndarray]:
+    """Set each piece's ``profile``: its ``natural`` height smoothed along
+    it. Returns each piece's kernel support.
+
+    #591: the network splits a road at every junction a side road joins it
+    at. Smoothed on its own, each half ended on the raw ground of the
+    junction (point reflection), so a dip in the ground there came back in
+    the bed. Pieces that carry one road through a junction are chained and
+    smoothed as one road; only a real end (a dead end, the map's edge, the
+    water) is reflected.
+    """
+    pairs = _through_pairs(sampled)
+    supports: list[np.ndarray | None] = [None] * len(sampled)
+    done = [False] * len(sampled)
+    for start in range(len(sampled)):
+        if done[start]:
+            continue
+        # Walk back to one end of the chain (or round a ring to ``start``).
+        index, end = start, 0
+        while (index, end) in pairs:
+            other, other_end = pairs[(index, end)]
+            index, end = other, (-1 if other_end == 0 else 0)
+            if index == start:
+                break
+        # ``(index, end)`` is the chain's free end; walk forward from it.
+        chain: list[tuple[int, bool]] = []          # (piece, reversed)
+        seen: set[int] = set()
+        while index not in seen:
+            seen.add(index)
+            chain.append((index, end == -1))
+            leave = 0 if end == -1 else -1
+            if (index, leave) not in pairs:
+                break
+            index, end = pairs[(index, leave)]
+        sigma = max(sampled[i][3] for i, _ in chain)
+        heights, weights, sizes = [], [], []
+        for k, (i, flipped) in enumerate(chain):
+            piece = sampled[i][0]
+            h = piece.natural[::-1] if flipped else piece.natural
+            w = piece.weight[::-1] if flipped else piece.weight
+            if k:                    # the junction's station is shared
+                h, w = h[1:], w[1:]
+            heights.append(h)
+            weights.append(w)
+            sizes.append(len(h))
+        profile, support = _smooth_along(np.concatenate(heights), np.concatenate(weights), sigma)
+        offset = 0
+        for k, (i, flipped) in enumerate(chain):
+            lo = offset - (1 if k else 0)
+            hi = offset + sizes[k]
+            p, sup = profile[lo:hi], support[lo:hi]
+            if flipped:
+                p, sup = p[::-1], sup[::-1]
+            sampled[i][0].profile = p.copy()
+            supports[i] = sup.copy()
+            done[i] = True
+            offset = hi
+    return supports
+
+
 def _pieces(
     road_features, transformer, elevation, keep, cell_size_m, counts=None, lay=None,
 ) -> list[_Piece]:
@@ -332,6 +464,9 @@ def _pieces(
     rows, cols = elevation.shape
     step = cell_size_m / 2.0
     pieces: list[_Piece] = []
+    # (piece, inside, opened, sigma in samples): every piece is sampled
+    # first, so a through road split at a junction is smoothed as one (#591).
+    sampled: list[tuple[_Piece, np.ndarray, np.ndarray | None, float]] = []
     for feature in (road_features or {}).get("features") or []:
         geom = feature.get("geometry") or {}
         props = feature.get("properties") or {}
@@ -396,15 +531,17 @@ def _pieces(
             piece.weight *= keep[row, col]
         if not piece.weight.any():
             continue
-        piece.profile, support = _smooth_along(
-            piece.natural, piece.weight, max(sigma_m / step, 0.5),
-        )
+        opened = None
+        if lay is not None and lay is not keep:
+            opened = inside & (lay[row, col] > keep[row, col])
+        sampled.append((piece, inside, opened, max(sigma_m / step, 0.5)))
+    supports = _smooth_profiles(sampled)
+    for (piece, inside, opened, _), support in zip(sampled, supports):
         piece.valid = inside & (support >= _MIN_SUPPORT)
-        if lay is not None and lay is not keep and piece.valid.any():
+        if opened is not None and piece.valid.any():
             # Near the water the ground on one side outweighs the other, so
             # every station of the opened stretch is bridged, not only the
             # ones with no height at all.
-            opened = inside & (lay[row, col] > keep[row, col])
             good = np.flatnonzero(piece.valid & ~opened)
             if opened.any() and good.size >= 2:
                 at = np.flatnonzero(opened)
