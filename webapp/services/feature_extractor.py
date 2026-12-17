@@ -368,6 +368,8 @@ def extract_building_features(
 
     buildings = []
     skipped_open_roofs = 0
+    # #588: shop houses given up because their gable cannot face the road.
+    shop_house_fallbacks = {"no_road": 0, "long_side_to_road": 0}
 
     # Building type -> prefab category: config.buildings.BUILDING_TYPE_CATEGORY,
     # the one table every source of a building's use extends (#388).
@@ -456,6 +458,12 @@ def extract_building_features(
         # the size rules below send a small shop to the house ladder.
         shop = _shop_choice(props, prefab_categories.get(building_type, "Building_Generic"),
                             building_type, footprint_bbox, (box_long, box_short))
+        gate = _shop_house_gate(props, shop, bearing if box_long else None)
+        if gate:
+            # #588: its front would face a neighbour or the yard; the rules
+            # below give it what it had before #578.
+            shop_house_fallbacks[gate] += 1
+            shop = None
         from config.buildings import small_public_fallback
         prefab_category = small_public_fallback(
             prefab_categories.get(building_type, "Building_Generic"), footprint_bbox,
@@ -556,6 +564,15 @@ def extract_building_features(
         # #564: only present when a roof or carport was skipped, so a map
         # without one has exactly the stats it had.
         stats["skipped_open_roofs"] = skipped_open_roofs
+    if any(shop_house_fallbacks.values()):
+        # #588: only present when a shop house was given up.
+        stats["shop_house_fallbacks"] = shop_house_fallbacks
+        logger.info(
+            f"Shop houses (#588): {sum(shop_house_fallbacks.values())} outline(s) keep the "
+            f"generic rule, their gable front cannot face the road "
+            f"({shop_house_fallbacks['long_side_to_road']} long side to the road, "
+            f"{shop_house_fallbacks['no_road']} no road within reach)"
+        )
     for b in buildings:
         t = b["building_type"]
         stats["by_type"][t] = stats["by_type"].get(t, 0) + 1
@@ -602,6 +619,26 @@ def _shop_choice(props: dict, type_category: str, building_type: str,
     return shop_choice(group, type_category, footprint_bbox, sides,
                        variant_key=props.get("osm_id"),
                        from_node=bool(props.get("shop_from_node")))
+
+
+def _shop_house_gate(props: dict, shop, box_bearing_deg) -> Optional[str]:
+    """#588: why a shop house ``shop`` (``_shop_choice``'s result) is given
+    up, or None to keep it, and None for every other choice. Its front is on
+    the gable, so it stays only where the road the outline carries
+    (``services.building_fronts.mark_shop_house_roads``) is off a short side
+    (``config.buildings.shop_house_faces_road``). An outline without a road
+    bearing, the pass not run included, has no road to face."""
+    from config.buildings import shop_house_faces_road
+    from services.building_fronts import SHOP_ROAD_BEARING_KEY
+
+    if not shop or shop[0] != "Building_Shop":
+        return None
+    road = props.get(SHOP_ROAD_BEARING_KEY)
+    if road is None or box_bearing_deg is None:
+        return "no_road"
+    if not shop_house_faces_road(shop[1], box_bearing_deg, road):
+        return "long_side_to_road"
+    return None
 
 
 def _hangar_row_entries(entry: dict, hangar: str) -> list[dict]:

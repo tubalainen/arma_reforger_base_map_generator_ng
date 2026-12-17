@@ -135,8 +135,17 @@ def _shapes(window, kind, pred=lambda p: True):
     return out
 
 
+# #601 (owner, 2026-12-17): a path bridge gets no deck. The stream window's
+# path (1190066185) is the fixture's small footbridge, so it is read as a
+# cycleway, which keeps the deck and the same footbridge rules.
+_DECKED = {1190066185: {"highway": "cycleway"}}
+
+
 def _roads(transformer, window, override=None):
-    return classify_road_features(_features(transformer, window, "roads", override), None, "")
+    merged = {k: dict(v) for k, v in _DECKED.items()}
+    for k, v in (override or {}).items():
+        merged[k] = {**merged.get(k, {}), **v}
+    return classify_road_features(_features(transformer, window, "roads", merged), None, "")
 
 
 def _rail_bed(transformer, window):
@@ -246,7 +255,17 @@ class TestWhichWays:
         twin = {**way, "properties": {**way["properties"], "osm_id": 7, **props},
                 "geometry": {"type": "LineString", "coordinates": [
                     list(transformer.local_to_wgs84(*(p + n * offset_m))) for p in local]}}
-        return {**roads, "features": roads["features"] + [twin]}, local, n
+        # Its own approaches (#601: a bridge no way meets gets no deck).
+        along = d / np.hypot(*d)
+        approaches = [
+            {"type": "Feature",
+             "properties": {k: v for k, v in way["properties"].items() if k != "bridge"} | {"osm_id": 70 + i},
+             "geometry": {"type": "LineString", "coordinates": [
+                 list(transformer.local_to_wgs84(*(end + n * offset_m))),
+                 list(transformer.local_to_wgs84(*(end + n * offset_m + sign * along * 30.0)))]}}
+            for i, (end, sign) in enumerate(((local[0], -1.0), (local[-1], 1.0)))
+        ]
+        return {**roads, "features": roads["features"] + [twin, *approaches]}, local, n
 
     def test_twin_carriageways_get_two_decks_pushed_apart(self, transformer):
         roads, local, n = self._twin(transformer, 4.3)
@@ -286,6 +305,69 @@ class TestWhichWays:
         roads, _, _ = self._twin(transformer, 1.2)
         plans, stats = plan_bridges(roads, transformer)
         assert _plan(plans, 42214777) is _plan(plans, 7) and stats["twins_parted"] == 0
+
+    @staticmethod
+    def _lone_path_bridge(transformer, approaches, highway="path"):
+        """#601 (SE_59N_15E, way 305437861): a 15 m ``highway=path`` bridge
+        over a forest stream. ``approaches`` are the local lines joined to
+        it; OSM had none."""
+        def way(osm_id, coords, **props):
+            return {"type": "Feature",
+                    "properties": {"osm_id": osm_id, "highway": "path", **props},
+                    "geometry": {"type": "LineString", "coordinates": _wgs(transformer, coords)}}
+        bridge = way(305437861, [(0.0, 0.0), (13.4, 6.8)], bridge="yes", layer="1", highway=highway)
+        others = [way(9000 + i, line, highway=highway) for i, line in enumerate(approaches)]
+        # A road elsewhere on the map, met by nothing on the bridge.
+        others.append(way(42, [(-200.0, -200.0), (-100.0, -200.0)], highway="tertiary"))
+        return classify_road_features(
+            {"type": "FeatureCollection", "features": [bridge, *others]}, None, "")
+
+    @pytest.mark.parametrize("highway", ["path", "track"])
+    def test_a_bridge_no_way_meets_gets_no_deck(self, transformer, highway):
+        plans, stats = plan_bridges(self._lone_path_bridge(transformer, [], highway), transformer)
+        assert stats["ways"] == 1                                         # presence
+        assert plans == [] and stats["unconnected"] == 1 and stats["decks"] == 0
+
+    @pytest.mark.parametrize("approach", [
+        [(-30.0, -2.0), (0.0, 0.0)],             # shares the bridge's end node
+        [(40.0, 20.0), (14.0, 7.8)],             # stops 1.2 m short of the far end
+    ])
+    def test_a_bridge_met_at_one_end_keeps_its_deck(self, transformer, approach):
+        plans, stats = plan_bridges(
+            self._lone_path_bridge(transformer, [approach], "track"), transformer)
+        assert plan_for_road(plans, [305437861]) is not None and stats["unconnected"] == 0
+
+    def test_an_approach_further_off_does_not_count(self, transformer):
+        plans, stats = plan_bridges(
+            self._lone_path_bridge(transformer, [[(40.0, 20.0), (16.0, 8.0)]], "track"), transformer)
+        assert plans == [] and stats["unconnected"] == 1
+
+    @pytest.mark.parametrize("highway, deck", [
+        ("path", False), ("footway", False), ("steps", False), ("bridleway", False),
+        ("cycleway", True), ("track", True), ("pedestrian", True),
+    ])
+    def test_path_and_footway_bridges_get_no_deck(self, transformer, highway, deck):
+        """#601 (owner, 2026-12-17): a path, footway, steps or bridleway
+        bridge joined at both ends still gets no deck; cycleways, tracks and
+        pedestrian streets keep Q2's."""
+        joined = [[(-30.0, -2.0), (0.0, 0.0)], [(13.4, 6.8), (40.0, 20.0)]]
+        plans, stats = plan_bridges(
+            self._lone_path_bridge(transformer, joined, highway), transformer)
+        assert stats["ways"] == 1 and stats["unconnected"] == 0          # presence
+        assert (plan_for_road(plans, [305437861]) is not None) is deck
+        assert stats["footpaths"] == int(not deck)
+
+    def test_a_footway_beside_a_road_bridge_still_rides_its_deck(self, transformer):
+        roads = _roads(transformer, "alongside", {1190026294: {"highway": "footway"}})
+        plans, stats = plan_bridges(roads, transformer)
+        host = _plan(plans, 158305034)
+        assert plan_for_road(plans, [1190026294]) is host and stats["footpaths"] == 0
+
+    def test_the_real_bridge_ways_are_all_met(self, transformer):
+        """Every real bridge way in the fixture windows is joined to its road."""
+        for window in FIXTURE["windows"]:
+            plans, stats = plan_bridges(_roads(transformer, window), transformer)
+            assert stats["ways"] and stats["unconnected"] == 0, window
 
     def test_a_cycleway_beside_a_road_bridge_shares_its_deck(self, transformer):
         plans, stats = plan_bridges(_roads(transformer, "alongside"), transformer)
@@ -542,7 +624,7 @@ class TestSeating:
         assert place_stats["max_end_step_m"] < 0.35
 
     @pytest.mark.parametrize("short_m", [3.0, 0.5])
-    @pytest.mark.parametrize("highway", ["secondary", "footway"])
+    @pytest.mark.parametrize("highway", ["secondary", "cycleway"])
     def test_the_deck_meets_its_approaches_on_a_steep_bank(self, transformer, short_m, highway):
         """Lillehammer: the water reaches the bank at the deck's end and the
         ground falls away into it. The bed fades out round water, so the
@@ -931,6 +1013,18 @@ class TestNoCulvertUnderADeck:
         # And the deck lies over that very spot.
         kept, dropped = drop_crossings_under(lost, plans)
         assert dropped == 1 and kept == []
+
+    def test_a_path_bridge_gets_neither_deck_nor_pipes(self, transformer):
+        """#601 (owner, 2026-12-17, "Ingen bro alls"): the stream window's
+        path, read as the path it is, gets no deck; nor a pipe chain, as it
+        is still a bridge way: it crosses the stream as the ground lies."""
+        water = _features(transformer, "stream", "water")
+        roads = _roads(transformer, "stream", {1190066185: {"highway": "path"}})
+        plans, stats = plan_bridges(roads, transformer)
+        assert stats["ways"] >= 1                                        # presence
+        assert plan_for_road(plans, [1190066185]) is None and stats["footpaths"] == 1
+        decked = find_stream_crossings(_roads(transformer, "stream"), water, transformer)
+        assert len(find_stream_crossings(roads, water, transformer)) == len(decked)
 
     def test_a_crossing_under_a_deck_is_dropped(self, transformer):
         plans, _ = plan_bridges(_roads(transformer, "river"), transformer)

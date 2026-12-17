@@ -98,6 +98,9 @@ LAND_COVER_GRASS: frozenset[str] = frozenset({
     "residential", "industrial", "commercial", "retail", "military",
     # Mown grass. The lawn surface (#428) is painted round houses only, not
     # from land use: a whole park or garden polygon is the base grass.
+    # #606: a golf course is the exception: what its mapped parts leave of
+    # it is painted lawn (config.sites.GOLF_COURSE_TYPE). Listed here so no
+    # grass patch reaches it.
     "park", "garden", "playground", "golf_course",
     "cemetery", "recreation_ground",
     # Rows of vines on grass; no vanilla vineyard surface.

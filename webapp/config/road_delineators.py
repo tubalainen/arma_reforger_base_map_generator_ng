@@ -83,6 +83,25 @@ DELINEATOR_PREFAB = DelineatorPrefab(
 # roads (*_link) get none for now: short and full of junctions.
 DELINEATOR_CLASSES: frozenset = frozenset({"motorway", "trunk", "primary"})
 
+# #603, owner 2026-12-17: "Alla Europavägar, riksvägar och länsvägar ska
+# få pinnar." On a map in one of these countries a road also gets posts by
+# its road number (OSM ``ref``), whatever its class: SE_59N_15E's road 204
+# (a primär länsväg) is ``secondary``, its T 562 ... T 728 (övriga
+# länsvägar) ``tertiary``. Swedish refs: ``E 18`` (Europaväg), ``1``-``99``
+# (riksväg), ``100``+ (primär länsväg), a county letter or two and a
+# number (``T 562``, ``AC 123``: övrig länsväg). Elsewhere the numbers mean
+# other things (a German ``K`` road is a district road, a Norwegian ``Fv``
+# a county road) and the class rule above stands alone.
+DELINEATOR_NUMBERED_COUNTRIES: frozenset = frozenset({"SE"})
+DELINEATOR_REF_PATTERN = r"^(?:E ?\d+|\d+|[A-Z]{1,2} ?\d+)$"
+# A numbered road of these classes gets none: a rest area or a lay-by
+# carries the road's ref (SE_59N_15E: a service way tagged E 18), a path
+# or a track never has edge posts. Slip roads (*_link) none, as above.
+DELINEATOR_NUMBERED_EXCLUDED: frozenset = frozenset({
+    "service", "track", "path", "footway", "cycleway", "bridleway", "steps",
+    "pedestrian", "living_street", "busway", "construction", "proposed",
+})
+
 # --- Where along the road --------------------------------------------------------
 
 # Vanilla's spacing, the same in a curve.
@@ -96,6 +115,9 @@ DELINEATOR_EDGE_OFFSET_M = 0.3
 # not count (``config.street_lights.LAMP_PATH_CLASSES``).
 DELINEATOR_JUNCTION_CLEAR_M = 4.5
 # Clear of a guard rail's line, a lamp, a power pole, a building's box.
+# Every guard rail: OSM's and those the generator lays along a dual
+# carriageway's outer edge (#467). Owner, #603: "Vi stuntar i pinnar när vi
+# har satt ut räcken": a rail carries its own reflectors, as on Everon.
 DELINEATOR_RAIL_CLEAR_M = 1.5
 DELINEATOR_LAMP_CLEAR_M = 3.0
 DELINEATOR_POLE_CLEAR_M = 2.0

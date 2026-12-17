@@ -129,7 +129,7 @@ SITE_GUIDE_VERIFICATION: dict[str, str] = {
     "dirt": "; so should clay courts and horse tracks",
     "sand": "; golf bunkers and beach-volleyball courts are sand too",
     "fell": "; so should a golf course's rough",
-    "lawn": "; golf fairways, greens and tees and grass sports pitches are lawn too, and their ground is level",
+    "lawn": "; golf fairways, greens and tees and grass sports pitches are lawn too, and their ground is level; the rest of a golf course, outside its woods and its rough, is lawn as well",
 }
 SITE_GUIDE_MASKS: dict[str, str] = {
     "asphalt": ", car parks, pedestrian squares, hard courts",
@@ -137,7 +137,7 @@ SITE_GUIDE_MASKS: dict[str, str] = {
     "dirt": ", clay courts",
     "sand": ", golf bunkers",
     "fell": ", golf rough",
-    "lawn": ", golf fairways, greens and tees, grass pitches",
+    "lawn": ", golf courses (fairways, greens, tees and the unmapped rest), grass pitches",
 }
 
 
@@ -1377,12 +1377,7 @@ generated maps (2 494 and 280 roads):
   spline in `import_manifest.json`); an asphalt road narrower than its
   prefab's 8 m carries its own width as `RoadWidth` on its generator and
   the same `Width` on its road (`road_width_m` in the manifest).
-- **Some roads log "There are N invalid segments on the road of …"** when
-  the map opens, the same lines an engine build logs: 523 of 2 494 roads on
-  a steep Norwegian town map, 61 of 280 on a French one, mostly where a road
-  turns tighter than its width. The editor marks such a place with red fans
-  at the road's bends. The road is still there.
-""" + self._red_fans_note() + """- **Not measured:** whether a road already in the layer follows the ground
+""" + self._road_spline_note() + """- **Not measured:** whether a road already in the layer follows the ground
   when you import the heightmap in the editor (Phase 2) after it is loaded.
   The heightmap the roads were written for is the one in this ZIP, so
   import it before you change anything else, and look along one road from
@@ -1409,30 +1404,31 @@ generated maps (2 494 and 280 roads):
   heightmap is already level under the roads (Step 5.1), so this is what you
   want; moving a spline by hand in the editor did reshape the ground under
   that one road.
-- **Some roads log "There are N invalid segments on the road of …"** while
-  they build: 752 of 2 496 roads on a steep Norwegian town map, 85 of 280 on
-  a French one, most of them service roads and footways when they were
-  built 8 m wide. With each narrow asphalt road at its own width, it is
-  523 roads on the Norwegian map and 61 on the French one. The editor marks such a place
-  with red fans at the road's bends. The road is still built. Every road
-  whose outline turns tighter than half its built width was among them;
-  that explains only some of them, and why the others log it is not known
-  yet.
-""" + self._red_fans_note()
+""" + self._road_spline_note()
 
-    @staticmethod
-    def _red_fans_note() -> str:
-        """#478: the red fans and quads are a Workbench drawing, never seen in
-        the game. Shared by both road paths so the two can never disagree."""
-        return """- **Red fans, quads and diamonds are drawn by Workbench only.** They also
-  show on runways and taxiways (a large red diamond on the runway, fans at
-  taxiway bends) and they stay on screen in Workbench **Play mode**, Game
-  Master included. They are not in the game: on a packed map loaded by the
-  game itself (Arma Reforger 1.9, Karlstad, 2026-12-14) the same roads
-  logged the same "invalid segments" lines and not one red shape was drawn
-  at the six places where the editor showed them. Leave them alone; adding
-  spline points to smooth them makes more of them, not fewer.
+    def _road_spline_note(self) -> str:
+        """#589: every road and runway-marking spline is written with its own
+        tangents, so the engine builds it without "invalid segments" (the red
+        fans Workbench draws). Shared by both road paths so they never disagree."""
+        check = self.metadata.get("road_spline_check") or {}
+        left = int(check.get("splines_expected_invalid") or 0)
+        splits = int(check.get("roads_split") or 0)
+        text = """- **Every road spline carries its own tangents** (`InTangent` and
+  `OutTangent` on each point, in the spline and in its road), fitted so that
+  no road bends tighter than three quarters of its built width. Without them the
+  engine rounds each point itself, overshoots where a short stretch meets a
+  long one, and logs "There are N invalid segments on the road of …" there,
+  with red fans at the bend in the editor. On Workbench 1.9.0.42 the 90 roads
+  of a test map that logged 745 such segments logged none once written this
+  way. `road_spline_check` in `import_manifest.json` counts the splines still
+  expected to log it: """ + ("none on this map." if not left else f"{left} on this map, listed there by name and position.") + """
 """
+        if splits:
+            text += f"""- **{splits} road(s) bend too sharply to round within their width** (a
+  hairpin or a right-angle corner on a short stretch); each is written as
+  two or more roads that meet at the bend.
+"""
+        return text
 
 
     # ------------------------------------------------------------------
@@ -1793,15 +1789,17 @@ not a generator.
 ### Step 5.1h: Edge posts (base game)
 
 `delineators.layer` holds **{block['posts']}** white edge posts (`PlasticVergePost_01`)
-along {stats.get('roads', 0)} motorway, trunk and primary way(s)
+along {stats.get('roads', 0)} motorway, trunk and primary way(s) and, on a Swedish map, every
+numbered road (Europaväg, riksväg, länsväg: {stats.get('by_number', 0)} way(s) by number alone)
 ({stats.get('lined_m', 0) / 1000:.1f} km; {classes or 'none'}). There is nothing to do: each is
 a plain base-game prop, not a generator.
 
 * The posts stand {DELINEATOR_EDGE_OFFSET_M:g} m outside the road's built edge,
-  {DELINEATOR_SPACING_M:g} m apart on the straight and closer in curves; a one-way
+  {DELINEATOR_SPACING_M:g} m apart, in curves too (as vanilla); a one-way
   carriageway gets its outer edge only.
 * None stands within {DELINEATOR_JUNCTION_CLEAR_M:g} m of a junction, on or beside a bridge
-  deck, in a tunnel or at its mouth, along a guard rail or by a lamp;
+  deck, in a tunnel or at its mouth, along a guard rail (also those laid along a dual
+  carriageway: a rail has its own reflectors) or by a lamp;
   {stats.get('skipped', 0)} had no room and were left out.
 """
 
@@ -2322,8 +2320,21 @@ with one of Bohemia's `PG_PowerLine_*` generators
             "railway (and its wires) under them; the approaches climb to them."
             if lifted else ""
         )
-        not_laid = sum(int(self.bridges.get(k) or 0) for k in ("off_terrain", "unseated", "too_curved"))
+        not_laid = sum(int(self.bridges.get(k) or 0) for k in ("off_terrain", "unseated", "too_curved", "unconnected", "footpaths"))
         skipped = f" {not_laid} bridge way(s) got no deck." if not_laid else ""
+        footpaths = int(self.bridges.get("footpaths") or 0)
+        unconnected = int(self.bridges.get("unconnected") or 0)
+        if footpaths:
+            skipped += (
+                f" {footpaths} of them are path, footway, steps or bridleway bridges: the base game has no"
+                " footbridge, and a road deck is far too big for a path, so the path"
+                " crosses as the ground lies."
+            )
+        if unconnected:
+            skipped += (
+                f" {unconnected} of them no road or path meets at either end (a lone"
+                " bridge in OSM)."
+            )
         cut_cells = int(self.bridges.get("ground_cut_cells") or 0)
         if cut_cells:
             skipped += (

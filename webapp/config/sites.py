@@ -78,6 +78,16 @@ GOLF_SURFACES: dict[str, str] = {
     "golf_bunker": "sand",
 }
 
+# #606: the golf course outline (``leisure=golf_course``) itself. Most
+# courses map few of their parts or none (Lanna Lodge, 58 ha, 18 holes: one
+# tee, fairway, green and bunker in OSM), and the rest was the base grass, a
+# meadow to the eye. The rest of the outline is mown lawn instead, where
+# nothing more specific is mapped: not over a mapped part (a tagged rough
+# stays the tall grass), a wood, water, a field or mapped land cover (a bog,
+# a heath). Trees and stones keep their own rules there, as before: the
+# outline is not a keep-clear site.
+GOLF_COURSE_TYPE = "golf_course"
+
 # ``surface=*`` of a car park, a pitch or a track -> the surface painted.
 # Grass in any form is the lawn; clay is dirt (the base game has no red
 # clay); a running track's tartan and a court's acrylic are asphalt (no

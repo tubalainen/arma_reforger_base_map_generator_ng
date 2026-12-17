@@ -362,6 +362,12 @@ def collect_config_references() -> dict[str, str | None]:
     for kind in (*shrub_lines.ROAD_SPECIES, *shrub_lines.POND_SPECIES):
         add(kind.path, kind.guid)
 
+    # #600: reeds and bank plants along the water of streams and rivers.
+    from config import river_banks
+
+    for kind in (*river_banks.RIVER_REED_SPECIES, *river_banks.RIVER_BANK_SPECIES):
+        add(kind.path, kind.guid)
+
     # Forest decoration, phase 1: dead wood and understory.
     from config import forest_decor
 

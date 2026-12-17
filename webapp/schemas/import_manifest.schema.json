@@ -291,6 +291,35 @@
         }
       }
     },
+    "road_spline_check": {
+      "description": "#589: the road and runway-decal splines (roads.layer, airfield.layer) the engine is expected to build with invalid segments, which Workbench marks with red fans: their curve bends tighter than 0.6 x the road's built width (the engine logs them below about half; the margin covers a rule that is not plan radius alone). The generator writes every spline with explicit tangents (SplinePointData) and opens up or splits too-tight bends, so splines_expected_invalid is 0 on a normal map. splines lists the ones left, with the place of their first tight segment (terrain-local metres). roads_split, splits, points_dropped and points_moved say how much the fit changed. splines_checked 0 alone: the check did not run.",
+      "type": "object",
+      "required": ["splines_checked"],
+      "properties": {
+        "splines_checked": { "type": "integer", "minimum": 0 },
+        "splines_expected_invalid": { "type": "integer", "minimum": 0 },
+        "segments_expected_invalid": { "type": "integer", "minimum": 0 },
+        "roads_split": { "type": "integer", "minimum": 0 },
+        "splits": { "type": "integer", "minimum": 0 },
+        "points_dropped": { "type": "integer", "minimum": 0 },
+        "points_moved": { "type": "integer", "minimum": 0 },
+        "splines": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["entity", "layer", "segments", "width_m", "x", "z"],
+            "properties": {
+              "entity": { "type": "string" },
+              "layer": { "type": "string" },
+              "segments": { "type": "integer", "minimum": 1 },
+              "width_m": { "type": "number" },
+              "x": { "type": "number" },
+              "z": { "type": "number" }
+            }
+          }
+        }
+      }
+    },
     "railways": {
       "description": "Railways (#355, step 1): the track bed and its ballast, no rails. detected is false on a map without rail, and then nothing else is present. On a map with rail: the ways and km on the terrain by OSM railway value and by kind (line, yard, bed), the bridges and tunnels left to the user, the level crossings, the ballast mask and material, the buildings not placed because OSM puts them on the track, and the bed's numbers (null when no bed was laid). Step 2: option rer_track when Rail Enfusion Redux track pieces were laid on the main lines; track holds their numbers and the chain, piece by piece (absent when track was off).",
       "type": "object",
@@ -752,7 +781,7 @@
       }
     },
     "road_delineators": {
-      "description": "White edge posts in delineators.layer (#590): the base-game PlasticVergePost_01 (SCR_DestructibleEntity, not RELATIVE_Y: coords Y is the ground's height), turned with angleY, in pairs 30 m apart just outside the built edge of the motorway, trunk and primary roads (a one-way carriageway its outer edge only), as Everon lines its main road. addon is null: no addon dependency. stats say how many roads were lined, their metres, the posts by road class, the posts left out for want of room (junctions, bridges, tunnels, guard rails, lamps), the motorroad=yes ways and the road numbers (ref). failed: planning raised and nothing was placed. detected is false when no post was placed.",
+      "description": "White edge posts in delineators.layer (#590): the base-game PlasticVergePost_01 (SCR_DestructibleEntity, not RELATIVE_Y: coords Y is the ground's height), turned with angleY, in pairs 30 m apart just outside the built edge of the motorway, trunk and primary roads and, on a Swedish map, every numbered road (#603: Europaväg, riksväg, länsväg, by OSM ref; a one-way carriageway its outer edge only; none along a guard rail, also those laid along a dual carriageway), as Everon lines its main road. addon is null: no addon dependency. stats say how many roads were lined, their metres, the posts by road class, the posts left out for want of room (junctions, bridges, tunnels, guard rails, lamps; skipped_by counts them by reason: terrain, keep_out, junction, spacing), the ways lined for their road number alone (by_number), the motorroad=yes ways and the road numbers (ref). failed: planning raised and nothing was placed. detected is false when no post was placed.",
       "type": "object",
       "required": ["detected"],
       "additionalProperties": false,
