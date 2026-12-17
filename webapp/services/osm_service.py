@@ -52,6 +52,7 @@ from config.sites import (
     GOLF_AREA_TYPES as _GOLF_AREA_TYPES,
     GOLF_CARTPATH, GOLF_CARTPATH_HIGHWAY, GOLF_CARTPATH_SURFACE,
     GOLF_WATER_VALUES, PARKING_NOT_ON_GROUND, SITE_LANDUSE_VALUES, SITE_LEISURE_VALUES,
+    PEDESTRIAN_AREA_HIGHWAY, PEDESTRIAN_AREA_TYPE,
 )
 from config.military import MILITARY_LANDUSE, MILITARY_POINT_VALUES
 from config.buildings import SHOP_GROUP_FROM_AMENITY, shop_group_of
@@ -309,6 +310,9 @@ CATEGORY_SELECTORS: dict[str, list[str]] = {
         'relation["amenity"="grave_yard"];',
         f'way["amenity"="parking"]["parking"!~"^({_PARKING_NOT_ON_GROUND})$"];',
         f'relation["amenity"="parking"]["parking"!~"^({_PARKING_NOT_ON_GROUND})$"];',
+        # #584: pedestrian squares, paved; their streets are roads.
+        f'way["highway"="{PEDESTRIAN_AREA_HIGHWAY}"]["area"="yes"];',
+        f'relation["highway"="{PEDESTRIAN_AREA_HIGHWAY}"]["type"="multipolygon"];',
     ],
     # Military areas (plan 5 C): the bases (services.military fences them,
     # gates them and turns their buildings military), and bunkers and
@@ -372,6 +376,17 @@ _GOLF_AREA_SET = set(_GOLF_AREA_VALUES.split("|"))
 _SITE_LEISURE_SET = set(SITE_LEISURE_VALUES)
 _SITE_LANDUSE_SET = set(SITE_LANDUSE_VALUES)
 _PARKING_NOT_ON_GROUND_SET = set(PARKING_NOT_ON_GROUND)
+
+
+def _is_pedestrian_area(elem_type: str, tags: dict) -> bool:
+    """A pedestrian square (#584): ``highway=pedestrian`` as a way with
+    ``area=yes`` or a multipolygon relation. What the ``sites`` selectors
+    for it fetch; never a road (``is_road_way``)."""
+    if tags.get("highway", "") != PEDESTRIAN_AREA_HIGHWAY:
+        return False
+    if elem_type == "way":
+        return tags.get("area", "") == "yes"
+    return elem_type == "relation" and tags.get("type", "") == "multipolygon"
 
 
 def _is_ground_parking(tags: dict) -> bool:
@@ -496,6 +511,8 @@ def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
         if golf in _GOLF_AREA_SET:
             return True
         if elem_type == "way" and golf == GOLF_CARTPATH and "highway" not in tags:
+            return True
+        if _is_pedestrian_area(elem_type, tags):
             return True
         return (
             tags.get("leisure", "") in _SITE_LEISURE_SET
@@ -1554,6 +1571,8 @@ def _area_type(tags: dict, category: str) -> str:
         amenity = tags.get("amenity", "")
         if amenity == "grave_yard" or (amenity == "parking" and _is_ground_parking(tags)):
             return _SITE_AMENITY_TYPES[amenity]
+        if tags.get("highway", "") == PEDESTRIAN_AREA_HIGHWAY:
+            return PEDESTRIAN_AREA_TYPE
     return (
         tags.get("landuse", "")
         or tags.get("natural", "")

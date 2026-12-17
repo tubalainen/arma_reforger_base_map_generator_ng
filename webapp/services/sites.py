@@ -19,6 +19,8 @@ from typing import Optional
 from config.sites import (
     GOLF_SURFACES,
     PARKING_DEFAULT_SURFACE,
+    PEDESTRIAN_AREA_DEFAULT_SURFACE,
+    PEDESTRIAN_AREA_TYPE,
     PITCH_DEFAULT_SURFACE,
     PITCH_SPORT_SURFACES,
     SITE_PAINT_PRIORITY,
@@ -164,6 +166,8 @@ def site_surface(props: dict) -> Optional[str]:
     sports = [s.strip().lower() for s in (props.get("sport") or "").split(";") if s.strip()]
     if kind == "parking":
         return PARKING_DEFAULT_SURFACE
+    if kind == PEDESTRIAN_AREA_TYPE:
+        return PEDESTRIAN_AREA_DEFAULT_SURFACE
     if kind == "track":
         for sport in sports:
             if sport in TRACK_SPORT_SURFACES:

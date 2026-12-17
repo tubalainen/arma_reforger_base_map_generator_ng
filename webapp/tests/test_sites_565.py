@@ -104,10 +104,16 @@ class TestSitesSelectors:
         for selector in CATEGORY_SELECTORS["sites"]:
             elem_type, filters = _parse(selector)
             positive = [(k, v) for neg, k, op, v in filters if op in ("=", "~")]
-            assert len(positive) == 1, selector
+            # #584: a second positive filter is a single fixed value
+            # (`["area"="yes"]`, `["type"="multipolygon"]`).
+            assert len(positive) == 1 or all(len(v) == 1 for _, v in positive[1:]), selector
             key, values = positive[0]
+            extra = {k: v[0] for k, v in positive[1:]}
             for value in values:
-                assert _matches_category("sites", elem_type, {key: value}), (selector, value)
+                assert _matches_category("sites", elem_type, {key: value, **extra}), (selector, value)
+                if extra:
+                    # ... and each of them is needed.
+                    assert not _matches_category("sites", elem_type, {key: value}), (selector, value)
                 checked += 1
         assert checked >= 15
 

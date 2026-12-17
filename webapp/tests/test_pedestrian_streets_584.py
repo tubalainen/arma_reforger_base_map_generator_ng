@@ -165,3 +165,37 @@ class TestTheBridgeGetsADeck:
         assert plan is not None
         assert not plan.wide and plan.built_width_m == 6.0
         assert plan.length_m == pytest.approx(56.0, abs=3.0)
+
+
+SQUARE_RELATION = {"type": "relation", "id": 3862776,
+                   "tags": {"highway": "pedestrian", "type": "multipolygon", "name": "Norrmalmstorg",
+                            "surface": "paving_stones"},
+                   "members": [{"type": "way", "ref": 9, "role": "outer",
+                                "geometry": [{"lon": lon, "lat": lat} for lon, lat in _SQUARE_RING]}]}
+
+
+class TestTheSquaresArePaved:
+    def test_the_sites_query_asks_for_them(self):
+        query = build_overpass_query(BBOX, ["sites"])
+        assert 'way["highway"="pedestrian"]["area"="yes"];' in query
+        assert 'relation["highway"="pedestrian"]["type"="multipolygon"];' in query
+
+    def test_the_classifier_mirrors_it(self):
+        ways = [RIKSBRON, SQUARE, SQUARE_ON_A_BRIDGE, LOOP_STREET, SQUARE_RELATION,
+                {"type": "relation", "id": 5, "tags": {"highway": "pedestrian", "type": "route"}}]
+        buckets = split_elements_by_category(ways, ["roads", "sites"])
+        assert [e["id"] for e in buckets["sites"]] == [4250002, 1275345661, 3862776]
+        assert [e["id"] for e in buckets["roads"]] == [141844586, 4250003]
+
+    def test_a_square_is_a_site_area_painted_by_its_surface(self):
+        from services.osm_service import _process_site_elements
+        from services.sites import site_surface
+
+        gravel = _way(8, _SQUARE_RING, highway="pedestrian", area="yes", surface="fine_gravel")
+        untagged = _way(6, _SQUARE_RING, highway="pedestrian", area="yes")
+        features = _process_site_elements([SQUARE, untagged, gravel, SQUARE_RELATION])
+        assert [f["properties"]["site"] for f in features] == ["area"] * 4
+        assert {f["properties"]["type"] for f in features} == {"pedestrian_area"}
+        assert [site_surface(f["properties"]) for f in features] == [
+            "asphalt", "asphalt", "gravel", "asphalt"]
+        assert all(f["geometry"]["type"] in ("Polygon", "MultiPolygon") for f in features)
