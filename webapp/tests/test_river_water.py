@@ -301,10 +301,10 @@ class TestWaterLayer:
         assert out.count("SplineOffsetUp 0\n") == 2
         guids = re.findall(r'GUID "([0-9A-F]{16})"', out)
         assert len(guids) == 2 and len(set(guids)) == 2
-        # Written at the water surface: the spline's origin is the first
-        # point, its other points relative to it.
-        assert "coords 1000.000 30.000 2000.000" in out
-        assert "Position 0.000 -1.000 -1000.000" in out
+        # Written at the water surface, mouth first (#599): the spline's
+        # origin is the stretch's last point, its other points relative to it.
+        assert "coords 1000.000 29.000 1000.000" in out
+        assert "Position 0.000 1.000 1000.000" in out
         assert gen.rivers_block()["with_water"] == 2
         assert gen.generator_children["RiverEntity"] == 2
 
@@ -324,6 +324,57 @@ class TestWaterLayer:
         assert "RiverEntity :" not in out
         assert out.count("SplineShapeEntity River_") == 3
         assert _gen(WATER).rivers_block()["planned"] is False
+
+
+def _river_splines(layer):
+    """(coords, [(x, y, z) relative], [FixedWidth]) of every spline with a
+    RiverEntity child, in the order the layer writes its points."""
+    out = []
+    for m in re.finditer(r"SplineShapeEntity \S+ \{[^\n]*\n(.*?)\n\}", layer, re.S):
+        body = m.group(1)
+        if "RiverEntity :" not in body:
+            continue
+        c = tuple(map(float, re.search(r"coords (\S+) (\S+) (\S+)", body).groups()))
+        pts = [tuple(map(float, p)) for p in re.findall(r"Position (\S+) (\S+) (\S+)", body)]
+        widths = [float(w) for w in re.findall(r"FixedWidth (\S+)", body)]
+        out.append((c, pts, widths))
+    return out
+
+
+class TestFlowDirection:
+    """#599: a RiverEntity's water flows from the spline's last point to its
+    first (Workbench-saved GRAD Zuhak and GITFur set ReverseFlow 1 on every
+    spline drawn source first, and leave the default on those drawn mouth
+    first). The stretches run downstream, so the layer writes them mouth
+    first: the water flows from the source to the mouth."""
+
+    STRETCH = RiverStretch(
+        "river", "Bergsan", 20.0,
+        [(0.0, 40.0, 0.0), (0.0, 38.0, 50.0), (0.0, 35.0, 100.0), (0.0, 34.0, 150.0)],
+        widths=[10.0, 20.0, 30.0, 40.0],
+    )
+
+    def test_the_spline_starts_at_the_mouth(self):
+        layer = _gen(river_stretches=[self.STRETCH])._generate_water_layer()
+        splines = _river_splines(layer)
+        assert len(splines) == 1
+        coords, pts, widths = splines[0]
+        # The origin is the stretch's lowest end, the mouth.
+        assert coords == (0.0, 34.0, 150.0)
+        assert pts[0] == (0.0, 0.0, 0.0)
+        # Every later point is no lower: the spline climbs to the source.
+        ys = [coords[1] + p[1] for p in pts]
+        assert ys == sorted(ys) and ys[-1] == 40.0
+        assert coords[2] + pts[-1][2] == 0.0
+        # The widths follow their points.
+        assert widths == [40.0, 30.0, 20.0, 10.0]
+        # No ReverseFlow: the default already runs last point to first.
+        assert "ReverseFlow" not in layer
+
+    def test_the_stretch_itself_stays_in_downstream_order(self):
+        _gen(river_stretches=[self.STRETCH])._generate_water_layer()
+        assert self.STRETCH.points[0] == (0.0, 40.0, 0.0)
+        assert self.STRETCH.widths[0] == 10.0
 
 
 def _area_level(value_box, shape=(2049, 2049)):
