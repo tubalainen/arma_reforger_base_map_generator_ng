@@ -1793,13 +1793,14 @@ not a generator.
 ### Step 5.1h: Edge posts (base game)
 
 `delineators.layer` holds **{block['posts']}** white edge posts (`PlasticVergePost_01`)
-along {stats.get('roads', 0)} motorway, trunk and primary way(s)
+along {stats.get('roads', 0)} motorway, trunk, primary and secondary way(s)
 ({stats.get('lined_m', 0) / 1000:.1f} km; {classes or 'none'}). There is nothing to do: each is
 a plain base-game prop, not a generator.
 
 * The posts stand {DELINEATOR_EDGE_OFFSET_M:g} m outside the road's built edge,
   {DELINEATOR_SPACING_M:g} m apart on the straight and closer in curves; a one-way
-  carriageway gets its outer edge only.
+  carriageway gets its outer edge only, behind the guard rail where the
+  generator laid one ({stats.get('behind_rail', 0)} post(s)).
 * None stands within {DELINEATOR_JUNCTION_CLEAR_M:g} m of a junction, on or beside a bridge
   deck, in a tunnel or at its mouth, along a guard rail or by a lamp;
   {stats.get('skipped', 0)} had no room and were left out.
