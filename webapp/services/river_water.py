@@ -53,6 +53,7 @@ from config.rivers import (
     RIVER_MAX_POINT_SPACING_M,
     RIVER_MAX_SPLINE_POINTS,
     RIVER_MIN_POINT_SPACING_M,
+    RIVER_AREA_SEGMENT_RATIO,
     RIVER_MIN_DEPTH_M,
     RIVER_MIN_STRETCH_M,
     RIVER_SIMPLIFY_HEIGHT_WEIGHT,
@@ -229,7 +230,10 @@ def _unfold_indices(xz: np.ndarray, widths: np.ndarray, idx: list[int]) -> list[
     h * tan(turn / 2) of a segment (h half the width) exceed its length.
     Workbench reports a fold as "Degenerated triangles detected" in the
     river mesh: on Munich's Isar (importer E2E, 2026-12-17) at 6 points,
-    each a bend tighter than half the width or a 170 deg double-back."""
+    each a bend tighter than half the width or a 170 deg double-back.
+    Then, while a segment is ``RIVER_AREA_SEGMENT_RATIO`` times longer than
+    its neighbour, the short one's far end goes (the smoothed spline swings
+    wide beside a long segment: the one report left after the first pass)."""
     keep = list(idx)
     while len(keep) > 2:
         pts = xz[keep]
@@ -244,9 +248,20 @@ def _unfold_indices(xz: np.ndarray, widths: np.ndarray, idx: list[int]) -> list[
         bad[:-1] |= fold
         bad[1:] |= fold
         bad[0] = bad[-1] = False
-        if not bad.any():
+        if bad.any():
+            del keep[int(np.argmax(np.where(bad, turn, -1.0)))]
+            continue
+        drop = None
+        for k in range(len(seg_len) - 1):
+            if k > 0 and seg_len[k + 1] > RIVER_AREA_SEGMENT_RATIO * seg_len[k]:
+                drop = k          # segment k is short: drop its end away from k + 1
+                break
+            if k + 2 < len(keep) - 1 and seg_len[k] > RIVER_AREA_SEGMENT_RATIO * seg_len[k + 1]:
+                drop = k + 2      # segment k + 1 is short: drop its end away from k
+                break
+        if drop is None:
             break
-        del keep[int(np.argmax(np.where(bad, turn, -1.0)))]
+        del keep[drop]
     return keep
 
 

@@ -763,3 +763,16 @@ class TestWideWaterDoesNotFold:
         idx, kept, w = self._line(xz, 60.0)
         assert _folds(kept, w)[0] == 0
         assert len(idx) >= len(before)
+
+    def test_the_pass_evens_out_a_long_segment_beside_short_ones(self):
+        from services.river_water import _unfold_indices
+
+        # straight, wide, points 3 m apart with one 17 m gap: no fold, but the
+        # 3 m segments beside the gap must go until no pair is over 3 to 1.
+        x = np.concatenate((np.arange(0.0, 31.0, 3.0), np.arange(47.0, 90.0, 3.0)))
+        xz = np.column_stack((x, 0.02 * x))
+        keep = _unfold_indices(xz, np.full(len(xz), 30.0), list(range(len(xz))))
+        seg = np.diff(x[keep])
+        ratio = np.maximum(seg[1:-2], seg[2:-1]) / np.minimum(seg[1:-2], seg[2:-1])
+        assert keep[0] == 0 and keep[-1] == len(xz) - 1
+        assert ratio.max() <= 3.0 + 1e-9

@@ -87,6 +87,14 @@ RIVER_AREA_MIN_LEVEL_COVERAGE = 0.5
 # the level's steps are eased into slopes too, river_water._ease_steps).
 RIVER_MIN_POINT_SPACING_M = 3.0
 
+# A river spread across its area (per-point widths) keeps no segment more
+# than this many times as long as its neighbour. Workbench smooths the spline,
+# and a short segment beside a long one swings the curve wide enough to fold
+# the water's edge. Isar E2E, 2026-12-17: dropping points at tight bends left
+# a 16.8 m segment beside a 3.3 m one, and Workbench reported degenerate
+# triangles there. Segments 2.5 times their neighbour were drawn cleanly.
+RIVER_AREA_SEGMENT_RATIO = 3.0
+
 # Step 2 (#569): a river drawn as an area that slopes. Its floor is carved
 # across the whole area (``_carve_flowing_areas``: a bowl below the level of
 # the nearest centre-line sample, at that level on the shore), so the water
