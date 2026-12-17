@@ -220,14 +220,15 @@ class TestMetadata:
 
     def test_the_job_carries_them_to_the_metadata(self):
         # The orchestrator hands the job's count to build_metadata; a full
-        # generation is too heavy for a unit test (the real run in PR #570's
+        # generation is too heavy for a unit test (the real run in the PR's
         # body checks the file itself), so the wiring is read from the source.
         import inspect
 
         from services import map_generator
 
-        src = inspect.getsource(map_generator.run_generation)
-        assert 'unlisted_bridges=getattr(job, "unlisted_bridges", None)' in src
+        src = inspect.getsource(map_generator)
+        assert src.count("metadata = build_metadata(") == 1
+        assert src.count('unlisted_bridges=getattr(job, "unlisted_bridges", None),') == 1
         assert "self.unlisted_bridges: Optional[dict] = None" in inspect.getsource(
             map_generator.MapGenerationJob.__init__)
 
