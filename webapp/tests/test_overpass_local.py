@@ -10,6 +10,7 @@ absence never breaks a generation.
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 
@@ -164,8 +165,13 @@ class TestStatus:
 
         class FakeResponse:
             status_code, _payload = responder
+            @property
+            def text(self):
+                return self._payload if isinstance(self._payload, str) else json.dumps(self._payload)
             def json(self):
-                return self._payload
+                return json.loads(self.text)
+
+        sent = self.sent = []
 
         class FakeClient:
             async def __aenter__(self):
@@ -173,6 +179,7 @@ class TestStatus:
             async def __aexit__(self, *a):
                 return False
             async def post(self, *a, **k):
+                sent.append(k.get("data", {}).get("data"))
                 if isinstance(responder, Exception):
                     raise responder
                 return FakeResponse()
@@ -228,6 +235,38 @@ class TestStatus:
             monkeypatch, (503, {}), marker=None, tmp_path=tmp_path
         )
         assert status["state"] == "importing"
+
+    def test_probe_query_differs_on_every_call(self, monkeypatch, tmp_path):
+        # Overpass rejects a query identical to one it thinks is still running
+        # from the same IP (duplicate_query). A fixed probe made a healthy
+        # sidecar look like it was importing.
+        now = "2026-12-17T16:21:41Z"
+        queries = []
+        for _ in range(5):
+            self._status(
+                monkeypatch,
+                (200, {"osm3s": {"timestamp_osm_base": now}, "elements": []}),
+                marker="europe/sweden", tmp_path=tmp_path,
+            )
+            queries += self.sent
+        assert len(queries) == 5
+        assert len(set(queries)) == 5
+        assert all(q.startswith("[out:json]") for q in queries)
+
+    def test_overpass_error_page_is_named_not_called_importing(self, monkeypatch, tmp_path):
+        page = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n<html><body>\n'
+            '<p><strong style="color:#FF0000">Error</strong>: runtime error: open64: '
+            '0 Success /osm3s_osm_base Dispatcher_Client::request_read_and_idx::'
+            'duplicate_query </p>\n</body></html>'
+        )
+        status = self._status(
+            monkeypatch, (200, page), marker="europe/sweden", tmp_path=tmp_path
+        )
+        assert status["state"] == "importing"  # still not usable this time
+        assert "duplicate_query" in status["message"]
+        assert "importing the" not in status["message"]
+        assert "JSONDecodeError" not in status["message"]
 
     def test_missing_marker_does_not_claim_a_mismatch(self, monkeypatch, tmp_path):
         from datetime import datetime, timezone
