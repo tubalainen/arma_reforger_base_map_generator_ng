@@ -463,13 +463,22 @@ def pipeline(tmp_path_factory, transformer):
     out = {}
     # #628: the same road as a path, which fords the stream.
     path = _collection(_main(transformer, highway="path"))
-    for name, water, roads in (
-        ("bare", None, roads),
-        ("water", _collection(_water(transformer), river(RIVER_Z)), roads),
-        ("ford", _collection(_water(transformer)), path),
+    # #621: farmland on both sides of the stream east of the path (WGS84,
+    # as the land use reaches the step).
+    ring = [list(transformer.local_to_wgs84(x, z)) for x, z in (
+        (X + 60.0, Z - 120.0), (X + 320.0, Z - 120.0), (X + 320.0, Z + 120.0),
+        (X + 60.0, Z + 120.0), (X + 60.0, Z - 120.0))]
+    farmland = _collection({
+        "type": "Feature", "properties": {"type": "farmland"},
+        "geometry": {"type": "Polygon", "coordinates": [ring]},
+    })
+    for name, water, roads, land_use in (
+        ("bare", None, roads, None),
+        ("water", _collection(_water(transformer), river(RIVER_Z)), roads, None),
+        ("ford", _collection(_water(transformer)), path, farmland),
     ):
         out[name] = step_generate_heightmap(
-            dem_bytes=dem, osm_data={"roads": roads, "water": water, "land_use": None},
+            dem_bytes=dem, osm_data={"roads": roads, "water": water, "land_use": land_use},
             target_size=N, target_resolution=SIZE[0] / (N - 1),
             output_dir=tmp_path_factory.mktemp(name), transformer=transformer,
             road_flatten=True,
@@ -718,6 +727,19 @@ class TestTheWaterEndsAtThePipesMouths:
         road_g = pipeline["water"]["_elevation_array"]
         assert (sample_surface_local(road_g, xs, np.full_like(xs, Z), SIZE)
                 - sample_surface_local(g, xs, np.full_like(xs, Z), SIZE)).max() > 0.5
+
+    def test_on_the_pipeline_a_field_watercourse_is_told(self, pipeline):
+        """#621: the fields reach the step in WGS84 and the carve's raster
+        is the terrain's: between the fields the stream is the dug
+        watercourse, outside them it is not."""
+        result = pipeline["ford"]
+        (prof,) = [p for p in result["_river_profiles"] if p["water_type"] == "stream"]
+        g = result["_elevation_array"]
+        x = prof["px"][:, 0] * SIZE[0] / (g.shape[1] - 1)
+        field = prof["field"]
+        assert field[(x > X + 100.0) & (x < X + 280.0)].all()
+        assert not field[(x < X + 40.0) | (x > X + 340.0)].any()
+        assert not any(p["field"].any() for p in pipeline["water"]["_river_profiles"])
 
     def test_on_the_pipeline_the_water_ends_at_the_mouths(self, pipeline, transformer):
         from services.culverts import stream_chain_ends

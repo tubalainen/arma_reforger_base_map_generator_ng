@@ -448,7 +448,7 @@ def _generate(tmp_path, *, forest=None, obstacles=True, elevation="plane",
               water=None, water_bed_mask=None, road=None, ditch_mask=None,
               trees=None, land_use=None, fields=None, gardens=False,
               shrub_lines=False, field_ditch_lines=None, field_ditch_mask=None,
-              forest_decor=False):
+              forest_decor=False, river_stretches=None):
     """Run the whole project generation and return (generator, layers).
     The houses' gardens (#466) and the shrub lines (#480) are left out unless
     ``gardens`` / ``shrub_lines``: these tests count the forest's own trees;
@@ -481,6 +481,7 @@ def _generate(tmp_path, *, forest=None, obstacles=True, elevation="plane",
         field_ditch_lines=field_ditch_lines,
         field_ditch_mask=field_ditch_mask,
         forest_decor=forest_decor,
+        river_stretches=river_stretches,
     )
     if plant is not None:
         gen.plant_trees = plant

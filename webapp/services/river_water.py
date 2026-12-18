@@ -66,6 +66,7 @@ from config.rivers import (
     RIVER_SPILL_TOLERANCE_M,
     RIVER_STANDING_WATER_CLEAR_M,
     RIVER_SURFACE_BELOW_LEVEL_M,
+    FIELD_STREAM_MAX_HALF_WIDTH_M,
     STREAM_BANK_STEP_M,
     STREAM_END_SINK_M,
     STREAM_END_TAPER_M,
@@ -109,6 +110,9 @@ class RiverStretch:
     width_m: float
     points: list[tuple[float, float, float]] = field(default_factory=list)
     widths: Optional[list[float]] = None
+    # #621: per point, whether the stream is a dug watercourse between
+    # fields there (None: nowhere).
+    in_field: Optional[list[bool]] = None
 
     @property
     def length_m(self) -> float:
@@ -900,6 +904,13 @@ def plan_river_water(
             ~in_area & ~dry_standing & ~dry_joins
             if water_type in STREAM_WIDTH_TYPES else np.zeros(n, dtype=bool)
         )
+        # #621: a dug watercourse between fields (the carve's ``field``).
+        field_flag = prof.get("field")
+        in_field = (
+            in_chan & np.asarray(field_flag, dtype=bool)
+            if field_flag is not None and np.shape(field_flag) == (n,)
+            else np.zeros(n, dtype=bool)
+        )
         if in_area.any() or in_chan.any():
             tx0 = np.gradient(x)
             tz0 = np.gradient(z)
@@ -957,6 +968,7 @@ def plan_river_water(
                         (dp[a:b] - dn[a:b]) / 2.0, seg_len[a:b], RIVER_AREA_SHIFT_RATE,
                     )
             half = np.minimum(dp - shift, dn + shift)
+            half = np.where(in_field, np.minimum(half, FIELD_STREAM_MAX_HALF_WIDTH_M), half)
             widths[in_area] = np.minimum(
                 np.maximum(width, 2.0 * (half[in_area] + RIVER_AREA_EDGE_OVERLAP_M)),
                 RIVER_AREA_MAX_WIDTH_M,
@@ -1169,8 +1181,14 @@ def plan_river_water(
                     width_m=float(np.median(pw)) if pw else width,
                     points=pts,
                     widths=pw,
+                    in_field=(
+                        [bool(in_field[a + i]) for i in piece]
+                        if in_field[a:b].any() else None
+                    ),
                 ))
             stats["wet_km"] += length / 1000.0
+            stats["field_stream_km"] = stats.get("field_stream_km", 0.0) + float(
+                seg_len[a:b][in_field[a:b]].sum()) / 1000.0
             line_wet = True
         if line_wet:
             stats["lines_wet"] += 1

@@ -97,6 +97,43 @@ STREAM_END_SINK_M = 0.1
 # point.
 STREAM_SOURCE_DEPTH_SHARE = 0.25
 
+# --- #620 (owner, 2026-12-18): a stream's bed and banks are not ruled lines.
+# The bed's depth varies by this much in all (half of it either way about
+# STREAM_DEPTH_M, so the water stays 0.6-0.8 m deep at the median), in
+# pools and shallows a few metres long.
+STREAM_BED_NOISE_M = 0.2
+STREAM_BED_NOISE_WAVE_M = 8.0
+# The bank's ramp is this share longer or shorter along the stream.
+STREAM_BANK_NOISE_SHARE = 0.3
+STREAM_BANK_NOISE_WAVE_M = 14.0
+# The slight meander (at most 0.4 m): the deep side of the channel wanders
+# from one bank to the other. The cell beside the line's is cut to half the
+# depth; this share more on one side and less on the other moves the
+# water's edge about 0.2 m on each side on a 2 m grid, and the middle of
+# the water with it. (The line's own cells cannot move 0.4 m on that grid.)
+STREAM_MEANDER_SHARE = 0.4
+STREAM_MEANDER_WAVE_M = 30.0
+
+# --- #621 (owner, 2026-12-18: the dug watercourses between fields hold
+# water, narrower and shallower than a forest stream, with more stones on
+# their banks). A stream is a field watercourse where it has no name, runs
+# straight (chord over path, FIELD_STREAM_WINDOW_M to each side) and has a
+# crop field on both sides (at one of FIELD_STREAM_PROBES_M from the line),
+# for FIELD_STREAM_MIN_RUN_M or more. There its channel is one cell wide and
+# FIELD_STREAM_DEPTH_M deep, and its water at most
+# 2 x FIELD_STREAM_MAX_HALF_WIDTH_M wide: about 0.5 m of water 4 m wide on
+# SE_59N_15E's 2 m grid (0.6 m gave 0.33 m, the bed showing through as on
+# #628; a channel one cell wide is read between two cells where the line
+# runs between them). The depth changes over FIELD_STREAM_RAMP_M where a
+# stream runs from forest into a field.
+FIELD_STREAM_DEPTH_M = 0.9
+FIELD_STREAM_PROBES_M = (8.0, 14.0)
+FIELD_STREAM_STRAIGHT = 0.98
+FIELD_STREAM_WINDOW_M = 40.0
+FIELD_STREAM_MIN_RUN_M = 80.0
+FIELD_STREAM_MAX_HALF_WIDTH_M = 2.0
+FIELD_STREAM_RAMP_M = 10.0
+
 # #628 (owner, 2026-12-18: a fall of 2.5-5 m in a stream has water over
 # it): where the water surface drops more than this from one carved sample
 # to the next, the depth is read over the lowest ground across the channel

@@ -19,7 +19,14 @@ from services.heightmap_generator import (
     flatten_water_in_heightmap,
 )
 
-from config.rivers import STREAM_DEPTH_M, STREAM_SOURCE_TAPER_M  # noqa: E402
+from config.rivers import (  # noqa: E402
+    FIELD_STREAM_DEPTH_M,
+    FIELD_STREAM_MIN_RUN_M,
+    STREAM_BED_NOISE_M,
+    STREAM_DEPTH_M,
+    STREAM_MEANDER_SHARE,
+    STREAM_SOURCE_TAPER_M,
+)
 
 CELL = 2.0
 N = 200                                    # 400 m x 400 m
@@ -374,7 +381,9 @@ class TestTheChannelIsCutBelowTheWater:
             FLOW_EASE_MAX_DROP_M, abs=1e-6,
         )
         row, col = _px(STREAM_X, LIP_Y + 10.0)
-        assert terrain[row, col] - out[row, col] <= FLOW_EASE_MAX_DROP_M + STREAM_DEPTH_M + 1e-6
+        assert terrain[row, col] - out[row, col] <= (
+            FLOW_EASE_MAX_DROP_M + STREAM_DEPTH_M + STREAM_BED_NOISE_M / 2.0 + 1e-6
+        )
 
     def test_a_ditch_is_not_eased(self):
         ditch = _line("ditch", [[STREAM_X, TREAD_TOP_Y], [STREAM_X, 100.0]])
@@ -690,8 +699,10 @@ class TestAStreamsChannel:
         assert prof["source"]
         grown = depth[self.GROWN:-self.GROWN]
         assert len(grown) > 50
-        assert np.median(grown) == pytest.approx(STREAM_DEPTH_M, abs=0.05)
-        assert grown.min() > STREAM_DEPTH_M - 0.2
+        # Its pools and shallows (#620) are half STREAM_BED_NOISE_M either way.
+        assert np.median(grown) == pytest.approx(STREAM_DEPTH_M, abs=STREAM_BED_NOISE_M / 2.0 + 0.05)
+        assert grown.min() > STREAM_DEPTH_M - STREAM_BED_NOISE_M / 2.0 - 0.2
+        assert np.ptp(grown) > 0.05
 
     def test_a_source_grows_to_its_depth(self):
         _, depth = self._depth(STREAM)
@@ -717,3 +728,142 @@ class TestAStreamsChannel:
     def test_a_ditch_is_cut_as_before(self):
         _, depth = self._depth(_line("ditch", [[STREAM_X, 380.0], [STREAM_X, RIVER_Y]]))
         assert np.median(depth) < 0.75 * STREAM_DEPTH_M
+
+
+def _field_rows(y0: float, y1: float, x0: float = 0.0, x1: float = N * CELL) -> np.ndarray:
+    """A crop field's cells: north ``y0``..``y1``, east ``x0``..``x1``."""
+    rows = np.arange(N)[:, None]
+    cols = np.arange(N)[None, :]
+    north = (N - 0.5 - rows) * CELL
+    east = (cols + 0.5) * CELL
+    return (north >= y0) & (north <= y1) & (east >= x0) & (east <= x1)
+
+
+class TestAFieldWatercourseIsTold:
+    """#621: a stream is a dug watercourse between fields where it has no
+    name, runs straight and has a crop field on both sides, for 80 m."""
+
+    PTS = np.column_stack((np.full(300, STREAM_X / CELL - 0.5), 20.0 + 0.5 * np.arange(300)))
+    NONE = np.zeros(300, dtype=bool)
+
+    def _told(self, mask, pts=None, named=None):
+        from services.heightmap_generator import field_stream_samples
+
+        return field_stream_samples(
+            self.PTS if pts is None else pts, mask, self.NONE if named is None else named, CELL,
+        )
+
+    def test_between_two_fields(self):
+        told = self._told(_field_rows(100.0, 300.0))
+        assert 150 < told.sum() < 220                    # 200 m of the 300 m line
+        assert not told[:20].any() and not told[-20:].any()
+
+    def test_not_with_a_field_on_one_side_only(self):
+        assert not self._told(_field_rows(100.0, 300.0, x1=STREAM_X - 2.0)).any()
+
+    def test_not_a_named_stream(self):
+        assert not self._told(_field_rows(100.0, 300.0), named=~self.NONE).any()
+
+    def test_not_a_stream_that_winds(self):
+        pts = self.PTS.copy()
+        pts[:, 0] += 4.0 * np.sin(np.arange(300) / 8.0)     # 8 m to each side every 50 m
+        assert not self._told(_field_rows(0.0, 400.0), pts=pts).any()
+
+    def test_not_a_short_stretch(self):
+        short = FIELD_STREAM_MIN_RUN_M - 20.0
+        assert not self._told(_field_rows(100.0, 100.0 + short)).any()
+
+    def test_without_fields(self):
+        assert not self._told(None).any()
+        assert not self._told(np.zeros((N, N), dtype=bool)).any()
+
+
+class TestAFieldWatercoursesChannel:
+    """#621: there the channel is one cell wide and FIELD_STREAM_DEPTH_M
+    deep; the level, the sources and the rest of the stream are as without
+    fields, and the depth has no step where the field begins."""
+
+    @staticmethod
+    def _carve(mask):
+        profiles: list = []
+        terrain = _valley_side()
+        out, stats = carve_flowing_water(
+            terrain, _features(STREAM), BBOX, CELL, profiles_out=profiles, field_mask=mask,
+        )
+        return terrain, out, profiles[0], stats
+
+    def test_narrower_and_shallower_in_the_field(self):
+        terrain, out, prof, stats = self._carve(_field_rows(100.0, 300.0))
+        field = prof["field"]
+        assert stats["field_stream_km"] == pytest.approx(0.2, abs=0.03)
+        depth = prof["surface_level"] - _bed_under(out, prof)
+        inner = np.flatnonzero(field)[15:-15]
+        assert len(inner) > 50
+        assert np.median(depth[inner]) == pytest.approx(FIELD_STREAM_DEPTH_M, abs=0.1)
+        # One cell wide: the cell beside the line's is on the bank there,
+        # and in the channel outside the field.
+        in_row, _ = _px(STREAM_X, 200.0)
+        out_row, _ = _px(STREAM_X, 60.0)
+        cut = terrain - out
+        col = int(np.argmax(cut[in_row]))                         # the line's own cells
+        assert cut[in_row, col] > 0.8 * FIELD_STREAM_DEPTH_M      # presence: the line's cell
+        beside_in = max(cut[in_row, col - 1], cut[in_row, col + 1])
+        beside_out = min(cut[out_row, col - 1], cut[out_row, col + 1])
+        assert beside_in < 0.35 * cut[in_row, col]
+        assert beside_out > beside_in + 0.15
+
+    def test_the_level_and_the_sources_are_as_without_fields(self):
+        _, _, plain, plain_stats = self._carve(None)
+        terrain, out, prof, stats = self._carve(_field_rows(100.0, 300.0))
+        assert not plain["field"].any() and prof["field"].any()
+        assert np.array_equal(prof["level"], plain["level"])
+        assert np.array_equal(prof["surface_level"], plain["surface_level"])
+        assert stats["sources"] == plain_stats["sources"]
+        assert np.all(out <= terrain + 1e-9)
+
+    def test_no_step_in_the_bed_where_the_field_begins(self):
+        _, out, prof, _ = self._carve(_field_rows(100.0, 300.0))
+        k = int(np.flatnonzero(prof["field"])[0])
+        px = prof["px"][k - 12:k + 12]
+        bed = out[np.rint(px[:, 1]).astype(int), np.rint(px[:, 0]).astype(int)]
+        level = prof["surface_level"][k - 12:k + 12]
+        # (0.1 m is the fixture's own: its level steps a cell at a time.)
+        assert np.abs(np.diff(level - bed)).max() < 0.35
+
+
+class TestAStreamsBedAndBanksVary:
+    """#620: the deep side of a stream's channel wanders from bank to bank
+    (the slight meander), its bed has pools and shallows; other water is
+    cut as before."""
+
+    @staticmethod
+    def _sides(feature):
+        terrain = _valley_side()
+        out, _ = carve_flowing_water(terrain, _features(feature), BBOX, CELL)
+        rows = slice(_px(STREAM_X, 340.0)[0], _px(STREAM_X, 60.0)[0])
+        cut = terrain - out
+        col = int(np.argmax(cut[_px(STREAM_X, 200.0)[0]]))        # the line's own cells
+        return cut[rows, col - 1], cut[rows, col], cut[rows, col + 1]
+
+    def test_the_deep_side_wanders(self):
+        left, centre, right = self._sides(STREAM)
+        lean = left - right
+        # It varies along the stream, and the other way round on another
+        # stream (the noise is the map's, not the line's).
+        assert np.ptp(lean) > 0.2
+        other = _line("stream", [[STREAM_X + 60.0, 380.0], [STREAM_X + 60.0, RIVER_Y]])
+        terrain = _valley_side()
+        out, _ = carve_flowing_water(terrain, _features(other), BBOX, CELL)
+        cut = terrain - out
+        rows = slice(_px(STREAM_X, 340.0)[0], _px(STREAM_X, 60.0)[0])
+        col = int(np.argmax(cut[_px(STREAM_X, 200.0)[0]]))
+        both = np.concatenate((lean, cut[rows, col - 1] - cut[rows, col + 1]))
+        assert both.max() > 0.1 and both.min() < -0.1
+        # Within the share of the config, about the half depth beside the line.
+        assert np.abs(lean).max() <= STREAM_MEANDER_SHARE * (
+            STREAM_DEPTH_M + STREAM_BED_NOISE_M / 2.0) + 0.3
+
+    def test_a_canal_is_cut_evenly(self):
+        canal = _line("canal", [[STREAM_X, 380.0], [STREAM_X, RIVER_Y]])
+        left, _, right = self._sides(canal)
+        assert np.abs(left - right).max() < 1e-9

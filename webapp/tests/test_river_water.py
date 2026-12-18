@@ -964,8 +964,6 @@ class TestATributaryMeetsTheMainWater:
     def test_a_side_arm_holds_the_tributarys_water(self):
         """The stream carried through a side arm to the river's line: its
         water fills the arm until it meets the river's."""
-        from services.river_water import stretch_ribbon
-
         trib = _line("stream", [
             [self.X + 150.0, 140.0], [self.X + 70.0, 124.0], [self.X, 118.0],
         ])
@@ -1246,3 +1244,42 @@ class TestAStreamIsAsWideAsItsChannel:
         assert kept == idx
         assert widths[4] < 8.0 and widths.min() >= 1.5
         assert widths[0] == widths[-1] == 8.0
+
+
+class TestAFieldWatercoursesWater:
+    """#621: narrower between the fields, and one water with the stream on
+    both sides of them: no new end, no step in its level."""
+
+    @staticmethod
+    def _plan(with_fields: bool):
+        rows = np.arange(H)[:, None] + np.zeros((1, W), dtype=int)
+        north = (H - 1 - rows) * CELL
+        mask = (north >= 60.0) & (north <= 180.0) if with_fields else None
+        profiles: list = []
+        carved, _ = carve_flowing_water(
+            _slope(), _fc(STREAM_UP), BBOX, CELL, profiles_out=profiles, field_mask=mask,
+        )
+        stretches, stats = plan_river_water(profiles, carved, SIZE)
+        return stretches, stats
+
+    def test_one_stretch_narrower_in_the_field(self):
+        from config.rivers import FIELD_STREAM_MAX_HALF_WIDTH_M
+
+        (st,), stats = self._plan(True)
+        (plain,), plain_stats = self._plan(False)
+        assert plain.in_field is None
+        assert stats["tapered_ends"] == plain_stats["tapered_ends"] == 2
+        assert stats["field_stream_km"] == pytest.approx(0.12, abs=0.03)
+        flag = np.array(st.in_field)
+        widths = np.array(st.widths)
+        z = np.array([p[2] for p in st.points])
+        assert flag.sum() > 5 and (~flag).sum() > 5
+        assert widths[flag].max() <= 2.0 * FIELD_STREAM_MAX_HALF_WIDTH_M + 1.0 + 1e-6
+        wild = ~flag & (z > 30.0) & (z < 210.0)
+        assert np.median(widths[flag]) < np.median(widths[wild]) - 1.0
+
+    def test_no_step_in_the_waters_level(self):
+        (st,), _ = self._plan(True)
+        y = _inner(st, 6.0)[:, 1]
+        assert np.all(np.diff(y) <= 1e-6)
+        assert np.abs(np.diff(y)).max() < 0.75         # the slope's own fall per point, no more

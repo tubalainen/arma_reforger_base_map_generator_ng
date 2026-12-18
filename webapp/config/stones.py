@@ -435,6 +435,18 @@ STONE_DITCH_BANK_CLASS = "ditch_bank"      # its code in STONE_CLASS_CODES
 # Clusters per 100 m of each bank, and how many stones one holds (1, 2, ...
 # stones, weights): about 5 stones per 100 m of bank.
 STONE_DITCH_BANK_CLUSTERS_PER_100M = 2.0
+# #621 (owner, 2026-12-18: about three times the stones on the banks of the
+# ditches and dug watercourses between fields; the road ditches as before).
+STONE_FIELD_BANK_CLUSTERS_PER_100M = 6.0
+# #620 (owner, 2026-12-18: stones along a stream): on each side of a
+# stream's water, from STONE_STREAM_BANK_IN_WATER_M inside the water's edge
+# (the shallows) to STONE_STREAM_BANK_PAST_EDGE_M outside it. The water's
+# width changes along the stream, so the band is laid out anew every
+# STONE_STREAM_BANK_PIECE_POINTS points of the water's line.
+STONE_STREAM_BANK_CLUSTERS_PER_100M = 4.0
+STONE_STREAM_BANK_IN_WATER_M = 1.2
+STONE_STREAM_BANK_PAST_EDGE_M = 0.3
+STONE_STREAM_BANK_PIECE_POINTS = 8
 STONE_DITCH_BANK_CLUSTER_SIZES: tuple[float, ...] = (25.0, 30.0, 25.0, 12.0, 8.0)
 # A cluster's stones lie within this far of its centre along the bank.
 STONE_DITCH_BANK_SPREAD_M = 4.0
