@@ -473,9 +473,9 @@ class TestRiverAreas:
         gen = _gen(AREA, river_area_level=level)
         out = gen._generate_water_layer()
         assert out.count("LakeGeneratorEntity") == 1
-        # #633: the ring is the area's own outline plus a metre, not the
-        # lakes' five.
-        assert "coords 999.000 7.250 2001.000" in out
+        # #633: the ring is the area's own outline plus a cell and a metre
+        # (the cells the carve cut), not the lakes' five.
+        assert "coords %.3f 7.250 %.3f" % (1000.0 - 1.0 - gen.cell_size, 2000.0 + 1.0 + gen.cell_size) in out
         block = gen.rivers_block()
         assert block["areas_with_generator"] == 1
         # Counted apart from the lakes.
@@ -992,8 +992,8 @@ class TestATributaryMeetsTheMainWater:
 
 
 class TestAStreamIntoAFlatRiverArea:
-    """#626 with #633: a flat river area's ring lies 1 m outside it, so the
-    stream's water runs up to the area, not 5 m short of it."""
+    """#626 with #633: a flat river area's ring lies a cell and 1 m outside
+    it, so the stream's water runs up to that, not 5 m short of the area."""
 
     def test_the_water_reaches_the_area(self):
         carved, profiles = _carve(_fc(STREAM_UP))
@@ -1001,7 +1001,7 @@ class TestAStreamIntoAFlatRiverArea:
         stretches, plan = plan_river_water(profiles, carved, SIZE, river_area_level=area)
         # Rows 70.. are z <= 100 m: the area's north edge.
         low = min(p[2] for st in stretches for p in st.points)
-        assert 96.0 <= low <= 101.0
+        assert 96.0 <= low <= 100.0 + CELL + 1.0
         assert plan["dry_km"]["standing_water"] > 0.05
 
     def test_a_lake_keeps_its_five_metres(self):

@@ -3788,7 +3788,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
                 # #633: not the lakes' 5 m. The area's own carved shore is
                 # where its water ends; a ring pushed out over lower land
                 # stood as a sheet of water above the grass.
-                ring_buffer_m=RIVER_AREA_RING_BUFFER_M,
+                ring_buffer_m=RIVER_AREA_RING_BUFFER_M + float(self.cell_size),
             )
         finally:
             self.lake_stats = saved

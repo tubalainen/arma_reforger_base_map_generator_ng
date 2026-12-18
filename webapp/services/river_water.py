@@ -640,12 +640,13 @@ def plan_river_water(
         standing |= np.asarray(sea_mask, dtype=bool)
     standing_offsets = _disk_offsets(RIVER_STANDING_WATER_CLEAR_M / cell_m)
     has_standing = bool(standing.any())
-    # A flat river area's ring lies RIVER_AREA_RING_BUFFER_M outside it
-    # (#633), not a lake's 5 m: the line's water runs up to it (#626).
+    # A flat river area's ring lies a cell and RIVER_AREA_RING_BUFFER_M
+    # outside it (#633), not a lake's 5 m: the line's water runs up to it
+    # (#626).
     flat_area = np.zeros((h, w), dtype=bool)
     if river_area_level is not None and np.shape(river_area_level) == (h, w):
         flat_area = np.isfinite(np.asarray(river_area_level, dtype=np.float64))
-    flat_offsets = _disk_offsets(RIVER_AREA_RING_BUFFER_M / cell_m)
+    flat_offsets = _disk_offsets((RIVER_AREA_RING_BUFFER_M + cell_m) / cell_m)
     has_flat = bool(flat_area.any())
     sloping = None
     if sloping_area_mask is not None and np.shape(sloping_area_mask) == (h, w):

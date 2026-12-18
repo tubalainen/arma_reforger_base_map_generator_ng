@@ -102,9 +102,11 @@ RIVER_MAX_SPLINE_POINTS = 400
 # LAKE_RING_BUFFER_M, so its edge reaches past the area).
 RIVER_AREA_MIN_LEVEL_COVERAGE = 0.5
 
-# #633: a river area's ring is pushed out by this much before it is written
-# (lakes: LAKE_RING_BUFFER_M), just enough for the simplified ring to stay
-# on the area's own carved shore.
+# #633: a river area's ring is pushed out by one terrain cell and this much
+# before it is written (lakes: LAKE_RING_BUFFER_M). The carve cuts every
+# cell the area touches, up to a cell beyond its outline, so that far out
+# the ground is still the bed (0.3-0.6 m under the level on SE_59N_15E with
+# a ring 1 m out); a metre further it is the shore, and the sheet ends in it.
 RIVER_AREA_RING_BUFFER_M = 1.0
 # ... and it gets no Lake Generator where the finished ground along that ring
 # lies more than RIVER_AREA_FLOAT_TOLERANCE_M below the level on more than
