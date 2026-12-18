@@ -2158,3 +2158,15 @@ def _layout_of(line, length):
 
     return _layout(line, length, False)
 
+def test_the_heightmap_step_hands_the_water_to_the_bridge_plan(transformer, monkeypatch):
+    """#625: the water the heightmap step has reaches plan_bridges."""
+    import services.road_bridges as road_bridges
+    from services.heightmap_generator import _plan_bridges_step
+
+    seen = []
+    monkeypatch.setattr(road_bridges, "plan_bridges",
+                        lambda roads, tr, water=None: (seen.append(water) or ([], {})))
+    water = _water(_stream(transformer, 22.0))
+    road = _way(transformer, 1, [(0.0, 0.0), (30.0, 0.0)], bridge="yes", layer="1")
+    _plan_bridges_step({"type": "FeatureCollection", "features": [road]}, transformer, None, water)
+    assert seen == [water]
