@@ -61,6 +61,22 @@ RIVER_CROSSING_CLEAR_M = 1.5
 # LAKE_RING_BUFFER_M, and its water reaches that far.
 RIVER_STANDING_WATER_CLEAR_M = 5.0
 
+# #628 (owner, 2026-12-18: a fall of 2.5-5 m in a stream has water over
+# it): where the water surface drops more than this from one carved sample
+# to the next, the depth is read over the lowest ground across the channel
+# only. The ground at the written point itself is a blend of the lip and the
+# foot there, and stood above the falling water.
+RIVER_FALL_STEP_M = 0.25
+# This far up and down the line from a fall, a bank lower than the water does
+# not make it dry: at the lip the ground drops away to one side as well, and
+# the stream is drawn over it all the same.
+RIVER_FALL_REACH_M = 12.0
+
+# #626: a tributary's water runs this far into the water of the line it
+# joins (the two sheets overlap by this much and no more), so no dry strip
+# is left between them.
+RIVER_JOIN_OVERLAP_M = 1.0
+
 # Dry gaps no longer than this (metres along the line) are filled when
 # nothing hard (a crossing, standing water) makes them: one low bank pixel
 # should not cut a stream in two.

@@ -520,3 +520,88 @@ class TestAFlatAreaIsHeldByItsShore:
         _, level, stats = self._flat_level(terrain)
         assert level == pytest.approx(9.3, abs=0.1)
         assert "areas_level_capped" not in stats
+
+
+class TestALineThroughANarrowAreaLeavesItsShore:
+    """#633 on SE_59N_15E: a river line (a 16 m channel) through a river
+    area 12 m wide cut the shore away on both sides, and the area's water
+    stood over the sunken bank along most of its outline. Inside an area the
+    area's own carve cuts the bed; the line's channel stops at the outline."""
+
+    # 12 m wide, 100 m long, on a gentle slope; a river line down its middle
+    # that runs on past both ends.
+    AREA = _area("river", STREAM_X - 6.0, 150.0, STREAM_X + 6.0, 250.0)
+    LINE = _line("river", [[STREAM_X, 330.0], [STREAM_X, 70.0]])
+
+    def _carve(self):
+        rows = np.arange(N)
+        north_m = (N - 0.5 - rows) * CELL
+        terrain = np.repeat((10.0 + 0.001 * north_m)[:, None], N, axis=1)
+        flat = np.full(terrain.shape, np.nan)
+        out, stats = carve_flowing_water(
+            terrain, _features(self.AREA, self.LINE), BBOX, CELL, flat_area_level_out=flat,
+        )
+        return terrain, out, flat, stats
+
+    def test_the_fixture_is_narrower_than_the_lines_channel(self):
+        _, out, flat, stats = self._carve()
+        assert stats["areas"] == 1 and stats["areas_flat"] == 1
+        # Away from the area the river's channel is cut 3 px to each side.
+        row, col = _px(STREAM_X, 110.0)
+        assert out[row, col + 3] < 10.0 and out[row, col - 3] < 10.0
+        assert np.isfinite(flat).sum() > 100
+
+    def test_the_shore_holds_the_areas_level(self):
+        terrain, out, flat, _ = self._carve()
+        own = np.isfinite(flat)
+        level = float(np.nanmedian(flat[own]))
+        outside = ndimage.distance_transform_edt(~own)
+        rim = (outside > 0) & (outside <= 1.5)
+        # The sides of the area, away from where the line enters and leaves.
+        r0, _ = _px(0.0, 240.0)
+        r1, _ = _px(0.0, 160.0)
+        sides = np.zeros_like(rim)
+        sides[r0:r1 + 1, :] = True
+        assert (rim & sides).sum() > 60                       # presence
+        assert np.all(out[rim & sides] >= level - 0.05)
+        # And the bed inside is cut below it.
+        row, col = _px(STREAM_X, 200.0)
+        assert out[row, col] < level - 0.5
+
+    def test_the_bed_is_cut_below_the_eased_surface(self):
+        """The area is carved from the surface the water is written at."""
+        profiles: list = []
+        carve_flowing_water(
+            _valley_side(), _features(self.AREA, self.LINE), BBOX, CELL, profiles_out=profiles,
+        )
+        prof = profiles[0]
+        out, _ = carve_flowing_water(_valley_side(), _features(self.AREA, self.LINE), BBOX, CELL)
+        rc = np.rint(prof["px"][:, ::-1]).astype(int)
+        r0, _ = _px(0.0, 240.0)
+        r1, _ = _px(0.0, 160.0)
+        inside = (rc[:, 0] >= r0) & (rc[:, 0] <= r1)
+        assert inside.sum() > 50
+        depth = prof["surface_level"][inside] - out[rc[inside, 0], rc[inside, 1]]
+        assert depth.min() > 0.5
+
+
+class TestANarrowFlatAreaIsCappedByItsShore:
+    """The line through a narrow area runs within a few pixels of its whole
+    shore: only where the line enters and leaves is left out of the shore."""
+
+    def test_a_narrow_pond_above_its_shore_is_capped(self):
+        rows = np.arange(N)
+        north_m = (N - 0.5 - rows) * CELL
+        terrain = np.repeat((10.0 + 0.0005 * north_m)[:, None], N, axis=1)
+        r0, c0 = _px(STREAM_X - 3.0, 240.0)
+        r1, c1 = _px(STREAM_X + 3.0, 160.0)
+        terrain[r0:r1 + 1, c0:c1 + 1] += 0.8
+        area = _area("stream", STREAM_X - 3.0, 160.0, STREAM_X + 3.0, 240.0)
+        line = _line("stream", [[STREAM_X, 236.0], [STREAM_X, 164.0]])
+        flat = np.full(terrain.shape, np.nan)
+        _, stats = carve_flowing_water(
+            terrain, _features(area, line), BBOX, CELL, flat_area_level_out=flat,
+        )
+        assert stats.get("areas_level_capped") == 1
+        assert float(np.nanmedian(flat[np.isfinite(flat)])) == pytest.approx(10.1, abs=0.1)
+
