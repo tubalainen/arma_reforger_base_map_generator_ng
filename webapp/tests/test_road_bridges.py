@@ -1400,6 +1400,182 @@ class TestNoRoadPaintUnderADeck:
 
 
 # ---------------------------------------------------------------------------
+# #638: an approach is known by the node it ends on, not by its height
+# ---------------------------------------------------------------------------
+
+def _short_bridge_deck(y=50.0):
+    """A 9 m bridge way under one 26 m span, as E18 westbound over the path
+    at Lanna: 8.5 m of overhang at each end."""
+    line = np.array([[8.5, 0.0], [17.5, 0.0]])
+    joints = np.array([[0.0, 0.0], [26.0, 0.0]])
+    return BridgePlan(osm_ids=[1], highway="motorway", built_width_m=6.0, wide=False,
+                      node_a=(8.5, 0.0), node_b=(17.5, 0.0), line=line, length_m=9.0,
+                      spans=["narrow_26"], joints=joints, joint_s=np.array([-8.5, 17.5]),
+                      height_a=y, height_b=y)
+
+
+class TestAnApproachIsKnownByItsNode:
+    """The ground under a deck's overhang can lie metres under it (the strip
+    cleared for a path below, a river bank). The approach's points there
+    were taken for a road passing under, and the road dived under the deck's
+    end (SE_59N_15E: 2.9-6.2 m at 10 spline ends)."""
+
+    @staticmethod
+    def _approach(end_x, low=45.0):
+        xs = [-40.0, -20.0, -6.0, 2.0, 5.0, end_x]
+        return [{"x": x, "y": 50.0 if x < 0.0 else low, "z": 0.0} for x in xs]
+
+    def test_an_approach_ending_on_the_way_node_is_held_under_the_overhang(self):
+        plan = _short_bridge_deck()
+        pts = self._approach(8.5)
+        assert plan.deck_y(4.0) - pts[-1]["y"] == pytest.approx(5.0)     # presence: 5 m under
+        held, n = hold_on_decks(pts, [plan], None)
+        on_deck = [p for p in held if 0.0 <= p["x"] <= 8.5]
+        assert n >= 3 and len(on_deck) >= 3
+        for p in on_deck:
+            assert p["y"] == pytest.approx(50.0 - BRIDGE_ROAD_BELOW_DECK_M)
+        # Before the deck the road keeps its own height (a point within the
+        # deck's half width of its end counts as on it, as for any deck),
+        # and no point of the spline dips: the edge point is not read
+        # towards the ground under the overhang.
+        assert [p["y"] for p in held if p["x"] < -5.5] == [50.0, 50.0]
+        assert min(p["y"] for p in held) >= 50.0 - BRIDGE_ROAD_BELOW_DECK_M - 1e-9
+
+    def test_the_same_points_are_left_when_the_road_ends_short_of_the_node(self):
+        """What holds the approach is the node, not the place: the same low
+        points on a road that stops 2 m short are a road under the deck."""
+        plan = _short_bridge_deck()
+        pts = self._approach(6.5)
+        held, n = hold_on_decks(pts, [plan], None)
+        assert n == 0 and held == pts
+
+    def test_the_far_end_is_held_too(self):
+        plan = _short_bridge_deck()
+        pts = [{"x": x, "y": 45.0 if x <= 26.0 else 50.0, "z": 0.0}
+               for x in (17.5, 20.0, 24.0, 30.0, 60.0)]
+        held, n = hold_on_decks(pts, [plan], None)
+        assert n >= 3
+        assert all(p["y"] == pytest.approx(49.9) for p in held if p["x"] <= 26.0)
+
+    def test_a_road_passing_under_the_deck_is_not_held(self):
+        plan = _short_bridge_deck()
+        pts = [{"x": 13.0 + t * 0.7, "y": 45.0, "z": t} for t in (-30.0, -8.0, -2.0, 3.0, 9.0, 30.0)]
+        held, n = hold_on_decks(pts, [plan], None)
+        assert n == 0 and held == pts
+
+    def test_an_approach_is_not_held_beyond_the_way_node(self):
+        """Under the bridge way itself only its own road is on the deck: a
+        side road that leaves the node along the deck's far half is not."""
+        plan = _short_bridge_deck()
+        pts = [{"x": x, "y": 45.0, "z": 0.0} for x in (8.5, 12.0, 15.0)]
+        held, n = hold_on_decks(pts, [plan], None)
+        assert [p["y"] for p in held if p["x"] > 10.0] == [45.0, 45.0]
+
+
+class TestTheUnderpassWallStandsUnderTheDeck:
+    """#638: a path crossing at an angle under a 9 m bridge. Its cleared
+    strip (half width + bed margin, 3.75 m) reached past the bridge way's
+    ends, nearer its line than that, and the approaches' last metres lay
+    in the trench (E18 at Lanna, 45 degrees, the ends 2.9-4.7 m from the
+    path's line: every deck joint 2.7-4.7 m low)."""
+
+    N, CELL = 101, 2.0
+    DECK_Y, PATH_Y = 50.0, 44.0
+
+    def _site(self, angle_deg=45.0, way_m=9.0):
+        a = np.array([100.0, 100.0])
+        b = a + np.array([way_m, 0.0])
+        over = (13.0 - way_m) / 2.0
+        joints = np.array([a - [over, 0.0], b + [over, 0.0]])
+        plan = BridgePlan(osm_ids=[1], highway="motorway", built_width_m=6.0, wide=False,
+                          node_a=tuple(a), node_b=tuple(b), line=np.array([a, b]), length_m=way_m,
+                          spans=["narrow_13"], joints=joints, joint_s=np.array([-over, way_m + over]),
+                          height_a=self.DECK_Y, height_b=self.DECK_Y)
+        mid = (a + b) / 2.0
+        d = np.array([np.cos(np.radians(angle_deg)), np.sin(np.radians(angle_deg))])
+        path = np.array([mid - d * 40.0, mid + d * 40.0])
+        plan.under = [{"s": way_m / 2.0, "half_m": 1.75, "kind": "road",
+                       "line": path, "line_s": np.array([0.0, 80.0]),
+                       "profile": np.array([self.PATH_Y, self.PATH_Y])}]
+        return plan, path
+
+    def _cut(self, plan):
+        from services.road_bridges import cut_under_decks
+
+        size = ((self.N - 1) * self.CELL,) * 2
+        ground = np.full((self.N, self.N), self.DECK_Y, dtype=np.float32)
+        cut_under_decks(ground, [plan], np.zeros(ground.shape, dtype=bool), size)
+        rows, cols = np.mgrid[0:self.N, 0:self.N]
+        return ground, cols * self.CELL, (self.N - 1 - rows) * self.CELL, size
+
+    def _fields(self, plan, path, x, z):
+        import shapely
+        from shapely.geometry import LineString
+
+        pts = shapely.points(x.ravel(), z.ravel())
+        deck = LineString(plan.joints).buffer(plan.half_width_m, cap_style=2)
+        under = shapely.contains(deck, pts).reshape(x.shape)
+        dist = shapely.distance(LineString(path), pts).reshape(x.shape)
+        return under, dist
+
+    def test_the_approaches_keep_their_ground_beyond_the_way_ends(self, monkeypatch):
+        from shapely.geometry import LineString, Point
+
+        from config.bridges import BRIDGE_GROUND_UNDER_DECK_M
+        from services import road_bridges
+
+        plan, path = self._site(angle_deg=30.0)
+        reach = LineString(path).distance(Point(*plan.line[0]))
+        assert reach == pytest.approx(2.25, abs=0.01)                    # < 3.75, > 1.75
+        ground, x, z, size = self._cut(plan)
+        under, dist = self._fields(plan, path, x, z)
+        beyond = under & (dist >= reach + 0.01)
+        assert beyond.sum() >= 6
+        assert ground[beyond].min() >= self.DECK_Y - BRIDGE_GROUND_UNDER_DECK_M - 1e-4
+
+        # One cell out along each approach, under the overhang, the road
+        # stands on full ground.
+        def approach_ground(surface):
+            return [float(sample_surface_local(surface, [node[0] + out], [node[1]], size)[0])
+                    for node, out in ((plan.line[0], -2.0), (plan.line[-1], 2.0))]
+
+        assert min(approach_ground(ground)) >= self.DECK_Y - 0.2
+        # Mutation: with the strip at its full width again the same places
+        # are on the path's floor, 6 m down.
+        monkeypatch.setattr(road_bridges, "_reach_to_way_ends", lambda *a, **k: None)
+        old, *_ = self._cut(plan)
+        assert min(approach_ground(old)) <= self.PATH_Y + 0.5
+        assert max(approach_ground(old)) <= self.DECK_Y - 2.0
+
+    def test_the_path_keeps_its_own_width_at_its_height(self):
+        plan, path = self._site()
+        ground, x, z, _ = self._cut(plan)
+        under, dist = self._fields(plan, path, x, z)
+        built = under & (dist <= 1.75)
+        assert built.sum() >= 5
+        assert ground[built].max() <= self.PATH_Y + 0.05
+
+    def test_a_way_shorter_than_the_path_is_wide_leaves_the_path_whole(self):
+        """Never narrower than the road built under it: a 2 m way over a
+        3.5 m path keeps the path's own width clear."""
+        plan, path = self._site(angle_deg=90.0, way_m=2.0)
+        ground, x, z, _ = self._cut(plan)
+        under, dist = self._fields(plan, path, x, z)
+        built = under & (dist <= 1.75)
+        assert built.sum() >= 5 and ground[built].max() <= self.PATH_Y + 0.05
+
+    def test_a_square_crossing_under_a_long_way_is_cut_as_before(self, monkeypatch):
+        from services import road_bridges
+
+        plan, path = self._site(angle_deg=90.0, way_m=9.0)
+        new, *_ = self._cut(plan)
+        monkeypatch.setattr(road_bridges, "_reach_to_way_ends", lambda *a, **k: None)
+        old, *_ = self._cut(plan)
+        assert float(new.min()) == pytest.approx(self.PATH_Y)       # presence: it is cut
+        assert np.array_equal(new, old)
+
+
+# ---------------------------------------------------------------------------
 # #393: the deck lookups the roads layer makes per point and per pipe
 # ---------------------------------------------------------------------------
 

@@ -1361,7 +1361,10 @@ def _cut_for_what_passes_under(part: np.ndarray, plan: BridgePlan, window, under
     that where it is the elevation model's own ground (``natural``) or an
     abutment: level with the deck's underside under its overhang, where the
     approaches are held on it, and sloping down from the bridge way's ends
-    at 1 in ``BRIDGE_CUT_SIDE_SLOPE``. Without it the approaches' beds, laid over the lesser
+    at 1 in ``BRIDGE_CUT_SIDE_SLOPE``. #638: the level part reaches no
+    further from what passes under than the bridge way's end does on that
+    side; from there out the ground is the abutment (a wall under the deck,
+    as an underpass has). Without it the approaches' beds, laid over the lesser
     road under them up to the deck's height, left it a notch narrower than
     itself. ``part`` is the window's limit, lowered in place on the cells
     under the deck; ``s_way`` the cells' length coordinate on the way."""
@@ -1386,16 +1389,60 @@ def _cut_for_what_passes_under(part: np.ndarray, plan: BridgePlan, window, under
     floor = plan.deck_y(s) - BRIDGE_GROUND_UNDER_DECK_M - inward / BRIDGE_CUT_SIDE_SLOPE
     if natural is not None:
         floor = np.maximum(floor, natural[sub_r, sub_c])
+    # #638: the abutment, where an approach is held on the deck: level with
+    # the deck's underside (and the elevation model's ground where higher).
+    abutment = plan.deck_y(s) - BRIDGE_GROUND_UNDER_DECK_M
+    if natural is not None:
+        abutment = np.maximum(abutment, natural[sub_r, sub_c])
+    px, pz = shapely.get_x(points), shapely.get_y(points)
     for u in roads:
         line = LineString(u["line"])
         dist = shapely.distance(line, points)
         along = shapely.line_locate_point(line, points)
         height = np.interp(along, u["line_s"], u["profile"])
-        level = u["half_m"] + ROAD_BED_MARGIN_M
+        level = np.full(len(dist), u["half_m"] + ROAD_BED_MARGIN_M)
+        # #638: what passes under is cleared no further out than the bridge
+        # way's own end on that side, measured from its line: the opening's
+        # wall stands where the bridge ends, parallel to what passes under.
+        # A path crossing at 45 degrees under a 9 m bridge (E18 at Lanna)
+        # had its 3.75 m strip reach past the way's ends, 2.9-4.7 m from its
+        # line, and the approaches' last metres lay in the trench. Never
+        # narrower than the road that is built there.
+        reach = _reach_to_way_ends(plan, line, px, pz)
+        if reach is not None:
+            level = np.minimum(level, np.maximum(reach, u["half_m"]))
         bank = dist > level
         cap = height + np.maximum(dist - level, 0.0) / BRIDGE_CUT_SIDE_SLOPE
         cap[bank] = np.maximum(cap[bank], floor[bank])
+        if reach is not None:
+            beyond = bank & (dist >= reach)
+            cap[beyond] = np.maximum(cap[beyond], abutment[beyond])
         part[sub_r, sub_c] = np.minimum(part[sub_r, sub_c], cap.astype(np.float32))
+
+
+def _reach_to_way_ends(plan: BridgePlan, line, px: np.ndarray, pz: np.ndarray) -> Optional[np.ndarray]:
+    """Per point, how far from ``line`` (what passes under ``plan``) the
+    bridge way's end on the point's side of it lies. ``None`` where the
+    line does not pass between the way's two ends."""
+    from shapely.geometry import Point
+
+    a, b = plan.line[0], plan.line[-1]
+    mid = line.project(Point(*((a + b) / 2.0)))
+    p0 = line.interpolate(max(mid - 1.0, 0.0))
+    p1 = line.interpolate(min(mid + 1.0, line.length))
+    tx, tz = p1.x - p0.x, p1.y - p0.y
+    if math.hypot(tx, tz) < 1e-6:
+        return None
+
+    def side(x, z):
+        return tx * (z - p0.y) - tz * (x - p0.x)
+
+    side_a, side_b = side(float(a[0]), float(a[1])), side(float(b[0]), float(b[1]))
+    if side_a * side_b >= 0.0:
+        return None
+    reach_a = line.distance(Point(*a))
+    reach_b = line.distance(Point(*b))
+    return np.where(side(px, pz) * side_a >= 0.0, reach_a, reach_b)
 
 
 def _layer_meeting_decks(plans: list[BridgePlan]) -> int:
@@ -1527,6 +1574,50 @@ def _deck_at(plans: list[BridgePlan], x: float, z: float, y: Optional[float], ow
     return None, None
 
 
+def _approached_ends(plans: list[BridgePlan], points: list[dict],
+                     own: Optional[BridgePlan]) -> list[tuple[BridgePlan, str]]:
+    """#638: the deck ends this spline arrives at, ``(plan, "a" | "b")``: an
+    end of the spline lies on the bridge way's end node (within
+    ``_JUNCTION_M``). Such a road is that deck's approach whatever height
+    the ground gave its points: under a short bridge the strip cleared for
+    the path below reaches the way's end, and at a river the bank does, so
+    the approach's last point read 2-6 m under the deck and was taken for a
+    road passing under it (SE_59N_15E: 10 splines dived under their deck's
+    end)."""
+    out = []
+    for plan in plans:
+        if plan is own or plan.height_a is None:
+            continue
+        for side, node in (("a", plan.line[0]), ("b", plan.line[-1])):
+            if any(math.hypot(p["x"] - float(node[0]), p["z"] - float(node[1])) <= _JUNCTION_M
+                   for p in (points[0], points[-1])):
+                out.append((plan, side))
+    return out
+
+
+def _on_overhang(approached: list[tuple[BridgePlan, str]], x: float, z: float):
+    """The deck whose overhang (x, z) lies under, among the ends the spline
+    arrives at, and the drive surface there: from the deck's end to the
+    bridge way's node, the stretch :func:`seat_bridges` holds an approach
+    on."""
+    for plan, side in approached:
+        s, dist = _run_projection(plan, x, z)
+        if dist > plan.half_width_m:
+            continue
+        # Not on past the deck's own end (the projection stops there).
+        k = 0 if side == "a" else len(plan.joints) - 2
+        end = plan.joints[0] if side == "a" else plan.joints[-1]
+        along = plan.joints[k + 1] - plan.joints[k]
+        ahead = (x - float(end[0])) * float(along[0]) + (z - float(end[1])) * float(along[1])
+        if side == "a":
+            on = ahead >= 0.0 and s <= _JUNCTION_M
+        else:
+            on = ahead <= 0.0 and s >= plan.length_m - _JUNCTION_M
+        if on:
+            return plan, float(plan.deck_y(s))
+    return None, None
+
+
 def _plans_near(plans: list[BridgePlan], points: list[dict]) -> list[BridgePlan]:
     """The seated plans whose deck could hold a point on the polyline
     through ``points``, in their order: a deck holds (x, z) only within
@@ -1572,9 +1663,12 @@ def hold_on_decks(points: list[dict], plans: list[BridgePlan], own: Optional[Bri
     ``BRIDGE_ROAD_BELOW_DECK_M`` under its drive surface (Q3).
 
     ``own``: the deck of a bridge way's own road, which is held on it
-    whatever the terrain under it says. Any other road is held only where it
+    whatever the terrain under it says. Any other road is held where it
     lies on a deck's level already (an approach, held there by
     :func:`seat_bridges`): a road passing under a bridge is metres below it.
+    #638: a road that ends on the bridge way's end node is its approach by
+    that alone, and is held under that end's overhang whatever the ground
+    there reads (:func:`_approached_ends`).
     Where a spline enters or leaves a deck a point is put on the deck's edge
     and one ``_INSIDE_STEP_M`` inside, so the road goes under the surface at
     the deck's end. Returns ``(points, points held)``."""
@@ -1585,21 +1679,34 @@ def hold_on_decks(points: list[dict], plans: list[BridgePlan], own: Optional[Bri
     # misses the spline's box cannot hold any of them; the order of the rest
     # is kept, so the first match is the same deck as before.
     plans = _plans_near(plans, points)
+    approached = _approached_ends(plans, points, own)
 
     def status(p):
+        """``(plan, surface, by node)``: the last set where the point is on
+        the deck as an approach's (#638), its own height far off the deck."""
         plan, surface = _deck_at(plans, p["x"], p["z"], p["y"], own)
-        return plan, surface
+        if plan is None and approached:
+            plan, surface = _on_overhang(approached, p["x"], p["z"])
+            return plan, surface, plan is not None
+        return plan, surface, False
 
     marks = [status(p) for p in points]
     out: list[dict] = []
     fixed: list[bool] = []     # an edge, inner or held point: never dropped
     held = 0
     for k, p in enumerate(points):
-        plan, surface = marks[k]
+        plan, surface, _by_node = marks[k]
         if k > 0 and (marks[k - 1][0] is None) != (plan is None):
             # Crossing a deck edge between k-1 and k: bisect for it.
             a, b = points[k - 1], p
             inside_b = plan is not None
+            # #638: an approach held by its node may lie metres under the
+            # deck; the edge point is then read towards its held height,
+            # not towards the ground under the overhang.
+            if inside_b and marks[k][2]:
+                b = dict(b, y=surface - BRIDGE_ROAD_BELOW_DECK_M)
+            elif not inside_b and marks[k - 1][2]:
+                a = dict(a, y=marks[k - 1][1] - BRIDGE_ROAD_BELOW_DECK_M)
             lo, hi = 0.0, 1.0
             for _ in range(24):
                 mid = (lo + hi) / 2.0
@@ -1612,7 +1719,7 @@ def hold_on_decks(points: list[dict], plans: list[BridgePlan], own: Optional[Bri
             edge = _lerp(a, b, hi)
             step = _INSIDE_STEP_M / seg
             inner = _lerp(a, b, min(1.0, hi + step) if inside_b else max(0.0, hi - step))
-            inner_plan, inner_surface = status(inner)
+            inner_plan, inner_surface, _ = status(inner)
             extra = [edge]
             if inner_plan is not None and 0.0 < (hi + step if inside_b else hi - step) < 1.0:
                 inner = dict(inner, y=inner_surface - BRIDGE_ROAD_BELOW_DECK_M)
