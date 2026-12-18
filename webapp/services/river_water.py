@@ -36,7 +36,7 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass, field
-from typing import Iterable, Optional
+from typing import Iterable, Optional, Union
 
 import numpy as np
 import shapely
@@ -58,6 +58,8 @@ from config.rivers import (
     RIVER_MAX_POINT_SPACING_M,
     RIVER_MAX_SPLINE_POINTS,
     RIVER_MIN_POINT_SPACING_M,
+    RIVER_CORNER_CUT_SHARE,
+    RIVER_CORNER_MIN_WIDTH_SHARE,
     RIVER_AREA_SEGMENT_RATIO,
     RIVER_MIN_DEPTH_M,
     RIVER_MIN_STRETCH_M,
@@ -209,7 +211,7 @@ def simplify_stretch(xyz: np.ndarray) -> list[tuple[float, float, float]]:
 
 
 def simplify_indices(
-    xyz: np.ndarray, widths: Optional[np.ndarray] = None, narrow_to: Optional[float] = None,
+    xyz: np.ndarray, widths: Optional[np.ndarray] = None, narrow_to: Optional[Union[float, np.ndarray]] = None,
 ) -> list[int]:
     """The indices ``simplify_stretch`` keeps; with ``widths`` (one per
     sample) the width counts too (``RIVER_SIMPLIFY_WIDTH_WEIGHT``), so a
@@ -281,7 +283,7 @@ def _min_chord_indices(xz: np.ndarray, idx: list[int]) -> list[int]:
 
 
 def _unfold_indices(
-    xz: np.ndarray, widths: np.ndarray, idx: list[int], narrow_to: Optional[float] = None,
+    xz: np.ndarray, widths: np.ndarray, idx: list[int], narrow_to: Optional[Union[float, np.ndarray]] = None,
 ) -> list[int]:
     """Drop interior points of ``idx`` where the water's inner edge would
     fold over itself, the sharpest turn first: where the two end cuts
@@ -299,6 +301,19 @@ def _unfold_indices(
     is a few metres across, and dropping its points sent the water straight
     over the neck with the loop left dry. ``widths`` is changed in place."""
     keep = list(idx)
+    # ``narrow_to``: one width or one per sample. Without it the water may
+    # still narrow to RIVER_CORNER_MIN_WIDTH_SHARE of its width at a corner
+    # before the point goes: dropping a river's corner sends its water
+    # straight across the bend, over dry ground.
+    floor = (
+        np.broadcast_to(np.asarray(narrow_to, dtype=np.float64), np.shape(widths))
+        if narrow_to is not None
+        else np.asarray(widths, dtype=np.float64) * RIVER_CORNER_MIN_WIDTH_SHARE
+    ).copy()
+    # The corner rule holds only where the water may narrow: a river area's
+    # line stays bank to bank, and dropping its corners cut it across the
+    # area (a 184 m dry run on SE_59N_15E).
+    corner_rule = floor < np.asarray(widths, dtype=np.float64) - 1e-6
     while len(keep) > 2:
         pts = xz[keep]
         seg = np.diff(pts, axis=0)
@@ -311,11 +326,18 @@ def _unfold_indices(
         bad = np.zeros(len(keep), dtype=bool)
         bad[:-1] |= fold
         bad[1:] |= fold
+        # Workbench smooths the line through the points: at a corner the
+        # curve's radius is about half the shorter segment over tan(turn/2),
+        # so the inner edge folds once the end cut passes half that segment
+        # (bugfix round 1: 25 of 26 "Degenerated triangles" on SE_59N_15E
+        # were such corners, each still inside the whole-segment rule above).
+        bad[1:-1] |= corner_rule[keep][1:-1] & (
+            cut[1:-1] > RIVER_CORNER_CUT_SHARE * np.minimum(seg_len[:-1], seg_len[1:]))
         bad[0] = bad[-1] = False
         if bad.any():
             worst = int(np.argmax(np.where(bad, turn, -1.0)))
-            if narrow_to is not None and widths[keep[worst]] > narrow_to + 1e-6:
-                widths[keep[worst]] = max(narrow_to, 0.8 * widths[keep[worst]])
+            if widths[keep[worst]] > floor[keep[worst]] + 1e-6:
+                widths[keep[worst]] = max(floor[keep[worst]], 0.8 * widths[keep[worst]])
                 continue
             del keep[worst]
             continue
@@ -1191,9 +1213,16 @@ def plan_river_water(
                 stats["short_stretches_dropped"] += 1
                 continue
             varying = bool(np.any(widths[a:b] != width))
+            # How far the water may narrow at a corner before its point is
+            # dropped: a stream in its channel to STREAM_MIN_WIDTH_M, a river
+            # area's line not at all (bank to bank), any other river to
+            # RIVER_CORNER_MIN_WIDTH_SHARE of its width.
+            floor = np.where(
+                in_chan[a:b], STREAM_MIN_WIDTH_M,
+                np.where(in_area[a:b], widths[a:b], widths[a:b] * RIVER_CORNER_MIN_WIDTH_SHARE),
+            )
             idx = simplify_indices(
-                xyz, widths[a:b] if varying else None,
-                narrow_to=STREAM_MIN_WIDTH_M if in_chan[a:b].all() else None,
+                xyz, widths[a:b] if varying else None, narrow_to=floor,
             )
             for piece in _split_long(idx, RIVER_MAX_SPLINE_POINTS):
                 if len(piece) < 2:

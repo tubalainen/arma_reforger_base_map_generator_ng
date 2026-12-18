@@ -193,6 +193,14 @@ RIVER_AREA_MAX_FLOATING_SHARE = 0.25
 # degenerate triangles in the river mesh (86 on Lanna, drawn as red quads;
 # the level's steps are eased into slopes too, river_water._ease_steps).
 RIVER_MIN_POINT_SPACING_M = 3.0
+# A corner's end cut (half the width x tan(turn / 2)) may take at most this
+# share of the shorter segment beside it: Workbench's smoothed river line
+# turns on a radius of about half a segment over tan(turn / 2), and its
+# inner edge folds ("Degenerated triangles detected") past that.
+RIVER_CORNER_CUT_SHARE = 0.5
+# A river (not a stream in its channel) narrows to this share of its width
+# at such a corner before the corner point is dropped.
+RIVER_CORNER_MIN_WIDTH_SHARE = 0.6
 
 # A river spread across its area (per-point widths) keeps no segment more
 # than this many times as long as its neighbour. Workbench smooths the spline,

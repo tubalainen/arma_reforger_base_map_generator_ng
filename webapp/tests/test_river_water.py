@@ -1131,6 +1131,27 @@ class TestTheLevelHasNoSteps:
         assert idx[0] == 0 and idx[-1] == n - 1        # the ends stay
 
 
+@pytest.mark.parametrize("narrow_to", [None, 1.5])
+def test_a_corner_turns_no_tighter_than_half_its_width(narrow_to):
+    """Bugfix round 1: Workbench smooths the line, so a 90 deg corner between
+    4 m segments folds an 8 m water's inner edge although each end cut
+    (4 m) fits in its segment: the cut may take half the shorter one."""
+    from config.rivers import RIVER_CORNER_CUT_SHARE
+
+    leg = np.arange(0.0, 40.0, 0.5)
+    xz = np.vstack([np.column_stack((leg, np.zeros_like(leg))),
+                    np.column_stack((np.full_like(leg, 40.0), leg))])
+    xyz = np.column_stack((xz[:, 0], np.full(len(xz), 5.0), xz[:, 1]))
+    widths = np.full(len(xz), 8.0)
+    idx = simplify_indices(xyz, widths, narrow_to=narrow_to)
+    q = xz[idx]
+    seg = np.hypot(*np.diff(q, axis=0).T)
+    u = np.diff(q, axis=0) / seg[:, None]
+    turn = np.arccos(np.clip(np.sum(u[:-1] * u[1:], axis=1), -1.0, 1.0))
+    cut = widths[idx][1:-1] / 2.0 * np.tan(turn / 2.0)
+    assert (cut <= RIVER_CORNER_CUT_SHARE * np.minimum(seg[:-1], seg[1:]) + 1e-6).all()
+
+
 def _folds(xz, widths):
     """Segments whose inner offset edge folds: the end cuts h*tan(turn/2)
     of a segment exceed its length."""
