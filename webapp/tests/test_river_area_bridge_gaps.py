@@ -1,4 +1,4 @@
-"""#623: a river area split where a bridge crosses it is joined under it.
+"""#623: a river area split where a bridge crosses it: its lines are joined under it.
 
 SE_59N_15E (v1.49.0), T 691 at local (2242, 3398): the river is two area
 pieces 17 m apart with no line through the gap; each got its own centre line
@@ -16,6 +16,7 @@ import pytest
 from shapely.geometry import LineString, Polygon, box, shape
 
 from config.bridges import BRIDGE_AREA_GAP_MAX_M
+from services.heightmap_generator import _flowing_lines
 from services.river_area_bridge_gaps import gap_fill, join_area_gaps_under_bridges
 from services.river_area_centrelines import add_area_centrelines
 
@@ -66,94 +67,86 @@ def _bridge(x, fid=100, **props):
     return _road([(x, -20.0), (x, 20.0)], fid, bridge="yes", layer="1", **props)
 
 
-def _fills(water):
-    return [f for f in water["features"] if f["properties"].get("bridge_gap_of_area")]
+def _links(water):
+    return [f for f in water["features"] if f["properties"].get("bridge_gap_link")]
+
+
+def _metric_line(feature):
+    return LineString([_m(*c) for c in feature["geometry"]["coordinates"]])
+
+
+def _joined(*features, roads=None):
+    """The fetch step's order: the #602 centre lines, then the join."""
+    water = _fc(*features)
+    add_area_centrelines(water, BBOX)
+    stats = join_area_gaps_under_bridges(water, roads, BBOX)
+    return water, stats
 
 
 class TestPiecesSplitAtABridge:
 
-    def test_two_pieces_under_a_bridge_become_one(self):
-        west, east = _split(17.0)
-        water = _fc(west, east)
-        stats = join_area_gaps_under_bridges(water, _fc(_bridge(8.5)), BBOX)
+    def test_the_lines_of_two_pieces_are_joined_under_the_bridge(self):
+        water, stats = _joined(*_split(17.0), roads=_fc(_bridge(8.5)))
         assert stats["joined"] == 1 and stats["max_gap_m"] == pytest.approx(17.0, abs=0.1)
-        fill, = _fills(water)
-        poly = _local(fill)
-        whole = poly.union(_local(west)).union(_local(east))
-        assert whole.geom_type == "Polygon"                       # one piece
-        # The gap is filled across the river's whole width, and 5 m into each piece.
-        assert poly.bounds == pytest.approx((-5.0, -10.0, 22.0, 10.0), abs=0.2)
-        assert fill["properties"]["water_type"] == "river"
-        assert fill["properties"]["natural"] == "water"
-        assert fill["properties"]["osm_id"] < 0
+        link, = _links(water)
+        line = _metric_line(link)
+        assert line.intersects(LineString([(8.5, -20.0), (8.5, 20.0)]))
+        assert line.length == pytest.approx(17.0, abs=1.0)
+        assert link["properties"]["water_type"] == "river" and link["properties"]["osm_id"] < 0
+        # The areas are left as they were: no area is added or changed.
+        areas = [f for f in water["features"] if f["geometry"]["type"] == "Polygon"]
+        assert [f["properties"]["osm_id"] for f in areas] == [1, 2]
 
-    def test_then_one_centre_line_runs_under_the_bridge(self):
-        """The point of it: #602 draws one line through both pieces."""
-        apart = _fc(*_split(17.0))
-        add_area_centrelines(apart, BBOX)
-        lines = [f for f in apart["features"] if f["properties"].get("centreline_of_area")]
+    def test_then_one_line_runs_through_both_pieces_and_under_the_bridge(self):
+        """The point of it: the carve and the water read one line."""
         bridge = LineString([(8.5, -20.0), (8.5, 20.0)])
-        assert len(lines) == 2                                    # presence: one per piece
-        assert not any(LineString([_m(*c) for c in f["geometry"]["coordinates"]]).intersects(bridge)
-                       for f in lines)
-        joined = _fc(*_split(17.0))
-        join_area_gaps_under_bridges(joined, _fc(_bridge(8.5)), BBOX)
-        add_area_centrelines(joined, BBOX)
-        lines = [f for f in joined["features"] if f["properties"].get("centreline_of_area")]
-        assert len(lines) == 1
-        assert LineString([_m(*c) for c in lines[0]["geometry"]["coordinates"]]).intersects(bridge)
+        apart, _ = _joined(*_split(17.0), roads=None)
+        rivers = [c for t, c, _ in _flowing_lines(apart) if t == "river"]
+        assert len(rivers) == 2                                   # presence: one per piece
+        assert not any(LineString([_m(*p) for p in c]).intersects(bridge) for c in rivers)
+        joined, _ = _joined(*_split(17.0), roads=_fc(_bridge(8.5)))
+        rivers = [c for t, c, _ in _flowing_lines(joined) if t == "river"]
+        assert len(rivers) == 1
+        assert LineString([_m(*p) for p in rivers[0]]).intersects(bridge)
 
     def test_without_a_bridge_the_pieces_stay_apart(self):
-        water = _fc(*_split(17.0))
         roads = _fc(_road([(8.5, -20.0), (8.5, 20.0)]))           # a road, not a bridge (a ford)
-        assert join_area_gaps_under_bridges(water, roads, BBOX)["joined"] == 0
-        assert join_area_gaps_under_bridges(water, None, BBOX)["joined"] == 0
-        assert len(water["features"]) == 2
+        assert _joined(*_split(17.0), roads=roads)[1]["joined"] == 0
+        assert _joined(*_split(17.0), roads=None)[1]["joined"] == 0
 
     def test_a_bridge_that_misses_the_gap_joins_nothing(self):
-        water = _fc(*_split(17.0))
-        # Over the west piece, 60 m from the gap.
-        assert join_area_gaps_under_bridges(water, _fc(_bridge(-60.0)), BBOX)["joined"] == 0
+        assert _joined(*_split(17.0), roads=_fc(_bridge(-60.0)))[1]["joined"] == 0
 
     def test_pieces_further_apart_than_the_limit_stay_apart(self):
         gap = BRIDGE_AREA_GAP_MAX_M + 20.0
-        water = _fc(*_split(gap))
-        assert join_area_gaps_under_bridges(water, _fc(_bridge(gap / 2.0)), BBOX)["joined"] == 0
-        # ... and just inside it they are joined.
-        water = _fc(*_split(BRIDGE_AREA_GAP_MAX_M - 1.0))
-        assert join_area_gaps_under_bridges(
-            water, _fc(_bridge((BRIDGE_AREA_GAP_MAX_M - 1.0) / 2.0)), BBOX)["joined"] == 1
+        assert _joined(*_split(gap), roads=_fc(_bridge(gap / 2.0)))[1]["joined"] == 0
+        gap = BRIDGE_AREA_GAP_MAX_M - 1.0
+        assert _joined(*_split(gap), roads=_fc(_bridge(gap / 2.0)))[1]["joined"] == 1
 
     def test_a_lake_and_a_river_are_not_joined(self):
-        water = _fc(*_split(17.0, north_type="lake"))
-        assert join_area_gaps_under_bridges(water, _fc(_bridge(8.5)), BBOX)["joined"] == 0
+        assert _joined(*_split(17.0, north_type="lake"), roads=_fc(_bridge(8.5)))[1]["joined"] == 0
 
     def test_an_unbroken_area_is_left_as_it_is(self):
-        """Svartån at road 204: one area runs on under the deck."""
+        """Svartan at road 204: one area runs on under the deck."""
         water = _fc(_area(box(-300.0, -10.0, 300.0, 10.0)))
+        add_area_centrelines(water, BBOX)
         before = json.dumps(water)
         assert join_area_gaps_under_bridges(water, _fc(_bridge(8.5)), BBOX)["joined"] == 0
         assert json.dumps(water) == before
 
     def test_a_tunnel_or_a_boardwalk_is_no_bridge_over_the_gap(self):
         for props in ({"tunnel": "yes"}, {"bridge": "boardwalk"}):
-            water = _fc(*_split(17.0))
             road = _road([(8.5, -20.0), (8.5, 20.0)], **{"bridge": "yes", **props})
-            assert join_area_gaps_under_bridges(water, _fc(road), BBOX)["joined"] == 0
+            assert _joined(*_split(17.0), roads=_fc(road))[1]["joined"] == 0
 
     def test_a_path_bridge_counts(self):
         """No deck is laid for a path bridge (#601), but the river runs on
         under it all the same."""
-        water = _fc(*_split(17.0))
-        assert join_area_gaps_under_bridges(
-            water, _fc(_bridge(8.5, highway="footway")), BBOX)["joined"] == 1
+        assert _joined(*_split(17.0), roads=_fc(_bridge(8.5, highway="footway")))[1]["joined"] == 1
 
-    def test_copies_of_the_same_pieces_give_one_fill(self):
-        """Hydrografi and Marktäcke map the same river: the copies are one."""
-        west, east = _split(17.0)
-        copies = _split(17.0)
-        water = _fc(west, east, *copies)
-        assert join_area_gaps_under_bridges(water, _fc(_bridge(8.5)), BBOX)["joined"] == 1
+    def test_copies_of_the_same_pieces_give_one_link(self):
+        """Hydrografi and Marktaecke map the same river: the copies are one."""
+        assert _joined(*_split(17.0), *_split(17.0), roads=_fc(_bridge(8.5)))[1]["joined"] == 1
 
     def test_a_skewed_gap_is_filled_between_the_facing_parts(self):
         west = Polygon([(-300.0, -10.0), (0.0, -10.0), (6.0, 10.0), (-300.0, 10.0)])
@@ -162,25 +155,26 @@ class TestPiecesSplitAtABridge:
         assert gap_fill(west, east, LineString([(-200.0, -20.0), (-200.0, 20.0)])) is None
 
 
-def test_the_fetch_step_joins_before_drawing_the_lines(tmp_path):
+class _Job:
+    def __init__(self):
+        self.logs = []
+
+    def add_log(self, msg, *a, **k):
+        self.logs.append(msg)
+
+
+def test_the_fetch_step_joins_after_drawing_the_lines(tmp_path):
     from services.map_generator import _add_river_area_centrelines
 
-    class Job:
-        def __init__(self):
-            self.logs = []
-
-        def add_log(self, msg, *a, **k):
-            self.logs.append(msg)
-
     result = {"water": _fc(*_split(17.0)), "roads": _fc(_bridge(8.5))}
-    job = Job()
+    job = _Job()
     bbox = dict(zip(("west", "south", "east", "north"), BBOX))
     asyncio.run(_add_river_area_centrelines(result, bbox, tmp_path, job))
-    assert len(_fills(result["water"])) == 1
+    assert len(_links(result["water"])) == 1
     lines = [f for f in result["water"]["features"] if f["properties"].get("centreline_of_area")]
-    assert len(lines) == 1
+    assert len(lines) == 2
     written = json.loads((tmp_path / "osm_water.geojson").read_text())
-    assert len(_fills(written)) == 1
+    assert len(_links(written)) == 1
     assert any("split at a bridge" in m for m in job.logs)
 
 
@@ -193,6 +187,6 @@ def test_the_fetch_step_survives_a_failed_join(tmp_path, monkeypatch):
     result = {"water": _fc(*_split(17.0)), "roads": _fc(_bridge(8.5))}
     bbox = dict(zip(("west", "south", "east", "north"), BBOX))
     asyncio.run(_add_river_area_centrelines(result, bbox, tmp_path, None))
-    assert _fills(result["water"]) == []
+    assert _links(result["water"]) == []
     lines = [f for f in result["water"]["features"] if f["properties"].get("centreline_of_area")]
     assert len(lines) == 2

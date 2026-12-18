@@ -1110,8 +1110,15 @@ async def _add_river_area_centrelines(result: dict, bbox: dict, output_dir: Path
     if not (water or {}).get("features"):
         return
     box_deg = (bbox["west"], bbox["south"], bbox["east"], bbox["north"])
-    # #623: a river area split where a bridge crosses it is joined under the
-    # bridge first, so one line, one carve and one water run under the deck.
+    stats = {"added": 0}
+    try:
+        stats = await asyncio.to_thread(
+            river_area_centrelines.add_area_centrelines, water, box_deg,
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("River area centre lines failed; areas keep no line", exc_info=True)
+    # #623: a river area split where a bridge crosses it: the lines through
+    # its two pieces are joined under the bridge, so the water runs under it.
     gaps = {"joined": 0}
     try:
         from services.river_area_bridge_gaps import join_area_gaps_under_bridges
@@ -1121,13 +1128,6 @@ async def _add_river_area_centrelines(result: dict, bbox: dict, output_dir: Path
         )
     except Exception:  # noqa: BLE001
         logger.warning("Joining river areas under bridges failed; pieces kept apart", exc_info=True)
-    stats = {"added": 0}
-    try:
-        stats = await asyncio.to_thread(
-            river_area_centrelines.add_area_centrelines, water, box_deg,
-        )
-    except Exception:  # noqa: BLE001
-        logger.warning("River area centre lines failed; areas keep no line", exc_info=True)
     # #626: a tributary that ends at a river area's outline is carried on
     # to the line through the area (drawn above or mapped), as OSM joins them.
     joins = {"joined": 0}
@@ -1141,7 +1141,7 @@ async def _add_river_area_centrelines(result: dict, bbox: dict, output_dir: Path
         return
     if job is not None and gaps["joined"]:
         job.add_log(
-            f"Rivers: {gaps['joined']} river area(s) split at a bridge joined under it "
+            f"Rivers: {gaps['joined']} river area(s) split at a bridge joined by a line under it "
             f"(gaps up to {gaps['max_gap_m']:g} m)"
         )
     if job is not None and stats["added"]:

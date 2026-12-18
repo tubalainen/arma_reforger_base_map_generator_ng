@@ -8,13 +8,21 @@ carve and its own water, the short one as a lake, and the bed under the deck
 stayed dry. Where Svartån's area runs on unbroken under road 204, one line,
 one carve and one water body pass under the deck.
 
-:func:`join_area_gaps_under_bridges` closes such a gap before the centre
+:func:`join_area_gaps_under_bridges` closes such a gap after the centre
 lines are drawn: two pieces of flowing area (``FLOWING_AREA_TYPES``) at most
 ``BRIDGE_AREA_GAP_MAX_M`` apart, whose gap a mapped bridge way crosses near
-its middle, get a polygon of the same water filling the gap between their
-facing parts. Every later step (the centre line, the carve, the flat or
-sloping choice, the water, the masks) then reads one area. Pieces no bridge
-crosses, a river piece and a lake, and an unbroken area are left alone.
+its middle, are joined by a river line across the gap, from the end of the
+line through one piece to the end of the line through the other. The line
+carve cuts the channel under the deck and the river's water runs through it.
+Pieces no bridge crosses, a river piece and a lake, and an unbroken area are
+left alone.
+
+The areas themselves are not joined. Filled into one area, the river above
+T 691 (a flat piece, carved to one level and given a Lake Generator) and the
+river below it (which falls) had no single level: the joined area was carved
+as a sloping river, its water the line's ribbon alone, and the flat piece's
+basin went dry beside it (round 1, 2026-12-18: about 660 m2 dry, ground
+0.39 m over the water at (2263, 3482)).
 """
 
 from __future__ import annotations
@@ -54,6 +62,24 @@ def _bridge_lines(roads: Optional[dict], to_m) -> list:
     return out
 
 
+def _line_ends(lines: list, piece, other) -> Optional[tuple]:
+    """The end, among the lines running through ``piece``, that lies
+    nearest ``other``, as ``(point, line index)``; ``None`` when no line end
+    lies within the gap plus ``BRIDGE_AREA_GAP_FACE_M`` of it."""
+    from shapely.geometry import Point
+
+    reach = piece.distance(other) + BRIDGE_AREA_GAP_FACE_M
+    best = None
+    for k, line in enumerate(lines):
+        if not line.intersects(piece):
+            continue
+        for end in (line.coords[0], line.coords[-1]):
+            d = other.distance(Point(end))
+            if d <= reach and (best is None or d < best[0]):
+                best = (d, end, k)
+    return None if best is None else (best[1], best[2])
+
+
 def gap_fill(a, b, bridge) -> Optional[object]:
     """The polygon that joins pieces ``a`` and ``b`` (metric) through the
     gap ``bridge`` crosses, or ``None`` when they are not two pieces split
@@ -80,12 +106,16 @@ def gap_fill(a, b, bridge) -> Optional[object]:
 def join_area_gaps_under_bridges(
     water: Optional[dict], roads: Optional[dict], bbox: tuple[float, float, float, float],
 ) -> dict:
-    """Append to ``water`` (a FeatureCollection, changed in place) one area
-    feature per gap closed under a bridge (see the module). ``roads``: the
-    map's road ways, WGS84 GeoJSON; ``bbox``: (west, south, east, north) in
-    degrees. Returns the stats: ``joined`` (gaps closed) and ``max_gap_m``."""
+    """Append to ``water`` (a FeatureCollection, changed in place) one river
+    line per gap closed under a bridge (see the module). Call it after the
+    #602 centre lines are drawn: it joins the ends of the lines through the
+    two pieces. ``roads``: the map's road ways, WGS84 GeoJSON; ``bbox``:
+    (west, south, east, north) in degrees. Returns the stats: ``joined``
+    (gaps closed) and ``max_gap_m``."""
+    from shapely.geometry import LineString
+
     from services.river_area_centrelines import (
-        FLOWING_AREA_TYPES, _local_projection, _merged_areas,
+        FLOWING_AREA_TYPES, _is_wet_line, _local_projection, _merged_areas,
     )
 
     stats = {"joined": 0, "max_gap_m": 0.0}
@@ -104,6 +134,17 @@ def join_area_gaps_under_bridges(
     pieces = _merged_areas(area_feats, bbox, to_m)
     if len(pieces) < 2:
         return stats
+    line_feats, lines = [], []
+    for f in features:
+        if not _is_wet_line(f) or (f.get("geometry") or {}).get("type") != "LineString":
+            continue
+        try:
+            lines.append(to_m(shape(f["geometry"])))
+            line_feats.append(f)
+        except Exception:  # noqa: BLE001
+            continue
+    if not lines:
+        return stats
     tree = shapely.STRtree(pieces)
 
     added = []
@@ -113,49 +154,36 @@ def join_area_gaps_under_bridges(
                                                  distance=BRIDGE_AREA_GAP_MAX_M))
         for n, i in enumerate(near):
             for j in near[n + 1:]:
-                if (i, j) in done:
+                if (i, j) in done or gap_fill(pieces[i], pieces[j], bridge) is None:
                     continue
-                fill = gap_fill(pieces[i], pieces[j], bridge)
-                if fill is None:
+                end_i = _line_ends(lines, pieces[i], pieces[j])
+                end_j = _line_ends(lines, pieces[j], pieces[i])
+                if end_i is None or end_j is None or end_i[1] == end_j[1]:
+                    continue
+                link = LineString([end_i[0], end_j[0]])
+                if not link.intersects(bridge):
                     continue
                 done.add((i, j))
-                gap = pieces[i].distance(pieces[j])
-                source = _source_of(area_feats, pieces[i] if pieces[i].area >= pieces[j].area
-                                    else pieces[j], to_m)
+                props = dict(line_feats[end_i[1]].get("properties") or {})
                 added.append({
                     "type": "Feature",
-                    "geometry": mapping(to_deg(fill)),
+                    "geometry": mapping(to_deg(link)),
                     "properties": {
-                        **source,
                         "osm_id": -(_ID_BASE + len(added) + 1),
-                        "bridge_gap_of_area": True,
+                        "water_type": props.get("water_type") or "river",
+                        "name": props.get("name") or "",
+                        "natural": "",
+                        "waterway": props.get("water_type") or "river",
+                        "intermittent": "no",
+                        "bridge_gap_link": True,
                     },
                 })
                 stats["joined"] += 1
-                stats["max_gap_m"] = max(stats["max_gap_m"], round(gap, 1))
+                stats["max_gap_m"] = max(stats["max_gap_m"], round(pieces[i].distance(pieces[j]), 1))
     if added:
         water["features"] = features + added
         logger.info(
-            f"River areas: {stats['joined']} gap(s) under a bridge closed "
+            f"River areas: {stats['joined']} gap(s) under a bridge joined by a line "
             f"(up to {stats['max_gap_m']:g} m, #623)"
         )
     return stats
-
-
-def _source_of(area_feats: list, poly, to_m) -> dict:
-    """The area properties of the feature covering most of ``poly``: the
-    fill is the same water."""
-    best, best_area = None, 0.0
-    for f in area_feats:
-        try:
-            g = to_m(shape(f["geometry"]))
-            if not g.is_valid:
-                g = g.buffer(0)
-            overlap = g.intersection(poly).area
-        except Exception:  # noqa: BLE001
-            continue
-        if overlap > best_area:
-            best, best_area = f, overlap
-    props = dict((best or area_feats[0]).get("properties") or {})
-    props.pop("osm_id", None)
-    return props
