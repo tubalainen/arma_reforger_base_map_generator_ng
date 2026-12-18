@@ -1,19 +1,28 @@
 """
-Culverts under the ditch entrances (#334).
+Culverts under the fills across a road ditch (#334, #627).
 
-A field or forest entrance fills the ditch beside a rural road (#332). In
-reality a pipe runs under the fill, so the ditch drains through it. This
-module decides where those pipes go, on the finished ground:
+Where a mapped way leaves or crosses a rural road, its bed fills the ditch
+beside that road (#332). In reality a pipe runs under the fill, so the ditch
+drains through it. This module decides where those pipes go, on the finished
+ground:
 
-* one ``ROAD_CULVERT_PREFAB`` at each end of an entrance, lying along the
-  ditch on its bottom, its mouth ``ROAD_CULVERT_MOUTH_OUT_M`` past the toe of
-  the fill and its other end under the fill, sunk into the ditch bottom far
-  enough for the fill to cover that end (at most half the mouth);
-* only where the ditch is really there beyond the entrance at both ends: the
+* one ``ROAD_CULVERT_PREFAB`` at each end of a fill, lying along the ditch on
+  its bottom, its mouth at the toe of the fill and its other end under it,
+  sunk into the ditch bottom far enough for the fill to cover that end (at
+  most half the mouth);
+* only where the ditch is really there beyond the fill at both ends: the
   ground at the mouth and a little further on lies at least
-  ``ROAD_CULVERT_MIN_DITCH_M`` below the road. Water, a building, town, a
-  steep slope, another road's bed or the end of the road can each leave an
-  entrance with no ditch to drain, and then it gets no pipe.
+  ``ROAD_CULVERT_MIN_DITCH_M`` below the road, and the ditch's outer bank
+  stands ``ROAD_CULVERT_MIN_BANK_M`` above it (#627: a road on a bank over
+  flat land has no ditch). Water, a building, town, a steep slope, another
+  road's bed or the end of the road can each leave a fill with no ditch to
+  drain, and then it gets no pipe;
+* only under a fill (``ROAD_CULVERT_MIN_FILL_M``), never proud of the ground
+  over its inner end, and never in the bed of a way.
+
+The fills are ``road_bed._way_crossings`` records (#627), and
+``road_bed._entrances`` records where the drawn field and forest entrances
+of #334 are switched on (``ROAD_DITCH_CROSSING_EVERY_M``).
 
 Heights come from the terrain as Enfusion builds it from the heightmap
 (``forest_planter.TerrainHeights``), so the pipe lies on the ground the
@@ -33,11 +42,15 @@ from config.roads import (
     ROAD_CULVERT_COVER_M,
     ROAD_CULVERT_DIAMETER_M,
     ROAD_CULVERT_LENGTH_M,
+    ROAD_CULVERT_MIN_BANK_M,
     ROAD_CULVERT_MIN_DITCH_M,
+    ROAD_CULVERT_MIN_FILL_M,
     ROAD_CULVERT_MOUTH_OUT_M,
     ROAD_CULVERT_SINK_M,
+    ROAD_DITCH_BOTTOM_M,
     ROAD_DITCH_CROSSING_RAMP_M,
     ROAD_DITCH_CROSSING_WIDTH_M,
+    ROAD_DITCH_OUTER_M,
 )
 
 # How far past the mouth the ditch must still be there.
@@ -56,24 +69,39 @@ def culvert_yaw_deg(along_east: float, along_north: float) -> float:
 
 
 def place_culverts(entrances, heights) -> tuple[list[dict], dict]:
-    """The pipes for ``entrances`` (``road_bed._entrances`` records) on the
-    ground ``heights`` (``TerrainHeights``).
+    """The pipes for ``entrances`` (``road_bed._way_crossings`` and
+    ``road_bed._entrances`` records) on the ground ``heights``
+    (``TerrainHeights``).
 
     Returns ``(pipes, counts)``. Each pipe is ``{"x", "y", "z", "yaw"}``: the
     prefab's origin in local terrain metres (``y`` absolute) and its yaw in
-    degrees. ``counts`` says how many entrances got pipes and why the others
-    did not.
+    degrees. ``counts`` says how many fills got pipes and why the others did
+    not: ``in_bed`` (a pipe would lie in a way's bed), ``no_ditch`` (the
+    ground at a mouth is not below the road), ``no_bank`` (no outer bank
+    there), ``no_fill`` (nothing over the pipe to run under), ``exposed``
+    (the pipe would stand out of the ground over its inner end).
     """
     toe = ROAD_DITCH_CROSSING_WIDTH_M / 2.0 + ROAD_DITCH_CROSSING_RAMP_M
-    mouth_at = toe + ROAD_CULVERT_MOUTH_OUT_M
     half = ROAD_CULVERT_LENGTH_M / 2.0
+    # From the middle of the ditch bottom to the top of its outer slope.
+    bank_out = ROAD_DITCH_BOTTOM_M / 2.0 + ROAD_DITCH_OUTER_M
     pipes: list[dict] = []
-    counts = {"entrances": 0, "with_pipes": 0, "no_ditch": 0, "off_terrain": 0}
+    counts = {
+        "entrances": 0, "with_pipes": 0, "no_ditch": 0, "off_terrain": 0,
+        "way_crossings": 0, "in_bed": 0, "no_bank": 0, "no_fill": 0, "exposed": 0,
+    }
     for entrance in entrances or []:
         # Roads run on past the terrain: an entrance off the map is not one.
         if not np.isfinite(heights.at(np.array([entrance["x"]]), np.array([entrance["z"]]))).all():
             continue
         counts["entrances"] += 1
+        counts["way_crossings"] += entrance.get("kind") == "way"
+        if entrance.get("in_bed"):
+            counts["in_bed"] += 1
+            continue
+        # A drawn entrance's mouth stands a little past the toe of its fill;
+        # a way's record says where its bed's toe is.
+        mouth_at = float(entrance.get("mouth_m") or toe + ROAD_CULVERT_MOUTH_OUT_M)
         ax, az = entrance["along"]
         side = entrance["side"]
         # Left of the road is where the way along it turns anticlockwise.
@@ -86,34 +114,55 @@ def place_culverts(entrances, heights) -> tuple[list[dict], dict]:
             beyond = (px + ax * k * (mouth_at + _BEYOND_M), pz + az * k * (mouth_at + _BEYOND_M))
             inner = (mouth[0] - ax * k * 2 * half, mouth[1] - az * k * 2 * half)
             centre = (mouth[0] - ax * k * half, mouth[1] - az * k * half)
-            ends.append((mouth, beyond, inner, centre))
-        xs = [entrance["x"]] + [p[0] for end in ends for p in end[:3]]
-        zs = [entrance["z"]] + [p[1] for end in ends for p in end[:3]]
+            # The outer bank, abreast of the mouth and of the point beyond.
+            bank = (mouth[0] + nx * bank_out, mouth[1] + nz * bank_out)
+            bank_beyond = (beyond[0] + nx * bank_out, beyond[1] + nz * bank_out)
+            ends.append((mouth, beyond, inner, centre, bank, bank_beyond))
+        xs = [entrance["x"]] + [p[0] for end in ends for p in end]
+        zs = [entrance["z"]] + [p[1] for end in ends for p in end]
         ys = heights.at(np.array(xs), np.array(zs))
         if not np.isfinite(ys).all():
             counts["off_terrain"] += 1
             continue
         road = float(ys[0])
-        # Per end: the ground at the mouth, beyond it, and over the far end.
-        grounds = ys[1:].reshape(2, 3)
+        # Per end: the ground at the mouth, beyond it, over the far end, over
+        # the middle, and on the outer bank abreast of the first two.
+        grounds = ys[1:].reshape(2, 6)
         if (grounds[:, :2] > road - ROAD_CULVERT_MIN_DITCH_M).any():
             counts["no_ditch"] += 1
+            continue
+        if (grounds[:, 4:6] < grounds[:, :2] + ROAD_CULVERT_MIN_BANK_M).any():
+            counts["no_bank"] += 1
+            continue
+        if (grounds[:, 2] < grounds[:, 0] + ROAD_CULVERT_MIN_FILL_M).any():
+            counts["no_fill"] += 1
             continue
         yaw = culvert_yaw_deg(ax, az)
         # The origin, from the centre of the pipe's length.
         off_e, off_n = local_to_world(ROAD_CULVERT_CENTRE_X_M, 0.0, yaw)
-        for (_, _, _, centre), (at_mouth, _, over_end) in zip(ends, grounds):
+        pair = []
+        for end, ground in zip(ends, grounds):
+            at_mouth, over_end = float(ground[0]), float(ground[2])
             bottom = min(
-                float(at_mouth) - ROAD_CULVERT_SINK_M,
-                float(over_end) - ROAD_CULVERT_DIAMETER_M - ROAD_CULVERT_COVER_M,
+                at_mouth - ROAD_CULVERT_SINK_M,
+                over_end - ROAD_CULVERT_DIAMETER_M - ROAD_CULVERT_COVER_M,
             )
-            bottom = max(bottom, float(at_mouth) - ROAD_CULVERT_DIAMETER_M / 2.0)
-            pipes.append({
+            bottom = max(bottom, at_mouth - ROAD_CULVERT_DIAMETER_M / 2.0)
+            if bottom + ROAD_CULVERT_DIAMETER_M > over_end:
+                pair = []
+                break
+            centre = end[3]
+            pair.append({
                 "x": centre[0] - off_e,
                 "y": bottom,
                 "z": centre[1] - off_n,
                 "yaw": yaw,
+                "kind": entrance.get("kind", "entrance"),
             })
+        if not pair:
+            counts["exposed"] += 1
+            continue
+        pipes.extend(pair)
         counts["with_pipes"] += 1
     return pipes, counts
 

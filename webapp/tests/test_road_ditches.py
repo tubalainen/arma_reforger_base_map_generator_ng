@@ -52,8 +52,11 @@ def _unbroken_ditches(request, monkeypatch):
     name = request.node.cls.__name__ if request.node.cls is not None else ""
     if name != "TestTheDepth":
         monkeypatch.setattr(road_bed, "ROAD_DITCH_WOBBLE_M", 0.0)
-    if name != "TestEntrances":
-        monkeypatch.setattr(road_bed, "ROAD_DITCH_CROSSING_EVERY_M", (1e9, 1e9))
+    # The drawn entrances are off since #627; their machinery is still tested.
+    monkeypatch.setattr(
+        road_bed, "ROAD_DITCH_CROSSING_EVERY_M",
+        (80.0, 250.0) if name == "TestEntrances" else None,
+    )
 
 
 @pytest.fixture(scope="module")
@@ -488,7 +491,8 @@ def _gaps(zs, depth):
 
 class TestEntrances:
     def test_each_side_is_crossed_now_and_then(self, transformer):
-        from config.roads import ROAD_DITCH_CROSSING_EVERY_M, ROAD_DITCH_CROSSING_WIDTH_M
+        from config.roads import ROAD_DITCH_CROSSING_WIDTH_M
+        from services.road_bed import ROAD_DITCH_CROSSING_EVERY_M   # switched on here
 
         terrain = _terrain()
         out, _ = _bed(terrain, transformer, _main(transformer))

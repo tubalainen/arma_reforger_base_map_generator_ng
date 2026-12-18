@@ -594,9 +594,12 @@ class TestTheLayer:
         assert summary["stream_pipes"] == summary["pipes"] == len(lines)
         assert summary["crossings"] == summary["crossings_with_pipes"] == 1
 
-    def test_the_entrances_keep_their_own_counts(self, transformer):
+    def test_the_entrances_keep_their_own_counts(self, transformer, monkeypatch):
+        import services.road_bed as road_bed
         from tests.test_road_ditches import _bed as _ditch_bed, _main as _ditch_main, _terrain
 
+        # The drawn entrances (#334) are off since #627: switched on here.
+        monkeypatch.setattr(road_bed, "ROAD_DITCH_CROSSING_EVERY_M", (80.0, 250.0))
         out, stats = _ditch_bed(_terrain(), transformer, _ditch_main(transformer))
         alone = self._generator(transformer, out, entrances=stats["entrances"])
         alone._generate_culverts()
@@ -605,7 +608,9 @@ class TestTheLayer:
         both._generate_culverts()
         a, b = alone.culvert_summary(), both.culvert_summary()
         assert a["with_pipes"] > 0 and b["with_pipes"] == a["with_pipes"]
-        assert b["pipes"] == a["pipes"] + b["stream_pipes"] and b["stream_pipes"] > 0
+        # #627 (D4): no ditch pair beside a stream's pipe.
+        beside = b.get("beside_stream_pipes", 0)
+        assert b["pipes"] == a["pipes"] - beside + b["stream_pipes"] and b["stream_pipes"] > 0
 
     def test_a_failure_costs_the_pipes_only(self, transformer, monkeypatch):
         import services.culverts as culverts

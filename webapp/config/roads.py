@@ -950,7 +950,12 @@ ROAD_DITCH_FADE_M = 8.0
 # over ROAD_DITCH_CROSSING_WIDTH_M and comes back over ROAD_DITCH_CROSSING_RAMP_M
 # to each side. Crossings at mapped junctions come on top: there the
 # crossing road's bed fills the ditch.
-ROAD_DITCH_CROSSING_EVERY_M: tuple[float, float] = (80.0, 250.0)
+#
+# #627 (owner, 2026-12-18): off. Nothing leads off the road at a drawn
+# entrance, so its two pipes read as pipes lying in a ditch at random. The
+# pipes go where a mapped way crosses the ditch instead
+# (road_bed._way_crossings). Was (80.0, 250.0); a range switches them on again.
+ROAD_DITCH_CROSSING_EVERY_M: tuple[float, float] | None = None
 ROAD_DITCH_CROSSING_WIDTH_M = 6.0
 # The fill's ends slope down into the ditch over this distance (about 1:1.25
 # for a 1.2 m ditch, as a field entrance is built). Was 3.0 in v1.24.0; the
@@ -988,6 +993,19 @@ ROAD_CULVERT_MOUTH_OUT_M = 1.0
 # Only where the ditch is really there beyond the entrance: the ground at the
 # ditch bottom, a little past the mouth, at least this far below the road.
 ROAD_CULVERT_MIN_DITCH_M = 0.4
+# #627: and only where that ditch has its other bank. Below the road alone is
+# not a ditch: a road on a bank over flat or falling land passes that test,
+# and the pipe then lies on the grass beside it. The ground on the outer bank
+# (past the bottom and the outer slope) stands at least this far above the
+# ditch bottom at the mouth.
+ROAD_CULVERT_MIN_BANK_M = 0.3
+# And only under a fill: the ground over the pipe's inner end stands at least
+# this far above the ditch bottom at its mouth.
+ROAD_CULVERT_MIN_FILL_M = 0.3
+# #627 (owner, D4): a stream mapped in a road's ditch line keeps its water,
+# and the way over it the stream's own pipe (#336). No pair of ditch pipes
+# within this distance of a stream's pipe.
+ROAD_CULVERT_STREAM_CLEAR_M = 10.0
 
 # Road paint (services/surface_mask_generator.py): full weight across the
 # built width, then one cell of fade *outside* it. The fade used to run two

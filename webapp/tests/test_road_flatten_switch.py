@@ -70,15 +70,24 @@ def _run(tmp_path, dem_bytes, transformer, roads, road_flatten):
 @pytest.fixture(scope="module")
 def runs(tmp_path_factory, dem_bytes, transformer):
     """The same road on the same ground: switch on, switch off, no roads."""
+    import services.road_bed as road_bed
+
     roads = _collection(_main(transformer))
-    return {
-        name: _run(tmp_path_factory.mktemp(name), dem_bytes, transformer, r, flat)
-        for name, r, flat in (
-            ("on", roads, True),
-            ("off", roads, False),
-            ("no_roads", None, True),
-        )
-    }
+    # The drawn entrances (#334) are off since #627; this road has no way
+    # crossing its ditch, so they are switched on to show the switch reaches them.
+    drawn = road_bed.ROAD_DITCH_CROSSING_EVERY_M
+    road_bed.ROAD_DITCH_CROSSING_EVERY_M = (80.0, 250.0)
+    try:
+        return {
+            name: _run(tmp_path_factory.mktemp(name), dem_bytes, transformer, r, flat)
+            for name, r, flat in (
+                ("on", roads, True),
+                ("off", roads, False),
+                ("no_roads", None, True),
+            )
+        }
+    finally:
+        road_bed.ROAD_DITCH_CROSSING_EVERY_M = drawn
 
 
 class TestTheSwitchReachesTheHeightmap:

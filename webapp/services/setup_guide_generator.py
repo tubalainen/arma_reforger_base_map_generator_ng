@@ -1579,6 +1579,19 @@ generated maps (2 494 and 280 roads):
         entrances (#332, #334); empty when the map has none."""
         if not self.culverts.get("entrances") and not self.culverts.get("failed"):
             return ""
+        # #627: since the drawn entrances are off, a ditch is crossed only
+        # where a mapped way's bed fills it; the counts say which this was.
+        ways = self.culverts.get("way_crossings")
+        drawn = ways is None or int(self.culverts.get("entrances") or 0) > int(ways)
+        if drawn:
+            crossing = "crossed every 80-250 m by a filled entrance to the fields\n   or the forest."
+            where = "entrances"
+        else:
+            crossing = (
+                "crossed only where a mapped way (a driveway, a track, a side road)\n"
+                "   leaves or crosses the road: its bed fills the ditch."
+            )
+            where = "places where a way crosses a ditch"
         if self.culverts.get("failed"):
             pipes = "Laying pipes under the entrances failed on this run, so they have none."
         else:
@@ -1586,14 +1599,14 @@ generated maps (2 494 and 280 roads):
                 f"{int(self.culverts.get('pipes') or 0) - int(self.culverts.get('stream_pipes') or 0)} concrete pipes "
                 f"(`ConcretePipe_01_Long`, in the roads layer) lie under "
                 f"{int(self.culverts.get('with_pipes') or 0)} of the "
-                f"{int(self.culverts.get('entrances') or 0)} entrances, one at each "
-                "end; an entrance with no ditch beyond it gets none."
+                f"{int(self.culverts.get('entrances') or 0)} {where}, one at each "
+                "end of the fill; one with no ditch beyond it, or no room for the\n"
+                "   pipe under the fill, gets none."
             )
         lo, hi = ROAD_DITCH_DEPTH_RANGE_M
         return f"""5. Rural roads have a ditch on each side, cut into the heightmap, about
    {ROAD_DITCH_DEPTH_M:g} m deep ({lo:g}-{hi:g} m: deeper in hollows, shallower on crests and
-   steep grades), crossed every 80-250 m by a filled entrance to the fields
-   or the forest.
+   steep grades), {crossing}
    {pipes}
    Whether a generator with **Adjust Height Map** fills a ditch back in
    has not been measured: check one before enabling it on every road.

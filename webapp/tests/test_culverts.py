@@ -60,6 +60,19 @@ def _ends(pipe):
     return (cx - ax * half, cz - az * half), (cx + ax * half, cz + az * half)
 
 
+@pytest.fixture(autouse=True)
+def _drawn_entrances(request, monkeypatch):
+    """The drawn field and forest entrances of #334 are off since #627; the
+    pipes under them are still tested here, with the draw switched on. The
+    way crossings (``TestWay*``) run as the generator does, without it."""
+    import services.road_bed as road_bed
+    name = request.node.cls.__name__ if request.node.cls is not None else ""
+    monkeypatch.setattr(
+        road_bed, "ROAD_DITCH_CROSSING_EVERY_M",
+        None if name.startswith("TestWay") else (80.0, 250.0),
+    )
+
+
 @pytest.fixture(scope="module")
 def transformer():
     from services.coordinate_transformer import CoordinateTransformer
@@ -186,7 +199,8 @@ class TestWhereNot:
             x, z = x + ax, z + az
         entrance.update(x=x - ax * 2.0, z=z - az * 2.0)
         pipes, counts = place_culverts([entrance], heights)
-        assert pipes == [] and counts == {"entrances": 1, "with_pipes": 0, "no_ditch": 0, "off_terrain": 1}
+        assert pipes == [] and counts["entrances"] == 1 and counts["off_terrain"] == 1
+        assert sum(counts.values()) == 2
 
     def test_a_road_without_ditches_gets_none(self, transformer):
         out, stats = _bed(_terrain(), transformer, _main(transformer, ditch=False))
@@ -301,6 +315,16 @@ class TestTheGuide:
         assert "10 concrete pipes (`ConcretePipe_01_Long`, in the roads layer) lie under 5 of the 7 entrances" in guide
         assert "{self._ditch_note()}" not in guide
 
+    def test_it_counts_the_way_crossings(self, tmp_path):
+        """#627: with the drawn entrances off, the guide says where the
+        ditches are crossed instead."""
+        guide = self._guide(tmp_path, {
+            "entrances": 7, "way_crossings": 7, "with_pipes": 5, "pipes": 10, "failed": False,
+        })
+        assert "lie under 5 of the 7 places where a way crosses a ditch" in guide
+        assert "crossed only where a mapped way" in guide
+        assert "80-250 m" not in guide
+
     def test_it_says_when_they_failed(self, tmp_path):
         guide = self._guide(tmp_path, {"pipes": 0, "failed": True})
         assert "Laying pipes under the entrances failed on this run" in guide
@@ -361,10 +385,44 @@ class TestOnHandMadeGround:
         """A fill hardly higher than the ditch cannot cover the pipe; it is
         sunk to half its mouth and no further."""
         toe = ROAD_DITCH_CROSSING_WIDTH_M / 2.0 + ROAD_DITCH_CROSSING_RAMP_M
-        pipes, _ = place_culverts([self._entrance()], self._ground(toe, 60.0, fill=9.6))
+        pipes, _ = place_culverts([self._entrance()], self._ground(toe, 60.0, fill=9.65))
         assert len(pipes) == 2
         for pipe in pipes:
             assert abs(pipe["y"] - (9.3 - ROAD_CULVERT_DIAMETER_M / 2.0)) < 1e-9
+
+    def test_none_that_would_stand_out_of_the_fill(self):
+        """#627: sunk to half its mouth, a pipe under a fill 0.31 m over the
+        ditch still stands out of it: no pipes rather than a proud one."""
+        toe = ROAD_DITCH_CROSSING_WIDTH_M / 2.0 + ROAD_DITCH_CROSSING_RAMP_M
+        assert place_culverts([self._entrance()], self._ground(toe, 60.0, fill=9.65))[0]  # presence
+        pipes, counts = place_culverts([self._entrance()], self._ground(toe, 60.0, fill=9.61))
+        assert pipes == [] and counts["exposed"] == 1
+
+    def test_none_without_a_fill(self):
+        """#627: two pipes lying in a ditch with nothing over them."""
+        toe = ROAD_DITCH_CROSSING_WIDTH_M / 2.0 + ROAD_DITCH_CROSSING_RAMP_M
+        assert place_culverts([self._entrance()], self._ground(toe, 60.0))[0]   # presence
+        pipes, counts = place_culverts([self._entrance()], self._ground(toe, 60.0, fill=9.3))
+        assert pipes == [] and counts["no_fill"] == 1
+
+    def test_none_beside_a_road_on_a_bank(self):
+        """#627 (the owner's shots 1 and 4): below the road is not a ditch.
+        The road on a bank over flat land, the land beside it 0.7 m down and
+        level out to the field: no outer bank, no pipes."""
+        toe = ROAD_DITCH_CROSSING_WIDTH_M / 2.0 + ROAD_DITCH_CROSSING_RAMP_M
+        assert place_culverts([self._entrance()], self._ground(toe, 60.0))[0]   # presence
+        n = int(400 / self.FINE) + 1
+        rows, cols = np.mgrid[0:n, 0:n].astype(float)
+        x, z = cols * self.FINE, (n - 1 - rows) * self.FINE
+        ax, az = self.ALONG
+        rx, rz = x - self.ROAD[0], z - self.ROAD[1]
+        along = rx * ax + rz * az
+        across = -(rx * -az + rz * ax)
+        ground = np.full(x.shape, 10.0)
+        ground[across > self.BOTTOM - 1.5] = 9.3
+        ground[(np.abs(across - self.BOTTOM) < 1.5) & (np.abs(along) < toe)] = 10.0
+        pipes, counts = place_culverts([self._entrance()], TerrainHeights(ground, self.FINE))
+        assert pipes == [] and counts["no_bank"] == 1
 
     def test_the_box_centre_is_half_a_pipe_inside_the_mouth(self):
         from config.roads import ROAD_CULVERT_MOUTH_OUT_M
@@ -382,3 +440,142 @@ class TestOnHandMadeGround:
             got.append((pipe["x"] + ex * ROAD_CULVERT_CENTRE_X_M, pipe["z"] + ez * ROAD_CULVERT_CENTRE_X_M))
         for (gx, gz), (wx, wz) in zip(sorted(got), want):
             assert abs(gx - wx) < 1e-9 and abs(gz - wz) < 1e-9
+
+# ---------------------------------------------------------------------------
+# #627: pipes where a mapped way crosses a road's ditch
+# ---------------------------------------------------------------------------
+
+def _way(transformer, points, highway="service", width=4.5, ditch=False):
+    from tests.test_road_ditches import _road
+
+    return _road(transformer, points, highway=highway, ditch=ditch, width=width)
+
+
+def _way_pipes(transformer, *ways, cross=0.04):
+    from tests.test_road_ditches import _bed as _ditch_bed
+
+    out, stats = _ditch_bed(_terrain(cross=cross), transformer, _main(transformer), *ways)
+    heights = TerrainHeights(out, CELL)
+    pipes, counts = place_culverts(stats["entrances"], heights)
+    return out, stats, heights, pipes, counts
+
+
+class TestWayPipesBesideAStream:
+    """#627 (owner, D4): a stream in a road's ditch line keeps its own pipe
+    under the way over it; the ditch's pair is not laid beside it."""
+
+    def test_no_pair_within_reach_of_a_stream_pipe(self, transformer):
+        from config.roads import ROAD_CULVERT_STREAM_CLEAR_M
+
+        drive = _way(transformer, [(X, 500), (X + 60, 500)])
+        out, stats, _, pipes, _ = _way_pipes(transformer, drive)
+        assert len(pipes) == 2                                           # presence
+        gen = TestTheLayer()._generator(transformer, stats["entrances"], out)
+        assert len(gen._generate_culverts()) == 2
+        gen.stream_crossings = [{"x": pipes[0]["x"], "z": 500.0}]
+
+        import services.culverts as culverts
+
+        stream = [{"x": pipes[0]["x"], "y": pipes[0]["y"], "z": 500.0, "yaw": 0.0}]
+        real = culverts.place_stream_culverts
+        try:
+            culverts.place_stream_culverts = lambda c, h: (
+                (stream, {"crossings": 1, "crossings_with_pipes": 1, "stream_pipes": 1}) if c and "x" in c[0]
+                else ([], {"crossings": 0, "crossings_with_pipes": 0, "stream_pipes": 0})
+            )
+            lines = gen._generate_culverts()
+        finally:
+            culverts.place_stream_culverts = real
+        assert all(abs(p["z"] - 500.0) < ROAD_CULVERT_STREAM_CLEAR_M for p in pipes)
+        assert len(lines) == 1 and "over a stream" in lines[0]
+        assert gen.culvert_summary()["beside_stream_pipes"] == 2
+
+
+class TestWayCrossings:
+    """Since #627 the pipes lie where a way's bed fills the ditch, and
+    nowhere else: no entrance is drawn at random."""
+
+    def test_a_ditch_road_alone_gets_no_pipe(self, transformer):
+        _, stats, _, pipes, counts = _way_pipes(transformer)
+        assert stats["ditch_cells"] > 0                                  # presence: a ditch
+        assert stats["entrances"] == [] and pipes == []
+
+    @pytest.mark.parametrize("cross", [0.0, 0.04])
+    def test_a_driveway_gets_a_pipe_each_side_of_its_bed(self, transformer, cross):
+        """A driveway leaving to the east (the road's right): one record, two
+        pipes in the east ditch, one north and one south of the driveway's
+        bed, each lying along the ditch with its mouth open and its inner end
+        under the fill."""
+        from config.roads import ROAD_BED_MARGIN_M, ROAD_BED_SHOULDER_M
+
+        drive = _way(transformer, [(X, 500), (X + 60, 500)])
+        _, stats, heights, pipes, counts = _way_pipes(transformer, drive, cross=cross)
+        assert [e["kind"] for e in stats["entrances"]] == ["way"]
+        assert counts["way_crossings"] == counts["with_pipes"] == 1 and len(pipes) == 2
+        half_bed = 4.5 / 2.0 + ROAD_BED_MARGIN_M
+        north, south = sorted(pipes, key=lambda p: -p["z"])
+        for pipe, sign in ((north, 1), (south, -1)):
+            assert pipe["x"] > X                                         # east ditch
+            ax, az = _axis(pipe)
+            assert abs(ax) < 1e-6                                        # along the road
+            a, b = _ends(pipe)
+            inner, mouth = sorted((a, b), key=lambda e: abs(e[1] - 500.0))
+            # Clear of the driveway's level bed, its mouth past the shoulder.
+            assert abs(inner[1] - 500.0) >= half_bed - 1e-6
+            assert abs(mouth[1] - 500.0) >= half_bed + ROAD_BED_SHOULDER_M - 1e-6
+            top = pipe["y"] + ROAD_CULVERT_DIAMETER_M
+            g_inner, g_mouth = heights.at(np.array([inner[0], mouth[0]]), np.array([inner[1], mouth[1]]))
+            assert g_inner >= top - 1e-6                                 # covered
+            assert g_mouth <= pipe["y"] + ROAD_CULVERT_DIAMETER_M / 2.0 + 1e-6   # open
+
+    def test_a_way_crossing_the_road_fills_both_ditches(self, transformer):
+        track = _way(transformer, [(X - 60, 400), (X + 60, 400)], highway="track")
+        _, stats, _, pipes, counts = _way_pipes(transformer, track)
+        assert sorted(e["side"] for e in stats["entrances"]) == [-1, 1]
+        assert counts["with_pipes"] == 2 and len(pipes) == 4
+        assert {np.sign(p["x"] - X) for p in pipes} == {-1.0, 1.0}
+
+    def test_a_slanted_way_has_its_mouths_further_out(self, transformer):
+        straight = _way_pipes(transformer, _way(transformer, [(X, 600), (X + 60, 600)]))[1]
+        slanted = _way_pipes(transformer, _way(transformer, [(X, 600), (X + 60, 650)]))[1]
+        a, b = straight["entrances"][0]["mouth_m"], slanted["entrances"][0]["mouth_m"]
+        assert b > a * 1.2
+
+    @pytest.mark.parametrize("points", [
+        [(X + 7, 200), (X + 7, 800)],         # beside it, in its ditch line
+        [(X + 4, 300), (X + 30, 400)],        # drifting across the ditch at 15 degrees
+    ])
+    def test_a_way_along_the_road_is_no_crossing(self, transformer, points):
+        """A cycleway along the road (#627, pipes 830/831) crosses no ditch."""
+        assert _way_pipes(transformer, _way(transformer, [(X, 300), (X + 60, 300)]))[3]  # presence
+        along = _way(transformer, points, highway="cycleway", width=3.0)
+        _, stats, _, pipes, _ = _way_pipes(transformer, along)
+        assert stats["entrances"] == [] and pipes == []
+
+    def test_no_pipe_in_the_bed_of_another_way(self, transformer):
+        """A driveway with a cycleway running beside the road just past the
+        ditch: the pipes would lie across the cycleway (#627, pipes
+        1422/1423)."""
+        drive = _way(transformer, [(X, 500), (X + 60, 500)])
+        alone = _way_pipes(transformer, drive)
+        assert alone[4]["with_pipes"] == 1                               # presence
+        beside = _way(transformer, [(X + 12, 460), (X + 12, 540)], highway="cycleway", width=3.0)
+        _, stats, _, pipes, counts = _way_pipes(transformer, drive, beside)
+        record = next(e for e in stats["entrances"] if abs(e["z"] - 500.0) < 3.0)
+        assert record["in_bed"] and counts["in_bed"] >= 1
+        assert not [p for p in pipes if abs(p["z"] - 500.0) < 12.0]
+
+    def test_none_where_no_ditch_is_cut(self, transformer):
+        """Town beside the road: the driveway's record stays, without pipes."""
+        drive = _way(transformer, [(X, 500), (X + 60, 500)])
+        assert _way_pipes(transformer, drive)[3]                         # presence
+        from tests.test_road_ditches import _bed as _ditch_bed
+
+        x, z = _grid()
+        out, stats = _ditch_bed(_terrain(), transformer, _main(transformer), drive, no_ditch_mask=z > 0.0)
+        pipes, counts = place_culverts(stats["entrances"], TerrainHeights(out, CELL))
+        assert pipes == [] and counts["way_crossings"] == 1 and counts["no_ditch"] + counts["no_bank"] == 1
+
+    def test_the_same_ways_get_the_same_pipes(self, transformer):
+        drive = _way(transformer, [(X, 500), (X + 60, 500)])
+        assert _way_pipes(transformer, drive)[3] == _way_pipes(transformer, drive)[3]
