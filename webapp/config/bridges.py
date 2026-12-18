@@ -333,3 +333,16 @@ BRIDGE_PAIR_MIN_LENGTH_SHARE = 0.5
 # (``pairs_unlevel``) and told in the job log.
 BRIDGE_PAIR_LEVEL_OK_M = 0.05
 BRIDGE_NOT_A_DECK = frozenset({"no", "boardwalk", "low_water_crossing"})
+
+# #623: a river drawn as an area is often split where a bridge crosses it
+# (SE_59N_15E, T 691 at (2242, 3398): the two pieces 17 m apart, no line
+# through the gap), and no water then runs under the deck. Two pieces of
+# flowing area whose gap is at most BRIDGE_AREA_GAP_MAX_M and is crossed by
+# a mapped bridge way are joined through it: the gap is filled between the
+# pieces' facing parts (each piece's part within the gap plus
+# BRIDGE_AREA_GAP_FACE_M of the other).
+BRIDGE_AREA_GAP_MAX_M = 40.0
+BRIDGE_AREA_GAP_FACE_M = 5.0
+# The bridge must cross the gap near its middle: the shortest line between
+# the pieces passes within this (or half the gap, if more) of the bridge way.
+BRIDGE_AREA_GAP_REACH_M = 15.0
