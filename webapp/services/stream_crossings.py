@@ -247,9 +247,18 @@ def crossing_open_mask(
     blocked: Optional[np.ndarray] = None,
 ) -> Optional[np.ndarray]:
     """Cells of ``water_mask`` the road bed may be laid over: the stream
-    under each crossing's embankment, its feather and the shoulder. Never
-    ``blocked`` water (a lake, a river area, the sea)."""
-    from config.roads import ROAD_BED_SHOULDER_M, ROAD_BED_WATER_FEATHER_M
+    under each crossing's embankment, its feather and the shoulder (1).
+    Never ``blocked`` water (a lake, a river area, the sea).
+
+    #627 (D4): under a narrow way (``STREAM_CULVERT_NARROW_HIGHWAYS``) only
+    the strip of its own bed, over the water and the land beside it alike
+    (2): ``road_bed`` lays that strip whole and no shoulder over the channel
+    either side, so the channel stays open right up to the fill."""
+    from config.roads import (
+        ROAD_BED_SHOULDER_M,
+        ROAD_BED_WATER_FEATHER_M,
+        STREAM_CULVERT_NARROW_HIGHWAYS,
+    )
 
     if not crossings or water_mask is None:
         return None
@@ -258,6 +267,7 @@ def crossing_open_mask(
     cell_x = width_m / (cols - 1)
     cell_z = depth_m / (rows - 1)
     out = np.zeros(shape, dtype=bool)
+    strip = np.zeros(shape, dtype=bool)
     for c in crossings:
         # Wide enough for the bed, its shoulder and the water's feather, and
         # the fade beyond it (road_bed: two more cells).
@@ -271,8 +281,20 @@ def crossing_open_mask(
         cc, rr = np.meshgrid(np.arange(c0, c1), np.arange(r0, r1))
         dx = cc * cell_x - c["x"]
         dz = ((rows - 1) - rr) * cell_z - c["z"]
-        out[r0:r1, c0:c1] |= (dx * dx + dz * dz) <= radius * radius
+        round_ = (dx * dx + dz * dz) <= radius * radius
+        if c.get("highway") in STREAM_CULVERT_NARROW_HIGHWAYS and c.get("road_dir") is not None:
+            rx, rz = c["road_dir"]
+            across = np.abs(dx * rz - dz * rx)
+            along = np.abs(dx * rx + dz * rz)
+            strip[r0:r1, c0:c1] |= (across <= c["road_half_m"]) & (along <= radius)
+        else:
+            out[r0:r1, c0:c1] |= round_
     out &= np.asarray(water_mask, dtype=bool)
     if blocked is not None:
         out &= ~np.asarray(blocked, dtype=bool)
-    return out if out.any() else None
+        strip &= ~np.asarray(blocked, dtype=bool)
+    if not (out.any() or strip.any()):
+        return None
+    mask = out.astype(np.uint8)
+    mask[strip] = 2
+    return mask

@@ -1035,6 +1035,13 @@ ROAD_CULVERT_LARGE_MAX_SINK_M = 0.8
 # The road over it: at least this much ground over its top wherever it lies
 # under the road's level bed. Where that does not fit, the small pipe (D6).
 ROAD_CULVERT_LARGE_COVER_M = 0.3
+# #627 (owner, D4): a narrow way over a stream (a driveway over a stream in
+# a road's ditch line) is laid over it only as wide as its own bed, with no
+# shoulder over the channel either side (a steep fill), and its pipe is as
+# long as that bed and reaches this far into the open channel past it (one
+# cell of the 2 m terrain: the fill's own step).
+STREAM_CULVERT_NARROW_HIGHWAYS: tuple[str, ...] = ("service", "track", "cycleway")
+STREAM_CULVERT_NARROW_MOUTH_OUT_M = 2.0
 # Which pipe a stream gets under which way (#634). The big pipe only under
 # these, and only over a stream (water_type "stream").
 STREAM_CULVERT_LARGE_HIGHWAYS: tuple[str, ...] = (

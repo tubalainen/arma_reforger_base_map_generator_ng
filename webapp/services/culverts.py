@@ -203,10 +203,19 @@ def stream_chain_ends(crossing: dict) -> tuple[float, float, int, bool]:
     crosses at a slant), or the end of a stretch OSM puts under ground
     (``covered_m``), whichever is further; whole pipes, the slack spread
     over both ends. The stream's water ends at these two mouths (#628)."""
-    from config.roads import ROAD_BED_SHOULDER_M
+    from config.roads import (
+        ROAD_BED_SHOULDER_M,
+        STREAM_CULVERT_NARROW_HIGHWAYS,
+        STREAM_CULVERT_NARROW_MOUTH_OUT_M,
+    )
 
     sin = max(math.sin(math.radians(crossing["angle_deg"])), 1e-3)
-    reach = (crossing["road_half_m"] + ROAD_BED_SHOULDER_M) / sin + ROAD_CULVERT_MOUTH_OUT_M
+    if crossing.get("highway") in STREAM_CULVERT_NARROW_HIGHWAYS:
+        # #627 (D4): as long as the way's own bed, laid with no shoulder
+        # over the channel (stream_crossings.crossing_open_mask).
+        reach = crossing["road_half_m"] / sin + STREAM_CULVERT_NARROW_MOUTH_OUT_M
+    else:
+        reach = (crossing["road_half_m"] + ROAD_BED_SHOULDER_M) / sin + ROAD_CULVERT_MOUTH_OUT_M
     sides = []
     too_far = 0
     for covered in crossing.get("covered_m") or (0.0, 0.0):
@@ -217,6 +226,14 @@ def stream_chain_ends(crossing: dict) -> tuple[float, float, int, bool]:
         sides.append(out)
     back, ahead = sides
     n = max(1, math.ceil((back + ahead) / ROAD_CULVERT_LENGTH_M - 1e-9))
+    if crossing.get("highway") in STREAM_CULVERT_NARROW_HIGHWAYS and not too_far and not any(
+        crossing.get("covered_m") or (0.0, 0.0)
+    ):
+        # Whole pipes no longer than they must be: past the bed by a little
+        # (a driveway's neighbour may lie a few metres on), never more than
+        # STREAM_CULVERT_NARROW_MOUTH_OUT_M a side.
+        bed = 2.0 * crossing["road_half_m"] / sin + 1.0
+        n = max(1, min(n, math.ceil(bed / ROAD_CULVERT_LENGTH_M - 1e-9)))
     # Spread the slack over both ends.
     slack = (n * ROAD_CULVERT_LENGTH_M - back - ahead) / 2.0
     return back + slack, ahead + slack, n, too_far

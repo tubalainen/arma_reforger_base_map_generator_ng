@@ -1618,6 +1618,11 @@ def build_road_bed(
     lay = keep
     if keep is not None and open_mask is not None and open_mask.any():
         lay = _keep_off(protect_mask.astype(bool) & ~open_mask.astype(bool), cell_size_m)
+        # #627 (D4): a narrow way's own bed over a stream, whole, and no
+        # shoulder over the channel beside it (stream_crossings: 2).
+        strip = np.asarray(open_mask) == 2
+        if strip.any():
+            lay = np.maximum(lay, strip.astype(lay.dtype))
 
     under = apron = None
     if building_masks is not None:

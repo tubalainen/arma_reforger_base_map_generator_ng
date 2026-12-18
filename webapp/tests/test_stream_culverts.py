@@ -426,6 +426,7 @@ class TestThePipesOnTheGround:
 
 MARGIN_DEG = 0.004
 RIVER_Z = 520.0
+DRIVEWAY_GAP_M = 11.0
 
 
 @pytest.fixture(scope="module")
@@ -475,8 +476,16 @@ def pipeline(tmp_path_factory, transformer):
         "type": "Feature", "properties": {"type": "farmland"},
         "geometry": {"type": "Polygon", "coordinates": [ring]},
     })
+    # #627 (D4): two driveways 11 m apart over the stream, as at the owner's
+    # shot 2 (a stream in a road's ditch line, SE_59N_15E).
+    driveways = _collection(*[
+        _road(transformer, [(X + dx, z) for z in range(400, 625, 8)],
+              highway="service", ditch=False, width=4.5)
+        for dx in (0.0, DRIVEWAY_GAP_M)
+    ])
     for name, water, roads, land_use in (
         ("bare", None, roads, None),
+        ("driveways", _collection(_water(transformer)), driveways, None),
         ("water", _collection(_water(transformer), river(RIVER_Z)), roads, None),
         ("ford", _collection(_water(transformer)), path, farmland),
     ):
@@ -892,12 +901,12 @@ class TestTheSize:
         assert counts["large_chains"] == counts["large_no_room"] == 0
 
     def test_no_small_pipe_inside_a_large_one(self, transformer):
-        """A track over the same stream 8 m on: its chain overlaps the
+        """A track over the same stream 14 m on: its chain overlaps the
         road's; no small piece is laid along the large pipes."""
         from config.roads import ROAD_CULVERT_LARGE_LENGTH_M
 
         (c,) = _crossings(transformer, _water(transformer))
-        track = dict(c, x=c["x"] + 8.0, water_at_m=c["water_at_m"] + 8.0, highway="track",
+        track = dict(c, x=c["x"] + 14.0, water_at_m=c["water_at_m"] + 14.0, highway="track",
                      road_half_m=3.0)
         heights = TerrainHeights(_embanked(1.0, c["road_half_m"]), CELL)
         # The small one first in the list: the large is laid first all the same.
@@ -983,3 +992,63 @@ def _cum(line):
     pts = np.asarray(line, dtype=np.float64)
     s = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(pts, axis=0).T))])
     return s, pts
+
+
+class TestADrivewayOverAStream:
+    """#627 (owner, D4): the pipe under a driveway as long as its bed, both
+    mouths open in the channel, no piece standing above the bed; on the
+    heightmap step itself."""
+
+    @staticmethod
+    def _ground(result, x, z):
+        g = result["_elevation_array"]
+        return sample_surface_local(g, np.atleast_1d(np.asarray(x, float)),
+                                    np.atleast_1d(np.asarray(z, float)), SIZE)
+
+    def _placed(self, pipeline):
+        result = pipeline["driveways"]
+        crossings = result["_stream_crossings"]
+        g = result["_elevation_array"]
+        heights = TerrainHeights(g, SIZE[0] / (g.shape[1] - 1))
+        return result, crossings, place_stream_culverts(crossings, heights)
+
+    def test_each_gets_a_short_chain_with_open_mouths(self, pipeline):
+        from services.culverts import stream_chain_ends
+
+        result, crossings, (pipes, counts) = self._placed(pipeline)
+        assert len(crossings) == 2 and {c["highway"] for c in crossings} == {"service"}
+        for c in crossings:
+            back, ahead, n, _ = stream_chain_ends(c)
+            # As long as the bed (4.5 m and its margins), one pipe more at most.
+            assert back + ahead <= 2 * c["road_half_m"] + 2 * 2.0 + ROAD_CULVERT_LENGTH_M
+            # Both mouths in the open channel, under the plain beside it (the
+            # gap between two fills 11 m apart is one cell: not full depth).
+            for s in (-back, ahead):
+                x = c["x"] + c["water_dir"][0] * s
+                z = c["z"] + c["water_dir"][1] * s
+                bank = self._ground(result, [x, x], [z - 8.0, z + 8.0]).mean()
+                assert self._ground(result, x, z)[0] < bank - 0.3, (c["x"], s)
+        assert counts["open_mouths"] == 4 and counts["buried_ends"] == 0
+
+    def test_no_piece_stands_above_the_bed(self, pipeline):
+        result, _crossings, (pipes, _) = self._placed(pipeline)
+        assert pipes
+        for p in pipes:
+            a, b, _ = TestThePipes._ends(p)
+            mid = ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)
+            top = p["y"] + ROAD_CULVERT_DIAMETER_M
+            # Never above the plain beside the channel (v1.49.x: 0.35 m at
+            # SW_055, SW_063).
+            for x, z in (a, mid, b):
+                bank = self._ground(result, [x, x], [z - 8.0, z + 8.0]).min()
+                assert top <= bank + 0.05, (p, x)
+
+    def test_the_channel_stays_open_between_them(self, pipeline):
+        """The owner's shot 2: two driveway fills with their shoulders
+        filled the whole channel between them."""
+        result = pipeline["driveways"]
+        x = X + DRIVEWAY_GAP_M / 2.0
+        bank = self._ground(result, [x, x], [Z - 8.0, Z + 8.0]).mean()
+        assert self._ground(result, x, Z)[0] < bank - 0.3
+        # Presence: the driveway's bed is laid over the stream, with no dip.
+        assert self._ground(result, X, Z)[0] > bank - 0.2
