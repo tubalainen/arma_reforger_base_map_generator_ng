@@ -30,6 +30,13 @@ import shapely
 from shapely.geometry import shape
 
 from config.bridges import (
+    BRIDGE_END_MARGIN_M,
+    BRIDGE_MAX_JOINT_TURN_DEG,
+    BRIDGE_PILLAR_CENTRE_X_M,
+    BRIDGE_PILLAR_HALF_LENGTH_M,
+    BRIDGE_PILLAR_WATER_CLEAR_M,
+    BRIDGE_WATER_EDGE_M,
+    BRIDGE_WATER_SLIDE_STEP_M,
     BRIDGE_DECK_BASE,
     BRIDGE_DECK_DEPTH_M,
     BRIDGE_DECK_NARROW_13,
@@ -55,6 +62,12 @@ from services.forest_planter import TerrainHeights
 from services.railways import bed_features
 from services.road_bed import build_road_bed
 from services.road_bridges import (
+    _dry_layouts,
+    bridge_summary,
+    _lay_spans,
+    _pillar_in_water,
+    _wet_stretches,
+    water_shapes,
     BridgePlan,
     _end_height,
     _layer_meeting_decks,
@@ -1821,3 +1834,327 @@ class TestProjectMany:
             for i, (x, z) in enumerate(zip(xs, zs)):
                 s, d = _project(line, float(x), float(z))
                 assert s_many[i] == s and d_many[i] == d
+
+
+# ---------------------------------------------------------------------------
+# #625: the pillars keep out of the water
+# ---------------------------------------------------------------------------
+
+# A stream's water as the pillars see it, to each side of its line: half its
+# nominal 3 m and the carve's edge.
+_STREAM_HALF = 1.5 + BRIDGE_WATER_EDGE_M
+
+
+def _way(transformer, osm_id, coords, **props):
+    return {"type": "Feature",
+            "properties": {"osm_id": osm_id, "highway": "tertiary", **props},
+            "geometry": {"type": "LineString", "coordinates": _wgs(transformer, coords)}}
+
+
+def _bridge_road(transformer, length, z=0.0, osm_id=1, approaches=(True, True), reverse=False):
+    """A straight bridge way from x = 0 to ``length`` with a 40 m approach
+    at each end (or at one)."""
+    line = [(0.0, z), (length, z)]
+    ways = [_way(transformer, osm_id, line[::-1] if reverse else line, bridge="yes", layer="1")]
+    if approaches[0]:
+        ways.append(_way(transformer, osm_id * 10 + 1, [(-40.0, z), (0.0, z)]))
+    if approaches[1]:
+        ways.append(_way(transformer, osm_id * 10 + 2, [(length, z), (length + 40.0, z)]))
+    return ways
+
+
+def _classified(*ways):
+    return classify_road_features(
+        {"type": "FeatureCollection", "features": [w for group in ways for w in group]}, None, "")
+
+
+def _stream(transformer, x, z0=-60.0, z1=60.0, **props):
+    return {"type": "Feature", "properties": {"water_type": "stream", "osm_id": 900, **props},
+            "geometry": {"type": "LineString", "coordinates": _wgs(transformer, [(x, z0), (x, z1)])}}
+
+
+def _river(transformer, x0, x1, water_type="river", **props):
+    ring = [(x0, -60.0), (x1, -60.0), (x1, 60.0), (x0, 60.0), (x0, -60.0)]
+    return {"type": "Feature",
+            "properties": {"water_type": water_type, "natural": "water", "osm_id": 901, **props},
+            "geometry": {"type": "Polygon", "coordinates": [_wgs(transformer, ring)]}}
+
+
+def _water(*features):
+    return {"type": "FeatureCollection", "features": list(features)}
+
+
+def _pillars_in_water(plan):
+    return [float(s) for s in plan.joint_s[1:-1] if _pillar_in_water(float(s), plan.wet)]
+
+
+class TestTheWaterUnderABridge:
+    """What counts as water for the pillars, and where it lies along the way."""
+
+    def test_a_stream_is_wet_at_its_width_and_the_carved_edge(self, transformer):
+        water = water_shapes(_water(_stream(transformer, 22.0)), transformer)
+        line = np.array(_local([(0.0, 0.0), (30.0, 0.0)]))
+        (s0, s1), = _wet_stretches(line, 5.0, water)
+        assert s0 == pytest.approx(22.0 - _STREAM_HALF, abs=0.05)
+        assert s1 == pytest.approx(22.0 + _STREAM_HALF, abs=0.05)
+
+    def test_a_stream_crossing_askew_is_wet_for_the_pillars_whole_width(self, transformer):
+        """The pillar is as wide as the deck: a stream at 45 degrees is
+        under it over a longer stretch than under the centre line."""
+        feature = {"type": "Feature", "properties": {"water_type": "stream"},
+                   "geometry": {"type": "LineString",
+                                "coordinates": _wgs(transformer, [(-38.0, -60.0), (82.0, 60.0)])}}
+        water = water_shapes(_water(feature), transformer)
+        line = np.array(_local([(0.0, 0.0), (60.0, 0.0)]))
+        (s0, s1), = _wet_stretches(line, 5.0, water)
+        on_the_line = 2.0 * _STREAM_HALF * math.sqrt(2.0)
+        assert (s0 + s1) / 2.0 == pytest.approx(22.0, abs=0.1)
+        assert s1 - s0 == pytest.approx(on_the_line + 2.0 * 5.0, abs=0.2)
+
+    def test_a_river_area_and_a_lake_count_and_a_wetland_does_not(self, transformer):
+        line = np.array(_local([(0.0, 0.0), (60.0, 0.0)]))
+        for water_type, wet in (("river", True), ("lake", True), ("wetland", False)):
+            feature = _river(transformer, 20.0, 40.0, water_type=water_type)
+            if not wet:
+                feature["properties"].pop("natural")
+            water = water_shapes(_water(feature), transformer)
+            found = _wet_stretches(line, 5.0, water)
+            if wet:
+                assert found == [pytest.approx((20.0 - BRIDGE_WATER_EDGE_M, 40.0 + BRIDGE_WATER_EDGE_M), abs=0.05)]
+            else:
+                assert found == []
+
+    def test_a_stream_under_ground_is_not_water(self, transformer):
+        piped = _stream(transformer, 22.0, tunnel="culvert")
+        assert water_shapes(_water(piped), transformer) is None
+
+    def test_water_beyond_the_ways_end_is_read_too(self, transformer):
+        """A joint of a long overhang lies beyond the way's node."""
+        water = water_shapes(_water(_stream(transformer, -10.0)), transformer)
+        line = np.array(_local([(0.0, 0.0), (30.0, 0.0)]))
+        (s0, s1), = _wet_stretches(line, 5.0, water)
+        assert s0 < -10.0 < s1 < 0.0
+
+    def test_two_waters_that_overlap_are_one_stretch(self, transformer):
+        water = water_shapes(
+            _water(_stream(transformer, 20.0), _stream(transformer, 24.0)), transformer)
+        line = np.array(_local([(0.0, 0.0), (60.0, 0.0)]))
+        assert len(_wet_stretches(line, 5.0, water)) == 1
+
+
+class TestThePillarsKeepOutOfTheWater:
+    """#625 (SE_59N_15E, v1.49.0): the span chain was centred on the way
+    and its joints fell where the arithmetic put them: the one pillar of the
+    26 + 13 m deck at (1842, 2096) stood in the stream, both pillars of road
+    204's deck in Svartan."""
+
+    def test_the_short_span_goes_to_the_other_end(self, transformer):
+        roads = _classified(_bridge_road(transformer, 30.0))
+        before, _ = plan_bridges(roads, transformer)
+        water = _water(_stream(transformer, 22.0))
+        after, stats = plan_bridges(roads, transformer, water)
+        was, now = before[0], after[0]
+        # Presence: as it was laid, the joint's pillar stands in the stream.
+        assert was.spans == ["narrow_26", "narrow_13"]
+        assert float(was.joint_s[1]) == pytest.approx(21.5)
+        assert _pillar_in_water(21.5, now.wet)
+        assert now.spans == ["narrow_13", "narrow_26"]
+        assert float(now.joint_s[1]) == pytest.approx(8.5)
+        assert _pillars_in_water(now) == []
+        assert now.relaid_for_water and stats["relaid_for_water"] == 1 and stats["over_water"] == 1
+        # The deck still covers the way and its margins, and the pillar is laid.
+        assert now.joint_s[0] == pytest.approx(-4.5) and now.joint_s[-1] == pytest.approx(34.5)
+        now.height_a = now.height_b = 50.0
+        pieces, placed = place_bridges([now], _FlatGround(40.0))
+        assert placed["pillar_joints"] == 1 and placed["pillars_in_water"] == 0
+        pillar = next(p for p in pieces if p["role"] == "pillar")
+        assert pillar["x"] - CENTRE == pytest.approx(8.5 - BRIDGE_PILLAR_CENTRE_X_M, abs=0.05)
+
+    def test_without_the_water_every_deck_is_laid_as_before(self, transformer):
+        roads = _classified(_bridge_road(transformer, 30.0))
+        base, base_stats = plan_bridges(roads, transformer)
+        for water in (None, _water(), _water(_stream(transformer, 300.0))):
+            plans, stats = plan_bridges(roads, transformer, water)
+            assert plans[0].spans == base[0].spans
+            assert np.array_equal(plans[0].joints, base[0].joints)
+            assert np.array_equal(plans[0].joint_s, base[0].joint_s)
+            assert not plans[0].relaid_for_water and stats["relaid_for_water"] == 0
+            assert {k: v for k, v in stats.items() if k != "over_water"} == {
+                k: v for k, v in base_stats.items() if k != "over_water"}
+
+    def test_water_clear_of_the_pillar_changes_nothing(self, transformer):
+        """Under the middle of a span: the deck is laid as before."""
+        roads = _classified(_bridge_road(transformer, 30.0))
+        base, _ = plan_bridges(roads, transformer)
+        plans, stats = plan_bridges(roads, transformer, _water(_stream(transformer, 8.0)))
+        assert plans[0].wet and stats["over_water"] == 1
+        assert plans[0].spans == base[0].spans and np.array_equal(plans[0].joints, base[0].joints)
+
+    def test_the_clearance_alone_moves_no_deck(self, transformer):
+        """Owner, D5: about 1 m from the water is a rule of thumb. A pillar
+        whose face is dry but nearer than that stays where it is."""
+        edge = 21.5 - BRIDGE_PILLAR_HALF_LENGTH_M - 0.4          # 0.4 m from the pillar's face
+        assert 0.4 < BRIDGE_PILLAR_WATER_CLEAR_M
+        roads = _classified(_bridge_road(transformer, 30.0))
+        base, _ = plan_bridges(roads, transformer)
+        plans, _ = plan_bridges(roads, transformer, _water(_stream(transformer, edge - _STREAM_HALF)))
+        assert plans[0].wet[0][1] == pytest.approx(edge, abs=0.05)
+        assert plans[0].spans == base[0].spans and np.array_equal(plans[0].joints, base[0].joints)
+        # ... and 0.5 m nearer its box meets the water: the deck is laid afresh.
+        plans, _ = plan_bridges(roads, transformer, _water(_stream(transformer, edge - _STREAM_HALF + 0.9)))
+        assert plans[0].relaid_for_water and _pillars_in_water(plans[0]) == []
+
+    def test_a_layout_is_taken_with_the_clearance_where_one_has_it(self):
+        """Among the layouts that keep the pillar dry, the one that also
+        keeps its face BRIDGE_PILLAR_WATER_CLEAR_M off the water."""
+        wet = [(18.0, 24.0)]
+        keys = ["narrow_26", "narrow_26"]                 # a 44 m way: joint at 22, slack 2
+        cost, in_water, order, over = _dry_layouts(44.0, False, wet, keys)[0]
+        joint = 26.0 - over if order == keys else None
+        assert in_water == 0
+        clear = BRIDGE_PILLAR_HALF_LENGTH_M + BRIDGE_PILLAR_WATER_CLEAR_M
+        assert all(s <= 18.0 - clear + 1e-9 or s >= 24.0 + clear - 1e-9
+                   for s in np.cumsum([_LENGTHS[k] for k in order])[:-1] - over), (order, over, joint)
+
+    def test_a_wide_deck_slides_and_then_takes_one_more_span(self):
+        """The Wide deck has no 13 m span."""
+        line = np.array([[0.0, 0.0], [44.0, 0.0]])
+        # Two spans, 52 m: 4 m over each end, so the chain can slide 2 m.
+        keys, joints, joint_s, _turn, relaid = _lay_spans(line, 44.0, True, [(23.5, 27.0)])
+        assert relaid and keys == ["wide_26", "wide_26"]
+        assert float(joint_s[1]) <= 23.5 - BRIDGE_PILLAR_HALF_LENGTH_M
+        assert float(joint_s[0]) <= -BRIDGE_END_MARGIN_M and float(joint_s[-1]) >= 44.0 + BRIDGE_END_MARGIN_M
+        # Water the slide cannot clear: one more span, the way still covered.
+        keys, joints, joint_s, _turn, relaid = _lay_spans(line, 44.0, True, [(17.0, 27.0)])
+        assert relaid and keys == ["wide_26"] * 3
+        assert not any(_pillar_in_water(float(s), [(17.0, 27.0)]) for s in joint_s[1:-1])
+        assert float(joint_s[0]) <= -BRIDGE_END_MARGIN_M and float(joint_s[-1]) >= 44.0 + BRIDGE_END_MARGIN_M
+
+    def test_a_river_wider_than_a_span_keeps_one_pillar_about_mid_river(self, transformer):
+        """Owner, D4. Road 204 over Svartan: 33 m of water, 26 m spans."""
+        roads = _classified(_bridge_road(transformer, 54.0))
+        before, _ = plan_bridges(roads, transformer)
+        water = _water(_river(transformer, 12.0, 45.0))
+        after, _ = plan_bridges(roads, transformer, water)
+        was, now = before[0], after[0]
+        (s0, s1), = now.wet
+        assert len([s for s in was.joint_s[1:-1] if _pillar_in_water(float(s), now.wet)]) == 2
+        wet = _pillars_in_water(now)
+        assert len(wet) == 1
+        assert abs(wet[0] - (s0 + s1) / 2.0) <= 6.5
+        # The joints on the banks are clear of the water by the rule of thumb.
+        for s in now.joint_s[1:-1]:
+            if float(s) not in wet:
+                assert min(abs(float(s) - s0), abs(float(s) - s1)) >= (
+                    BRIDGE_PILLAR_HALF_LENGTH_M + BRIDGE_PILLAR_WATER_CLEAR_M - 1e-6)
+        now.height_a = now.height_b = 50.0
+        _pieces, placed = place_bridges([now], _FlatGround(40.0))
+        assert placed["pillars_in_water"] == 1
+
+    def test_no_more_deck_is_laid_than_it_takes(self):
+        """More deck only to get a pillar out of the water, and no more
+        than BRIDGE_WATER_EXTRA_M of it."""
+        # The order and the slide clear this water: the same two spans.
+        found = _dry_layouts(30.0, False, [(18.5, 25.5)], ["narrow_26", "narrow_13"])
+        assert sorted(found[0][2]) == ["narrow_13", "narrow_26"]
+        # Water under the whole way: nothing clears it, and no layout longer
+        # than the way plus the allowance is offered.
+        found = _dry_layouts(30.0, False, [(-30.0, 60.0)], ["narrow_26", "narrow_13"])
+        assert all(sum(_LENGTHS[k] for k in order) <= 39.0 + 26.0 for _c, _n, order, _o in found)
+
+    def test_a_layout_the_ways_bends_do_not_allow_is_not_taken(self):
+        """A way bending in its first part: with the 13 m span first, the
+        joint would turn more than straight spans can follow."""
+        line = np.array([[0.0, 0.0], [12.0, 0.0], [26.0, 12.0], [30.0, 15.5]])
+        length = float(np.hypot(*np.diff(line, axis=0).T).sum())
+        base = _layout_of(line, length)
+        laid = _lay_spans(line, length, False, [(float(base[2][1]) - 1.0, float(base[2][1]) + 1.0)])
+        assert laid[3] <= max(BRIDGE_MAX_JOINT_TURN_DEG, base[3])
+
+    def test_carriageways_side_by_side_keep_their_pillars_in_step(self, transformer):
+        """A deck laid afresh beside one already planned takes that one's
+        joints where they keep its own pillars dry. The stream runs askew, so
+        each deck alone would be laid to suit its own crossing."""
+        roads = _classified(
+            _bridge_road(transformer, 60.0, z=0.0, osm_id=1),
+            _bridge_road(transformer, 60.0, z=14.0, osm_id=2))
+        askew = {"type": "Feature", "properties": {"water_type": "stream"},
+                 "geometry": {"type": "LineString", "coordinates": _wgs(
+                     transformer, [(24.0 - 9.0, -60.0), (24.0 + 9.0, 60.0)])}}
+        water = _water(askew)
+        plans, stats = plan_bridges(roads, transformer, water)
+        a, b = _plan(plans, 1), _plan(plans, 2)
+        assert a is not b and stats["relaid_for_water"] == 2
+        assert _pillars_in_water(a) == [] and _pillars_in_water(b) == []
+        xa = sorted(float(j[0]) for j in a.joints[1:-1])
+        xb = sorted(float(j[0]) for j in b.joints[1:-1])
+        assert len(xa) == len(xb)
+        assert np.allclose(xa, xb, atol=BRIDGE_WATER_SLIDE_STEP_M + 1e-6)
+
+    def test_the_joints_of_the_deck_beside_it_decide_between_dry_layouts(self):
+        """Mutation of the test above: the same deck, the same water, with
+        and without a neighbour's joints."""
+        keys = ["narrow_26", "narrow_26", "narrow_13"]            # a 57 m way: joints at 22 and 48
+        wet = [(44.0, 50.0)]
+        alone = _dry_layouts(57.0, False, wet, keys)[0]
+        assert alone[1] == 0 and alone[2] == ["narrow_13", "narrow_26", "narrow_26"]
+        beside = _dry_layouts(57.0, False, wet, keys, in_step=(22.0, 35.0))[0]
+        assert beside[1] == 0 and beside[2] == ["narrow_26", "narrow_13", "narrow_26"]
+        assert np.allclose(np.cumsum([_LENGTHS[k] for k in beside[2]])[:-1] - beside[3], [22.0, 35.0])
+        # A neighbour's joint over this deck's water is not followed into it.
+        wet_one = _dry_layouts(57.0, False, wet, keys, in_step=(22.0, 48.0))[0]
+        assert wet_one[1] == 0
+
+    def test_a_deck_held_at_one_end_only_keeps_its_pillars_dry(self, transformer):
+        """``seat_bridges`` lays such a deck again from the end no approach
+        is held at, the whole overhang at the other: a joint that was dry as
+        planned can land in the water then. It is laid with the water in
+        mind, and the same every time the bed is laid."""
+        ways = _bridge_road(transformer, 30.0, approaches=(False, True))
+        # A road through the A end: it seats the deck there, but is no approach.
+        ways.append(_way(transformer, 77, [(0.0, -30.0), (0.0, 30.0)], highway="secondary"))
+        roads = _classified(ways)
+        plans, _ = plan_bridges(roads, transformer, _water(_stream(transformer, 28.0)))
+        plan = _plan(plans, 1)
+        # Presence: centred, the joint at 21.5 m is dry and the deck is as
+        # before; from A, the same spans put it at 26 m, in the stream.
+        assert plan.spans == ["narrow_26", "narrow_13"] and not plan.relaid_for_water
+        assert _pillars_in_water(plan) == [] and _pillar_in_water(26.0, plan.wet)
+        x, _z = _grid()
+        ground = np.full(x.shape, PLAIN_M)
+        seen = []
+        for _ in range(2):
+            build_road_bed(ground, roads, transformer, CELL, bridges=plans)
+            seen.append((list(plan.spans), plan.joint_s.copy()))
+        assert seen[0][0] == seen[1][0] and np.array_equal(seen[0][1], seen[1][1])
+        assert plan.spans == ["narrow_13", "narrow_26"]
+        assert np.allclose(plan.joint_s, [0.0, 13.0, 39.0])
+        assert _pillars_in_water(plan) == []
+
+    def test_the_summary_tells_what_was_done(self, transformer):
+        roads = _classified(_bridge_road(transformer, 54.0))
+        plans, plan_stats = plan_bridges(roads, transformer, _water(_river(transformer, 12.0, 45.0)))
+        plans[0].height_a = plans[0].height_b = 50.0
+        _pieces, placed = place_bridges(plans, _FlatGround(40.0))
+        summary = bridge_summary(plans, plan_stats, {}, placed)
+        assert summary["decks_over_water"] == 1
+        assert summary["relaid_for_water"] == 1
+        assert summary["pillars_in_water"] == 1
+        # SETUP_GUIDE says it by those counts, and nothing on a map without.
+        from services.setup_guide_generator import SetupGuideGenerator
+
+        guide = SetupGuideGenerator.__new__(SetupGuideGenerator)
+        guide.bridges = summary
+        guide._ditch_note = guide._stream_crossing_note = lambda: ""
+        note = guide._bridge_note()
+        assert "On 1 deck(s) the spans were laid so that no pillar stands in the water" in note
+        assert "1 pillar(s) still stand in water" in note
+        guide.bridges = {**summary, "relaid_for_water": 0, "pillars_in_water": 0}
+        assert "in the water" not in guide._bridge_note() and "in water" not in guide._bridge_note()
+
+
+def _layout_of(line, length):
+    from services.road_bridges import _layout
+
+    return _layout(line, length, False)
+

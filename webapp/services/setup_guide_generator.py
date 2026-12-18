@@ -2366,6 +2366,21 @@ with one of Bohemia's `PG_PowerLine_*` generators
                 f" {float(self.bridges.get('max_ground_cut_m') or 0):g} m. Raise it"
                 " again under a deck only if you move or remove the deck."
             )
+        relaid = int(self.bridges.get("relaid_for_water") or 0)
+        wet_pillars = int(self.bridges.get("pillars_in_water") or 0)
+        if relaid or wet_pillars:
+            # #625: said by the counts the bridge step wrote.
+            skipped += (
+                f" The pillars stand under the joints between the spans. On {relaid} deck(s)"
+                " the spans were laid so that no pillar stands in the water (the 13 m span"
+                " moved, the chain slid along the road, or one more span)."
+                if relaid else " The pillars stand under the joints between the spans."
+            )
+            if wet_pillars:
+                skipped += (
+                    f" {wet_pillars} pillar(s) still stand in water: a river wider than one"
+                    " 26 m span keeps one, about mid-river."
+                )
         junction = int(self.bridges.get("junction_spans") or 0)
         if junction:
             skipped += (
