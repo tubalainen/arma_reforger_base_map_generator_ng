@@ -706,6 +706,31 @@ def _min_at(raster: np.ndarray, rc: np.ndarray, cc: np.ndarray, half: int) -> np
     return out
 
 
+# How far a crossing's line (``water_line``) runs on straight past its ends:
+# the chain of pipes does (``culverts.chain_path``), and so must the stretch
+# of water it dries, or the water would stop short of a mouth where the
+# stream's line ends at the road (a stream split there, a stretch under
+# ground).
+_CHAIN_LINE_ON_M = 100.0
+
+
+def _chain_line(line, at: float):
+    """``(LineString, at)``: ``line`` run on straight past both its ends by
+    ``_CHAIN_LINE_ON_M``, and the crossing ``at`` metres along it."""
+    from shapely.geometry import LineString
+
+    pts = np.asarray(line, dtype=np.float64)
+    steps = np.hypot(*np.diff(pts, axis=0).T)
+    pts = pts[np.concatenate([[True], steps > 1e-6])]
+    if len(pts) < 2:
+        return None
+    head = pts[0] - pts[1]
+    tail = pts[-1] - pts[-2]
+    head = pts[0] + head / np.hypot(*head) * _CHAIN_LINE_ON_M
+    tail = pts[-1] + tail / np.hypot(*tail) * _CHAIN_LINE_ON_M
+    return LineString(np.vstack([head, pts, tail])), at + _CHAIN_LINE_ON_M
+
+
 def plan_river_water(
     profiles: Optional[Iterable[dict]],
     elevation: Optional[np.ndarray],
@@ -844,9 +869,7 @@ def plan_river_water(
             ))
             line = c.get("water_line")
             if line is not None and len(line) >= 2:
-                from shapely.geometry import LineString
-
-                crossing_lines.append((LineString(line), float(c.get("water_at_m") or 0.0)))
+                crossing_lines.append(_chain_line(line, float(c.get("water_at_m") or 0.0)))
             else:
                 crossing_lines.append(None)
         else:

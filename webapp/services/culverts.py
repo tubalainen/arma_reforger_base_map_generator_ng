@@ -313,13 +313,15 @@ def place_stream_culverts(crossings, heights) -> tuple[list[dict], dict]:
     ``place_culverts`` gives them, a large one with ``"size": "large"``.
     """
     pipes: list[dict] = []
-    laid: list[tuple[float, float, float]] = []
+    laid: list[tuple[float, float, float, float]] = []
     counts = {
         "crossings": 0, "crossings_with_pipes": 0, "stream_pipes": 0, "covered": 0,
         "open_mouths": 0, "buried_ends": 0, "too_far": 0, "shared_pipes": 0,
         "large_chains": 0, "large_pipes": 0, "large_no_room": 0,
     }
-    for crossing in crossings or []:
+    # The large chains first: a small one on the same stream (a track beside
+    # the road) is then not laid inside the large pipe's bore.
+    for crossing in sorted(crossings or [], key=lambda c: not _large_pipe_fits(c)):
         counts["crossings"] += 1
         counts["covered"] += bool(crossing.get("covered"))
         x0, z0 = crossing["x"], crossing["z"]
@@ -362,17 +364,21 @@ def place_stream_culverts(crossings, heights) -> tuple[list[dict], dict]:
                 counts["large_chains"] += 1
         if chain is None:
             chain = _small_chain(heights, point_at, ends, n, mouth, is_open)
-        mine: list[tuple[float, float, float]] = []
+        mine: list[tuple[float, float, float, float]] = []
         for piece in chain:
             cx, cz, yaw = piece["cx"], piece["cz"], piece["yaw"]
+            half = (ROAD_CULVERT_LARGE_LENGTH_M if piece.get("size") == "large"
+                    else ROAD_CULVERT_LENGTH_M) / 2.0
+            # The same pipe: close along the same line; a piece of another
+            # size, anywhere along the one laid.
             if any(
-                math.hypot(lx - cx, lz - cz) < _SAME_PIPE_M
+                math.hypot(lx - cx, lz - cz) < (_SAME_PIPE_M if lh == half else lh + half)
                 and min(abs(ly - yaw) % 180.0, 180.0 - abs(ly - yaw) % 180.0) < 15.0
-                for lx, lz, ly in laid
+                for lx, lz, ly, lh in laid
             ):
                 counts["shared_pipes"] += 1
                 continue
-            mine.append((cx, cz, yaw))
+            mine.append((cx, cz, yaw, half))
             large = piece.get("size") == "large"
             off_e, off_n = local_to_world(
                 ROAD_CULVERT_LARGE_CENTRE_X_M if large else ROAD_CULVERT_CENTRE_X_M, 0.0, yaw,
@@ -434,8 +440,13 @@ def _large_chain(crossing, heights, point_at, ends, mouth, is_open) -> list[dict
     half_len = ROAD_CULVERT_LARGE_LENGTH_M / 2.0
     span = float(ends[1] - ends[0])
     n = max(1, math.ceil((span - ROAD_CULVERT_LARGE_LENGTH_M) / ROAD_CULVERT_LARGE_PITCH_M - 1e-9) + 1)
-    step = (span - ROAD_CULVERT_LARGE_LENGTH_M) / (n - 1) if n > 1 else 0.0
-    centres = ends[0] + half_len + step * np.arange(n)
+    # Joined as the probe measured them, from each mouth inwards; the one
+    # joint left over, under the road, overlaps a little more.
+    west = (n + 1) // 2
+    centres = np.concatenate([
+        ends[0] + half_len + ROAD_CULVERT_LARGE_PITCH_M * np.arange(west),
+        (ends[1] - half_len - ROAD_CULVERT_LARGE_PITCH_M * np.arange(n - west))[::-1],
+    ])
     if n == 1:
         centres = np.array([(ends[0] + ends[1]) / 2.0])
     # The road's surface over the chain: its carriageway, where the bed is

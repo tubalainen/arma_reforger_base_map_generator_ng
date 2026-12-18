@@ -770,6 +770,35 @@ class TestTheWaterEndsAtThePipesMouths:
         assert -back - 1.5 <= up <= -back + 0.01
         assert ahead - 0.01 <= down <= ahead + 1.5
 
+    @pytest.mark.parametrize("side", ["west", "east"])
+    def test_where_the_streams_line_ends_at_the_road_too(self, pipeline, side):
+        """#627: the water is dried along the stream's own line, run on
+        straight past its ends as the chain is: a stream split at the road
+        has its line end there, and its water still ends at the mouth."""
+        from services.culverts import stream_chain_ends
+        from services.river_water import plan_river_water
+
+        result = pipeline["water"]
+        (c,) = result["_stream_crossings"]
+        line = np.asarray(c["water_line"])
+        s = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(line, axis=0).T))])
+        keep = s >= c["water_at_m"] - 0.01 if side == "east" else s <= c["water_at_m"] + 0.01
+        split = dict(c, water_line=[(float(x), float(z)) for x, z in line[keep]],
+                     water_at_m=0.0 if side == "east" else c["water_at_m"])
+        assert len(split["water_line"]) >= 2
+        stretches, _ = plan_river_water(
+            result["_river_profiles"], result["_elevation_array"], SIZE,
+            lake_level=result.get("_lake_level"), river_area_level=result.get("_river_area_level"),
+            sea_mask=result.get("_sea_mask"), stream_crossings=[split],
+        )
+        back, ahead, _, _ = stream_chain_ends(split)
+        wx, wz = c["water_dir"]
+        ends = np.array([p for st in stretches if st.water_type == "stream"
+                         for p in (st.points[0], st.points[-1])])
+        along = (ends[:, 0] - c["x"]) * wx + (ends[:, 2] - c["z"]) * wz
+        assert -back - 1.5 <= along[along < 0].max() <= -back + 0.01
+        assert ahead - 0.01 <= along[along > 0].min() <= ahead + 1.5
+
 
 # #634 (owner, D5 and D6): the 2 m pipe under a real road over a stream,
 # where the road leaves room for it; the small pipe everywhere else.
@@ -821,9 +850,12 @@ class TestTheSize:
         xs = sorted(x for p in pipes for (x, _z) in self._large_ends(p))
         assert X - xs[0] == pytest.approx(back, abs=0.01)
         assert xs[-1] - X == pytest.approx(ahead, abs=0.01)
-        # No gap: the pieces overlap at least as their sockets do.
+        # No gap: joined as measured, from each mouth inwards; one joint
+        # under the road overlaps more.
         centres = sorted(p["x"] for p in pipes)
-        assert max(b - a for a, b in zip(centres, centres[1:])) <= ROAD_CULVERT_LARGE_PITCH_M + 1e-6
+        gaps = [b - a for a, b in zip(centres, centres[1:])]
+        assert max(gaps) <= ROAD_CULVERT_LARGE_PITCH_M + 1e-6
+        assert sum(abs(g - ROAD_CULVERT_LARGE_PITCH_M) > 1e-6 for g in gaps) <= 1
         # In the bed at the mouths, never deeper than the deepest sink (the
         # plain falls to the east: from one mouth's bed to the other's).
         bed = heights.at(np.array([X - back, X + ahead]), np.array([Z, Z]))
@@ -858,6 +890,27 @@ class TestTheSize:
         _c, _h, pipes, counts, _ = self._place(transformer, 1.0, **change)
         assert pipes and not any(p.get("size") for p in pipes)
         assert counts["large_chains"] == counts["large_no_room"] == 0
+
+    def test_no_small_pipe_inside_a_large_one(self, transformer):
+        """A track over the same stream 8 m on: its chain overlaps the
+        road's; no small piece is laid along the large pipes."""
+        from config.roads import ROAD_CULVERT_LARGE_LENGTH_M
+
+        (c,) = _crossings(transformer, _water(transformer))
+        track = dict(c, x=c["x"] + 8.0, water_at_m=c["water_at_m"] + 8.0, highway="track",
+                     road_half_m=3.0)
+        heights = TerrainHeights(_embanked(1.0, c["road_half_m"]), CELL)
+        # The small one first in the list: the large is laid first all the same.
+        pipes, counts = place_stream_culverts([track, c], heights)
+        large = [p["x"] for p in pipes if p.get("size") == "large"]
+        small = [p["x"] + ROAD_CULVERT_CENTRE_X_M for p in pipes if not p.get("size")]
+        assert large and small and counts["shared_pipes"] > 0
+        # And the large chain whole, as without the track.
+        alone, _ = place_stream_culverts([c], heights)
+        assert sorted(large) == pytest.approx(sorted(p["x"] for p in alone))
+        reach = ROAD_CULVERT_LARGE_LENGTH_M / 2.0 + ROAD_CULVERT_LENGTH_M / 2.0
+        for x in small:
+            assert min(abs(x - lx) for lx in large) >= reach - 1e-6
 
     def test_it_is_written_as_the_large_prefab(self, transformer):
         from config.roads import (
