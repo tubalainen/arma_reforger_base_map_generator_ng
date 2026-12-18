@@ -203,6 +203,9 @@ RIVER_CORNER_CUT_SHARE = 0.4
 # A river (not a stream in its channel) narrows to this share of its width
 # at such a corner before the corner point is dropped.
 RIVER_CORNER_MIN_WIDTH_SHARE = 0.6
+# The water's width changes by at most this many metres a metre along the
+# line (only narrowing; a river area's line keeps its width).
+RIVER_WIDTH_RAMP_SHARE = 0.5
 
 # A river spread across its area (per-point widths) keeps no segment more
 # than this many times as long as its neighbour. Workbench smooths the spline,

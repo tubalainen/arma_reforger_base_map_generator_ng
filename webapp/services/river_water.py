@@ -60,6 +60,7 @@ from config.rivers import (
     RIVER_MIN_POINT_SPACING_M,
     RIVER_CORNER_CUT_SHARE,
     RIVER_CORNER_MIN_WIDTH_SHARE,
+    RIVER_WIDTH_RAMP_SHARE,
     RIVER_AREA_SEGMENT_RATIO,
     RIVER_MIN_DEPTH_M,
     RIVER_MIN_STRETCH_M,
@@ -368,6 +369,21 @@ def _unfold_indices(
         if drop is None:
             break
         del keep[drop]
+    # The width changes by at most RIVER_WIDTH_RAMP_SHARE metres a metre
+    # along the line: a narrowed corner widened again within one segment
+    # still folded beside it (the last report on SE_59N_15E after the
+    # corner rule, 2.95 m to 6.80 m over 5.6 m). Narrowing only, so no new
+    # fold can come of it; a river area's line keeps its width.
+    pts = xz[keep]
+    steps = np.hypot(*np.diff(pts, axis=0).T)
+    for order in (range(1, len(keep)), range(len(keep) - 2, -1, -1)):
+        for j in order:
+            o = j - 1 if order.step == 1 else j + 1
+            i = keep[j]
+            if corner_rule[i]:
+                limit = widths[keep[o]] + RIVER_WIDTH_RAMP_SHARE * steps[min(j, o)]
+                if widths[i] > limit:
+                    widths[i] = limit
     return keep
 
 

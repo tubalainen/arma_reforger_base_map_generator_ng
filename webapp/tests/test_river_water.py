@@ -1167,7 +1167,24 @@ def test_a_corner_narrows_with_its_neighbours():
     kept = _unfold_indices(xz, widths, list(range(len(xz))), narrow_to=1.5)
     assert 3 in kept                                          # the corner stays
     assert widths[2] < 8.0 and widths[4] < 8.0                # and so do its neighbours, narrower
-    assert widths[0] == widths[-1] == 8.0
+    assert widths[0] > widths[3] and widths[-1] > widths[3]   # the water widens again away from it
+
+
+def test_the_width_ramps_back_after_a_narrowed_corner():
+    """Bugfix round 1: after the corner rule one fold was left where a
+    narrowed corner widened again within one segment (2.95 m to 6.80 m over
+    5.6 m on Garphyttean): the width changes by at most
+    RIVER_WIDTH_RAMP_SHARE metres a metre."""
+    from config.rivers import RIVER_WIDTH_RAMP_SHARE
+    from services.river_water import _unfold_indices
+
+    xz = np.array([[0, 0], [5, 0], [10, 0], [10, 5], [6, 9], [2, 13], [-2, 17], [-6, 21]], float)
+    widths = np.full(len(xz), 8.0)
+    kept = _unfold_indices(xz, widths, list(range(len(xz))), narrow_to=1.5)
+    w = widths[kept]
+    steps = np.hypot(*np.diff(xz[kept], axis=0).T)
+    assert w.min() < 8.0                                      # presence: a corner narrowed
+    assert (np.abs(np.diff(w)) <= RIVER_WIDTH_RAMP_SHARE * steps + 1e-9).all()
 
 
 def _folds(xz, widths):
