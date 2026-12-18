@@ -855,14 +855,22 @@ def plan_river_water(
     # direction (an older caller) is dry by its radius, as before.
     crossings = []
     crossing_lines: list = []
+    crossing_ground = None
+    if stream_crossings and elevation is not None and terrain_size_m:
+        from services.forest_planter import TerrainHeights
+
+        grid = np.asarray(elevation, dtype=np.float64)
+        if grid.ndim == 2 and min(grid.shape) >= 2:
+            crossing_ground = TerrainHeights(grid, float(terrain_size_m[0]) / (grid.shape[1] - 1))
     for c in (stream_crossings or []):
         if c.get("x") is None or c.get("z") is None:
             continue
         direction = c.get("water_dir")
         if direction is not None and c.get("angle_deg") is not None:
-            from services.culverts import stream_chain_ends
+            from services.culverts import stream_water_ends
 
-            back, ahead, _n, _far = stream_chain_ends(c)
+            # #634: into a large pipe's open mouths, on the finished ground.
+            back, ahead = stream_water_ends(c, crossing_ground)
             crossings.append((
                 float(c["x"]), float(c["z"]), float(direction[0]), float(direction[1]),
                 float(back), float(ahead),

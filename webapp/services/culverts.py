@@ -186,6 +186,8 @@ STREAM_CULVERT_CHANNEL_M = 0.2
 # Where the banks are read: past the carved channel and its banks (#304:
 # FLOW_BANK_PX on the 2 m grid).
 _BANK_M = 6.0
+# #634: the water runs this far into each open mouth of a large chain.
+STREAM_CULVERT_LARGE_WATER_IN_M = 1.5
 # A pipe whose centre lies this close to one already laid, along the same
 # line, is the same pipe: two crossings of one stream close together.
 _SAME_PIPE_M = 3.0
@@ -288,6 +290,57 @@ def chain_path(crossing: dict):
     return points, directions
 
 
+def _mouths(crossing, heights, point_at, dir_at, ends):
+    """``(mouth, is_open)``: the ground at each end of the chain and either
+    side of it (``(2, 3)``: the end, then its banks), and whether each end
+    lies open in the stream's channel."""
+    x0, z0 = crossing["x"], crossing["z"]
+    end_xz = point_at(ends)
+    end_dir = dir_at(ends)
+    # Ground at the two ends and either side of each (the banks).
+    banks = np.concatenate([
+        end_xz[:, None, :] + np.array([0.0, -_BANK_M, _BANK_M])[None, :, None]
+        * np.stack([-end_dir[:, 1], end_dir[:, 0]], axis=-1)[:, None, :],
+    ]).reshape(-1, 2)
+    mouth = heights.at(banks[:, 0], banks[:, 1])
+    if not np.isfinite(mouth).all():
+        # Clamp to what the terrain has; a crossing is kept inside it.
+        mouth = np.where(np.isfinite(mouth), mouth, np.nanmin(mouth) if np.isfinite(mouth).any() else 0.0)
+    mouth = mouth.reshape(2, 3)
+    # Against the mean of the banks: on a hillside the bank below the
+    # stream may lie lower than its bed.
+    is_open = mouth[:, 0] <= mouth[:, 1:].mean(axis=1) - STREAM_CULVERT_CHANNEL_M
+    below = crossing.get("mouth_below_road_m")
+    if below is not None:
+        # A ditch between fields (#488) ends in the road's own ditches,
+        # which run along the banks: its mouth is open where it lies in
+        # a ditch below the road, as an entrance's pipe (#334).
+        road_y = heights.at(np.array([x0]), np.array([z0]))[0]
+        if np.isfinite(road_y):
+            is_open = mouth[:, 0] <= road_y - float(below)
+    return mouth, is_open
+
+
+def stream_water_ends(crossing: dict, heights=None) -> tuple[float, float]:
+    """Where the stream's water ends at ``crossing``, against and along
+    ``water_dir`` from it (both positive): at the chain's ends
+    (``stream_chain_ends``), and ``STREAM_CULVERT_LARGE_WATER_IN_M`` into
+    each open mouth of a chain of ``ROAD_CULVERT_LARGE_PREFAB`` (#634): its
+    straight end then lies in the 1.59 m bore, under the crown, instead of
+    in front of a dry mouth. ``heights``: the finished ground
+    (``TerrainHeights``); without it, at the chain's ends."""
+    back, ahead, n, _far = stream_chain_ends(crossing)
+    if heights is None or not _large_pipe_fits(crossing):
+        return back, ahead
+    point_at, dir_at = chain_path(crossing)
+    ends = np.array([-back, ahead])
+    mouth, is_open = _mouths(crossing, heights, point_at, dir_at, ends)
+    if _large_chain(crossing, heights, point_at, ends, mouth, is_open) is None:
+        return back, ahead
+    into = STREAM_CULVERT_LARGE_WATER_IN_M
+    return (back - into if is_open[0] else back), (ahead - into if is_open[1] else ahead)
+
+
 def _large_pipe_fits(crossing: dict) -> bool:
     """Whether the stream at ``crossing`` gets ``ROAD_CULVERT_LARGE_PREFAB``
     by its water and its road (#634, D5): a stream, open, under a real road."""
@@ -346,29 +399,7 @@ def place_stream_culverts(crossings, heights) -> tuple[list[dict], dict]:
         counts["too_far"] += too_far
         point_at, dir_at = chain_path(crossing)
         ends = np.array([-back, ahead])
-        end_xz = point_at(ends)
-        end_dir = dir_at(ends)
-        # Ground at the two ends and either side of each (the banks).
-        banks = np.concatenate([
-            end_xz[:, None, :] + np.array([0.0, -_BANK_M, _BANK_M])[None, :, None]
-            * np.stack([-end_dir[:, 1], end_dir[:, 0]], axis=-1)[:, None, :],
-        ]).reshape(-1, 2)
-        mouth = heights.at(banks[:, 0], banks[:, 1])
-        if not np.isfinite(mouth).all():
-            # Clamp to what the terrain has; a crossing is kept inside it.
-            mouth = np.where(np.isfinite(mouth), mouth, np.nanmin(mouth) if np.isfinite(mouth).any() else 0.0)
-        mouth = mouth.reshape(2, 3)
-        # Against the mean of the banks: on a hillside the bank below the
-        # stream may lie lower than its bed.
-        is_open = mouth[:, 0] <= mouth[:, 1:].mean(axis=1) - STREAM_CULVERT_CHANNEL_M
-        below = crossing.get("mouth_below_road_m")
-        if below is not None:
-            # A ditch between fields (#488) ends in the road's own ditches,
-            # which run along the banks: its mouth is open where it lies in
-            # a ditch below the road, as an entrance's pipe (#334).
-            road_y = heights.at(np.array([x0]), np.array([z0]))[0]
-            if np.isfinite(road_y):
-                is_open = mouth[:, 0] <= road_y - float(below)
+        mouth, is_open = _mouths(crossing, heights, point_at, dir_at, ends)
         counts["open_mouths"] += int(is_open.sum())
         counts["buried_ends"] += int((~is_open).sum())
 

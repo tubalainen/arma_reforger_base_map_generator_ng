@@ -759,7 +759,9 @@ class TestTheWaterEndsAtThePipesMouths:
         assert not any(p["field"].any() for p in pipeline["water"]["_river_profiles"])
 
     def test_on_the_pipeline_the_water_ends_at_the_mouths(self, pipeline, transformer):
-        from services.culverts import stream_chain_ends
+        """At the small pipe's mouths (the road at its banks' level, D6);
+        into a large pipe's, see the next test."""
+        from services.culverts import stream_chain_ends, stream_water_ends
         from services.river_water import plan_river_water
 
         result = pipeline["water"]
@@ -770,6 +772,8 @@ class TestTheWaterEndsAtThePipesMouths:
         )
         (c,) = result["_stream_crossings"]
         back, ahead, _, _ = stream_chain_ends(c)
+        g = np.asarray(result["_elevation_array"], dtype=np.float64)
+        assert stream_water_ends(c, TerrainHeights(g, SIZE[0] / (g.shape[1] - 1))) == (back, ahead)
         wx, wz = c["water_dir"]
         ends = np.array([p for st in stretches if st.water_type == "stream"
                          for p in (st.points[0], st.points[-1])])
@@ -778,6 +782,63 @@ class TestTheWaterEndsAtThePipesMouths:
         down = along[along > 0].min()
         assert -back - 1.5 <= up <= -back + 0.01
         assert ahead - 0.01 <= down <= ahead + 1.5
+
+    def test_on_the_pipeline_the_water_runs_into_a_large_pipes_mouths(self, pipeline):
+        """#634 (pass 1b, NE_127): the water ended at the 2 m pipe's mouth,
+        a straight cut of 0.7 m deep water in front of a dry mouth; it runs
+        on STREAM_CULVERT_LARGE_WATER_IN_M into each open mouth, its end
+        then in the bore, its surface between the invert and the crown."""
+        from config.roads import ROAD_CULVERT_LARGE_DIAMETER_M
+        from services.culverts import (
+            STREAM_CULVERT_LARGE_WATER_IN_M,
+            place_stream_culverts,
+            stream_chain_ends,
+            stream_water_ends,
+        )
+        from services.river_water import plan_river_water
+
+        result = pipeline["water"]
+        (c,) = result["_stream_crossings"]
+        g = np.array(result["_elevation_array"], dtype=np.float64)
+        cell = SIZE[0] / (g.shape[1] - 1)
+        # The road 1 m over its banks, as a tertiary road on a bank.
+        cols = np.arange(g.shape[1]) * cell
+        g[:, np.abs(cols - c["x"]) <= c["road_half_m"]] += 1.0
+        heights = TerrainHeights(g, cell)
+        pipes, counts = place_stream_culverts([c], heights)
+        assert counts["large_chains"] == 1
+        back, ahead, _, _ = stream_chain_ends(c)
+        w_back, w_ahead = stream_water_ends(c, heights)
+        assert w_back == pytest.approx(back - STREAM_CULVERT_LARGE_WATER_IN_M)
+        assert w_ahead == pytest.approx(ahead - STREAM_CULVERT_LARGE_WATER_IN_M)
+        stretches, _ = plan_river_water(
+            result["_river_profiles"], g, SIZE,
+            lake_level=result.get("_lake_level"), river_area_level=result.get("_river_area_level"),
+            sea_mask=result.get("_sea_mask"), stream_crossings=[c],
+        )
+        wx, wz = c["water_dir"]
+        ends = np.array([p for st in stretches if st.water_type == "stream"
+                         for p in (st.points[0], st.points[-1])])
+        along = (ends[:, 0] - c["x"]) * wx + (ends[:, 2] - c["z"]) * wz
+        up = int(np.flatnonzero(along < 0)[np.argmax(along[along < 0])])
+        down = int(np.flatnonzero(along > 0)[np.argmin(along[along > 0])])
+        # Inside the bore at both mouths: past the mouth, within the run-in
+        # (and the plan's own 1.5 m sampling).
+        assert -back < along[up] <= -back + STREAM_CULVERT_LARGE_WATER_IN_M + 0.01
+        assert ahead - STREAM_CULVERT_LARGE_WATER_IN_M - 0.01 <= along[down] < ahead
+        for k in (up, down):
+            ex, level, ez = ends[k]
+            near = min(pipes, key=lambda p: np.hypot(p["x"] - ex, p["z"] - ez))
+            invert = near["y"] + 0.205
+            assert invert < level < near["y"] + ROAD_CULVERT_LARGE_DIAMETER_M - 0.205
+        # No water above the ground beside the mouths.
+        for s in (-back, ahead):
+            mx, mz = c["x"] + wx * s, c["z"] + wz * s
+            px, pz = -wz, wx
+            banks = heights.at(np.array([mx - 8 * px, mx + 8 * px]), np.array([mz - 8 * pz, mz + 8 * pz]))
+            pts = np.array([p for st in stretches if st.water_type == "stream" for p in st.points])
+            k = int(np.argmin(np.hypot(pts[:, 0] - mx, pts[:, 2] - mz)))
+            assert pts[k, 1] < float(banks.min()), s
 
     @pytest.mark.parametrize("side", ["west", "east"])
     def test_where_the_streams_line_ends_at_the_road_too(self, pipeline, side):
