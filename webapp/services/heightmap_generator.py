@@ -917,6 +917,7 @@ def flatten_water_in_heightmap(
     shore_slope_m_per_m: float = 0.3,
     region_depth_map: dict[int, float] | None = None,
     level_out: np.ndarray | None = None,
+    keep_mask: np.ndarray | None = None,
 ) -> np.ndarray:
     """
     Set water-surface level per region and carve a depth bowl below it.
@@ -946,6 +947,13 @@ def flatten_water_in_heightmap(
     carved with different ceilings in a single call.
     """
     water_mask_bool = water_mask.astype(bool, copy=False)
+    if keep_mask is not None:
+        # #628: ground that is neither levelled nor blended (the carved
+        # streams and their banks through and beside a wetland). The bowl
+        # starts at its edge, as at a shore.
+        keep_mask = np.asarray(keep_mask, dtype=bool)
+        water_mask_bool = water_mask_bool & ~keep_mask
+        water_mask = water_mask_bool
     if not water_mask_bool.any():
         return elevation
 
@@ -1052,6 +1060,8 @@ def flatten_water_in_heightmap(
                 result,
             )
 
+    if keep_mask is not None:
+        result[keep_mask] = elevation[keep_mask]
     return result
 
 
@@ -1079,6 +1089,11 @@ FLOW_SHORE_SLOPE_M_PER_M = 0.3
 # covers.
 _FLOW_STEP_PX = 0.5
 _FLOW_CHUNK = 400
+# #628: the water of a wet line is drawn through the foot of every step of
+# its level (``ease_level_steps``), and the channel is cut below that eased
+# surface, at most this far below the stepped level. A higher step keeps
+# the rest as a step.
+FLOW_EASE_MAX_DROP_M = 1.0
 
 # A river drawn as an area: OSM ``natural=water`` + ``water=river`` (the
 # "riverbank" polygon), and the same for canals and streams (#315). Flowing
@@ -1089,6 +1104,19 @@ FLOWING_AREA_TYPES = ("river", "canal", "stream", "rapids")
 # standing still (an area with no centre line through it is levelled on one
 # level). It gets a Lake Generator, flat at that level; a sloping one does not.
 FLAT_AREA_LEVEL_SPREAD_M = 0.3
+# #633: such an area's level is at most this percentile of the ground on its
+# shore (the pixels just outside it), read away from the flowing lines
+# (this many pixels) and the other river areas, and only when the shore
+# left has at least FLAT_AREA_SHORE_MIN_PX pixels.
+FLAT_AREA_SHORE_PERCENTILE = 20.0
+FLAT_AREA_INLET_CLEAR_PX = 5
+FLAT_AREA_SHORE_MIN_PX = 8
+
+
+def flow_band_mask(river_mask: np.ndarray, bank_px: int = FLOW_BANK_PX) -> np.ndarray:
+    """The carved flowing lines (``_rasterize_river_mask``) with their
+    banks: what ``carve_flowing_water`` shaped round each line."""
+    return ndimage.binary_dilation(np.asarray(river_mask, dtype=bool), iterations=bank_px + 1)
 
 
 def _rasterize_flowing_area_mask(water_features, width, height, bbox) -> np.ndarray:
@@ -1130,6 +1158,55 @@ def bounded_downhill_levels(
         levels[i] = level
         prev = level
     return levels, capped
+
+
+def ease_level_steps(
+    level: np.ndarray, along_m: np.ndarray, max_drop_m: float | None = None,
+) -> np.ndarray:
+    """The water surface along a line whose level falls in steps.
+
+    The carve's level falls in steps (a drop of a decimetre or two, then
+    flat for several metres; sometimes a long flat tread and half a metre
+    at once). Written as it is, the spline gets point pairs a metre apart
+    with the drop between them, and Workbench reports degenerate triangles
+    in the river mesh there (red quads across the river). This draws the
+    surface through the foot of every step instead: a straight slope from
+    each step's foot to the next one's. That is never above the level, so
+    the water stays between the banks the carve cut.
+
+    #628: the surface is up to one step below the level at the lip, so the
+    channel has to be cut below this surface, not below the level
+    (``carve_flowing_water`` does). ``max_drop_m`` bounds how far below the
+    level it may go; beyond that the rest of a step stays a step.
+
+    ``level`` is in either direction; a level that rises somewhere (the
+    3 m cut cap over a barrier) is eased section by section, each section
+    one that only falls. ``along_m``: each sample's distance along the line.
+    """
+    level = np.asarray(level, dtype=np.float64)
+    n = len(level)
+    if n < 3:
+        return level.copy()
+    falling = level[-1] <= level[0]
+    v = level if falling else level[::-1]
+    a = np.asarray(along_m, dtype=np.float64)
+    a = a if falling else (a[-1] - a[::-1])
+    d = np.diff(v)
+    eased = v.copy()
+    # Sections between rises: [start, stop) of samples that only fall.
+    cuts = np.concatenate(([0], np.flatnonzero(d > 1e-6) + 1, [n]))
+    for s0, s1 in zip(cuts[:-1], cuts[1:]):
+        if s1 - s0 < 3:
+            continue
+        seg = v[s0:s1]
+        knots = np.unique(np.concatenate(
+            ([0], np.flatnonzero(np.diff(seg) < -1e-6) + 1, [s1 - s0 - 1])
+        ))
+        line = np.interp(a[s0:s1], a[s0:s1][knots], seg[knots])
+        eased[s0:s1] = np.minimum(line, seg)
+    if max_drop_m is not None:
+        eased = np.maximum(eased, v - float(max_drop_m))
+    return eased if falling else eased[::-1]
 
 
 def _densify_px(coords_px: np.ndarray, step: float) -> np.ndarray:
@@ -1313,9 +1390,12 @@ def carve_flowing_water(
     appended to it, its samples in downstream order: ``water_type``,
     ``name``, ``intermittent`` (per sample: the way it came from is),
     ``half_width_px``, ``px`` (an N x 2 array of column, row in this raster's
-    pixels, as the channel was cut: pixel index = array index) and ``level``
-    (the water level the channel was cut below, metres). The river water is written from these, so it sits
-    in the channel this carve made.
+    pixels, as the channel was cut: pixel index = array index), ``level``
+    (the stepped water level along the line, metres) and ``surface_level``
+    (#628: the level the channel was cut below; for a wet type the level
+    eased through the foot of every step, ``ease_level_steps``, else the
+    level itself). The river water is written from these, so it sits in the
+    channel this carve made.
 
     ``flat_area_level_out`` (#569): when an array of the raster's shape, the
     pixels of every river area carved to one level (within
@@ -1324,6 +1404,7 @@ def carve_flowing_water(
 
     Returns the new elevation and a stats dict.
     """
+    from config.rivers import WET_WATER_TYPES
     from services.feature_extractor import _estimate_river_width
 
     west, south, east, north = bbox
@@ -1391,17 +1472,29 @@ def carve_flowing_water(
         start = end_levels.get(_key(pts[0]))
         levels, capped = bounded_downhill_levels(ground, max_cut_m, start_level=start)
         run.append(levels)
+        # #628: a wet line's channel is cut below the surface its water is
+        # written at (the level eased through the foot of each step), so
+        # the water is as deep on the tread above a drop as below it.
+        if run[4] in WET_WATER_TYPES and len(levels) >= 3:
+            along = np.concatenate(([0.0], np.cumsum(
+                np.hypot(*np.diff(pts, axis=0).T)))) * pixel_size_m
+            surface_levels = ease_level_steps(levels, along, FLOW_EASE_MAX_DROP_M)
+        else:
+            surface_levels = levels
+        run.append(surface_levels)
         k = _key(pts[-1])
         end_levels[k] = min(end_levels.get(k, np.inf), float(levels[-1]))
         stats["samples"] += len(levels)
         stats["capped"] += capped
         if len(levels):
-            stats["max_cut_m"] = max(stats["max_cut_m"], float(np.max(ground - levels)))
+            stats["max_cut_m"] = max(
+                stats["max_cut_m"], float(np.max(ground - surface_levels)),
+            )
 
     # 4. Raster: the channel and its banks, window by window.
     line_level = np.full(source.shape, np.inf) if area_mask.any() else None
     parts_px_by_type: dict[str, list] = {}
-    for hw_px, depth_m, pts, ground, water_type, info, levels in prepared:
+    for hw_px, depth_m, pts, ground, water_type, info, levels, surface_levels in prepared:
         if profiles_out is not None:
             if water_type not in parts_px_by_type:
                 parts_px_by_type[water_type] = [
@@ -1420,11 +1513,12 @@ def carve_flowing_water(
                 "half_width_px": int(hw_px),
                 "px": np.asarray(pts, dtype=np.float64),
                 "level": np.asarray(levels, dtype=np.float64),
+                "surface_level": np.asarray(surface_levels, dtype=np.float64),
             })
         reach = hw_px + bank_px + 2
         for c0 in range(0, len(pts), _FLOW_CHUNK):
             c_pts = pts[c0:c0 + _FLOW_CHUNK]
-            c_lv = levels[c0:c0 + _FLOW_CHUNK]
+            c_lv = surface_levels[c0:c0 + _FLOW_CHUNK]
             r0 = max(0, int(np.floor(c_pts[:, 1].min())) - reach)
             r1 = min(height, int(np.ceil(c_pts[:, 1].max())) + reach + 1)
             q0 = max(0, int(np.floor(c_pts[:, 0].min())) - reach)
@@ -1509,18 +1603,43 @@ def _carve_flowing_areas(
             stats["areas_without_line"] += 1
             level = np.full(own.shape, float(np.percentile(src[own], 10)))
 
+        outside = ndimage.distance_transform_edt(~own)
+        own_levels = level[own]
+        flat = bool(
+            own_levels.size
+            and float(own_levels.max() - own_levels.min()) <= FLAT_AREA_LEVEL_SPREAD_M
+        )
+        if flat:
+            # #633: water standing still is held by its shore. The level
+            # came from the line through the area; where the land round the
+            # area lies lower than that, the Lake Generator's sheet stood
+            # up to a metre above the grass. The shore away from the
+            # flowing lines and the other river areas (the inlet and the
+            # outlet) caps it.
+            rim = (~own) & (outside <= 1.5)
+            if line_level is not None:
+                near = ndimage.binary_dilation(
+                    np.isfinite(line_level[r0:r1, c0:c1]), iterations=FLAT_AREA_INLET_CLEAR_PX,
+                )
+                rim &= ~near
+            rim &= ~ndimage.binary_dilation(area_mask[r0:r1, c0:c1] & ~own, iterations=2)
+            if int(rim.sum()) >= FLAT_AREA_SHORE_MIN_PX:
+                cap = float(np.percentile(src[rim], FLAT_AREA_SHORE_PERCENTILE))
+                if cap < float(np.median(own_levels)):
+                    stats["areas_level_capped"] = stats.get("areas_level_capped", 0) + 1
+                level = np.minimum(level, cap)
+                own_levels = level[own]
+
         shore = ndimage.distance_transform_edt(own) * pixel_size_m
         depth = np.minimum(FLOW_MAX_DEPTH_M, shore * FLOW_SHORE_SLOPE_M_PER_M)
         target = np.where(own, level - depth, np.inf)
 
-        outside = ndimage.distance_transform_edt(~own)
         in_bank = (~own) & (outside <= bank_px)
         bank = level + (src - level) * (outside / float(bank_px))
         target = np.where(in_bank, bank, target)
         np.minimum(out, target, out=out)
 
-        own_levels = level[own]
-        if own_levels.size and float(own_levels.max() - own_levels.min()) <= FLAT_AREA_LEVEL_SPREAD_M:
+        if flat:
             stats["areas_flat"] += 1
             if flat_level_out is not None:
                 view = flat_level_out[r0:r1, c0:c1]
@@ -2548,6 +2667,15 @@ def generate_heightmap(
                     if flat_area_level is not None:
                         sloping_area_mask &= ~np.isfinite(flat_area_level)
 
+            # #628: a wetland is levelled after the carve, and its bowl and
+            # its shore blend used to wipe out a stream's channel in it and
+            # beside it (the water then stopped for tens of metres). The
+            # carved lines and their banks are left out of the levelling:
+            # a stream keeps its trench, and its water, through a bog.
+            flow_band = None
+            if river_profiles is not None and river_mask.sum() and wetland_mask.sum():
+                flow_band = flow_band_mask(river_mask)
+
             for mask, max_depth, slope, label in (
                 (wetland_mask, 1.0, 0.3, "wetland"),
                 (
@@ -2587,6 +2715,7 @@ def generate_heightmap(
                     max_depth_m=max_depth,
                     shore_slope_m_per_m=slope,
                     level_out=level_out,
+                    keep_mask=flow_band if mask is wetland_mask else None,
                 )
 
     if flat_area_level is not None and lake_level is not None:
@@ -2770,6 +2899,8 @@ def generate_heightmap(
             flat_area_level = flat_area_level - land_datum
         for profile in river_profiles or ():
             profile["level"] = profile["level"] - land_datum
+            if profile.get("surface_level") is not None:
+                profile["surface_level"] = profile["surface_level"] - land_datum
     if bridges:
         from services.road_bridges import shift_datum
 

@@ -300,3 +300,223 @@ class TestRiverAreaShore:
         assert kinds == [("lake", "Polygon"), ("river", "Polygon")]
         wet = _area("wetland", 0, 0, 10, 10, natural="wetland")
         assert shore_water_polygons(_features(wet))["features"] == []
+
+
+# ---------------------------------------------------------------------------
+# #628: the channel is cut below the surface the water is written at
+# ---------------------------------------------------------------------------
+
+TREAD_TOP_Y = 300.0
+LIP_Y = 200.0                              # the ground drops here, going south
+
+
+def _tread_and_drop(step_m: float) -> np.ndarray:
+    """Level ground north of the lip, ``step_m`` lower south of it."""
+    rows = np.arange(N)
+    north_m = (N - 0.5 - rows) * CELL
+    z = 20.0 + np.where(north_m >= LIP_Y, step_m, 0.0)
+    return np.repeat(z[:, None], N, axis=1)
+
+
+TREAD_STREAM = _line("stream", [[STREAM_X, TREAD_TOP_Y], [STREAM_X, 100.0]])
+
+
+def _profile(terrain, feature):
+    profiles: list = []
+    out, _ = carve_flowing_water(terrain, _features(feature), BBOX, CELL, profiles_out=profiles)
+    assert len(profiles) == 1
+    return out, profiles[0]
+
+
+def _bed_under(out, prof):
+    rc = np.rint(prof["px"]).astype(int)
+    return out[rc[:, 1], rc[:, 0]]
+
+
+class TestTheChannelIsCutBelowTheWater:
+    def test_the_fixture_has_a_tread_and_a_step(self):
+        # Presence: the stepped level stays up along the tread and drops at
+        # the lip, and the eased surface is most of the step below it there.
+        _, prof = _profile(_tread_and_drop(0.6), TREAD_STREAM)
+        level, surface = prof["level"], prof["surface_level"]
+        assert np.diff(level).min() < -0.5
+        assert (level - surface).max() > 0.45
+        assert (surface <= level + 1e-9).all()
+
+    def test_the_water_is_as_deep_on_the_tread_as_below_it(self):
+        from config.rivers import RIVER_SURFACE_BELOW_LEVEL_M
+        out, prof = _profile(_tread_and_drop(0.6), TREAD_STREAM)
+        depth = (prof["surface_level"] - RIVER_SURFACE_BELOW_LEVEL_M) - _bed_under(out, prof)
+        assert depth.min() >= 0.30
+        # The old carve cut below the stepped level only: the same water
+        # would be under the bed at the lip.
+        old_bed = prof["level"] - 0.6
+        assert ((prof["surface_level"] - RIVER_SURFACE_BELOW_LEVEL_M) - old_bed).min() < 0.0
+
+    def test_ground_is_still_only_lowered_and_the_level_is_as_before(self):
+        terrain = _tread_and_drop(0.6)
+        out, prof = _profile(terrain, TREAD_STREAM)
+        assert np.all(out <= terrain + 1e-9)
+        # ``level`` is what dams, joins and the area carve read: the stepped
+        # level, never above the ground under the line.
+        assert np.all(np.diff(prof["level"]) <= 1e-9)
+        assert len(np.unique(np.round(prof["level"], 3))) == 2
+
+    def test_a_high_step_is_cut_no_deeper_than_the_cap(self):
+        from services.heightmap_generator import FLOW_EASE_MAX_DROP_M
+        terrain = _tread_and_drop(1.6)
+        out, prof = _profile(terrain, TREAD_STREAM)
+        assert (prof["level"] - prof["surface_level"]).max() == pytest.approx(
+            FLOW_EASE_MAX_DROP_M, abs=1e-6,
+        )
+        row, col = _px(STREAM_X, LIP_Y + 10.0)
+        assert terrain[row, col] - out[row, col] <= FLOW_EASE_MAX_DROP_M + 0.6 + 1e-6
+
+    def test_a_ditch_is_not_eased(self):
+        ditch = _line("ditch", [[STREAM_X, TREAD_TOP_Y], [STREAM_X, 100.0]])
+        _, prof = _profile(_tread_and_drop(0.6), ditch)
+        assert np.array_equal(prof["level"], prof["surface_level"])
+
+
+class TestEaseLevelSteps:
+    def test_a_level_with_a_rise_is_eased_section_by_section(self):
+        from services.heightmap_generator import ease_level_steps
+        # Falls in steps, rises over a barrier, falls in steps again.
+        level = np.concatenate((
+            np.repeat([10.0, 9.8, 9.6], 10), np.repeat([12.0], 4), np.repeat([9.5, 9.3], 10),
+        ))
+        along = np.arange(len(level), dtype=float)
+        eased = ease_level_steps(level, along)
+        assert (eased <= level + 1e-9).all()
+        assert eased[30] == pytest.approx(12.0)             # the barrier's own level
+        assert (eased[:30] <= 10.0 + 1e-9).all()            # nothing leaks across the rise
+        assert np.abs(np.diff(eased[:30])).max() < 0.05     # no 0.2 m jump left
+        assert np.abs(np.diff(eased[34:])).max() < 0.05
+
+    def test_the_drop_below_the_level_is_bounded(self):
+        from services.heightmap_generator import ease_level_steps
+        level = np.concatenate((np.full(50, 10.0), np.full(50, 7.0)))
+        eased = ease_level_steps(level, np.arange(100.0), max_drop_m=1.0)
+        assert (level - eased).max() == pytest.approx(1.0)
+        assert (eased <= level + 1e-9).all()
+
+
+# ---------------------------------------------------------------------------
+# #628: a wetland levelled after the carve leaves the streams their channel
+# ---------------------------------------------------------------------------
+
+class TestWetlandsLeaveTheChannel:
+    WET_BESIDE = _area("wetland", STREAM_X + 6.0, 220.0, STREAM_X + 80.0, 320.0, natural="wetland")
+    WET_ACROSS = _area("wetland", STREAM_X - 60.0, 220.0, STREAM_X + 60.0, 320.0, natural="wetland")
+
+    def _run(self, wetland, keep):
+        from services.heightmap_generator import flow_band_mask
+        from services.utils.rasterize import rasterize_features_to_mask
+        rows = np.arange(N)
+        north_m = (N - 0.5 - rows) * CELL
+        terrain = np.repeat((10.0 + 0.02 * north_m)[:, None], N, axis=1)
+        carved, _ = carve_flowing_water(terrain, _features(STREAM), BBOX, CELL)
+        river_mask = _rasterize_river_mask(_features(STREAM), N, N, BBOX, CELL)
+        wet = rasterize_features_to_mask(
+            _features(wetland), N, N, BBOX, filter_tags={"water_type": ["wetland"]},
+        )
+        assert wet.sum() > 0
+        band = flow_band_mask(river_mask)
+        out = flatten_water_in_heightmap(
+            carved, wet, transition_px=3, pixel_size_m=CELL, max_depth_m=1.0,
+            shore_slope_m_per_m=0.3, keep_mask=band if keep else None,
+        )
+        return carved, out, band
+
+    @pytest.mark.parametrize("wetland", [WET_BESIDE, WET_ACROSS])
+    def test_the_fixture_reproduces_the_issue(self, wetland):
+        # Presence: without the exception the levelling moves the channel.
+        carved, out, band = self._run(wetland, keep=False)
+        assert np.abs(out - carved)[band].max() > 0.2
+
+    @pytest.mark.parametrize("wetland", [WET_BESIDE, WET_ACROSS])
+    def test_the_channel_and_its_banks_are_left_as_carved(self, wetland):
+        carved, out, band = self._run(wetland, keep=True)
+        assert np.array_equal(out[band], carved[band])
+        # ... and the wetland is still levelled beyond them.
+        assert np.abs(out - carved)[~band].max() > 0.2
+
+
+# ---------------------------------------------------------------------------
+# #633: a flat river area's level is held by its shore
+# ---------------------------------------------------------------------------
+
+class TestAFlatAreaIsHeldByItsShore:
+    # A pond-like widening, 30 m x 40 m, on level ground at 10 m; the water
+    # in it (the ground the line reads) stands 0.8 m above that.
+    # Its line lies inside it (as #602 draws one for an area that has
+    # none), so the level it reads is the pond's own.
+    POND = _area("stream", STREAM_X - 15.0, 180.0, STREAM_X + 15.0, 220.0)
+    THROUGH = _line("stream", [[STREAM_X, 214.0], [STREAM_X, 186.0]])
+    # The next pieces of the river, 4 m off at each end (an area split at a
+    # bridge), with no line of their own here.
+    ABOVE = _area("river", STREAM_X - 15.0, 224.0, STREAM_X + 15.0, 260.0)
+    BELOW = _area("river", STREAM_X - 15.0, 140.0, STREAM_X + 15.0, 176.0)
+
+    def _terrain(self, corridor=None):
+        rows = np.arange(N)
+        north_m = (N - 0.5 - rows) * CELL
+        terrain = np.repeat((10.0 + 0.0005 * north_m)[:, None], N, axis=1)
+        r0, c0 = _px(STREAM_X - 15.0, 220.0)
+        r1, c1 = _px(STREAM_X + 15.0, 180.0)
+        if corridor is not None:
+            ra, _ = _px(0.0, 262.0)
+            rb, _ = _px(0.0, 138.0)
+            terrain[ra:r0, c0:c1 + 1] += corridor
+            terrain[r1 + 1:rb + 1, c0:c1 + 1] += corridor
+        terrain[r0:r1 + 1, c0:c1 + 1] = 10.0 + 0.0005 * north_m[r0:r1 + 1, None] + 0.8
+        return terrain
+
+    def _flat_level(self, terrain, *more):
+        flat = np.full(terrain.shape, np.nan)
+        pond_only = np.zeros(terrain.shape, dtype=bool)
+        r0, c0 = _px(STREAM_X - 14.0, 218.0)
+        r1, c1 = _px(STREAM_X + 14.0, 182.0)
+        pond_only[r0:r1 + 1, c0:c1 + 1] = True
+        out, stats = carve_flowing_water(
+            terrain, _features(self.POND, self.THROUGH, *more), BBOX, CELL,
+            flat_area_level_out=flat,
+        )
+        return out, float(np.nanmedian(flat[pond_only])), stats
+
+    def test_the_level_comes_down_to_the_shore(self):
+        terrain = self._terrain()
+        out, level, stats = self._flat_level(terrain)
+        assert level == pytest.approx(10.1, abs=0.1)
+        assert stats["areas_level_capped"] == 1
+        # Presence: the line through the pond reads the pond's own height.
+        profiles: list = []
+        carve_flowing_water(
+            terrain, _features(self.POND, self.THROUGH), BBOX, CELL, profiles_out=profiles,
+        )
+        assert profiles[0]["level"].max() == pytest.approx(10.9, abs=0.05)
+        # The bed is carved below that level.
+        row, col = _px(STREAM_X + 6.0, 200.0)
+        assert out[row, col] < level - 0.5
+
+    def test_the_inlet_and_the_outlet_are_not_the_shore(self):
+        # The river's own bed lies 2 m lower at both ends: over a third of
+        # the rim. It must not drain the pond.
+        terrain = self._terrain(corridor=-2.0)
+        _, level, stats = self._flat_level(terrain, self.ABOVE, self.BELOW)
+        assert stats["areas"] == 3
+        assert level == pytest.approx(10.1, abs=0.1)
+        # Presence: read with those ends, the shore would be the river bed.
+        _, drained, _ = self._flat_level(terrain)
+        assert drained < 9.0
+
+    def test_a_contained_area_keeps_the_lines_level(self):
+        rows = np.arange(N)
+        north_m = (N - 0.5 - rows) * CELL
+        terrain = np.repeat((10.0 + 0.0005 * north_m)[:, None], N, axis=1)
+        r0, c0 = _px(STREAM_X - 15.0, 220.0)
+        r1, c1 = _px(STREAM_X + 15.0, 180.0)
+        terrain[r0:r1 + 1, c0:c1 + 1] -= 0.8               # a pool below its shore
+        _, level, stats = self._flat_level(terrain)
+        assert level == pytest.approx(9.3, abs=0.1)
+        assert "areas_level_capped" not in stats

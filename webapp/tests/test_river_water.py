@@ -222,6 +222,84 @@ class TestPlan:
         assert stats["short_stretches_dropped"] == 1
 
 
+class TestTheWaterIsCutItsChannel:
+    """#628: along a level tread above a drop the written water fell in a
+    straight line to the foot of the drop while the bed stayed level, so it
+    ran out before the lip and started again below it."""
+
+    @staticmethod
+    def _tread():
+        rows = np.arange(H)[:, None]
+        north_m = (H - 1 - rows) * CELL
+        ground = 20.0 + np.where(north_m >= 100.0, 0.6, 0.0) + np.zeros((H, W))
+        return ground
+
+    def test_one_stretch_over_a_tread_and_its_drop(self):
+        stream = _line("stream", [[STREAM_X, 20.0], [STREAM_X, 200.0]])
+        carved, profiles = _carve(_fc(stream), self._tread())
+        level = profiles[0]["level"]
+        assert np.ptp(level) == pytest.approx(0.6, abs=0.01)   # presence: a step
+        stretches, stats = plan_river_water(profiles, carved, SIZE)
+        assert len(stretches) == 1
+        assert stats["dry_km"]["shallow"] == 0.0 and stats["dry_km"]["spill"] == 0.0
+        pts = np.array(stretches[0].points)
+        ground = sample_surface_local(carved, pts[:, 0], pts[:, 2], SIZE)
+        assert (pts[:, 1] - ground)[1:-1].min() >= 0.25
+        # Never above the level the banks were cut to.
+        assert pts[:, 1].max() <= level.max() + 1e-9
+
+    def test_a_profile_without_a_surface_is_eased_as_before(self):
+        stream = _line("stream", [[STREAM_X, 20.0], [STREAM_X, 200.0]])
+        carved, profiles = _carve(_fc(stream), self._tread())
+        bare = [{k: v for k, v in profiles[0].items() if k != "surface_level"}]
+        a, _ = plan_river_water(profiles, carved, SIZE)
+        b, _ = plan_river_water(bare, carved, SIZE)
+        assert np.allclose(np.array(a[0].points), np.array(b[0].points))
+
+
+class TestWaterDoesNotClimbABarrier:
+    """#628: a barrier in the ground higher than the carve's cap (an old
+    mill dam no data knows) lifts the level; the water was written over it,
+    2.4 m up and down again on Bergsån."""
+
+    @staticmethod
+    def _plan():
+        terrain = _slope()
+        rows = np.arange(H)[:, None]
+        north_m = (H - 1 - rows) * CELL
+        terrain = terrain + np.where(np.abs(north_m - 120.0) <= 6.0, 6.0, 0.0)
+        carved, profiles = _carve(_fc(STREAM_UP), terrain)
+        return profiles, plan_river_water(profiles, carved, SIZE)
+
+    def test_the_fixture_lifts_the_level(self):
+        profiles, _ = self._plan()
+        assert np.diff(profiles[0]["level"]).max() > 1.0
+
+    def test_dry_over_the_barrier_and_wet_on_both_sides(self):
+        _, (stretches, stats) = self._plan()
+        assert stats["dry_km"]["barrier"] > 0.005
+        assert len(stretches) == 2
+        for st in stretches:
+            y = np.array([p[1] for p in st.points])
+            # Written mouth-agnostic here: downstream order, so it only falls.
+            assert np.all(np.diff(y) <= 1e-6)
+        zs = sorted((min(p[2] for p in st.points), max(p[2] for p in st.points)) for st in stretches)
+        assert zs[0][1] <= 115.0 and zs[1][0] >= 125.0
+
+    def test_the_place_is_listed(self):
+        _, (_, stats) = self._plan()
+        assert len(stats["barriers"]) == 1
+        b = stats["barriers"][0]
+        assert b["x"] == pytest.approx(STREAM_X, abs=2.0)
+        assert b["z"] == pytest.approx(120.0, abs=10.0)
+        assert b["rise_m"] > 1.0
+
+    def test_a_stream_without_one_lists_nothing(self):
+        carved, profiles = _carve(_fc(STREAM_UP))
+        _, stats = plan_river_water(profiles, carved, SIZE)
+        assert stats["barriers"] == [] and stats["dry_km"]["barrier"] == 0.0
+
+
 class TestSimplify:
     def test_points_are_spaced_and_ends_kept(self):
         z = np.linspace(0.0, 200.0, 401)
@@ -395,7 +473,9 @@ class TestRiverAreas:
         gen = _gen(AREA, river_area_level=level)
         out = gen._generate_water_layer()
         assert out.count("LakeGeneratorEntity") == 1
-        assert "coords 995.000 7.250 2005.000" in out
+        # #633: the ring is the area's own outline plus a metre, not the
+        # lakes' five.
+        assert "coords 999.000 7.250 2001.000" in out
         block = gen.rivers_block()
         assert block["areas_with_generator"] == 1
         # Counted apart from the lakes.
@@ -407,6 +487,34 @@ class TestRiverAreas:
         assert "LakeGeneratorEntity" not in out
         assert "SplineShapeEntity" not in out
         assert gen.rivers_block()["areas_without_level"] == 1
+
+    @staticmethod
+    def _ground(level_m, low_share):
+        """Ground 0.2 m over the level everywhere, but ``low_share`` of the
+        raster's width lies 0.5 m under it, in a band from north to south."""
+        ground = np.full((2049, 2049), level_m + 0.2)
+        cols = slice(600, 600 + int(1000 * low_share))
+        ground[:, cols] = level_m - 0.5
+        return ground
+
+    def test_water_its_shore_does_not_hold_gets_no_generator(self):
+        # #633: the ground along the ring lies half a metre under the level
+        # along about 40 % of it.
+        level = _area_level((1024, 1537, 500, 1001, 7.25))
+        gen = _gen(AREA, river_area_level=level)
+        gen.elevation_array = self._ground(7.25, 0.42)
+        out = gen._generate_water_layer()
+        assert "LakeGeneratorEntity" not in out
+        block = gen.rivers_block()
+        assert block["areas_not_contained"] == 1 and block["areas_with_generator"] == 0
+
+    def test_an_inlet_through_the_ring_does_not_drop_the_generator(self):
+        level = _area_level((1024, 1537, 500, 1001, 7.25))
+        gen = _gen(AREA, river_area_level=level)
+        gen.elevation_array = self._ground(7.25, 0.12)
+        out = gen._generate_water_layer()
+        assert out.count("LakeGeneratorEntity") == 1
+        assert gen.rivers_block()["areas_not_contained"] == 0
 
     def test_a_lake_next_door_does_not_lend_its_level(self):
         # Only a sliver along the ring's edge has a level: under the floor.
@@ -749,11 +857,14 @@ class TestTheLevelHasNoSteps:
         rising = _ease_steps(level[::-1], along)
         assert np.allclose(rising, eased[::-1])
 
-    def test_a_level_that_rises_and_falls_is_left_alone(self):
+    def test_a_level_that_rises_is_eased_on_each_side_of_the_rise(self):
         from services.river_water import _ease_steps
 
-        level = np.array([5.0, 5.0, 4.0, 4.5, 4.0, 3.0])
-        assert np.array_equal(_ease_steps(level, np.arange(6.0)), level)
+        level = np.array([5.0, 5.0, 5.0, 4.0, 4.5, 4.5, 4.5, 3.0])
+        eased = _ease_steps(level, np.arange(8.0))
+        assert (eased <= level + 1e-9).all()
+        assert eased[3] == 4.0 and eased[4] == 4.5          # the rise itself stays
+        assert eased[1] < 5.0 and eased[5] < 4.5            # both treads are eased
 
     def test_no_two_written_points_are_closer_than_the_spacing(self):
         from config.rivers import RIVER_MIN_POINT_SPACING_M

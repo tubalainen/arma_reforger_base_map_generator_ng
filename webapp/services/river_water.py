@@ -73,9 +73,13 @@ _WIDTH_M = {"river": 15.0, "stream": 3.0, "canal": 8.0}
 
 # Why a sample is dry, in the order the checks run.
 DRY_REASONS = (
-    "standing_water", "crossing", "intermittent", "joins_river", "unbanked", "too_wide",
-    "shallow", "spill",
+    "standing_water", "crossing", "intermittent", "joins_river", "barrier", "unbanked",
+    "too_wide", "shallow", "spill",
 )
+
+# #628: a rise in the level smaller than this is not reported as a barrier
+# (and not dried): the tie of two lines at a junction can leave centimetres.
+BARRIER_MIN_RISE_M = 0.3
 
 
 @dataclass
@@ -113,6 +117,9 @@ def empty_stats() -> dict:
         # Step 2: water across sloping river areas.
         "area_km": 0.0,
         "area_max_width_m": 0.0,
+        # #628: where the ground bars a line higher than the carve cuts (the
+        # level rises downstream there): x, z in local metres, the rise.
+        "barriers": [],
     }
 
 
@@ -287,32 +294,39 @@ def _running_median(values: np.ndarray, window: int) -> np.ndarray:
 
 
 def _ease_steps(level: np.ndarray, along_m: np.ndarray) -> np.ndarray:
-    """The carve's level falls in steps (a drop of a decimetre or two, then
-    flat for several metres). Written as it is, the spline gets point pairs
-    a metre apart with the drop between them, and Workbench reports
-    degenerate triangles in the river mesh there (drawn as red quads across
-    the river). This draws the water through the foot of every step
-    instead: a straight slope from each step's foot to the next one's. That
-    is never above the level (the level only falls downstream), so the
-    water stays in the channel the carve cut, and it is at most one step
-    lower. A level that does not fall all the way is left as it is.
-    ``along_m``: each sample's distance along the line."""
+    """The level eased through the foot of every step: see
+    ``heightmap_generator.ease_level_steps``, which the carve uses to cut
+    the channel below this surface (#628). Kept here for a profile that
+    carries no ``surface_level`` of its own."""
+    from services.heightmap_generator import ease_level_steps
+
+    return ease_level_steps(level, along_m)
+
+
+def _barrier_runs(level: np.ndarray) -> list[tuple[int, int, float]]:
+    """Where the level rises downstream (#628): the carve caps its cut at
+    ``FLOW_MAX_CUT_M``, so over a barrier in the ground higher than that (an
+    old mill dam, a causeway no road data knows) the level climbs to the
+    barrier and falls again behind it. Water does not climb. Each run is
+    ``(start, stop, rise_m)``: the samples from the first rise until the
+    level is back at or under what it was before it (or the line's end)."""
     level = np.asarray(level, dtype=np.float64)
+    out = []
     n = len(level)
-    if n < 3:
-        return level
-    rising = level[-1] > level[0]
-    v = level[::-1] if rising else level
-    a = np.asarray(along_m, dtype=np.float64)
-    a = (a[-1] - a[::-1]) if rising else a
-    d = np.diff(v)
-    if (d > 1e-6).any():
-        return level
-    knots = np.concatenate(([0], np.flatnonzero(d < -1e-6) + 1, [n - 1]))
-    knots = np.unique(knots)
-    eased = np.interp(a, a[knots], v[knots])
-    eased = np.minimum(eased, v)
-    return eased[::-1] if rising else eased
+    i = 1
+    while i < n:
+        if level[i] > level[i - 1] + 1e-6:
+            before = level[i - 1]
+            j = i
+            top = level[i]
+            while j < n and level[j] > before + 1e-6:
+                top = max(top, level[j])
+                j += 1
+            out.append((i, j, float(top - before)))
+            i = j
+        else:
+            i += 1
+    return out
 
 
 def _territories(profiles, sloping: np.ndarray, line_no: dict) -> np.ndarray:
@@ -646,9 +660,26 @@ def plan_river_water(
         x = cols * sx
         z = (h - 1 - rows) * sz
         step0 = np.hypot(np.diff(cols * sx), np.diff((h - 1 - rows) * sz))
-        surface = _ease_steps(
-            level, np.concatenate(([0.0], np.cumsum(step0))),
-        ) - RIVER_SURFACE_BELOW_LEVEL_M
+        # #628: the surface the carve cut the channel below; a profile
+        # without one (an older caller) is eased here as before.
+        eased = prof.get("surface_level")
+        if eased is None or len(eased) != n:
+            eased = _ease_steps(level, np.concatenate(([0.0], np.cumsum(step0))))
+        surface = np.asarray(eased, dtype=np.float64) - RIVER_SURFACE_BELOW_LEVEL_M
+        # Water does not climb over a barrier the carve could not cut.
+        dry_barrier = np.zeros(n, dtype=bool)
+        for b0, b1, rise in _barrier_runs(level):
+            if rise < BARRIER_MIN_RISE_M:
+                continue
+            dry_barrier[b0:b1] = True
+            k = b0 + int(np.argmax(level[b0:b1]))
+            stats["barriers"].append({
+                "x": round(float(x[k]), 1),
+                "z": round(float(z[k]), 1),
+                "rise_m": round(rise, 2),
+                "name": str(prof.get("name") or ""),
+                "water_type": water_type,
+            })
         width = _WIDTH_M.get(water_type, 5.0)
         step = np.hypot(np.diff(x), np.diff(z))
         seg_len = np.concatenate(([step[0]], step))
@@ -773,7 +804,7 @@ def plan_river_water(
         # Across a river area the banks are where the water's edge was found.
         dry_spill = ~contained & ~in_area
 
-        hard = dry_standing | dry_crossing | intermittent | dry_joins
+        hard = dry_standing | dry_crossing | intermittent | dry_joins | dry_barrier
         soft = (dry_unbanked | dry_too_wide | dry_shallow | dry_spill) & ~hard
         wet = ~(hard | soft)
         mean_step = float(np.mean(step)) if len(step) else 1.0
@@ -786,6 +817,10 @@ def plan_river_water(
             ("crossing", dry_crossing & ~dry_standing),
             ("intermittent", intermittent & ~dry_standing & ~dry_crossing),
             ("joins_river", dry_joins & ~dry_standing & ~dry_crossing & ~intermittent),
+            (
+                "barrier",
+                dry_barrier & ~dry_standing & ~dry_crossing & ~intermittent & ~dry_joins,
+            ),
             ("unbanked", dry_unbanked & ~hard & ~wet),
             ("too_wide", dry_too_wide & ~hard & ~wet),
             ("shallow", dry_shallow & ~dry_unbanked & ~dry_too_wide & ~hard & ~wet),

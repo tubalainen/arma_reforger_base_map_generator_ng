@@ -86,6 +86,17 @@ RIVER_MAX_SPLINE_POINTS = 400
 # LAKE_RING_BUFFER_M, so its edge reaches past the area).
 RIVER_AREA_MIN_LEVEL_COVERAGE = 0.5
 
+# #633: a river area's ring is pushed out by this much before it is written
+# (lakes: LAKE_RING_BUFFER_M), just enough for the simplified ring to stay
+# on the area's own carved shore.
+RIVER_AREA_RING_BUFFER_M = 1.0
+# ... and it gets no Lake Generator where the finished ground along that ring
+# lies more than RIVER_AREA_FLOAT_TOLERANCE_M below the level on more than
+# RIVER_AREA_MAX_FLOATING_SHARE of it: the sheet would end in the air. The
+# inlet and the outlet are part of the ring, so the share is not zero.
+RIVER_AREA_FLOAT_TOLERANCE_M = 0.3
+RIVER_AREA_MAX_FLOATING_SHARE = 0.25
+
 # No two points of a spline closer than this (the ends of a stretch apart):
 # point pairs a metre apart beside 10 m segments are where Workbench reported
 # degenerate triangles in the river mesh (86 on Lanna, drawn as red quads;
