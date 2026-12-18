@@ -1135,7 +1135,9 @@ class TestTheLevelHasNoSteps:
 def test_a_corner_turns_no_tighter_than_half_its_width(narrow_to):
     """Bugfix round 1: Workbench smooths the line, so a 90 deg corner between
     4 m segments folds an 8 m water's inner edge although each end cut
-    (4 m) fits in its segment: the cut may take half the shorter one."""
+    (4 m) fits in its segment: the cut may take half the shorter one, at
+    the widest of the corner and its neighbours (Workbench blends the width
+    along the curve)."""
     from config.rivers import RIVER_CORNER_CUT_SHARE
 
     leg = np.arange(0.0, 40.0, 0.5)
@@ -1148,8 +1150,24 @@ def test_a_corner_turns_no_tighter_than_half_its_width(narrow_to):
     seg = np.hypot(*np.diff(q, axis=0).T)
     u = np.diff(q, axis=0) / seg[:, None]
     turn = np.arccos(np.clip(np.sum(u[:-1] * u[1:], axis=1), -1.0, 1.0))
-    cut = widths[idx][1:-1] / 2.0 * np.tan(turn / 2.0)
+    w = widths[idx]
+    wide = np.maximum(np.maximum(w[:-2], w[1:-1]), w[2:])   # the corner and its neighbours
+    cut = wide / 2.0 * np.tan(turn / 2.0)
     assert (cut <= RIVER_CORNER_CUT_SHARE * np.minimum(seg[:-1], seg[1:]) + 1e-6).all()
+
+
+def test_a_corner_narrows_with_its_neighbours():
+    """Bugfix round 1 (SE_59N_15E_RF): Workbench blends the width along the
+    curve, so a corner narrowed alone still folded beside it, where its
+    neighbours were full width: the neighbours narrow with it."""
+    from services.river_water import _unfold_indices
+
+    xz = np.array([[0, 0], [4, 0], [8, 0], [12, 0], [12, 4], [12, 8], [12, 12]], float)
+    widths = np.full(len(xz), 8.0)
+    kept = _unfold_indices(xz, widths, list(range(len(xz))), narrow_to=1.5)
+    assert 3 in kept                                          # the corner stays
+    assert widths[2] < 8.0 and widths[4] < 8.0                # and so do its neighbours, narrower
+    assert widths[0] == widths[-1] == 8.0
 
 
 def _folds(xz, widths):
@@ -1276,8 +1294,14 @@ class TestAStreamIsAsWideAsItsChannel:
         # A hairpin 6 m across in a line of 4 m steps.
         xz = np.array([[0, 0], [4, 0], [8, 0], [12, 0], [14, 3], [12, 6], [8, 6], [4, 6], [0, 6]], float)
         idx = list(range(len(xz)))
-        plain = _unfold_indices(xz, np.full(len(xz), 8.0), idx)
-        assert 4 not in plain                                 # presence: the apex went
+        # A river area's line may not narrow (its floor is its width): the apex goes.
+        fixed = _unfold_indices(xz, np.full(len(xz), 8.0), idx, narrow_to=np.full(len(xz), 8.0))
+        assert 4 not in fixed                                 # presence: the apex went
+        # Any other river narrows to RIVER_CORNER_MIN_WIDTH_SHARE first.
+        from config.rivers import RIVER_CORNER_MIN_WIDTH_SHARE
+        river = np.full(len(xz), 8.0)
+        _unfold_indices(xz, river, idx)
+        assert river.min() >= 8.0 * RIVER_CORNER_MIN_WIDTH_SHARE - 1e-9
         widths = np.full(len(xz), 8.0)
         kept = _unfold_indices(xz, widths, idx, narrow_to=1.5)
         assert kept == idx

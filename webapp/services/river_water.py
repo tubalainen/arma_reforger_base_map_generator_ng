@@ -331,13 +331,29 @@ def _unfold_indices(
         # so the inner edge folds once the end cut passes half that segment
         # (bugfix round 1: 25 of 26 "Degenerated triangles" on SE_59N_15E
         # were such corners, each still inside the whole-segment rule above).
-        bad[1:-1] |= corner_rule[keep][1:-1] & (
-            cut[1:-1] > RIVER_CORNER_CUT_SHARE * np.minimum(seg_len[:-1], seg_len[1:]))
+        # The width is the widest of the corner and its two neighbours:
+        # Workbench blends the width along the curve, so a corner narrowed
+        # alone still folds just beside it (12 of the 14 reports left on
+        # SE_59N_15E_RF after the rule took the corner's own width).
+        wk = widths[keep]
+        wide = np.maximum(np.maximum(wk[:-2], wk[1:-1]), wk[2:])
+        corner_cut = wide / 2.0 * np.tan(np.minimum(turn[1:-1], math.radians(179.0)) / 2.0)
+        corner = np.zeros(len(keep), dtype=bool)
+        corner[1:-1] = corner_rule[keep][1:-1] & (
+            corner_cut > RIVER_CORNER_CUT_SHARE * np.minimum(seg_len[:-1], seg_len[1:]))
+        bad |= corner
         bad[0] = bad[-1] = False
         if bad.any():
             worst = int(np.argmax(np.where(bad, turn, -1.0)))
-            if widths[keep[worst]] > floor[keep[worst]] + 1e-6:
-                widths[keep[worst]] = max(floor[keep[worst]], 0.8 * widths[keep[worst]])
+            # A corner narrows with its neighbours; a fold at its own point.
+            near = (worst - 1, worst, worst + 1) if corner[worst] else (worst,)
+            narrowed = False
+            for j in near:
+                i = keep[j]
+                if widths[i] > floor[i] + 1e-6:
+                    widths[i] = max(floor[i], 0.8 * widths[i])
+                    narrowed = True
+            if narrowed:
                 continue
             del keep[worst]
             continue
