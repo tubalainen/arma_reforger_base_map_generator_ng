@@ -134,6 +134,37 @@ _BANK_M = 6.0
 _SAME_PIPE_M = 3.0
 
 
+def stream_chain_ends(crossing: dict) -> tuple[float, float, int, bool]:
+    """Where the chain of pipes at ``crossing`` ends, along the stream from
+    the crossing point: ``(back, ahead, pipes, too_far)``. ``back`` and
+    ``ahead`` are metres against and along ``water_dir`` (both positive),
+    ``pipes`` the pipes in the chain, ``too_far`` how many of the two sides
+    were cut at ``STREAM_CULVERT_MAX_REACH_M``.
+
+    On each side the chain reaches ``ROAD_CULVERT_MOUTH_OUT_M`` past the toe
+    of the embankment (the bed and its shoulder, further where the road
+    crosses at a slant), or the end of a stretch OSM puts under ground
+    (``covered_m``), whichever is further; whole pipes, the slack spread
+    over both ends. The stream's water ends at these two mouths (#628)."""
+    from config.roads import ROAD_BED_SHOULDER_M
+
+    sin = max(math.sin(math.radians(crossing["angle_deg"])), 1e-3)
+    reach = (crossing["road_half_m"] + ROAD_BED_SHOULDER_M) / sin + ROAD_CULVERT_MOUTH_OUT_M
+    sides = []
+    too_far = 0
+    for covered in crossing.get("covered_m") or (0.0, 0.0):
+        out = max(reach, float(covered))
+        if out > STREAM_CULVERT_MAX_REACH_M:
+            too_far += 1
+            out = max(STREAM_CULVERT_MAX_REACH_M, min(reach, 2 * STREAM_CULVERT_MAX_REACH_M))
+        sides.append(out)
+    back, ahead = sides
+    n = max(1, math.ceil((back + ahead) / ROAD_CULVERT_LENGTH_M - 1e-9))
+    # Spread the slack over both ends.
+    slack = (n * ROAD_CULVERT_LENGTH_M - back - ahead) / 2.0
+    return back + slack, ahead + slack, n, too_far
+
+
 def place_stream_culverts(crossings, heights) -> tuple[list[dict], dict]:
     """The pipes under the roads at ``crossings``
     (``stream_crossings.find_stream_crossings`` records) on the ground
@@ -159,8 +190,6 @@ def place_stream_culverts(crossings, heights) -> tuple[list[dict], dict]:
     not laid twice. Returns ``(pipes, counts)``, the pipes as
     ``place_culverts`` gives them.
     """
-    from config.roads import ROAD_BED_SHOULDER_M
-
     half_len = ROAD_CULVERT_LENGTH_M / 2.0
     cover = ROAD_CULVERT_DIAMETER_M + ROAD_CULVERT_COVER_M
     pipes: list[dict] = []
@@ -175,20 +204,9 @@ def place_stream_culverts(crossings, heights) -> tuple[list[dict], dict]:
         wx, wz = crossing["water_dir"]
         x0, z0 = crossing["x"], crossing["z"]
         nx, nz = -wz, wx
-        sin = max(math.sin(math.radians(crossing["angle_deg"])), 1e-3)
-        reach = (crossing["road_half_m"] + ROAD_BED_SHOULDER_M) / sin + ROAD_CULVERT_MOUTH_OUT_M
-        sides = []
-        for covered in crossing.get("covered_m") or (0.0, 0.0):
-            out = max(reach, float(covered))
-            if out > STREAM_CULVERT_MAX_REACH_M:
-                counts["too_far"] += 1
-                out = max(STREAM_CULVERT_MAX_REACH_M, min(reach, 2 * STREAM_CULVERT_MAX_REACH_M))
-            sides.append(out)
-        back, ahead = sides
-        n = max(1, math.ceil((back + ahead) / ROAD_CULVERT_LENGTH_M - 1e-9))
-        # Spread the slack over both ends.
-        slack = (n * ROAD_CULVERT_LENGTH_M - back - ahead) / 2.0
-        ends = np.array([-(back + slack), ahead + slack])
+        back, ahead, n, too_far = stream_chain_ends(crossing)
+        counts["too_far"] += too_far
+        ends = np.array([-back, ahead])
         offsets = [ends[0] + half_len * (2 * i + 1) for i in range(n)]
         # Ground at the two ends and either side of each (the banks), and at
         # each pipe's two ends and centre.

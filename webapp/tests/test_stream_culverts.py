@@ -130,6 +130,17 @@ class TestWhichCrossings:
         road = _main(transformer, **tag)
         assert _crossings(transformer, _water(transformer), road=road) == []
 
+    @pytest.mark.parametrize("highway", ["path", "footway", "bridleway", "steps"])
+    def test_a_path_fords_the_stream(self, transformer, highway):
+        # #628: no embankment and no pipe under a path.
+        road = _main(transformer, highway=highway)
+        assert _crossings(transformer, _water(transformer), road=road) == []
+
+    @pytest.mark.parametrize("highway", ["cycleway", "track", "service", "unclassified"])
+    def test_a_track_and_a_cycleway_keep_the_pipe(self, transformer, highway):
+        road = _main(transformer, highway=highway)
+        assert len(_crossings(transformer, _water(transformer), road=road)) == 1
+
     def test_not_a_road_along_the_stream(self, transformer):
         assert len(_crossings(transformer, _water(transformer, angle_deg=30.0))) == 1
         assert _crossings(transformer, _water(transformer, angle_deg=10.0)) == []
@@ -152,7 +163,7 @@ class TestWhichCrossings:
 
     def test_two_roads_at_one_crossing_keep_the_wider(self, transformer):
         path = _road(transformer, [(X + 2.0, z) for z in range(100, 925, 8)],
-                     highway="path", ditch=False, width=1.5)
+                     highway="cycleway", ditch=False, width=1.5)
         main = _main(transformer, highway="primary", width=10.0)
         alone = _crossings(transformer, _water(transformer), road=path)[0]["road_half_m"]
         both = find_stream_crossings(
@@ -248,6 +259,24 @@ class TestThePipes:
         xs = [x for p in pipes for x in (self._ends(p)[0][0], self._ends(p)[1][0])]
         assert X - min(xs) >= toe + ROAD_CULVERT_MOUTH_OUT_M - 1e-6
         assert max(xs) - X >= toe + ROAD_CULVERT_MOUTH_OUT_M - 1e-6
+
+    def test_the_chain_ends_where_stream_chain_ends_says(self, transformer):
+        """#628: the stream's water ends at the two mouths, so the place is
+        told by one function, to the pipes and to the water alike."""
+        from services.culverts import stream_chain_ends
+
+        (c,), _, pipes, _ = self._setup(transformer)
+        back, ahead, n, too_far = stream_chain_ends(c)
+        assert n == len(pipes) and too_far == 0
+        along = [
+            (x - X) * c["water_dir"][0] + (z - Z) * c["water_dir"][1]
+            for p in pipes for (x, z) in self._ends(p)[:2]
+        ]
+        assert -min(along) == pytest.approx(back, abs=0.01)
+        assert max(along) == pytest.approx(ahead, abs=0.01)
+        # A stretch under ground reaches further on that side only.
+        b2, a2, _, _ = stream_chain_ends(dict(c, covered_m=(14.0, 0.0)))
+        assert b2 > back + 2.0 and a2 < b2
 
     def test_a_skew_crossing_gets_a_longer_chain(self, transformer):
         (c,), heights, straight, _ = self._setup(transformer)
