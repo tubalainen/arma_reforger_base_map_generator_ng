@@ -1112,6 +1112,24 @@ class TestTheLevelHasNoSteps:
             assert seg.min() >= RIVER_MIN_POINT_SPACING_M - 1e-6
             assert (np.abs(np.diff(p[:, 1])) / seg).max() < 0.2
 
+    @pytest.mark.parametrize("widths", [False, True])
+    def test_samples_that_zigzag_keep_the_spacing_in_a_straight_line(self, widths):
+        """Bugfix round 1: the samples are moved sideways onto the channel's
+        centre, so 3 m along them can be 2.5 m straight across. Workbench
+        reported "Degenerated triangles" at 28 such river points."""
+        from config.rivers import RIVER_MIN_POINT_SPACING_M
+
+        n = 400
+        x = np.arange(n) * 0.45                          # along the line
+        z = 100.0 + np.where(np.arange(n) % 2, 0.6, -0.6)  # the shifted centre wobbles
+        xyz = np.column_stack((x, np.full(n, 10.0) - x * 0.01, z))
+        w = np.full(n, 7.5) if widths else None
+        idx = simplify_indices(xyz, w)
+        p = xyz[idx]
+        seg = np.hypot(np.diff(p[:, 0]), np.diff(p[:, 2]))
+        assert seg.min() >= RIVER_MIN_POINT_SPACING_M - 1e-9
+        assert idx[0] == 0 and idx[-1] == n - 1        # the ends stay
+
 
 def _folds(xz, widths):
     """Segments whose inner offset edge folds: the end cuts h*tan(turn/2)

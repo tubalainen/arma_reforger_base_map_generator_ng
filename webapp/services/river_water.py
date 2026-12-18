@@ -247,10 +247,37 @@ def simplify_indices(
         if len(kept) > 1 and along[out[-1]] - along[kept[-1]] < RIVER_MIN_POINT_SPACING_M:
             kept.pop()
         kept.append(out[-1])
-    out = kept
+    out = _min_chord_indices(xyz[:, [0, 2]], kept)
     if widths is not None:
-        out = _unfold_indices(xyz[:, [0, 2]], widths, out, narrow_to)
+        # Dropping a point can bring its neighbours back under the spacing,
+        # and dropping one for the spacing can fold the water: both until
+        # neither drops anything (each pass only drops, so it ends).
+        while True:
+            n = len(out)
+            out = _min_chord_indices(
+                xyz[:, [0, 2]], _unfold_indices(xyz[:, [0, 2]], widths, out, narrow_to))
+            if len(out) == n:
+                break
     return out
+
+
+def _min_chord_indices(xz: np.ndarray, idx: list[int]) -> list[int]:
+    """Drop interior points of ``idx`` until no two consecutive ones lie
+    closer than ``RIVER_MIN_POINT_SPACING_M`` in a straight line. The spacing
+    above is measured along the samples, which the shift to the channel's
+    centre bends: on SE_59N_15E 353 segments came out shorter than 3 m (the
+    shortest 2.53 m) and Workbench reported "Degenerated triangles" at 28
+    river points (bugfix round 1). The ends stay; a short last segment
+    loses the point before it."""
+    keep = [idx[0]]
+    for i in idx[1:-1]:
+        if math.hypot(*(xz[i] - xz[keep[-1]])) >= RIVER_MIN_POINT_SPACING_M:
+            keep.append(i)
+    if len(idx) > 1:
+        while len(keep) > 1 and math.hypot(*(xz[idx[-1]] - xz[keep[-1]])) < RIVER_MIN_POINT_SPACING_M:
+            keep.pop()
+        keep.append(idx[-1])
+    return keep
 
 
 def _unfold_indices(
