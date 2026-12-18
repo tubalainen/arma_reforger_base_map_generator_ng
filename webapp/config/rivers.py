@@ -197,7 +197,9 @@ RIVER_MIN_POINT_SPACING_M = 3.0
 # share of the shorter segment beside it: Workbench's smoothed river line
 # turns on a radius of about half a segment over tan(turn / 2), and its
 # inner edge folds ("Degenerated triangles detected") past that.
-RIVER_CORNER_CUT_SHARE = 0.5
+# 0.5 puts the curve's radius exactly at half the width; 0.4 keeps a
+# fifth in hand (bugfix round 1: 14 folds were left at 0.5 on SE_59N_15E_RF).
+RIVER_CORNER_CUT_SHARE = 0.4
 # A river (not a stream in its channel) narrows to this share of its width
 # at such a corner before the corner point is dropped.
 RIVER_CORNER_MIN_WIDTH_SHARE = 0.6
