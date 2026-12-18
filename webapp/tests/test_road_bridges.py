@@ -1400,6 +1400,197 @@ class TestNoRoadPaintUnderADeck:
 
 
 # ---------------------------------------------------------------------------
+# #631: no grass through the deck
+# ---------------------------------------------------------------------------
+
+class TestBareGroundUnderLowDecks:
+    """The deck's drive surface lies 0.1 m over the ground at every end on
+    land, and the deck hides nothing rooted under it: on SE_59N_15E grass
+    stood up through the asphalt on 21 of 52 spans."""
+
+    N, CELL = 101, 2.0
+    SIZE = (200.0, 200.0)
+
+    def _grid(self):
+        rows, cols = np.mgrid[0:self.N, 0:self.N]
+        return cols * self.CELL, (self.N - 1 - rows) * self.CELL
+
+    def _deck(self, y=50.0):
+        return _straight_deck("tertiary", (80.0, 100.0), (106.0, 100.0), y)
+
+    def test_ground_just_under_the_deck_is_found_out_to_one_cell_beyond_it(self):
+        from services.road_bridges import bare_ground_under_decks
+
+        plan = self._deck()
+        x, z = self._grid()
+        ground = np.full((self.N, self.N), 49.9, dtype=np.float32)
+        mask = bare_ground_under_decks([plan], ground, self.SIZE)
+        on_deck = (x >= 80.0) & (x <= 106.0) & (np.abs(z - 100.0) <= plan.half_width_m)
+        assert on_deck.sum() >= 60 and mask[on_deck].all()
+        # The deck's own width and one cell, not the 1.5 cells of the cut.
+        far = (np.abs(z - 100.0) > plan.half_width_m + self.CELL + 0.01) | (x < 78.0 - 0.01) | (x > 108.01)
+        assert not mask[far].any()
+        assert mask.sum() <= 1.6 * on_deck.sum()
+
+    def test_ground_far_under_the_deck_keeps_its_surface(self):
+        from services.road_bridges import bare_ground_under_decks
+
+        plan = self._deck()
+        x, _ = self._grid()
+        ground = np.where(x < 93.0, 49.9, 44.0).astype(np.float32)    # a valley under the far half
+        mask = bare_ground_under_decks([plan], ground, self.SIZE)
+        assert mask[(x < 93.0)].any()                                 # presence
+        assert not mask[x >= 93.0].any()
+        # 2.2 m under the drive surface is the limit.
+        near = bare_ground_under_decks([plan], np.full(ground.shape, 47.9, np.float32), self.SIZE)
+        deep = bare_ground_under_decks([plan], np.full(ground.shape, 47.7, np.float32), self.SIZE)
+        assert near.any() and not deep.any()
+
+    def test_ground_standing_above_the_deck_is_found_too(self):
+        from services.road_bridges import bare_ground_under_decks
+
+        mask = bare_ground_under_decks([self._deck()], np.full((self.N, self.N), 50.2, np.float32), self.SIZE)
+        assert mask.any()
+
+    def test_the_decks_and_the_ground_are_read_on_one_datum(self):
+        """The decks are moved to the terrain's final datum with it
+        (shift_datum); the same ground then gives the same cells."""
+        from services.road_bridges import bare_ground_under_decks, shift_datum
+
+        ground = np.full((self.N, self.N), 49.9, dtype=np.float32)
+        before = bare_ground_under_decks([self._deck()], ground, self.SIZE)
+        plan = self._deck()
+        shift_datum([plan], 37.5)
+        after = bare_ground_under_decks([plan], ground - 37.5, self.SIZE)
+        assert before.any() and np.array_equal(before, after)
+        # Read against the unshifted ground the deck is 37 m under it: all of it "close".
+        assert not np.array_equal(bare_ground_under_decks([plan], ground - 80.0, self.SIZE), before)
+
+    def test_an_unseated_deck_has_no_cells_and_no_ways(self):
+        from services.road_bridges import bare_ground_under_decks, decked_way_ids
+
+        seated, loose = self._deck(), self._deck()
+        seated.osm_ids, seated.shared_ids = [11], [12]
+        loose.osm_ids, loose.height_a = [13], None
+        assert decked_way_ids([seated, loose]) == frozenset({11, 12})
+        ground = np.full((self.N, self.N), 49.9, dtype=np.float32)
+        assert not bare_ground_under_decks([loose], ground, self.SIZE).any()
+
+
+class TestThePaintUnderADeck:
+    @staticmethod
+    def _run(tmp_path, osm, **kwargs):
+        from PIL import Image
+
+        from services.surface_mask_generator import generate_surface_masks
+        from tests.test_railways import BOUNDS, H, W
+
+        tmp_path.mkdir(parents=True, exist_ok=True)
+        generate_surface_masks(
+            elevation=np.full((H, W), 100.0, dtype=np.float32), osm_data=osm, bounds=BOUNDS,
+            cell_size_m=1.0, output_dir=tmp_path, country_code="SE", heightmap_dimensions=(W, H),
+            **kwargs,
+        )
+        out = {}
+        for path in sorted(tmp_path.glob("surface_*.png")):
+            array = np.asarray(Image.open(path), dtype=np.int32)
+            if array.ndim == 2:
+                out[path.stem.removeprefix("surface_")] = array
+        return out
+
+    @staticmethod
+    def _line(a, b, **tags):
+        """A residential asphalt road between two (col, row) cells."""
+        from tests.test_railways import _lat, _lng
+
+        props = {"highway": "residential", "surface": "asphalt"}
+        props.update(tags)
+        return {"type": "Feature", "properties": props, "geometry": {
+            "type": "LineString", "coordinates": [[_lng(a[0]), _lat(a[1])], [_lng(b[0]), _lat(b[1])]]}}
+
+    def _way(self, r0, r1, **tags):
+        return self._line((256, r0), (256, r1), **tags)
+
+    def _osm(self, *roads, water=()):
+        from tests.test_railways import _fc
+
+        return {"roads": _fc(*roads), "forests": _fc(), "water": _fc(*water), "land_use": _fc(),
+                "buildings": _fc()}
+
+    def test_the_ground_under_a_low_deck_is_bare_gravel(self, tmp_path):
+        from tests.test_railways import H, W
+
+        under = np.zeros((H, W), dtype=bool)
+        under[200:340, 250:263] = True
+        # A road crossing under the deck keeps its asphalt.
+        osm = self._osm(self._way(60, 200), self._way(200, 340, bridge="yes", osm_id=7),
+                        self._line((150, 300), (360, 300)))
+        plain = self._run(tmp_path / "plain", osm, deck_way_ids=frozenset({7}))
+        masks = self._run(tmp_path / "deck", osm, deck_bare_mask=under, deck_way_ids=frozenset({7}))
+        assert plain.get("gravel") is None or plain["gravel"][250, 256] == 0       # presence: grass before
+        assert masks["gravel"][250, 256] == 255 and masks["gravel"][330, 252] == 255
+        for name, array in masks.items():
+            if name != "gravel":
+                assert array[250, 256] == 0, name
+        assert masks["gravel"][250, 300] == 0                                    # not beside the deck
+        assert masks["asphalt"][300, 256] == 255 and masks["gravel"][300, 256] == 0
+
+    def test_water_under_a_low_deck_stays_unpainted(self, tmp_path):
+        from tests.test_railways import H, W, _lat, _lng
+
+        under = np.zeros((H, W), dtype=bool)
+        under[200:340, 250:263] = True
+        ring = [[_lng(c), _lat(r)] for c, r in ((200, 280), (320, 280), (320, 330), (200, 330), (200, 280))]
+        lake = {"type": "Feature", "properties": {"natural": "water", "water_type": "lake"},
+                "geometry": {"type": "Polygon", "coordinates": [ring]}}
+        osm = self._osm(self._way(60, 200), self._way(200, 340, bridge="yes", osm_id=7), water=[lake])
+        masks = self._run(tmp_path, osm, deck_bare_mask=under, deck_way_ids=frozenset({7}))
+        assert masks["gravel"][240, 256] == 255                                  # presence: land under the deck
+        assert masks["gravel"][305, 256] == 0
+
+    @pytest.mark.parametrize("decked, painted", [(frozenset(), 255), (frozenset({7}), 0), (None, 0)])
+    def test_a_bridge_way_with_no_deck_is_painted_as_its_road(self, tmp_path, decked, painted):
+        """#601 path bridges and lone bridges are built on the ground; with
+        no paint, grass grew through them. Unknown decks (None): as before."""
+        osm = self._osm(self._way(60, 200), self._way(200, 340, bridge="yes", osm_id=7))
+        masks = self._run(tmp_path, osm, deck_way_ids=decked)
+        assert masks["asphalt"][120, 256] == 255                                 # presence
+        assert masks["asphalt"][280, 256] == painted
+
+    @pytest.mark.parametrize("deck_y, gravel", [(100.1, 255), (110.0, 0)])
+    def test_the_pipeline_step_reads_the_decks_against_the_built_ground(self, tmp_path, deck_y, gravel):
+        """The step is handed the heightmap step's decks and its elevation
+        array (vertices, one datum): a deck 0.1 m over the ground gets its
+        gravel, the same deck 10 m up does not."""
+        from types import SimpleNamespace
+
+        from PIL import Image
+
+        from services.map_generator import step_generate_surface_masks
+        from tests.test_railways import BOUNDS, H, W
+
+        deck = _straight_deck("tertiary", (240.0, 184.0), (266.0, 184.0), deck_y)   # row 200, cols 240-266
+        osm = self._osm(self._line((60, 100), (200, 100)))
+        step_generate_surface_masks(
+            elevation_array=np.full((H + 1, W + 1), 100.0, dtype=np.float32), osm_data=osm,
+            bbox={"west": BOUNDS[0], "south": BOUNDS[1], "east": BOUNDS[2], "north": BOUNDS[3]},
+            target_resolution=1.0, output_dir=tmp_path, primary_country="SE",
+            heightmap_dimensions=(W, H),
+            transformer=SimpleNamespace(terrain_size_m=(float(W), float(H))),
+            road_bridges=[deck],
+        )
+        path = tmp_path / "surface_gravel.png"
+        got = np.asarray(Image.open(path), dtype=np.int32) if path.exists() else np.zeros((H, W), np.int32)
+        assert got[200, 253] == gravel
+        assert got[200, 300] == 0 and got[230, 253] == 0
+
+    def test_a_stitched_road_is_known_by_any_of_its_ways(self, tmp_path):
+        osm = self._osm(self._way(200, 340, bridge="yes", osm_id=5, osm_ids=[5, 7]), self._way(60, 200))
+        masks = self._run(tmp_path, osm, deck_way_ids=frozenset({7}))
+        assert masks["asphalt"][120, 256] == 255 and masks["asphalt"][280, 256] == 0
+
+
+# ---------------------------------------------------------------------------
 # #638: an approach is known by the node it ends on, not by its height
 # ---------------------------------------------------------------------------
 

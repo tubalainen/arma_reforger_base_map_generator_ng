@@ -48,6 +48,8 @@ import numpy as np
 
 from config.bridges import (
     BRIDGE_ABUTMENT_M,
+    BRIDGE_BARE_GROUND_EDGE_CELLS,
+    BRIDGE_BARE_GROUND_WITHIN_M,
     BRIDGE_CUT_END_RISE,
     BRIDGE_CUT_REACH_M,
     BRIDGE_CUT_SIDE_SLOPE,
@@ -1202,7 +1204,7 @@ def _slope_and_pair_stats(plans: list[BridgePlan]) -> dict:
     }
 
 
-def _deck_cells(plans: list[BridgePlan], shape, size, reach_m: float):
+def _deck_cells(plans: list[BridgePlan], shape, size, reach_m: float, widen_cells: float = 1.5):
     """Per span of every seated deck, the raster window round it: yields
     ``(plan, window, s, d, past)``, with ``window`` the ``(rows, cols)``
     slices; per cell in it ``s``, the way's length coordinate of its
@@ -1210,7 +1212,8 @@ def _deck_cells(plans: list[BridgePlan], shape, size, reach_m: float):
     footprint (``<= 0`` inside), the deck 1.5 cells wider than it is, the
     diagonal of the cells a point on its edge is read from; and ``past``,
     how far it lies on beyond the deck's own end, along the road, less
-    the 1.5 cells."""
+    the 1.5 cells. ``widen_cells``: that widening, for a caller that wants
+    another (#631)."""
     import shapely
     from shapely.geometry import LineString
 
@@ -1232,7 +1235,7 @@ def _deck_cells(plans: list[BridgePlan], shape, size, reach_m: float):
             pre = cell if k > 0 else 0.0
             post = cell if k < last else 0.0
             span = LineString([a - u * pre, b + u * post])
-            foot = span.buffer(plan.half_width_m + 1.5 * cell, cap_style=2)
+            foot = span.buffer(plan.half_width_m + widen_cells * cell, cap_style=2)
             x0, z0, x1, z1 = foot.buffer(reach_m).bounds if reach_m > 0 else foot.bounds
             c0 = max(int(math.floor(x0 / width_m * (cols - 1))), 0)
             c1 = min(int(math.ceil(x1 / width_m * (cols - 1))), cols - 1)
@@ -1254,7 +1257,7 @@ def _deck_cells(plans: list[BridgePlan], shape, size, reach_m: float):
                 past = np.maximum(past, along - length)
             # From 1.5 cells on: the ground the deck's end is read from is
             # cut as beside it.
-            past = np.maximum(past - 1.5 * cell, 0.0)
+            past = np.maximum(past - widen_cells * cell, 0.0)
             yield plan, (slice(r0, r1 + 1), slice(c0, c1 + 1)), s, d, past
 
 
@@ -1266,6 +1269,36 @@ def deck_footprints(plans: list[BridgePlan], shape, size) -> np.ndarray:
     for _plan, window, _s, d, _past in _deck_cells(plans, shape, size, 0.0):
         mask[window] |= d <= 0.0
     return mask
+
+
+def bare_ground_under_decks(plans: list[BridgePlan], ground, size) -> np.ndarray:
+    """#631: the cells of ``ground`` (the built terrain, on the decks' own
+    datum) that lie under a seated deck, out to
+    ``BRIDGE_BARE_GROUND_EDGE_CELLS`` beyond its edge, and no more than
+    ``BRIDGE_BARE_GROUND_WITHIN_M`` under its drive surface (or above it).
+    The surface masks paint them as bare gravel: the deck hides nothing
+    that grows under it, and at an end on land its drive surface is 0.1 m
+    over the ground (:func:`cut_under_decks`), so grass rooted there stood
+    up through the asphalt. Ground further down keeps its surface."""
+    ground = np.asarray(ground)
+    mask = np.zeros(ground.shape, dtype=bool)
+    for plan, window, s, d, _past in _deck_cells(plans, ground.shape, size, 0.0,
+                                                 widen_cells=BRIDGE_BARE_GROUND_EDGE_CELLS):
+        gap = plan.deck_y(s) - ground[window]
+        mask[window] |= (d <= 0.0) & (gap <= BRIDGE_BARE_GROUND_WITHIN_M)
+    return mask
+
+
+def decked_way_ids(plans: list[BridgePlan]) -> frozenset:
+    """#631: the OSM ids of the bridge ways that lie on a seated deck, their
+    own or one they share. Any other bridge way is built on the ground."""
+    ids = set()
+    for plan in plans or ():
+        if plan.height_a is None:
+            continue
+        ids.update(plan.osm_ids)
+        ids.update(plan.shared_ids)
+    return frozenset(ids)
 
 
 def mark_ends_on_water(plans: list[BridgePlan], protect_mask, size) -> None:

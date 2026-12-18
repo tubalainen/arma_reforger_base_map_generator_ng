@@ -241,6 +241,18 @@ BRIDGE_TREE_CLEAR_M = 3.0
 BRIDGE_GROUND_UNDER_DECK_M = 0.1
 BRIDGE_CUT_SIDE_SLOPE = 1.5
 BRIDGE_CUT_REACH_M = 20.0
+# #631: the ground this close under a deck's drive surface is painted as the
+# clutter-free gravel bed (Pebbles_01, as under buildings, #549). The deck
+# is 1.325 m thick (BRIDGE_DECK_DEPTH_M) and the tallest ground clutter
+# stands about 0.7 m (MountainGrass); the rest is slack for the 2 m cells.
+# Measured on SE_59N_15E (v1.49.0): on 21 of 52 spans grass-type ground lay
+# within 1 m under the drive surface, at 0.03-0.17 m at the deck ends on
+# land, and grass stood up through the asphalt. Ground further down (a
+# valley, a road or a stream under the span) keeps its own surface.
+BRIDGE_BARE_GROUND_WITHIN_M = 2.2
+# ... out to this many cells beyond the deck's own edge (the masks' cells
+# do not follow it).
+BRIDGE_BARE_GROUND_EDGE_CELLS = 1.0
 # Past a deck's end the cut's slope rises this much more per metre along the
 # road (m/m): a deck end lower than its approach (an end off the ground)
 # does not get a trench either side of the approach, which is a bed and

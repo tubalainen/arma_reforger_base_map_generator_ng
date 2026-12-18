@@ -1062,9 +1062,18 @@ def generate_surface_masks(
     grass_variety: bool = True,
     dam_crest: Optional[np.ndarray] = None,
     dam_reshaped: Optional[np.ndarray] = None,
+    deck_bare_mask: Optional[np.ndarray] = None,
+    deck_way_ids: Optional[frozenset] = None,
 ) -> dict:
     """
     Generate all surface masks for Enfusion.
+
+    ``deck_bare_mask`` (#631, ``road_bridges.bare_ground_under_decks``, the
+    shape of ``elevation``): the ground close under a bridge deck, painted
+    as the clutter-free gravel bed so no grass grows up through the deck.
+    ``deck_way_ids``: the OSM ids of the bridge ways that lie on a deck;
+    ``None`` when the decks are not known (every bridge way is then left
+    unpainted, as before #631).
 
     Since #391 every fetched land-cover type paints a surface or is on the
     explicit grass list (``config.surfaces``): wetland, heath, fell and
@@ -1387,7 +1396,13 @@ def generate_surface_masks(
         # painted as road.
         props = feature.get("properties") or {}
         if is_deck_bridge(props):
-            return None
+            # #631: a bridge way that got no deck (a path bridge, #601; a
+            # lone bridge; a bend too tight for the spans) is built on the
+            # ground like any road, and painted like one: unpainted, grass
+            # grew through it.
+            ids = props.get("osm_ids") or [props.get("osm_id")]
+            if deck_way_ids is None or any(i in deck_way_ids for i in ids):
+                return None
         # #396: nor is a road in a tunnel: the ground above it is a hill.
         if is_road_tunnel(props):
             return None
@@ -1645,6 +1660,14 @@ def generate_surface_masks(
     # cover. It is the stretches the water layer writes, nothing more.
     if river_bed_binary.any():
         bed_binary = bed_binary | river_bed_binary
+    # #631: the ground close under a bridge deck is the same gravel. The
+    # deck does not hide what grows under it (a building does), and its
+    # drive surface lies 0.1 m over the ground at every end on land: grass
+    # rooted there stood up through the asphalt. A road passing under keeps
+    # its own surface and water stays unpainted, as for every bed.
+    deck_bed_binary = _vertices_to_faces(deck_bare_mask, (h, w), min_corners=2)
+    if deck_bed_binary.any():
+        bed_binary = bed_binary | deck_bed_binary
     bed_float = bed_binary.astype(np.float32)
     # The lawn's fade does not reach into the bed it is cut round.
     lawn_float[bed_binary] = 0.0
@@ -2393,6 +2416,7 @@ def generate_surface_masks(
         "crop_stage": crop_stage,
         # #569: the mask cells painted as a river's wet gravel bed.
         "river_bed_cells": int(river_bed_binary.sum()),
+        "deck_bed_cells": int(deck_bed_binary.sum()),
         # #600: cells where the bed's fringe or the bank's tall grass took
         # at least half the ground.
         "river_bank": {
