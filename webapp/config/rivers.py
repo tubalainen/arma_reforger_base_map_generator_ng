@@ -61,6 +61,42 @@ RIVER_CROSSING_CLEAR_M = 1.5
 # LAKE_RING_BUFFER_M, and its water reaches that far.
 RIVER_STANDING_WATER_CLEAR_M = 5.0
 
+# #628 (owner, 2026-12-18: 0.6-0.8 m of water in a stream, in a wider
+# channel): a stream's channel is cut this far below its level at the
+# centre and half of it one cell to each side; the banks rise from there.
+# It was 0.6 m and 0.3 m: 0.33 m of water at the median on SE_59N_15E, with
+# the bed showing through. On the 2 m grid the water is about 7 m wide.
+# Rivers, canals, ditches and drains keep their profile.
+STREAM_DEPTH_M = 1.0
+
+# #620 (owner: the water's width follows the channel): a stream's water is
+# as wide at each point as its carved channel there, from where the ground
+# reaches the water on one side to where it does on the other (searched in
+# steps of STREAM_BANK_STEP_M, STREAM_MAX_HALF_WIDTH_M out at most), with
+# RIVER_AREA_EDGE_OVERLAP_M into each bank so the terrain draws the
+# waterline. It was a ribbon 3 m wide everywhere, whose straight edges stood
+# 0.19 m over the bed (median, SE_59N_15E) inside a wider channel.
+STREAM_WIDTH_TYPES = ("stream",)
+STREAM_BANK_STEP_M = 0.5
+STREAM_MAX_HALF_WIDTH_M = 6.0
+STREAM_MIN_WIDTH_M = 1.5
+# The widths are smoothed over this length (and never wider than measured).
+STREAM_WIDTH_SMOOTH_M = 9.0
+# #620: a stretch that ends on dry ground (the channel got too shallow, or
+# its banks too low) does not end as a cut-off sheet standing over the bed:
+# over its last STREAM_END_TAPER_M the water narrows to STREAM_END_WIDTH_M
+# and sinks to STREAM_END_SINK_M under the bed. A stream that starts from
+# nothing (a source) does so over STREAM_SOURCE_TAPER_M. Not where the water
+# ends at a pipe's mouth, at standing water or at the water it joins.
+STREAM_END_TAPER_M = 5.0
+STREAM_SOURCE_TAPER_M = 15.0
+STREAM_END_WIDTH_M = 0.5
+STREAM_END_SINK_M = 0.1
+# At a source the carve's channel grows over the same length, from this
+# share of its depth: it began as a pit of full depth at the line's first
+# point.
+STREAM_SOURCE_DEPTH_SHARE = 0.25
+
 # #628 (owner, 2026-12-18: a fall of 2.5-5 m in a stream has water over
 # it): where the water surface drops more than this from one carved sample
 # to the next, the depth is read over the lowest ground across the channel

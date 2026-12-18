@@ -24,6 +24,9 @@ from config.rivers import (  # noqa: E402
     RIVER_MIN_STRETCH_M,
     RIVER_PREFAB_GUIDS,
     RIVER_STANDING_WATER_CLEAR_M,
+    STREAM_END_WIDTH_M,
+    STREAM_MAX_HALF_WIDTH_M,
+    STREAM_SOURCE_TAPER_M,
 )
 from services.heightmap_generator import (  # noqa: E402
     _flowing_lines,
@@ -67,6 +70,14 @@ def _fc(*features):
 
 # Drawn uphill (south to north), so the carve must turn it round.
 STREAM_UP = _line("stream", [[STREAM_X, 12.0], [STREAM_X, 228.0]])
+
+
+def _inner(stretch, margin_m=STREAM_SOURCE_TAPER_M + 1.0):
+    """The points of ``stretch`` more than ``margin_m`` along it from both
+    its ends: past the tapered ends of a stream (#620)."""
+    pts = np.array(stretch.points)
+    along = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(pts[:, 0]), np.diff(pts[:, 2])))))
+    return pts[(along > margin_m) & (along < along[-1] - margin_m)]
 
 
 def _carve(features, terrain=None):
@@ -133,7 +144,8 @@ class TestPlan:
         # channel, and the water stands over the bed and under the banks.
         carved, profiles = _carve(_fc(STREAM_UP))
         stretches, _ = plan_river_water(profiles, carved, SIZE)
-        pts = np.array([p for st in stretches for p in st.points])
+        pts = np.concatenate([_inner(st) for st in stretches])
+        assert len(pts) > 10
         x, y, z = pts[:, 0], pts[:, 1], pts[:, 2]
         centre = sample_surface_local(carved, x, z, SIZE)
         for dx in (-CELL, CELL):
@@ -242,9 +254,10 @@ class TestTheWaterIsCutItsChannel:
         stretches, stats = plan_river_water(profiles, carved, SIZE)
         assert len(stretches) == 1
         assert stats["dry_km"]["shallow"] == 0.0 and stats["dry_km"]["spill"] == 0.0
-        pts = np.array(stretches[0].points)
+        pts = _inner(stretches[0])
+        assert pts[:, 2].min() < 90.0 and pts[:, 2].max() > 110.0   # both sides of the lip
         ground = sample_surface_local(carved, pts[:, 0], pts[:, 2], SIZE)
-        assert (pts[:, 1] - ground)[1:-1].min() >= 0.25
+        assert (pts[:, 1] - ground).min() >= 0.25
         # Never above the level the banks were cut to.
         assert pts[:, 1].max() <= level.max() + 1e-9
 
@@ -280,9 +293,10 @@ class TestWaterDoesNotClimbABarrier:
         assert stats["dry_km"]["barrier"] > 0.005
         assert len(stretches) == 2
         for st in stretches:
-            y = np.array([p[1] for p in st.points])
-            # Written mouth-agnostic here: downstream order, so it only falls.
-            assert np.all(np.diff(y) <= 1e-6)
+            y = _inner(st, 6.0)[:, 1]
+            # Written mouth-agnostic here: downstream order, so it only falls
+            # (between its tapered ends, #620).
+            assert len(y) > 5 and np.all(np.diff(y) <= 1e-6)
         zs = sorted((min(p[2] for p in st.points), max(p[2] for p in st.points)) for st in stretches)
         assert zs[0][1] <= 115.0 and zs[1][0] >= 125.0
 
@@ -701,7 +715,11 @@ class TestSlopingRiverAreas:
         assert any(st.water_type == "river" and st.widths for st in stretches)
         for st in stretches:
             if st.water_type == "stream":
-                assert st.widths is None
+                # Its own channel's width (#620), not the river's.
+                assert max(st.widths) <= 2.0 * STREAM_MAX_HALF_WIDTH_M
+                assert max(st.widths) < 0.5 * max(
+                    max(o.widths) for o in stretches if o.water_type == "river" and o.widths
+                )
                 assert max(p[0] for p in st.points) > STREAM_X + self.HALF
         assert plan["dry_km"]["joins_river"] > 0.02
 
@@ -823,9 +841,9 @@ class TestWaterRunsOverAFall:
         assert len(stretches) == 1
         zs = [p[2] for p in stretches[0].points]
         assert min(zs) < self.LIP_Z - 40.0 and max(zs) > self.LIP_Z + 40.0
-        # The water does fall there: more than 1.5 m within 6 m of the lip.
+        # The water does fall there: more than 1.5 m within 12 m of the lip.
         ys = np.interp(
-            [self.LIP_Z + 3.0, self.LIP_Z - 3.0], zs[::-1] if zs[0] > zs[-1] else zs,
+            [self.LIP_Z + 6.0, self.LIP_Z - 6.0], zs[::-1] if zs[0] > zs[-1] else zs,
             [p[1] for p in (stretches[0].points[::-1] if zs[0] > zs[-1] else stretches[0].points)],
         )
         assert ys[0] - ys[1] > 1.5
@@ -1162,3 +1180,69 @@ class TestWideWaterDoesNotFold:
         ratio = np.maximum(seg[1:-2], seg[2:-1]) / np.minimum(seg[1:-2], seg[2:-1])
         assert keep[0] == 0 and keep[-1] == len(xz) - 1
         assert ratio.max() <= 3.0 + 1e-9
+
+
+class TestAStreamIsAsWideAsItsChannel:
+    """#620: a stream's water was 3 m wide whatever its channel was; it is
+    as wide as the channel at the water's level, and where the stretch ends
+    in nothing it narrows to a point and sinks into the bed."""
+
+    @staticmethod
+    def _plan():
+        carved, profiles = _carve(_fc(STREAM_UP))
+        stretches, stats = plan_river_water(profiles, carved, SIZE)
+        (st,) = stretches
+        return carved, st, stats
+
+    def test_the_width_is_the_channels_at_the_waters_level(self):
+        carved, st, _ = self._plan()
+        pts = np.array(st.points)
+        widths = np.array(st.widths)
+        along = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(pts[:, 0]), np.diff(pts[:, 2])))))
+        inner = (along > STREAM_SOURCE_TAPER_M + 1.0) & (along < along[-1] - STREAM_SOURCE_TAPER_M - 1.0)
+        assert inner.sum() > 5
+        across = np.arange(-12.0, 12.0, 0.25)
+        for (x, y, z), w in zip(pts[inner], widths[inner]):
+            under = sample_surface_local(carved, x + across, np.full_like(across, z), SIZE) < y
+            span = under.sum() * 0.25
+            # The channel's span and the overlap into each bank.
+            assert span - 0.5 <= w <= span + 2.0, (w, span)
+        assert widths[inner].min() > 4.0          # presence: far from the old 3 m
+
+    def test_an_end_in_nothing_narrows_and_sinks_into_the_bed(self):
+        carved, st, stats = self._plan()
+        assert stats["tapered_ends"] == 2
+        pts = np.array(st.points)
+        for end in (0, -1):
+            assert st.widths[end] == pytest.approx(STREAM_END_WIDTH_M)
+            bed = sample_surface_local(carved, pts[[end], 0], pts[[end], 2], SIZE)[0]
+            assert pts[end, 1] < bed
+        mid = len(pts) // 2
+        bed = sample_surface_local(carved, pts[[mid], 0], pts[[mid], 2], SIZE)[0]
+        assert pts[mid, 1] > bed + 0.5
+
+    def test_an_end_at_a_lake_keeps_its_width_and_level(self):
+        carved, profiles = _carve(_fc(STREAM_UP))
+        rows = np.arange(H)[:, None] + np.zeros((1, W), dtype=int)
+        lake = np.where((H - 1 - rows) * CELL < 60.0, 1.0, np.nan)   # the south of the map
+        stretches, stats = plan_river_water(profiles, carved, SIZE, lake_level=lake)
+        (st,) = stretches
+        assert stats["dry_km"]["standing_water"] > 0.03     # presence
+        low = int(np.argmin([p[1] for p in st.points]))
+        assert low in (0, len(st.points) - 1)
+        assert st.widths[low] > 4.0
+        assert stats["tapered_ends"] == 1                    # the source only
+
+    def test_a_tight_loop_is_narrowed_before_it_is_cut(self):
+        from services.river_water import _unfold_indices
+
+        # A hairpin 6 m across in a line of 4 m steps.
+        xz = np.array([[0, 0], [4, 0], [8, 0], [12, 0], [14, 3], [12, 6], [8, 6], [4, 6], [0, 6]], float)
+        idx = list(range(len(xz)))
+        plain = _unfold_indices(xz, np.full(len(xz), 8.0), idx)
+        assert 4 not in plain                                 # presence: the apex went
+        widths = np.full(len(xz), 8.0)
+        kept = _unfold_indices(xz, widths, idx, narrow_to=1.5)
+        assert kept == idx
+        assert widths[4] < 8.0 and widths.min() >= 1.5
+        assert widths[0] == widths[-1] == 8.0

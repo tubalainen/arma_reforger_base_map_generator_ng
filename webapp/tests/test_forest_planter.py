@@ -804,7 +804,12 @@ class TestTreesKeepOffAllTheWaterOfTheMap:
         }
         _gen, layers = _generate(tmp_path, obstacles=False, water=_collection(stream))
         assert "SplineShapeEntity" not in layers["water"], "premise: not in the layer"
-        reach = _RIVER_WIDTH_M["stream"] / 2.0 + TREE_WATER_CLEARANCE_M
+        # #620: as wide as the stream's water lies in its carved channel,
+        # wider than the 3 m of the type.
+        from services.river_water import stream_water_half_width_m
+        half = stream_water_half_width_m(_gen.cell_size)
+        assert half > _RIVER_WIDTH_M["stream"] / 2.0 + 1.0
+        reach = half + TREE_WATER_CLEARANCE_M
 
         def in_stream(trees):
             return np.abs(trees[:, 2] - RIVER_Z) < reach - 0.01

@@ -66,6 +66,15 @@ from config.rivers import (
     RIVER_SPILL_TOLERANCE_M,
     RIVER_STANDING_WATER_CLEAR_M,
     RIVER_SURFACE_BELOW_LEVEL_M,
+    STREAM_BANK_STEP_M,
+    STREAM_END_SINK_M,
+    STREAM_END_TAPER_M,
+    STREAM_END_WIDTH_M,
+    STREAM_MAX_HALF_WIDTH_M,
+    STREAM_MIN_WIDTH_M,
+    STREAM_SOURCE_TAPER_M,
+    STREAM_WIDTH_SMOOTH_M,
+    STREAM_WIDTH_TYPES,
     WET_WATER_TYPES,
 )
 from services.utils.terrain_surface import sample_surface
@@ -195,10 +204,14 @@ def simplify_stretch(xyz: np.ndarray) -> list[tuple[float, float, float]]:
     ]
 
 
-def simplify_indices(xyz: np.ndarray, widths: Optional[np.ndarray] = None) -> list[int]:
+def simplify_indices(
+    xyz: np.ndarray, widths: Optional[np.ndarray] = None, narrow_to: Optional[float] = None,
+) -> list[int]:
     """The indices ``simplify_stretch`` keeps; with ``widths`` (one per
     sample) the width counts too (``RIVER_SIMPLIFY_WIDTH_WEIGHT``), so a
-    point is kept where the river widens or narrows."""
+    point is kept where the river widens or narrows. With ``narrow_to`` a
+    bend too tight for its width is narrowed (``widths`` is changed in
+    place) before a point is dropped: see ``_unfold_indices``."""
     cols = [xyz[:, 0], xyz[:, 1] * RIVER_SIMPLIFY_HEIGHT_WEIGHT, xyz[:, 2]]
     if widths is not None:
         cols.append(np.asarray(widths, dtype=np.float64) * RIVER_SIMPLIFY_WIDTH_WEIGHT)
@@ -232,11 +245,13 @@ def simplify_indices(xyz: np.ndarray, widths: Optional[np.ndarray] = None) -> li
         kept.append(out[-1])
     out = kept
     if widths is not None:
-        out = _unfold_indices(xyz[:, [0, 2]], np.asarray(widths, dtype=np.float64), out)
+        out = _unfold_indices(xyz[:, [0, 2]], widths, out, narrow_to)
     return out
 
 
-def _unfold_indices(xz: np.ndarray, widths: np.ndarray, idx: list[int]) -> list[int]:
+def _unfold_indices(
+    xz: np.ndarray, widths: np.ndarray, idx: list[int], narrow_to: Optional[float] = None,
+) -> list[int]:
     """Drop interior points of ``idx`` where the water's inner edge would
     fold over itself, the sharpest turn first: where the two end cuts
     h * tan(turn / 2) of a segment (h half the width) exceed its length.
@@ -245,7 +260,13 @@ def _unfold_indices(xz: np.ndarray, widths: np.ndarray, idx: list[int]) -> list[
     each a bend tighter than half the width or a 170 deg double-back.
     Then, while a segment is ``RIVER_AREA_SEGMENT_RATIO`` times longer than
     its neighbour, the short one's far end goes (the smoothed spline swings
-    wide beside a long segment: the one report left after the first pass)."""
+    wide beside a long segment: the one report left after the first pass).
+
+    With ``narrow_to`` (#620, a stream as wide as its channel) the water at
+    the sharpest turn is narrowed first, a fifth at a time down to
+    ``narrow_to``, and the point dropped only then: a stream's meander loop
+    is a few metres across, and dropping its points sent the water straight
+    over the neck with the loop left dry. ``widths`` is changed in place."""
     keep = list(idx)
     while len(keep) > 2:
         pts = xz[keep]
@@ -261,7 +282,11 @@ def _unfold_indices(xz: np.ndarray, widths: np.ndarray, idx: list[int]) -> list[
         bad[1:] |= fold
         bad[0] = bad[-1] = False
         if bad.any():
-            del keep[int(np.argmax(np.where(bad, turn, -1.0)))]
+            worst = int(np.argmax(np.where(bad, turn, -1.0)))
+            if narrow_to is not None and widths[keep[worst]] > narrow_to + 1e-6:
+                widths[keep[worst]] = max(narrow_to, 0.8 * widths[keep[worst]])
+                continue
+            del keep[worst]
             continue
         drop = None
         for k in range(len(seg_len) - 1):
@@ -486,6 +511,12 @@ def _join_zones(
 # of its samples, and that sample is more than _END_GAP_PX along the main
 # line from its own ends (one line continuing another is no tributary).
 _JOIN_PX = 3.0
+# A sample is in a chain of pipes when it lies between its two mouths and no
+# further from the chain's line than this (or half the chain's longer side).
+_CHAIN_SIDE_MIN_M = 4.0
+# An end of a line is at other water when another line's sample or open
+# water lies within this many pixels of it.
+_END_WATER_PX = 3.0
 _END_GAP_PX = 2.0 * _JOIN_PX
 
 
@@ -510,9 +541,11 @@ def _limit_rate(values: np.ndarray, seg: np.ndarray, rate: float) -> np.ndarray:
 
 def _bank_distances(
     elevation, x, z, nx, nz, surface, sx, sz, max_half_m, limit, territory=None, own=0,
+    step_m=RIVER_AREA_BANK_STEP_M,
 ):
     """For each sample, how far out along +n and -n the ground first rises
-    to the water ``surface``, in steps of ``RIVER_AREA_BANK_STEP_M``.
+    to the water ``surface``, in steps of ``step_m``. ``limit`` None: the
+    search is not bounded by an area (a stream's own channel, #620).
 
     Returns, per side, (distance, status): status 0 found, 1 the search left
     ``limit`` (the river area and its bank ramp) without finding ground that
@@ -521,7 +554,7 @@ def _bank_distances(
     also stops, as at a bank, where it enters another line's part of the
     area: two lines in one area share it, half and half."""
     h, w = elevation.shape
-    steps = np.arange(RIVER_AREA_BANK_STEP_M, max_half_m + 1e-9, RIVER_AREA_BANK_STEP_M)
+    steps = np.arange(step_m, max_half_m + 1e-9, step_m)
     out = []
     for sign in (1.0, -1.0):
         dist = np.full(len(x), max_half_m)
@@ -546,6 +579,8 @@ def _bank_distances(
             dist[idx[hit]] = d
             status[idx[hit]] = 0
             open_[idx[hit]] = False
+            if limit is None:
+                continue
             rest = idx[~hit]
             rc = np.clip(np.rint(rows[~hit]).astype(np.intp), 0, h - 1)
             cc = np.clip(np.rint(cols[~hit]).astype(np.intp), 0, w - 1)
@@ -703,17 +738,33 @@ def plan_river_water(
         open_water = open_water | sloping
     has_open_water = bool(open_water.any())
 
-    crossings = [
-        (float(c["x"]), float(c["z"]), float(c.get("road_half_m") or 0.0) + RIVER_CROSSING_CLEAR_M)
-        for c in (stream_crossings or [])
-        if c.get("x") is not None and c.get("z") is not None
-    ]
+    # #628: under a road the water is in the pipes, from one mouth of the
+    # chain to the other (``culverts.stream_chain_ends``, along the stream
+    # as the chain lies: straight through the crossing). A record with no
+    # direction (an older caller) is dry by its radius, as before.
+    crossings = []
+    for c in (stream_crossings or []):
+        if c.get("x") is None or c.get("z") is None:
+            continue
+        direction = c.get("water_dir")
+        if direction is not None and c.get("angle_deg") is not None:
+            from services.culverts import stream_chain_ends
+
+            back, ahead, _n, _far = stream_chain_ends(c)
+            crossings.append((
+                float(c["x"]), float(c["z"]), float(direction[0]), float(direction[1]),
+                float(back), float(ahead),
+            ))
+        else:
+            reach = float(c.get("road_half_m") or 0.0) + RIVER_CROSSING_CLEAR_M
+            crossings.append((float(c["x"]), float(c["z"]), 0.0, 0.0, reach, reach))
     crossing_tree = None
     if crossings:
         from scipy.spatial import cKDTree
 
         crossing_tree = cKDTree(np.array([(c[0], c[1]) for c in crossings]))
-        crossing_reach = np.array([c[2] for c in crossings])
+        crossing_data = np.array(crossings)
+        crossing_reach = float(crossing_data[:, 4:6].max()) * 1.2 + 1.0
 
     # Main lines first: a tributary is dry where the water of the line it
     # joins lies, as that water was written.
@@ -843,58 +894,87 @@ def plan_river_water(
             in_area &= zone == 0
         dry_unbanked = np.zeros(n, dtype=bool)
         dry_too_wide = np.zeros(n, dtype=bool)
-        if in_area.any():
+        # 1c. #620: a stream's water is as wide as its carved channel, at
+        # each sample from the bank on one side to the bank on the other.
+        in_chan = (
+            ~in_area & ~dry_standing & ~dry_joins
+            if water_type in STREAM_WIDTH_TYPES else np.zeros(n, dtype=bool)
+        )
+        if in_area.any() or in_chan.any():
             tx0 = np.gradient(x)
             tz0 = np.gradient(z)
             nrm = np.hypot(tx0, tz0)
             nrm[nrm == 0] = 1.0
             ax, az = -tz0 / nrm, tx0 / nrm
-            (d_pos, st_pos), (d_neg, st_neg) = _bank_distances(
-                elevation, x[in_area], z[in_area], ax[in_area], az[in_area],
-                surface[in_area], sx, sz, RIVER_AREA_MAX_WIDTH_M, sloping_reach,
-                territory, line_no[id(prof)],
-            )
             dp = np.zeros(n)
             dn = np.zeros(n)
-            dp[in_area] = d_pos
-            dn[in_area] = d_neg
-            status = np.zeros(n, dtype=np.int8)
-            status[in_area] = np.maximum(st_pos, st_neg)
-            dry_unbanked = in_area & (status == 1)
-            # The line need not run down the middle, so each side may reach
-            # the whole limit; it is the span that may not.
-            dry_too_wide = in_area & (status != 1) & (
-                (status == 2) | (dp + dn + 2.0 * RIVER_AREA_EDGE_OVERLAP_M > RIVER_AREA_MAX_WIDTH_M)
-            )
-            mean_step0 = float(np.mean(step)) if len(step) else 1.0
-            window = max(1, int(round(RIVER_AREA_SMOOTH_M / max(mean_step0, 1e-6))) | 1)
-            shift = np.zeros(n)
-            for a, b in _runs(in_area):
-                # A running median takes out a tributary's mouth or a bay; the
-                # minimum with the raw distance keeps every narrows (never
-                # wider than the banks measured here).
-                dp[a:b] = np.minimum(dp[a:b], _running_median(dp[a:b], window))
-                dn[a:b] = np.minimum(dn[a:b], _running_median(dn[a:b], window))
-                # The centre moves over to the middle of the area gradually,
-                # from nothing where the line enters and back where it
-                # leaves: a spline that turns sharply sideways tilts its
-                # cross-section, and the water's edge with it.
-                shift[a:b] = _limit_rate(
-                    (dp[a:b] - dn[a:b]) / 2.0, seg_len[a:b], RIVER_AREA_SHIFT_RATE,
+            if in_area.any():
+                (d_pos, st_pos), (d_neg, st_neg) = _bank_distances(
+                    elevation, x[in_area], z[in_area], ax[in_area], az[in_area],
+                    surface[in_area], sx, sz, RIVER_AREA_MAX_WIDTH_M, sloping_reach,
+                    territory, line_no[id(prof)],
                 )
+                dp[in_area] = d_pos
+                dn[in_area] = d_neg
+                status = np.zeros(n, dtype=np.int8)
+                status[in_area] = np.maximum(st_pos, st_neg)
+                dry_unbanked = in_area & (status == 1)
+                # The line need not run down the middle, so each side may
+                # reach the whole limit; it is the span that may not.
+                dry_too_wide = in_area & (status != 1) & (
+                    (status == 2)
+                    | (dp + dn + 2.0 * RIVER_AREA_EDGE_OVERLAP_M > RIVER_AREA_MAX_WIDTH_M)
+                )
+            if in_chan.any():
+                (d_pos, st_pos), (d_neg, st_neg) = _bank_distances(
+                    elevation, x[in_chan], z[in_chan], ax[in_chan], az[in_chan],
+                    surface[in_chan], sx, sz, STREAM_MAX_HALF_WIDTH_M, None,
+                    step_m=STREAM_BANK_STEP_M,
+                )
+                # A side with no bank in reach (a mouth, the lip of a fall)
+                # is as wide as the other; with neither, the type's width.
+                # Whether the water lies there at all is step 4's to say.
+                found_p, found_n = st_pos == 0, st_neg == 0
+                dp[in_chan] = np.where(found_p, d_pos, np.where(found_n, d_neg, width / 2.0))
+                dn[in_chan] = np.where(found_n, d_neg, np.where(found_p, d_pos, width / 2.0))
+            mean_step0 = float(np.mean(step)) if len(step) else 1.0
+            shift = np.zeros(n)
+            for mask, smooth_m in (
+                (in_area, RIVER_AREA_SMOOTH_M), (in_chan, STREAM_WIDTH_SMOOTH_M),
+            ):
+                window = max(1, int(round(smooth_m / max(mean_step0, 1e-6))) | 1)
+                for a, b in _runs(mask):
+                    # A running median takes out a tributary's mouth or a
+                    # bay; the minimum with the raw distance keeps every
+                    # narrows (never wider than the banks measured here).
+                    dp[a:b] = np.minimum(dp[a:b], _running_median(dp[a:b], window))
+                    dn[a:b] = np.minimum(dn[a:b], _running_median(dn[a:b], window))
+                    # The centre moves over to the middle gradually, from
+                    # nothing where the run starts and back where it ends:
+                    # a spline that turns sharply sideways tilts its
+                    # cross-section, and the water's edge with it.
+                    shift[a:b] = _limit_rate(
+                        (dp[a:b] - dn[a:b]) / 2.0, seg_len[a:b], RIVER_AREA_SHIFT_RATE,
+                    )
             half = np.minimum(dp - shift, dn + shift)
             widths[in_area] = np.minimum(
                 np.maximum(width, 2.0 * (half[in_area] + RIVER_AREA_EDGE_OVERLAP_M)),
                 RIVER_AREA_MAX_WIDTH_M,
             )
-            x = np.where(in_area, x + ax * shift, x)
-            z = np.where(in_area, z + az * shift, z)
-            stats["area_km"] += float(seg_len[in_area].sum()) / 1000.0
-            ok = in_area & ~dry_unbanked & ~dry_too_wide
-            if ok.any():
-                stats["area_max_width_m"] = max(
-                    stats["area_max_width_m"], float(widths[ok].max()),
-                )
+            widths[in_chan] = np.clip(
+                2.0 * (half[in_chan] + RIVER_AREA_EDGE_OVERLAP_M),
+                STREAM_MIN_WIDTH_M, 2.0 * STREAM_MAX_HALF_WIDTH_M,
+            )
+            spread = in_area | in_chan
+            x = np.where(spread, x + ax * shift, x)
+            z = np.where(spread, z + az * shift, z)
+            if in_area.any():
+                stats["area_km"] += float(seg_len[in_area].sum()) / 1000.0
+                ok = in_area & ~dry_unbanked & ~dry_too_wide
+                if ok.any():
+                    stats["area_max_width_m"] = max(
+                        stats["area_max_width_m"], float(widths[ok].max()),
+                    )
             cols = np.clip(x / sx, 0.0, w - 1.0)
             rows = np.clip((h - 1) - z / sz, 0.0, h - 1.0)
             rc = np.rint(rows).astype(np.intp)
@@ -903,11 +983,29 @@ def plan_river_water(
         # 2. Road crossings on an embankment.
         dry_crossing = np.zeros(n, dtype=bool)
         if crossing_tree is not None:
+            k_near = min(3, len(crossings))
             dist, idx = crossing_tree.query(
-                np.column_stack((x, z)), distance_upper_bound=float(crossing_reach.max()),
+                np.column_stack((x, z)), k=k_near, distance_upper_bound=crossing_reach,
             )
-            hit = np.isfinite(dist)
-            dry_crossing[hit] = dist[hit] <= crossing_reach[idx[hit]]
+            dist = dist.reshape(n, k_near)
+            idx = idx.reshape(n, k_near)
+            for j in range(k_near):
+                hit = np.flatnonzero(np.isfinite(dist[:, j]))
+                if not len(hit):
+                    continue
+                c = crossing_data[idx[hit, j]]
+                ddx = x[hit] - c[:, 0]
+                ddz = z[hit] - c[:, 1]
+                along = ddx * c[:, 2] + ddz * c[:, 3]
+                across = np.abs(ddx * c[:, 3] - ddz * c[:, 2])
+                by_chain = (c[:, 2] != 0.0) | (c[:, 3] != 0.0)
+                reach_side = np.maximum(_CHAIN_SIDE_MIN_M, 0.5 * np.maximum(c[:, 4], c[:, 5]))
+                inside = np.where(
+                    by_chain,
+                    (along >= -c[:, 4]) & (along <= c[:, 5]) & (across <= reach_side),
+                    dist[hit, j] <= c[:, 4],
+                )
+                dry_crossing[hit[inside]] = True
 
         # 3. Depth over the ground: at the written point itself (where a
         # road embankment's toe or a smoothed channel can lift it), and over
@@ -994,17 +1092,70 @@ def plan_river_water(
         ):
             stats["dry_km"][reason] += float(seg_len[flags].sum()) / 1000.0
 
+        # #620: a stream's stretch that ends on dry ground narrows and sinks
+        # into the bed; one that starts from nothing grows out of it.
+        y = surface.copy()
+        if water_type in STREAM_WIDTH_TYPES:
+            hard_water = dry_standing | dry_crossing | dry_joins
+            own = line_no[id(prof)]
+            reach_px = int(math.ceil(_END_WATER_PX))
+
+            def _at_water(i: int) -> bool:
+                """The line's own end ``i`` lies at the raster's edge, at
+                open water or at another line."""
+                r, c = int(rc[i]), int(cc[i])
+                if not (reach_px <= r < h - reach_px and reach_px <= c < w - reach_px):
+                    return True
+                win = (slice(r - reach_px, r + reach_px + 1), slice(c - reach_px, c + reach_px + 1))
+                near = channel[win]
+                return bool(open_water[win].any() or np.any((near != 0) & (near != own)))
+
+            for a, b in _runs(wet):
+                if b - a < 2:
+                    continue
+                along_run = np.concatenate(
+                    ([0.0], np.cumsum(np.hypot(np.diff(x[a:b]), np.diff(z[a:b])))),
+                )
+                total = float(along_run[-1])
+                if total < RIVER_MIN_STRETCH_M:
+                    continue
+                for at_start in (True, False):
+                    outside = a - 1 if at_start else b
+                    end = a if at_start else b - 1
+                    if 0 <= outside < n:
+                        if hard_water[outside]:
+                            continue
+                        taper = STREAM_END_TAPER_M
+                    elif _at_water(end):
+                        continue
+                    elif at_start and prof.get("source", True):
+                        taper = STREAM_SOURCE_TAPER_M
+                    else:
+                        taper = STREAM_END_TAPER_M
+                    taper = min(taper, total / 3.0)
+                    from_end = along_run if at_start else total - along_run
+                    sel = np.flatnonzero(from_end < taper)
+                    share = from_end[sel] / taper
+                    sel = sel + a
+                    widths[sel] = np.maximum(STREAM_END_WIDTH_M, widths[sel] * share)
+                    drop = max(0.0, float(surface[end] - bed[end])) + STREAM_END_SINK_M
+                    y[sel] -= drop * (1.0 - share)
+                    stats["tapered_ends"] = stats.get("tapered_ends", 0) + 1
+
         line_wet = False
         for a, b in _runs(wet):
             if b - a < 2:
                 continue
-            xyz = np.column_stack((x[a:b], surface[a:b], z[a:b]))
+            xyz = np.column_stack((x[a:b], y[a:b], z[a:b]))
             length = float(np.hypot(np.diff(xyz[:, 0]), np.diff(xyz[:, 2])).sum())
             if length < RIVER_MIN_STRETCH_M:
                 stats["short_stretches_dropped"] += 1
                 continue
             varying = bool(np.any(widths[a:b] != width))
-            idx = simplify_indices(xyz, widths[a:b] if varying else None)
+            idx = simplify_indices(
+                xyz, widths[a:b] if varying else None,
+                narrow_to=STREAM_MIN_WIDTH_M if in_chan[a:b].all() else None,
+            )
             for piece in _split_long(idx, RIVER_MAX_SPLINE_POINTS):
                 if len(piece) < 2:
                     continue
@@ -1032,6 +1183,14 @@ def plan_river_water(
     stats["area_max_width_m"] = round(stats["area_max_width_m"], 1)
     stats["dry_km"] = {k: round(v, 3) for k, v in stats["dry_km"].items()}
     return stretches, stats
+
+
+def stream_water_half_width_m(cell_m: float) -> float:
+    """Half the width of a stream's water on a ``cell_m`` grid, for what
+    must stay out of it (trees): the carve cuts the line's cell and one to
+    each side, and the water reaches a little up the banks (7.5 m wide at
+    the median on SE_59N_15E's 2 m grid)."""
+    return min(1.5 * float(cell_m) + 1.0, STREAM_MAX_HALF_WIDTH_M)
 
 
 def stretch_ribbon(st: RiverStretch, margin_m: float = 0.0, origin=(0.0, 0.0)):

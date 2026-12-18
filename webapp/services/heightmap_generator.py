@@ -1085,6 +1085,8 @@ FLOW_BANK_PX = 3
 # slope, so a stream keeps the depth it had.
 FLOW_MAX_DEPTH_M = 2.0
 FLOW_SHORE_SLOPE_M_PER_M = 0.3
+# #628: the lines whose channel is STREAM_DEPTH_M deep at its centre.
+DEEP_CHANNEL_TYPES = ("stream",)
 # Sample spacing along a line, in pixels, and the samples one raster window
 # covers.
 _FLOW_STEP_PX = 0.5
@@ -1440,6 +1442,53 @@ _MOUTH_END_PX = 3
 _MOUTH_RUN_PX = 100
 
 
+_SOURCE_CLEAR_PX = 3
+
+
+def _source_starts(prepared: list, water_features: dict, area_mask, bbox) -> list[bool]:
+    """Per carved run, whether it starts from nothing (#620): a stream
+    (``DEEP_CHANNEL_TYPES``) whose first sample lies inside the raster, away
+    from its edge, from every other flowing line and from every mapped water
+    area (a lake it flows out of, a wetland, a river area)."""
+    from services.utils.rasterize import rasterize_features_to_mask
+
+    flags = [False] * len(prepared)
+    candidates = [
+        k for k, run in enumerate(prepared)
+        if run[4] in DEEP_CHANNEL_TYPES and len(run[2]) >= 3
+    ]
+    if not candidates:
+        return flags
+    height, width = area_mask.shape
+    other = np.zeros(area_mask.shape, dtype=np.int32)
+    for k, run in enumerate(prepared):
+        pts = run[2]
+        other[
+            np.rint(pts[:, 1]).astype(np.intp), np.rint(pts[:, 0]).astype(np.intp),
+        ] = k + 1
+    polygons = {
+        "type": "FeatureCollection",
+        "features": [
+            f for f in (water_features.get("features") or [])
+            if ((f.get("geometry") or {}).get("type") in ("Polygon", "MultiPolygon"))
+        ],
+    }
+    water = np.asarray(area_mask, dtype=bool)
+    if polygons["features"]:
+        water = water | rasterize_features_to_mask(polygons, width, height, bbox).astype(bool)
+    reach = _SOURCE_CLEAR_PX
+    for k in candidates:
+        c, r = (int(round(v)) for v in prepared[k][2][0])
+        if not (reach <= r < height - reach and reach <= c < width - reach):
+            continue
+        win = (slice(r - reach, r + reach + 1), slice(c - reach, c + reach + 1))
+        near = other[win]
+        if np.any((near != 0) & (near != k + 1)) or water[win].any():
+            continue
+        flags[k] = True
+    return flags
+
+
 def carve_flowing_water(
     elevation: np.ndarray,
     water_features: dict,
@@ -1484,7 +1533,12 @@ def carve_flowing_water(
 
     Returns the new elevation and a stats dict.
     """
-    from config.rivers import WET_WATER_TYPES
+    from config.rivers import (
+        STREAM_DEPTH_M,
+        STREAM_SOURCE_DEPTH_SHARE,
+        STREAM_SOURCE_TAPER_M,
+        WET_WATER_TYPES,
+    )
     from services.feature_extractor import _estimate_river_width
 
     west, south, east, north = bbox
@@ -1502,6 +1556,8 @@ def carve_flowing_water(
         width_m = _estimate_river_width(water_type)
         hw_px = max(1, int(round(width_m / (2.0 * pixel_size_m))))
         depth_m = min(FLOW_MAX_DEPTH_M, hw_px * pixel_size_m * FLOW_SHORE_SLOPE_M_PER_M)
+        if water_type in DEEP_CHANNEL_TYPES:
+            depth_m = STREAM_DEPTH_M
         px = np.array([((x - west) * sx - 0.5, (north - y) * sy - 0.5) for x, y in coords])
         pts = _densify_px(px, _FLOW_STEP_PX)
         inside = (
@@ -1578,11 +1634,25 @@ def carve_flowing_water(
     for run in prepared:
         if len(run[6]):
             stats["max_cut_m"] = max(stats["max_cut_m"], float(np.max(run[3] - run[7])))
+    sources = _source_starts(prepared, water_features, area_mask, bbox)
+    stats["sources"] = int(sum(sources))
 
     # 4. Raster: the channel and its banks, window by window.
     line_level = np.full(source.shape, np.inf) if area_mask.any() else None
     parts_px_by_type: dict[str, list] = {}
-    for hw_px, depth_m, pts, ground, water_type, info, levels, surface_levels in prepared:
+    for (hw_px, depth_m, pts, ground, water_type, info, levels, surface_levels), is_source in zip(
+        prepared, sources,
+    ):
+        # #620: a stream that starts from nothing grows into its channel.
+        depths = np.full(len(pts), float(depth_m))
+        if is_source:
+            along_m = np.concatenate(([0.0], np.cumsum(
+                np.hypot(*np.diff(pts, axis=0).T)))) * pixel_size_m
+            depths *= np.clip(
+                STREAM_SOURCE_DEPTH_SHARE
+                + (1.0 - STREAM_SOURCE_DEPTH_SHARE) * along_m / STREAM_SOURCE_TAPER_M,
+                0.0, 1.0,
+            )
         if profiles_out is not None:
             if water_type not in parts_px_by_type:
                 parts_px_by_type[water_type] = [
@@ -1602,6 +1672,7 @@ def carve_flowing_water(
                 "px": np.asarray(pts, dtype=np.float64),
                 "level": np.asarray(levels, dtype=np.float64),
                 "surface_level": np.asarray(surface_levels, dtype=np.float64),
+                "source": bool(is_source),
             })
         reach = hw_px + bank_px + 2
         # #633: inside a river area the area's own carve cuts the bed, shore
@@ -1615,6 +1686,7 @@ def carve_flowing_water(
         for c0 in range(0, len(pts), _FLOW_CHUNK):
             c_pts = pts[c0:c0 + _FLOW_CHUNK][cuts[c0:c0 + _FLOW_CHUNK]]
             c_lv = surface_levels[c0:c0 + _FLOW_CHUNK][cuts[c0:c0 + _FLOW_CHUNK]]
+            c_dp = depths[c0:c0 + _FLOW_CHUNK][cuts[c0:c0 + _FLOW_CHUNK]]
             if not len(c_pts):
                 continue
             r0 = max(0, int(np.floor(c_pts[:, 1].min())) - reach)
@@ -1625,15 +1697,18 @@ def carve_flowing_water(
             rr = np.rint(c_pts[:, 1]).astype(np.intp) - r0
             cc = np.rint(c_pts[:, 0]).astype(np.intp) - q0
             np.minimum.at(level_img, (rr, cc), c_lv)
+            depth_img = np.zeros(level_img.shape)
+            np.maximum.at(depth_img, (rr, cc), c_dp)
             centre = np.isfinite(level_img)
             dist, (ir, ic) = ndimage.distance_transform_edt(~centre, return_indices=True)
             surface = level_img[ir, ic]
+            depth_here = depth_img[ir, ic]
             win_src = source[r0:r1, q0:q1]
             win_out = result[r0:r1, q0:q1]
 
             in_channel = dist <= hw_px
             norm = np.clip(1.0 - dist / (hw_px + 1.0), 0.0, 1.0)
-            target = np.where(in_channel, surface - depth_m * norm, np.inf)
+            target = np.where(in_channel, surface - depth_here * norm, np.inf)
 
             in_bank = (dist > hw_px) & (dist <= hw_px + bank_px)
             t = (dist - hw_px) / float(bank_px)

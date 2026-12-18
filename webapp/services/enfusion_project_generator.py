@@ -926,7 +926,12 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
                     water_type = (feature.get("properties", {}) or {}).get("water_type", "")
                     if water_type not in _RIVER_WIDTH_M:
                         continue
-                    reach = _RIVER_WIDTH_M[water_type] / 2.0 + TREE_WATER_CLEARANCE_M
+                    half = _RIVER_WIDTH_M[water_type] / 2.0
+                    if water_type == "stream":
+                        # #620: its water is as wide as its carved channel.
+                        from services.river_water import stream_water_half_width_m
+                        half = max(half, stream_water_half_width_m(self.cell_size))
+                    reach = half + TREE_WATER_CLEARANCE_M
                     for line in ([coords] if kind == "LineString" else coords):
                         self._keep_clear_line(local(line), reach)
                 elif kind in ("Polygon", "MultiPolygon"):

@@ -19,6 +19,8 @@ from services.heightmap_generator import (
     flatten_water_in_heightmap,
 )
 
+from config.rivers import STREAM_DEPTH_M, STREAM_SOURCE_TAPER_M  # noqa: E402
+
 CELL = 2.0
 N = 200                                    # 400 m x 400 m
 BBOX = (0.0, 0.0, N * CELL, N * CELL)      # projected metres, north up
@@ -347,7 +349,9 @@ class TestTheChannelIsCutBelowTheWater:
         from config.rivers import RIVER_SURFACE_BELOW_LEVEL_M
         out, prof = _profile(_tread_and_drop(0.6), TREAD_STREAM)
         depth = (prof["surface_level"] - RIVER_SURFACE_BELOW_LEVEL_M) - _bed_under(out, prof)
-        assert depth.min() >= 0.30
+        # Past the source, where the channel grows to its depth (#620).
+        grown = int(STREAM_SOURCE_TAPER_M / (0.5 * CELL)) + 1
+        assert prof["source"] and depth[grown:].min() >= 0.30
         # The old carve cut below the stepped level only: the same water
         # would be under the bed at the lip.
         old_bed = prof["level"] - 0.6
@@ -370,7 +374,7 @@ class TestTheChannelIsCutBelowTheWater:
             FLOW_EASE_MAX_DROP_M, abs=1e-6,
         )
         row, col = _px(STREAM_X, LIP_Y + 10.0)
-        assert terrain[row, col] - out[row, col] <= FLOW_EASE_MAX_DROP_M + 0.6 + 1e-6
+        assert terrain[row, col] - out[row, col] <= FLOW_EASE_MAX_DROP_M + STREAM_DEPTH_M + 1e-6
 
     def test_a_ditch_is_not_eased(self):
         ditch = _line("ditch", [[STREAM_X, TREAD_TOP_Y], [STREAM_X, 100.0]])
@@ -662,3 +666,54 @@ class TestANarrowFlatAreaIsCappedByItsShore:
         assert stats.get("areas_level_capped") == 1
         assert float(np.nanmedian(flat[np.isfinite(flat)])) == pytest.approx(10.1, abs=0.1)
 
+
+class TestAStreamsChannel:
+    """#628, #620: a stream's channel is ``STREAM_DEPTH_M`` deep (it was
+    0.6 m: 0.33 m of water at the median, the bed showing through), and it
+    grows to that from a quarter over ``STREAM_SOURCE_TAPER_M`` where the
+    stream starts from nothing."""
+
+    GROWN = int(STREAM_SOURCE_TAPER_M / (0.5 * CELL)) + 2
+
+    @staticmethod
+    def _depth(feature, *more):
+        profiles: list = []
+        terrain = _valley_side()
+        out, _ = carve_flowing_water(
+            terrain, _features(feature, *more), BBOX, CELL, profiles_out=profiles,
+        )
+        prof = next(p for p in profiles if p["water_type"] == feature["properties"]["water_type"])
+        return prof, prof["surface_level"] - _bed_under(out, prof)
+
+    def test_a_metre_deep_past_its_source(self):
+        prof, depth = self._depth(STREAM)
+        assert prof["source"]
+        grown = depth[self.GROWN:-self.GROWN]
+        assert len(grown) > 50
+        assert np.median(grown) == pytest.approx(STREAM_DEPTH_M, abs=0.05)
+        assert grown.min() > STREAM_DEPTH_M - 0.2
+
+    def test_a_source_grows_to_its_depth(self):
+        _, depth = self._depth(STREAM)
+        # (The fixture's ground is steep: the level steps down a cell at a
+        # time, so the depth is read over a few samples.)
+        start, half, grown = (
+            depth[k:k + 4].mean() for k in (0, self.GROWN // 2, self.GROWN)
+        )
+        assert start < 0.5 * STREAM_DEPTH_M
+        assert start + 0.2 < half < grown - 0.1
+
+    def test_a_stream_out_of_a_lake_or_off_the_map_is_no_source(self):
+        tarn = _area("lake", STREAM_X - 30.0, 360.0, STREAM_X + 30.0, 399.0)
+        prof, depth = self._depth(STREAM, tarn)
+        assert not prof["source"]
+        # Past the tarn's own shore the channel is at its depth at once.
+        first = int((380.0 - 356.0) / (0.5 * CELL))
+        assert depth[first:first + 6].min() > STREAM_DEPTH_M - 0.2
+        off_map = _line("stream", [[STREAM_X, N * CELL - 1.0], [STREAM_X, RIVER_Y]])
+        prof, _ = self._depth(off_map)
+        assert not prof["source"]
+
+    def test_a_ditch_is_cut_as_before(self):
+        _, depth = self._depth(_line("ditch", [[STREAM_X, 380.0], [STREAM_X, RIVER_Y]]))
+        assert np.median(depth) < 0.75 * STREAM_DEPTH_M

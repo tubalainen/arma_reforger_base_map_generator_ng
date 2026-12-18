@@ -461,9 +461,12 @@ def pipeline(tmp_path_factory, transformer):
                    ditch=False, bridge="yes")
     roads = _collection(_main(transformer), bridge)
     out = {}
-    for name, water in (
-        ("bare", None),
-        ("water", _collection(_water(transformer), river(RIVER_Z))),
+    # #628: the same road as a path, which fords the stream.
+    path = _collection(_main(transformer, highway="path"))
+    for name, water, roads in (
+        ("bare", None, roads),
+        ("water", _collection(_water(transformer), river(RIVER_Z)), roads),
+        ("ford", _collection(_water(transformer)), path),
     ):
         out[name] = step_generate_heightmap(
             dem_bytes=dem, osm_data={"roads": roads, "water": water, "land_use": None},
@@ -648,8 +651,14 @@ class TestTheWaterOnThePipeline:
         for st in stretches:
             # Both run east-west: the banks are north and south, beyond the
             # channel and its bank ramp.
-            reach = st.width_m / 2.0 + 8.0
+            # (The type's width: a stream's written width follows its
+            # channel, #620, and its ends taper into the bed.)
+            reach = {"stream": 3.0, "river": 15.0}[st.water_type] / 2.0 + 8.0
             pts = np.array(st.points)
+            along = np.concatenate(
+                ([0.0], np.cumsum(np.hypot(np.diff(pts[:, 0]), np.diff(pts[:, 2])))))
+            pts = pts[(along > 16.0) & (along < along[-1] - 16.0)]
+            assert len(pts) > 3
             bed = sample_surface_local(g, pts[:, 0], pts[:, 2], SIZE)
             banks = np.minimum(
                 sample_surface_local(g, pts[:, 0], pts[:, 2] - reach, SIZE),
@@ -675,3 +684,58 @@ class TestTheWaterOnThePipeline:
             if min(p[0] for p in st.points) < X + 190.0 < X + 210.0 < max(p[0] for p in st.points)
         ]
         assert under_bridge
+
+
+class TestTheWaterEndsAtThePipesMouths:
+    """#628: the water was dry within a circle round the crossing (the road
+    and 5 m), so it stopped 5-10 m short of the pipe or ran on past its
+    mouth; it ends where the chain of pipes does (``stream_chain_ends``)."""
+
+    def test_on_the_pipeline_a_path_fords_the_stream(self, pipeline):
+        """Decision 2: no pipe and no break; the path's bed is not laid
+        over the channel, so the water runs through, deep enough to see."""
+        from services.river_water import plan_river_water
+
+        result = pipeline["ford"]
+        assert not result["_stream_crossings"]
+        g = result["_elevation_array"]
+        stretches, stats = plan_river_water(
+            result["_river_profiles"], g, SIZE,
+            lake_level=result.get("_lake_level"), sea_mask=result.get("_sea_mask"),
+            stream_crossings=result["_stream_crossings"],
+        )
+        assert stats["dry_km"]["crossing"] == 0.0
+        over = [st for st in stretches
+                if min(p[0] for p in st.points) < X - 30.0 and max(p[0] for p in st.points) > X + 30.0]
+        assert len(over) == 1
+        pts = np.array(over[0].points)
+        xs = np.linspace(X - 8.0, X + 8.0, 33)
+        water = np.interp(xs, pts[:, 0], pts[:, 1]) if pts[0, 0] < pts[-1, 0] else np.interp(
+            xs, pts[::-1, 0], pts[::-1, 1])
+        depth = water - sample_surface_local(g, xs, np.full_like(xs, Z), SIZE)
+        assert depth.min() > 0.3
+        # Presence: with a road there, the same place is under its bed.
+        road_g = pipeline["water"]["_elevation_array"]
+        assert (sample_surface_local(road_g, xs, np.full_like(xs, Z), SIZE)
+                - sample_surface_local(g, xs, np.full_like(xs, Z), SIZE)).max() > 0.5
+
+    def test_on_the_pipeline_the_water_ends_at_the_mouths(self, pipeline, transformer):
+        from services.culverts import stream_chain_ends
+        from services.river_water import plan_river_water
+
+        result = pipeline["water"]
+        stretches, _ = plan_river_water(
+            result["_river_profiles"], result["_elevation_array"], SIZE,
+            lake_level=result.get("_lake_level"), river_area_level=result.get("_river_area_level"),
+            sea_mask=result.get("_sea_mask"), stream_crossings=result["_stream_crossings"],
+        )
+        (c,) = result["_stream_crossings"]
+        back, ahead, _, _ = stream_chain_ends(c)
+        wx, wz = c["water_dir"]
+        ends = np.array([p for st in stretches if st.water_type == "stream"
+                         for p in (st.points[0], st.points[-1])])
+        along = (ends[:, 0] - c["x"]) * wx + (ends[:, 2] - c["z"]) * wz
+        up = along[along < 0].max()
+        down = along[along > 0].min()
+        assert -back - 1.5 <= up <= -back + 0.01
+        assert ahead - 0.01 <= down <= ahead + 1.5
