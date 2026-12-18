@@ -585,6 +585,63 @@ class TestALineThroughANarrowAreaLeavesItsShore:
         assert depth.min() > 0.5
 
 
+class TestAnAreasBedIsCutBelowTheEasedSurface:
+    """A river area over a step in its line's level: the water is written
+    at the eased surface, which leaves the stepped level well before the
+    lip. Cut below the stepped level, the area's bed stood above that water
+    along the tread (the same fault as #628's, in an area)."""
+
+    AREA = _area("river", STREAM_X - 14.0, LIP_Y - 60.0, STREAM_X + 14.0, LIP_Y + 60.0)
+
+    def _depth(self):
+        from config.rivers import RIVER_SURFACE_BELOW_LEVEL_M
+        profiles: list = []
+        out, stats = carve_flowing_water(
+            _tread_and_drop(0.6), _features(self.AREA, TREAD_STREAM), BBOX, CELL,
+            profiles_out=profiles,
+        )
+        prof = profiles[0]
+        rc = np.rint(prof["px"]).astype(int)
+        _, col0 = _px(STREAM_X, 0.0)
+        r_top, _ = _px(0.0, LIP_Y + 50.0)
+        r_bot, _ = _px(0.0, LIP_Y - 50.0)
+        inside = (rc[:, 1] >= r_top) & (rc[:, 1] <= r_bot)
+        water = prof["surface_level"] - RIVER_SURFACE_BELOW_LEVEL_M
+        return (water - out[rc[:, 1], rc[:, 0]])[inside], prof, inside, stats
+
+    def test_the_fixture_is_a_sloping_area_over_a_step(self):
+        depth, prof, inside, stats = self._depth()
+        assert stats["areas"] == 1 and not stats.get("areas_flat")
+        assert inside.sum() > 40
+        assert (prof["level"] - prof["surface_level"])[inside].max() > 0.45
+
+    def test_the_water_covers_the_bed_all_the_way(self):
+        depth, prof, inside, _ = self._depth()
+        assert depth.min() >= 0.30
+
+    def test_and_from_shore_to_shore(self):
+        """Near the shore the bed is shallow: there the stepped level put
+        it above the water along the tread."""
+        from config.rivers import RIVER_SURFACE_BELOW_LEVEL_M
+        profiles: list = []
+        out, _ = carve_flowing_water(
+            _tread_and_drop(0.6), _features(self.AREA, TREAD_STREAM), BBOX, CELL,
+            profiles_out=profiles,
+        )
+        prof = profiles[0]
+        rc = np.rint(prof["px"]).astype(int)
+        water_by_row = {}
+        for r, w in zip(rc[:, 1], prof["surface_level"] - RIVER_SURFACE_BELOW_LEVEL_M):
+            water_by_row[r] = min(w, water_by_row.get(r, np.inf))
+        r_top, c0 = _px(STREAM_X - 12.5, LIP_Y + 50.0)
+        r_bot, c1 = _px(STREAM_X + 12.5, LIP_Y - 50.0)
+        depths = np.array([
+            water_by_row[r] - out[r, c0:c1 + 1].max() for r in range(r_top, r_bot + 1)
+        ])
+        assert len(depths) > 40
+        assert depths.min() >= 0.2
+
+
 class TestANarrowFlatAreaIsCappedByItsShore:
     """The line through a narrow area runs within a few pixels of its whole
     shore: only where the line enters and leaves is left out of the shore."""
