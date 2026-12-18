@@ -2302,12 +2302,21 @@ with one of Bohemia's `PG_PowerLine_*` generators
         if self.culverts.get("failed"):
             pipes = "Laying the pipes failed on this run, so these crossings have none."
         else:
+            large = int(self.culverts.get("large_pipes") or 0)
             pipes = (
                 f"{int(self.culverts.get('stream_pipes') or 0)} concrete pipes "
                 "(`ConcretePipe_01_Long`, in the roads layer) lie end to end under "
                 "them along the stream, from mouth to mouth; an end on level "
                 "ground, where OSM has the stream piped on under ground, is buried."
             )
+            if large:
+                # #634: the 2 m pipe under a real road over a stream.
+                pipes += (
+                    f" Under {int(self.culverts.get('large_chains') or 0)} real roads over a "
+                    f"stream they are {large} of the 2 m `ConcretePipe_01_Large`, set into "
+                    "the stream's bed; where the road leaves no room for one "
+                    f"({int(self.culverts.get('large_no_room') or 0)} roads), the small pipe."
+                )
         return f"""{number}. Where a road crosses a ditch, a drain or a stream ({crossings} on this
    map), the heightmap carries the road on over it on a low embankment
    instead of dipping into the stream's bed. {pipes}

@@ -95,6 +95,12 @@ def _direction_at(line, distance: float) -> tuple[float, float]:
     return _unit(b.x - a.x, b.y - a.y)
 
 
+# How much of the stream's line a crossing record keeps either side of it:
+# more than a chain reaches (culverts.STREAM_CULVERT_MAX_REACH_M, twice that
+# at a slant).
+_WATER_LINE_M = 50.0
+
+
 def find_stream_crossings(
     road_features: Optional[dict],
     water_features: Optional[dict],
@@ -109,9 +115,12 @@ def find_stream_crossings(
     (unit vectors in x/z), ``angle_deg``, ``water_type``, ``covered`` (the
     stretch is tagged as under ground) and ``covered_m`` (how far it runs on
     either side), ``road_half_m`` (half the road as built, with the bed's
-    margin), ``highway``.
+    margin), ``highway``, and ``water_line`` (the stream's own line within
+    ``_WATER_LINE_M`` of the crossing, local x/z) with ``water_at_m`` (the
+    crossing along it): the chain of pipes follows it (#627).
     """
     from shapely.geometry import LineString
+    from shapely.ops import substring
     from shapely.strtree import STRtree
 
     from config.roads import ROAD_BED_MARGIN_M
@@ -183,6 +192,9 @@ def find_stream_crossings(
                     if math.hypot(c["x"] - x, c["z"] - z) < _MERGE_M
                 ]
                 half = float(built) / 2.0 + ROAD_BED_MARGIN_M
+                start = max(0.0, along - _WATER_LINE_M)
+                piece = substring(water, start, min(water.length, along + _WATER_LINE_M))
+                water_line = [(float(px), float(pz)) for px, pz in piece.coords]
                 if near:
                     # One crossing: a road and the footway beside it, or a
                     # way split at the stream. The widest road's, whose
@@ -206,6 +218,8 @@ def find_stream_crossings(
                         if is_covered(wprops) else (0.0, 0.0)
                     ),
                     "road_half_m": half,
+                    "water_line": water_line,
+                    "water_at_m": float(along - start),
                     "highway": rprops.get("highway") or rprops.get("highway_type") or (
                         "railway" if _rail_width_m({"properties": rprops}) else ""),
                 })

@@ -228,6 +228,7 @@ def collect_config_references() -> dict[str, str | None]:
 
     # #334: the pipe under a ditch entrance.
     add(roads.ROAD_CULVERT_PREFAB, roads.ROAD_CULVERT_PREFAB_GUID)
+    add(roads.ROAD_CULVERT_LARGE_PREFAB, roads.ROAD_CULVERT_LARGE_PREFAB_GUID)
 
     # #377: the base game's give-way triangle among the pack's road signs.
     from config import road_signs

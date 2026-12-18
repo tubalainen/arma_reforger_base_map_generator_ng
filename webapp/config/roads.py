@@ -1007,6 +1007,42 @@ ROAD_CULVERT_MIN_FILL_M = 0.3
 # within this distance of a stream's pipe.
 ROAD_CULVERT_STREAM_CLEAR_M = 10.0
 
+# Pipes under a road over a stream (#336, #634). The owner's choice of
+# 2026-12-18 (D5, D6): the base game's 2 m pipe under a real road over a
+# stream where the room allows it, the 0.685 m pipe everywhere else (ditches,
+# drains, field ditches, narrow ways, and a stream with no room for the big
+# one). Measured in Workbench 1.9.0.42 (probe of 2026-12-18, #634):
+# ConcretePipe_01_Large is a GenericEntity, absolute Y, static (RigidBody,
+# not dynamic), one hollow collider; local box X -1.251..1.251, Y 0..2.0,
+# Z -1.0..1.0, its length along X centred on the origin, the origin at its
+# bottom; bore 1.59 m, its inside bottom 0.205 m over the origin. Its ends
+# are socket and spigot: pieces of one yaw overlap 0.15 m, 2.35 m apart.
+ROAD_CULVERT_LARGE_PREFAB = "Prefabs/Props/Construction/ConcretePipe/ConcretePipe_01_Large.et"
+ROAD_CULVERT_LARGE_PREFAB_GUID = "5E249786B7A6896D"
+ROAD_CULVERT_LARGE_PREFAB_CLASS = "GenericEntity"
+ROAD_CULVERT_LARGE_LENGTH_M = 2.5
+ROAD_CULVERT_LARGE_PITCH_M = 2.35
+ROAD_CULVERT_LARGE_DIAMETER_M = 2.0
+ROAD_CULVERT_LARGE_CENTRE_X_M = 0.0
+# Set into the stream bed at an open mouth: the pipe's inside bottom lies
+# 0.4 m under the bed, so the stream (#628: about 0.75 m of water) runs in
+# it, and a little less than a third of the pipe is under the ground.
+ROAD_CULVERT_LARGE_SINK_M = 0.6
+# Deeper than this it would show little more than its crown over the water:
+# where the road leaves no room for the pipe and its cover at this depth, the
+# small pipe (D6).
+ROAD_CULVERT_LARGE_MAX_SINK_M = 0.8
+# The road over it: at least this much ground over its top wherever it lies
+# under the road's level bed. Where that does not fit, the small pipe (D6).
+ROAD_CULVERT_LARGE_COVER_M = 0.3
+# Which pipe a stream gets under which way (#634). The big pipe only under
+# these, and only over a stream (water_type "stream").
+STREAM_CULVERT_LARGE_HIGHWAYS: tuple[str, ...] = (
+    "motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link",
+    "secondary", "secondary_link", "tertiary", "tertiary_link", "unclassified",
+    "residential", "living_street", "road",
+)
+
 # Road paint (services/surface_mask_generator.py): full weight across the
 # built width, then one cell of fade *outside* it. The fade used to run two
 # cells inwards, which left a 5 m street without a single full-weight cell.

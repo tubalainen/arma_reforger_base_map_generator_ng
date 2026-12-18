@@ -72,6 +72,9 @@ from config.roads import (
     ROAD_CULVERT_PREFAB_CLASS,
     ROAD_CULVERT_STREAM_CLEAR_M as CULVERT_STREAM_CLEAR_M,
     ROAD_CULVERT_PREFAB_GUID,
+    ROAD_CULVERT_LARGE_PREFAB,
+    ROAD_CULVERT_LARGE_PREFAB_CLASS,
+    ROAD_CULVERT_LARGE_PREFAB_GUID,
     ROAD_HORIZONTAL_TOLERANCE_M,
     ROAD_VERTICAL_TOLERANCE_M,
     ROAD_GENERATOR_CLASS,
@@ -2411,11 +2414,13 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
                 name = self._namer.make_name(
                     "Culvert", properties={}, x_local=pipe["x"], z_local=pipe["z"],
                 )
+                # #634: the 2 m pipe under a real road over a stream.
+                large = pipe.get("size") == "large"
                 out.append(
                     self._render_prefab_instance(
-                        cls=ROAD_CULVERT_PREFAB_CLASS,
-                        guid=ROAD_CULVERT_PREFAB_GUID,
-                        path=ROAD_CULVERT_PREFAB,
+                        cls=ROAD_CULVERT_LARGE_PREFAB_CLASS if large else ROAD_CULVERT_PREFAB_CLASS,
+                        guid=ROAD_CULVERT_LARGE_PREFAB_GUID if large else ROAD_CULVERT_PREFAB_GUID,
+                        path=ROAD_CULVERT_LARGE_PREFAB if large else ROAD_CULVERT_PREFAB,
                         coords=(pipe["x"], pipe["y"], pipe["z"]),
                         inline_comment=f"{name} | pipe under {what}",
                         extra_lines=[f" angles 0 {pipe['yaw']:.2f} 0"],
@@ -2436,7 +2441,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
             f"{counts.get('exposed', 0)} too little cover, {counts.get('in_bed', 0)} a way's "
             f"bed where a pipe would lie, {counts['off_terrain']} were off the terrain; "
             f"{counts['stream_pipes']} pipe(s) under {counts['crossings']} road(s) "
-            f"over a stream; {counts['field_ditch_pipes']} under "
+            f"over a stream ({counts.get('large_pipes', 0)} large under "
+            f"{counts.get('large_chains', 0)} road(s), {counts.get('large_no_room', 0)} "
+            f"road(s) with no room for the large one); {counts['field_ditch_pipes']} under "
             f"{counts['field_ditch_crossings']} road(s) over a field ditch"
         )
         return out

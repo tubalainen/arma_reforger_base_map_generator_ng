@@ -412,7 +412,10 @@ class TestThePipesOnTheGround:
         (c,) = _crossings(transformer, _water(transformer))
         terrain = _bed(transformer, [c])
         one, _ = self._place(transformer, [c], terrain)
-        both, counts = self._place(transformer, [c, dict(c, x=c["x"] + 6.0)], terrain)
+        # The same stream crossed again 6 m on, along its own line.
+        both, counts = self._place(
+            transformer, [c, dict(c, x=c["x"] + 6.0, water_at_m=c["water_at_m"] + 6.0)], terrain,
+        )
         assert counts["shared_pipes"] > 0 and counts["crossings_with_pipes"] == 2
         centres = [(p["x"], p["z"]) for p in both]
         for i, a in enumerate(centres):
@@ -766,3 +769,164 @@ class TestTheWaterEndsAtThePipesMouths:
         down = along[along > 0].min()
         assert -back - 1.5 <= up <= -back + 0.01
         assert ahead - 0.01 <= down <= ahead + 1.5
+
+
+# #634 (owner, D5 and D6): the 2 m pipe under a real road over a stream,
+# where the road leaves room for it; the small pipe everywhere else.
+DEEP_M = 1.0           # cluster A's stream channel (#628)
+
+
+def _embanked(raise_m, half_m):
+    """The plain with a 1 m channel, and the road on a bank ``raise_m`` over
+    the plain within ``half_m`` of its centre line, over the channel too."""
+    x, _ = _grid()
+    ground = np.where(_water_mask(), _plain() - DEEP_M, _plain())
+    return np.where(np.abs(x - X) <= half_m, _plain() + raise_m, ground)
+
+
+class TestTheSize:
+    def _place(self, transformer, raise_m, **change):
+        from services.culverts import stream_chain_ends
+
+        (c,) = _crossings(transformer, _water(transformer))
+        c = dict(c, **change)
+        heights = TerrainHeights(_embanked(raise_m, c["road_half_m"]), CELL)
+        pipes, counts = place_stream_culverts([c], heights)
+        return c, heights, pipes, counts, stream_chain_ends(c)
+
+    @staticmethod
+    def _large_ends(pipe):
+        from config.roads import ROAD_CULVERT_LARGE_CENTRE_X_M, ROAD_CULVERT_LARGE_LENGTH_M
+
+        ax, az = local_to_world(1.0, 0.0, pipe["yaw"])
+        cx = pipe["x"] + ax * ROAD_CULVERT_LARGE_CENTRE_X_M
+        cz = pipe["z"] + az * ROAD_CULVERT_LARGE_CENTRE_X_M
+        half = ROAD_CULVERT_LARGE_LENGTH_M / 2.0
+        return (cx - ax * half, cz - az * half), (cx + ax * half, cz + az * half)
+
+    def test_a_real_road_on_a_bank_gets_the_large_pipe(self, transformer):
+        from config.roads import (
+            ROAD_CULVERT_LARGE_COVER_M,
+            ROAD_CULVERT_LARGE_DIAMETER_M,
+            ROAD_CULVERT_LARGE_MAX_SINK_M,
+            ROAD_CULVERT_LARGE_PITCH_M,
+            ROAD_CULVERT_LARGE_SINK_M,
+        )
+
+        c, heights, pipes, counts, (back, ahead, _n, _far) = self._place(transformer, 1.0)
+        assert counts["large_chains"] == 1 and counts["large_no_room"] == 0
+        assert pipes and all(p.get("size") == "large" for p in pipes)
+        assert counts["large_pipes"] == len(pipes)
+        # From one end stream_chain_ends gives to the other (the water's ends).
+        xs = sorted(x for p in pipes for (x, _z) in self._large_ends(p))
+        assert X - xs[0] == pytest.approx(back, abs=0.01)
+        assert xs[-1] - X == pytest.approx(ahead, abs=0.01)
+        # No gap: the pieces overlap at least as their sockets do.
+        centres = sorted(p["x"] for p in pipes)
+        assert max(b - a for a, b in zip(centres, centres[1:])) <= ROAD_CULVERT_LARGE_PITCH_M + 1e-6
+        # In the bed at the mouths, never deeper than the deepest sink (the
+        # plain falls to the east: from one mouth's bed to the other's).
+        bed = heights.at(np.array([X - back, X + ahead]), np.array([Z, Z]))
+        for p in pipes:
+            assert float(bed.min()) - ROAD_CULVERT_LARGE_MAX_SINK_M - 1e-6 <= p["y"]
+            assert p["y"] <= float(bed.max()) - ROAD_CULVERT_LARGE_SINK_M + 1e-6
+        # And under the road's surface, with the cover over it.
+        road = float(heights.at(np.array([X]), np.array([Z]))[0])
+        assert max(p["y"] for p in pipes) + ROAD_CULVERT_LARGE_DIAMETER_M + ROAD_CULVERT_LARGE_COVER_M <= road + 1e-6
+
+    def test_a_lower_bank_sinks_it_deeper(self, transformer):
+        """Where the road over it leaves less room, the pipe goes deeper into
+        the bed (down to ROAD_CULVERT_LARGE_MAX_SINK_M) to keep its cover."""
+        *_, high, high_counts, _ = self._place(transformer, 1.0)
+        *_, low, counts, _ = self._place(transformer, 0.7)
+        assert counts["large_chains"] == high_counts["large_chains"] == 1
+        assert max(p["y"] for p in low) < max(p["y"] for p in high) - 0.05
+
+    def test_a_road_at_the_banks_level_gets_the_small_pipe(self, transformer):
+        """D6: no room for the 2 m pipe and its cover without drowning its
+        mouth; the small one, and the crossing counted."""
+        _c, _h, pipes, counts, (_b, _a, n, _f) = self._place(transformer, 0.0)
+        assert counts["large_no_room"] == 1 and counts["large_chains"] == 0
+        assert len(pipes) == n and not any(p.get("size") for p in pipes)
+
+    @pytest.mark.parametrize("change", [
+        {"water_type": "ditch"}, {"water_type": "drain"},
+        {"highway": "track"}, {"highway": "service"}, {"highway": "cycleway"},
+        {"covered": True},
+    ])
+    def test_the_small_pipe_elsewhere(self, transformer, change):
+        _c, _h, pipes, counts, _ = self._place(transformer, 1.0, **change)
+        assert pipes and not any(p.get("size") for p in pipes)
+        assert counts["large_chains"] == counts["large_no_room"] == 0
+
+    def test_it_is_written_as_the_large_prefab(self, transformer):
+        from config.roads import (
+            ROAD_CULVERT_LARGE_PREFAB,
+            ROAD_CULVERT_LARGE_PREFAB_CLASS,
+            ROAD_CULVERT_LARGE_PREFAB_GUID,
+        )
+
+        (c,) = _crossings(transformer, _water(transformer))
+        gen = TestTheLayer()._generator(
+            transformer, _embanked(1.0, c["road_half_m"]), crossings=[c],
+        )
+        lines = gen._generate_culverts()
+        head = (f'{ROAD_CULVERT_LARGE_PREFAB_CLASS} : '
+                f'"{{{ROAD_CULVERT_LARGE_PREFAB_GUID}}}{ROAD_CULVERT_LARGE_PREFAB}"')
+        assert lines and all(line.startswith(head) for line in lines)
+        summary = gen.culvert_summary()
+        assert summary["large_pipes"] == summary["pipes"] == len(lines)
+
+
+class TestTheChainFollowsTheStream:
+    """#627: the chain lay along the stream's direction at the crossing, so
+    past a bend it ran off the stream into the bank."""
+
+    BEND_DEG = 35.0
+
+    def _bent(self, transformer):
+        """A stream east-west through (X, Z) that bends north 4 m east of the road."""
+        a = math.radians(self.BEND_DEG)
+        pts = [(X + t, Z) for t in range(-200, 5, 4)]
+        pts += [(X + 4.0 + math.cos(a) * t, Z + math.sin(a) * t) for t in range(4, 200, 4)]
+        coords = [list(transformer.local_to_wgs84(x, z)) for x, z in pts]
+        return {"type": "Feature", "geometry": {"type": "LineString", "coordinates": coords},
+                "properties": {"water_type": "stream"}}, pts
+
+    def _off(self, pipes, pts):
+        from shapely.geometry import LineString, Point
+
+        line = LineString(pts)
+        out = []
+        for p in pipes:
+            a, b, _ = TestThePipes._ends(p)
+            for x, z in (a, b, ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)):
+                out.append(line.distance(Point(x, z)))
+        return max(out)
+
+    def test_the_record_carries_the_streams_line(self, transformer):
+        water, _ = self._bent(transformer)
+        (c,) = _crossings(transformer, water)
+        assert len(c["water_line"]) > 2
+        assert c["water_line"][0][0] < X - 30.0 and c["water_line"][-1][1] > Z + 10.0
+        s, pts = _cum(c["water_line"])
+        x = np.interp(c["water_at_m"], s, pts[:, 0])
+        z = np.interp(c["water_at_m"], s, pts[:, 1])
+        assert (x, z) == pytest.approx((X, Z), abs=0.05)
+
+    def test_every_pipe_lies_on_the_stream(self, transformer):
+        water, pts = self._bent(transformer)
+        (c,) = _crossings(transformer, water)
+        heights = TerrainHeights(_plain(), CELL)
+        pipes, _ = place_stream_culverts([c], heights)
+        assert self._off(pipes, pts) < 0.5
+        # Presence: the chain straight on would leave it.
+        straight, _ = place_stream_culverts([dict(c, water_line=None)], heights)
+        assert self._off(straight, pts) > 1.5
+
+
+def _cum(line):
+    """Arc length along ``line`` at each of its points, and the points."""
+    pts = np.asarray(line, dtype=np.float64)
+    s = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(pts, axis=0).T))])
+    return s, pts
