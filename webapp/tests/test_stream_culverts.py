@@ -1383,6 +1383,26 @@ class TestTheStreamNarrowsToALargeMouth:
         assert [p["x"] for p in now] == pytest.approx([p["x"] for p in was], abs=0.01)
         assert [p["y"] for p in now] == pytest.approx([p["y"] for p in was], abs=0.05)
 
+    def test_ground_far_below_the_water_is_not_the_streams(self, transformer):
+        """A hillside falling away beside the mouth, or another cut, lies
+        deeper under the water's level than any bed: left as it is."""
+        from services.culverts import narrow_large_mouths
+
+        c, before, ground, _stats = self._narrowed(transformer)
+        back, _ahead = c["large_mouths"]["ends_m"]
+        # Two vertices 4 m beside the line, 2 to 4 m outside the mouth.
+        row = int(round((N - 1) - (Z + 4.0) / CELL))
+        cols = [int((X - back - 2.0) / CELL) - k for k in (0, 1)]
+        # Presence: here the narrowing raises the bank.
+        assert (ground[row, cols] > before[row, cols] + 0.1).all()
+        pit = before.copy()
+        pit[row, cols] -= 3.0
+        held = pit.copy()
+        (again,) = _crossings(transformer, _water(transformer))
+        stats = narrow_large_mouths(held, [again], [self._profile()], SIZE)
+        assert stats["mouths"] == 2
+        assert np.array_equal(held[row, cols], pit[row, cols])
+
     def test_a_wider_mouth_leaves_a_wider_bed(self, transformer, monkeypatch):
         """The rule's own measure."""
         from services import culverts
