@@ -668,7 +668,7 @@ class TestSetupGuideOnTheRoadFlatter:
     def test_said_on_a_map_with_the_bed(self):
         line, paragraph = self._phase({"road_bed": {"roads": 3}})
         assert line == "\n   AdjustHeightMap 0"
-        assert "Every road generator carries `AdjustHeightMap 0`" in paragraph
+        assert "The road generators carry `AdjustHeightMap 0`" in paragraph
         assert "switch Adjust Height Map on for that road" in paragraph
         assert "bridge deck" in paragraph
 

@@ -1329,8 +1329,10 @@ SplineShapeEntity Road_Storgatan_Asphalt {{
         if not self._heightmap_has_road_bed():
             return ""
         return (
-            "Every road generator carries `AdjustHeightMap 0` (the generator's"
-            " **Adjust Height Map**, category Terrain, off). The heightmap in"
+            "The road generators carry `AdjustHeightMap 0` (the generator's"
+            " **Adjust Height Map**, category Terrain, off; only a bridge that"
+            " got no deck keeps its prefab's setting, `adjust_height_map` per"
+            " spline in `import_manifest.json` says which). The heightmap in"
             " this ZIP already has each road's bed in it; with the setting on,"
             " building the roads moved that ground again (measured: up to 17 cm"
             " along a main road where a smaller road joins it, 3 to 5 cm"
