@@ -813,6 +813,9 @@ def extract_all_features(
         # #310: buildings skipped because their prefab would stand inside
         # another's. None when the pass did not run.
         "building_overlaps": buildings["stats"].get("overlaps"),
+        # #622: buildings skipped because their prefab would stand in water.
+        # None when the pass did not run.
+        "buildings_in_water": buildings["stats"].get("in_water"),
         # #397: Swedish buildings from Lantmäteriet Byggnader. None elsewhere.
         "buildings_lm": _lm_building_summary(
             buildings.get("buildings") or [], (osm_data.get("buildings") or {}).get("lm_stats"),

@@ -283,13 +283,20 @@ def _metres(lat0: float):
 def drop_buildings_at_dams(buildings: Optional[dict], dams: Optional[dict]) -> tuple[Optional[dict], list]:
     """``buildings`` (a WGS84 FeatureCollection) without the small ones at a
     dam (owner, #605): footprint at most ``DAM_BUILDING_MAX_AREA_M2`` and
-    within ``DAM_BUILDING_CLEAR_M`` of a dam of ``dams``. Returns the
-    collection (the same object when nothing goes) and the dropped
-    features."""
+    within ``DAM_BUILDING_CLEAR_M`` of a dam of ``dams``; and without the
+    dam's power station (owner, #624): a building of any size whose
+    ``power`` tag is one of ``DAM_POWER_BUILDING_VALUES``, within
+    ``DAM_POWER_BUILDING_CLEAR_M`` of a dam. Returns the collection (the
+    same object when nothing goes) and the dropped features."""
     from shapely.geometry import shape
     from shapely.ops import transform, unary_union
 
-    from config.dams import DAM_BUILDING_CLEAR_M, DAM_BUILDING_MAX_AREA_M2
+    from config.dams import (
+        DAM_BUILDING_CLEAR_M,
+        DAM_BUILDING_MAX_AREA_M2,
+        DAM_POWER_BUILDING_CLEAR_M,
+        DAM_POWER_BUILDING_VALUES,
+    )
 
     features = (buildings or {}).get("features") or []
     dam_geoms = []
@@ -304,6 +311,7 @@ def drop_buildings_at_dams(buildings: Optional[dict], dams: Optional[dict]) -> t
     to_m = _metres(lat0)
     dam_m = unary_union([transform(to_m, g) for g in dam_geoms])
     near = dam_m.buffer(DAM_BUILDING_CLEAR_M)
+    near_power = dam_m.buffer(DAM_POWER_BUILDING_CLEAR_M)
     keep, dropped = [], []
     for feature in features:
         try:
@@ -311,11 +319,14 @@ def drop_buildings_at_dams(buildings: Optional[dict], dams: Optional[dict]) -> t
         except Exception:  # noqa: BLE001 - not ours to judge
             keep.append(feature)
             continue
+        power = str((feature.get("properties") or {}).get("power") or "")
         if footprint.area <= DAM_BUILDING_MAX_AREA_M2 and footprint.intersects(near):
+            dropped.append(feature)
+        elif power in DAM_POWER_BUILDING_VALUES and footprint.intersects(near_power):
             dropped.append(feature)
         else:
             keep.append(feature)
     if not dropped:
         return buildings, []
-    logger.info(f"Dams: {len(dropped)} small building(s) at a dam left out")
+    logger.info(f"Dams: {len(dropped)} building(s) at a dam left out (huts and power stations)")
     return {**buildings, "features": keep}, dropped

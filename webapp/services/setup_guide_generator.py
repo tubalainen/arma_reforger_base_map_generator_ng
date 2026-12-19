@@ -20,7 +20,12 @@ from pathlib import Path
 
 from services.entity_naming import terrain_entity_name
 from config.roads import ROAD_DITCH_DEPTH_M, ROAD_DITCH_DEPTH_RANGE_M
-from config.buildings import building_catalogue, select_building_prefab
+from config.buildings import (
+    BUILDING_STREAM_GAP_MIN_AREA_M2,
+    building_catalogue,
+    select_building_prefab,
+)
+from services.river_water import stream_water_half_width_m as stream_gap_margin_m
 from config.forests import FOREST_GENERATOR_MEASURED, KNOWN_FOREST_PREFABS
 from config.forest_trees import (
     FOREST_RECIPES,
@@ -2676,7 +2681,11 @@ smaller than the heightmap's cells) stays an outline: the water would float
 above the shore. `import_manifest.json` counts both under `lakes`.
 
 > Keep the spline flat. The water surface follows the spline's height, and
-> the bed below it is already carved into the heightmap.
+> the bed below it is already carved into the heightmap. The spline is the
+> water's edge: it lies one terrain cell and a metre outside the mapped
+> shoreline, where the carved bank is, and every bit of ground inside it that
+> is lower than the level is under water. Pull a point outward only where you
+> want the water to reach.
 
 **Rivers, streams and canals (open splines)**: every stretch where the
 heightmap's carved channel holds water is one open `SplineShapeEntity`,
@@ -2703,7 +2712,10 @@ all of this under `rivers` (`across_areas`, `area_km`, `area_max_width_m`). Wher
 ground bars a stream higher than its channel is cut (an old mill dam or a
 causeway that no map data knows), the water stops in front of it and starts
 again behind it; `rivers.barriers` lists each such place (local x, z and the
-height of the rise), so you can open a gap there by hand.
+height of the rise), so you can open a gap there by hand. A stream drawn
+through a large building (a footprint of {BUILDING_STREAM_GAP_MIN_AREA_M2:.0f} m² or more) is not cut and has
+no water under the building and {stream_gap_margin_m(float(self.hm.get('grid_cell_size_m', 2.0))):.0f} m round it (`dry_km.building`): the
+building stays, and the stream ends on each side of it.
 
 > Keep each river spline where it is. Its points follow the carved channel
 > and its height is the water level the channel was cut below. Moving a
@@ -2798,7 +2810,7 @@ methodology and the per-entry provenance count.
 Buildings whose centroid would have fallen on top of an asphalt road have
 been dropped automatically (so traffic/pathing isn't broken — known as the
 "L12 de-conflict" step).
-{self._terrace_rows_note()}{self._building_overlaps_note()}
+{self._terrace_rows_note()}{self._building_overlaps_note()}{self._buildings_in_water_note()}
 
 **To swap a variant** (e.g. use a wooden house instead of `House_Village_E_1I01`
 for `Building_House`): edit `webapp/config/buildings.py` and change **both**
@@ -2896,6 +2908,29 @@ prefabs would share more than {share:.0%} of the smaller one, the building
 with a real `building=*` type or a name was kept, then the one with the
 larger OSM footprint; the kept ones are placed exactly as before. Drag in a
 prefab by hand where you want a gap filled.
+"""
+
+    def _buildings_in_water_note(self) -> str:
+        """How many buildings were skipped for standing in water (#622)."""
+        wet = self.features.get("buildings_in_water") or {}
+        dropped = wet.get("dropped") or 0
+        if not dropped:
+            return ""
+        share = wet.get("max_share") or 0.0
+        readmitted = wet.get("readmitted") or 0
+        back = (
+            f"{readmitted} building(s) that had been skipped for standing inside one "
+            "of them are placed after all. " if readmitted else ""
+        )
+        return f"""
+**{dropped} building(s) were skipped because their prefab would have stood in
+water.** A catalogue prefab is often wider than the footprint it stands for,
+and the water reaches a little past the mapped shoreline, so a shed or a
+boathouse on the bank ended up in the lake or across the stream. Where more
+than {share:.0%} of a placed prefab would stand on ground below the water of a
+lake, a river or a stream, the building is left out, with its yard, garden
+and fence; a building at the water's edge on dry ground stays. {back}Drag in a
+prefab by hand where you want one at the water.
 """
 
     def _road_signs_note(self) -> str:

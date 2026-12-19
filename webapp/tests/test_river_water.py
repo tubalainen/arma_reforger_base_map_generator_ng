@@ -19,11 +19,12 @@ WEBAPP_DIR = Path(__file__).parent.parent
 if str(WEBAPP_DIR) not in sys.path:
     sys.path.insert(0, str(WEBAPP_DIR))
 
+from config.lakes import lake_ring_buffer_m  # noqa: E402
 from config.rivers import (  # noqa: E402
+    RIVER_GAP_FILL_M,
     RIVER_GENERATOR_PATH,
     RIVER_MIN_STRETCH_M,
     RIVER_PREFAB_GUIDS,
-    RIVER_STANDING_WATER_CLEAR_M,
     STREAM_END_WIDTH_M,
     STREAM_MAX_HALF_WIDTH_M,
     STREAM_SOURCE_TAPER_M,
@@ -189,7 +190,7 @@ class TestPlan:
         assert stats["dry_km"]["standing_water"] > 0
         for st in stretches:
             for _x, _y, z in st.points:
-                assert z < lake_south_z - RIVER_STANDING_WATER_CLEAR_M + CELL
+                assert z < lake_south_z - lake_ring_buffer_m(CELL) + CELL
 
     def test_a_flat_river_area_takes_the_water(self):
         carved, profiles = _carve(_fc(STREAM_UP))
@@ -1020,12 +1021,15 @@ class TestAStreamIntoAFlatRiverArea:
         assert 96.0 <= low <= 100.0 + CELL + 1.0
         assert plan["dry_km"]["standing_water"] > 0.05
 
-    def test_a_lake_keeps_its_five_metres(self):
+    def test_a_lake_keeps_its_rings_reach(self):
+        """#622: the stream's water ends where the lake's ring does (a cell
+        and LAKE_RING_BUFFER_M out), not 5 m off: the ring was 5 m and the
+        clearance a second 5.0 beside it."""
         carved, profiles = _carve(_fc(STREAM_UP))
         lake = _area_level((70, 121, 60, 101, 20.0), shape=(H, W))
         stretches, _ = plan_river_water(profiles, carved, SIZE, lake_level=lake)
         low = min(p[2] for st in stretches for p in st.points)
-        assert low >= 100.0 + RIVER_STANDING_WATER_CLEAR_M - CELL
+        assert 100.0 + lake_ring_buffer_m(CELL) - CELL <= low < 100.0 + 5.0
 
 
 class TestTheWetBedIsGravel:
@@ -1304,6 +1308,37 @@ class TestAStreamIsAsWideAsItsChannel:
         assert low in (0, len(st.points) - 1)
         assert st.widths[low] > 4.0
         assert stats["tapered_ends"] == 1                    # the source only
+
+    @pytest.mark.parametrize("bad_rows, reaches", [((89,), True), (range(83, 90), False)])
+    def test_a_short_dry_gap_before_a_lake_is_closed(self, bad_rows, reaches):
+        """#622 (picture of a river mouth): the last metres before a lake's
+        reach were dry for a soft reason (there: no bank where the river
+        area opens onto the lake), and the 3 m ring no longer covered them:
+        a strip of bare bed between the two waters. A gap no longer than
+        RIVER_GAP_FILL_M between the line's water and standing water is
+        filled, as one between two stretches is."""
+        carved, profiles = _carve(_fc(STREAM_UP))
+        rows = np.arange(H)[:, None] + np.zeros((1, W), dtype=int)
+        lake = np.where((H - 1 - rows) * CELL < 60.0, 1.0, np.nan)   # the south of the map
+        (clean,), _ = plan_river_water(profiles, carved, SIZE, lake_level=lake)
+        reach_z = min(p[2] for p in clean.points)
+        assert 60.0 < reach_z < 60.0 + lake_ring_buffer_m(CELL) + CELL   # presence
+
+        # The bed filled in across the channel: too shallow to hold water.
+        filled = carved.copy()
+        for r in bad_rows:
+            filled[r, 76:86] = _slope()[r, 76:86] + 1.0
+        stretches, stats = plan_river_water(profiles, filled, SIZE, lake_level=lake)
+        (st,) = stretches
+        end_z = min(p[2] for p in st.points)
+        north_of_fill = (H - 1 - min(bad_rows)) * CELL
+        if reaches:
+            assert end_z == pytest.approx(reach_z)
+        else:
+            # Guard: a gap longer than the fill stays dry.
+            assert len(bad_rows) * CELL > RIVER_GAP_FILL_M
+            assert end_z > north_of_fill - CELL
+        assert stats["dry_km"]["standing_water"] > 0.03
 
     def test_a_tight_loop_is_narrowed_before_it_is_cut(self):
         from services.river_water import _unfold_indices

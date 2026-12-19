@@ -122,7 +122,8 @@ from config.forest_trees import (
 )
 from config.lakes import (
     LAKE_LEVEL_MAX_SAMPLES,
-    LAKE_RING_BUFFER_M,
+    LAKE_RING_CLOSE_M,
+    lake_ring_buffer_m,
     validate_lake_prefab,
 )
 from services.closed_spline import untangle_closed_ring
@@ -3702,9 +3703,13 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
             empty_message="// No standing-water polygons found in this area.\n",
             child_prefab_fn=_lake_child,
             naming_kind="Lake",
-            # #160: give the Lake Generator margin instead of hugging the OSM
-            # shoreline exactly.
-            ring_buffer_m=LAKE_RING_BUFFER_M,
+            # #622: a cell and a metre out of the source shoreline, where
+            # the carved shore is (it was 5 m, #160, and flooded the low
+            # ground beside the lake).
+            ring_buffer_m=lake_ring_buffer_m(self.cell_size),
+            # A thin tongue of land between two stretches of the ring is
+            # under it (the 3 m ring left a spit as a hole in the sheet).
+            ring_close_m=LAKE_RING_CLOSE_M,
         )
         area_body = self._generate_river_area_lakes()
         river_body = ""
@@ -6546,6 +6551,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
         child_prefab_fn=None,
         naming_kind: Optional[str] = None,
         ring_buffer_m: float = 0.0,
+        ring_close_m: float = 0.0,
     ) -> str:
         """
         Convert GeoJSON polygon features into closed SplineShapeEntity blocks.
@@ -6622,6 +6628,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
                     naming_kind=naming_kind,
                     feature_properties=feature_props,
                     ring_buffer_m=ring_buffer_m,
+                    ring_close_m=ring_close_m,
                     holes=holes,
                 )
                 if not pieces:
@@ -7026,6 +7033,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
         naming_kind: Optional[str] = None,
         feature_properties: Optional[dict] = None,
         ring_buffer_m: float = 0.0,
+        ring_close_m: float = 0.0,
         holes: Optional[list] = None,
         outcome: Optional[dict] = None,
     ) -> list[str]:
@@ -7080,7 +7088,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
         )
 
         if ring_buffer_m:
-            local_points = self._buffer_local_ring(local_points, ring_buffer_m)
+            local_points = self._buffer_local_ring(
+                local_points, ring_buffer_m, ring_close_m,
+            )
             if len(local_points) < 3:
                 return []
 
@@ -7238,7 +7248,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
 
     @staticmethod
     def _buffer_local_ring(
-        local_points: list[dict], buffer_m: float
+        local_points: list[dict], buffer_m: float, close_m: float = 0.0,
     ) -> list[dict]:
         """
         Dilate a projected ring outward by *buffer_m* metres in the XZ plane
@@ -7253,6 +7263,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
 
         A buffer that fails or degenerates returns the input unchanged — the
         margin is a nicety, never a reason to lose the lake.
+
+        ``close_m`` (#622): a tongue of land less than twice that wide
+        between two stretches of the grown ring is inside it
+        (``building_water.grown_ring``).
         """
         if buffer_m <= 0 or len(local_points) < 3:
             return local_points
@@ -7264,7 +7278,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
             poly = Polygon([(p["x"], p["z"]) for p in local_points])
             if not poly.is_valid:
                 poly = poly.buffer(0)
-            grown = poly.buffer(buffer_m, join_style=2)  # mitre — keeps shape
+            from services.building_water import grown_ring
+            grown = grown_ring(poly, buffer_m, close_m)  # mitre — keeps shape
             if grown.is_empty:
                 return local_points
             # A buffer can merge a ring into a MultiPolygon-free single shape;

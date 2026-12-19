@@ -478,6 +478,81 @@ class TestLakeRingBuffer:
         ]
         assert xs, "no spline points emitted"
 
+    def test_the_ring_is_a_cell_and_a_metre_out(self, generator_factory):
+        """#622: the ring is the water's edge (the Lake Generator fills
+        everything inside it below the level). It lies one terrain cell and
+        LAKE_RING_BUFFER_M outside the source shoreline, where the carved
+        shore is; at 5 m it flooded the low ground beside the lake."""
+        from config.lakes import LAKE_RING_BUFFER_M, lake_ring_buffer_m
+
+        ring = [[1.0, 1.0], [1.1, 1.0], [1.1, 1.1], [1.0, 1.1], [1.0, 1.0]]
+        water = {
+            "type": "FeatureCollection",
+            "features": [_polygon_feature([ring], water_type="lake", name="Testsjon")],
+        }
+        gen = generator_factory(water_features=water)
+        out = gen._generate_water_layer()
+        origin = next(
+            [float(v) for v in line.split()[1:4]]
+            for line in out.splitlines() if line.startswith(" coords")
+        )
+        xs = [
+            origin[0] + float(line.split()[1])
+            for line in out.splitlines() if line.strip().startswith("Position")
+        ]
+        zs = [
+            origin[2] + float(line.split()[3])
+            for line in out.splitlines() if line.strip().startswith("Position")
+        ]
+        reach = lake_ring_buffer_m(gen.cell_size)
+        assert LAKE_RING_BUFFER_M == 1.0 and reach == pytest.approx(1.0 + gen.cell_size)
+        assert min(xs) == pytest.approx(1000.0 - reach, abs=0.05)
+        assert max(xs) == pytest.approx(1100.0 + reach, abs=0.05)
+        assert min(zs) == pytest.approx(1000.0 - reach, abs=0.05)
+        assert max(zs) == pytest.approx(1100.0 + reach, abs=0.05)
+
+
+    @pytest.mark.parametrize("over, closed", [(-1.0, True), (1.0, False)])
+    def test_a_thin_tongue_of_land_is_under_the_lakes_ring(self, generator_factory, over, closed):
+        """#622: a spit of land stood as a sliver between the rings on its
+        two sides, below the level: a hole in the sheet. A tongue narrower
+        than two rings and twice LAKE_RING_CLOSE_M is inside the ring."""
+        from shapely.geometry import Point, Polygon
+
+        from config.lakes import LAKE_RING_CLOSE_M, lake_ring_buffer_m
+
+        def layer_ring(width):
+            a, b = 1.05 - width / 2000.0, 1.05 + width / 2000.0
+            ring = [
+                [1.0, 1.0], [1.1, 1.0], [1.1, 1.1], [b, 1.1], [b, 1.04], [a, 1.04],
+                [a, 1.1], [1.0, 1.1], [1.0, 1.0],
+            ]
+            water = {
+                "type": "FeatureCollection",
+                "features": [_polygon_feature([ring], water_type="lake", name="Testsjon")],
+            }
+            gen = generator_factory(water_features=water)
+            out = gen._generate_water_layer()
+            assert out.count("SplineShapeEntity") == 1
+            origin = next(
+                [float(v) for v in line.split()[1:4]]
+                for line in out.splitlines() if line.startswith(" coords")
+            )
+            points = [
+                (origin[0] + float(line.split()[1]), origin[2] + float(line.split()[3]))
+                for line in out.splitlines() if line.strip().startswith("Position")
+            ]
+            return Polygon(points), gen.cell_size
+
+        _, cell = layer_ring(40.0)
+        widest = 2.0 * (lake_ring_buffer_m(cell) + LAKE_RING_CLOSE_M)
+        ring, _ = layer_ring(widest + over)
+        on_tongue = Point(1050.0, 1070.0)
+        assert LAKE_RING_CLOSE_M > 0
+        assert ring.contains(on_tongue) == closed
+        # Guard: the lake itself is inside either way.
+        assert ring.contains(Point(1020.0, 1020.0))
+
 
 class TestLakeBathymetryConfig:
     """The shore slope — not the depth ceiling — is what made small lakes
