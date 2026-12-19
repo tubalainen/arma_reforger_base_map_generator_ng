@@ -97,10 +97,14 @@ def _osm(transformer):
     return {"type": "FeatureCollection", "features": [
         way(1, 150.0, "residential", surface="asphalt", width="5"),     # 5 m
         way(2, 300.0, "service", surface="asphalt"),                    # 3.5 m
-        way(3, 450.0, "cycleway", surface="asphalt", width="2"),        # 3.5 m, floor
+        # #637: a cycleway is 3 m whatever its width tag says.
+        way(3, 450.0, "cycleway", surface="asphalt", width="2"),        # 3 m
         way(4, 600.0, "primary", surface="asphalt", width="14"),        # 12 m prefab
-        # #465: a rough track is still a trail.
-        way(5, 750.0, "track", surface="gravel", tracktype="grade5"),   # trail, no override
+        # #637: a rough track is a tractor road, the forest road at 3 m.
+        way(5, 750.0, "track", surface="gravel", tracktype="grade5"),   # 3 m
+        way(6, 850.0, "bridleway"),                                     # trail, no override
+        # #637: an unpaved footway is the dirt trail WIDENED to 2.5 m.
+        way(7, 950.0, "footway", surface="compacted"),                  # 2.5 m
     ]}
 
 
@@ -138,11 +142,11 @@ class TestOneWidthEverywhere:
 
     def test_the_layer_writes_roadwidth_on_the_narrow_roads(self, built):
         _, _, gen, layer = built
-        # Presence first: three of the five roads carry the line.
+        # Presence first: five of the seven roads carry the line.
         widths = sorted(float(w) for w in re.findall(r"^   RoadWidth (\S+)$", layer, re.M))
-        assert widths == [3.5, 3.5, 5.0]
+        assert widths == [2.5, 3.0, 3.0, 3.5, 5.0]
         blocks = _generator_blocks(layer)
-        assert len(blocks) == 5
+        assert len(blocks) == 7
         # In the form Workbench saved: after the generator's coords and its
         # AdjustHeightMap (#632), the order it saves them in.
         for block in blocks.values():
@@ -169,8 +173,9 @@ class TestOneWidthEverywhere:
             spline = by_prefab[prefab]
             assert spline["road_width_m"] is None
             assert "RoadWidth" not in blocks[spline["entity"]]
-        trail = [s for s in gen.road_splines if s["prefab"].startswith("RG_Trail")]
+        trail = [s for s in gen.road_splines if s["osm_id"] == 6]
         assert trail and all(s["road_width_m"] is None for s in trail)
+        assert all(s["prefab"] == "RG_TrailDirt_01" for s in trail)
 
     def test_layer_manifest_bed_and_paint_agree(self, built):
         network, roads, gen, layer = built
@@ -178,9 +183,15 @@ class TestOneWidthEverywhere:
             f["properties"]["osm_id"]: feature_built_width_m(f)
             for f in network["features"]
         }
-        assert sorted(bed.values()) == [1.75, 3.5, 3.5, 5.0, 12.0]
+        assert sorted(bed.values()) == [1.75, 2.5, 3.0, 3.0, 3.5, 5.0, 12.0]
         blocks = _generator_blocks(layer)
-        assert len(gen.road_splines) == 5
+        assert len(gen.road_splines) == 7
+        by_id = {s["osm_id"]: s for s in gen.road_splines}
+        # #637: the dirt trail built wider than its own 1.75 m, the forest
+        # road narrower than its 4.5 m, asphalt under the old 3.5 m floor.
+        assert (by_id[7]["prefab"], by_id[7]["road_width_m"]) == ("RG_TrailDirt_01", 2.5)
+        assert (by_id[5]["prefab"], by_id[5]["road_width_m"]) == ("RG_Road_Forest_01", 3.0)
+        assert (by_id[3]["prefab"], by_id[3]["road_width_m"]) == ("RG_Road_Asphalt_E_01_Narrow", 3.0)
         for spline in gen.road_splines:
             # The manifest's width is the bed's and the paint's.
             assert spline["built_width_m"] == bed[spline["osm_id"]], spline
@@ -192,7 +203,7 @@ class TestOneWidthEverywhere:
                 # ...and what the layer tells the generator to build.
                 assert float(written.group(1)) == spline["road_width_m"]
                 assert spline["road_width_m"] == spline["built_width_m"]
-                assert spline["road_width_m"] < road_built_width_m(spline["prefab"])
+                assert spline["road_width_m"] != road_built_width_m(spline["prefab"])
 
     def test_signs_read_the_same_widths(self, built):
         """#323: a sign stands off the road as built, looked up by OSM way."""
@@ -260,14 +271,19 @@ class TestSidewalks:
         assert network["sidewalk_stats"] == {
             "kept_in_built_up": 3, "dropped_outside_built_up": 1,
         }
-        # At its own width: a paved 4 m sidewalk is a 4 m asphalt road...
-        assert kept[1]["properties"][ROAD_WIDTH_PROP] == 4.0
-        assert feature_built_width_m(kept[1]) == 4.0
+        # #637: at a footway's width, whatever its width tag says: a paved
+        # sidewalk is 2.5 m of asphalt...
+        assert kept[1]["properties"][ROAD_WIDTH_PROP] == 2.5
+        assert feature_built_width_m(kept[1]) == 2.5
         roads = {r["osm_id"]: r for r in process_roads(network, "SE")["roads"]}
         assert roads[1]["enfusion_prefab"] == "RG_Road_Asphalt_E_01_Narrow"
-        assert roads[1]["built_width_m"] == 4.0
-        # ...and an untagged one the dirt trail every footway is.
-        assert roads[2]["enfusion_prefab"] == "RG_TrailDirt_01"
+        assert roads[1]["built_width_m"] == 2.5
+        # ...and so is an untagged one in town (in land use, or by a house);
+        # outside one an untagged footway is the stone-dust strip.
+        assert roads[2]["enfusion_prefab"] == "RG_Road_Asphalt_E_01_Narrow"
+        assert roads[5]["enfusion_prefab"] == "RG_Road_Asphalt_E_01_Narrow"
+        assert roads[4]["enfusion_prefab"] == "RG_TrailDirt_01"
+        assert roads[4]["built_width_m"] == 2.5
         assert 3 not in roads
 
     def test_no_built_up_area_means_no_sidewalk(self, transformer):

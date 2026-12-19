@@ -54,6 +54,8 @@ from config.street_lights import (
     FARM_SECOND_LIGHT_BUILDINGS,
     FARM_SECOND_LIGHT_GAP_M,
     LAMP_BY_CLASS,
+    LAMP_PATH_SHARE_ROAD_M,
+    LAMP_SHARING_CLASSES,
     LAMP_EDGE_OFFSET_M,
     LAMP_JUNCTION_CLEAR_M,
     LAMP_MIN_GAP_M,
@@ -134,6 +136,7 @@ def _yaw_towards(dx: float, dz: float) -> float:
 
 def _empty_stats() -> dict:
     return {
+        "paths_sharing_road_lamps": 0, "shared_m": 0.0,
         "roads_lit": 0, "lit_m": 0.0, "lit_by_tag": 0, "lit_by_houses": 0,
         "lit_by_land_use": 0, "street_lamps": 0, "street_skipped": 0,
         "by_prefab": {}, "farms": 0, "farms_lit": 0, "farms_no_driveway": 0,
@@ -265,6 +268,45 @@ def _lit_stretches(road: LightRoad, dwellings, dwelling_tree, residential) -> tu
     return out, reason, {}
 
 
+def _not_shared(road: LightRoad, stretches: list, lit_roads: list, min_m: float) -> tuple[list, float]:
+    """The lit stretches of a path that no lit road runs beside (#637), and
+    the metres left to the road's lamps. ``lit_roads``: the lit stretches of
+    the roads lit before it, as lines. A piece left shorter than ``min_m``
+    is dropped."""
+    import shapely
+
+    if not lit_roads or not stretches:
+        return stretches, 0.0
+    tree = shapely.STRtree(lit_roads)
+    out, shared = [], 0.0
+    for s0, s1, side in stretches:
+        n = max(2, int(math.ceil((s1 - s0) / LIT_STATION_STEP_M)) + 1)
+        stations = [s0 + (s1 - s0) * k / (n - 1) for k in range(n)]
+        own = [
+            len(tree.query(road.line.interpolate(s), predicate="dwithin",
+                           distance=LAMP_PATH_SHARE_ROAD_M)) == 0
+            for s in stations
+        ]
+        if all(own):
+            out.append((s0, s1, side))
+            continue
+        k = 0
+        kept = 0.0
+        while k < n:
+            if not own[k]:
+                k += 1
+                continue
+            j = k
+            while j + 1 < n and own[j + 1]:
+                j += 1
+            if stations[j] - stations[k] >= min_m:
+                out.append((stations[k], stations[j], side))
+                kept += stations[j] - stations[k]
+            k = j + 1
+        shared += (s1 - s0) - kept
+    return out, shared
+
+
 def _side_of_houses(road: LightRoad, dwellings, dwelling_tree, s0: float, s1: float) -> int:
     """+1 (left of the way's direction) or -1: the side with more dwellings
     along ``s0..s1``; left when even."""
@@ -324,7 +366,12 @@ def plan_street_lights(roads: Sequence[LightRoad], buildings: Sequence[LightBuil
         residential = shapely.union_all(res)
         shapely.prepare(residential)
     lamps: list[Lamp] = []
-    for road in sorted(ground.roads, key=_road_rank):
+    # The lit stretches of the roads, for the paths beside them (#637): the
+    # roads are lit first, the paths after them.
+    from shapely.ops import substring
+
+    lit_roads: list = []
+    for road in sorted(ground.roads, key=lambda r: (r.highway in LAMP_SHARING_CLASSES, _road_rank(r))):
         if road.tunnel or road.lit == "no" or road.highway.endswith("_link"):
             continue
         prefab = LAMP_BY_CLASS.get(road.highway)
@@ -335,6 +382,13 @@ def plan_street_lights(roads: Sequence[LightRoad], buildings: Sequence[LightBuil
         except Exception:  # noqa: BLE001 - one road must not cost the rest
             logger.warning("Could not light road %s", road.osm_id, exc_info=True)
             continue
+        if road.highway in LAMP_SHARING_CLASSES:
+            stretches, shared = _not_shared(road, stretches, lit_roads, prefab.spacing_m)
+            if shared > 0.0:
+                stats["paths_sharing_road_lamps"] = stats.get("paths_sharing_road_lamps", 0) + 1
+                stats["shared_m"] = round(stats.get("shared_m", 0.0) + shared, 1)
+        else:
+            lit_roads += [substring(road.line, s0, s1) for s0, s1, _ in stretches]
         if not stretches:
             continue
         stats["roads_lit"] += 1
