@@ -68,12 +68,17 @@ def variation(shape: tuple[int, int], cell_size_m: float) -> np.ndarray:
 
 
 def paint_colour_map(masks: Mapping[str, np.ndarray], default_surface: str,
-                     cell_size_m: float | None = None) -> np.ndarray:
+                     cell_size_m: float | None = None,
+                     overlay: np.ndarray | None = None,
+                     overlay_noise_scale: float = 1.0) -> np.ndarray:
     """RGB uint8: each pixel the surfaces' colours weighted by their masks.
 
     ``masks`` are the uint8 masks a user imports (0-255, the same shape);
     whatever weight they leave below 255 is the default surface's, as Workbench
     fills it. With ``cell_size_m`` the soft procedural variation is applied.
+    ``overlay`` (uint8 RGBA, services.colour_overlay, #630) replaces the
+    surfaces' colour by its alpha, and leaves ``overlay_noise_scale`` of the
+    variation where its alpha is full.
     """
     shape = next(iter(masks.values())).shape if masks else None
     if shape is None:
@@ -89,14 +94,26 @@ def paint_colour_map(masks: Mapping[str, np.ndarray], default_surface: str,
         surface_colour(SURFACE_MATERIAL_MAP[default_surface]), np.float32)
     # Masks overlapping past 255 (should not happen) are normalised, not clipped.
     acc /= np.maximum(total + rest, 1.0)[..., None]
+    alpha = None
+    if overlay is not None:
+        alpha = overlay[..., 3].astype(np.float32) / 255.0
+        acc += alpha[..., None] * (overlay[..., :3].astype(np.float32) - acc)
     if cell_size_m is not None:
-        acc *= variation(shape, cell_size_m)
+        factor = variation(shape, cell_size_m)
+        if alpha is not None:
+            factor = 1.0 + (factor - 1.0) * (
+                1.0 - alpha * (1.0 - overlay_noise_scale))[..., None]
+        acc *= factor
     return np.clip(np.rint(acc), 0, 255).astype(np.uint8)
 
 
 def write_colour_map(masks: Mapping[str, np.ndarray], default_surface: str,
-                     output_dir: Path, cell_size_m: float) -> Path:
+                     output_dir: Path, cell_size_m: float,
+                     overlay: np.ndarray | None = None,
+                     overlay_noise_scale: float = 1.0) -> Path:
     path = Path(output_dir) / COLOUR_MAP_FILE
-    Image.fromarray(paint_colour_map(masks, default_surface, cell_size_m)).save(str(path))
+    Image.fromarray(paint_colour_map(
+        masks, default_surface, cell_size_m, overlay, overlay_noise_scale,
+    )).save(str(path))
     logger.info(f"Wrote {COLOUR_MAP_FILE} from {len(masks)} surface masks")
     return path

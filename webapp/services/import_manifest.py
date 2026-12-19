@@ -279,6 +279,27 @@ def build_import_manifest(
             "paved_m2": paved_mask.get("paved_m2"),
         }
 
+    # --- colours over the surfaces' (#630) -------------------------------
+    # Optional: present only when a place has a colour of its own (a golf
+    # course). An importer that paints the colour map from the surface
+    # layers blends it in (services.colour_overlay states the arithmetic);
+    # colour_map.png has it already.
+    overlay = surf.get("colour_overlay") or {}
+    overlay_block = None
+    if overlay.get("file"):
+        overlay_block = {
+            "file": _in_sourcefiles(overlay["file"]),
+            "dimensions": overlay.get("dimensions"),
+            "row_0": "north",
+            "format": "8-bit RGBA PNG, sRGB, straight alpha",
+            "noise_scale": overlay.get("noise_scale"),
+            "meaning": (
+                "colour = surfaces * (1 - a) + rgb * a, a = alpha / 255; the "
+                "colour map's variation factor f becomes "
+                "1 + (f - 1) * (1 - a * (1 - noise_scale))"
+            ),
+        }
+
     # --- airfield road generators (importer #21) ---------------------------
     # The edge band, edge lines and skid marks are RoadGeneratorEntity
     # splines in airfield.layer, not in roads.layer. An importer that builds
@@ -450,6 +471,7 @@ def build_import_manifest(
         "surfaces": surfaces,
         "satellite": satellite_block,
         "paved": paved_block,
+        "colour_overlay": overlay_block,
         "roads": roads,
         # #589: the road and decal splines the engine is expected to build
         # with "invalid segments" (Workbench's red fans): their curve bends

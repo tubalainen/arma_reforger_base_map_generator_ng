@@ -2649,6 +2649,8 @@ def build_metadata(
             "yards": surface_result.get("yards"),
             "grass_variety": surface_result.get("grass_variety"),
             "crop_stage": surface_result.get("crop_stage"),
+            # #630: colour_overlay.png, the golf courses' colours, or None.
+            "colour_overlay": surface_result.get("colour_overlay"),
         },
         "roads": {
             "total_segments": road_result.get("stats", {}).get("total", 0),
