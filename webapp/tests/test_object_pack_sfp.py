@@ -417,11 +417,11 @@ def test_a_map_without_pack_prefabs_depends_on_the_base_game_alone(tmp_path):
     gproj = Path(files["addon.gproj"]).read_text(encoding="utf-8")
     assert gen.object_pack_dependencies() == []
     assert _dependencies(gproj) == [ARMA_REFORGER_GUID]
-    assert gproj.endswith(
+    assert gproj.startswith(
         'GameProject {\n ID "PackMap"\n GUID "' + gen.project_guid + '"\n'
         ' TITLE "PackMap - Generated Terrain"\n Dependencies {\n'
-        '  "' + ARMA_REFORGER_GUID + '"\n }\n}\n'
-    )
+        '  "' + ARMA_REFORGER_GUID + '"\n }\n Configurations {\n'
+    ) and gproj.endswith("  GameProjectConfig HEADLESS {\n  }\n }\n}")
     assert SFP_OBJECTS.addon_guid not in "".join(
         Path(p).read_text(encoding="utf-8") for p in files.values())
 
