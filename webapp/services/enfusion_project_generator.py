@@ -513,6 +513,11 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
         # #386: bridge roads written with AdjustHeightMap 0.
         self.roads_on_decks_unflattened = 0
         self.roads_near_decks_unflattened = 0
+        # #632: road generators written with AdjustHeightMap 0 (all of them
+        # on a map whose heightmap carries the road bed), and the ones left
+        # with their prefab's setting because the heightmap has no bed there.
+        self.roads_flatter_off = 0
+        self.roads_flatter_kept = 0
         # Pick the AmbientSounds_*.et variant from the detected country list,
         # falling back to the metadata's input.countries if not passed directly.
         if country_codes is None:
@@ -2137,6 +2142,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
                 child_block = ""
                 road_width = None
                 road_built = False
+                flatter_off = False
                 generator = road_generator_child(prefab_name)
                 if generator:
                     cls, guid, path = generator
@@ -2144,9 +2150,25 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
                         road_width = road_width_override_m(
                             prefab_name, road["built_width_m"],
                         )
+                    # #632: the heightmap already carries the road's bed
+                    # (#317), and the flatter the import's rebuild runs moves
+                    # that ground again: measured in Workbench 2026-12-19,
+                    # up to 0.174 m off the package along a main road where
+                    # a side road joins, 0.03-0.05 m from the main road's
+                    # own flatter 144 m from any junction, 0.015 m (the
+                    # tile's quantisation) with it off on every road. So
+                    # every generator carries AdjustHeightMap 0, except
+                    # where the heightmap has no bed and only Workbench
+                    # levels the ground: a map made without the bed, and a
+                    # bridge way with no deck of its own (#386's parts stay
+                    # off there all the same).
+                    flatter_off = unflatten or not (
+                        self._heightmap_without_road_bed()
+                        or (bool(road.get("is_bridge")) and not on_own_deck)
+                    )
                     # Workbench saves a generator's properties in their
                     # declaration order: AdjustHeightMap before RoadWidth.
-                    extra = [" AdjustHeightMap 0"] if unflatten else []
+                    extra = [" AdjustHeightMap 0"] if flatter_off else []
                     if road_width is not None:
                         extra.append(f" RoadWidth {road_width:g}")
                     built_width = road.get("built_width_m")
@@ -2172,6 +2194,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
                     self.generator_children[cls] = (
                         self.generator_children.get(cls, 0) + 1
                     )
+                    if flatter_off:
+                        self.roads_flatter_off += 1
+                    else:
+                        self.roads_flatter_kept += 1
                     if unflatten:
                         self.roads_on_decks_unflattened += 1
                         if not on_own_deck:
@@ -2215,12 +2241,13 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
                     # #323: the RoadWidth written on this spline's generator,
                     # null when the prefab's own width is the one built.
                     "road_width_m": road_width,
-                    # #386: false where the generator's flatter would reach
-                    # under a deck: a bridge way's own road and the roads
-                    # beside a deck. It carries AdjustHeightMap 0 so a
-                    # rebuild in Workbench cannot refill the ground cut
-                    # under the deck; an importer must not switch it back on.
-                    "adjust_height_map": not (unflatten and bool(generator)),
+                    # #632: false on every spline whose generator carries
+                    # AdjustHeightMap 0: the heightmap has the bed, and a
+                    # rebuild must not move it (nor refill the ground cut
+                    # under a deck, #386). An importer must not switch it
+                    # back on. True only where the heightmap has no bed
+                    # (the prefab's own setting), or with no generator.
+                    "adjust_height_map": not (bool(generator) and flatter_off),
                     "expected_paint_surface": paints or None,
                     "point_count": len(local_points),
                     "part": part_idx + 1 if len(chunks) > 1 else None,
@@ -2248,6 +2275,14 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
             )
 
         built = self.generator_children.get(ROAD_GENERATOR_CLASS, 0)
+        if built:
+            logger.info(
+                f"{self.roads_flatter_off} of {built} road generator(s) written "
+                f"with AdjustHeightMap 0: the heightmap carries their bed (#632)"
+                + (f"; {self.roads_flatter_kept} keep their prefab's setting, "
+                   "the heightmap has no bed under them"
+                   if self.roads_flatter_kept else "")
+            )
         logger.info(
             f"Generated {len(entities)} road splines for the roads layer, "
             f"{built} with a {ROAD_GENERATOR_CLASS} child, "
@@ -2274,6 +2309,17 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
         entities.extend(self._generate_culverts())
         entities.extend(self._generate_bridges())
         return header + "\n".join(entities) + "\n"
+
+    def _heightmap_without_road_bed(self) -> bool:
+        """#632: True when the heightmap was made without the road bed:
+        "Flatten terrain along roads" switched off (#324), or the bed step
+        failed (``elevation.road_bed`` written as None). The road generators
+        then keep their prefab's AdjustHeightMap, since only Workbench's
+        flatter levels the ground under those roads."""
+        elev = self.metadata.get("elevation") or {}
+        if elev.get("road_flatten", True) is False:
+            return True
+        return "road_bed" in elev and elev["road_bed"] is None
 
     def _generate_bridges(self) -> list[str]:
         """The concrete spans over each bridge way and the pillars under
