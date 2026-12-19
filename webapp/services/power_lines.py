@@ -1070,6 +1070,38 @@ def _empty_stats() -> dict:
     }
 
 
+def _way_family(props: dict, pts, sups) -> tuple[str, int]:
+    """``family_for`` one way, from the spacing of its mapped supports."""
+    spacing = []
+    last = None
+    for p, s in zip(pts, sups):
+        if s:
+            if last is not None:
+                spacing.append(math.dist(p, last))
+            last = p
+    return family_for(props, _median(spacing))
+
+
+def mapped_corridors(features, transformer, bounds=None) -> list[tuple[list, float, str]]:
+    """The corridors of the mapped lines, before any pole is planned (#636):
+    ``(coords, half_width_m, family key)`` per way, terrain metres. What the
+    surface masks paint as the corridor's floor; they are made before the
+    poles are placed.
+
+    The cut made later (``plan_power``'s corridors) follows these lines but
+    for three cases: a national line whose pole was moved sideways off it
+    (the cut follows the poles there), a piece too short to carry two poles
+    (no cut) and an invented feeder (no mapped line)."""
+    ways = _gap_fill(_local_ways(features, transformer), _empty_stats(), bounds)
+    out = []
+    for props, pts, sups in ways:
+        key, _ = _way_family(props, pts, sups)
+        half = FAMILIES[key].corridor_half_width_m
+        if half > 0 and len(pts) >= 2:
+            out.append((list(pts), half, key))
+    return out
+
+
 def plan_power(features, transformer, heights, bounds, keep_out=None, water=None,
                extra_ways=None) -> dict:
     """Poles and wires for the map's power lines.
@@ -1080,7 +1112,9 @@ def plan_power(features, transformer, heights, bounds, keep_out=None, water=None
     stand on. Returns ``{"poles", "wires", "corridors", "stats"}``; poles
     carry ``prefab``, ``coords`` (x, ground, z), ``yaw`` and ``family``;
     wires ``coords`` (absolute), ``cables`` (relative), ``material``;
-    corridors ``(geometry, half_width_m)`` (a line, or a station's footprint)."""
+    corridors ``(geometry, half_width_m)`` (a line, or a station's footprint);
+    ``corridor_lines`` the lines among them as ``(line, half_width_m, family
+    key)`` (#636)."""
     from collections import defaultdict
 
     stats = _empty_stats()
@@ -1095,14 +1129,7 @@ def plan_power(features, transformer, heights, bounds, keep_out=None, water=None
         return {"poles": [], "wires": [], "corridors": [], "stats": stats}
     groups = defaultdict(list)
     for props, pts, sups in ways:
-        spacing = []
-        last = None
-        for p, s in zip(pts, sups):
-            if s:
-                if last is not None:
-                    spacing.append(math.dist(p, last))
-                last = p
-        key, cables = family_for(props, _median(spacing))
+        key, cables = _way_family(props, pts, sups)
         groups[(key, cables)].append((props, pts, sups))
 
     blocked = _Blocked(keep_out, water)
@@ -1216,6 +1243,7 @@ def plan_power(features, transformer, heights, bounds, keep_out=None, water=None
 
     wires = []
     corridors = []
+    corridor_lines = []
     for piece in pieces:
         fam = piece.family
         if fam.corridor_half_width_m > 0:
@@ -1225,6 +1253,8 @@ def plan_power(features, transformer, heights, bounds, keep_out=None, water=None
             # are cleared under the wires.
             path = [(q.x, q.z) for q in piece.poles] if piece.shifted else piece.coords
             corridors.append((LineString(path), fam.corridor_half_width_m))
+            # #636: the same line with its family, for what grows under it.
+            corridor_lines.append((corridors[-1][0], fam.corridor_half_width_m, fam.key))
     # A station's ground is kept clear of trees too (#369): its footprint,
     # grown by ``STATION_CLEAR_M`` (a cut is a geometry and a buffer).
     for p in placed:
@@ -1254,4 +1284,5 @@ def plan_power(features, transformer, heights, bounds, keep_out=None, water=None
     stats["km"] = {k: round(v, 2) for k, v in stats["km"].items()}
     for fb in stats["by_family"].values():
         fb["km"] = round(fb["km"], 2)
-    return {"poles": poles_out, "wires": wires, "corridors": corridors, "stats": stats}
+    return {"poles": poles_out, "wires": wires, "corridors": corridors,
+            "corridor_lines": corridor_lines, "stats": stats}

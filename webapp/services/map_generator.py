@@ -1943,6 +1943,36 @@ def step_plan_river_water(heightmap_result: dict, transformer, job=None):
         return None, {}
 
 
+def power_corridor_polygons_projected(power: Optional[dict], transformer, origin) -> Optional[dict]:
+    """The corridors of the mapped power lines (#636) as a GeoJSON
+    FeatureCollection of polygons in the terrain's projected CRS (local
+    metres + ``origin``), for the surface masks; ``None`` when the map has
+    none or they cannot be read. ``power``: the fetched category, WGS84."""
+    if not power or not power.get("features"):
+        return None
+    try:
+        from shapely.affinity import translate
+        from shapely.geometry import LineString, mapping
+
+        from services.power_lines import mapped_corridors
+
+        size = getattr(transformer, "terrain_size_m", None)
+        ox, oz = origin
+        features = []
+        for coords, half, family in mapped_corridors(power, transformer, size):
+            cut = translate(LineString(coords).buffer(half), ox, oz)
+            if not cut.is_empty:
+                features.append({
+                    "type": "Feature",
+                    "geometry": mapping(cut),
+                    "properties": {"surface": "power_corridor", "family": family},
+                })
+        return {"type": "FeatureCollection", "features": features} if features else None
+    except Exception:  # noqa: BLE001 - the corridor then keeps its forest floor
+        logger.warning("Could not read the power lines' corridors for the masks", exc_info=True)
+        return None
+
+
 def step_generate_surface_masks(
     elevation_array,
     osm_data: dict,
@@ -1994,6 +2024,13 @@ def step_generate_surface_masks(
     centre_lat = (bbox["south"] + bbox["north"]) / 2.0
     if transformer is not None and getattr(transformer, "_use_pyproj", False):
         bounds = transformer.terrain_bounds_projected
+        # #636: the power lines' corridors, from the lines as mapped (the
+        # poles are placed later, by the project generator).
+        power_corridors = None
+        if power_lines_requested(getattr(job, "options", None)):
+            power_corridors = power_corridor_polygons_projected(
+                (osm_data or {}).get("power"), transformer, tuple(bounds[:2]),
+            )
         # #481: each field keeps the key its lon/lat outline gives, so a field
         # stands or is cut here as it does where the hay bales are placed.
         from services.crop_stage import with_field_keys
@@ -2017,6 +2054,8 @@ def step_generate_surface_masks(
             osm_data["river_bed"] = stretch_polygons_projected(
                 river_stretches, tuple(bounds[:2]),
             )
+        if power_corridors:
+            osm_data["power_corridors"] = power_corridors
     else:
         bounds = (bbox["west"], bbox["south"], bbox["east"], bbox["north"])
 
@@ -2606,6 +2645,7 @@ def build_metadata(
             # #430: the crop taken off along forest edges and roads.
             "field_margin": surface_result.get("field_margin"),
             "road_verge": surface_result.get("road_verge"),
+            "power_corridor": surface_result.get("power_corridor"),
             "yards": surface_result.get("yards"),
             "grass_variety": surface_result.get("grass_variety"),
             "crop_stage": surface_result.get("crop_stage"),
