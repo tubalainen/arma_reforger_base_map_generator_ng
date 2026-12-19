@@ -266,6 +266,14 @@ def app_env(tmp_path, monkeypatch):
 BODY = {"polygon": POLYGON, "options": {}}
 
 
+def _generate_limit() -> int:
+    """The hourly limit of the app's own rate limiter (another test file
+    re-imports middleware.rate_limit with a different one)."""
+    import main
+
+    return main.RateLimitMiddleware.dispatch.__globals__["GENERATE_PER_HOUR"]
+
+
 def _client(app) -> TestClient:
     # https: the session cookie is Secure for a non-local client.
     client = TestClient(app, base_url="https://testserver")
@@ -367,12 +375,10 @@ def test_stopped_generations_do_not_use_up_the_hourly_limit(app_env):
     The slot is free afterwards: the session can start again at once, and a
     stopped job is not counted by the /api/generate rate limit.
     """
-    from middleware import rate_limit
-
     app, _state = app_env
     owner = _client(app)
     owner_sid = owner.cookies.get("arma_session")
-    rounds = rate_limit.GENERATE_PER_HOUR + 2  # past the limit if stops counted
+    rounds = _generate_limit() + 2  # past the limit if stops counted
 
     for n in range(rounds):
         thread, box = _start_in_thread(owner)
@@ -387,17 +393,15 @@ def test_stopped_generations_do_not_use_up_the_hourly_limit(app_env):
 
 def test_guard_unstopped_generations_do_hit_the_hourly_limit(app_env):
     """Mutation check for the test above: without stops the limit bites."""
-    from middleware import rate_limit
-
     app, state = app_env
     state["mode"] = "complete"
     owner = _client(app)
 
     codes = [
         owner.post("/api/generate", json=BODY).status_code
-        for _ in range(rate_limit.GENERATE_PER_HOUR + 1)
+        for _ in range(_generate_limit() + 1)
     ]
-    assert codes == [200] * rate_limit.GENERATE_PER_HOUR + [429]
+    assert codes == [200] * _generate_limit() + [429]
 
 
 # ---------------------------------------------------------------------------
