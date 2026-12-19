@@ -57,9 +57,9 @@ RIVER_BED_MARGIN_M = 0.5
 RIVER_CROSSING_CLEAR_M = 1.5
 
 # Dry inside standing water, the sea and the river areas that got a Lake
-# Generator, and this far beyond them: the lake's own spline is buffered by
-# LAKE_RING_BUFFER_M, and its water reaches that far.
-RIVER_STANDING_WATER_CLEAR_M = 5.0
+# Generator, and as far beyond them as their own ring lies (#622: a lake's
+# ``config.lakes.lake_ring_buffer_m``, a river area's
+# RIVER_AREA_RING_BUFFER_M and a cell): the lake's water reaches that far.
 
 # #628 (owner, 2026-12-18: 0.6-0.8 m of water in a stream, in a wider
 # channel): a stream's channel is cut this far below its level at the
@@ -171,12 +171,12 @@ RIVER_MAX_POINT_SPACING_M = 12.0
 RIVER_MAX_SPLINE_POINTS = 400
 
 # A river area gets a Lake Generator only when at least this share of the
-# vertices inside its ring carry its flat level (the ring is buffered by
-# LAKE_RING_BUFFER_M, so its edge reaches past the area).
+# vertices inside its ring carry its flat level (the ring is buffered, so
+# its edge reaches past the area).
 RIVER_AREA_MIN_LEVEL_COVERAGE = 0.5
 
 # #633: a river area's ring is pushed out by one terrain cell and this much
-# before it is written (lakes: LAKE_RING_BUFFER_M). The carve cuts every
+# before it is written (lakes the same since #622). The carve cuts every
 # cell the area touches, up to a cell beyond its outline, so that far out
 # the ground is still the bed (0.3-0.6 m under the level on SE_59N_15E with
 # a ring 1 m out); a metre further it is the shore, and the sheet ends in it.

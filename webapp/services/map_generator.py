@@ -1664,23 +1664,38 @@ def step_generate_heightmap(
                 "left as it is, with no ditches"
             )
 
-    return generate_heightmap(
-        dem_bytes=dem_bytes,
-        road_features=osm_data.get("roads") if road_flatten else None,
-        water_features=osm_data.get("water"),
-        transformer=transformer,
-        target_size=target_size,
-        target_resolution_m=target_resolution,
-        output_dir=output_dir,
-        job=job,
-        building_features=building_features,
-        land_use_features=osm_data.get("land_use"),
-        rail_features=_rail_bed_features(osm_data, rail_track) if road_flatten else None,
-        field_features=osm_data.get("fields"),
-        field_ditches=(primary_country or "").upper() in FIELD_DITCH_COUNTRIES,
-        # #605: raised as embankments; with the water, whatever the roads.
-        dam_features=osm_data.get("dams"),
-    )
+    from services.heightmap_generator import ElevationTruncatedError
+
+    try:
+        result = generate_heightmap(
+            dem_bytes=dem_bytes,
+            road_features=osm_data.get("roads") if road_flatten else None,
+            water_features=osm_data.get("water"),
+            transformer=transformer,
+            target_size=target_size,
+            target_resolution_m=target_resolution,
+            output_dir=output_dir,
+            job=job,
+            building_features=building_features,
+            land_use_features=osm_data.get("land_use"),
+            rail_features=_rail_bed_features(osm_data, rail_track) if road_flatten else None,
+            field_features=osm_data.get("fields"),
+            field_ditches=(primary_country or "").upper() in FIELD_DITCH_COUNTRIES,
+            # #605: raised as embankments; with the water, whatever the roads.
+            dam_features=osm_data.get("dams"),
+        )
+        # #622: the overlap pass's eviction list is for the heightmap step
+        # only (it pops it); it must not reach features.json.
+        if building_features is not None:
+            building_features.pop("overlap_evicted", None)
+        return result
+    except ElevationTruncatedError:
+        # The caller tries again on another DEM, with the same buildings.
+        raise
+    except BaseException:
+        if building_features is not None:
+            building_features.pop("overlap_evicted", None)
+        raise
 
 
 def _railways_block(osm_data, transformer, prep, heightmap_result) -> Optional[dict]:
@@ -1814,6 +1829,13 @@ def step_prepare_railways(
     osm_data["railways"] = kept
     buildings = (building_features or {}).get("buildings") or []
     dropped = drop_buildings_on_bed(buildings, kept, transformer, track=track)
+    evicted = (building_features or {}).get("overlap_evicted")
+    if evicted:
+        # #622: nor may one the overlap pass dropped come back onto the bed.
+        waiting = [pair[0] for pair in evicted]
+        drop_buildings_on_bed(waiting, kept, transformer, track=track)
+        still = {id(b) for b in waiting}
+        evicted[:] = [pair for pair in evicted if id(pair[0]) in still]
     if building_features is not None and dropped["dropped"]:
         summary = building_features.setdefault("stats", {})
         summary["on_railway"] = dropped
@@ -1904,6 +1926,7 @@ def step_plan_river_water(heightmap_result: dict, transformer, job=None):
             sea_mask=heightmap_result.get("_sea_mask"),
             sloping_area_mask=heightmap_result.get("_sloping_river_area_mask"),
             stream_crossings=heightmap_result.get("_stream_crossings") or (),
+            building_gap_mask=heightmap_result.get("_stream_gap_mask"),
         )
         logger.info(
             f"River water: {stats['stretches']} wet stretch(es), {stats['wet_km']:.2f} km "
@@ -2235,7 +2258,8 @@ def step_extract_buildings(
                 osm_data.get("buildings"), osm_data["dams"],
             )
             if at_dams and job:
-                job.add_log(f"Dams: {len(at_dams)} small building(s) at a dam left out")
+                job.add_log(f"Dams: {len(at_dams)} building(s) at a dam left out "
+                            "(huts and power stations)")
         except Exception as exc:  # noqa: BLE001 - a step may not fail the job
             logger.warning(f"Buildings at dams not checked: {exc}")
     # Plan 5 C: a building inside a military area becomes a military one
@@ -2314,7 +2338,12 @@ def step_resolve_building_overlaps(
     if not building_features or transformer is None:
         return None
     buildings = building_features.get("buildings") or []
-    stats = resolve_building_overlaps(buildings, transformer)
+    # #622: whom the pass dropped, and for whom. A building that the
+    # heightmap step later skips for standing in water gives its neighbour
+    # back (generate_heightmap pops the list).
+    evicted: list = []
+    stats = resolve_building_overlaps(buildings, transformer, evicted_out=evicted)
+    building_features["overlap_evicted"] = evicted
     summary = building_features.setdefault("stats", {})
     summary["overlaps"] = stats
     summary["total"] = len(buildings)

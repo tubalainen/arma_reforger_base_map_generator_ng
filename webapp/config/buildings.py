@@ -439,6 +439,22 @@ BUILDING_PAD_STREET_HALF_WIDTH_PX = 1
 # leave 13 % and 37 % of a French town's boxes overlapping a neighbour.
 BUILDING_OVERLAP_MAX_SHARE = 0.02
 
+# Buildings in water (#622, services.building_water). A building is skipped
+# when more than this part of its placed box is on ground below the water as
+# the water layer writes it: inside a lake's ring, a river area's ring or the
+# ribbon of a stream, river or canal, where the ground is lower than that
+# water. The owner chose 5 % on 2026-12-19, real boathouses included: no
+# catalogue building stands in water. A building inside an outline on dry
+# ground stays.
+BUILDING_WATER_MAX_SHARE = 0.05
+# A large building on a stream is kept and the stream is left dry under it
+# (owner, 2026-12-19): a mapped footprint of this size or more. 100 m², the
+# size up to which a building at a dam is a hut (#605): below it a building
+# is a shed, a garage or a boathouse and goes; from it up it is a house, a
+# barn or a hall that the map should not lose to a stream line drawn through
+# it (SE_59N_15E: a 792 m² sports hall).
+BUILDING_STREAM_GAP_MIN_AREA_M2 = 100.0
+
 
 def building_layer_y(path: str, terrain_altitude_m: float) -> float:
     """The Y to write in a building's layer ``coords`` (issue #306).

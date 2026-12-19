@@ -147,12 +147,14 @@ class TestOneWidthEverywhere:
         assert widths == [2.5, 3.0, 3.0, 3.5, 5.0]
         blocks = _generator_blocks(layer)
         assert len(blocks) == 7
-        # In the form Workbench saved: right after the generator's coords.
+        # In the form Workbench saved: after the generator's coords and its
+        # AdjustHeightMap (#632), the order it saves them in.
         for block in blocks.values():
             if "RoadWidth" in block:
                 assert re.search(
                     r'RoadGeneratorEntity : "\{[0-9A-F]{16}\}[^"]+\.et" \{\n'
                     r"   coords 0\.000 0\.000 0\.000\n"
+                    r"   AdjustHeightMap 0\n"
                     r"   RoadWidth [0-9.]+\n"
                     r"   \{\n"
                     r"    RoadEntity \{\n",

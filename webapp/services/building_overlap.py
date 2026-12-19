@@ -56,10 +56,35 @@ def _precedence(building: dict) -> tuple:
     return (untyped, secondary, -float(area), str(building.get("osm_id") or ""))
 
 
+def placed_box(building: dict, transformer):
+    """The box ``building`` may come to stand in, as a shapely polygon in
+    terrain metres, or ``None`` when it has no measured prefab or no usable
+    centre: the measured prefab box as the layer places it
+    (``building_pads.place_building``), joined with the base game's box for
+    an object-pack house the levelling may replace
+    (``building_pads.base_fallback``)."""
+    from shapely.geometry import Polygon
+
+    from services.building_pads import base_fallback, place_building
+
+    placed = place_building(building, transformer)
+    corners = placed.corners() if placed is not None else None
+    box = Polygon(corners) if corners else None
+    fallback = base_fallback(building) if box is not None else None
+    if fallback is not None:
+        swapped = dict(building, enfusion_prefab=fallback[0], rotation_deg=fallback[1])
+        other = place_building(swapped, transformer)
+        other_corners = other.corners() if other is not None else None
+        if other_corners:
+            box = box.union(Polygon(other_corners))
+    return box if box is not None and box.area > 0 else None
+
+
 def resolve_building_overlaps(
     buildings: Optional[list[dict]],
     transformer,
     max_share: float = BUILDING_OVERLAP_MAX_SHARE,
+    evicted_out: Optional[list] = None,
 ) -> dict:
     """Remove from ``buildings`` (in place) every building whose box would
     overlap an already kept one by more than ``max_share`` of the smaller
@@ -68,11 +93,13 @@ def resolve_building_overlaps(
     A building without a measured prefab or a usable centre is kept as it
     is: it has no box to compare, and what happens to it is decided where
     it is written.
-    """
-    from shapely.geometry import Polygon
-    from shapely.strtree import STRtree
 
-    from services.building_pads import base_fallback, place_building
+    ``evicted_out`` (#622), when given, gets one ``(building, evicted_by)``
+    pair per building dropped: the kept building it stood inside. A
+    building that later goes for standing in water gives its neighbour
+    back (``building_water.skip_wet_buildings``).
+    """
+    from shapely.strtree import STRtree
 
     stats = {
         "considered": len(buildings or ()),
@@ -83,24 +110,13 @@ def resolve_building_overlaps(
     if not buildings or transformer is None:
         return stats
 
-    boxes: list[Optional[Polygon]] = []
-    for building in buildings:
-        placed = place_building(building, transformer)
-        corners = placed.corners() if placed is not None else None
-        box = Polygon(corners) if corners else None
-        fallback = base_fallback(building) if box is not None else None
-        if fallback is not None:
-            swapped = dict(building, enfusion_prefab=fallback[0], rotation_deg=fallback[1])
-            other = place_building(swapped, transformer)
-            other_corners = other.corners() if other is not None else None
-            if other_corners:
-                box = box.union(Polygon(other_corners))
-        boxes.append(box if box is not None and box.area > 0 else None)
+    boxes = [placed_box(building, transformer) for building in buildings]
 
     indexed = [i for i, box in enumerate(boxes) if box is not None]
     tree = STRtree([boxes[i] for i in indexed])
     kept = [False] * len(buildings)
     dropped: set[int] = set()
+    evicted_by: dict[int, int] = {}
     for i in sorted(range(len(buildings)), key=lambda k: _precedence(buildings[k])):
         box = boxes[i]
         if box is None:
@@ -114,6 +130,7 @@ def resolve_building_overlaps(
             shared = box.intersection(other).area
             if shared > max_share * min(box.area, other.area):
                 dropped.add(i)
+                evicted_by[i] = j
                 break
         else:
             kept[i] = True
@@ -122,6 +139,8 @@ def resolve_building_overlaps(
         by_type = Counter(
             str(buildings[i].get("building_type") or "yes") for i in dropped
         )
+        if evicted_out is not None:
+            evicted_out.extend((buildings[i], buildings[j]) for i, j in evicted_by.items())
         buildings[:] = [b for k, b in enumerate(buildings) if k not in dropped]
         stats["dropped"] = len(dropped)
         stats["dropped_by_type"] = dict(by_type.most_common())

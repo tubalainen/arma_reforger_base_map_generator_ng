@@ -59,7 +59,7 @@ logger = logging.getLogger(__name__)
 #     the terrain can exceed the drawn square by up to 64 faces × 2 m = 128 m
 #     per side (the frontend auto-resizes the square to match, so in practice
 #     this is ~0, but the pipeline must not depend on that);
-#   * lake rings are dilated outward by LAKE_RING_BUFFER_M (5 m) before the
+#   * lake rings are dilated outward by a cell and LAKE_RING_BUFFER_M before the
 #     local-metre terrain clip;
 #   * _clip_ring_to_terrain adds a further 1 m margin.
 # 500 m leaves roughly 3.7× headroom over that 134 m worst case while still

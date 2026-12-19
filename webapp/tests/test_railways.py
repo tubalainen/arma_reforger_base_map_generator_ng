@@ -337,6 +337,23 @@ class TestCrossingsAndClearance:
         stats = drop_buildings_on_bed(buildings, _fc(line), transformer)
         assert stats["dropped"] == 1 and buildings == [beside]
 
+    def test_a_building_waiting_to_come_back_is_dropped_too(self, transformer):
+        """#622: the overlap pass's list of whom it dropped and for whom. One
+        on the track must not come back later; one beside it may."""
+        from services.map_generator import step_prepare_railways
+
+        def at(z):
+            return {"center": list(transformer.local_to_wgs84(400.0, z)), "building_type": "house"}
+
+        kept, on, beside = at(560.0), at(501.0), at(530.0)
+        features = {
+            "buildings": [kept], "stats": {},
+            "overlap_evicted": [(on, kept), (beside, kept)],
+        }
+        step_prepare_railways({"railways": _fc(_line_east_west(transformer))}, features, transformer)
+        assert features["buildings"] == [kept]
+        assert features["overlap_evicted"] == [(beside, kept)]
+
     def test_an_old_bed_keeps_what_was_built_on_it(self, transformer):
         old = _line_east_west(transformer, railway="abandoned")
         on = {"center": list(transformer.local_to_wgs84(400.0, 501.0)), "building_type": "house"}

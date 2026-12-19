@@ -470,7 +470,8 @@ def merge_with_osm(lm_fc: dict, osm_fc: Optional[dict], sweden) -> tuple[dict, d
     an LM building. Replaced OSM buildings lend the LM building they overlap
     most a name (when LM has none), a height, a church tag (Samfund), an
     airfield type (hangar, terminal, control tower: #424) and what a shop
-    is (#578): its ``shop``, ``amenity`` and ``tourism`` tags and its OSM
+    is (#578): its ``shop``, ``amenity`` and ``tourism`` tags, its ``power``
+    tag (#624) and its OSM
     building type as ``osm_building_type``; a business building drawn in OSM
     as ``building=retail`` becomes ``retail``.
     Returns ``(FeatureCollection, stats)``.
@@ -534,6 +535,10 @@ def merge_with_osm(lm_fc: dict, osm_fc: Optional[dict], sweden) -> tuple[dict, d
                 lm_props["building_type"] = "retail"
         if lent:
             shops += 1
+        # #624: what OSM says the building is for power (a dam's power
+        # station is an outbuilding to Lantmäteriet).
+        if props.get("power") and not lm_props.get("power"):
+            lm_props["power"] = props["power"]
     by_type = collections.Counter(f["properties"]["building_type"] for f in lm_feats)
     stats = {
         "lm_buildings": len(lm_feats),

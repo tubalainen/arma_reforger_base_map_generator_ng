@@ -13,8 +13,7 @@ A sample is dry where
 * the line is a ditch, a drain or an intermittent waterway (owner,
   2026-12-16: only streams, rivers and canals get water);
 * it lies in standing water, the sea or a river area that got a Lake
-  Generator, or within ``RIVER_STANDING_WATER_CLEAR_M`` of one (that water is
-  the lake's);
+  Generator, or within its ring's reach of one (that water is the lake's);
 * a road crosses on its embankment there (the culverts of #336);
 * the water would not stand ``RIVER_MIN_DEPTH_M`` over the lowest ground
   across the channel (the road bed raised it, the line left the carve), or
@@ -67,7 +66,6 @@ from config.rivers import (
     RIVER_SIMPLIFY_HEIGHT_WEIGHT,
     RIVER_SIMPLIFY_TOLERANCE_M,
     RIVER_SPILL_TOLERANCE_M,
-    RIVER_STANDING_WATER_CLEAR_M,
     RIVER_SURFACE_BELOW_LEVEL_M,
     FIELD_STREAM_MAX_HALF_WIDTH_M,
     STREAM_BANK_STEP_M,
@@ -81,6 +79,7 @@ from config.rivers import (
     STREAM_WIDTH_TYPES,
     WET_WATER_TYPES,
 )
+from config.lakes import lake_ring_buffer_m
 from services.utils.terrain_surface import sample_surface
 
 logger = logging.getLogger(__name__)
@@ -91,7 +90,8 @@ _WIDTH_M = {"river": 15.0, "stream": 3.0, "canal": 8.0}
 
 # Why a sample is dry, in the order the checks run.
 DRY_REASONS = (
-    "standing_water", "crossing", "intermittent", "joins_river", "barrier", "unbanked",
+    "standing_water", "crossing", "intermittent", "joins_river", "barrier", "building",
+    "unbanked",
     "too_wide", "shallow", "spill",
 )
 
@@ -741,6 +741,7 @@ def plan_river_water(
     sea_mask: Optional[np.ndarray] = None,
     sloping_area_mask: Optional[np.ndarray] = None,
     stream_crossings: Iterable[dict] = (),
+    building_gap_mask: Optional[np.ndarray] = None,
 ) -> tuple[Optional[list[RiverStretch]], dict]:
     """The wet stretches of every carved flowing line (see the module doc).
 
@@ -758,6 +759,9 @@ def plan_river_water(
     than the limit too (``too_wide``).
     ``stream_crossings``:
     ``find_stream_crossings`` records (local metres, ``road_half_m``).
+    ``building_gap_mask`` (#622): where a stream has no water, under and
+    round a large building (``building_water.stream_gap_mask``, the mask the
+    carve left uncut).
     """
     from services.heightmap_generator import FLOW_BANK_PX as _BANK_PX
 
@@ -783,10 +787,11 @@ def plan_river_water(
         standing |= np.isfinite(np.asarray(lake_level, dtype=np.float64))
     if sea_mask is not None and np.shape(sea_mask) == (h, w):
         standing |= np.asarray(sea_mask, dtype=bool)
-    standing_offsets = _disk_offsets(RIVER_STANDING_WATER_CLEAR_M / cell_m)
+    # #622: as far as the lake's own ring lies outside it (it was 5 m).
+    standing_offsets = _disk_offsets(lake_ring_buffer_m(cell_m) / cell_m)
     has_standing = bool(standing.any())
     # A flat river area's ring lies a cell and RIVER_AREA_RING_BUFFER_M
-    # outside it (#633), not a lake's 5 m: the line's water runs up to it
+    # outside it (#633): the line's water runs up to it
     # (#626).
     flat_area = np.zeros((h, w), dtype=bool)
     if river_area_level is not None and np.shape(river_area_level) == (h, w):
@@ -1204,13 +1209,24 @@ def plan_river_water(
                 at_mouth |= (other != 0) & (other != own)
             dry_spill[idx[at_mouth]] = False
 
-        hard = dry_standing | dry_crossing | intermittent | dry_joins | dry_barrier
+        # 5. #622: a large building on the stream. Kept; the stream is dry.
+        dry_building = np.zeros(n, dtype=bool)
+        if (building_gap_mask is not None and water_type in STREAM_WIDTH_TYPES
+                and np.shape(building_gap_mask) == (h, w)):
+            dry_building = np.asarray(building_gap_mask, dtype=bool)[rc, cc]
+
+        hard = (
+            dry_standing | dry_crossing | intermittent | dry_joins | dry_barrier | dry_building
+        )
         soft = (dry_unbanked | dry_too_wide | dry_shallow | dry_spill) & ~hard
         wet = ~(hard | soft)
         mean_step = float(np.mean(step)) if len(step) else 1.0
         gap = int(RIVER_GAP_FILL_M / max(mean_step, 1e-6))
-        # A soft gap next to the water this line joins is closed as well.
-        wet = _close_gaps(wet | dry_joins, gap) & ~hard
+        # A soft gap next to the water this line joins is closed as well,
+        # and one next to standing water (#622): where a river area opens
+        # onto a lake it has no bank, and the lake's ring, 3 m out, no
+        # longer lies over those last metres as it did 5 m out.
+        wet = _close_gaps(wet | dry_joins | dry_standing, gap) & ~hard
         # The last sample before a flat river area's water lies in it: the
         # two waters meet under the area's ring, 1 m outside the area.
         if dry_flat.any():
@@ -1227,6 +1243,11 @@ def plan_river_water(
             (
                 "barrier",
                 dry_barrier & ~dry_standing & ~dry_crossing & ~intermittent & ~dry_joins,
+            ),
+            (
+                "building",
+                dry_building & ~dry_standing & ~dry_crossing & ~intermittent & ~dry_joins
+                & ~dry_barrier,
             ),
             ("unbanked", dry_unbanked & ~hard & ~wet),
             ("too_wide", dry_too_wide & ~hard & ~wet),
