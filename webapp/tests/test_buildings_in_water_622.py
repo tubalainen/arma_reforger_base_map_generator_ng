@@ -421,6 +421,18 @@ class TestTheNeighbourComesBack:
         stats = skip_wet_buildings(buildings, water, TR, evicted=evicted)
         assert _ids(buildings) == ["wet"] and stats["dropped"] == 1 and stats["readmitted"] == 0
 
+    def test_a_neighbour_whose_evictor_left_for_another_reason_stays_out(self):
+        """The railway step took the named house off the track bed. Its
+        neighbour is not put back by the water rule: nothing went for
+        water there."""
+        buildings, _ = self._scene()
+        evicted: list = []
+        resolve_building_overlaps(buildings, TR, evicted_out=evicted)
+        buildings[:] = [b for b in buildings if b["osm_id"] != "wet"]
+        far = next(b for b in buildings if b["osm_id"] == "far")
+        stats = skip_wet_buildings(buildings, _lake_scene(far, _flat(LEVEL - 1.0)), TR, evicted=evicted)
+        assert buildings == [] and stats["dropped"] == 1 and stats["readmitted"] == 0
+
     def test_a_neighbour_that_stands_in_a_kept_building_stays_out(self):
         buildings, water = self._scene()
         evicted: list = []
@@ -623,6 +635,36 @@ class TestTheHeightmapStep:
         assert source.count("stream_gap_mask=stream_gap,") == 1
         assert "building_gap_mask=heightmap_result.get(\"_stream_gap_mask\")" in inspect.getsource(
             map_generator.step_plan_river_water)
+
+
+class TestTheEvictionListAndTheDemRetry:
+    """``step_generate_heightmap`` is run a second time, on another DEM, when
+    the first one comes back truncated. The second run needs the list."""
+
+    @staticmethod
+    def _run(monkeypatch, error):
+        from services import heightmap_generator, map_generator
+
+        def fail(**_):
+            raise error
+
+        monkeypatch.setattr(heightmap_generator, "generate_heightmap", fail)
+        features = {"buildings": [], "stats": {}, "overlap_evicted": [("a", "b")]}
+        with pytest.raises(type(error)):
+            map_generator.step_generate_heightmap(
+                dem_bytes=b"", osm_data={}, target_size=N, target_resolution=CELL,
+                output_dir=None, transformer=TR, building_features=features,
+            )
+        return features
+
+    def test_a_truncated_dem_keeps_the_list_for_the_retry(self, monkeypatch):
+        from services.heightmap_generator import ElevationTruncatedError
+
+        features = self._run(monkeypatch, ElevationTruncatedError("cut"))
+        assert features["overlap_evicted"] == [("a", "b")]
+
+    def test_any_other_failure_drops_it(self, monkeypatch):
+        assert "overlap_evicted" not in self._run(monkeypatch, RuntimeError("no"))
 
 
 class TestTheGuide:
