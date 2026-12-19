@@ -1963,10 +1963,40 @@ with one of Bohemia's `PG_PowerLine_*` generators
                 "road. Grass strips and runways drawn as outlines were left out.")
         if placed:
             detail = ", ".join(f"{n} `{name}`" for name, n in sorted(placed.items()))
+            # #629: say masts and boulders only when the map has them.
+            from config.landmarks import LANDMARK_STONES, LANDMARK_TOWER_LADDER
+            towers = sum(int(placed.get(p) or 0) for p in LANDMARK_TOWER_LADDER)
+            what = []
+            if towers:
+                what.append("the transmitter towers are masts and communication towers, "
+                            "chosen by their mapped height (the small one where none is "
+                            "mapped)")
+            if set(placed) & set(LANDMARK_STONES):
+                what.append("the boulders are `natural=stone`")
             lines.append(
-                f"* `landmarks.layer` holds {detail}: masts and communication towers by "
-                "their mapped height, and boulders (`natural=stone`). They keep off "
-                "buildings, roads and water, and the trees keep off them.")
+                f"* `landmarks.layer` holds {detail}"
+                + (": " + ", and ".join(what) if what else "")
+                + ". They keep off buildings, roads and water, and the trees keep off them.")
+            lm_masts = block.get("lantmateriet_masts") or {}
+            added = int(lm_masts.get("added") or 0)
+            if added:
+                lines.append(
+                    f"* **{added}** mast(s) came from Lantmäteriet's "
+                    f"{lm_masts.get('product') or 'Topografi 50'} (`byggnadsverk_sverige`, "
+                    "the user geodata folder): masts OpenStreetMap does not map. One "
+                    "within 30 m of an OpenStreetMap mast is that mast. Topografi 50 "
+                    "gives almost no mast a height; one without is the small tower.")
+            if not towers:
+                lines.append(
+                    "* No mast or communication tower was placed: "
+                    + ("neither OpenStreetMap nor Lantmäteriet's Topografi 50 has one "
+                       "here that could be placed."
+                       if lm_masts.get("status") == "ok" else
+                       "OpenStreetMap maps none here that could be placed."
+                       + (" Lantmäteriet's Topografi 50 often has masts OpenStreetMap "
+                          "lacks: put `byggnadsverk_sverige.zip` in the user geodata "
+                          "folder (docs/setup.md) and generate again."
+                          if lm_masts else "")))
         from config.landmarks import POINT_OBJECT_PREFABS
         if set(placed) & POINT_OBJECT_PREFABS:
             lines.append(

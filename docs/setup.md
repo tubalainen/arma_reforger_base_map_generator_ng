@@ -220,6 +220,17 @@ scree, Topografi 50's *Berg i dagen* and Blockig mark from
 `"features": {"rock_groups": false}` turns the rock groups, springs and
 *Berg i dagen* off.
 
+**Masts (optional, same folder).** OpenStreetMap lacks many Swedish masts.
+With Topografi 50's `byggnadsverk_sverige.zip` (or `.gpkg`, theme
+*Byggnadsverk*, about 340 MB unpacked) in the folder, its masts (*Mast* in
+`byggnadsanlaggningspunkt`) join the OpenStreetMap masts and communication
+towers; one within 30 m of an OpenStreetMap mast is that mast and is not
+placed twice. Topografi 50 gives almost no mast a height; one without is the
+small transmitter tower (23 m). The Activity Log shows
+`Masts (Lantmäteriet Topografi 50): 3 on this map`, and `metadata.json`
+records it under `landmarks.lantmateriet_masts`. Without the file the map is
+built from OpenStreetMap's masts alone.
+
 # Upgrading an existing deployment
 
 Pulling a new image is not always enough: `docker-compose.yml` and `.env` live in
