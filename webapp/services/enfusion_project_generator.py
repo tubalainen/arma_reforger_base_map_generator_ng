@@ -76,6 +76,8 @@ from config.roads import (
     ROAD_CULVERT_LARGE_PREFAB_CLASS,
     ROAD_CULVERT_LARGE_PREFAB_GUID,
     ROAD_HORIZONTAL_TOLERANCE_M,
+    ROAD_JUNCTION_SAMPLE_REACH_M,
+    ROAD_JUNCTION_SAMPLE_STEP_M,
     ROAD_VERTICAL_TOLERANCE_M,
     ROAD_GENERATOR_CLASS,
     road_built_width_m,
@@ -511,6 +513,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         self.road_points_on_decks = 0
         # #598: points added to even out a road spline's spacing.
         self.road_points_graded = 0
+        # #662: height samples read near junctions before the simplifier.
+        self.road_points_sampled_at_junctions = 0
         # #589: the roads' splines as fitted, and the check behind the manifest.
         self._reset_spline_check()
         # #386: bridge roads written with AdjustHeightMap 0.
@@ -1943,6 +1947,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             prints = [_footprint(p) for p in self.road_bridges if p.height_a is not None]
             deck_ground = STRtree(prints) if prints else None
 
+        # #662: the points two or more roads share, where one road's bed
+        # lies over another's.
+        junctions = self._road_junction_keys(roads)
+
         for i, road in enumerate(roads):
             points = road.get("spline_points", [])
             if len(points) < 2:
@@ -1954,6 +1962,14 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                 points,
                 elevation_array=self.elevation_array,
             )
+            # #662: near a junction the heights are read every 2 m, so the
+            # simplifier below sees the other road's level bed and keeps the
+            # points that hold this road on it.
+            own_points = local_points
+            if not road.get("is_bridge"):
+                sampled = self._sample_near_junctions(points, local_points, junctions)
+                self.road_points_sampled_at_junctions += len(sampled) - len(local_points)
+                local_points = sampled
 
             # Clip: keep only points within terrain bounds (with small margin).
             # Same constant road_processor.clip_roads_to_terrain() uses, so the
@@ -1961,11 +1977,15 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             # (#268). Roads arriving here are normally already clipped, which
             # leaves this filter as an idempotent guard.
             margin = ROAD_CLIP_MARGIN_M
-            in_bounds = [
-                pt for pt in local_points
-                if -margin <= pt["x"] <= self.terrain_width + margin
-                and -margin <= pt["z"] <= self.terrain_depth + margin
-            ]
+            def _inside(pts):
+                return [
+                    pt for pt in pts
+                    if -margin <= pt["x"] <= self.terrain_width + margin
+                    and -margin <= pt["z"] <= self.terrain_depth + margin
+                ]
+
+            in_bounds = _inside(local_points)
+            unsampled = in_bounds if local_points is own_points else _inside(own_points)
 
             if len(in_bounds) < 2:
                 clipped += 1
@@ -1978,6 +1998,16 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             simplified = self._simplify_road_polyline(
                 in_bounds, max_pts=MAX_SPLINE_POINTS
             )
+            if len(in_bounds) > len(unsampled) and self._over_the_cap(in_bounds, simplified):
+                # #662: the heights read near junctions took the road over
+                # the cap, where the simplifier loosens both tolerances for
+                # the whole road (a 2.6 km path lay 0.65 m under its ground
+                # far from any junction). Such a road is simplified from its
+                # own points, as it was.
+                self.road_points_sampled_at_junctions -= len(in_bounds) - len(unsampled)
+                simplified = self._simplify_road_polyline(
+                    unsampled, max_pts=MAX_SPLINE_POINTS
+                )
             on_own_deck = False
             if self.road_bridges:
                 # #375: on a deck the road runs just under its drive
@@ -2274,6 +2304,11 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             logger.info(
                 f"{self.road_stubs_paint_only} short service stub(s) painted, "
                 f"not written as splines (#420)"
+            )
+        if self.road_points_sampled_at_junctions:
+            logger.info(
+                f"{self.road_points_sampled_at_junctions} height(s) read near "
+                f"junctions before the road splines were simplified (#662)"
             )
         if self.road_points_graded:
             logger.info(
@@ -6850,6 +6885,82 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             result = _rdp(pts, h_tol * scale, v_tol * scale)
             scale *= 2.0
         return result
+
+    # --- #662: heights near a junction ---------------------------------------
+
+    @classmethod
+    def _over_the_cap(cls, pts: list[dict], simplified: list[dict]) -> bool:
+        """Whether ``simplified`` is ``pts`` simplified on loosened
+        tolerances: at the set ones it has more than ``MAX_SPLINE_POINTS``."""
+        if len(simplified) > MAX_SPLINE_POINTS:
+            return True
+        return len(cls._simplify_road_polyline(pts, max_pts=len(pts))) > MAX_SPLINE_POINTS
+
+    @staticmethod
+    def _junction_key(point: dict) -> tuple[float, float]:
+        return (round(float(point["x"]), 7), round(float(point["y"]), 7))
+
+    @classmethod
+    def _road_junction_keys(cls, roads: list[dict]) -> set:
+        """The WGS84 points two or more roads share (the network gives roads
+        that meet one coordinate there, as ``road_bed`` reads it too). A
+        bridge way is left out: its end is a deck's, not a bed's."""
+        seen: dict[tuple[float, float], int] = {}
+        shared = set()
+        for index, road in enumerate(roads):
+            if road.get("is_bridge"):
+                continue
+            for point in road.get("spline_points") or []:
+                key = cls._junction_key(point)
+                if seen.setdefault(key, index) != index:
+                    shared.add(key)
+        return shared
+
+    def _sample_near_junctions(self, points: list[dict], local_points: list[dict],
+                               junctions: set) -> list[dict]:
+        """``local_points`` (``points`` in local metres, heights read) with
+        the terrain's height read every ``ROAD_JUNCTION_SAMPLE_STEP_M`` along
+        the road within ``ROAD_JUNCTION_SAMPLE_REACH_M`` of each of its
+        points in ``junctions`` (#662). The road's own points are kept as
+        they are, in order; the new ones lie on the straight line between
+        two of them. Returns the list itself where there is nothing to add."""
+        if self.elevation_array is None or not junctions or len(local_points) < 2:
+            return local_points
+        at = [i for i, p in enumerate(points) if self._junction_key(p) in junctions]
+        if not at:
+            return local_points
+        x = np.array([p["x"] for p in local_points], dtype=np.float64)
+        z = np.array([p["z"] for p in local_points], dtype=np.float64)
+        s = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(x), np.diff(z)))])
+        nodes = s[at]
+        step, reach = ROAD_JUNCTION_SAMPLE_STEP_M, ROAD_JUNCTION_SAMPLE_REACH_M
+        after: list[int] = []           # the point each new one follows
+        new_s: list[float] = []
+        for i in range(len(s) - 1):
+            a, b = float(s[i]), float(s[i + 1])
+            if b - a <= step * 1.5 or np.min(np.maximum(np.maximum(a - nodes, nodes - b), 0.0)) > reach:
+                continue
+            count = int(math.ceil((b - a) / step))
+            for k in range(1, count):
+                station = a + (b - a) * k / count
+                if np.min(np.abs(nodes - station)) <= reach:
+                    after.append(i)
+                    new_s.append(station)
+        if not new_s:
+            return local_points
+        nx, nz = np.interp(new_s, s, x), np.interp(new_s, s, z)
+        ny = self.transformer.local_heights(self.elevation_array, nx, nz)
+        out: list[dict] = []
+        k = 0
+        for i, point in enumerate(local_points):
+            out.append(point)
+            while k < len(after) and after[k] == i:
+                out.append({
+                    "x": round(float(nx[k]), 3), "y": round(float(ny[k]), 3),
+                    "z": round(float(nz[k]), 3),
+                })
+                k += 1
+        return out
 
     # --- #589: splines the engine builds without invalid segments -------------
 

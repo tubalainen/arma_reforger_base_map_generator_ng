@@ -791,6 +791,17 @@ ROAD_JUNCTION_SNAP_M = 12.0
 # terrain closely without exploding the point budget.
 ROAD_POINT_SPACING_M = 8.0
 
+# #662: near a junction the road's heights are read this close together, this
+# far along the road from the junction's point, before the spline is
+# simplified. There the ground is another road's bed for the first metres
+# (built / 2 + ROAD_BED_MARGIN_M, then its shoulder), level where this road
+# climbs or falls: a shape shorter than ROAD_POINT_SPACING_M, which the
+# simplifier never saw. The step is the terrain's cell; the reach covers the
+# level bed and shoulder of a 13 m road met at 45 degrees (16 m) and the
+# start of the ease beyond it.
+ROAD_JUNCTION_SAMPLE_STEP_M = 2.0
+ROAD_JUNCTION_SAMPLE_REACH_M = 20.0
+
 # Never densify a single road beyond this many points, whatever its length.
 ROAD_MAX_DENSIFIED_POINTS = 5000
 
