@@ -64,6 +64,8 @@ from config.power_lines import (
     LV_01_POLE_JUNCTION,
     MINOR_LINE_SPAN_SPLIT_M,
     NATIONAL_CROSS_DEG,
+    NATIONAL_CROSS_SAMPLES,
+    NATIONAL_CROSS_WINDOW_M,
     NATIONAL_GAP_BUFFER_BY_SOURCE,
     NATIONAL_GAP_BUFFER_M,
     NATIONAL_JOIN_M,
@@ -924,24 +926,37 @@ def _is_national(props: dict) -> bool:
 
 def _crossing(piece, near_lines) -> bool:
     """A piece of a national line inside the buffer that crosses the kept
-    line instead of running along it: it differs from the kept line's
-    direction there by more than ``NATIONAL_CROSS_DEG``."""
-    from shapely.geometry import Point
+    line instead of running along it: its direction differs from the kept
+    line's by more than ``NATIONAL_CROSS_DEG``.
 
-    (x0, z0), (x1, z1) = piece.coords[0], piece.coords[-1]
-    if math.hypot(x1 - x0, z1 - z0) < 1e-6:
+    Judged where the two lines are, at ``NATIONAL_CROSS_SAMPLES`` along the
+    piece, each over ``NATIONAL_CROSS_WINDOW_M`` either way on both lines;
+    it crosses when most of them say so. Not from the piece's first point
+    to its last (#674): a piece that follows the kept line round a bend
+    has a chord that points somewhere else, and was kept whole as a second
+    line a few metres beside the mapped one. More than one place, because
+    one alone can fall on a corner the two lines turn a few metres apart."""
+    length = piece.length
+    if length < 1e-6:
         return False
-    mid = piece.interpolate(0.5, normalized=True)
-    best = min(near_lines, key=lambda g: g.distance(mid))
-    s = best.project(mid)
-    a = best.interpolate(max(0.0, s - 5.0))
-    c = best.interpolate(min(best.length, s + 5.0))
-    if Point(a.x, a.y).distance(Point(c.x, c.y)) < 1e-6:
-        return False
-    d1 = math.atan2(z1 - z0, x1 - x0)
-    d2 = math.atan2(c.y - a.y, c.x - a.x)
-    diff = abs((d1 - d2 + math.pi / 2) % math.pi - math.pi / 2)
-    return math.degrees(diff) > NATIONAL_CROSS_DEG
+    w = NATIONAL_CROSS_WINDOW_M
+    votes = 0
+    for share in NATIONAL_CROSS_SAMPLES:
+        s = length * share
+        p0 = piece.interpolate(max(0.0, s - w))
+        p1 = piece.interpolate(min(length, s + w))
+        at = piece.interpolate(s)
+        best = min(near_lines, key=lambda g: g.distance(at))
+        t = best.project(at)
+        a = best.interpolate(max(0.0, t - w))
+        c = best.interpolate(min(best.length, t + w))
+        if p0.distance(p1) < 1e-6 or a.distance(c) < 1e-6:
+            continue
+        d1 = math.atan2(p1.y - p0.y, p1.x - p0.x)
+        d2 = math.atan2(c.y - a.y, c.x - a.x)
+        diff = abs((d1 - d2 + math.pi / 2) % math.pi - math.pi / 2)
+        votes += math.degrees(diff) > NATIONAL_CROSS_DEG
+    return votes * 2 > len(NATIONAL_CROSS_SAMPLES)
 
 
 def _gap_fill(ways: list, stats: dict, bounds=None) -> list:
@@ -1070,6 +1085,38 @@ def _empty_stats() -> dict:
     }
 
 
+def _way_family(props: dict, pts, sups) -> tuple[str, int]:
+    """``family_for`` one way, from the spacing of its mapped supports."""
+    spacing = []
+    last = None
+    for p, s in zip(pts, sups):
+        if s:
+            if last is not None:
+                spacing.append(math.dist(p, last))
+            last = p
+    return family_for(props, _median(spacing))
+
+
+def mapped_corridors(features, transformer, bounds=None) -> list[tuple[list, float, str]]:
+    """The corridors of the mapped lines, before any pole is planned (#636):
+    ``(coords, half_width_m, family key)`` per way, terrain metres. What the
+    surface masks paint as the corridor's floor; they are made before the
+    poles are placed.
+
+    The cut made later (``plan_power``'s corridors) follows these lines but
+    for three cases: a national line whose pole was moved sideways off it
+    (the cut follows the poles there), a piece too short to carry two poles
+    (no cut) and an invented feeder (no mapped line)."""
+    ways = _gap_fill(_local_ways(features, transformer), _empty_stats(), bounds)
+    out = []
+    for props, pts, sups in ways:
+        key, _ = _way_family(props, pts, sups)
+        half = FAMILIES[key].corridor_half_width_m
+        if half > 0 and len(pts) >= 2:
+            out.append((list(pts), half, key))
+    return out
+
+
 def plan_power(features, transformer, heights, bounds, keep_out=None, water=None,
                extra_ways=None) -> dict:
     """Poles and wires for the map's power lines.
@@ -1080,7 +1127,9 @@ def plan_power(features, transformer, heights, bounds, keep_out=None, water=None
     stand on. Returns ``{"poles", "wires", "corridors", "stats"}``; poles
     carry ``prefab``, ``coords`` (x, ground, z), ``yaw`` and ``family``;
     wires ``coords`` (absolute), ``cables`` (relative), ``material``;
-    corridors ``(geometry, half_width_m)`` (a line, or a station's footprint)."""
+    corridors ``(geometry, half_width_m)`` (a line, or a station's footprint);
+    ``corridor_lines`` the lines among them as ``(line, half_width_m, family
+    key)`` (#636)."""
     from collections import defaultdict
 
     stats = _empty_stats()
@@ -1095,14 +1144,7 @@ def plan_power(features, transformer, heights, bounds, keep_out=None, water=None
         return {"poles": [], "wires": [], "corridors": [], "stats": stats}
     groups = defaultdict(list)
     for props, pts, sups in ways:
-        spacing = []
-        last = None
-        for p, s in zip(pts, sups):
-            if s:
-                if last is not None:
-                    spacing.append(math.dist(p, last))
-                last = p
-        key, cables = family_for(props, _median(spacing))
+        key, cables = _way_family(props, pts, sups)
         groups[(key, cables)].append((props, pts, sups))
 
     blocked = _Blocked(keep_out, water)
@@ -1216,6 +1258,7 @@ def plan_power(features, transformer, heights, bounds, keep_out=None, water=None
 
     wires = []
     corridors = []
+    corridor_lines = []
     for piece in pieces:
         fam = piece.family
         if fam.corridor_half_width_m > 0:
@@ -1225,6 +1268,8 @@ def plan_power(features, transformer, heights, bounds, keep_out=None, water=None
             # are cleared under the wires.
             path = [(q.x, q.z) for q in piece.poles] if piece.shifted else piece.coords
             corridors.append((LineString(path), fam.corridor_half_width_m))
+            # #636: the same line with its family, for what grows under it.
+            corridor_lines.append((corridors[-1][0], fam.corridor_half_width_m, fam.key))
     # A station's ground is kept clear of trees too (#369): its footprint,
     # grown by ``STATION_CLEAR_M`` (a cut is a geometry and a buffer).
     for p in placed:
@@ -1254,4 +1299,5 @@ def plan_power(features, transformer, heights, bounds, keep_out=None, water=None
     stats["km"] = {k: round(v, 2) for k, v in stats["km"].items()}
     for fb in stats["by_family"].values():
         fb["km"] = round(fb["km"], 2)
-    return {"poles": poles_out, "wires": wires, "corridors": corridors, "stats": stats}
+    return {"poles": poles_out, "wires": wires, "corridors": corridors,
+            "corridor_lines": corridor_lines, "stats": stats}
