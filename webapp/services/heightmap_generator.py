@@ -2566,9 +2566,46 @@ def _earthworks(dam_result, rim_result):
     return out
 
 
+def _bank_objects_mask(buildings, road_features, rail_features, transformer, shape, cell_size_m):
+    """#646: the cells a building (with its pad), a road or a railway bed
+    stands on, which the slope of a lake's bank is not laid over. ``None``
+    when there is none or no terrain transformer."""
+    if transformer is None:
+        return None
+    mask = None
+    if buildings:
+        from services.building_pads import building_ground_masks
+
+        masks = building_ground_masks(buildings, transformer, shape, cell_size_m)
+        if masks is not None:
+            mask = masks[1].copy()
+    from services.road_bed import _built_width_m, _draw, _rail_width_m, half_width_px, road_pixel_lines
+    from services.road_processor import classify_road_features
+
+    if road_features and road_features.get("features"):
+        # As the crossings step does: the width comes with the class.
+        road_features = classify_road_features(road_features, None, "")
+
+    def width_px(feature):
+        width = _rail_width_m(feature)
+        if width is None:
+            width = _built_width_m(feature)
+        return None if width is None else 2 * half_width_px(width, cell_size_m) + 1
+
+    for features in (road_features, rail_features):
+        if not features or not features.get("features"):
+            continue
+        lines = road_pixel_lines(features, transformer, shape)
+        if lines:
+            drawn = _draw(shape, lines, width_px)
+            mask = drawn if mask is None else (mask | drawn)
+    return mask
+
+
 def _hold_lake_rims_step(
     elevation, lake_level, flat_area_level, river_profiles, cell_size_m,
     sea_mask, dam_crest, sloping_area_mask, job,
+    buildings=None, road_features=None, rail_features=None, transformer=None,
 ):
     """Step 5'+ of ``generate_heightmap`` (#646): the ground round standing
     water is raised where it does not hold the water
@@ -2585,9 +2622,18 @@ def _hold_lake_rims_step(
             if mask is not None and np.shape(mask) == elevation.shape:
                 mask = np.asarray(mask, dtype=bool)
                 keep = mask if keep is None else (keep | mask)
+        try:
+            objects = _bank_objects_mask(
+                buildings, road_features, rail_features, transformer,
+                elevation.shape, cell_size_m,
+            )
+        except Exception:  # noqa: BLE001 - the bank is laid without it
+            logger.warning("What stands by the lakes could not be drawn", exc_info=True)
+            objects = None
         raised, result = hold_standing_water(
             elevation, standing_levels(lake_level, flat_area_level), cell_size_m,
             river_profiles=river_profiles, keep=keep, sloping_area_mask=sloping_area_mask,
+            objects=objects,
         )
     except Exception:  # noqa: BLE001 - the map is built without the banks
         logger.warning("The shores of the lakes could not be checked", exc_info=True)
@@ -3257,27 +3303,33 @@ def generate_heightmap(
             # The crest is dry land now: the road bed and the pads treat it so.
             water_mask_union = water_mask_union & ~dam_result["crest"]
 
-    # 5'+. #646: the shore of every lake and flat river area holds its
-    # water: a bank where the ground at the ring lies below the level (an
-    # outlet over a fall, a channel cut through the shore). After the dams,
-    # whose crests it leaves alone, and before the buildings are tested
-    # against the water and the road bed is laid.
-    rim_result = _hold_lake_rims_step(
-        elevation, lake_level, flat_area_level, river_profiles, target_resolution_m,
-        sea_bed_mask, None if dam_result is None else dam_result["crest"],
-        sloping_area_mask, job,
-    )
-    if rim_result is not None:
-        elevation = rim_result.pop("elevation")
-
     # 5''. #622: the buildings that would stand in the water just carved are
-    # skipped, before the road bed (its ditches keep off buildings) and the
-    # pads. Measured: ground below the water inside the water as written.
+    # skipped, before the banks of the lakes (#646), the road bed (its
+    # ditches keep off buildings) and the pads. Measured: ground below the water inside the water as written.
     in_water_stats = _skip_wet_buildings_step(
         elevation, building_features, transformer, metadata, target_resolution_m,
         water_features_wgs84, lake_level, flat_area_level, river_profiles,
         sea_bed_mask, sloping_area_mask, stream_gap, job, dam_features=dam_features,
     )
+
+    # 5'+. #646: the shore of every lake and flat river area holds its
+    # water: a bank where the ground at the ring lies below the level (an
+    # outlet over a fall, a channel cut through the shore). After the dams,
+    # whose crests it leaves alone, and after the buildings were tested
+    # against the water: one that stands under a lake's level is skipped
+    # there, not lifted here, and the slope of the bank is laid round the
+    # ones that are kept. Before the road bed, which is laid on the bank.
+    rim_result = _hold_lake_rims_step(
+        elevation, lake_level, flat_area_level, river_profiles, target_resolution_m,
+        sea_bed_mask, None if dam_result is None else dam_result["crest"],
+        sloping_area_mask, job,
+        buildings=(building_features or {}).get("buildings"),
+        road_features=road_features_wgs84 if bed_roads else None,
+        rail_features=rail_features if bed_rails else None,
+        transformer=transformer,
+    )
+    if rim_result is not None:
+        elevation = rim_result.pop("elevation")
 
     # 5a. The road bed (#317): level ground under every road, at the height
     # the road's spline will read from this same raster. After the final
@@ -3410,6 +3462,15 @@ def generate_heightmap(
             elevation, land_use_features, buildings, transformer, metadata,
             target_resolution_m, road_features, water_mask_union, street_bed, job,
         )
+
+    # #646: what the road bed, the pads and the fords left of the banks.
+    if rim_result is not None:
+        from services.lake_rims import bank_after
+
+        try:
+            bank_after(rim_result, elevation, stream_crossings, target_resolution_m)
+        except Exception:  # noqa: BLE001 - a count for the metadata only
+            logger.warning("The banks of the lakes could not be checked again", exc_info=True)
 
     # 5c. Re-datum the terrain so the lowest LAND point becomes world Y = 0
     # (issue #165). For a coastal map the lowest land is already ~0 m, so this

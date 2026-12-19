@@ -202,6 +202,7 @@ def hold_standing_water(
     river_profiles=None,
     keep: Optional[np.ndarray] = None,
     sloping_area_mask: Optional[np.ndarray] = None,
+    objects: Optional[np.ndarray] = None,
 ) -> tuple[np.ndarray, Optional[dict]]:
     """Raise the ground round standing water that does not hold it.
 
@@ -237,6 +238,7 @@ def hold_standing_water(
     samples = _wet_samples(river_profiles, elevation.shape)
 
     target = np.full(elevation.shape, -np.inf)
+    on_rim = np.zeros(elevation.shape, dtype=bool)
     mouth_all = np.zeros(elevation.shape, dtype=bool)
     mouths = 0
     # Bodies that touch (a lake and the river area that enters it) are one
@@ -256,9 +258,18 @@ def hold_standing_water(
         mouths += count
         mouth_all[rs, cs] |= mouth & (dist <= reach_px)
         np.maximum(target[rs, cs], want, out=target[rs, cs])
+        on_rim[rs, cs] |= dist <= rim_px
 
     ground = np.asarray(elevation, dtype=np.float64)
     fill = np.where(blocked | mouth_all, 0.0, np.maximum(target - ground, 0.0))
+    # What stands in the slope beyond the rim keeps its ground: the bank
+    # ends steeper at it. On the rim itself the bank comes first (a road or
+    # a house there would stand under the water's level without it).
+    spared = 0
+    if objects is not None and np.shape(objects) == elevation.shape:
+        spare = np.asarray(objects, dtype=bool) & ~on_rim & (fill > 0)
+        spared = int(spare.sum())
+        fill[spare] = 0.0
     capped = fill > LAKE_RIM_MAX_FILL_M
     fill = np.minimum(fill, LAKE_RIM_MAX_FILL_M)
     raised = fill > 0
@@ -275,6 +286,7 @@ def hold_standing_water(
         "fill_m3": round(float(fill.sum()) * cell * cell, 1),
         "capped_cells": int(capped.sum()),
         "mouths_open": int(mouths),
+        "object_cells_spared": spared,
     }
     logger.info(
         f"Lake rims: {stats['bodies']} water bodies, ground raised by more than "
@@ -282,4 +294,42 @@ def hold_standing_water(
         f"{stats['fill_m3']:.0f} m3 in all; {stats['capped_cells']} capped at "
         f"{LAKE_RIM_MAX_FILL_M:.0f} m), {stats['mouths_open']} stream mouth(s) left open"
     )
-    return out, {"reshaped": reshaped, "stats": stats}
+    rim = raised & on_rim
+    return out, {
+        "reshaped": reshaped, "stats": stats, "rim": rim,
+        "rim_heights": np.asarray(out[rim], dtype=np.float64),
+    }
+
+
+def bank_after(result: Optional[dict], final: np.ndarray, crossings=None,
+               cell_size_m: float = 1.0) -> None:
+    """What the later steps (road bed, pads, fords) did to the bank on the
+    rim, into ``result["stats"]``: ``cut_later_cells`` / ``cut_later_max_m``
+    (rim cells that ended more than 0.05 m lower than the bank left them)
+    and ``crossings_on_bank`` (culverts and fords on a raised rim cell).
+    ``final`` is on the datum the bank was laid on."""
+    if not result or result.get("rim") is None:
+        return
+    rim = result["rim"]
+    if np.shape(final) != rim.shape:
+        return
+    cut = result["rim_heights"] - np.asarray(final, dtype=np.float64)[rim]
+    stats = result["stats"]
+    stats["cut_later_cells"] = int((cut > 0.05).sum())
+    stats["cut_later_max_m"] = round(float(max(cut.max(initial=0.0), 0.0)), 2)
+    rows = rim.shape[0]
+    on = 0
+    for c in crossings or ():
+        try:
+            r = int(round((rows - 1) - float(c["z"]) / cell_size_m))
+            k = int(round(float(c["x"]) / cell_size_m))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if 0 <= r < rows and 0 <= k < rim.shape[1] and rim[r, k]:
+            on += 1
+    stats["crossings_on_bank"] = on
+    if stats["cut_later_cells"] or on:
+        logger.warning(
+            f"Lake rims: {stats['cut_later_cells']} rim cell(s) cut after the bank was laid "
+            f"(up to {stats['cut_later_max_m']} m), {on} stream crossing(s) on the bank"
+        )

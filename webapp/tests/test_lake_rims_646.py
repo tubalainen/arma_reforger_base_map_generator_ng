@@ -31,10 +31,12 @@ from config.lakes import (  # noqa: E402
     lake_ring_buffer_m,
 )
 from config.rivers import RIVER_SURFACE_BELOW_LEVEL_M  # noqa: E402
+from services.road_bed import RAIL_BED_WIDTH_PROP  # noqa: E402
 from services import heightmap_generator as hg  # noqa: E402
 from services import lake_rims  # noqa: E402
 from services.lake_rims import (  # noqa: E402
     RESHAPED_MIN_M,
+    bank_after,
     hold_standing_water,
     rim_width_m,
     standing_levels,
@@ -200,6 +202,86 @@ class TestBank:
         ground = np.where(lake, LEVEL - 1.0, GROUND)
         out, result = hold_standing_water(ground, np.where(lake, LEVEL, np.nan), CELL)
         assert result is None and out is ground
+
+
+class TestObjects:
+    """A building, a road or a railway by the water (#646, owner 2026-12-19):
+    the slope of the bank is not laid over it; on the rim the bank comes
+    first and the object rides on it."""
+
+    def _scene(self):
+        ground, levels, lake = _scene(fall_m=5.0)
+        objects = np.zeros_like(lake)
+        objects[SHORE + 1:SHORE + 14, C - 2:C + 3] = True        # from the shore out over the slope
+        _, dist = _rim(lake)
+        on_rim = objects & (dist <= rim_width_m(CELL) + EPS)
+        in_slope = objects & ~on_rim
+        return ground, levels, lake, objects, on_rim, in_slope
+
+    def test_the_slope_is_not_laid_over_it(self):
+        ground, levels, lake, objects, _, in_slope = self._scene()
+        plain, _ = hold_standing_water(ground, levels, CELL)
+        assert (plain[in_slope] > ground[in_slope] + 0.5).sum() >= 10, "nothing to spare"
+        out, result = hold_standing_water(ground, levels, CELL, objects=objects)
+        assert np.array_equal(out[in_slope], ground[in_slope])
+        assert result["stats"]["object_cells_spared"] == int((plain[in_slope] > ground[in_slope]).sum())
+        # Beside it the slope is laid as without it.
+        assert np.array_equal(out[~objects], plain[~objects])
+
+    def test_on_the_rim_it_rides_on_the_bank(self):
+        ground, levels, lake, objects, on_rim, _ = self._scene()
+        assert (ground[on_rim] < LEVEL).sum() >= 5
+        out, _ = hold_standing_water(ground, levels, CELL, objects=objects)
+        assert (out[on_rim] >= LEVEL + LAKE_RIM_LIP_M - EPS).all()
+        # ... and no higher than the bank: 0.2 m over the water.
+        low = on_rim & (ground < LEVEL)
+        assert np.allclose(out[low], LEVEL + LAKE_RIM_LIP_M)
+
+    def test_without_objects_nothing_is_spared(self):
+        ground, levels, _, _, _, _ = self._scene()
+        _, result = hold_standing_water(ground, levels, CELL)
+        assert result["stats"]["object_cells_spared"] == 0
+
+
+class TestBankAfter:
+    def _banked(self):
+        ground, levels, lake = _scene()
+        out, result = hold_standing_water(ground, levels, CELL)
+        return out, result
+
+    def test_a_whole_bank_counts_nothing(self):
+        out, result = self._banked()
+        assert result["rim"].sum() >= 10
+        # The rim only: the slope beyond it may be cut by what stands there.
+        ground, _, lake = _scene()
+        _, dist = _rim(lake)
+        assert (dist[result["rim"]] <= rim_width_m(CELL) + EPS).all()
+        assert ((out > ground) & (dist > rim_width_m(CELL) + EPS)).any()
+        bank_after(result, out, [], CELL)
+        stats = result["stats"]
+        assert (stats["cut_later_cells"], stats["cut_later_max_m"], stats["crossings_on_bank"]) == (0, 0.0, 0)
+
+    def test_a_later_cut_is_counted(self):
+        out, result = self._banked()
+        rr, cc = np.nonzero(result["rim"])
+        final = out.copy()
+        final[rr[:3], cc[:3]] -= 1.0
+        final[rr[3], cc[3]] -= 0.02          # under the noise limit
+        final[~result["rim"]] -= 2.0         # off the rim: not the bank's business
+        bank_after(result, final, None, CELL)
+        assert result["stats"]["cut_later_cells"] == 3
+        assert result["stats"]["cut_later_max_m"] == pytest.approx(1.0)
+
+    def test_a_crossing_on_the_bank_is_counted(self):
+        out, result = self._banked()
+        rr, cc = np.nonzero(result["rim"])
+        on = {"x": cc[0] * CELL, "z": (N - 1 - rr[0]) * CELL}
+        off = {"x": 4.0, "z": 4.0}
+        bank_after(result, out, [on, off, {"x": None}], CELL)
+        assert result["stats"]["crossings_on_bank"] == 1
+
+    def test_no_result_no_count(self):
+        bank_after(None, np.zeros((3, 3)))
 
 
 class TestNeighbours:
@@ -411,6 +493,67 @@ class TestHeightmapStep:
         out = result["elevation"]
         assert np.array_equal(out[sea | crest], ground[sea | crest])
 
+    def _transformer(self):
+        from services.coordinate_transformer import CoordinateTransformer
+
+        tr = CoordinateTransformer(
+            bbox={"south": 59.217, "north": 59.2193, "west": 14.851, "east": 14.8555}, crs="EPSG:3006",
+        )
+        tr.set_terrain_size(((N - 1) * CELL, (N - 1) * CELL))
+        return tr
+
+    def _line(self, tr, points_xz, **props):
+        return {"type": "Feature", "properties": props, "geometry": {
+            "type": "LineString", "coordinates": [list(tr.local_to_wgs84(x, z)) for x, z in points_xz]}}
+
+    def test_objects_mask_draws_roads_rails_and_buildings(self):
+        tr = self._transformer()
+        row = SHORE + 10
+        z = (N - 1 - row) * CELL
+        roads = {"type": "FeatureCollection", "features": [
+            self._line(tr, [(40.0, z), (216.0, z)], highway="track")]}
+        mask = hg._bank_objects_mask(None, roads, None, tr, (N, N), CELL)
+        assert mask is not None and mask[row, 30:100].all()
+        assert not mask[row - 4, :].any() and not mask[row + 4, :].any()
+        assert hg._bank_objects_mask(None, None, None, tr, (N, N), CELL) is None
+        rails = {"type": "FeatureCollection", "features": [
+            self._line(tr, [(40.0, z + 40.0), (216.0, z + 40.0)], **{RAIL_BED_WIDTH_PROP: 6.0})]}
+        both = hg._bank_objects_mask(None, roads, rails, tr, (N, N), CELL)
+        assert both[row, 30:100].all() and both[row - 20, 30:100].all()
+        lon, lat = tr.local_to_wgs84(128.0, 60.0)
+        house = {"center": [lon, lat], "rotation_deg": 0.0, "building_type": "house", "name": "",
+                 "osm_id": 1, "enfusion_prefab":
+                 "Prefabs/Structures/Houses/Wooden/House01/sfp_house_01_Red.et"}
+        built = hg._bank_objects_mask([house], None, None, tr, (N, N), CELL)
+        assert built is not None and built[N - 1 - 30, 64] and 9 <= built.sum() <= 400
+        assert hg._bank_objects_mask(None, roads, None, None, (N, N), CELL) is None
+
+    def test_step_spares_a_road_in_the_slope(self):
+        tr = self._transformer()
+        ground, levels, lake = _scene(fall_m=5.0)
+        row = SHORE + 6                                  # 12 m from the shore: in the slope
+        z = (N - 1 - row) * CELL
+        roads = {"type": "FeatureCollection", "features": [
+            self._line(tr, [(40.0, z), (216.0, z)], highway="track")]}
+        plain = hg._hold_lake_rims_step(ground, levels, None, None, CELL, None, None, None, None)
+        assert (plain["elevation"][row, C - 2:C + 3] > ground[row, C - 2:C + 3] + 0.3).all()
+        result = hg._hold_lake_rims_step(
+            ground, levels, None, None, CELL, None, None, None, None,
+            road_features=roads, transformer=tr,
+        )
+        assert np.array_equal(result["elevation"][row, C - 2:C + 3], ground[row, C - 2:C + 3])
+        assert result["stats"]["object_cells_spared"] > 0
+
+    def test_step_lays_the_bank_when_the_objects_cannot_be_drawn(self, monkeypatch):
+        ground, levels, lake = _scene()
+
+        def boom(*_a, **_k):
+            raise RuntimeError("no roads today")
+
+        monkeypatch.setattr(hg, "_bank_objects_mask", boom)
+        result = hg._hold_lake_rims_step(ground, levels, None, None, CELL, None, None, None, None)
+        assert result is not None and result["stats"]["cells"] > 0
+
     def test_step_without_water_does_nothing(self):
         ground, _, _ = _scene()
         assert hg._hold_lake_rims_step(
@@ -427,6 +570,17 @@ class TestHeightmapStep:
         assert hg._hold_lake_rims_step(
             ground, levels, None, None, CELL, None, None, None, None,
         ) is None
+
+    def test_the_bank_is_laid_after_the_wet_buildings_and_before_the_road_bed(self):
+        # A building under a lake's level is skipped (#622), not lifted; the
+        # slope is laid round the ones kept; the road bed lies on the bank.
+        import inspect
+
+        src = inspect.getsource(hg.generate_heightmap)
+        dams, wet, rims, bed, after = (src.index(call) for call in (
+            "_raise_dams_step(", "_skip_wet_buildings_step(", "_hold_lake_rims_step(",
+            "_road_bed_step(", "bank_after("))
+        assert dams < wet < rims < bed < after
 
     def test_earthworks_joins_the_dams_and_the_banks(self):
         a = np.zeros((3, 3), dtype=bool)
