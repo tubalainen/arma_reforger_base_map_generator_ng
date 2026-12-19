@@ -12,7 +12,9 @@ The owner's rules, 2026-12-13:
 
 import pytest
 
-from config.roads import ROAD_BUILT_WIDTH_PROP, ROAD_DITCH_PROP
+from config.roads import (
+    ROAD_BUILT_WIDTH_PROP, ROAD_DITCH_PROP, ROAD_KIND_PROP, ROAD_KIND_TRACTOR,
+)
 from services.road_processor import (
     classify_road_features,
     feature_built_width_m,
@@ -43,7 +45,8 @@ def _classified(*ways):
 
 def _prefab(feature):
     p = feature["properties"]
-    return select_road_prefab(p["highway"], p["inferred_surface"], p["inferred_width_m"])
+    return select_road_prefab(
+        p["highway"], p["inferred_surface"], p["inferred_width_m"], p.get(ROAD_KIND_PROP) or "")
 
 
 class TestTheOwnersRoad:
@@ -68,19 +71,32 @@ class TestTracktype:
         assert _prefab(f) == "RG_Road_Forest_01"
 
     @pytest.mark.parametrize("grade", ["grade4", "grade5", "Grade5"])
-    def test_rough_tracks_stay_trails(self, grade):
+    def test_rough_tracks_are_tractor_roads(self, grade):
+        # #637 (owner, 2026-12-19): the forest road's generator narrowed to
+        # 3 m, where #465 left a 1.75 m gravel trail. Still no verge.
         f = _classified(_way(1, "track", tracktype=grade))[1]
-        assert _prefab(f) == "RG_TrailGravel_01"
-        assert feature_built_width_m(f) == 1.75
+        assert f["properties"][ROAD_KIND_PROP] == ROAD_KIND_TRACTOR
+        assert _prefab(f) == "RG_Road_Forest_01"
+        assert feature_built_width_m(f) == 3.0
         assert not has_road_verge(f)
+        # Guard: the same track without the grade is the 4.5 m road with one.
+        road = _classified(_way(1, "track"))[1]
+        assert feature_built_width_m(road) == 4.5 and has_road_verge(road)
 
     def test_a_dirt_track_is_a_dirt_road(self):
         f = _classified(_way(1, "track", surface="dirt"))[1]
         assert _prefab(f) == "RG_Road_Dirt_01"
 
-    def test_a_rough_dirt_track_is_a_dirt_trail(self):
+    def test_a_rough_dirt_track_is_a_tractor_road_too(self):
+        # Painted as the prefab paints (#266): gravel, like every Forest_01 road.
         f = _classified(_way(1, "track", surface="dirt", tracktype="grade5"))[1]
-        assert _prefab(f) == "RG_TrailDirt_01"
+        assert _prefab(f) == "RG_Road_Forest_01"
+        assert f["properties"]["inferred_surface"] == "gravel"
+
+    def test_a_rough_paved_track_is_no_tractor_road(self):
+        f = _classified(_way(1, "track", surface="asphalt", tracktype="grade5"))[1]
+        assert f["properties"][ROAD_KIND_PROP] == ""
+        assert _prefab(f) == "RG_Road_Asphalt_E_01_Narrow"
 
 
 class TestService:

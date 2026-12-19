@@ -75,6 +75,9 @@ from config.roads import (
     ROAD_DITCH_INNER_M,
     ROAD_DITCH_OUTER_M,
     ROAD_DITCH_PROP,
+    ROAD_KIND_FOOT_CYCLE,
+    ROAD_KIND_PROP,
+    ROAD_NO_VERGE_KINDS,
     ROAD_PAINT_FADE_PX,
     ROAD_SURFACE_PROP,
 )
@@ -924,8 +927,56 @@ def road_margin_width_m(feature: dict) -> float:
 def has_road_verge(feature: dict) -> bool:
     """Whether a road gets a grass verge through a forest (#453): every road
     built at least ROAD_VERGE_MIN_BUILT_WIDTH_M wide. A trail runs through
-    the forest floor."""
+    the forest floor, and so does a foot or cycle path or a tractor road at
+    any width (#637, ROAD_NO_VERGE_KINDS)."""
+    if (feature.get("properties") or {}).get(ROAD_KIND_PROP) in ROAD_NO_VERGE_KINDS:
+        return False
     return feature_built_width_m(feature) >= ROAD_VERGE_MIN_BUILT_WIDTH_M
+
+
+def path_strip_zone(
+    roads: dict, bounds: tuple[float, float, float, float], width: int, height: int,
+    cell_size_m: float, painted=None,
+) -> tuple[np.ndarray, dict]:
+    """The ground between a road and a foot or cycle path running along it
+    (#637, ``services.path_strips``): grass, whatever the land cover says
+    (owner, 2026-12-19). ``painted(feature)``: whether the feature is on the
+    ground at all (not a deck, not a tunnel). Returns the cells and
+    ``{"strips", "length_m"}``."""
+    from services.path_strips import StripLine, find_path_strips, rasterize_polygons
+
+    west, south, east, north = bounds
+    zone = np.zeros((height, width), dtype=bool)
+    stats = {"strips": 0, "length_m": 0.0}
+    if east <= west or north <= south:
+        return zone, stats
+    kx = width * cell_size_m / (east - west)
+    kz = height * cell_size_m / (north - south)
+    lines = []
+    for feature in (roads or {}).get("features") or []:
+        geom = feature.get("geometry") or {}
+        props = feature.get("properties") or {}
+        coords = geom.get("coordinates") or []
+        if geom.get("type") != "LineString" or len(coords) < 2:
+            continue
+        if ROAD_SURFACE_PROP not in props or (painted is not None and not painted(feature)):
+            continue
+        arr = np.asarray([c[:2] for c in coords], dtype=np.float64)
+        lines.append(StripLine(
+            (arr[:, 0] - west) * kx, (north - arr[:, 1]) * kz,
+            feature_built_width_m(feature),
+            path=props.get(ROAD_KIND_PROP) == ROAD_KIND_FOOT_CYCLE,
+            ditch=bool(props.get(ROAD_DITCH_PROP)),
+        ))
+    strips = find_path_strips(lines)
+    if not strips:
+        return zone, stats
+    zone = rasterize_polygons(
+        [s.strip for s in strips], (height, width),
+        lambda x, z: (x / cell_size_m, z / cell_size_m),
+    )
+    stats = {"strips": len(strips), "length_m": round(sum(s.length_m for s in strips), 1)}
+    return zone, stats
 
 
 def road_verge_keep(verge_zone: np.ndarray) -> np.ndarray:
@@ -1530,6 +1581,13 @@ def generate_surface_masks(
         buffer_px_fn=lambda f: half_width_px(road_margin_width_m(f), cell_size_m),
         filter_fn=lambda f: _road_surface(f) is not None,
     ).astype(bool)
+    # #637: the strip between a road and a foot or cycle path beside it is
+    # grass: no crop on it, and (below) no forest floor.
+    path_strip_cells, path_strip_stats = path_strip_zone(
+        roads_collection, bounds, w, h, cell_size_m,
+        painted=lambda f: _road_surface(f) is not None,
+    )
+    road_margin_zone |= path_strip_cells
     farmland_binary, row_crop_binary, field_margin_stats = field_margin(
         farmland_binary, row_crop_binary, forest_binary, road_margin_zone, cell_size_m,
     )
@@ -1574,8 +1632,10 @@ def generate_surface_masks(
         buffer_px_fn=lambda f: half_width_px(road_margin_width_m(f), cell_size_m),
         filter_fn=lambda f: _road_surface(f) is not None and has_road_verge(f),
     ).astype(bool)
+    verge_zone |= path_strip_cells
     verge_keep = road_verge_keep(verge_zone)
     road_verge_stats = {
+        "path_strips": path_strip_stats,
         "min_built_width_m": ROAD_VERGE_MIN_BUILT_WIDTH_M,
         "forest_floor_to_grass_m2": round(
             float((

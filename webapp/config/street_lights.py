@@ -85,7 +85,21 @@ LAMP_BY_CLASS: dict[str, LampPrefab] = {
     "primary": LAMP_MAIN,
     "trunk": LAMP_MAIN,
     "motorway": LAMP_MAIN,
+    # #637 (owner, 2026-12-19): a foot or cycle path tagged lit=yes gets the
+    # short village lamp. Lit by the tag only: these classes are not in
+    # LIT_CLASSES, so no house lights one.
+    "cycleway": LAMP_VILLAGE,
+    "footway": LAMP_VILLAGE,
+    "path": LAMP_VILLAGE,
 }
+# #637: a lit path beside a lit road shares the road's lamps. Where a lit
+# stretch of a road (any class not listed here) runs within
+# LAMP_PATH_SHARE_ROAD_M of the path's centre line, the path gets none of
+# its own; what is left of the path's lit stretch is lit when it is at least
+# one lamp spacing long. 15 m: the distance within which the issue counted a
+# path as running beside a road.
+LAMP_SHARING_CLASSES: frozenset = frozenset({"cycleway", "footway", "path"})
+LAMP_PATH_SHARE_ROAD_M = 15.0
 
 # --- Which roads are lit ------------------------------------------------------
 

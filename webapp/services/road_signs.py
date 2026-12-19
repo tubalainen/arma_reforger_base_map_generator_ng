@@ -428,13 +428,17 @@ def road_half_width_m(highway: str, built_width_m: Optional[float] = None) -> fl
     (``config.roads.road_width_for``, #323: a narrow asphalt road is built at
     its own width, not the prefab's 8 m). Without it, the width the highway
     type's prefab builds for the type's default width."""
-    from config.roads import ROAD_DEFAULT_WIDTH, ROAD_ENFUSION_PREFAB, road_width_for
+    from config.roads import (
+        ROAD_DEFAULT_WIDTH, ROAD_ENFUSION_PREFAB, ROAD_FOOT_CYCLE_CLASSES,
+        ROAD_KIND_FOOT_CYCLE, road_width_for,
+    )
 
     if built_width_m is not None and built_width_m > 0:
         return float(built_width_m) / 2.0
     try:
         default = ROAD_DEFAULT_WIDTH.get(highway, {}).get("width", 8.0)
-        return road_width_for(ROAD_ENFUSION_PREFAB[highway], default) / 2.0
+        kind = ROAD_KIND_FOOT_CYCLE if highway in ROAD_FOOT_CYCLE_CLASSES else ""
+        return road_width_for(ROAD_ENFUSION_PREFAB[highway], default, kind) / 2.0
     except (KeyError, ValueError):
         return 4.0
 

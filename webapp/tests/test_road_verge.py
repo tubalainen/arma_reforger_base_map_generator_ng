@@ -127,7 +127,9 @@ def test_a_road_has_a_verge_and_a_trail_does_not():
     track, footway = _classified(0), _classified(1)
     assert feature_built_width_m(track) >= ROAD_VERGE_MIN_BUILT_WIDTH_M
     assert has_road_verge(track)
-    assert feature_built_width_m(footway) < ROAD_VERGE_MIN_BUILT_WIDTH_M
+    # #637: a footway is 2.5 m now, wider than the old "trail" limit, and
+    # still runs through the forest floor: the rule is the kind, not the width.
+    assert feature_built_width_m(footway) >= ROAD_VERGE_MIN_BUILT_WIDTH_M
     assert not has_road_verge(footway)
 
 
