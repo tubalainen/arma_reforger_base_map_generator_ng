@@ -765,10 +765,10 @@ class TestFloor:
         assert not changed[:, :PINE[0]].any() and not changed[:, BIRCH[1]:].any()
 
     def test_the_grass_patches_on_open_ground_do_not_move(self, tmp_path):
-        """The tall-grass patches (#449) are cut over the blocks with room for
-        them, as a share of the whole map's grass: a corridor that put tall
-        grass into forest blocks shifted every patch a little. They are cut
-        as if the corridor were not there."""
+        """The tall-grass patches (#449) are cut as a share of the whole map's
+        open grass: a corridor that repainted the grass inside a forest
+        outline shifted every patch on the map a little. Only the forest
+        floor's share of a cell is repainted, so the grass is as it was."""
         _, masks = _masks(tmp_path / "with", grass_variety=True)
         _, plain = _masks(tmp_path / "without", corridor=False, grass_variety=True)
         open_cols = np.r_[0:PINE[0] - 4, BIRCH[1] + 4:MW]
