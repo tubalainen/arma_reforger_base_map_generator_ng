@@ -350,12 +350,14 @@ OSM_ROAD_TAGS: dict[str, dict] = {
     # old town, a street bridge such as Riksbron) is a paved street, built
     # like a living street. Only as a line: ROAD_LINE_ONLY_CLASSES.
     "pedestrian":    {"width": 6,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
-    "cycleway":      {"width": 2,   "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
+    # #637: a foot or cycle path has its class's fixed width
+    # (ROAD_FOOT_CYCLE_WIDTH_M below); these rows say the same.
+    "cycleway":      {"width": 3.0, "surface": "asphalt",     "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow"},
     # --- Tracks: gravel forest road by default (#465: a road, not a trail) ---
     "track":         {"width": 4.5, "surface": "gravel",      "enfusion_prefab": "RG_Road_Forest_01"},
     # --- Trails: dirt footpath ---
-    "path":          {"width": 1.5, "surface": "dirt",        "enfusion_prefab": "RG_TrailDirt_01"},
-    "footway":       {"width": 1.5, "surface": "dirt",        "enfusion_prefab": "RG_TrailDirt_01"},
+    "path":          {"width": 2.5, "surface": "dirt",        "enfusion_prefab": "RG_TrailDirt_01"},
+    "footway":       {"width": 2.5, "surface": "dirt",        "enfusion_prefab": "RG_TrailDirt_01"},
     "bridleway":     {"width": 2,   "surface": "dirt",        "enfusion_prefab": "RG_TrailDirt_01"},
 }
 
@@ -411,7 +413,109 @@ ROAD_TRAIL_SERVICE_KINDS: frozenset[str] = frozenset({"driveway", "parking_aisle
 ROAD_UNPAVED_ROAD_WIDTH_M = 4.5
 ROAD_UNPAVED_ROAD_MIN_WIDTH_M = 4.0
 # Default width of a track built as a trail (the pre-#465 track default).
+# Since #637 such a track is a tractor road (ROAD_KIND_TRACTOR below), built
+# at ROAD_TRACTOR_WIDTH_M whatever its width tag says.
 ROAD_TRAIL_TRACK_WIDTH_M = 3.0
+# --- Foot and cycle paths, tractor roads (#637, #635) -------------------------
+#
+# The owner's E2E of v1.49.0 (SE_59N_15E): a cycle path beside road T 566 was
+# built as RG_TrailGravel_01, a 1.75 m two-rut strip that reads as a farm
+# track, and a paved one at the 3.5 m asphalt floor. Measured in Workbench
+# 1.9.0.42 on 2026-12-19 (18 generators at an overridden RoadWidth, each built
+# at exactly that width, no invalid segment; ENFUSION_CONTRACT 11.37):
+#
+#   RG_Road_Asphalt_E_01_Narrow  3.5 / 3.0 / 2.5 / 1.75  clean at every width
+#   RG_TrailDirt_01              1.75 / 2.5 / 3.0  fine grey-beige grain, no
+#                                ruts: a stone-dust path
+#   RG_TrailGravel_01            1.75 / 2.5 / 3.0  stones stretched 1.4-1.7x
+#                                when widened: kept at its own width
+#   RG_Road_Forest_01            4.5 / 3.0 / 2.5 / 1.75  keeps its two ruts;
+#                                good at 3.0, miniature tyre tracks at 1.75
+#
+# The owner's decisions, 2026-12-19:
+# * paved (asphalt): RG_Road_Asphalt_E_01_Narrow, 3.0 m for a cycleway,
+#   2.5 m for a footway or a path. The 3.5 m floor (ROAD_WIDTH_OVERRIDE_MIN_M)
+#   is lowered for these classes only;
+# * unpaved: RG_TrailDirt_01 at the same widths. RG_TrailGravel_01 stays for
+#   a literal `surface=gravel`, at its own 1.75 m;
+# * no surface tag: asphalt inside a town, the stone-dust strip outside;
+# * a tractor road (a grade4/5 track, Lantmäteriet's Traktorväg, #635) is
+#   RG_Road_Forest_01 narrowed to 3.0 m. Which tracks are 4.5 m roads (#465)
+#   is unchanged.
+# The widths are the class's, not the mapper's: a `width` or `lanes` tag on
+# one of these ways is not read.
+#
+# What a way is, stamped by the classifier on every road (ROAD_KIND_PROP) and
+# one of the keys ways are stitched by, so every consumer agrees: the prefab
+# and width choice, the paint, the verge, the ditch.
+ROAD_KIND_PROP = "road_kind"
+ROAD_KIND_FOOT_CYCLE = "foot_cycle_path"
+ROAD_KIND_TRACTOR = "tractor_road"
+# The classes that are foot or cycle paths. A bridleway stays the dirt trail.
+ROAD_FOOT_CYCLE_CLASSES: tuple[str, ...] = ("cycleway", "footway", "path")
+ROAD_FOOT_CYCLE_WIDTH_M: dict[str, float] = {
+    "cycleway": 3.0, "footway": 2.5, "path": 2.5,
+}
+# `surface` values that make such a path paved, and the one that keeps the
+# gravel trail. Every other value (unpaved, compacted, fine_gravel, dirt,
+# ground, grass...) is the stone-dust strip.
+ROAD_FOOT_CYCLE_PAVED_SURFACES: frozenset[str] = frozenset({
+    "asphalt", "paved", "concrete", "concrete:plates", "concrete:lanes",
+    "sett", "cobblestone", "paving_stones",
+})
+ROAD_FOOT_CYCLE_GRAVEL_SURFACES: frozenset[str] = frozenset({"gravel"})
+# A gravel path is RG_TrailGravel_01 at the prefab's own width.
+ROAD_FOOT_CYCLE_GRAVEL_WIDTH_M = 1.75
+# A `highway=path` outside a town with no made surface (no `surface` tag, or
+# one of ROAD_NATURAL_PATH_SURFACES): a hiking trail through forest, and
+# every Lantmäteriet path. The owner's decision reads "2.5 m for footways and
+# paths", so it is built like any other path. 1.75 here keeps such trails at
+# the trail's own width without touching footways, cycleways or town paths.
+ROAD_NATURAL_PATH_WIDTH_M = 2.5
+ROAD_NATURAL_PATH_SURFACES: frozenset[str] = frozenset({
+    "", "dirt", "earth", "ground", "mud", "sand", "grass",
+})
+# Inside a town: the middle of the way lies in urban land use
+# (URBAN_LAND_USE_TYPES), or a building stands within
+# ROAD_SIDEWALK_BUILT_UP_BUILDING_M of it: the built-up test of #323, where
+# land use alone left out 147 of Lillehammer's 191 sidewalks.
+#
+# A tractor road: RG_Road_Forest_01 at this width, painted gravel like every
+# Forest_01 road.
+ROAD_TRACTOR_PREFAB = "RG_Road_Forest_01"
+ROAD_TRACTOR_WIDTH_M = 3.0
+ROAD_TRACTOR_SURFACE = "gravel"
+# Per kind: the prefabs built at the classifier's width instead of their own,
+# and the range measured for each (the probe above). Any other prefab of
+# that kind keeps road_width_for's ordinary rule.
+ROAD_KIND_WIDTH_RANGE_M: dict[str, dict[str, tuple[float, float]]] = {
+    ROAD_KIND_FOOT_CYCLE: {
+        "RG_Road_Asphalt_E_01_Narrow": (2.5, 3.0),
+        "RG_TrailDirt_01": (1.75, 3.0),
+    },
+    ROAD_KIND_TRACTOR: {
+        ROAD_TRACTOR_PREFAB: (ROAD_TRACTOR_WIDTH_M, ROAD_TRACTOR_WIDTH_M),
+    },
+}
+# These kinds get no grass verge through a forest (#453: "no verge on
+# trails"; the rule was "built under 2 m" while every trail was 1.75 m).
+ROAD_NO_VERGE_KINDS: frozenset[str] = frozenset({ROAD_KIND_FOOT_CYCLE, ROAD_KIND_TRACTOR})
+
+# --- A path beside a road (#637) ---------------------------------------------
+#
+# Owner, 2026-12-19: between a road and a foot or cycle path running along
+# it there is a flat grass strip, no ditch. A path runs along a road where
+# its centre line is within the road's ditch reach of the road's (the road's
+# half width, its level bed, the ditch's three parts) plus the path's own
+# half width and level bed, at an angle under ROAD_PATH_STRIP_MAX_ANGLE_DEG,
+# for at least ROAD_PATH_STRIP_MIN_RUN_M along the road. On that side, along
+# that stretch, the ditch is not cut; it fades out over ROAD_DITCH_FADE_M
+# before the stretch. The other side keeps its ditch.
+ROAD_PATH_STRIP_MAX_ANGLE_DEG = 45.0
+ROAD_PATH_STRIP_MIN_RUN_M = 20.0
+# Stations along the road at which the path is looked for.
+ROAD_PATH_STRIP_STEP_M = 2.0
+
 # Highway types whose prefab always follows the road's (surface, width class),
 # never OSM_ROAD_TAGS: a track is a road or a trail by its width.
 ROAD_PREFAB_BY_WIDTH_HIGHWAYS: frozenset[str] = frozenset({"track"})
@@ -424,6 +528,8 @@ ROAD_DEFAULT_WIDTH: dict[str, dict[str, float]] = {
 ROAD_ENFUSION_PREFAB: dict[str, str] = {
     k: v["enfusion_prefab"] for k, v in OSM_ROAD_TAGS.items()
 }
+
+ROAD_PATH_LIT_PROP = "path_lit"
 
 # Road classification (#265)
 #
@@ -594,6 +700,10 @@ def validate_road_prefab(name: str) -> str:
 ROAD_MERGE_KEY_PROPS: tuple[str, ...] = (
     "highway", "surface", "bridge", "tunnel", "ref", "name",
     ROAD_SURFACE_PROP, ROAD_BUILT_WIDTH_PROP, "source",
+    # #637: what the way is (ROAD_KIND_PROP), and a foot or cycle path's own
+    # `lit=yes` (ROAD_PATH_LIT_PROP): the only thing that lights one, so a lit
+    # path is not welded into a dark one. Other roads carry neither.
+    ROAD_KIND_PROP, ROAD_PATH_LIT_PROP,
 )
 
 # --- Short service stubs: painted, not built (#420) --------------------------
@@ -805,9 +915,11 @@ ROAD_WIDTH_OVERRIDE_MIN_M = 3.5
 ROAD_SIDEWALK_BUILT_UP_BUILDING_M = 50.0
 
 
-def road_width_for(prefab_name: str, width_m: float) -> float:
+def road_width_for(prefab_name: str, width_m: float, kind: str = "") -> float:
     """Width in metres of the road built along a road ``width_m`` wide (its
-    OSM or inferred width) with the generator ``prefab_name``.
+    OSM or inferred width) with the generator ``prefab_name``. ``kind``: the
+    way's ROAD_KIND_PROP; a foot or cycle path and a tractor road are built
+    at their class's width on the prefabs measured for it (#637).
 
     The one place the built width is decided: the road bed, the paint, the
     ditches, the tree clearance, the manifest and the layer's ``RoadWidth``
@@ -816,14 +928,15 @@ def road_width_for(prefab_name: str, width_m: float) -> float:
     """
     prefab = validate_road_prefab(prefab_name)
     default = road_built_width_m(prefab)
-    if prefab in AEROWAY_WIDTH_RANGE_M:
-        low, high = AEROWAY_WIDTH_RANGE_M[prefab]
+    kind_range = ROAD_KIND_WIDTH_RANGE_M.get(kind or "", {}).get(prefab)
+    if prefab in AEROWAY_WIDTH_RANGE_M or kind_range is not None:
+        low, high = kind_range or AEROWAY_WIDTH_RANGE_M[prefab]
         try:
             width = float(width_m)
         except (TypeError, ValueError):
             return default
         if width != width or width <= 0:  # NaN, or no width
-            return default
+            return default if kind_range is None else low
         return min(high, max(low, width))
     if prefab not in ROAD_WIDTH_OVERRIDE_PREFABS:
         return default
@@ -842,10 +955,11 @@ def road_width_override_m(prefab_name: str, built_width_m: float) -> float | Non
     own width is the one built."""
     default = road_built_width_m(prefab_name)
     built = float(built_width_m)
-    if prefab_name in AEROWAY_WIDTH_RANGE_M:
-        # A runway may be built wider than its prefab too (#425).
-        return built if abs(built - default) > 1e-6 else None
-    return built if built < default else None
+    # A runway may be built wider than its prefab (#425), and so may a path
+    # on the 1.75 m dirt trail (#637): the line is written whenever the two
+    # differ. No other road is ever built wider than its prefab
+    # (road_width_for).
+    return built if abs(built - default) > 1e-6 else None
 
 
 # --- The road bed in the heightmap (services/road_bed.py, #317) -------------

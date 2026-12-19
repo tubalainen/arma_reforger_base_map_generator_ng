@@ -306,17 +306,31 @@ class TestBuiltAsATrail:
             [_line(7, 1628, _tm((100, 100), (900, 100)))], _roads(), _bbox())
         return classify_road_features(_roads(*feats), None, "SE")["features"][0]
 
-    def test_a_tractor_road_is_a_dirt_trail_without_a_ditch(self):
+    def test_a_tractor_road_is_a_narrowed_forest_road_without_a_ditch(self):
+        # #637 (owner, 2026-12-19): RG_Road_Forest_01 at 3 m, where #635
+        # first built the 1.75 m dirt trail. Still a path: no ditch.
         f = self._classified()
         # Guard the guard: an OSM track on the same map does get the ditch stamp.
         track = classify_road_features(
             _roads(_osm_way(1, [(100, 100), (900, 100)])), None, "SE")["features"][0]
         assert track["properties"][ROAD_DITCH_PROP] is True
         assert f["properties"][ROAD_DITCH_PROP] is False
-        assert feature_built_width_m(f) == 1.75
+        assert feature_built_width_m(f) == 3.0
+        road = process_roads(_roads(f), "SE")["roads"][0]
+        assert road["enfusion_prefab"] == "RG_Road_Forest_01"
+        assert road["surface"] == "gravel"
+        assert road["highway_type"] == "path"
+
+    def test_a_footpath_stays_the_dirt_trail(self):
+        from config.roads import ROAD_NATURAL_PATH_WIDTH_M
+
+        feats, _ = lt.trail_road_features(
+            [_line(7, 1624, _tm((100, 100), (900, 100)))], _roads(), _bbox())
+        f = classify_road_features(_roads(*feats), None, "SE")["features"][0]
         road = process_roads(_roads(f), "SE")["roads"][0]
         assert road["enfusion_prefab"] == "RG_TrailDirt_01"
         assert road["surface"] == "dirt"
+        assert road["built_width_m"] == ROAD_NATURAL_PATH_WIDTH_M
 
     def test_it_fords_streams_and_gets_no_deck(self):
         highway = self._classified()["properties"]["highway"]
@@ -336,7 +350,7 @@ class TestBuiltAsATrail:
         assert "source" in ROAD_MERGE_KEY_PROPS
         # An OSM path that ends exactly where the Lantmäteriet piece starts.
         feats, _ = lt.trail_road_features(
-            [_line(7, 1628, _tm((500, 100), (900, 100)))], _roads(), _bbox())
+            [_line(7, 1624, _tm((500, 100), (900, 100)))], _roads(), _bbox())
         lm = classify_road_features(_roads(*feats), None, "SE")["features"][0]
         osm = _osm_way(1, [(100, 100), (500, 100)], highway="path", surface="dirt")
         osm["geometry"]["coordinates"][-1] = list(lm["geometry"]["coordinates"][0])

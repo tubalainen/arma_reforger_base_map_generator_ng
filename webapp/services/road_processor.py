@@ -44,6 +44,20 @@ from config.roads import (
     road_width_for,
     ROAD_DITCH_CLASSES,
     ROAD_DITCH_COUNTRIES,
+    ROAD_FOOT_CYCLE_CLASSES,
+    ROAD_FOOT_CYCLE_GRAVEL_SURFACES,
+    ROAD_FOOT_CYCLE_GRAVEL_WIDTH_M,
+    ROAD_FOOT_CYCLE_PAVED_SURFACES,
+    ROAD_FOOT_CYCLE_WIDTH_M,
+    ROAD_KIND_FOOT_CYCLE,
+    ROAD_KIND_PROP,
+    ROAD_KIND_TRACTOR,
+    ROAD_NATURAL_PATH_SURFACES,
+    ROAD_NATURAL_PATH_WIDTH_M,
+    ROAD_PATH_LIT_PROP,
+    ROAD_TRACTOR_PREFAB,
+    ROAD_TRACTOR_SURFACE,
+    ROAD_TRACTOR_WIDTH_M,
     ROAD_DITCH_PROP,
     ROAD_STUB_PAINT_ONLY_CLASSES,
     ROAD_STUB_PAINT_ONLY_MAX_M,
@@ -51,6 +65,7 @@ from config.roads import (
     ROAD_WIDTH_PROP,
     URBAN_LAND_USE_TYPES,
 )
+from config.lm_trails import LM_TRAILS_TRACTOR_TYPE
 from services.road_bridges import is_deck_bridge
 from services.road_topology import build_road_network, metres_between
 
@@ -81,9 +96,24 @@ def infer_road_surface(
 
     A runway or taxiway (#390) is concrete whatever its tag says: only
     paved ones reach the network (``services.aeroways``).
+
+    A foot or cycle path (#637, ``ROAD_FOOT_CYCLE_CLASSES``) is asphalt with
+    a paved tag, the gravel trail with a literal ``surface=gravel`` and the
+    stone-dust strip (``"dirt"``, RG_TrailDirt_01) with any other tag;
+    untagged it is asphalt in a town and the strip outside one. For these
+    classes ``is_in_urban`` is "inside a town" as the classifier tests it.
     """
     if highway_type in AEROWAY_ROAD_CLASSES:
         return "concrete"
+    if highway_type in ROAD_FOOT_CYCLE_CLASSES:
+        tag = (osm_surface or "").strip().lower()
+        if not tag:
+            return "asphalt" if is_in_urban else "dirt"
+        if tag in ROAD_FOOT_CYCLE_PAVED_SURFACES:
+            return "asphalt"
+        if tag in ROAD_FOOT_CYCLE_GRAVEL_SURFACES:
+            return "gravel"
+        return "dirt"
     # If OSM has explicit surface tag, use it
     if osm_surface:
         surface_map = {
@@ -134,11 +164,8 @@ def infer_road_surface(
             return rules.get("forest_road_surface", "gravel")
         return rules.get("track_surface_default", "gravel")
 
-    if highway_type in ("path", "footway", "bridleway"):
+    if highway_type == "bridleway":
         return "dirt"
-
-    if highway_type == "cycleway":
-        return "asphalt" if is_in_urban else "gravel"
 
     # #584: a pedestrian street is a town's paved street, in town or not
     # (a street bridge lies over water, outside any land use).
@@ -165,6 +192,40 @@ def unpaved_road_kind(
     if highway_type == "service" and surface in ("gravel", "dirt"):
         return "trail" if service in ROAD_TRAIL_SERVICE_KINDS else "road"
     return None
+
+
+def road_kind(
+    highway_type: str, surface: str, tracktype: str = "", lm_type: str = "",
+) -> str:
+    """What a way is beyond its class (#637, ``ROAD_KIND_PROP``): a foot or
+    cycle path, a tractor road, or ``""`` for any other road.
+
+    A tractor road is an unpaved track tagged a rough one (grade4/5, the
+    track #465 leaves a trail) or a Lantmäteriet Traktorväg (#635, which
+    arrives as a ``highway=path``, so it keeps a path's rules: no ditch, a
+    ford, no bridge deck). ``surface`` is the inferred one.
+    """
+    if (lm_type or "") == LM_TRAILS_TRACTOR_TYPE:
+        return ROAD_KIND_TRACTOR
+    if highway_type == "track" and surface in ("gravel", "dirt") and (
+        unpaved_road_kind(highway_type, surface, tracktype) == "trail"
+    ):
+        return ROAD_KIND_TRACTOR
+    if highway_type in ROAD_FOOT_CYCLE_CLASSES:
+        return ROAD_KIND_FOOT_CYCLE
+    return ""
+
+
+def foot_cycle_width(highway_type: str, osm_surface: str, surface: str) -> float:
+    """Width of a foot or cycle path (#637): its class's, whatever a width
+    tag says. The gravel trail keeps its prefab's own width, and a path
+    with no made surface is ``ROAD_NATURAL_PATH_WIDTH_M`` wide."""
+    if surface == "gravel":
+        return ROAD_FOOT_CYCLE_GRAVEL_WIDTH_M
+    tag = (osm_surface or "").strip().lower()
+    if highway_type == "path" and surface == "dirt" and tag in ROAD_NATURAL_PATH_SURFACES:
+        return ROAD_NATURAL_PATH_WIDTH_M
+    return ROAD_FOOT_CYCLE_WIDTH_M[highway_type]
 
 
 def infer_road_width(
@@ -231,8 +292,9 @@ def get_width_class(width: float) -> str:
         return "narrow"
 
 
-def select_road_prefab(highway_type: str, surface: str, width: float) -> str:
-    """The generator prefab for a classified road.
+def select_road_prefab(highway_type: str, surface: str, width: float, kind: str = "") -> str:
+    """The generator prefab for a classified road. ``kind``: its
+    ``ROAD_KIND_PROP``; a tractor road is the narrowed forest road (#637).
 
     The prefab follows the surface (#266). OSM_ROAD_TAGS picks the class of
     road within a surface (motorway vs tertiary asphalt), but it holds one
@@ -251,6 +313,8 @@ def select_road_prefab(highway_type: str, surface: str, width: float) -> str:
     """
     if highway_type in AEROWAY_ROAD_CLASSES:
         return aeroway_prefab(width)
+    if kind == ROAD_KIND_TRACTOR:
+        return ROAD_TRACTOR_PREFAB
     prefab = ROAD_ENFUSION_PREFAB.get(highway_type)
     if PREFAB_SURFACE.get(prefab) != surface or highway_type in ROAD_PREFAB_BY_WIDTH_HIGHWAYS:
         prefab = ROAD_PREFAB_BY_CLASS.get((surface, get_width_class(width)))
@@ -307,11 +371,13 @@ def feature_built_width_m(feature: dict) -> float:
     """
     props = feature.get("properties") or {}
     width = float(props[ROAD_WIDTH_PROP])
+    kind = props.get(ROAD_KIND_PROP) or ""
     return road_width_for(select_road_prefab(
         props.get("highway") or "unclassified",
         props[ROAD_SURFACE_PROP],
         width,
-    ), width)
+        kind,
+    ), width, kind)
 
 
 def _polygon_index(collection: Optional[dict], types: Optional[frozenset] = None):
@@ -457,22 +523,46 @@ def classify_road_features(
                     sidewalks["dropped_outside_built_up"] += 1
                     continue
                 sidewalks["kept_in_built_up"] += 1
+            # #637: a foot or cycle path with no surface tag is paved
+            # inside a town: urban land use, or a building within
+            # ROAD_SIDEWALK_BUILT_UP_BUILDING_M (the #323 built-up test).
+            in_town = in_urban
+            if (highway in ROAD_FOOT_CYCLE_CLASSES and not in_town
+                    and not (props.get("surface") or "").strip()):
+                in_town = _mid_near(
+                    building_index, part, ROAD_SIDEWALK_BUILT_UP_BUILDING_M,
+                )
             surface = infer_road_surface(
                 highway, props.get("surface") or "", country_code,
                 is_in_forest=_mid_inside(forest_index, part),
-                is_in_urban=in_urban,
+                is_in_urban=in_town,
             )
-            width = infer_road_width(
-                highway, props.get("width") or "", props.get("lanes") or "", surface,
-                tracktype=props.get("tracktype") or "",
-                service=props.get("service") or "",
+            kind = road_kind(
+                highway, surface, props.get("tracktype") or "", props.get("lm_type") or "",
             )
+            if kind == ROAD_KIND_TRACTOR:
+                surface, width = ROAD_TRACTOR_SURFACE, ROAD_TRACTOR_WIDTH_M
+            elif kind == ROAD_KIND_FOOT_CYCLE:
+                width = foot_cycle_width(highway, props.get("surface") or "", surface)
+            else:
+                width = infer_road_width(
+                    highway, props.get("width") or "", props.get("lanes") or "", surface,
+                    tracktype=props.get("tracktype") or "",
+                    service=props.get("service") or "",
+                )
             part_props = dict(props)
             part_props[ROAD_SURFACE_PROP] = surface
             part_props[ROAD_WIDTH_PROP] = width
+            part_props[ROAD_KIND_PROP] = kind
             part_props[ROAD_BUILT_WIDTH_PROP] = road_width_for(
-                select_road_prefab(highway, surface, width), width,
+                select_road_prefab(highway, surface, width, kind), width, kind,
             )
+            # #637: a path is lit by its own `lit=yes` only; stamped so that
+            # a lit path is not stitched into a dark one.
+            if kind == ROAD_KIND_FOOT_CYCLE and (
+                str(props.get("lit") or "").strip().lower() == "yes"
+            ):
+                part_props[ROAD_PATH_LIT_PROP] = "yes"
             part_props[ROAD_DITCH_PROP] = road_may_have_ditch(props, country_code)
             classified.append({
                 "type": "Feature",
@@ -657,7 +747,8 @@ def process_roads(
         # (#265) — never inferred again here.
         surface = props[ROAD_SURFACE_PROP]
         width = props[ROAD_WIDTH_PROP]
-        prefab = select_road_prefab(highway_type, surface, width)
+        kind = props.get(ROAD_KIND_PROP) or ""
+        prefab = select_road_prefab(highway_type, surface, width, kind)
 
         # Convert coordinates to spline control points
         spline_points = []
@@ -685,7 +776,9 @@ def process_roads(
             # What the generator builds, which is what the heightmap's road
             # bed and the road paint were made for (#317): the real width for
             # a narrow asphalt road, the layer writing it as RoadWidth (#323).
-            "built_width_m": road_width_for(prefab, width),
+            "built_width_m": road_width_for(prefab, width, kind),
+            # #637: a foot or cycle path, a tractor road, or "" (config.roads).
+            "road_kind": kind,
             "is_bridge": is_bridge,
             "is_tunnel": is_tunnel,
             "enfusion_prefab": prefab,

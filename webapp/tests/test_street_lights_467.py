@@ -136,11 +136,14 @@ class TestWhichStreets:
         lamps, _ = _plan([_street(highway="track")], _row(1020.0, range(540, 880, 30)))
         assert lamps == []
 
-    @pytest.mark.parametrize("highway", ["service", "motorway", "track", "path"])
+    @pytest.mark.parametrize("highway", ["service", "motorway", "track", "bridleway", "path"])
     def test_lit_yes_lights_a_lane_without_houses(self, highway):
         lamps, stats = _plan([_street(highway=highway, lit="yes")], [])
-        if highway in ("track", "path"):
+        if highway in ("track", "bridleway"):
             assert lamps == []        # no lamp prefab for them
+        elif highway == "path":
+            # #637: a lit path gets the village lamp.
+            assert lamps and all(lamp.prefab is cfg.LAMP_VILLAGE for lamp in lamps)
         else:
             assert lamps and stats["lit_by_tag"] == 1
 

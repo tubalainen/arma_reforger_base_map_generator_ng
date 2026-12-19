@@ -85,6 +85,8 @@ from config.roads import (
     ROAD_DITCH_MIN_CUT_M,
     ROAD_DITCH_OUTER_M,
     ROAD_DITCH_PROP,
+    ROAD_KIND_FOOT_CYCLE,
+    ROAD_KIND_PROP,
     ROAD_DITCH_RELIEF_CAP_M,
     ROAD_DITCH_RELIEF_GAIN,
     ROAD_DITCH_RELIEF_RINGS_M,
@@ -811,6 +813,46 @@ def _ditch_allowance(
         allowed[wider & ~grown] = step / float(steps)
         grown = wider
     return allowed
+
+
+def _path_strips(pieces) -> list:
+    """The stretches of a ditch road with a foot or cycle path running along
+    it (#637, ``services.path_strips``), in terrain metres."""
+    from services.path_strips import StripLine, find_path_strips
+
+    lines = []
+    for piece in pieces:
+        if piece.rail or len(piece.s) < 2:
+            continue
+        props = piece.feature.get("properties") or {}
+        path = props.get(ROAD_KIND_PROP) == ROAD_KIND_FOOT_CYCLE
+        if not path and not piece.ditch:
+            continue
+        lines.append(StripLine(piece.x, piece.z, piece.width, path=path, ditch=piece.ditch))
+    return find_path_strips(lines)
+
+
+def _strip_allowance(allowed, strips, shape, size, cell_size_m):
+    """``allowed`` (``_ditch_allowance``) with no ditch on the path's side of
+    a road along each of ``strips`` (#637): none inside a strip's
+    ``ditch_free``, shallower towards it inside its ``fade``, and nothing
+    changed anywhere else, so the road's other side keeps its ditch."""
+    from services.path_strips import rasterize_polygons
+
+    rows, cols = shape
+    width_m, depth_m = size
+
+    def to_pixel(x, z):
+        return x / width_m * (cols - 1), (rows - 1) - z / depth_m * (rows - 1)
+
+    free = rasterize_polygons([s.ditch_free for s in strips], shape, to_pixel)
+    if not free.any():
+        return allowed
+    fade = rasterize_polygons([s.fade for s in strips], shape, to_pixel) | free
+    faded = _ditch_allowance(free, shape, cell_size_m)
+    out = np.ones(shape, dtype=np.float32) if allowed is None else allowed.copy()
+    out[fade] = np.minimum(out[fade], faded[fade])
+    return out
 
 
 def _entrance_centres(piece) -> tuple[list[float], list[float]]:
@@ -1671,6 +1713,10 @@ def build_road_bed(
         _ditch_allowance(no_ditch_mask, shape, cell_size_m)
         if field_ditches or any(piece.ditch for piece in pieces) else None
     )
+    # #637: no ditch between a road and a foot or cycle path beside it.
+    path_strips = _path_strips(pieces) if any(piece.ditch for piece in pieces) else []
+    if path_strips:
+        allowed = _strip_allowance(allowed, path_strips, shape, size, cell_size_m)
     if any(piece.ditch for piece in pieces):
         owner, cut, crossing, ditch_roads = _cut_ditches(
             work, pieces, lines_of, keep, apron, allowed,
@@ -1823,6 +1869,10 @@ def build_road_bed(
         "centreline_max_change_m": float(centre.max()) if centre.size else 0.0,
         "centreline_p99_change_m": float(np.percentile(centre, 99)) if centre.size else 0.0,
         "ditch_roads": ditch_roads,
+        # #637: stretches of ditch road with a path beside them, and their
+        # length: no ditch is cut on the path's side there.
+        "path_strips": len(path_strips),
+        "path_strip_m": round(sum(s.length_m for s in path_strips), 1),
         "ditch_cells": 0,
         "flat": flat,
         "street_flat": street_flat,

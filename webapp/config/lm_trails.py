@@ -25,7 +25,10 @@ Rules (owner, 2026-12-19: "go ahead with the trails"):
 * every type becomes a ``highway=path``: a dirt trail (RG_TrailDirt_01),
   no ditch, no pipe (a ford, #628), no bridge deck (#601). A tractor road is
   not a #465 forest road: a 4.5 m road with ditches for every tractor road
-  would cut ditches through forest and fields that have none;
+  would cut ditches through forest and fields that have none. Since #637
+  (owner, 2026-12-19) it is the forest road's generator narrowed to 3 m
+  (``config.roads.ROAD_KIND_TRACTOR``, read off ``lm_type``), still a path
+  in every other respect;
 * cycleways are left out (97 % of them are in OSM, and cycleways beside
   roads are #637); so is a winter trail, which is no path in summer;
 * no file, or a folder without the theme: nothing is added and the run is
@@ -58,6 +61,8 @@ LM_TRAIL_TYPES: dict[int, str] = {
     1846: "vandringsled",
     1847: "vandrings_och_vinterled",
 }
+# The ``lm_type`` of a tractor road (#637: built as a narrowed forest road).
+LM_TRAILS_TRACTOR_TYPE = "traktorvag"
 # In the table, left out on purpose.
 LM_TRAIL_TYPES_LEFT_OUT: dict[int, str] = {
     1623: "cykelvag",       # #637
