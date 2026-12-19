@@ -64,6 +64,7 @@ The generated ZIP package is organized into an Enfusion-ready project structure:
 | `osm_railways.geojson` | GeoJSON | Raw OSM railway ways (only on a map with rail, #355) |
 | `osm_power.geojson` | GeoJSON | Raw OSM power lines (`power=line|minor_line`, overhead only), with `supports`: per vertex, whether OSM maps a tower or pole there (only on a map with lines, #361); also substations (fence polygons or points) and transformers (points, #369) |
 | `national_power.geojson` | GeoJSON | National power lines that fill OSM's gaps (#370): in Norway NVE's overhead lines (open data, NLOD), with `voltage` in volts, `national_source` and `supports` (a vertex on an NVE mast); in Sweden Lantmäteriet's Topografi 50 lines (CC0, bundled), with a class voltage from the line type and `lm_objekttypnr`. The planner drops them where OSM has a line within 30 m (50 m for Topografi 50). Only on a Norwegian or Swedish map with lines |
+| `lantmateriet_trails.geojson` | GeoJSON | The paths and tractor roads from Lantmäteriet's Topografi 50 that were added to the roads (#635): the pieces of `ovrig_vag` with no OpenStreetMap way within 15 m, each a `highway=path` with `source`, `lm_type` (`traktorvag`, `gangstig`, `vandringsled`, `elljusspar`, `parkvag`) and a negative `osm_id`. Only on a Swedish map whose operator supplied `kommunikation_sverige` and where it added something |
 | `features.json` | JSON | Processed feature data (water, forests, buildings with metadata) |
 | `metadata.json` | JSON | Complete generation metadata + Enfusion import settings |
 

@@ -201,6 +201,23 @@ Outside Sweden the file is never opened.
 
 Without Docker, set `USER_GEODATA_DIR` to the folder itself.
 
+**Paths and tractor roads (optional, same folder).** OpenStreetMap is the
+source of trails on every map. With Topografi 50's
+`kommunikation_sverige.zip` (or `.gpkg`, theme *Kommunikation*, about 520 MB,
+1.4 GB unpacked) in the folder, the footpaths, hiking trails, lit tracks,
+park paths and tractor roads of its table `ovrig_vag` are added where
+OpenStreetMap has no way within 15 m. Each becomes a dirt trail like an
+OpenStreetMap path: no ditch, and a ford where it meets a stream. Cycleways
+and winter trails are left out. Topografi 50 is drawn for 1:50,000, so
+expect tractor roads more than footpaths: on a 6 x 6 km test map it added
+6.8 km of tractor road and under 1 km of path. The first Swedish map builds
+a cache of about 130 MB from it (about 20 s for the GeoPackage, longer for
+the zip). The Activity Log shows
+`Paths and tractor roads (Lantmäteriet Topografi 50): 7.7 km in 20 piece(s) that OSM does not have`,
+`metadata.json` records it under `roads.lantmateriet_trails`, and the lines
+added are in `Reference/lantmateriet_trails.geojson`. Without the file the
+map has OpenStreetMap's trails alone.
+
 **Springs (optional, same folder).** Lantmäteriet's named springs (*Källa* in
 `naturvardspunkt`) become `Spring_01` in the forest, together with OSM
 `natural=spring`. The app reads Topografi 10 first: put its *Naturvård*
@@ -219,6 +236,17 @@ scree, Topografi 50's *Berg i dagen* and Blockig mark from
 `landmarks.lantmateriet_springs` and `stones.rock_groups`.
 `"features": {"rock_groups": false}` turns the rock groups, springs and
 *Berg i dagen* off.
+
+**Masts (optional, same folder).** OpenStreetMap lacks many Swedish masts.
+With Topografi 50's `byggnadsverk_sverige.zip` (or `.gpkg`, theme
+*Byggnadsverk*, about 340 MB unpacked) in the folder, its masts (*Mast* in
+`byggnadsanlaggningspunkt`) join the OpenStreetMap masts and communication
+towers; one within 30 m of an OpenStreetMap mast is that mast and is not
+placed twice. Topografi 50 gives almost no mast a height; one without is the
+small transmitter tower (23 m). The Activity Log shows
+`Masts (Lantmäteriet Topografi 50): 3 on this map`, and `metadata.json`
+records it under `landmarks.lantmateriet_masts`. Without the file the map is
+built from OpenStreetMap's masts alone.
 
 # Upgrading an existing deployment
 

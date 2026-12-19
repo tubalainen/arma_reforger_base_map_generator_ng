@@ -4402,7 +4402,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
         lines = [
             "// Landmarks layer: masts and communication towers (man_made=mast,",
             "// man_made=tower with tower:type=communication) and boulders",
-            "// (natural=stone) from OpenStreetMap, as base-game prefabs",
+            "// (natural=stone) from OpenStreetMap, and in Sweden the masts of",
+            "// Lantmäteriet Topografi 50 that OpenStreetMap lacks (issue #629),",
+            "// as base-game prefabs",
             "// (services/landmarks.py, config/landmarks.py, issue #390); bus stops,",
             "// water towers, lighthouses, chimneys, silos, tanks, wayside crosses",
             "// and wells (issue #567).",

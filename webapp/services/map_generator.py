@@ -153,22 +153,91 @@ def merge_lm_springs(landmarks: Optional[dict], lonlat: list, near_m: float = 30
     return {**(landmarks or {"type": "FeatureCollection"}), "features": features}, added
 
 
-def note_lm_points(job, result) -> Optional[dict]:
-    """Log what the Lantmäteriet point source gave (phase 3) and return its
-    metadata block; None outside Sweden."""
+def note_lm_points(job, result, what: str = "springs") -> Optional[dict]:
+    """Log what the Lantmäteriet point source gave (phase 3 springs, #629
+    masts) and return its metadata block; None outside Sweden."""
     if result.status == "not_sweden":
         return None
+    label = what.capitalize()
     if result.status == "ok":
         job.add_log(
-            f"Springs (Lantmäteriet {result.product}): {len(result.points)} on this map", "info",
+            f"{label} (Lantmäteriet {result.product}): {len(result.points)} on this map", "info",
         )
     elif result.status == "unreadable":
-        job.add_log("Springs (Lantmäteriet): the file could not be read; OSM springs only",
+        job.add_log(f"{label} (Lantmäteriet): the file could not be read; OSM {what} only",
                     "warning")
     elif result.tried:
-        job.add_log("Springs (Lantmäteriet): not used ("
-                    + ", ".join(f"{p}: {s}" for p, s in result.tried) + "); OSM springs only")
+        job.add_log(f"{label} (Lantmäteriet): not used ("
+                    + ", ".join(f"{p}: {s}" for p, s in result.tried) + f"); OSM {what} only")
     return result.summary()
+
+
+def merge_lm_masts(landmarks: Optional[dict], lonlat: list, heights: Optional[list] = None,
+                   near_m: Optional[float] = None) -> tuple[dict, int]:
+    """#629: ``(collection, added)``: the OSM landmark points plus a
+    ``man_made=mast`` point for each Lantmäteriet mast (lon, lat) that has no
+    OSM mast or communication tower within ``near_m`` (the same mast, mapped
+    twice). ``heights`` (one per mast, metres) becomes the ``height`` tag
+    only when it is above zero: an unknown height stays unknown and
+    services.landmarks picks its default tower."""
+    import math as _m
+
+    from config.user_geodata import LM_MAST_SAME_AS_OSM_M
+    from services.landmarks import landmark_kind
+
+    near = LM_MAST_SAME_AS_OSM_M if near_m is None else near_m
+    features = list((landmarks or {}).get("features") or [])
+    osm = [f["geometry"]["coordinates"][:2] for f in features
+           if (f.get("geometry") or {}).get("type") == "Point"
+           and landmark_kind(f.get("properties") or {})[0] == "tower"]
+    added = 0
+    for i, (lon, lat) in enumerate(lonlat):
+        k = _m.cos(_m.radians(lat)) * 111_320.0
+        if any(_m.hypot((lon - a) * k, (lat - b) * 110_540.0) < near for a, b in osm):
+            continue
+        ident = (int(round(lon * 1e6)) * 1_000_003 + int(round(lat * 1e6))) & 0x7FFFFFFF
+        props = {"man_made": "mast", "osm_id": ident, "osm_type": "lantmateriet",
+                 "source": "lantmateriet"}
+        height = heights[i] if heights and i < len(heights) else None
+        try:
+            height = float(height) if height is not None else None
+        except (TypeError, ValueError):
+            height = None
+        if height is not None and _m.isfinite(height) and height > 0:
+            props["height"] = f"{height:g}"
+        features.append({
+            "type": "Feature",
+            "geometry": {"type": "Point", "coordinates": [lon, lat]},
+            "properties": props,
+        })
+        added += 1
+    return {**(landmarks or {"type": "FeatureCollection"}), "features": features}, added
+
+
+async def step_lm_masts(landmarks: Optional[dict], country_codes, transformer,
+                        job) -> tuple[Optional[dict], Optional[dict]]:
+    """#629: ``(landmark points, metadata block)``: Lantmäteriet's masts
+    (Topografi 50, the operator's file, config.user_geodata) joined to the
+    OSM landmark points. Sweden only; the block is None elsewhere. A missing
+    file is a run without them, an unreadable one a degraded run (the #422
+    rule): never an error."""
+    from services.user_geodata import load_points, points_to_lonlat, sweref_box
+
+    codes = list(country_codes or [])
+    result = await asyncio.to_thread(
+        load_points, "mast", codes, sweref_box(transformer) if "SE" in codes else None,
+    )
+    meta = note_lm_points(job, result, "masts")
+    if result.status == "unreadable":
+        from services.degraded_run import mark
+
+        mark(job, "lm_masts_unreadable")
+    if meta is not None and result.status == "ok":
+        meta["added"] = 0
+        if result.points:
+            landmarks, meta["added"] = merge_lm_masts(
+                landmarks, points_to_lonlat(result.points), result.values)
+    return landmarks, meta
 
 
 def forest_decor_requested(options) -> bool:
@@ -983,6 +1052,63 @@ async def step_fetch_national_power(osm_data: dict, bbox: dict, countries, outpu
             json.dump({"type": "FeatureCollection", "features": feats}, f)
     except OSError:
         logger.warning("Could not write national_power.geojson", exc_info=True)
+
+
+async def step_merge_lm_trails(osm_data: dict, bbox: dict, countries, output_dir: Path, job=None) -> Optional[dict]:
+    """#635: the paths and tractor roads of Lantmäteriet's Topografi 50 that
+    OSM does not have join ``osm_data["roads"]`` as ``highway=path`` (rules:
+    ``config.lm_trails``). The operator's file is read from the user geodata
+    folder; without it nothing is added and nothing is said beyond one log
+    line. Returns the metadata block (``roads.lantmateriet_trails``), None
+    outside Sweden. Never raises: a file that cannot be read is a degraded
+    run, a failure here a warning."""
+    from services.degraded_run import mark
+    from services.lm_trails import load_trails, merge_trails
+
+    def log(text: str, level: str = "info") -> None:
+        if job is not None:
+            job.add_log(text, level)
+
+    try:
+        result = await asyncio.to_thread(load_trails, countries, bbox)
+        if result.status == "not_sweden":
+            return None
+        if result.status == "off":
+            log("Paths and tractor roads (Lantmäteriet Topografi 50): not used, no "
+                "kommunikation_sverige file in the user geodata folder; OSM trails only")
+        elif result.status == "missing":
+            log(f"Paths and tractor roads (Lantmäteriet Topografi 50): looked for "
+                f"{result.looked_at} and found neither; OSM trails only")
+        elif result.status == "invalid":
+            log(f"Paths and tractor roads (Lantmäteriet Topografi 50): {result.looked_at} "
+                "is not Topografi 50's kommunikation file; OSM trails only", "warning")
+        elif result.status == "unreadable":
+            mark(job, "lm_trails_unreadable")
+        block = await asyncio.to_thread(merge_trails, osm_data, result, bbox)
+        features = block.pop("_features", None) or []
+        if result.status == "ok":
+            log(
+                f"Paths and tractor roads (Lantmäteriet Topografi 50): "
+                f"{block.get('length_m', 0.0) / 1000.0:.1f} km in {block.get('pieces', 0)} "
+                f"piece(s) that OSM does not have, added as trails "
+                f"({len(result.lines)} line(s) of the file on this map)"
+            )
+        if features:
+            if job is not None and isinstance(getattr(job, "feature_sources", None), dict):
+                job.feature_sources["trails_national"] = (
+                    "Lantmäteriet Topografi 50 (paths, tractor roads)"
+                )
+            try:
+                with open(output_dir / "lantmateriet_trails.geojson", "w") as f:
+                    json.dump({"type": "FeatureCollection", "features": features}, f)
+            except OSError:
+                logger.warning("Could not write lantmateriet_trails.geojson", exc_info=True)
+        return block
+    except Exception:  # noqa: BLE001 - an optional source never costs the map
+        logger.warning("Lantmäteriet trails could not be merged", exc_info=True)
+        log("Paths and tractor roads (Lantmäteriet Topografi 50): could not be added; "
+            "OSM trails only", "warning")
+        return {"status": "failed", "used": False}
 
 
 async def step_place_names(osm_data: dict, country: Optional[str], transformer, job=None):
@@ -2983,6 +3109,10 @@ async def _run_pipeline(job: MapGenerationJob):
         if power_lines_requested(job.options):
             await step_fetch_national_power(
                 osm_data, bbox, country_info.get("countries") or [primary_country], output_dir, job)
+        # #635: Lantmäteriet's paths and tractor roads where OSM has none,
+        # before anything reads the roads.
+        lm_trails_meta = await step_merge_lm_trails(
+            osm_data, bbox, country_info.get("countries") or [primary_country], output_dir, job)
         # #390: paved runways and taxiways join the roads before anything
         # reads them (the bed, the masks, the splines).
         from services.aeroways import merge_aeroways_into_roads
@@ -3606,6 +3736,9 @@ async def _run_pipeline(job: MapGenerationJob):
                 landmark_features, added = merge_lm_springs(
                     landmark_features, points_to_lonlat(springs_result.points))
                 lm_springs_meta["added"] = added
+        # #629: Lantmäteriet's masts (Topografi 50) join them as man_made=mast.
+        landmark_features, lm_masts_meta = await step_lm_masts(
+            landmark_features, country_info.get("countries", []), transformer, job)
 
         # #490: the place names (national gazetteer, else OSM).
         place_names, place_block = await step_place_names(
@@ -3738,6 +3871,10 @@ async def _run_pipeline(job: MapGenerationJob):
         metadata["landmarks"] = landmarks_block(job, enfusion_gen)
         if lm_springs_meta is not None:
             metadata["landmarks"]["lantmateriet_springs"] = lm_springs_meta
+        if lm_trails_meta is not None and isinstance(metadata.get("roads"), dict):
+            metadata["roads"]["lantmateriet_trails"] = lm_trails_meta
+        if lm_masts_meta is not None:
+            metadata["landmarks"]["lantmateriet_masts"] = lm_masts_meta
         # #481 B: hay bales on cut stubble fields.
         metadata["hay_bales"] = {
             "placed": dict(getattr(enfusion_gen, "bale_counts", None) or {}),

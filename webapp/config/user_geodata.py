@@ -90,6 +90,8 @@ class PointTable:
     type_value: int
     subtype_column: str | None = None
     subtype_values: tuple[str, ...] = field(default_factory=tuple)
+    # A numeric column carried with each point (a mast's height), or None.
+    value_column: str | None = None
 
 
 _T10 = TOPOGRAFI10_DIRNAME + "/"
@@ -109,7 +111,31 @@ POINT_SOURCES: dict[str, tuple[PointTable, ...]] = {
     # come from OSM natural=stone and from the rule (config.stones). When a
     # source turns up, add its table here; nothing else changes.
     "boulder": (),
+    # #629: masts, where OpenStreetMap has none mapped. Topografi 50 theme
+    # Byggnadsverk, table byggnadsanlaggningspunkt, objekttypnr 2019 "Mast".
+    # Measured in the owner's download (file date 2026-12-15): 12,777 masts;
+    # the table's only attributes are hojd and rotation. hojd is set on 126,
+    # of which 125 are 0 and one is 42 (m); rotation is 0.0 on all. So nothing
+    # in the data separates one kind of mast from another, and the height is
+    # in practice unknown. Lantmäteriet's product description (Tema
+    # Byggnadsverk, Topografi 50 Nedladdning, vektor, product version 2022.01,
+    # read 2026-12-19 from an archived copy; the 2026.05 page could not be
+    # fetched): Mast is "redovisas för tele-, radio-, TV-master som är minst
+    # ca 25 m höga. Där flera master står tätt redovisas ett urval"; hojd is
+    # "höjd över mark", "Inga värden inlagda än". So the class is telecom,
+    # radio and TV masts only: no lighting or measurement masts to sort out.
+    # Only Topografi 50: the table name in a Topografi 10 delivery has not
+    # been seen.
+    "mast": (
+        PointTable("Topografi 50", ("byggnadsverk_sverige.gpkg", "byggnadsverk_sverige.zip"),
+                   "byggnadsanlaggningspunkt", "objekttypnr", 2019,
+                   value_column="hojd"),
+    ),
 }
 
-POINT_CACHE_VERSION = 1
+# An OSM mast this near a Lantmäteriet mast is the same mast (feature-mapping
+# plan; measured on SE_59N_15E's surroundings: the two sources agree to ~10 m).
+LM_MAST_SAME_AS_OSM_M = 30.0
+
+POINT_CACHE_VERSION = 2            # 2: a value column (#629)
 POINT_SRS_ID = 3006
