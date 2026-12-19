@@ -56,12 +56,13 @@ class LampPrefab:
 
 _L = "Prefabs/Structures/Infrastructure/Lamps/"
 # Spacing: vanilla's rows stand 26 m (E_01_4m) and 36 m (E_02/E_03)
-# apart. The owner wants towns sparser, "about half" (2026-12-13), so
-# each street lamp stands twice vanilla's spacing from the next. The yard
-# light's spacing is unused: one or two per farm.
-LAMP_SPACING_FACTOR = 2.0
+# apart. The owner first wanted towns sparser, "about half" (2026-12-13,
+# factor 2.0); E2E testing found that too sparse, so the spacing is halved
+# back to vanilla's (2026-12-17): twice as many lamps. The yard light's
+# spacing is unused: one or two per farm.
+LAMP_SPACING_FACTOR = 1.0
 LAMP_VILLAGE = LampPrefab("LampStreet_E_01_4m", _L + "LampStreet_E_01/LampStreet_E_01_4m.et", "E021E2FFF02ADF0C", 26.0 * LAMP_SPACING_FACTOR)
-LAMP_YARD = LampPrefab("LampStreet_E_01_6m", _L + "LampStreet_E_01/LampStreet_E_01_6m.et", "0E3533EE196F01EC", 32.0)
+LAMP_YARD = LampPrefab("LampStreet_E_01_6m", _L + "LampStreet_E_01/LampStreet_E_01_6m.et", "0E3533EE196F01EC", 16.0)
 LAMP_STREET = LampPrefab("LampStreet_E_02_single", _L + "LampStreet_E_02/LampStreet_E_02_single.et", "B9003EF716A534D4", 36.0 * LAMP_SPACING_FACTOR)
 LAMP_MAIN = LampPrefab("LampStreet_E_03_single", _L + "LampStreet_E_03/LampStreet_E_03_single.et", "614C7CCF23A6FB40", 36.0 * LAMP_SPACING_FACTOR)
 LAMP_PREFABS: tuple[LampPrefab, ...] = (LAMP_VILLAGE, LAMP_YARD, LAMP_STREET, LAMP_MAIN)
