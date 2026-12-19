@@ -6,6 +6,19 @@ Country detection uses the bundled Natural Earth 10m dataset
 table is needed here.
 """
 
+# Territories that the bundled Natural Earth data lists under their own ISO
+# code but whose national map sources are another country's. The detector
+# folds the territory into that country, so no per-country table needs a
+# second entry (#644: Åland is surveyed by the National Land Survey of Finland).
+COUNTRY_ALIASES: dict[str, str] = {
+    "AX": "FI",
+}
+
+# Display names of the aliased territories, for the UI ("FI (Åland)").
+TERRITORY_NAMES: dict[str, str] = {
+    "AX": "Åland",
+}
+
 # CRS recommendations per country
 COUNTRY_CRS: dict[str, str] = {
     "SE": "EPSG:3006",     # SWEREF99 TM

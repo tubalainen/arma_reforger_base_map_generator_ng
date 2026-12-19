@@ -583,8 +583,12 @@ async function detectCountries(coords) {
         }
 
         if (data.countries && data.countries.length > 0) {
+            // A territory that uses another country's sources is shown with
+            // that country: "FI (Åland)" (#644).
+            const territories = data.territories || {};
             document.getElementById('info-countries').textContent =
-                data.countries.join(', ');
+                data.countries.map(code => territories[code]
+                    ? `${code} (${territories[code].name})` : code).join(', ');
 
             // Update data sources display
             updateDataSourcesDisplay(data.countries, data.primary_country);
