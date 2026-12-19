@@ -56,6 +56,30 @@ def _precedence(building: dict) -> tuple:
     return (untyped, secondary, -float(area), str(building.get("osm_id") or ""))
 
 
+def placed_box(building: dict, transformer):
+    """The box ``building`` may come to stand in, as a shapely polygon in
+    terrain metres, or ``None`` when it has no measured prefab or no usable
+    centre: the measured prefab box as the layer places it
+    (``building_pads.place_building``), joined with the base game's box for
+    an object-pack house the levelling may replace
+    (``building_pads.base_fallback``)."""
+    from shapely.geometry import Polygon
+
+    from services.building_pads import base_fallback, place_building
+
+    placed = place_building(building, transformer)
+    corners = placed.corners() if placed is not None else None
+    box = Polygon(corners) if corners else None
+    fallback = base_fallback(building) if box is not None else None
+    if fallback is not None:
+        swapped = dict(building, enfusion_prefab=fallback[0], rotation_deg=fallback[1])
+        other = place_building(swapped, transformer)
+        other_corners = other.corners() if other is not None else None
+        if other_corners:
+            box = box.union(Polygon(other_corners))
+    return box if box is not None and box.area > 0 else None
+
+
 def resolve_building_overlaps(
     buildings: Optional[list[dict]],
     transformer,
@@ -69,10 +93,7 @@ def resolve_building_overlaps(
     is: it has no box to compare, and what happens to it is decided where
     it is written.
     """
-    from shapely.geometry import Polygon
     from shapely.strtree import STRtree
-
-    from services.building_pads import base_fallback, place_building
 
     stats = {
         "considered": len(buildings or ()),
@@ -83,19 +104,7 @@ def resolve_building_overlaps(
     if not buildings or transformer is None:
         return stats
 
-    boxes: list[Optional[Polygon]] = []
-    for building in buildings:
-        placed = place_building(building, transformer)
-        corners = placed.corners() if placed is not None else None
-        box = Polygon(corners) if corners else None
-        fallback = base_fallback(building) if box is not None else None
-        if fallback is not None:
-            swapped = dict(building, enfusion_prefab=fallback[0], rotation_deg=fallback[1])
-            other = place_building(swapped, transformer)
-            other_corners = other.corners() if other is not None else None
-            if other_corners:
-                box = box.union(Polygon(other_corners))
-        boxes.append(box if box is not None and box.area > 0 else None)
+    boxes = [placed_box(building, transformer) for building in buildings]
 
     indexed = [i for i, box in enumerate(boxes) if box is not None]
     tree = STRtree([boxes[i] for i in indexed])

@@ -43,3 +43,11 @@ DAM_MAX_HEIGHT_M = 15.0
 DAM_BUILDING_CLEAR_M = 5.0
 # Only buildings this small (footprint): a house beside a dam stays.
 DAM_BUILDING_MAX_AREA_M2 = 100.0
+# #624 (owner, 2026-12-19): the dam's power station goes with it too, at any
+# size: a building OSM tags ``power=generator`` or ``power=plant`` within
+# this distance of a dam. It stands at the dam's downstream foot (the
+# owner's SE_59N_15E station: 253 m², its nearest wall 11 m from the dam's
+# line), further out than a gate house, and the catalogue has no power
+# station: it became a red hayloft on the tailrace.
+DAM_POWER_BUILDING_CLEAR_M = 30.0
+DAM_POWER_BUILDING_VALUES = ("generator", "plant")

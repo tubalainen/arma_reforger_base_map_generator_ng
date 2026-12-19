@@ -439,6 +439,13 @@ BUILDING_PAD_STREET_HALF_WIDTH_PX = 1
 # leave 13 % and 37 % of a French town's boxes overlapping a neighbour.
 BUILDING_OVERLAP_MAX_SHARE = 0.02
 
+# Buildings in water (#622, services.building_water). A building is skipped
+# when more than this part of its placed box lies inside water as the water
+# layer writes it: a lake's ring, a river area's ring, or the ribbon of a
+# stream, river or canal. The owner chose 5 % on 2026-12-19, real boathouses
+# included: no catalogue building stands in water.
+BUILDING_WATER_MAX_SHARE = 0.05
+
 
 def building_layer_y(path: str, terrain_altitude_m: float) -> float:
     """The Y to write in a building's layer ``coords`` (issue #306).

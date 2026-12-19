@@ -1507,6 +1507,10 @@ def _building_properties(tags: dict, osm_id, osm_type: str) -> dict:
     for key in ("shop", "amenity", "tourism"):
         if tags.get(key):
             props[key] = tags[key]
+    # #624: a power station (``power=generator`` / ``plant`` on the building
+    # itself); the one at a dam goes with the dam (services.dams).
+    if tags.get("power"):
+        props["power"] = tags["power"]
     return props
 
 

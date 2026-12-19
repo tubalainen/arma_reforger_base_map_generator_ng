@@ -2608,7 +2608,11 @@ smaller than the heightmap's cells) stays an outline: the water would float
 above the shore. `import_manifest.json` counts both under `lakes`.
 
 > Keep the spline flat. The water surface follows the spline's height, and
-> the bed below it is already carved into the heightmap.
+> the bed below it is already carved into the heightmap. The spline is the
+> water's edge: it lies one terrain cell and a metre outside the mapped
+> shoreline, where the carved bank is, and every bit of ground inside it that
+> is lower than the level is under water. Pull a point outward only where you
+> want the water to reach.
 
 **Rivers, streams and canals (open splines)**: every stretch where the
 heightmap's carved channel holds water is one open `SplineShapeEntity`,
@@ -2730,7 +2734,7 @@ methodology and the per-entry provenance count.
 Buildings whose centroid would have fallen on top of an asphalt road have
 been dropped automatically (so traffic/pathing isn't broken — known as the
 "L12 de-conflict" step).
-{self._terrace_rows_note()}{self._building_overlaps_note()}
+{self._terrace_rows_note()}{self._building_overlaps_note()}{self._buildings_in_water_note()}
 
 **To swap a variant** (e.g. use a wooden house instead of `House_Village_E_1I01`
 for `Building_House`): edit `webapp/config/buildings.py` and change **both**
@@ -2828,6 +2832,23 @@ prefabs would share more than {share:.0%} of the smaller one, the building
 with a real `building=*` type or a name was kept, then the one with the
 larger OSM footprint; the kept ones are placed exactly as before. Drag in a
 prefab by hand where you want a gap filled.
+"""
+
+    def _buildings_in_water_note(self) -> str:
+        """How many buildings were skipped for standing in water (#622)."""
+        wet = self.features.get("buildings_in_water") or {}
+        dropped = wet.get("dropped") or 0
+        if not dropped:
+            return ""
+        share = wet.get("max_share") or 0.0
+        return f"""
+**{dropped} building(s) were skipped because their prefab would have stood in
+water.** A catalogue prefab is often wider than the footprint it stands for,
+and the water reaches a little past the mapped shoreline, so a shed or a
+boathouse on the bank ended up in the lake or across the stream. Where more
+than {share:.0%} of a placed prefab would lie inside a lake's or river's
+outline, or in a stream's water, the building is left out, with its yard,
+garden and fence. Drag in a prefab by hand where you want one at the water.
 """
 
     def _road_signs_note(self) -> str:

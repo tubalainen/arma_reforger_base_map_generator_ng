@@ -392,3 +392,97 @@ class TestBuildingsAtDams:
         result = step_extract_buildings(osm, "SE")
         assert len(osm["buildings"]["features"]) == 1
         assert len(result["buildings"]) == 1
+
+
+# --- the dam's power station (#624, owner 2026-12-19: remove it) ------------
+
+# OSM way 218440490, the same outline as SHED (Lantmäteriet 1b4c6889): the
+# hydro power station at the foot of the owner's dam.
+STATION_TAGS = {"building": "industrial", "power": "generator",
+                "generator:source": "hydro", "generator:method": "water-storage"}
+
+
+def _station_osm_feature(tags=STATION_TAGS):
+    from services.osm_service import _process_building_elements
+
+    ring = SHED["geometry"]["coordinates"][0]
+    element = {"type": "way", "id": 218440490, "tags": dict(tags),
+               "geometry": [{"lon": x, "lat": y} for x, y in ring]}
+    (feature,) = _process_building_elements([element])
+    return feature
+
+
+def _lm(feature, **props):
+    return {**feature, "properties": {
+        "name": "", "height": 0, "lm_purpose": "Komplementbyggnad;", **feature["properties"], **props}}
+
+
+class TestPowerStationAtADam:
+    def test_osm_keeps_the_power_tag_only_when_tagged(self):
+        assert _station_osm_feature()["properties"]["power"] == "generator"
+        assert "power" not in _station_osm_feature({"building": "industrial"})["properties"]
+
+    def test_lantmateriet_borrows_the_power_tag(self):
+        from services.lantmateriet import byggnader_service as bs
+
+        fc, _ = bs.merge_with_osm(_fc(_lm(SHED), _lm(HUT)), _fc(_station_osm_feature()), None)
+        by_id = {f["properties"]["osm_id"]: f["properties"] for f in fc["features"]}
+        assert by_id["1b4c6889"]["power"] == "generator"
+        assert by_id["1b4c6889"]["building_type"] == "outbuilding"   # still LM's type
+        assert "power" not in by_id["f850544d"]
+
+    def test_the_station_goes_whatever_its_size(self):
+        from services.dams import drop_buildings_at_dams
+        from services.lantmateriet import byggnader_service as bs
+
+        merged, _ = bs.merge_with_osm(_fc(_lm(SHED)), _fc(_station_osm_feature()), None)
+        # Guard: the same footprint without the tag stays (the 100 m² gate).
+        kept, dropped = drop_buildings_at_dams(_fc(_lm(SHED)), _fc(DAM_WAY))
+        assert dropped == [] and len(kept["features"]) == 1
+        kept, dropped = drop_buildings_at_dams(merged, _fc(DAM_WAY))
+        assert [f["properties"]["osm_id"] for f in dropped] == ["1b4c6889"]
+        assert kept["features"] == []
+
+    def test_a_power_plant_goes_too(self):
+        from services.dams import drop_buildings_at_dams
+
+        _, dropped = drop_buildings_at_dams(_fc(_lm(SHED, power="plant")), _fc(DAM_WAY))
+        assert len(dropped) == 1
+
+    def test_another_power_value_stays(self):
+        from services.dams import drop_buildings_at_dams
+
+        _, dropped = drop_buildings_at_dams(_fc(_lm(SHED, power="substation")), _fc(DAM_WAY))
+        assert dropped == []
+
+    def test_a_station_away_from_the_dam_stays(self):
+        """A generator building elsewhere on the map (a farm's biogas shed, a
+        wind farm's hall) is not the dam's: the rule is 'at a dam'."""
+        from config.dams import DAM_POWER_BUILDING_CLEAR_M
+        from services.dams import drop_buildings_at_dams
+
+        away = _shifted(_lm(SHED, power="generator"), dlat=-0.0005)     # ~55 m south
+        assert DAM_POWER_BUILDING_CLEAR_M < 50.0
+        kept, dropped = drop_buildings_at_dams(_fc(away), _fc(DAM_WAY))
+        assert dropped == [] and len(kept["features"]) == 1
+
+    def test_a_farm_outbuilding_of_the_same_size_stays(self):
+        """253 m² of outbuilding with no power tag is a barn, at the dam or
+        anywhere else."""
+        from services.dams import drop_buildings_at_dams
+
+        farm = _shifted(_lm(SHED), dlon=0.01)
+        kept, dropped = drop_buildings_at_dams(_fc(_lm(SHED), farm), _fc(DAM_WAY))
+        assert dropped == [] and len(kept["features"]) == 2
+
+    def test_extract_step_leaves_the_station_out(self):
+        from services.lantmateriet import byggnader_service as bs
+        from services.map_generator import step_extract_buildings
+
+        farm = _shifted(_lm(SHED, osm_id="farm"), dlon=0.01)
+        merged, _ = bs.merge_with_osm(_fc(_lm(SHED), farm), _fc(_station_osm_feature()), None)
+        osm = {"buildings": merged, "dams": _fc(DAM_WAY), "roads": _fc()}
+        result = step_extract_buildings(osm, "SE")
+        assert [b["osm_id"] for b in result["buildings"]] == ["farm"]
+        # No industrial prefab was invented for it: the farm twin is a barn.
+        assert result["buildings"][0]["building_type"] == "outbuilding"

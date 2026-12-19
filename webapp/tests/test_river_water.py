@@ -19,11 +19,11 @@ WEBAPP_DIR = Path(__file__).parent.parent
 if str(WEBAPP_DIR) not in sys.path:
     sys.path.insert(0, str(WEBAPP_DIR))
 
+from config.lakes import lake_ring_buffer_m  # noqa: E402
 from config.rivers import (  # noqa: E402
     RIVER_GENERATOR_PATH,
     RIVER_MIN_STRETCH_M,
     RIVER_PREFAB_GUIDS,
-    RIVER_STANDING_WATER_CLEAR_M,
     STREAM_END_WIDTH_M,
     STREAM_MAX_HALF_WIDTH_M,
     STREAM_SOURCE_TAPER_M,
@@ -189,7 +189,7 @@ class TestPlan:
         assert stats["dry_km"]["standing_water"] > 0
         for st in stretches:
             for _x, _y, z in st.points:
-                assert z < lake_south_z - RIVER_STANDING_WATER_CLEAR_M + CELL
+                assert z < lake_south_z - lake_ring_buffer_m(CELL) + CELL
 
     def test_a_flat_river_area_takes_the_water(self):
         carved, profiles = _carve(_fc(STREAM_UP))
@@ -1020,12 +1020,15 @@ class TestAStreamIntoAFlatRiverArea:
         assert 96.0 <= low <= 100.0 + CELL + 1.0
         assert plan["dry_km"]["standing_water"] > 0.05
 
-    def test_a_lake_keeps_its_five_metres(self):
+    def test_a_lake_keeps_its_rings_reach(self):
+        """#622: the stream's water ends where the lake's ring does (a cell
+        and LAKE_RING_BUFFER_M out), not 5 m off: the ring was 5 m and the
+        clearance a second 5.0 beside it."""
         carved, profiles = _carve(_fc(STREAM_UP))
         lake = _area_level((70, 121, 60, 101, 20.0), shape=(H, W))
         stretches, _ = plan_river_water(profiles, carved, SIZE, lake_level=lake)
         low = min(p[2] for st in stretches for p in st.points)
-        assert low >= 100.0 + RIVER_STANDING_WATER_CLEAR_M - CELL
+        assert 100.0 + lake_ring_buffer_m(CELL) - CELL <= low < 100.0 + 5.0
 
 
 class TestTheWetBedIsGravel:

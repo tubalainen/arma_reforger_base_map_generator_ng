@@ -2109,7 +2109,8 @@ def step_extract_buildings(
                 osm_data.get("buildings"), osm_data["dams"],
             )
             if at_dams and job:
-                job.add_log(f"Dams: {len(at_dams)} small building(s) at a dam left out")
+                job.add_log(f"Dams: {len(at_dams)} building(s) at a dam left out "
+                            "(huts and power stations)")
         except Exception as exc:  # noqa: BLE001 - a step may not fail the job
             logger.warning(f"Buildings at dams not checked: {exc}")
     # Plan 5 C: a building inside a military area becomes a military one
@@ -2170,6 +2171,41 @@ def step_extract_buildings(
                 "their road with their front door"
             )
     return result
+
+
+def step_skip_buildings_in_water(
+    building_features: Optional[dict],
+    water_features: Optional[dict],
+    transformer,
+    cell_size_m: float,
+    job: Optional[MapGenerationJob] = None,
+) -> Optional[dict]:
+    """Skip the buildings whose prefab would stand in water (#622).
+
+    Runs right after ``step_extract_buildings``, before the overlap pass (a
+    building that goes must not evict a dry neighbour first) and before the
+    heightmap, so no ground is levelled and no yard, garden or fence is
+    made for it. The counts go into
+    ``building_features["stats"]["in_water"]``.
+    """
+    from services.building_water import skip_buildings_in_water
+
+    if not building_features or transformer is None:
+        return None
+    buildings = building_features.get("buildings") or []
+    try:
+        stats = skip_buildings_in_water(buildings, water_features, transformer, cell_size_m)
+    except Exception as exc:  # noqa: BLE001 - a step may not fail the job
+        logger.warning(f"Buildings not checked against water: {exc}")
+        return None
+    building_features.setdefault("stats", {})["in_water"] = stats
+    if job and stats["dropped"]:
+        job.add_log(
+            f"Buildings: skipped {stats['dropped']} of {stats['considered']} "
+            f"whose prefab would stand in water (more than "
+            f"{stats['max_share']:.0%} of it in a lake, a river or a stream)"
+        )
+    return stats
 
 
 def step_resolve_building_overlaps(
@@ -2997,6 +3033,12 @@ async def _run_pipeline(job: MapGenerationJob):
         building_features = await asyncio.to_thread(
             step_extract_buildings, osm_data, primary_country, job,
             object_pack.key if object_pack else None,
+        )
+        # #622: a prefab that would stand in a lake, a river or a stream is
+        # skipped, before it can evict a neighbour or get a pad.
+        await asyncio.to_thread(
+            step_skip_buildings_in_water, building_features, osm_data.get("water"),
+            transformer, cell_size, job,
         )
         # #310: attached and close-set footprints would each get a whole
         # prefab, standing inside each other. Decided before the pads.

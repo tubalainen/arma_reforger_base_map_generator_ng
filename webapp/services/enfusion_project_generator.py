@@ -122,7 +122,7 @@ from config.forest_trees import (
 )
 from config.lakes import (
     LAKE_LEVEL_MAX_SAMPLES,
-    LAKE_RING_BUFFER_M,
+    lake_ring_buffer_m,
     validate_lake_prefab,
 )
 from services.closed_spline import untangle_closed_ring
@@ -3656,9 +3656,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
             empty_message="// No standing-water polygons found in this area.\n",
             child_prefab_fn=_lake_child,
             naming_kind="Lake",
-            # #160: give the Lake Generator margin instead of hugging the OSM
-            # shoreline exactly.
-            ring_buffer_m=LAKE_RING_BUFFER_M,
+            # #622: a cell and a metre out of the source shoreline, where
+            # the carved shore is (it was 5 m, #160, and flooded the low
+            # ground beside the lake).
+            ring_buffer_m=lake_ring_buffer_m(self.cell_size),
         )
         area_body = self._generate_river_area_lakes()
         river_body = ""

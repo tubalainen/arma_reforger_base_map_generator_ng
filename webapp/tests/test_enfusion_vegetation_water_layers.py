@@ -478,6 +478,39 @@ class TestLakeRingBuffer:
         ]
         assert xs, "no spline points emitted"
 
+    def test_the_ring_is_a_cell_and_a_metre_out(self, generator_factory):
+        """#622: the ring is the water's edge (the Lake Generator fills
+        everything inside it below the level). It lies one terrain cell and
+        LAKE_RING_BUFFER_M outside the source shoreline, where the carved
+        shore is; at 5 m it flooded the low ground beside the lake."""
+        from config.lakes import LAKE_RING_BUFFER_M, lake_ring_buffer_m
+
+        ring = [[1.0, 1.0], [1.1, 1.0], [1.1, 1.1], [1.0, 1.1], [1.0, 1.0]]
+        water = {
+            "type": "FeatureCollection",
+            "features": [_polygon_feature([ring], water_type="lake", name="Testsjon")],
+        }
+        gen = generator_factory(water_features=water)
+        out = gen._generate_water_layer()
+        origin = next(
+            [float(v) for v in line.split()[1:4]]
+            for line in out.splitlines() if line.startswith(" coords")
+        )
+        xs = [
+            origin[0] + float(line.split()[1])
+            for line in out.splitlines() if line.strip().startswith("Position")
+        ]
+        zs = [
+            origin[2] + float(line.split()[3])
+            for line in out.splitlines() if line.strip().startswith("Position")
+        ]
+        reach = lake_ring_buffer_m(gen.cell_size)
+        assert LAKE_RING_BUFFER_M == 1.0 and reach == pytest.approx(1.0 + gen.cell_size)
+        assert min(xs) == pytest.approx(1000.0 - reach, abs=0.05)
+        assert max(xs) == pytest.approx(1100.0 + reach, abs=0.05)
+        assert min(zs) == pytest.approx(1000.0 - reach, abs=0.05)
+        assert max(zs) == pytest.approx(1100.0 + reach, abs=0.05)
+
 
 class TestLakeBathymetryConfig:
     """The shore slope — not the depth ceiling — is what made small lakes

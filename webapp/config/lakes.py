@@ -17,11 +17,33 @@ from __future__ import annotations
 # a Lake Generator, and small inland lakes barely dip below the shoreline.
 #
 # LAKE_RING_BUFFER_M pushes every standing-water ring outward before it is
-# emitted as a spline, so the generator has room and the user isn't hand-editing
-# each water spline. Applied in projected local metres, after elevation
+# emitted as a spline. Applied in projected local metres, after elevation
 # sampling and before terrain clipping, so the buffer is exact and can't push
 # a ring outside the map.
-LAKE_RING_BUFFER_M = 5.0
+#
+# #622 (owner, 2026-12-19): the ring is one terrain cell and this much out of
+# the source shoreline (``lake_ring_buffer_m``), as a river area's is (#633).
+# It was 5 m, from when the spline held no water (#160: "room for the Lake
+# Generator"). Since #492 the spline holds a Lake Generator whose water fills
+# every bit of ground inside it that lies below the level, so the ring is the
+# water's edge: 5 m out it flooded the low ground at an outlet and the
+# garages beside a pond. Not less than a cell and a metre either: the lake
+# is carved on the heightmap's cells, up to one cell beyond its outline, and
+# a sheet that ends before the bank leaves a strip of bare bed. Measured on
+# SE_59N_15E (2 m cells, 30 lakes, 9 km of shore), the share of the ring's
+# length over ground more than 0.05 m / 0.3 m below the level:
+#   0 m 79 % / 64 %, 1 m 39 % / 21 %, 2 m 11 % / 2.9 %, 3 m 5.8 % / 2.0 %,
+#   4 m 6.0 % / 3.1 %, 5 m 6.8 % / 4.1 %.
+# What is left at 3 m is the outlets and inlets, where the ground does fall
+# away; further out the ring only finds more of it.
+LAKE_RING_BUFFER_M = 1.0
+
+
+def lake_ring_buffer_m(cell_size_m: float) -> float:
+    """How far a standing-water ring lies outside its source shoreline on a
+    ``cell_size_m`` grid: one cell (the carve's reach) plus
+    ``LAKE_RING_BUFFER_M``."""
+    return LAKE_RING_BUFFER_M + float(cell_size_m)
 
 # Deepest point of a lake, in metres below its water surface. The old value of
 # 8 m was rarely reached (see LAKE_SHORE_SLOPE_M_PER_M).
