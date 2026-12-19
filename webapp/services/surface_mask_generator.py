@@ -2049,28 +2049,33 @@ def generate_surface_masks(
             transition_px=max(1, int(round(CORRIDOR_SURFACE_EDGE_M / cell_size_m))),
         )
         heather = corridor_heath_patches(corridor_binary & coniferous_binary.astype(bool), cell_size_m)
+        floor = np.clip(forest_float + pine_float, 0.0, 1.0)
         wants = [corridor_float * ~heather, corridor_float * heather]
         room = _room_in_blocks([
             rock_float, forest_float, pine_float, asphalt_float, gravel_float, crop_float,
             dirt_float, sand_float, water_edge_float, heath_float, fell_float, meadow_float,
             wetland_float, row_crop_float, lawn_float, np.ones((h, w), dtype=np.float32),
-        ], [(wants[0], meadow_float), (wants[1], heath_float)])
+        ], [(wants[0] * floor, meadow_float), (wants[1] * floor, heath_float)])
         # A heather patch with no room for heath is tall grass where that
-        # has room.
-        to_meadow = wants[0] * room[0] + wants[1] * ~room[1] * room[0]
-        to_heath = wants[1] * room[1]
-        painted = to_meadow + to_heath
+        # has room. Only the forest floor's own share of a cell is repainted:
+        # a yard, a verge or a clearing that lies inside a forest outline is
+        # not forest floor and stays what it is, and the masks keep their sum.
+        share_meadow = wants[0] * room[0] + wants[1] * ~room[1] * room[0]
+        share_heath = wants[1] * room[1]
+        painted = share_meadow + share_heath
+        to_meadow = share_meadow * floor
+        to_heath = share_heath * floor
         forest_float *= 1.0 - painted
         pine_float *= 1.0 - painted
-        meadow_float = np.maximum(meadow_float, to_meadow)
-        heath_float = np.maximum(heath_float, to_heath)
+        meadow_float = np.clip(meadow_float + to_meadow, 0.0, 1.0)
+        heath_float = np.clip(heath_float + to_heath, 0.0, 1.0)
         cell_m2 = cell_size_m * cell_size_m
         power_corridor_stats = {
             "corridor_m2": round(float(corridor_binary.sum()) * cell_m2, 1),
             "meadow_m2": round(float(to_meadow.sum()) * cell_m2, 1),
             "heath_m2": round(float(to_heath.sum()) * cell_m2, 1),
             "kept_forest_floor_m2": round(
-                float((corridor_float - painted).clip(min=0.0).sum()) * cell_m2, 1),
+                float(((corridor_float - painted).clip(min=0.0) * floor).sum()) * cell_m2, 1),
         }
         logger.info(
             f"Power-line corridors: {power_corridor_stats['corridor_m2'] / 1e4:.1f} ha through "

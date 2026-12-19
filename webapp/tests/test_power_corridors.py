@@ -587,32 +587,36 @@ class TestStones:
         assert len(outside(plain)) > 20
         assert np.array_equal(outside(stones), outside(plain))
 
-    def test_no_stone_at_a_pole_foot(self, dressed):
-        gen, layers = dressed
+    @staticmethod
+    def _at_a_foot(gen, layers) -> int:
+        """Stones inside a pole's kept-clear foot, the poles in the forest."""
         stones = _stones(layers)
+        hits = 0
         for pole in gen.power_result["poles"]:
             x, _, z = pole["coords"]
+            if not F0 < x < F1:
+                continue
             foot = _footprint(pole["prefab"], x, z, pole["yaw"], POLE_FOOT_CLEAR_M)
-            assert not any(foot.contains(Point(sx, sz)) for sx, sz in stones
-                           if abs(sx - x) < 10 and abs(sz - z) < 10)
+            hits += sum(foot.contains(Point(sx, sz)) for sx, sz in stones
+                        if abs(sx - x) < 10 and abs(sz - z) < 10)
+        return hits
 
-    def test_the_pole_foot_rule_bites(self, tmp_path, monkeypatch, dressed):
-        """With the feet left out a stone does land at one on some map."""
+    def test_no_stone_at_a_pole_foot(self, tmp_path, monkeypatch, dressed):
+        """A stone at a pole's foot is rare (three poles in 1 ha of forest
+        corridor): find a map where one lands there with the feet left out,
+        then the same map with the rule has none."""
         import services.power_corridor_planting as PCP
 
-        monkeypatch.setattr(PCP.PowerCorridorPlanting, "_corridor_pole_feet", lambda self: [])
-        hits = 0
-        for k in range(6):
-            gen, layers = _generate(tmp_path, name=f"f{k}", map_name=f"Feet{k}")
-            stones = _stones(layers)
-            for pole in gen.power_result["poles"]:
-                x, _, z = pole["coords"]
-                if not F0 < x < F1:
-                    continue
-                foot = _footprint(pole["prefab"], x, z, pole["yaw"], POLE_FOOT_CLEAR_M + 1.5)
-                hits += sum(foot.contains(Point(sx, sz)) for sx, sz in stones
-                            if abs(sx - x) < 10 and abs(sz - z) < 10)
-        assert hits >= 1
+        assert self._at_a_foot(*dressed) == 0
+        with monkeypatch.context() as m:
+            m.setattr(PCP.PowerCorridorPlanting, "_corridor_pole_feet", lambda self: [])
+            found = None
+            for k in range(16):
+                if self._at_a_foot(*_generate(tmp_path, name=f"f{k}", map_name=f"Feet{k}")):
+                    found = k
+                    break
+        assert found is not None
+        assert self._at_a_foot(*_generate(tmp_path, name="guarded", map_name=f"Feet{found}")) == 0
 
 
 # ---------------------------------------------------------------------------
@@ -686,7 +690,7 @@ def _rect(c0, r0, c1, r1, props):
             "properties": props}
 
 
-def _masks(tmp_path, corridor=True, extra=None):
+def _masks(tmp_path, corridor=True, extra=None, grass_variety=False):
     from services.surface_mask_generator import generate_surface_masks
 
     fc = T._collection
@@ -705,7 +709,7 @@ def _masks(tmp_path, corridor=True, extra=None):
     result = generate_surface_masks(
         elevation=np.full((MH + 1, MW + 1), 50.0, dtype=np.float32), osm_data=data,
         bounds=BOUNDS, cell_size_m=CELL, output_dir=tmp_path, country_code="SE",
-        heightmap_dimensions=(MW, MH), grass_variety=False,
+        heightmap_dimensions=(MW, MH), grass_variety=grass_variety,
     )
     masks = {
         name: np.asarray(Image.open(tmp_path / f"surface_{name}.png"), dtype=np.int32)
@@ -759,6 +763,40 @@ class TestFloor:
         assert cols.min() >= PINE[0] and cols.max() < BIRCH[1]
         # The corridor polygon runs 50 cells further out on both sides.
         assert not changed[:, :PINE[0]].any() and not changed[:, BIRCH[1]:].any()
+
+    def test_the_grass_patches_on_open_ground_do_not_move(self, tmp_path):
+        """The tall-grass patches (#449) are cut over the blocks with room for
+        them, as a share of the whole map's grass: a corridor that put tall
+        grass into forest blocks shifted every patch a little. They are cut
+        as if the corridor were not there."""
+        _, masks = _masks(tmp_path / "with", grass_variety=True)
+        _, plain = _masks(tmp_path / "without", corridor=False, grass_variety=True)
+        open_cols = np.r_[0:PINE[0] - 4, BIRCH[1] + 4:MW]
+        assert (plain["meadow"][:, open_cols] > 127).sum() > 300       # patches are there
+        assert (plain["grass"][:, open_cols] > 127).sum() > 300
+        changed = np.zeros((MH, MW), dtype=bool)
+        for name in SURFACE_MATERIAL_MAP:
+            changed |= masks[name] != plain[name]
+        assert changed.sum() > 1500                                    # presence
+        assert not changed[:, open_cols].any()
+        rows, _ = np.nonzero(changed)
+        assert rows.min() >= CORRIDOR_ROWS[0] - 2 and rows.max() < CORRIDOR_ROWS[1] + 2
+
+    def test_other_ground_inside_a_forest_outline_stays(self, tmp_path):
+        """A mapped meadow, a yard or a verge that lies inside a forest outline
+        is not forest floor: only the forest floor's share of a cell is
+        repainted."""
+        glade = _rect(100, 60, 130, 100, {"type": "meadow"})
+        extra = {"land_use": T._collection(glade)}
+        _, masks = _masks(tmp_path / "with", extra=extra)
+        _, plain = _masks(tmp_path / "without", corridor=False, extra=extra)
+        core = (self.ROWS, slice(105, 125))
+        assert plain["pine_floor"][core].max() <= 5                    # presence: not forest floor
+        assert plain["fell"][core].min() >= 250
+        for name in SURFACE_MATERIAL_MAP:
+            assert (masks[name][core] == plain[name][core]).all(), name
+        beside = (self.ROWS, slice(140, 180))
+        assert masks["pine_floor"][beside].max() <= 5                  # the forest beside it is painted
 
     def test_a_full_block_keeps_its_forest_floor(self, tmp_path, monkeypatch):
         """Where a block has no room for another surface the corridor is not
