@@ -219,7 +219,8 @@ async def step_lm_masts(landmarks: Optional[dict], country_codes, transformer,
     """#629: ``(landmark points, metadata block)``: Lantmäteriet's masts
     (Topografi 50, the operator's file, config.user_geodata) joined to the
     OSM landmark points. Sweden only; the block is None elsewhere. A missing
-    file is a run without them, an unreadable one a warning: never an error."""
+    file is a run without them, an unreadable one a degraded run (the #422
+    rule): never an error."""
     from services.user_geodata import load_points, points_to_lonlat, sweref_box
 
     codes = list(country_codes or [])
@@ -227,6 +228,10 @@ async def step_lm_masts(landmarks: Optional[dict], country_codes, transformer,
         load_points, "mast", codes, sweref_box(transformer) if "SE" in codes else None,
     )
     meta = note_lm_points(job, result, "masts")
+    if result.status == "unreadable":
+        from services.degraded_run import mark
+
+        mark(job, "lm_masts_unreadable")
     if meta is not None and result.status == "ok":
         meta["added"] = 0
         if result.points:

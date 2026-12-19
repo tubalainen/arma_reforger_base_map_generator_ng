@@ -254,14 +254,18 @@ class TestStep:
         assert landmarks is None and meta["status"] == "off"
         assert job.degradations == []
 
-    def test_an_unreadable_file_is_a_warning_not_an_error(self, geodata, transformer):
+    def test_an_unreadable_file_is_a_degraded_run_not_an_error(self, geodata, transformer):
         from services.map_generator import step_lm_masts
 
-        (geodata / FILE).write_bytes(b"SQLite format 3\x00" + b"junk" * 500)
+        (geodata / "byggnadsverk_sverige.zip").write_bytes(b"this is not a zip" * 100)
         osm = _fc(_point(transformer, 210, 300, osm_id=7, man_made="mast"))
         job = _job()
         landmarks, meta = _run(step_lm_masts(osm, ["SE"], transformer, job))
-        assert landmarks is osm and meta["used"] is False
+        assert landmarks is osm and meta["status"] == "unreadable" and meta["used"] is False
+        assert [d["key"] for d in job.degradations] == ["lm_masts_unreadable"]
+        assert any(e["level"] == "warning" and "Masts (Lantmäteriet)" in e["message"]
+                   for e in job.logs)
+        assert all(e["level"] != "error" for e in job.logs)
 
     def test_outside_sweden_the_file_is_not_opened(self, geodata, transformer):
         from services.map_generator import step_lm_masts
@@ -325,6 +329,13 @@ class TestGuide:
         assert "masts and communication towers" in text and "boulders" in text
         assert "No mast or communication tower was placed" not in text
         assert "**3** mast(s) came from Lantmäteriet's Topografi 50" in text
+
+    def test_an_unreadable_file_is_not_asked_for_again(self, tmp_path):
+        text = self._guide(tmp_path, {
+            "aeroways": {}, "placed": {"SignBusStop_01": 1}, "left_out": {},
+            "lantmateriet_masts": {"status": "unreadable", "used": False}})
+        assert "could not be read: download it again" in text
+        assert "put `byggnadsverk_sverige.zip`" not in text
 
     def test_outside_sweden_lantmateriet_is_not_named(self, tmp_path):
         text = self._guide(tmp_path, {

@@ -1992,6 +1992,10 @@ with one of Bohemia's `PG_PowerLine_*` generators
                     + ("neither OpenStreetMap nor Lantmäteriet's Topografi 50 has one "
                        "here that could be placed."
                        if lm_masts.get("status") == "ok" else
+                       "OpenStreetMap maps none here that could be placed. "
+                       "Lantmäteriet's `byggnadsverk_sverige` file in the user "
+                       "geodata folder could not be read: download it again."
+                       if lm_masts.get("status") == "unreadable" else
                        "OpenStreetMap maps none here that could be placed."
                        + (" Lantmäteriet's Topografi 50 often has masts OpenStreetMap "
                           "lacks: put `byggnadsverk_sverige.zip` in the user geodata "
