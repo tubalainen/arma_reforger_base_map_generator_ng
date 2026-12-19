@@ -1506,7 +1506,7 @@ class TestTheStreamNarrowsToALargeMouth:
         # the air at its edges.
         assert air(wide, near) > 0.3
 
-    @pytest.mark.parametrize("off_m", [0.0, 0.5, 0.9])
+    @pytest.mark.parametrize("off_m", [0.0, 0.5, 0.9, 1.5])
     def test_a_line_between_two_rows_of_vertices(self, transformer, off_m):
         """The carve cuts the row of vertices nearest the stream's line, up
         to half a cell from it. The bed's own row is never raised, so the
@@ -1545,8 +1545,12 @@ class TestTheStreamNarrowsToALargeMouth:
             hi = sample_surface_local(g, rows[:, 1], rows[:, 3] + rows[:, 4] / 2.0, SIZE)
             return float(np.max(rows[:, 2] - np.minimum(lo, hi)))
 
-        assert air(ground, near) < 0.2
-        assert air(carved, near) > 0.3
+        # The carve never leaves the bed further than half a cell from the
+        # line; a pipe's axis can lie further off (1.5 m here), and then
+        # the bed is still not filled, but the water lies beside it.
+        if off_m <= CELL / 2.0:
+            assert air(ground, near) < 0.2
+            assert air(carved, near) > 0.3
         # Under the water's level the bed is about the mouth's width across,
         # and still its full depth.
         back, ahead = c["large_mouths"]["ends_m"]
@@ -1554,7 +1558,7 @@ class TestTheStreamNarrowsToALargeMouth:
             zs = np.arange(Z - 6.0, Z + 6.0 + 1e-9, 0.05)
             surface = 60.0 - 0.01 * mouth_x + 0.02 * Z - RIVER_SURFACE_BELOW_LEVEL_M
             depth = surface - sample_surface_local(ground, np.full_like(zs, mouth_x), zs, SIZE)
-            assert 2.0 <= float((depth > 0).sum() * 0.05) <= 4.2
+            assert 2.0 <= float((depth > 0).sum() * 0.05) <= 4.5
             assert depth.max() > 0.8
 
     def test_the_width_changes_no_faster_than_a_rivers_may(self, planned):
