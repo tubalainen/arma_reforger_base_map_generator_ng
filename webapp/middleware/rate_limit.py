@@ -72,14 +72,22 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
         return "ip:unknown"
 
-    def refund_generate(self, request: Request) -> bool:
+    def generate_refund_for(self, request: Request):
         """
-        Give back the newest /api/generate slot of this request's bucket (#645).
+        A callable that gives back the newest /api/generate slot of this
+        request's bucket (#645). Returns False if the bucket was empty.
 
-        Called once per stopped job, so a generation the user stopped does not
-        count against the hourly limit. Returns False if the bucket was empty.
+        The stop endpoint builds it and the job calls it once, when it has
+        actually reached "cancelled": a generation the user stopped does not
+        count against the hourly limit, but the slot is not free while the
+        stopped job is still running.
         """
-        counts = self.generate_counts.get(self._get_rate_limit_key(request))
+        key = self._get_rate_limit_key(request)
+        return lambda: self.refund_generate(key)
+
+    def refund_generate(self, key: str) -> bool:
+        """Give back the newest /api/generate slot of a bucket."""
+        counts = self.generate_counts.get(key)
         if not counts:
             return False
         counts.pop()

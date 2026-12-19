@@ -238,7 +238,21 @@ def app_env(tmp_path, monkeypatch):
     monkeypatch.setitem(limits, "REQUESTS_PER_MINUTE", 1000)
     monkeypatch.setitem(limits, "GENERATE_PER_HOUR", 4)
 
-    state = {"mode": "wait"}
+    # "release": cleared by a test to keep the job running after the stop
+    # was requested (a step that has not returned yet). "end_as": how the job
+    # ends once released. "refunds": results of every rate-limit refund.
+    release = threading.Event()
+    release.set()
+    state = {"mode": "wait", "release": release, "end_as": "cancelled", "refunds": []}
+
+    real_refund = main.RateLimitMiddleware.refund_generate
+
+    def counting_refund(self, key):
+        result = real_refund(self, key)
+        state["refunds"].append(result)
+        return result
+
+    monkeypatch.setattr(main.RateLimitMiddleware, "refund_generate", counting_refund)
 
     async def fake_run_generation(job):
         job.status = "running"
@@ -247,8 +261,11 @@ def app_env(tmp_path, monkeypatch):
             job.result = {"zip_file": f"map_{job.job_id}.zip"}
             return
         for _ in range(500):
-            if job.cancel_requested:
-                await map_generator._finish_cancelled(job)
+            if job.cancel_requested and release.is_set():
+                if state["end_as"] == "cancelled":
+                    await map_generator._finish_cancelled(job)
+                else:  # the step in progress ended the job some other way
+                    job.status = state["end_as"]
                 return
             await asyncio.sleep(0.01)
         job.status = "failed"
@@ -379,7 +396,7 @@ def test_stopped_generations_do_not_use_up_the_hourly_limit(app_env):
     The slot is free afterwards: the session can start again at once, and a
     stopped job is not counted by the /api/generate rate limit.
     """
-    app, _state = app_env
+    app, state = app_env
     owner = _client(app)
     owner_sid = owner.cookies.get("arma_session")
     rounds = _generate_limit() + 2  # past the limit if stops counted
@@ -393,6 +410,82 @@ def test_stopped_generations_do_not_use_up_the_hourly_limit(app_env):
         thread.join(10)
         assert box["resp"].status_code == 200, f"start {n + 1} was rate limited"
         assert job.status == "cancelled"
+    assert state["refunds"] == [True] * rounds
+
+
+def test_slot_is_handed_back_when_the_job_has_stopped_not_at_the_click(app_env):
+    """
+    Owner decision on #645: while the stopped job is still running (its step
+    has not returned) the slot stays taken; it is handed back exactly once,
+    when the job reaches "cancelled".
+    """
+    app, state = app_env
+    owner = _client(app)
+    owner_sid = owner.cookies.get("arma_session")
+    limit = _generate_limit()
+
+    # Fill the hourly limit: limit - 1 finished jobs, then one that runs.
+    state["mode"] = "complete"
+    for _ in range(limit - 1):
+        assert owner.post("/api/generate", json=BODY).status_code == 200
+    state["mode"] = "wait"
+    state["release"].clear()
+    thread, box = _start_in_thread(owner)
+    job = _running_job_of(owner_sid)
+
+    # Stop requested, twice, but the job is still running: no refund yet,
+    # and a new generation is still refused.
+    for _ in range(2):
+        stop = owner.post(f"/api/job/{job.job_id}/cancel")
+        assert stop.json() == {
+            "job_id": job.job_id, "status": "running", "cancel_requested": True,
+        }
+    assert state["refunds"] == []
+    assert owner.post("/api/generate", json=BODY).status_code == 429
+
+    # The step returns, the job reaches "cancelled": one refund.
+    state["release"].set()
+    thread.join(10)
+    assert box["resp"].status_code == 200
+    assert job.status == "cancelled"
+    assert state["refunds"] == [True]
+
+    # A stop on the ended job refunds nothing more.
+    assert owner.post(f"/api/job/{job.job_id}/cancel").status_code == 200
+    assert state["refunds"] == [True]
+
+    # Exactly one slot is free: one more start is accepted, the next is not.
+    state["mode"] = "complete"
+    assert owner.post("/api/generate", json=BODY).status_code == 200
+    assert owner.post("/api/generate", json=BODY).status_code == 429
+
+
+@pytest.mark.parametrize("end_as", ["failed", "completed"])
+def test_no_refund_if_the_job_ends_another_way_after_the_stop(app_env, end_as):
+    """Stop requested, but the job fails (timeout) or completes first."""
+    app, state = app_env
+    owner = _client(app)
+    owner_sid = owner.cookies.get("arma_session")
+    limit = _generate_limit()
+
+    state["mode"] = "complete"
+    for _ in range(limit - 1):
+        assert owner.post("/api/generate", json=BODY).status_code == 200
+    state["mode"] = "wait"
+    state["end_as"] = end_as
+    state["release"].clear()
+    thread, box = _start_in_thread(owner)
+    job = _running_job_of(owner_sid)
+
+    assert owner.post(f"/api/job/{job.job_id}/cancel").status_code == 200
+    state["release"].set()
+    thread.join(10)
+
+    assert job.status == end_as
+    assert state["refunds"] == []
+    assert owner.post(f"/api/job/{job.job_id}/cancel").status_code == 200
+    assert state["refunds"] == []
+    assert owner.post("/api/generate", json=BODY).status_code == 429
 
 
 def test_guard_unstopped_generations_do_hit_the_hourly_limit(app_env):

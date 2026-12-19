@@ -759,16 +759,19 @@ async def cancel_job(request: Request, job_id: str):
     boundary, removes the job's files and ends as "cancelled". The caller
     keeps polling /status until then. Idempotent, and a no-op on a job that
     has already ended: the answer is then just the job's current status.
+    The /api/generate rate-limit slot is handed back once the job has
+    stopped, and not if it completes or fails first.
     """
     from services.map_generator import request_cancel
 
     job = get_session_job(request, job_id)
 
-    if request_cancel(job):
-        # A stopped generation does not count against the hourly limit.
-        limiter = getattr(request.state, "rate_limiter", None)
-        if limiter is not None:
-            limiter.refund_generate(request)
+    # A stopped generation does not count against the hourly limit. The slot
+    # is handed back when the job has reached "cancelled", not at the click:
+    # until then the old job is still running.
+    limiter = getattr(request.state, "rate_limiter", None)
+    refund = limiter.generate_refund_for(request) if limiter is not None else None
+    request_cancel(job, on_cancelled=refund)
 
     return {
         "job_id": job.job_id,

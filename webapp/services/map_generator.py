@@ -28,7 +28,7 @@ import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -396,6 +396,10 @@ class MapGenerationJob:
         # every step boundary; the status stays "running" until the step in
         # progress has returned, so the output sweep leaves the folder alone.
         self.cancel_requested = False
+        # Called once, when the job has actually reached "cancelled" (never
+        # if it ends completed or failed instead): hands the rate-limit slot
+        # back. Set by request_cancel.
+        self.on_cancelled: Optional[Callable[[], None]] = None
         self.progress = 0
         # Phase timing. Assigning to `current_step` closes the previous phase
         # and opens a new one, so every step boundary in run_generation is
@@ -550,13 +554,19 @@ def create_job(
     return job
 
 
-def request_cancel(job: MapGenerationJob) -> bool:
+def request_cancel(
+    job: MapGenerationJob, on_cancelled: Optional[Callable[[], None]] = None,
+) -> bool:
     """
     Ask a pending or running job to stop (#645).
 
     Only sets a flag: the pipeline stops at its next step boundary, and
     ``run_generation`` then removes the job's files. A step running in a
     worker thread is left to finish; nothing is killed.
+
+    ``on_cancelled`` is called once when the job has reached "cancelled",
+    and not at all if it ends completed or failed first. It is kept only
+    from the call that makes the request.
 
     Returns True if this call made the request, False if the job had already
     ended or a stop was already requested.
@@ -565,6 +575,7 @@ def request_cancel(job: MapGenerationJob) -> bool:
         if job.cancel_requested or job.status not in ("pending", "running"):
             return False
         job.cancel_requested = True
+        job.on_cancelled = on_cancelled
     job.add_log("Stop requested — stopping after the current step...", "warning")
     logger.info(f"Stop requested for job {job.job_id[:8]}...")
     return True
@@ -2713,6 +2724,12 @@ async def _finish_cancelled(job: MapGenerationJob) -> None:
     job.completed_at = datetime.utcnow().isoformat()
     job.result = None
     job.add_log("Generation stopped by the user. Partial files were removed.", "warning")
+    callback, job.on_cancelled = job.on_cancelled, None
+    if callback is not None:
+        try:
+            callback()
+        except Exception as e:
+            logger.error(f"[{job.job_id}] on_cancelled failed: {e}")
     logger.info(f"[{job.job_id}] Stopped by the user at: {stopped_at}")
 
 
