@@ -101,6 +101,81 @@ def _direction_at(line, distance: float) -> tuple[float, float]:
 _WATER_LINE_M = 50.0
 
 
+# #667: a stream's line runs on over a joint into the line that leaves it
+# within this angle of straight on (the straightest, where several do).
+_JOINT_MAX_TURN_DEG = 45.0
+# Two lines' ends this near each other are one joint.
+_JOINT_M = 0.05
+
+
+def _joint_key(point) -> tuple[int, int]:
+    return (int(round(point[0] / _JOINT_M)), int(round(point[1] / _JOINT_M)))
+
+
+def _stream_line_at(index: int, along: float, lines: list, joints: dict):
+    """``(coords, at)``: the stream's line within ``_WATER_LINE_M`` of the
+    point ``along`` metres along ``lines[index]``, and that point's distance
+    along it.
+
+    #667: the source draws one stream as several lines, cut where another
+    joins it. A crossing near such a joint had only its own line's part of
+    the stream, and its chain of pipes ran straight on from the joint while
+    the stream, as the next line, turned (two metres beside the water at a
+    mouth 6 m past a joint on SE_59N_15E). So the line runs on over a joint,
+    into the line leaving it nearest to straight on."""
+    from shapely.geometry import LineString
+    from shapely.ops import substring
+
+    water = lines[index]
+    start = max(0.0, along - _WATER_LINE_M)
+    coords = [
+        (float(x), float(z))
+        for x, z in substring(water, start, min(water.length, along + _WATER_LINE_M)).coords
+    ]
+    at = along - start
+    limit = math.cos(math.radians(_JOINT_MAX_TURN_DEG))
+    for back in (True, False):
+        missing = _WATER_LINE_M - (along if back else water.length - along)
+        used = {index}
+        while missing > 0.5 and len(coords) >= 2:
+            tip, before = (coords[0], coords[1]) if back else (coords[-1], coords[-2])
+            run = math.hypot(tip[0] - before[0], tip[1] - before[1])
+            if run < 1e-9:
+                break
+            heading = ((tip[0] - before[0]) / run, (tip[1] - before[1]) / run)
+            best = None
+            for other, at_start in joints.get(_joint_key(tip), ()):
+                if other in used:
+                    continue
+                pts = list(lines[other].coords)
+                if not at_start:
+                    pts = pts[::-1]
+                step = math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1])
+                if step < 1e-9:
+                    continue
+                cos = (
+                    (pts[1][0] - pts[0][0]) * heading[0] + (pts[1][1] - pts[0][1]) * heading[1]
+                ) / step
+                if cos >= limit and (best is None or cos > best[0]):
+                    best = (cos, other, pts)
+            if best is None:
+                break
+            _, other, pts = best
+            used.add(other)
+            more = LineString(pts)
+            taken = min(more.length, missing)
+            added = [(float(x), float(z)) for x, z in substring(more, 0.0, taken).coords][1:]
+            if back:
+                coords = added[::-1] + coords
+                at += taken
+            else:
+                coords = coords + added
+            missing -= taken
+            if taken < more.length:
+                break
+    return coords, at
+
+
 def find_stream_crossings(
     road_features: Optional[dict],
     water_features: Optional[dict],
@@ -116,11 +191,11 @@ def find_stream_crossings(
     stretch is tagged as under ground) and ``covered_m`` (how far it runs on
     either side), ``road_half_m`` (half the road as built, with the bed's
     margin), ``highway``, and ``water_line`` (the stream's own line within
-    ``_WATER_LINE_M`` of the crossing, local x/z) with ``water_at_m`` (the
-    crossing along it): the chain of pipes follows it (#627).
+    ``_WATER_LINE_M`` of the crossing, local x/z, run on over the joints
+    with the lines it is drawn as, ``_stream_line_at``) with ``water_at_m``
+    (the crossing along it): the chain of pipes follows it (#627).
     """
     from shapely.geometry import LineString
-    from shapely.ops import substring
     from shapely.strtree import STRtree
 
     from config.roads import ROAD_BED_MARGIN_M
@@ -164,8 +239,14 @@ def find_stream_crossings(
 
     tree = STRtree([line for _, _, line in roads])
     rows, cols = (blocked.shape if blocked is not None else (0, 0))
+    water_lines = [line for _, line in waters]
+    joints: dict[tuple[int, int], list] = {}
+    for number, line in enumerate(water_lines):
+        ends = list(line.coords)
+        joints.setdefault(_joint_key(ends[0]), []).append((number, True))
+        joints.setdefault(_joint_key(ends[-1]), []).append((number, False))
     out: list[dict] = []
-    for wprops, water in waters:
+    for number, (wprops, water) in enumerate(waters):
         for index in tree.query(water):
             rprops, built, road = roads[int(index)]
             hit = road.intersection(water)
@@ -192,9 +273,7 @@ def find_stream_crossings(
                     if math.hypot(c["x"] - x, c["z"] - z) < _MERGE_M
                 ]
                 half = float(built) / 2.0 + ROAD_BED_MARGIN_M
-                start = max(0.0, along - _WATER_LINE_M)
-                piece = substring(water, start, min(water.length, along + _WATER_LINE_M))
-                water_line = [(float(px), float(pz)) for px, pz in piece.coords]
+                water_line, water_at = _stream_line_at(number, along, water_lines, joints)
                 if near:
                     # One crossing: a road and the footway beside it, or a
                     # way split at the stream. The widest road's, whose
@@ -219,7 +298,7 @@ def find_stream_crossings(
                     ),
                     "road_half_m": half,
                     "water_line": water_line,
-                    "water_at_m": float(along - start),
+                    "water_at_m": float(water_at),
                     "highway": rprops.get("highway") or rprops.get("highway_type") or (
                         "railway" if _rail_width_m({"properties": rprops}) else ""),
                 })

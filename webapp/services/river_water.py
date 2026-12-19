@@ -898,7 +898,9 @@ def plan_river_water(
     crossing_tree = None
     from services.culverts import (
         STREAM_CULVERT_LARGE_MOUTH_WIDTH_M,
+        STREAM_CULVERT_LARGE_ON_AXIS_M,
         STREAM_CULVERT_LARGE_WATER_IN_M,
+        large_mouth_width_m,
     )
 
     mouth_taper_m = (
@@ -912,6 +914,38 @@ def plan_river_water(
         crossing_reach = float(crossing_data[:, 4:6].max()) * 1.2 + 1.0
         if np.isfinite(crossing_data[:, 6:8]).any():
             crossing_reach += mouth_taper_m
+
+    def _at_crossings(x, z):
+        """For the samples at ``x``/``z``, every crossing in reach of each:
+        ``(hit, c, along, across, by_chain, reach_side, dist)`` per
+        neighbour, ``along`` and ``across`` on the stream's own line where
+        the crossing's record carries it (#627), else on its direction."""
+        k_near = min(3, len(crossings))
+        dist, idx = crossing_tree.query(
+            np.column_stack((x, z)), k=k_near, distance_upper_bound=crossing_reach,
+        )
+        dist = dist.reshape(len(x), k_near)
+        idx = idx.reshape(len(x), k_near)
+        for j in range(k_near):
+            hit = np.flatnonzero(np.isfinite(dist[:, j]))
+            if not len(hit):
+                continue
+            c = crossing_data[idx[hit, j]]
+            ddx = x[hit] - c[:, 0]
+            ddz = z[hit] - c[:, 1]
+            along = ddx * c[:, 2] + ddz * c[:, 3]
+            across = np.abs(ddx * c[:, 3] - ddz * c[:, 2])
+            for ci in np.unique(idx[hit, j]):
+                if crossing_lines[ci] is None:
+                    continue
+                line, at = crossing_lines[ci]
+                sel = idx[hit, j] == ci
+                pts = shapely.points(x[hit][sel], z[hit][sel])
+                along[sel] = shapely.line_locate_point(line, pts) - at
+                across[sel] = shapely.distance(line, pts)
+            by_chain = (c[:, 2] != 0.0) | (c[:, 3] != 0.0)
+            reach_side = np.maximum(_CHAIN_SIDE_MIN_M, 0.5 * np.maximum(c[:, 4], c[:, 5]))
+            yield hit, c, along, across, by_chain, reach_side, dist[hit, j]
 
     # Main lines first: a tributary is dry where the water of the line it
     # joins lies, as that water was written.
@@ -1110,6 +1144,29 @@ def plan_river_water(
                     shift[a:b] = _limit_rate(
                         (dp[a:b] - dn[a:b]) / 2.0, seg_len[a:b], RIVER_AREA_SHIFT_RATE,
                     )
+            if crossing_tree is not None and in_chan.any() and np.isfinite(
+                    crossing_data[:, 6:8]).any():
+                # #667: in front of a large pipe's mouth the water lies on
+                # the pipe's axis, as the bed does
+                # (culverts.narrow_large_mouths): no shift as far as
+                # STREAM_CULVERT_LARGE_ON_AXIS_M outside the mouth, and from
+                # there no more of it than its own rate allows. The middle
+                # between the banks lay up to 0.45 m beside the line at the
+                # water's end (SE_59N_15E; the rest of the 1.4 m measured
+                # there was the crossing's own place,
+                # culverts.seat_crossings_on_carved_lines).
+                room = np.full(n, np.inf)
+                for hit, c, along, across, by_chain, reach_side, _d in _at_crossings(x, z):
+                    for col, side in ((6, -1.0), (7, 1.0)):
+                        out = side * along - c[:, col]
+                        at = np.flatnonzero(
+                            by_chain & np.isfinite(out) & (across <= reach_side)
+                            & (out >= -STREAM_CULVERT_LARGE_WATER_IN_M - 1e-6)
+                            & (out <= mouth_taper_m)
+                        )
+                        np.minimum.at(room, hit[at], RIVER_AREA_SHIFT_RATE * np.maximum(
+                            out[at] - STREAM_CULVERT_LARGE_ON_AXIS_M, 0.0))
+                shift = np.where(in_chan, np.clip(shift, -room, room), shift)
             half = np.minimum(dp - shift, dn + shift)
             half = np.where(in_field, np.minimum(half, FIELD_STREAM_MAX_HALF_WIDTH_M), half)
             widths[in_area] = np.minimum(
@@ -1141,36 +1198,11 @@ def plan_river_water(
         # end inside it (on the embankment's slope, which is not the bed).
         in_mouth = np.zeros(n, dtype=bool)
         if crossing_tree is not None:
-            k_near = min(3, len(crossings))
-            dist, idx = crossing_tree.query(
-                np.column_stack((x, z)), k=k_near, distance_upper_bound=crossing_reach,
-            )
-            dist = dist.reshape(n, k_near)
-            idx = idx.reshape(n, k_near)
-            for j in range(k_near):
-                hit = np.flatnonzero(np.isfinite(dist[:, j]))
-                if not len(hit):
-                    continue
-                c = crossing_data[idx[hit, j]]
-                ddx = x[hit] - c[:, 0]
-                ddz = z[hit] - c[:, 1]
-                along = ddx * c[:, 2] + ddz * c[:, 3]
-                across = np.abs(ddx * c[:, 3] - ddz * c[:, 2])
-                # #627: along the stream's own line, as the chain lies on it.
-                for ci in np.unique(idx[hit, j]):
-                    if crossing_lines[ci] is None:
-                        continue
-                    line, at = crossing_lines[ci]
-                    sel = idx[hit, j] == ci
-                    pts = shapely.points(x[hit][sel], z[hit][sel])
-                    along[sel] = shapely.line_locate_point(line, pts) - at
-                    across[sel] = shapely.distance(line, pts)
-                by_chain = (c[:, 2] != 0.0) | (c[:, 3] != 0.0)
-                reach_side = np.maximum(_CHAIN_SIDE_MIN_M, 0.5 * np.maximum(c[:, 4], c[:, 5]))
+            for hit, c, along, across, by_chain, reach_side, dist in _at_crossings(x, z):
                 inside = np.where(
                     by_chain,
                     (along >= -c[:, 4]) & (along <= c[:, 5]) & (across <= reach_side),
-                    dist[hit, j] <= c[:, 4],
+                    dist <= c[:, 4],
                 )
                 dry_crossing[hit[inside]] = True
                 # #664: the water is no wider than the bed narrowed before a
@@ -1190,9 +1222,14 @@ def plan_river_water(
                     )
                     if not len(at):
                         continue
+                    # #667: the mouth's width is the bed's as it is narrowed
+                    # there (culverts.large_mouth_width_m: no narrower than
+                    # the mesh holds water in). From it the water's width
+                    # runs straight, as it does between two points of the
+                    # spline whichever of them are kept.
                     cap = (
-                        STREAM_CULVERT_LARGE_MOUTH_WIDTH_M + 2.0 * RIVER_AREA_EDGE_OVERLAP_M
-                        + RIVER_WIDTH_RAMP_SHARE * out[at]
+                        float(large_mouth_width_m(0.0, cell_m))
+                        + RIVER_WIDTH_RAMP_SHARE * out[at] + 2.0 * RIVER_AREA_EDGE_OVERLAP_M
                     )
                     widths[hit[at]] = np.where(
                         out[at] <= 0.0, cap, np.minimum(widths[hit[at]], cap))
