@@ -265,7 +265,7 @@
                 "type": "boolean"
               },
               "adjust_height_map": {
-                "description": "False where the road generator's terrain flatter (RoadWidth/2 + FalloffStartWidth + RoadFalloffWidth) would reach under a deck: a bridge way's own road and the roads that end at or run beside a deck (#386). Its RoadGeneratorEntity is written with AdjustHeightMap 0, so rebuilding it in Workbench does not level the terrain to the deck and fill the ground cut under it (#375). An importer that attaches or rebuilds a generator must keep AdjustHeightMap 0 where this is false. True everywhere else: the prefab's own setting.",
+                "description": "False where the spline's RoadGeneratorEntity is written with AdjustHeightMap 0 (#632): on every road of a map whose heightmap carries the road bed. The bed is in the heightmap already (#317), and the generator's terrain flatter (RoadWidth/2 + FalloffStartWidth + RoadFalloffWidth) moved it again when the road was rebuilt: up to 0.174 m off along a main road where a side road joins, against 0.015 m with it off on every road (Workbench, 2026-12-19). It also keeps a rebuild from filling the ground cut under a bridge deck (#386, #375). An importer that attaches or rebuilds a generator must keep AdjustHeightMap 0 where this is false. True only where the heightmap has no bed under the road, so that Workbench's flatter is what levels it (the prefab's own setting): a map made with road flattening off or whose bed step failed, and a bridge way with no deck of its own; and on a spline with no generator in the layer.",
                 "type": "boolean"
               },
               "osm_id": { "type": ["integer", "string", "null"] },

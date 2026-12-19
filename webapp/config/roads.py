@@ -717,10 +717,12 @@ ROAD_VERTICAL_TOLERANCE_M = 0.05
 #             prefabs; the asphalt ones do not set it and take the script's
 #             default, 2 (RoadGeneratorEntity.c, core data.pak).
 #
-# The engine levels the terrain to the road only when the road is regenerated
-# in the editor. A scripted build changes no terrain tile (11.22), so the
-# heightmap has to arrive with the bed already in it (services/road_bed.py),
-# and the surface masks with the road painted at this width.
+# The heightmap arrives with the bed already in it (services/road_bed.py),
+# and the surface masks with the road painted at this width. The engine's own
+# flatter (AdjustHeightMap, 1 on every RG_ road prefab) runs when a road is
+# rebuilt, the import's rebuild included, and moves that bed again (#632:
+# up to 0.174 m along a main road at a junction, measured 2026-12-19), so
+# the layer writes AdjustHeightMap 0 on every road generator.
 ROAD_PREFAB_GEOMETRY: dict[str, dict[str, float]] = {
     "RG_Road_Asphalt_E_01":            {"width": 12.0, "falloff": 2.0, "priority": 50, "falloff_start": 2.0},
     "RG_Road_Asphalt_E_01_DashedLine": {"width": 12.0, "falloff": 2.0, "priority": 50, "falloff_start": 2.0},

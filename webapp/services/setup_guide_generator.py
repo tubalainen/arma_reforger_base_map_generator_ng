@@ -1295,7 +1295,7 @@ SplineShapeEntity Road_Storgatan_Asphalt {{
  Points {{ … }}
  {{
   RoadGeneratorEntity : "{{5E336AEB0923963F}}PrefabLibrary/DefaultLibrary/Generators/Roads/Asphalt/RG_Road_Asphalt_E_01_DashedLine.et" {{
-   coords 0.000 0.000 0.000
+   coords 0.000 0.000 0.000{self._road_flatter_line()}
    {{
     RoadEntity {{
      ID "556C6556FAB8EA7A"
@@ -1309,7 +1309,39 @@ SplineShapeEntity Road_Storgatan_Asphalt {{
 }}
 ```
 
-{self._road_built_paragraph()}{rest}"""
+{self._road_flatter_paragraph()}{self._road_built_paragraph()}{rest}"""
+
+    def _heightmap_has_road_bed(self) -> bool:
+        """#632: False when the heightmap was made without the road bed
+        ("Flatten terrain along roads" off, or the bed step failed): the road
+        generators then keep their prefab's AdjustHeightMap."""
+        if self.elev.get("road_flatten", True) is False:
+            return False
+        return not ("road_bed" in self.elev and self.elev["road_bed"] is None)
+
+    def _road_flatter_line(self) -> str:
+        """The AdjustHeightMap line of the sample generator block (#632)."""
+        return "\n   AdjustHeightMap 0" if self._heightmap_has_road_bed() else ""
+
+    def _road_flatter_paragraph(self) -> str:
+        """#632: why the road generators carry AdjustHeightMap 0, and when
+        to switch it on. Empty on a map whose heightmap has no road bed."""
+        if not self._heightmap_has_road_bed():
+            return ""
+        return (
+            "Every road generator carries `AdjustHeightMap 0` (the generator's"
+            " **Adjust Height Map**, category Terrain, off). The heightmap in"
+            " this ZIP already has each road's bed in it; with the setting on,"
+            " building the roads moved that ground again (measured: up to 17 cm"
+            " along a main road where a smaller road joins it, 3 to 5 cm"
+            " elsewhere along the road). **If you move a road by hand, or lay a"
+            " new one, switch Adjust Height Map on for that road**, so Workbench"
+            " levels the ground to its new line; a generator you attach yourself"
+            " has it on already, the prefab's own setting. The exception is a"
+            " road on a bridge deck or ending within about 10 m of one: keep it"
+            " off there, or rebuilding the road fills the ground under the deck"
+            " up to the road.\n\n"
+        )
 
     def _roads_overview_line(self) -> str:
         n, built = self.road_generator_count, self.road_built_count
