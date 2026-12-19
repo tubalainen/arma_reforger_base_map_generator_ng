@@ -1378,13 +1378,16 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
     def _generate_gproj(self) -> str:
         """Generate addon.gproj project definition.
 
-        The Workbench-saved reference at
-        Testprojekt/addon.gproj contains only ID / GUID / TITLE /
-        Dependencies — no ``Configurations { GameProjectConfig PC { } … }``
-        block. The pre-1.5 generator emitted that block on every platform in
-        ``PLATFORM_CONFIGS`` based on a guess at the .gproj schema; that
-        block isn't present in any saved-by-editor file we've inspected, so
-        v1.5.0 drops it.
+        The form is the one Workbench writes and the Workshop accepts
+        (#649), read off 173 published addons and off a map of ours as it
+        was published: `GameProject {` as the first bytes, no comment
+        anywhere, LF, one-space indentation, ID / GUID / TITLE /
+        Dependencies, then a ``Configurations`` block with the six empty
+        platform configs of ``PLATFORM_CONFIGS`` in that order, and no
+        newline after the closing brace. (v1.5.0 dropped the block because
+        one editor-saved project had none; 57 of the 173 are published
+        without it, so it is not what the server checks, but it is what
+        current Workbench writes.)
 
         Dependencies are the base game, plus the addon of every object pack
         whose prefabs were written to a layer (#309), one GUID per line. A
@@ -1397,6 +1400,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
             dep["addon_guid"] for dep in self.object_pack_dependencies()
         ]
         lines = "\n".join(f'  "{guid}"' for guid in dependencies)
+        configs = "\n".join(
+            f"  GameProjectConfig {platform} {{\n  }}" for platform in PLATFORM_CONFIGS
+        )
         return f'''GameProject {{
  ID "{self.map_name}"
  GUID "{self.project_guid}"
@@ -1404,8 +1410,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
  Dependencies {{
 {lines}
  }}
-}}
-'''
+ Configurations {{
+{configs}
+ }}
+}}'''
 
     def tree_summary(self) -> dict:
         """What was planted, from what was written to vegetation.layer.

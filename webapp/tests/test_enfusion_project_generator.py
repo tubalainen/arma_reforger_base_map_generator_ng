@@ -178,7 +178,39 @@ class TestGeneratorBanner:
         raw = Path(files["addon.gproj"]).read_bytes()
         assert raw.startswith(b"GameProject {\n"), raw[:80]
         assert b"//" not in raw, "addon.gproj must hold no // comment"
-        assert b"\r" not in raw
+        assert b"\r" not in raw and b"\t" not in raw
+        raw.decode("ascii")
+
+    def test_gproj_is_byte_for_byte_the_published_form(self, tmp_path):
+        """#649: the whole file in the form Workbench writes and the
+        Workshop accepted. Kvarntorp, a map of ours, as downloaded from
+        the Workshop (v1.0.0, 374 bytes), reads exactly like this with its
+        own ID, GUID and a second dependency; so do the published addons
+        that carry the six platform configs (surveyed: 173 addon.gproj
+        files, none with a comment). No newline after the last brace."""
+        from config.enfusion import ARMA_REFORGER_GUID
+        gen = _make_gen()
+        files = gen.generate_all(tmp_path)
+        raw = Path(files["addon.gproj"]).read_bytes()
+        expected = (
+            "GameProject {\n"
+            f' ID "{gen.map_name}"\n'
+            f' GUID "{gen.project_guid}"\n'
+            f' TITLE "{gen.map_name} - Generated Terrain"\n'
+            " Dependencies {\n"
+            f'  "{ARMA_REFORGER_GUID}"\n'
+            " }\n"
+            " Configurations {\n"
+            "  GameProjectConfig PC {\n  }\n"
+            "  GameProjectConfig XBOX_ONE {\n  }\n"
+            "  GameProjectConfig XBOX_SERIES {\n  }\n"
+            "  GameProjectConfig PS4 {\n  }\n"
+            "  GameProjectConfig PS5 {\n  }\n"
+            "  GameProjectConfig HEADLESS {\n  }\n"
+            " }\n"
+            "}"
+        ).encode("ascii")
+        assert raw == expected
 
     def test_generator_version_is_still_in_the_package(self, tmp_path):
         """With no banner in addon.gproj, the release that made a map is
