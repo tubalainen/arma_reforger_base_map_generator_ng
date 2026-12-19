@@ -18,6 +18,7 @@ from shapely.geometry import Polygon, Point, shape
 from shapely.strtree import STRtree
 
 from config import COUNTRY_CRS
+from config.countries import COUNTRY_ALIASES, TERRITORY_NAMES
 
 logger = logging.getLogger(__name__)
 
@@ -31,19 +32,22 @@ _GEOJSON_FILE = (
 )
 
 
-def _load_country_geometries() -> tuple[list[str], list, STRtree]:
+def _load_country_geometries() -> tuple[list[str], list, STRtree, list[str]]:
     """Load country geometries and build an STRtree for fast lookup.
 
-    Returns (codes, geoms, tree) where codes[i] is the ISO A2 of geoms[i],
-    and the STRtree's integer query results index into both lists.
+    Returns (codes, geoms, tree, raw_codes) where codes[i] is the ISO A2 of
+    geoms[i] after ``COUNTRY_ALIASES`` (Åland counts as Finland, #644),
+    raw_codes[i] is the dataset's own code, and the STRtree's integer query
+    results index into all three lists.
     """
     try:
         data = json.loads(_GEOJSON_FILE.read_text(encoding="utf-8"))
     except Exception as exc:
         logger.error(f"Failed to load {_GEOJSON_FILE}: {exc}")
-        return [], [], STRtree([])
+        return [], [], STRtree([]), []
 
     codes: list[str] = []
+    raw_codes: list[str] = []
     geoms: list = []
     for feature in data.get("features", []):
         props = feature.get("properties", {})
@@ -56,13 +60,15 @@ def _load_country_geometries() -> tuple[list[str], list, STRtree]:
             geom = shape(feature["geometry"])
         except Exception:
             continue
-        codes.append(code.upper())
+        raw = code.upper()
+        codes.append(COUNTRY_ALIASES.get(raw, raw))
+        raw_codes.append(raw)
         geoms.append(geom)
 
-    return codes, geoms, STRtree(geoms)
+    return codes, geoms, STRtree(geoms), raw_codes
 
 
-_CODES, _GEOMS, _TREE = _load_country_geometries()
+_CODES, _GEOMS, _TREE, _RAW_CODES = _load_country_geometries()
 _CODE_TO_GEOM: dict[str, list] = {}
 for _i, _c in enumerate(_CODES):
     _CODE_TO_GEOM.setdefault(_c, []).append(_GEOMS[_i])
@@ -127,6 +133,29 @@ def _get_country_for_point(lng: float, lat: float) -> Optional[str]:
     return _nearest_country(pt)
 
 
+def territory_at(lng: float, lat: float) -> Optional[str]:
+    """The aliased territory a point lies on (``"AX"`` on Åland), or None.
+
+    The dataset's own code where it differs from the country the point
+    counts as. Same rule as ``_get_country_for_point``: the polygon that
+    contains the point, else the nearest one within the tolerance, so an
+    islet the simplified coastline misses goes to the nearer of Åland and
+    the mainland.
+    """
+    pt = Point(lng, lat)
+    idx = next((i for i in _candidate_indices(pt) if _GEOMS[i].contains(pt)), None)
+    if idx is None:
+        if not _GEOMS:
+            return None
+        try:
+            idx = int(_TREE.nearest(pt))
+        except Exception:
+            return None
+        if _GEOMS[idx].distance(pt) > _NEAREST_COUNTRY_TOLERANCE_DEG:
+            return None
+    return _RAW_CODES[idx] if _RAW_CODES[idx] != _CODES[idx] else None
+
+
 def _detect_countries_polygon(polygon_coords: list[list[float]]) -> list[str]:
     """Offline polygon-based country detection. Returns sorted ISO A2 codes."""
     user_poly = Polygon([(c[0], c[1]) for c in polygon_coords])
@@ -141,6 +170,21 @@ def _detect_countries_polygon(polygon_coords: list[list[float]]) -> list[str]:
     # tolerance instead of returning nothing.
     nearest = _nearest_country(user_poly)
     return [nearest] if nearest else []
+
+
+def _detect_territories(polygon_coords: list[list[float]]) -> dict[str, dict]:
+    """Aliased territories the polygon touches, keyed by the country they count as.
+
+    ``{"FI": {"code": "AX", "name": "Åland"}}`` for an area on Åland. Display
+    only: every source and table is selected by the country code.
+    """
+    user_poly = Polygon([(c[0], c[1]) for c in polygon_coords])
+    found: dict[str, dict] = {}
+    for i in _candidate_indices(user_poly):
+        raw = _RAW_CODES[i]
+        if raw != _CODES[i] and _GEOMS[i].intersects(user_poly):
+            found[_CODES[i]] = {"code": raw, "name": TERRITORY_NAMES.get(raw, raw)}
+    return found
 
 
 def _utm_crs_from_centroid(lng: float, lat: float) -> str:
@@ -204,6 +248,8 @@ async def detect_countries(polygon_coords: list[list[float]]) -> dict:
         Dict with:
             - countries: list of ISO 2-letter country codes
             - primary_country: country with the largest intersection area
+            - territories: aliased territories in the area, by country code
+              (``{"FI": {"code": "AX", "name": "Åland"}}``); display only
             - crs: recommended CRS for processing
             - bbox: bounding box dict (west, south, east, north)
     """
@@ -234,6 +280,7 @@ async def detect_countries(polygon_coords: list[list[float]]) -> dict:
     return {
         "countries": countries,
         "primary_country": primary,
+        "territories": _detect_territories(polygon_coords),
         "crs": crs,
         "bbox": {
             "west": bounds[0],

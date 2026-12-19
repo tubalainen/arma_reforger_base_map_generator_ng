@@ -300,8 +300,12 @@ async def fetch_kartverket_places(bbox: dict) -> tuple[Optional[list[PlaceName]]
 
 def nls_places(features: list[dict]) -> list[PlaceName]:
     """Records from ``placenames_simple`` features: one name per place, in
-    the first language of ``NLS_LANGUAGES`` it has."""
+    the first language of ``NLS_LANGUAGES`` it has. A place on Åland takes
+    ``NLS_TERRITORY_LANGUAGES`` instead (Swedish first, #644)."""
+    from services.country_detector import territory_at
+
     by_place: dict = {}
+    orders: dict = {}
     for feature in features:
         props = feature.get("properties") or {}
         geom = feature.get("geometry") or {}
@@ -310,11 +314,21 @@ def nls_places(features: list[dict]) -> list[PlaceName]:
         kind = cfg.NLS_TYPE_KINDS.get(props.get("placeType"))
         if kind is None:
             continue
-        lang = props.get("language")
-        if lang not in cfg.NLS_LANGUAGES:
-            continue
-        order = cfg.NLS_LANGUAGES.index(lang)
         pid = props.get("placeId")
+        languages = orders.get(pid)
+        if languages is None:
+            languages = cfg.NLS_LANGUAGES
+            try:
+                lon, lat = geom["coordinates"][:2]
+                languages = cfg.NLS_TERRITORY_LANGUAGES.get(
+                    territory_at(float(lon), float(lat)), languages)
+            except (KeyError, TypeError, ValueError):
+                pass
+            orders[pid] = languages
+        lang = props.get("language")
+        if lang not in languages:
+            continue
+        order = languages.index(lang)
         prev = by_place.get(pid)
         if prev is not None and prev[0] <= order:
             continue
