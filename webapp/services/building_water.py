@@ -155,7 +155,12 @@ def written_rings(water_features: Optional[dict], transformer, cell_size_m: floa
         # are one water. ``grown_ring``, as ``_buffer_local_ring`` draws it.
         if not polygons:
             return []
-        grown = grown_ring(unary_union(polygons), buffer_m, close_m)
+        # Each water closed on its own, as the layer closes each ring: two
+        # ponds a few metres apart get no bridge of water between them.
+        merged = unary_union(polygons)
+        grown = unary_union([
+            grown_ring(g, buffer_m, close_m) for g in getattr(merged, "geoms", [merged])
+        ])
         return [g for g in getattr(grown, "geoms", [grown]) if not g.is_empty]
 
     return {

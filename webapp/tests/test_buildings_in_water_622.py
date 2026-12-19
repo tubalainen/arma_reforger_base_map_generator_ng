@@ -396,6 +396,20 @@ class TestALandTongue:
         assert ring.contains(_ON_TONGUE)
         assert ring.area == pytest.approx(grown_ring(lake, RING, LAKE_RING_CLOSE_M).area, rel=1e-3)
 
+    def test_two_ponds_get_no_bridge_between_them(self):
+        """The layer closes each ring on its own. So does the measurement:
+        the land between two ponds is no tongue of either."""
+        apart = _TONGUE_M - 2.0
+        west = rect(400.0, 400.0, 500.0, 500.0)
+        east = rect(500.0 + apart, 400.0, 600.0 + apart, 500.0)
+        between = Point(500.0 + apart / 2.0, 450.0)
+        rings = written_rings(_fc(_lake(west), _lake(east)), TR, CELL)["lake"]
+        assert len(rings) == 2 and not any(r.contains(between) for r in rings)
+        # Guard: as one outline the same strip of land is a tongue, and closes.
+        joined = west.union(east).union(rect(450.0, 380.0, 650.0, 400.0))
+        (ring,) = written_rings(_fc(_lake(joined)), TR, CELL)["lake"]
+        assert ring.contains(between)
+
     def test_a_river_areas_ring_is_not_closed(self):
         lake = _lake_with_tongue(_TONGUE_M - 1.0)
         (ring,) = written_rings(_fc(_lake(lake, water_type="river")), TR, CELL)["river_area"]
