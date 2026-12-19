@@ -231,6 +231,12 @@ def app_env(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "OUTPUT_DIR", tmp_path)
     monkeypatch.setattr(main, "OUTPUT_DIR", tmp_path)
     monkeypatch.setattr(main, "validate_polygon", lambda _p: None)
+    # The app's own rate limiter, with known limits: another test file
+    # re-imports middleware.rate_limit with tiny ones, and whichever copy
+    # main imported first is the one the app uses.
+    limits = main.RateLimitMiddleware.dispatch.__globals__
+    monkeypatch.setitem(limits, "REQUESTS_PER_MINUTE", 1000)
+    monkeypatch.setitem(limits, "GENERATE_PER_HOUR", 4)
 
     state = {"mode": "wait"}
 
@@ -267,8 +273,6 @@ BODY = {"polygon": POLYGON, "options": {}}
 
 
 def _generate_limit() -> int:
-    """The hourly limit of the app's own rate limiter (another test file
-    re-imports middleware.rate_limit with a different one)."""
     import main
 
     return main.RateLimitMiddleware.dispatch.__globals__["GENERATE_PER_HOUR"]
