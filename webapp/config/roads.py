@@ -588,9 +588,12 @@ def validate_road_prefab(name: str) -> str:
 # one-lane carriageway was built 8 m wide and 419 m of its two-lane side 5 m.
 # The inferred width is not in the key: fragments whose tags differ but which
 # are built alike (9 m and 8.5 m, both 8 m) are still one road.
+# The source is in the key too (#635): a path from Lantmäteriet's Topografi 50
+# (``source``, config.lm_trails) is never welded into an OSM way, so the
+# reference files can say which trails came from where. OSM ways carry none.
 ROAD_MERGE_KEY_PROPS: tuple[str, ...] = (
     "highway", "surface", "bridge", "tunnel", "ref", "name",
-    ROAD_SURFACE_PROP, ROAD_BUILT_WIDTH_PROP,
+    ROAD_SURFACE_PROP, ROAD_BUILT_WIDTH_PROP, "source",
 )
 
 # --- Short service stubs: painted, not built (#420) --------------------------
