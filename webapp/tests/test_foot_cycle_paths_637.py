@@ -231,6 +231,24 @@ class TestTractorRoads:
             "RG_Road_Forest_01", 3.0, "gravel")
         assert road["road_kind"] == ROAD_KIND_TRACTOR
 
+    def test_a_tractor_road_has_no_ditch(self, transformer):
+        """Owner, 2026-12-19: none from either source. Guard first: the
+        same way one grade better is cut a ditch on this terrain."""
+        def cells(tags):
+            way = _way(transformer, 1, [(500, z) for z in range(100, 925, 8)], "track", **tags)
+            roads = classify_road_features(_fc(way), None, "SE")
+            terrain = np.full((513, 513), 60.0, dtype=np.float32)
+            bedded, stats = build_road_bed(terrain, roads, transformer, 2.0)
+            return roads["features"][0]["properties"], stats["ditch_cells"], float(bedded.min())
+
+        props, n, low = cells({"tracktype": "grade3"})
+        assert props[ROAD_DITCH_PROP] is True and n > 1000 and low < 59.5
+        for tags in ({"tracktype": "grade5"}, {"tracktype": "grade4", "surface": "dirt"}):
+            props, n, low = cells(tags)
+            assert props[ROAD_KIND_PROP] == ROAD_KIND_TRACTOR
+            assert props[ROAD_DITCH_PROP] is False
+            assert n == 0 and low > 59.9, tags
+
     def test_which_tracks_are_roads_is_unchanged(self, transformer):
         # #465: every other track is the 4.5 m road with a verge and a ditch.
         for tags in ({}, {"tracktype": "grade2"}, {"tracktype": "grade3"}):

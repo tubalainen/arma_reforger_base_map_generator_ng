@@ -563,7 +563,12 @@ def classify_road_features(
                 str(props.get("lit") or "").strip().lower() == "yes"
             ):
                 part_props[ROAD_PATH_LIT_PROP] = "yes"
-            part_props[ROAD_DITCH_PROP] = road_may_have_ditch(props, country_code)
+            # A tractor road has no ditch, from either source (owner,
+            # 2026-12-19): it is a pair of wheel tracks over the field or
+            # through the forest, not a built road.
+            part_props[ROAD_DITCH_PROP] = (
+                kind != ROAD_KIND_TRACTOR and road_may_have_ditch(props, country_code)
+            )
             classified.append({
                 "type": "Feature",
                 "geometry": {"type": "LineString", "coordinates": part},
