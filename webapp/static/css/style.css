@@ -445,6 +445,12 @@ body {
     font-size: 1.2rem;
 }
 
+.progress-actions {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 10px;
+}
+
 .progress-card h5 i {
     margin-right: 8px;
 }

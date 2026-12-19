@@ -28,7 +28,7 @@ import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -372,6 +372,15 @@ def power_lines_log(block: dict) -> tuple[Optional[str], Optional[str]]:
     return ok, warn
 
 
+class JobCancelled(BaseException):
+    """
+    The owner stopped the job (#645).
+
+    A BaseException, so that no ``except Exception`` fallback in the pipeline
+    turns a stop into a degraded run or a failure.
+    """
+
+
 class MapGenerationJob:
     """Represents a map generation job with progress tracking."""
 
@@ -383,6 +392,14 @@ class MapGenerationJob:
         self.options = _without_retired_options(options)
         self.session_id = session_id  # Owner session for access control
         self.status = "pending"
+        # #645: set by the owner's Stop button. The pipeline looks at it at
+        # every step boundary; the status stays "running" until the step in
+        # progress has returned, so the output sweep leaves the folder alone.
+        self.cancel_requested = False
+        # Called once, when the job has actually reached "cancelled" (never
+        # if it ends completed or failed instead): hands the rate-limit slot
+        # back. Set by request_cancel.
+        self.on_cancelled: Optional[Callable[[], None]] = None
         self.progress = 0
         # Phase timing. Assigning to `current_step` closes the previous phase
         # and opens a new one, so every step boundary in run_generation is
@@ -427,6 +444,8 @@ class MapGenerationJob:
 
     @current_step.setter
     def current_step(self, value: str) -> None:
+        # Every step boundary of the pipeline is a place to stop (#645).
+        self.raise_if_cancelled()
         now = time.perf_counter()
         if value != self._phase_name:
             if self._phase_name:
@@ -437,6 +456,11 @@ class MapGenerationJob:
             self._phase_name = value
             self._phase_start = now
         self._current_step = value
+
+    def raise_if_cancelled(self) -> None:
+        """Raise JobCancelled if a stop was requested and the job still runs."""
+        if self.cancel_requested and self.status in ("pending", "running"):
+            raise JobCancelled()
 
     def close_timing(self) -> None:
         """Close the phase that is still open, so the last step is measured."""
@@ -475,6 +499,7 @@ class MapGenerationJob:
         return {
             "job_id": self.job_id,
             "status": self.status,
+            "cancel_requested": self.cancel_requested,
             "progress": self.progress,
             "current_step": self.current_step,
             "steps_completed": self.steps_completed,
@@ -527,6 +552,33 @@ def create_job(
 
     logger.info(f"Created job {job_id[:8]}... for session {session_id[:8]}...")
     return job
+
+
+def request_cancel(
+    job: MapGenerationJob, on_cancelled: Optional[Callable[[], None]] = None,
+) -> bool:
+    """
+    Ask a pending or running job to stop (#645).
+
+    Only sets a flag: the pipeline stops at its next step boundary, and
+    ``run_generation`` then removes the job's files. A step running in a
+    worker thread is left to finish; nothing is killed.
+
+    ``on_cancelled`` is called once when the job has reached "cancelled",
+    and not at all if it ends completed or failed first. It is kept only
+    from the call that makes the request.
+
+    Returns True if this call made the request, False if the job had already
+    ended or a stop was already requested.
+    """
+    with _jobs_lock:
+        if job.cancel_requested or job.status not in ("pending", "running"):
+            return False
+        job.cancel_requested = True
+        job.on_cancelled = on_cancelled
+    job.add_log("Stop requested — stopping after the current step...", "warning")
+    logger.info(f"Stop requested for job {job.job_id[:8]}...")
+    return True
 
 
 def cleanup_job_session(job_id: str) -> None:
@@ -2648,6 +2700,9 @@ def derive_terrain_grid(
     )
 
 
+_TERMINAL_STATES = ("completed", "failed", "cancelled")
+
+
 async def run_generation(job: MapGenerationJob):
     """
     Run the pipeline under JOB_TIMEOUT_MINUTES, then end the job.
@@ -2664,9 +2719,12 @@ async def run_generation(job: MapGenerationJob):
     timeout_s = JOB_TIMEOUT_MINUTES * 60
     try:
         async with asyncio.timeout(timeout_s):
+            job.raise_if_cancelled()  # stopped while still pending
             await _run_pipeline(job)
+    except JobCancelled:
+        await _finish_cancelled(job)
     except TimeoutError:
-        if job.status not in ("completed", "failed"):
+        if job.status not in _TERMINAL_STATES:
             msg = (
                 f"Generation timed out after {JOB_TIMEOUT_MINUTES:g} minutes "
                 f"(stuck at: {job.current_step})"
@@ -2681,7 +2739,7 @@ async def run_generation(job: MapGenerationJob):
         # A cancelled job (CancelledError is not an Exception) would otherwise
         # stay "running" for ever, and the output sweep never touches a
         # running job's files (#282).
-        if job.status not in ("completed", "failed"):
+        if job.status not in _TERMINAL_STATES:
             job.status = "failed"
             job.current_step = "Error: generation was cancelled"
             job.errors.append("Generation was cancelled")
@@ -2693,6 +2751,38 @@ async def run_generation(job: MapGenerationJob):
             spawn_cleanup(job.job_id, FILE_RETENTION_MINUTES)
         except Exception as e:
             logger.error(f"[{job.job_id}] Could not schedule output cleanup: {e}")
+
+
+async def _finish_cancelled(job: MapGenerationJob) -> None:
+    """
+    End a job the owner stopped (#645): remove its files, then mark it.
+
+    The pipeline has unwound, so no step of this job is still writing. The
+    files go first and the state changes last: until then the job is still
+    "running" to the output sweep and "Stopping..." to the browser.
+    """
+    try:
+        from config import OUTPUT_DIR
+        from services.export_service import cleanup_job
+
+        await asyncio.to_thread(cleanup_job, job.job_id, OUTPUT_DIR)
+    except Exception as e:
+        # The cleanup scheduled in run_generation is the second try.
+        logger.error(f"[{job.job_id}] Could not remove the stopped job's files: {e}")
+    stopped_at = job.current_step
+    job.status = "cancelled"
+    job.current_step = "Generation stopped"
+    job.close_timing()
+    job.completed_at = datetime.utcnow().isoformat()
+    job.result = None
+    job.add_log("Generation stopped by the user. Partial files were removed.", "warning")
+    callback, job.on_cancelled = job.on_cancelled, None
+    if callback is not None:
+        try:
+            callback()
+        except Exception as e:
+            logger.error(f"[{job.job_id}] on_cancelled failed: {e}")
+    logger.info(f"[{job.job_id}] Stopped by the user at: {stopped_at}")
 
 
 async def _run_pipeline(job: MapGenerationJob):
@@ -3889,6 +3979,7 @@ async def _run_pipeline(job: MapGenerationJob):
         })
 
         # Done
+        job.raise_if_cancelled()  # last place to stop; after this the job is complete
         job.progress = 100
         job.status = "completed"
         job.current_step = "Generation complete!"
