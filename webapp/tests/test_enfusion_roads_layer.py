@@ -652,6 +652,66 @@ class TestNoRoadGeneratorLevelsTheGround:
         flags = {s["entity"]: s["adjust_height_map"] for s in gen.road_splines}
         assert [name for name, on in flags.items() if on] == kept
 
+    def _path_bridge(self, make_generator, highway, fords):
+        roads = _roads_of_every_kind()
+        roads[0]["is_bridge"] = True
+        roads[0]["highway_type"] = highway
+        gen = make_generator(roads)
+        gen.metadata["elevation"]["road_bed"] = {"roads": 9, **fords}
+        layer = gen._generate_roads_layer()
+        blocks = _generator_blocks(layer)
+        assert len(blocks) == len(roads)                 # presence
+        kept = [name for name, block in blocks.items() if "AdjustHeightMap" not in block]
+        flags = {s["entity"]: s["adjust_height_map"] for s in gen.road_splines}
+        assert [name for name, on in flags.items() if on] == kept
+        return gen, kept
+
+    @pytest.mark.parametrize("highway", ["path", "footway", "bridleway", "steps"])
+    def test_a_path_bridge_lies_on_the_bed_the_heightmap_gave_it(self, make_generator, highway):
+        """#668: a path's bridge gets no deck (#601) and is laid on the
+        ground, as a ford through a small stream. The heightmap carries its
+        bed, so its generator carries 0 like every other."""
+        gen, kept = self._path_bridge(make_generator, highway, {"fords": {"crossings": 0}})
+        assert kept == []
+        assert gen.path_bridges_on_ground == 1
+
+    def test_not_on_a_map_whose_ford_step_did_not_run(self, make_generator):
+        """No ``fords`` in the bed's stats (the step failed, or an older
+        heightmap): the bed left the bridge way out, the prefab's 1 stays."""
+        gen, kept = self._path_bridge(make_generator, "path", {})
+        assert len(kept) == 1 and gen.path_bridges_on_ground == 0
+        gen, kept = self._path_bridge(make_generator, "path", {"fords": None})
+        assert len(kept) == 1
+
+    def test_a_path_gets_its_points_through_a_ford(self, make_generator):
+        """#668: the generator adds the ford's points to the path's own
+        spline, and to no other road."""
+        import numpy as np
+
+        def layer(fords, highway):
+            road = _road(0, "RG_Road_Dirt_01")
+            road["highway_type"] = highway
+            gen = make_generator([road])
+            gen.transformer.terrain_size_m = (4096.0, 4096.0)
+            gen.elevation_array = np.zeros((2049, 2049), dtype=np.float32)
+            gen.cell_size = 2.0
+            gen.path_fords = fords
+            out = gen._generate_roads_layer()
+            return gen, out.count("ShapePoint")
+
+        ford = [{"x": 1500.0, "z": 1500.0, "reach_m": 12.0, "bridge": False}]
+        plain, before = layer([], "path")
+        assert before >= 2 and plain.road_points_at_fords == 0
+        gen, after = layer(ford, "path")
+        assert gen.road_points_at_fords > 4
+        assert after > before
+        gen, same = layer(ford, "primary")
+        assert gen.road_points_at_fords == 0 and same == before
+
+    def test_not_a_road_bridge_without_a_deck(self, make_generator):
+        gen, kept = self._path_bridge(make_generator, "track", {"fords": {"crossings": 0}})
+        assert len(kept) == 1 and gen.path_bridges_on_ground == 0
+
 
 class TestSetupGuideOnTheRoadFlatter:
     """#632: the guide says the roads carry the setting off, and to switch it

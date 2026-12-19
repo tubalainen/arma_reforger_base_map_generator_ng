@@ -247,6 +247,13 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "so streams lie on the ground as it is, with no channel. Regenerate "
         "to try again.",
     ),
+    "path_fords_unavailable": (
+        "Paths cross streams on unshaped ground — regenerate",
+        "The step that finds where paths go through small streams failed, so "
+        "no ford was shaped: a path may hang over a stream's bed or lie under "
+        "its banks there, and a path bridge keeps its road generator's "
+        "terrain flattening. Regenerate to try again.",
+    ),
     "river_water_unavailable": (
         "Streams and rivers have no water — regenerate",
         "The step that finds where streams, rivers and canals hold water "
