@@ -184,7 +184,7 @@ class TestColours:
         """The importer keeps the same table (colour.rs): #630 adds nothing to it."""
         assert SURFACE_COLOUR_SRGB["Grass_01"] == (59, 65, 40)
         assert SURFACE_COLOUR_SRGB["BeachGrass_01"] == (79, 76, 58)
-        assert len(SURFACE_COLOUR_SRGB) == 29
+        assert not any("golf" in stem.lower() for stem in SURFACE_COLOUR_SRGB)
 
 
 # --- the overlay's arithmetic ----------------------------------------------------

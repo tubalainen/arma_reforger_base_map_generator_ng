@@ -92,7 +92,8 @@ def _bleed(rgba: np.ndarray) -> np.ndarray:
 def write_colour_overlay(rgba: np.ndarray, output_dir: Path, noise_scale: float) -> dict:
     """Write ``colour_overlay.png``; what was written, for the import manifest."""
     path = Path(output_dir) / COLOUR_OVERLAY_FILE
-    Image.fromarray(rgba, "RGBA").save(str(path), optimize=True)
+    # uint8 (H, W, 4) -> "RGBA", no `mode=` (removed in Pillow 13).
+    Image.fromarray(rgba).save(str(path), optimize=True)
     h, w = rgba.shape[:2]
     painted = int((rgba[..., 3] > 0).sum())
     logger.info(f"Wrote {COLOUR_OVERLAY_FILE}: {w} x {h}, {painted} px painted")
