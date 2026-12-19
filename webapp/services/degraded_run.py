@@ -234,6 +234,13 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "kommunikation_sverige.zip again from Geotorget and replace it "
         "(docs/setup.md, user geodata).",
     ),
+    "lm_masts_unreadable": (
+        "Lantmäteriet's mast file could not be read",
+        "The byggnadsverk_sverige file in the user geodata folder "
+        "(USER_GEODATA_DIR) is there but could not be read, so this map has "
+        "only the masts OpenStreetMap maps. Download byggnadsverk_sverige.zip "
+        "again from Geotorget and replace it.",
+    ),
     "stream_beds_unavailable": (
         "Rivers and streams have no bed — regenerate",
         "The step that carves river and stream beds along the ground failed, "

@@ -423,6 +423,8 @@ class PointResult:
     product: Optional[str] = None
     files: list = field(default_factory=list)       # names of the files read
     points: list = field(default_factory=list)      # (east, north), SWEREF 99 TM
+    # One per point: the source's value column (a mast's height), else None.
+    values: list = field(default_factory=list)
     total_in_source: Optional[int] = None
     tried: list = field(default_factory=list)       # (product, status) per table tried
     cache_built: bool = False
@@ -468,16 +470,18 @@ def match_files(folder: Path, patterns) -> list[Path]:
 
 def _points_stamp(spec, files: list[Path]) -> str:
     parts = [f"v{cfg.POINT_CACHE_VERSION}", spec.table, str(spec.type_value),
-             ",".join(spec.subtype_values)]
+             ",".join(spec.subtype_values), spec.value_column or ""]
     for f in files:
         st = f.stat()
         parts.append(f"{f.name}|{st.st_size}|{int(st.st_mtime)}")
     return "|".join(parts)
 
 
-def _read_gpkg_points(gpkg: Path, spec) -> Optional[list[tuple[float, float]]]:
-    """The points of ``spec`` in ``gpkg`` in SWEREF 99 TM, or None when the
-    file has no such table. Raises BlockigUnreadable on a damaged file."""
+def _read_gpkg_points(gpkg: Path, spec) -> Optional[list[tuple]]:
+    """The points of ``spec`` in ``gpkg`` as ``(east, north, value)`` in
+    SWEREF 99 TM (``value``: the spec's value column, else None), or None
+    when the file has no such table. Raises BlockigUnreadable on a damaged
+    file."""
     try:
         con = sqlite3.connect(f"file:{gpkg.as_posix()}?mode=ro&immutable=1", uri=True)
     except sqlite3.Error as exc:
@@ -497,7 +501,10 @@ def _read_gpkg_points(gpkg: Path, spec) -> Optional[list[tuple[float, float]]]:
         columns = {r[1] for r in con.execute(f'PRAGMA table_info("{spec.table}")')}
         if spec.type_column not in columns or "geom" not in columns:
             return None
-        sql = f'SELECT geom FROM "{spec.table}" WHERE "{spec.type_column}" = ?'
+        # A file without the value column still gives its points.
+        value = (f'"{spec.value_column}"'
+                 if spec.value_column and spec.value_column in columns else "NULL")
+        sql = f'SELECT geom, {value} FROM "{spec.table}" WHERE "{spec.type_column}" = ?'
         args: list = [spec.type_value]
         if spec.subtype_column:
             if spec.subtype_column not in columns:
@@ -505,12 +512,16 @@ def _read_gpkg_points(gpkg: Path, spec) -> Optional[list[tuple[float, float]]]:
             sql += f' AND "{spec.subtype_column}" IN ({",".join("?" * len(spec.subtype_values))})'
             args += list(spec.subtype_values)
         xy = []
-        for (blob,) in con.execute(sql, args):
+        for blob, val in con.execute(sql, args):
             geom = gpkg_geometry(blob)
             if geom is None or geom.is_empty:
                 continue
             pt = geom if geom.geom_type == "Point" else geom.representative_point()
-            xy.append((float(pt.x), float(pt.y)))
+            try:
+                val = float(val) if val is not None else None
+            except (TypeError, ValueError):
+                val = None
+            xy.append((float(pt.x), float(pt.y), val))
     except BlockigUnreadable:
         raise
     except (sqlite3.Error, ValueError) as exc:
@@ -522,7 +533,7 @@ def _read_gpkg_points(gpkg: Path, spec) -> Optional[list[tuple[float, float]]]:
 
         t = Transformer.from_crs(f"EPSG:{srs}", f"EPSG:{cfg.POINT_SRS_ID}", always_xy=True)
         xs, ys = t.transform([p[0] for p in xy], [p[1] for p in xy])
-        xy = list(zip(map(float, xs), map(float, ys)))
+        xy = list(zip(map(float, xs), map(float, ys), [p[2] for p in xy]))
     return xy
 
 
@@ -566,7 +577,7 @@ def _build_points_cache(name: str, spec, files: list[Path]) -> tuple[Path, bool]
     with _BUILD_LOCK:
         if _read_cache_stamp(cache) == stamp:
             return cache, False
-        points: list[tuple[float, float]] = []
+        points: list[tuple] = []
         any_table = False
         for f in files:
             unpacked = _zip_gpkgs(f, work) if f.suffix.lower() == ".zip" else []
@@ -586,8 +597,8 @@ def _build_points_cache(name: str, spec, files: list[Path]) -> tuple[Path, bool]
         out = sqlite3.connect(tmp.as_posix())
         try:
             out.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
-            out.execute("CREATE TABLE pts (id INTEGER PRIMARY KEY, x REAL, y REAL)")
-            out.executemany("INSERT INTO pts (x, y) VALUES (?, ?)", points)
+            out.execute("CREATE TABLE pts (id INTEGER PRIMARY KEY, x REAL, y REAL, v REAL)")
+            out.executemany("INSERT INTO pts (x, y, v) VALUES (?, ?, ?)", points)
             out.execute("CREATE INDEX pts_xy ON pts (x, y)")
             out.executemany("INSERT INTO meta VALUES (?, ?)", [
                 ("stamp", stamp), ("count", str(len(points))),
@@ -602,18 +613,18 @@ def _build_points_cache(name: str, spec, files: list[Path]) -> tuple[Path, bool]
         return cache, True
 
 
-def _read_points_cache(cache: Path, bbox) -> tuple[list, int]:
+def _read_points_cache(cache: Path, bbox) -> tuple[list, list, int]:
     minx, miny, maxx, maxy = bbox
     con = sqlite3.connect(f"file:{cache.as_posix()}?mode=ro", uri=True)
     try:
         total = int(con.execute("SELECT value FROM meta WHERE key = 'count'").fetchone()[0])
         rows = con.execute(
-            "SELECT x, y FROM pts WHERE x BETWEEN ? AND ? AND y BETWEEN ? AND ? ORDER BY id",
+            "SELECT x, y, v FROM pts WHERE x BETWEEN ? AND ? AND y BETWEEN ? AND ? ORDER BY id",
             (minx, maxx, miny, maxy),
         ).fetchall()
     finally:
         con.close()
-    return [(float(x), float(y)) for x, y in rows], total
+    return [(float(x), float(y)) for x, y, _ in rows], [v for _, _, v in rows], total
 
 
 def load_points(name: str, country_codes,
@@ -650,7 +661,7 @@ def load_points(name: str, country_codes,
             continue
         try:
             cache, built = _build_points_cache(name, spec, files)
-            points, total = _read_points_cache(cache, bbox_sweref)
+            points, values, total = _read_points_cache(cache, bbox_sweref)
         except _TableMissing:
             tried.append((spec.product, "no_table"))
             continue
@@ -660,7 +671,7 @@ def load_points(name: str, country_codes,
             continue
         tried.append((spec.product, "ok"))
         return PointResult(name, "ok", product=spec.product, files=[f.name for f in files],
-                           points=points, total_in_source=total, tried=tried,
+                           points=points, values=values, total_in_source=total, tried=tried,
                            cache_built=built)
     status = "unreadable" if any(s == "unreadable" for _, s in tried) else "missing"
     return PointResult(name, status, tried=tried)
