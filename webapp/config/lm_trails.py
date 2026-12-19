@@ -95,3 +95,14 @@ LM_TRAILS_JOIN_M = LM_TRAILS_NEAR_OSM_M + 1.0
 # or modification time changes.
 LM_TRAILS_CACHE_NAME = "lm_trails.sqlite"
 LM_TRAILS_CACHE_VERSION = 1
+
+# Topografi 50 is drawn for 1:50 000: a line can clip a house or a lake shore
+# that OSM has exactly. A line is cut this far from a building's footprint
+# (half a trail's painted strip), and at open water (polygons) unless
+# Lantmäteriet marks it as a bridge. Measured on the SE_59N_15E test map:
+# 1 of 20 added pieces crossed a building, 1 ran 3 m into a lake.
+LM_TRAILS_BUILDING_CLEAR_M = 2.0
+
+# A cut end is not carried on to these, nor to a way on a bridge or in a
+# tunnel: the path passes under or over there.
+LM_TRAILS_NO_JOIN_HIGHWAYS = ("motorway", "motorway_link", "trunk", "trunk_link")

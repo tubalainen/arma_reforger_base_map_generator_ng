@@ -348,15 +348,18 @@ def load_trails(country_codes, bbox: Optional[dict]) -> TrailResult:
 # --- what OSM does not have ---------------------------------------------------
 
 
-def _osm_lines_tm(road_features: Optional[dict]) -> list:
-    """Every OSM road line of ``road_features`` (WGS84) in SWEREF 99 TM."""
+def _osm_lines_tm(road_features: Optional[dict], with_joinable: bool = False):
+    """Every OSM road line of ``road_features`` (WGS84) in SWEREF 99 TM.
+    With ``with_joinable``, ``(lines, joinable)``: a cut end is not carried
+    on to a motorway or trunk road, nor to a way on a bridge or in a tunnel
+    (the path passes under or over it there, it does not meet it)."""
     import numpy as np
     import shapely
     from pyproj import Transformer
     from shapely.geometry import LineString
 
     to_tm = Transformer.from_crs("EPSG:4326", cfg.LM_TRAILS_CRS, always_xy=True)
-    out = []
+    out, joinable = [], []
     for feature in (road_features or {}).get("features") or []:
         geom = feature.get("geometry") or {}
         coords = geom.get("coordinates") or []
@@ -366,6 +369,12 @@ def _osm_lines_tm(road_features: Optional[dict]) -> list:
             parts = list(coords)
         else:
             continue
+        props = feature.get("properties") or {}
+        ok = (
+            props.get("highway") not in cfg.LM_TRAILS_NO_JOIN_HIGHWAYS
+            and props.get("bridge") in (None, "", "no")
+            and props.get("tunnel") in (None, "", "no")
+        )
         for part in parts:
             if len(part) < 2:
                 continue
@@ -373,20 +382,55 @@ def _osm_lines_tm(road_features: Optional[dict]) -> list:
             out.append(shapely.transform(
                 line, lambda a: np.column_stack(to_tm.transform(a[:, 0], a[:, 1])),
             ))
+            joinable.append(ok)
+    return (out, joinable) if with_joinable else out
+
+
+def _polygons_tm(features: Optional[dict], grow_m: float = 0.0) -> list:
+    """The polygons of ``features`` (WGS84) in SWEREF 99 TM, grown by
+    ``grow_m``; lines and points are skipped, a broken ring is repaired."""
+    import numpy as np
+    import shapely
+    from pyproj import Transformer
+    from shapely.geometry import shape
+
+    to_tm = Transformer.from_crs("EPSG:4326", cfg.LM_TRAILS_CRS, always_xy=True)
+    out = []
+    for feature in (features or {}).get("features") or []:
+        geom = feature.get("geometry") or {}
+        if geom.get("type") not in ("Polygon", "MultiPolygon"):
+            continue
+        try:
+            poly = shapely.transform(
+                shape(geom), lambda a: np.column_stack(to_tm.transform(a[:, 0], a[:, 1])),
+            )
+            if not poly.is_valid:
+                poly = poly.buffer(0)
+            if grow_m:
+                poly = poly.buffer(grow_m)
+        except Exception:
+            continue
+        if not poly.is_empty:
+            out.append(poly)
     return out
 
 
-def new_pieces(line, near, osm_tree, osm_lines) -> list[tuple[list, float, int]]:
+def new_pieces(
+    line, near, osm_tree, osm_lines, joinable=None, blocked=None,
+) -> list[tuple[list, float, int]]:
     """The parts of ``line`` (SWEREF 99 TM) outside ``near`` (the OSM ways
-    grown by LM_TRAILS_NEAR_OSM_M), each at least LM_TRAILS_MIN_PIECE_M long,
-    as ``(coords, length_m, joined_ends)``. An end that lies where the line
-    came near an OSM way is carried on to the nearest point of that way, so
-    the piece joins the network instead of stopping short of it;
-    ``length_m`` is the piece's own length, without those joints."""
+    grown by LM_TRAILS_NEAR_OSM_M) and outside ``blocked`` (buildings, open
+    water), each at least LM_TRAILS_MIN_PIECE_M long, as ``(coords, length_m,
+    joined_ends)``. An end that lies where the line came near an OSM way is
+    carried on to the nearest point of that way, so the piece joins the
+    network instead of stopping short of it (not to a way ``joinable`` says
+    no for); ``length_m`` is the piece's own length, without those joints."""
     from shapely.geometry import Point
     from shapely.ops import nearest_points
 
     rest = line if near is None else line.difference(near)
+    if blocked is not None and not rest.is_empty:
+        rest = rest.difference(blocked)
     pieces = []
     for part in getattr(rest, "geoms", [rest]):
         if part.is_empty or part.geom_type != "LineString":
@@ -398,8 +442,11 @@ def new_pieces(line, near, osm_tree, osm_lines) -> list[tuple[list, float, int]]
         if osm_tree is not None:
             for at_start in (True, False):
                 end = Point(coords[0] if at_start else coords[-1])
-                way = osm_lines[int(osm_tree.nearest(end))]
+                nearest = int(osm_tree.nearest(end))
+                way = osm_lines[nearest]
                 if way.distance(end) > cfg.LM_TRAILS_JOIN_M:
+                    continue
+                if joinable is not None and not joinable[nearest]:
                     continue
                 onto = nearest_points(way, end)[0]
                 joint = (float(onto.x), float(onto.y))
@@ -414,6 +461,7 @@ def new_pieces(line, near, osm_tree, osm_lines) -> list[tuple[list, float, int]]
 
 def trail_road_features(
     lines: list, road_features: Optional[dict], bbox: dict,
+    buildings: Optional[dict] = None, water: Optional[dict] = None,
 ) -> tuple[list[dict], dict]:
     """``(features, stats)``: the Lantmäteriet lines OSM does not have, as
     WGS84 road features shaped like ``osm_service``'s, and what was kept and
@@ -421,7 +469,13 @@ def trail_road_features(
 
     ``lines`` are :class:`TrailLine` in SWEREF 99 TM; ``road_features`` the
     OSM roads of the map (WGS84), every class. A line is cut to the map's
-    box first: outside it there is no OSM to compare with."""
+    box first: outside it there is no OSM to compare with.
+
+    Topografi 50 is drawn for 1:50 000, so a line can clip the corner of a
+    house or the edge of a lake that OSM has mapped exactly. A line is cut at
+    ``buildings`` (grown by LM_TRAILS_BUILDING_CLEAR_M) and at the polygons
+    of ``water`` (a line Lantmäteriet marks as a bridge is not cut at water);
+    a stream, which is a line, is not in the way: a path fords it (#628)."""
     import shapely
     from pyproj import Transformer
     from shapely.strtree import STRtree
@@ -434,8 +488,12 @@ def trail_road_features(
     if not lines:
         return [], stats
     frame = _map_frame(bbox)
-    osm_lines = _osm_lines_tm(road_features)
+    osm_lines, joinable = _osm_lines_tm(road_features, with_joinable=True)
     osm_tree = STRtree(osm_lines) if osm_lines else None
+    houses = _polygons_tm(buildings, cfg.LM_TRAILS_BUILDING_CLEAR_M)
+    lakes = _polygons_tm(water)
+    no_houses = shapely.union_all(houses) if houses else None
+    no_houses_no_water = shapely.union_all(houses + lakes) if houses or lakes else None
     near = (
         shapely.union_all([g.buffer(cfg.LM_TRAILS_NEAR_OSM_M) for g in osm_lines])
         if osm_lines else None
@@ -454,7 +512,13 @@ def trail_road_features(
             if part.is_empty or part.geom_type != "LineString":
                 continue
             entry["in_file_m"] += part.length
-            for coords, inner, joined in new_pieces(part, near, osm_tree, osm_lines):
+            blocked = (
+                no_houses if item.execution in cfg.LM_TRAILS_BRIDGE_VALUES
+                else no_houses_no_water
+            )
+            for coords, inner, joined in new_pieces(
+                part, near, osm_tree, osm_lines, joinable, blocked,
+            ):
                 xs, ys = to_wgs.transform([c[0] for c in coords], [c[1] for c in coords])
                 props = {
                     # Negative: no OSM id is, and one line's pieces differ.
@@ -504,7 +568,10 @@ def merge_trails(osm_data: dict, result: TrailResult, bbox: dict) -> dict:
     if result.status != "ok" or not result.lines:
         return block
     roads = osm_data.get("roads") or {"type": "FeatureCollection", "features": []}
-    features, stats = trail_road_features(result.lines, roads, bbox)
+    features, stats = trail_road_features(
+        result.lines, roads, bbox,
+        buildings=osm_data.get("buildings"), water=osm_data.get("water"),
+    )
     block.update(stats)
     if features:
         roads = {**roads, "features": list(roads.get("features") or []) + features}

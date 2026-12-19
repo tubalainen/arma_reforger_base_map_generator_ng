@@ -30,6 +30,7 @@ from tests.test_stones import _gp_blob
 # A map corner in SWEREF 99 TM, and its 2 x 2 km box.
 O = (650_000.0, 6_600_000.0)
 _TO_WGS = Transformer.from_crs("EPSG:3006", "EPSG:4326", always_xy=True)
+_TO_TM = Transformer.from_crs("EPSG:4326", "EPSG:3006", always_xy=True)
 
 
 def _lonlat(x, y):
@@ -410,6 +411,86 @@ class TestPipelineStep:
         assert block is None
         assert job.logs == []
         assert osm_data["roads"]["features"] == []
+
+
+# --------------------------------------------------------------------------- houses, water, big roads
+
+def _poly(x0, y0, x1, y1, **props):
+    ring = [_lonlat(x0, y0), _lonlat(x1, y0), _lonlat(x1, y1), _lonlat(x0, y1), _lonlat(x0, y0)]
+    return {"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [ring]},
+            "properties": props}
+
+
+def _fc(*features):
+    return {"type": "FeatureCollection", "features": list(features)}
+
+
+class TestHousesWaterAndBigRoads:
+    FAR = _roads(_osm_way(1, [(0, 900), (1000, 900)]))
+
+    def _line(self, execution="Normal"):
+        return [_line(1, 1628, _tm((100, 100), (900, 100)), execution)]
+
+    def _spans(self, feats):
+        out = []
+        for f in feats:
+            xs = [_TO_TM.transform(*c)[0] - O[0] for c in f["geometry"]["coordinates"]]
+            out.append((min(xs), max(xs)))
+        return sorted(out)
+
+    def test_a_line_through_a_house_is_cut_clear_of_it(self):
+        house = _fc(_poly(495, 95, 505, 105))
+        whole, _ = lt.trail_road_features(self._line(), self.FAR, _bbox())
+        assert len(whole) == 1                                   # the control
+        feats, stats = lt.trail_road_features(self._line(), self.FAR, _bbox(), buildings=house)
+        spans = self._spans(feats)
+        assert len(spans) == 2
+        clear = cfg.LM_TRAILS_BUILDING_CLEAR_M
+        assert spans[0][1] == pytest.approx(495 - clear, abs=0.3)
+        assert spans[1][0] == pytest.approx(505 + clear, abs=0.3)
+        assert stats["length_m"] == pytest.approx(800 - 10 - 2 * clear, abs=1.0)
+
+    def test_a_short_end_left_beyond_a_house_is_dropped(self):
+        house = _fc(_poly(875, 95, 885, 105))                    # 15 m of line beyond it
+        feats, _ = lt.trail_road_features(self._line(), self.FAR, _bbox(), buildings=house)
+        assert len(feats) == 1
+        assert self._spans(feats)[0][1] < 875
+
+    def test_a_line_is_cut_at_a_lake_but_not_at_a_stream(self):
+        lake = _fc(_poly(400, 0, 600, 200, water_type="lake"))
+        feats, _ = lt.trail_road_features(self._line(), self.FAR, _bbox(), water=lake)
+        assert [(round(a), round(b)) for a, b in self._spans(feats)] == [(100, 400), (600, 900)]
+        stream = _fc({"type": "Feature", "properties": {"water_type": "stream"},
+                      "geometry": {"type": "LineString",
+                                   "coordinates": [_lonlat(500, 0), _lonlat(500, 200)]}})
+        feats, _ = lt.trail_road_features(self._line(), self.FAR, _bbox(), water=stream)
+        assert len(feats) == 1                                   # a path fords it (#628)
+
+    def test_a_bridge_in_the_file_is_not_cut_at_water(self):
+        lake = _fc(_poly(400, 0, 600, 200, water_type="river"))
+        feats, _ = lt.trail_road_features(self._line("Bro"), self.FAR, _bbox(), water=lake)
+        assert len(feats) == 1
+        assert feats[0]["properties"]["bridge"] == "yes"
+
+    @pytest.mark.parametrize("highway,props,joined", [
+        ("track", {}, 1),                                        # the control
+        ("motorway", {}, 0),
+        ("trunk", {}, 0),
+        ("tertiary", {"bridge": "yes"}, 0),
+        ("tertiary", {"tunnel": "yes"}, 0),
+    ])
+    def test_a_cut_end_joins_a_road_but_not_a_motorway_bridge_or_tunnel(self, highway, props, joined):
+        roads = _roads(_osm_way(1, [(100, 105), (500, 105), (500, 900)], highway=highway, **props))
+        feats, stats = lt.trail_road_features(self._line(), roads, _bbox())
+        assert len(feats) == 1
+        assert stats["joined_ends"] == joined
+
+    def test_the_pipeline_hands_over_buildings_and_water(self):
+        result = lt.TrailResult(status="ok", looked_at="x", lines=self._line(), total_in_source=1)
+        osm = {"roads": self.FAR, "buildings": _fc(_poly(495, 95, 505, 105)),
+               "water": _fc(_poly(700, 0, 750, 200))}
+        block = lt.merge_trails(osm, result, _bbox())
+        assert block["pieces"] == 3
 
 
 # --------------------------------------------------------------------------- the package
