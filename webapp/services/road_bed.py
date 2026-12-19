@@ -820,6 +820,11 @@ def _entrance_centres(piece) -> tuple[list[float], list[float]]:
     Drawn at random, seeded by the road's own coordinates and side, so a map
     regenerated from the same data gets the same entrances.
     """
+    if ROAD_DITCH_CROSSING_EVERY_M is None:
+        # #627 (owner, 2026-12-18): no entrance where nothing leads off the
+        # road. The pipes go where a mapped way crosses the ditch
+        # (``_way_crossings``).
+        return [], []
     coords = piece.feature["geometry"]["coordinates"]
     length = float(piece.s[-1])
     low, high = ROAD_DITCH_CROSSING_EVERY_M
@@ -864,7 +869,7 @@ def _entrances(piece) -> list[dict]:
     s = piece.s
     if len(s) < 2 or float(s[-1]) <= 0.0:
         return out
-    bottom = piece.width / 2.0 + ROAD_BED_MARGIN_M + ROAD_DITCH_INNER_M + ROAD_DITCH_BOTTOM_M / 2.0
+    bottom = _ditch_bottom_m(piece)
     for sign, centres in zip((1, -1), _entrance_centres(piece)):
         for centre in centres:
             x = float(np.interp(centre, s, piece.x))
@@ -878,8 +883,122 @@ def _entrances(piece) -> list[dict]:
                 continue
             out.append({
                 "x": x, "z": z, "along": (dx / length, dz / length), "side": sign,
-                "bottom_m": bottom, "at_m": float(centre),
+                "bottom_m": bottom, "at_m": float(centre), "kind": "entrance",
             })
+    return out
+
+
+# A way crosses a road's ditch where it meets the ditch's line at this angle
+# or more; below it the way runs along the road (a cycleway in the ditch line).
+_WAY_CROSSING_MIN_ANGLE_DEG = 45.0
+# The ditch's line is carried this far past a road's ends, so a way that
+# joins at the node where the road was split is not missed between the two
+# pieces; two records of one crossing closer than _WAY_SAME_M are one.
+_WAY_LINE_PAST_END_M = 1.5
+_WAY_SAME_M = 4.0
+
+
+def _ditch_bottom_m(piece) -> float:
+    """From the centre line of ``piece`` to the middle of its ditch bottom."""
+    return piece.width / 2.0 + ROAD_BED_MARGIN_M + ROAD_DITCH_INNER_M + ROAD_DITCH_BOTTOM_M / 2.0
+
+
+def _way_crossings(pieces) -> list[dict]:
+    """Where a mapped way crosses the ditch of a road (#627): a driveway, a
+    track or a side road leaving it, or a road crossing it. Its bed fills the
+    ditch there, and in reality a pipe runs under that fill.
+
+    One record per crossing and side, in the shape of ``_entrances``: the
+    point of the ditch road's centre line abreast of the crossing, the way
+    along that road, the side, and the distance to the ditch bottom; with
+    ``kind`` ``"way"``, and ``mouth_m``: how far from the crossing, along the
+    ditch, a pipe's mouth lies (the toe of the way's bed and shoulder, further
+    where the way crosses at a slant). No pipe where one would lie in the bed
+    of any way (``in_bed``): a junction of several ways, a way running beside.
+    """
+    from shapely.geometry import LineString
+    from shapely.strtree import STRtree
+
+    from config.roads import ROAD_CULVERT_LENGTH_M
+
+    ditch_roads = [p for p in pieces if p.ditch and not p.rail and len(p.s) >= 2]
+    ways = [p for p in pieces if not p.rail and len(p.s) >= 2]
+    if not ditch_roads or not ways:
+        return []
+    lines = [LineString(np.column_stack([p.x, p.z])) for p in ways]
+    tree = STRtree(lines)
+    min_sin = math.sin(math.radians(_WAY_CROSSING_MIN_ANGLE_DEG))
+    found: list[dict] = []
+    for road in ditch_roads:
+        bottom = _ditch_bottom_m(road)
+        tx, tz = np.gradient(road.x), np.gradient(road.z)
+        norm = np.hypot(tx, tz)
+        norm[norm == 0.0] = 1.0
+        tx, tz = tx / norm, tz / norm
+        for side in (1, -1):
+            # Left of the road is where the way along it turns anticlockwise.
+            ox = road.x - tz * side * bottom
+            oz = road.z + tx * side * bottom
+            past = _WAY_LINE_PAST_END_M
+            ox = np.concatenate([[ox[0] - tx[0] * past], ox, [ox[-1] + tx[-1] * past]])
+            oz = np.concatenate([[oz[0] - tz[0] * past], oz, [oz[-1] + tz[-1] * past]])
+            ditch_line = LineString(np.column_stack([ox, oz]))
+            for k in tree.query(ditch_line):
+                way = ways[int(k)]
+                if way is road:
+                    continue
+                hit = ditch_line.intersection(lines[int(k)])
+                if hit.is_empty:
+                    continue
+                points = [g for g in getattr(hit, "geoms", [hit]) if g.geom_type == "Point"]
+                for point in points:
+                    at = int(np.argmin(np.hypot(road.x - point.x, road.z - point.y)))
+                    ax, az = float(tx[at]), float(tz[at])
+                    wat = int(np.argmin(np.hypot(way.x - point.x, way.z - point.y)))
+                    lo, hi = max(wat - 1, 0), min(wat + 1, len(way.s) - 1)
+                    wx, wz = float(way.x[hi] - way.x[lo]), float(way.z[hi] - way.z[lo])
+                    length = math.hypot(wx, wz)
+                    if length == 0.0:
+                        continue
+                    sin = abs(ax * wz - az * wx) / length
+                    if sin < min_sin:
+                        continue
+                    nx, nz = -az * side, ax * side
+                    half = way.width / 2.0 + ROAD_BED_MARGIN_M + ROAD_BED_SHOULDER_M
+                    found.append({
+                        "x": float(point.x - nx * bottom), "z": float(point.y - nz * bottom),
+                        "along": (ax, az), "side": side, "bottom_m": bottom,
+                        "kind": "way", "mouth_m": half / sin,
+                        "highway": (way.feature.get("properties") or {}).get("highway"),
+                    })
+    # One crossing found from both pieces of a road split at the junction.
+    out: list[dict] = []
+    for record in found:
+        px = record["x"] - record["along"][1] * record["side"] * record["bottom_m"]
+        pz = record["z"] + record["along"][0] * record["side"] * record["bottom_m"]
+        if any(math.hypot(px - qx, pz - qz) < _WAY_SAME_M for qx, qz in (o["_at"] for o in out)):
+            continue
+        out.append({**record, "_at": (px, pz)})
+    # A pipe in the bed of any way is no pipe under a fill: the level bed of
+    # every piece, as stations with the half width they keep clear.
+    sx = np.concatenate([p.x for p in ways])
+    sz = np.concatenate([p.z for p in ways])
+    clear = np.concatenate([np.full(len(p.s), p.width / 2.0 + ROAD_BED_MARGIN_M) for p in ways])
+    stations = cKDTree(np.column_stack([sx, sz]))
+    reach = float(clear.max()) + 1.0
+    for record in out:
+        px, pz = record.pop("_at")
+        ax, az = record["along"]
+        samples = []
+        for k in (1.0, -1.0):
+            for back in (0.0, ROAD_CULVERT_LENGTH_M / 2.0, ROAD_CULVERT_LENGTH_M - 0.5):
+                d = k * (record["mouth_m"] - back)
+                samples.append((px + ax * d, pz + az * d))
+        near = stations.query_ball_point(samples, reach)
+        record["in_bed"] = any(
+            math.hypot(sx[i] - x, sz[i] - z) < clear[i] - 0.25
+            for (x, z), hits in zip(samples, near) for i in hits
+        )
     return out
 
 
@@ -1499,6 +1618,11 @@ def build_road_bed(
     lay = keep
     if keep is not None and open_mask is not None and open_mask.any():
         lay = _keep_off(protect_mask.astype(bool) & ~open_mask.astype(bool), cell_size_m)
+        # #627 (D4): a narrow way's own bed over a stream, whole, and no
+        # shoulder over the channel beside it (stream_crossings: 2).
+        strip = np.asarray(open_mask) == 2
+        if strip.any():
+            lay = np.maximum(lay, strip.astype(lay.dtype))
 
     under = apron = None
     if building_masks is not None:
@@ -1731,5 +1855,5 @@ def build_road_bed(
         # ground.
         stats["entrances"] = [
             entrance for piece in pieces if piece.ditch for entrance in _entrances(piece)
-        ]
+        ] + _way_crossings(pieces)
     return result, stats

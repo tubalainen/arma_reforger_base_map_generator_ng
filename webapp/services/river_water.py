@@ -706,6 +706,31 @@ def _min_at(raster: np.ndarray, rc: np.ndarray, cc: np.ndarray, half: int) -> np
     return out
 
 
+# How far a crossing's line (``water_line``) runs on straight past its ends:
+# the chain of pipes does (``culverts.chain_path``), and so must the stretch
+# of water it dries, or the water would stop short of a mouth where the
+# stream's line ends at the road (a stream split there, a stretch under
+# ground).
+_CHAIN_LINE_ON_M = 100.0
+
+
+def _chain_line(line, at: float):
+    """``(LineString, at)``: ``line`` run on straight past both its ends by
+    ``_CHAIN_LINE_ON_M``, and the crossing ``at`` metres along it."""
+    from shapely.geometry import LineString
+
+    pts = np.asarray(line, dtype=np.float64)
+    steps = np.hypot(*np.diff(pts, axis=0).T)
+    pts = pts[np.concatenate([[True], steps > 1e-6])]
+    if len(pts) < 2:
+        return None
+    head = pts[0] - pts[1]
+    tail = pts[-1] - pts[-2]
+    head = pts[0] + head / np.hypot(*head) * _CHAIN_LINE_ON_M
+    tail = pts[-1] + tail / np.hypot(*tail) * _CHAIN_LINE_ON_M
+    return LineString(np.vstack([head, pts, tail])), at + _CHAIN_LINE_ON_M
+
+
 def plan_river_water(
     profiles: Optional[Iterable[dict]],
     elevation: Optional[np.ndarray],
@@ -825,22 +850,38 @@ def plan_river_water(
 
     # #628: under a road the water is in the pipes, from one mouth of the
     # chain to the other (``culverts.stream_chain_ends``, along the stream
-    # as the chain lies: straight through the crossing). A record with no
+    # as the chain lies: along the stream's own line where the record
+    # carries it, #627, else straight through the crossing). A record with no
     # direction (an older caller) is dry by its radius, as before.
     crossings = []
+    crossing_lines: list = []
+    crossing_ground = None
+    if stream_crossings and elevation is not None and terrain_size_m:
+        from services.forest_planter import TerrainHeights
+
+        grid = np.asarray(elevation, dtype=np.float64)
+        if grid.ndim == 2 and min(grid.shape) >= 2:
+            crossing_ground = TerrainHeights(grid, float(terrain_size_m[0]) / (grid.shape[1] - 1))
     for c in (stream_crossings or []):
         if c.get("x") is None or c.get("z") is None:
             continue
         direction = c.get("water_dir")
         if direction is not None and c.get("angle_deg") is not None:
-            from services.culverts import stream_chain_ends
+            from services.culverts import stream_water_ends
 
-            back, ahead, _n, _far = stream_chain_ends(c)
+            # #634: into a large pipe's open mouths, on the finished ground.
+            back, ahead = stream_water_ends(c, crossing_ground)
             crossings.append((
                 float(c["x"]), float(c["z"]), float(direction[0]), float(direction[1]),
                 float(back), float(ahead),
             ))
+            line = c.get("water_line")
+            if line is not None and len(line) >= 2:
+                crossing_lines.append(_chain_line(line, float(c.get("water_at_m") or 0.0)))
+            else:
+                crossing_lines.append(None)
         else:
+            crossing_lines.append(None)
             reach = float(c.get("road_half_m") or 0.0) + RIVER_CROSSING_CLEAR_M
             crossings.append((float(c["x"]), float(c["z"]), 0.0, 0.0, reach, reach))
     crossing_tree = None
@@ -1091,6 +1132,15 @@ def plan_river_water(
                 ddz = z[hit] - c[:, 1]
                 along = ddx * c[:, 2] + ddz * c[:, 3]
                 across = np.abs(ddx * c[:, 3] - ddz * c[:, 2])
+                # #627: along the stream's own line, as the chain lies on it.
+                for ci in np.unique(idx[hit, j]):
+                    if crossing_lines[ci] is None:
+                        continue
+                    line, at = crossing_lines[ci]
+                    sel = idx[hit, j] == ci
+                    pts = shapely.points(x[hit][sel], z[hit][sel])
+                    along[sel] = shapely.line_locate_point(line, pts) - at
+                    across[sel] = shapely.distance(line, pts)
                 by_chain = (c[:, 2] != 0.0) | (c[:, 3] != 0.0)
                 reach_side = np.maximum(_CHAIN_SIDE_MIN_M, 0.5 * np.maximum(c[:, 4], c[:, 5]))
                 inside = np.where(
