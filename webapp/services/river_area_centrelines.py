@@ -61,6 +61,14 @@ END_REACH_M = 300.0
 LINE_TOLERANCE_M = 5.0
 # The half width at a line end is read over this far from it.
 END_PROBE_M = 60.0
+# #626: a wet line that ends on or inside a river area, at most this far from
+# the line through the area, is carried on to that line.
+JOIN_REACH_M = 60.0
+# An end this close to the area's line is joined already.
+JOIN_SNAP_M = 1.0
+# A line with at least this much of its length inside an area is a line
+# through it (the area's own line), not one that only ends there.
+JOIN_MAIN_INSIDE_M = 80.0
 
 
 def _local_projection(bbox: tuple[float, float, float, float]):
@@ -227,6 +235,30 @@ def _is_wet_line(feature: dict) -> bool:
     )
 
 
+def _merged_areas(area_feats: list, bbox, to_m) -> list:
+    """The river areas as metric polygons, cut to the map plus
+    ``CLIP_MARGIN_M``. Hydrografi and Marktäcke both map the same river:
+    the copies (and pieces that touch) are merged, so one river is one
+    polygon."""
+    west, south, east, north = bbox
+    clip = to_m(box(west, south, east, north)).buffer(CLIP_MARGIN_M, join_style="mitre")
+    shapes = []
+    for f in area_feats:
+        try:
+            g = to_m(shape(f["geometry"]))
+        except Exception:  # noqa: BLE001 - a broken ring is skipped, not fatal
+            continue
+        if not g.is_valid:
+            g = g.buffer(0)
+        g = g.intersection(clip)
+        if not g.is_empty:
+            shapes.append(g)
+    if not shapes:
+        return []
+    merged = unary_union(shapes).buffer(0.5).buffer(-0.5)
+    return [g for g in getattr(merged, "geoms", [merged]) if g.geom_type == "Polygon"]
+
+
 def add_area_centrelines(water: Optional[dict], bbox: tuple[float, float, float, float]) -> dict:
     """Append a centre line (#602) to ``water`` (a FeatureCollection, changed
     in place) for every river area no wet line runs through. ``bbox`` is the
@@ -244,26 +276,9 @@ def add_area_centrelines(water: Optional[dict], bbox: tuple[float, float, float,
         return stats
 
     to_m, to_deg = _local_projection(bbox)
-    west, south, east, north = bbox
-    clip = to_m(box(west, south, east, north)).buffer(CLIP_MARGIN_M, join_style="mitre")
-
-    shapes = []
-    for f in area_feats:
-        try:
-            g = to_m(shape(f["geometry"]))
-        except Exception:  # noqa: BLE001 - a broken ring is skipped, not fatal
-            continue
-        if not g.is_valid:
-            g = g.buffer(0)
-        g = g.intersection(clip)
-        if not g.is_empty:
-            shapes.append(g)
-    if not shapes:
+    polys = _merged_areas(area_feats, bbox, to_m)
+    if not polys:
         return stats
-    # Hydrografi and Marktäcke both map the same river: merge the copies (and
-    # pieces that touch) so one river gets one line.
-    merged = unary_union(shapes).buffer(0.5).buffer(-0.5)
-    polys = [g for g in getattr(merged, "geoms", [merged]) if g.geom_type == "Polygon"]
 
     lines = []
     for f in features:
@@ -348,3 +363,129 @@ def _source_props(area_feats: list, poly: Polygon, to_m) -> dict:
                 except Exception:  # noqa: BLE001
                     continue
     return {"water_type": water_type, "name": name}
+
+
+def join_tributaries_to_area_lines(
+    water: Optional[dict], bbox: tuple[float, float, float, float],
+) -> dict:
+    """#626: carry every wet line that ends on or inside a river area on to
+    the line through that area (``water`` is changed in place).
+
+    Lantmäteriet Hydrografi ends a tributary at the river polygon's outline,
+    tens of metres from the line through the polygon (and the #602 centre
+    line is drawn with no regard to tributaries), where OpenStreetMap ends
+    it on the river's line at a shared node. Nothing joined the two waters
+    then: the tributary's stopped at the outline and the river's did not
+    reach into the mouth. Here the tributary gets one more point, on the
+    area's line, and that line a node there: the topology OSM has, which
+    the carve (level tie) and the water plan (``joins_river``) work from.
+
+    An end is joined when it lies in the area (within ``LINE_TOLERANCE_M``),
+    more than ``JOIN_SNAP_M`` and at most ``JOIN_REACH_M`` from the nearest
+    line through it, and the straight way there stays inside the area.
+    A line with both its ends in river areas is left as it is: on
+    SE_59N_15E the only one is the 18 m spillway round a dam, from the pond
+    above it to the river below, and carried on it would cut a channel
+    through the dam's upstream face.
+    Returns ``joined`` (ends carried on), ``m`` (metres added), ``blocked``
+    (ends whose straight way leaves the area) and ``between_areas``."""
+    stats = {"joined": 0, "m": 0.0, "blocked": 0, "between_areas": 0}
+    features = (water or {}).get("features") or []
+    area_feats = [
+        f for f in features
+        if (f.get("geometry") or {}).get("type") in ("Polygon", "MultiPolygon")
+        and (f.get("properties") or {}).get("water_type") in FLOWING_AREA_TYPES
+    ]
+    if not area_feats:
+        return stats
+    to_m, to_deg = _local_projection(bbox)
+    polys = _merged_areas(area_feats, bbox, to_m)
+    if not polys:
+        return stats
+
+    wet = []  # [feature, metric line]
+    for f in features:
+        if not _is_wet_line(f) or f["geometry"]["type"] != "LineString":
+            continue
+        try:
+            line = to_m(shape(f["geometry"]))
+        except Exception:  # noqa: BLE001
+            continue
+        if line.length > 0:
+            wet.append([f, line])
+    if len(wet) < 2:
+        return stats
+
+    in_any = [p.buffer(LINE_TOLERANCE_M) for p in polys]
+    between = set()
+    for k, (_, line) in enumerate(wet):
+        first, last = Point(line.coords[0]), Point(line.coords[-1])
+        if any(a.contains(first) for a in in_any) and any(a.contains(last) for a in in_any):
+            between.add(k)
+
+    for poly, near in zip(polys, in_any):
+        inside_m = [line.intersection(near).length for _, line in wet]
+        mains = [
+            k for k, (f, line) in enumerate(wet)
+            if inside_m[k] >= JOIN_MAIN_INSIDE_M
+            or (f["properties"].get("centreline_of_area") and inside_m[k] > 0)
+        ]
+        if not mains:
+            continue
+        for k, (feat, line) in enumerate(wet):
+            if k in mains or inside_m[k] > JOIN_REACH_M:
+                continue
+            for at_end in (False, True):
+                line = wet[k][1]
+                end = Point(line.coords[-1 if at_end else 0])
+                if not near.contains(end):
+                    continue
+                m = min(mains, key=lambda j: wet[j][1].distance(end))
+                main = wet[m][1]
+                dist = main.distance(end)
+                if dist <= JOIN_SNAP_M or dist > JOIN_REACH_M:
+                    continue
+                if k in between:
+                    stats["between_areas"] += 1
+                    continue
+                along = main.project(end)
+                # An existing vertex of the area's line close by is the node.
+                vertex = min(main.coords, key=lambda c: abs(main.project(Point(c)) - along))
+                if abs(main.project(Point(vertex)) - along) <= JOIN_SNAP_M:
+                    node = Point(vertex)
+                    new_node = False
+                else:
+                    node = main.interpolate(along)
+                    new_node = True
+                if not near.contains(LineString([end, node])):
+                    stats["blocked"] += 1
+                    continue
+                node_deg = list(to_deg(node).coords[0])
+                if new_node:
+                    coords = list(main.coords)
+                    at = next(
+                        i for i in range(1, len(coords))
+                        if main.project(Point(coords[i])) >= along
+                    )
+                    main_deg = [list(c) for c in wet[m][0]["geometry"]["coordinates"]]
+                    main_deg.insert(at, node_deg)
+                    wet[m][0]["geometry"]["coordinates"] = main_deg
+                    wet[m][1] = LineString(coords[:at] + [node.coords[0]] + coords[at:])
+                own = [list(c) for c in feat["geometry"]["coordinates"]]
+                if at_end:
+                    feat["geometry"]["coordinates"] = own + [node_deg]
+                    wet[k][1] = LineString(list(line.coords) + [node.coords[0]])
+                else:
+                    feat["geometry"]["coordinates"] = [node_deg] + own
+                    wet[k][1] = LineString([node.coords[0]] + list(line.coords))
+                feat["properties"]["joined_to_area_line"] = True
+                stats["joined"] += 1
+                stats["m"] += dist
+
+    if stats["joined"]:
+        logger.info(
+            f"River areas: {stats['joined']} tributary end(s) carried on to the "
+            f"line through the area ({stats['m']:.0f} m, #626)"
+        )
+    stats["m"] = round(stats["m"], 1)
+    return stats

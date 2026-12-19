@@ -44,6 +44,11 @@ logger = logging.getLogger(__name__)
 CROSSING_WATER_TYPES = ("ditch", "drain", "stream")
 # Below this angle a road runs along the water rather than across it.
 CROSSING_MIN_ANGLE_DEG = 20.0
+# #628 (owner, 2026-12-18: pipes only under real roads): a path, a footway,
+# a bridleway or steps over small water is a ford. No embankment and no
+# pipe: the water runs through and the way dips through the stream.
+# Cycleways, tracks and everything above them keep the pipe.
+FORD_HIGHWAYS = ("path", "footway", "bridleway", "steps")
 # Two crossings of one road and one stream closer than this are one (a way
 # split at the crossing, or a road drawn twice).
 _MERGE_M = 4.0
@@ -133,6 +138,8 @@ def find_stream_crossings(
     for feature in road_features.get("features", []) or []:
         props = feature.get("properties", {}) or {}
         if _is_structure(props) or props.get("ford") not in (None, "", "no", False):
+            continue
+        if (props.get("highway") or props.get("highway_type")) in FORD_HIGHWAYS:
             continue
         # A railway's bed (#355, ``railways.bed_features``) runs on over a
         # small stream as a road's does, with the pipes under it.

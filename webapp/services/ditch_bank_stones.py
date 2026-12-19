@@ -70,6 +70,8 @@ class Bank:
     bottom_m: float
     kind: str
     field_probe_m: Optional[float] = None
+    # Clusters per 100 m of this bank; None: bank_candidates' own rate.
+    per_100m: Optional[float] = None
 
     def __post_init__(self):
         self.coords = np.asarray(self.coords, dtype=np.float64).reshape(-1, 2)
@@ -103,6 +105,7 @@ class Candidates:
     bottom: np.ndarray
     field_probe: np.ndarray
     road: np.ndarray        # bool: a road ditch's bank
+    stream: np.ndarray      # bool: a stream's bank (#620)
 
     def take(self, keep: np.ndarray) -> "Candidates":
         return Candidates(self.stones.take(keep), *(getattr(self, f)[keep] for f in _META))
@@ -111,7 +114,8 @@ class Candidates:
         return len(self.stones)
 
 
-_META = ("px", "pz", "nx", "nz", "offset", "lo", "hi", "bottom", "field_probe", "road")
+_META = ("px", "pz", "nx", "nz", "offset", "lo", "hi", "bottom", "field_probe", "road",
+         "stream")
 
 
 def _stations(coords: np.ndarray, along: np.ndarray):
@@ -130,7 +134,8 @@ def _stations(coords: np.ndarray, along: np.ndarray):
 
 def _empty() -> Candidates:
     z = np.zeros(0)
-    return Candidates(empty_stones(), z, z, z, z, z, z, z, z, z, np.zeros(0, dtype=bool))
+    return Candidates(empty_stones(), z, z, z, z, z, z, z, z, z, np.zeros(0, dtype=bool),
+                      np.zeros(0, dtype=bool))
 
 
 def bank_candidates(banks: Sequence[Bank], seed: int,
@@ -154,7 +159,8 @@ def bank_candidates(banks: Sequence[Bank], seed: int,
         if length <= 0 or bank.hi_m <= bank.lo_m or len(bank.coords) < 2:
             continue
         rng = np.random.default_rng([seed & 0xFFFFFFFF, *bank.seed_key()])
-        n_clusters = int(rng.poisson(clusters_per_100m * length / 100.0))
+        rate = clusters_per_100m if bank.per_100m is None else bank.per_100m
+        n_clusters = int(rng.poisson(rate * length / 100.0))
         if n_clusters <= 0:
             continue
         centres = rng.uniform(0.0, length, n_clusters)
@@ -205,6 +211,7 @@ def bank_candidates(banks: Sequence[Bank], seed: int,
         out["field_probe"].append(np.full(k, np.nan if bank.field_probe_m is None
                                           else bank.field_probe_m))
         out["road"].append(np.full(k, bank.kind == "road", dtype=bool))
+        out["stream"].append(np.full(k, bank.kind == "stream", dtype=bool))
     if not out["x"]:
         return _empty()
     cat = {f: np.concatenate(v) for f, v in out.items()}
@@ -294,6 +301,7 @@ def field_ditch_banks(lines: Sequence) -> list[Bank]:
     """Both banks of each ditch between fields (#488): the road ditch's
     profile (#332) about its centre line."""
     from config.roads import ROAD_DITCH_BOTTOM_M, ROAD_DITCH_OUTER_M
+    from config.stones import STONE_FIELD_BANK_CLUSTERS_PER_100M
 
     lo = ROAD_DITCH_BOTTOM_M / 2.0
     hi = lo + ROAD_DITCH_OUTER_M
@@ -303,7 +311,43 @@ def field_ditch_banks(lines: Sequence) -> list[Bank]:
             coords = np.asarray(part.coords, dtype=np.float64)[:, :2]
             if len(coords) >= 2:
                 for side in (1, -1):
-                    out.append(Bank(coords, side, lo, hi, 0.0, "field"))
+                    out.append(Bank(coords, side, lo, hi, 0.0, "field",
+                                    per_100m=STONE_FIELD_BANK_CLUSTERS_PER_100M))
+    return out
+
+
+def stream_banks(stretches: Sequence) -> list[Bank]:
+    """Both sides of every stream's water (#620, ``river_water.RiverStretch``
+    with a width per point): the shallows and the water's edge. Where the
+    stream is a dug watercourse between fields (#621) at the field banks'
+    rate."""
+    from config.stones import (
+        STONE_FIELD_BANK_CLUSTERS_PER_100M,
+        STONE_STREAM_BANK_CLUSTERS_PER_100M,
+        STONE_STREAM_BANK_IN_WATER_M,
+        STONE_STREAM_BANK_PAST_EDGE_M,
+        STONE_STREAM_BANK_PIECE_POINTS,
+    )
+
+    out = []
+    step = max(2, int(STONE_STREAM_BANK_PIECE_POINTS))
+    for st in stretches or ():
+        if st.water_type != "stream" or not st.widths or len(st.points) < 2:
+            continue
+        xz = np.array([(p[0], p[2]) for p in st.points], dtype=np.float64)
+        widths = np.asarray(st.widths, dtype=np.float64)
+        in_field = np.asarray(st.in_field if st.in_field else np.zeros(len(xz)), dtype=bool)
+        for a in range(0, len(xz) - 1, step - 1):
+            b = min(len(xz), a + step)
+            half = float(np.median(widths[a:b])) / 2.0
+            lo = max(0.3, half - STONE_STREAM_BANK_IN_WATER_M)
+            hi = half + STONE_STREAM_BANK_PAST_EDGE_M
+            if hi <= lo or half < 1.0:          # a tapered end
+                continue
+            rate = (STONE_FIELD_BANK_CLUSTERS_PER_100M if in_field[a:b].mean() > 0.5
+                    else STONE_STREAM_BANK_CLUSTERS_PER_100M)
+            for side in (1, -1):
+                out.append(Bank(xz[a:b], side, lo, hi, 0.0, "stream", per_100m=rate))
     return out
 
 
@@ -370,6 +414,7 @@ def ditch_bank_stones(gen, room: int) -> tuple[Stones, dict]:
     banks = field_ditch_banks(field_lines)
     if crops is not None and road_cut is not None:
         banks += road_ditch_banks(written, road_cut)
+    banks += stream_banks(getattr(gen, "river_stretches", None))
     stats["banks"] = len(banks)
     if not banks:
         return empty_stones(), stats
@@ -385,7 +430,7 @@ def ditch_bank_stones(gen, room: int) -> tuple[Stones, dict]:
     if field_cut is not None and len(c):
         fm = GroundMask(field_cut, gen.cell_size)
         on = ~c.road & fm.touches(c.px + c.nx * c.bottom, c.pz + c.nz * c.bottom)
-        keep(c.road | on, "no_field_ditch_cut")
+        keep(c.road | c.stream | on, "no_field_ditch_cut")
     # A road ditch: its bottom must be in the road-ditch cut at the station.
     if road_cut is not None and len(c):
         rm = GroundMask(road_cut, gen.cell_size)
@@ -432,6 +477,12 @@ def ditch_bank_stones(gen, room: int) -> tuple[Stones, dict]:
     stats["thinned"] = max(0, len(c) - cap)
     c = thin_to(c, cap, bank_seed(gen.map_name))
     # Laid; space_out and the clear ground may still drop a few (stone_counts).
-    stats["laid_field_ditch"] = int((~c.road).sum())
+    stats["laid_field_ditch"] = int((~c.road & ~c.stream).sum())
     stats["laid_road_ditch"] = int(c.road.sum())
+    stats["laid_stream_bank"] = int(c.stream.sum())
+    if c.stream.any():
+        # A stream's stones lie at its water and in it: they are told from
+        # the water as the shore's stones are (drop_on_clear_ground), where
+        # a ditch bank's stones keep off it.
+        c.stones.cls[c.stream] = STONE_CLASS_CODES["shore"]
     return c.stones, stats

@@ -394,3 +394,113 @@ class TestCandidates:
         for k in STONE_DITCH_BANK_KINDS:
             assert k.prefab in STONE_PREFABS
             assert STONE_PREFABS[k.prefab].radius_m * k.scale_max <= 1.5
+
+
+class TestTheRateIsTheBanks:
+    """#621: about three times the stones on the banks between fields; the
+    road ditches as before."""
+
+    COORDS = np.array([[0.0, 0.0], [2000.0, 0.0]])
+
+    def test_a_bank_without_a_rate_is_drawn_as_before(self):
+        from config.stones import STONE_DITCH_BANK_CLUSTERS_PER_100M
+
+        plain = bank_candidates([Bank(self.COORDS, 1, FIELD_LO, FIELD_HI, 0.0, "road")], 3)
+        same = bank_candidates([Bank(self.COORDS, 1, FIELD_LO, FIELD_HI, 0.0, "road",
+                                     per_100m=STONE_DITCH_BANK_CLUSTERS_PER_100M)], 3)
+        assert len(plain) > 50
+        assert np.array_equal(plain.stones.x, same.stones.x)
+        assert np.array_equal(plain.stones.z, same.stones.z)
+
+    def test_the_road_ditch_keeps_its_rate_and_the_field_ditch_has_three_times(self):
+        from config.stones import (
+            STONE_DITCH_BANK_CLUSTERS_PER_100M, STONE_FIELD_BANK_CLUSTERS_PER_100M,
+        )
+        from services.ditch_bank_stones import field_ditch_banks, road_ditch_banks
+
+        roads = road_ditch_banks(
+            [({"width_m": 6.0}, [(0.0, 0.0), (2000.0, 0.0)])], np.ones((2, 2), dtype=bool))
+        assert roads and all(b.per_100m is None for b in roads)
+        fields = field_ditch_banks([LineString([(0.0, 0.0), (2000.0, 0.0)])])
+        assert all(b.per_100m == STONE_FIELD_BANK_CLUSTERS_PER_100M for b in fields)
+        assert STONE_FIELD_BANK_CLUSTERS_PER_100M == 3 * STONE_DITCH_BANK_CLUSTERS_PER_100M
+        dense = len(bank_candidates(fields, 3))
+        base = len(bank_candidates(
+            [Bank(b.coords, b.side, b.lo_m, b.hi_m, b.bottom_m, b.kind) for b in fields], 3))
+        assert 2.4 < dense / base < 3.6
+
+
+def _stretch(in_field=None, water_type="stream", widths=True, z0=1150.0):
+    from services.river_water import RiverStretch
+
+    xs = np.arange(720.0, 1281.0, 8.0)
+    return RiverStretch(
+        water_type, "", 7.5, [(float(x), 10.0, z0) for x in xs],
+        [7.5] * len(xs) if widths else None,
+        ([in_field] * len(xs)) if in_field is not None else None,
+    )
+
+
+class TestAStreamsBanks:
+    """#620: stones along a stream, in its shallows and at the water's edge."""
+
+    def test_both_sides_of_the_water(self):
+        from config.stones import (
+            STONE_STREAM_BANK_CLUSTERS_PER_100M, STONE_STREAM_BANK_IN_WATER_M,
+            STONE_STREAM_BANK_PAST_EDGE_M,
+        )
+        from services.ditch_bank_stones import stream_banks
+
+        banks = stream_banks([_stretch()])
+        assert banks and {b.side for b in banks} == {1, -1}
+        assert all(b.kind == "stream" for b in banks)
+        assert all(b.per_100m == STONE_STREAM_BANK_CLUSTERS_PER_100M for b in banks)
+        assert all(b.lo_m == pytest.approx(3.75 - STONE_STREAM_BANK_IN_WATER_M) for b in banks)
+        assert all(b.hi_m == pytest.approx(3.75 + STONE_STREAM_BANK_PAST_EDGE_M) for b in banks)
+        # The whole stretch, once on each side.
+        assert sum(b.length_m for b in banks) == pytest.approx(2 * 560.0)
+        c = bank_candidates(banks, 5)
+        assert c.stream.all() and not c.road.any() and len(c) > 20
+
+    def test_a_field_watercourse_at_the_field_banks_rate(self):
+        from config.stones import STONE_FIELD_BANK_CLUSTERS_PER_100M
+        from services.ditch_bank_stones import stream_banks
+
+        banks = stream_banks([_stretch(in_field=True)])
+        assert banks and all(b.per_100m == STONE_FIELD_BANK_CLUSTERS_PER_100M for b in banks)
+
+    def test_not_a_river_nor_water_without_a_width(self):
+        from services.ditch_bank_stones import stream_banks
+
+        assert stream_banks([_stretch(water_type="river"), _stretch(widths=False)]) == []
+        assert stream_banks(None) == []
+
+    def test_on_the_map_they_lie_at_the_water(self, tmp_path):
+        """Through the whole project generation: the stream's line keeps the
+        ground clear 5 m to each side (trees), and the stream's own stones
+        are told from that water as the shore's are."""
+        import tests.test_forest_planter as T
+
+        z0 = 1150.0
+        rows, cols = 2049, 2049
+        elev = T._plane(rows, cols)
+        zz = ((rows - 1 - np.arange(rows)) * CELL)[:, None] + np.zeros((1, cols))
+        xx = (np.arange(cols) * CELL)[None, :] + np.zeros((rows, 1))
+        elev = elev - _profile(zz - z0, 1.0, 4.0, 1.0) * ((xx >= 700) & (xx <= 1300))
+        heights = TerrainHeights(elev, CELL)
+        st = _stretch(z0=z0)
+        st.points = [(x, float(heights.at(np.array([x]), np.array([z]))[0]) + 0.7, z)
+                     for x, _y, z in st.points]
+        stream = {"type": "Feature", "properties": {"water_type": "stream"},
+                  "geometry": {"type": "LineString",
+                               "coordinates": [[0.72, z0 / 1000.0], [1.28, z0 / 1000.0]]}}
+        gen, layers = T._generate(
+            tmp_path, name="stream", forest=[], obstacles=False, elevation=elev,
+            water=T._collection(stream), river_stretches=[st],
+        )
+        assert gen.ditch_bank_stats["laid_stream_bank"] > 20
+        s = gen.stones
+        d = np.abs(s.z - z0)
+        at_water = (s.x > 715) & (s.x < 1285) & (d < 6.0)
+        assert at_water.sum() > 0.5 * gen.ditch_bank_stats["laid_stream_bank"]
+        assert d[at_water].min() >= 3.75 - 1.2 - 1e-6

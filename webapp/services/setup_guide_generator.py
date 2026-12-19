@@ -2594,7 +2594,11 @@ bank, and the line is moved to the middle between the banks. The engine
 takes at most 100 m, so a river wider than that stays dry for now
 (`dry_km.too_wide`), and so does a stretch where the ground beside the area
 is lower than the water (`dry_km.unbanked`). `import_manifest.json` counts
-all of this under `rivers` (`across_areas`, `area_km`, `area_max_width_m`).
+all of this under `rivers` (`across_areas`, `area_km`, `area_max_width_m`). Where the
+ground bars a stream higher than its channel is cut (an old mill dam or a
+causeway that no map data knows), the water stops in front of it and starts
+again behind it; `rivers.barriers` lists each such place (local x, z and the
+height of the rise), so you can open a gap there by hand.
 
 > Keep each river spline where it is. Its points follow the carved channel
 > and its height is the water level the channel was cut below. Moving a

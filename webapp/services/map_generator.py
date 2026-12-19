@@ -1104,25 +1104,39 @@ async def _add_river_area_centrelines(result: dict, bbox: dict, output_dir: Path
     WatercoursePolygon, with no WatercourseLine through it) gets a centre
     line, so the heightmap carves it along a profile and it gets water.
     Never fails the job: a map without the line is the map as it was."""
-    from services.river_area_centrelines import add_area_centrelines
+    from services import river_area_centrelines
 
     water = result.get("water")
     if not (water or {}).get("features"):
         return
+    box_deg = (bbox["west"], bbox["south"], bbox["east"], bbox["north"])
+    stats = {"added": 0}
     try:
         stats = await asyncio.to_thread(
-            add_area_centrelines, water,
-            (bbox["west"], bbox["south"], bbox["east"], bbox["north"]),
+            river_area_centrelines.add_area_centrelines, water, box_deg,
         )
     except Exception:  # noqa: BLE001
         logger.warning("River area centre lines failed; areas keep no line", exc_info=True)
+    # #626: a tributary that ends at a river area's outline is carried on
+    # to the line through the area (drawn above or mapped), as OSM joins them.
+    joins = {"joined": 0}
+    try:
+        joins = await asyncio.to_thread(
+            river_area_centrelines.join_tributaries_to_area_lines, water, box_deg,
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("Joining tributaries to river areas failed", exc_info=True)
+    if not stats["added"] and not joins["joined"]:
         return
-    if not stats["added"]:
-        return
-    if job is not None:
+    if job is not None and stats["added"]:
         job.add_log(
             f"Rivers: {stats['added']} river area(s) with no line through them "
             f"got a centre line ({stats['km']:.1f} km)"
+        )
+    if job is not None and joins["joined"]:
+        job.add_log(
+            f"Rivers: {joins['joined']} stream end(s) at a river area joined to "
+            f"the river's line"
         )
     with open(output_dir / "osm_water.geojson", "w") as f:
         json.dump(water, f)

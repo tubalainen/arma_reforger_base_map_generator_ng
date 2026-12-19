@@ -926,7 +926,12 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
                     water_type = (feature.get("properties", {}) or {}).get("water_type", "")
                     if water_type not in _RIVER_WIDTH_M:
                         continue
-                    reach = _RIVER_WIDTH_M[water_type] / 2.0 + TREE_WATER_CLEARANCE_M
+                    half = _RIVER_WIDTH_M[water_type] / 2.0
+                    if water_type == "stream":
+                        # #620: its water is as wide as its carved channel.
+                        from services.river_water import stream_water_half_width_m
+                        half = max(half, stream_water_half_width_m(self.cell_size))
+                    reach = half + TREE_WATER_CLEARANCE_M
                     for line in ([coords] if kind == "LineString" else coords):
                         self._keep_clear_line(local(line), reach)
                 elif kind in ("Polygon", "MultiPolygon"):
@@ -3753,6 +3758,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
         water is the river line's own RiverEntity, as wide as the area at
         every point (step 2, ``plan_river_water``); it is counted in
         ``no_level``."""
+        from config.rivers import RIVER_AREA_RING_BUFFER_M
         from services.heightmap_generator import FLOWING_AREA_TYPES
 
         if not self.transformer or not self.water_features:
@@ -3784,7 +3790,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
                 empty_message="",
                 child_prefab_fn=lambda _f: validate_lake_prefab("lake"),
                 naming_kind="Lake",
-                ring_buffer_m=LAKE_RING_BUFFER_M,
+                # #633: not the lakes' 5 m. The area's own carved shore is
+                # where its water ends; a ring pushed out over lower land
+                # stood as a sheet of water above the grass.
+                ring_buffer_m=RIVER_AREA_RING_BUFFER_M + float(self.cell_size),
             )
         finally:
             self.lake_stats = saved
@@ -5453,10 +5462,16 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
             "short_stretches_dropped": int(plan.get("short_stretches_dropped", 0)),
             "areas_with_generator": int(self.river_area_stats.get("with_generator", 0)),
             "areas_without_level": int(self.river_area_stats.get("no_level", 0)),
+            # #633: flat areas whose shore does not hold their water (no
+            # generator; they are counted in areas_without_level too).
+            "areas_not_contained": int(self.river_area_stats.get("not_contained", 0)),
             # Step 2: water across sloping river areas, a width per point.
             "across_areas": int(self.river_stats.get("across_areas", 0)),
             "area_km": float(plan.get("area_km", 0.0)),
             "area_max_width_m": float(plan.get("area_max_width_m", 0.0)),
+            # #628: where a barrier in the ground higher than the carve cuts
+            # bars a line (local x, z and the rise): dry there, worth a look.
+            "barriers": list(plan.get("barriers") or []),
         }
 
     def barriers_block(self) -> dict:
@@ -7019,6 +7034,15 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
                 # carved this water below, so the generator's water sits on
                 # it. No levelled ground under the ring, no generator.
                 level = self._lake_level_for_ring(simplified)
+                if (
+                    level is not None and self._ring_level_source is not None
+                    and not self._ring_holds_water(simplified, level)
+                ):
+                    # #633: the shore does not hold this water.
+                    level = None
+                    self.lake_stats["not_contained"] = (
+                        self.lake_stats.get("not_contained", 0) + 1
+                    )
                 if level is None:
                     piece_child = None
                     self.lake_stats["no_level"] += 1
@@ -7043,6 +7067,36 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
                 )
             )
         return entities
+
+    def _ring_holds_water(self, ring_pts: list[dict], level: float) -> bool:
+        """#633: whether the finished ground along a river area's ring holds
+        water at ``level``: False when the ground lies more than
+        ``RIVER_AREA_FLOAT_TOLERANCE_M`` below it along more than
+        ``RIVER_AREA_MAX_FLOATING_SHARE`` of the ring (read every metre).
+        There the Lake Generator's sheet would end in the air. True when
+        there is no heightmap to read."""
+        from config.rivers import (
+            RIVER_AREA_FLOAT_TOLERANCE_M,
+            RIVER_AREA_MAX_FLOATING_SHARE,
+        )
+        from services.utils.terrain_surface import sample_surface
+
+        elevation = self.elevation_array
+        if elevation is None or len(ring_pts) < 3:
+            return True
+        elevation = np.asarray(elevation)
+        h, w = elevation.shape
+        xs = np.array([p["x"] for p in ring_pts] + [ring_pts[0]["x"]], dtype=np.float64)
+        zs = np.array([p["z"] for p in ring_pts] + [ring_pts[0]["z"]], dtype=np.float64)
+        along = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(xs), np.diff(zs)))))
+        if along[-1] <= 0:
+            return True
+        s = np.arange(0.0, along[-1], 1.0)
+        cols = np.interp(s, along, xs) / self.terrain_width * (w - 1)
+        rows = (h - 1) - np.interp(s, along, zs) / self.terrain_depth * (h - 1)
+        ground = sample_surface(elevation, cols, rows)
+        floating = float(np.mean(ground < level - RIVER_AREA_FLOAT_TOLERANCE_M))
+        return floating <= RIVER_AREA_MAX_FLOATING_SHARE
 
     def _lake_level_for_ring(self, ring_pts: list[dict]) -> Optional[float]:
         """The water level under a lake ring (#492): the median of the

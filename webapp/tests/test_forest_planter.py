@@ -448,7 +448,7 @@ def _generate(tmp_path, *, forest=None, obstacles=True, elevation="plane",
               water=None, water_bed_mask=None, road=None, ditch_mask=None,
               trees=None, land_use=None, fields=None, gardens=False,
               shrub_lines=False, field_ditch_lines=None, field_ditch_mask=None,
-              forest_decor=False):
+              forest_decor=False, river_stretches=None):
     """Run the whole project generation and return (generator, layers).
     The houses' gardens (#466) and the shrub lines (#480) are left out unless
     ``gardens`` / ``shrub_lines``: these tests count the forest's own trees;
@@ -481,6 +481,7 @@ def _generate(tmp_path, *, forest=None, obstacles=True, elevation="plane",
         field_ditch_lines=field_ditch_lines,
         field_ditch_mask=field_ditch_mask,
         forest_decor=forest_decor,
+        river_stretches=river_stretches,
     )
     if plant is not None:
         gen.plant_trees = plant
@@ -804,7 +805,12 @@ class TestTreesKeepOffAllTheWaterOfTheMap:
         }
         _gen, layers = _generate(tmp_path, obstacles=False, water=_collection(stream))
         assert "SplineShapeEntity" not in layers["water"], "premise: not in the layer"
-        reach = _RIVER_WIDTH_M["stream"] / 2.0 + TREE_WATER_CLEARANCE_M
+        # #620: as wide as the stream's water lies in its carved channel,
+        # wider than the 3 m of the type.
+        from services.river_water import stream_water_half_width_m
+        half = stream_water_half_width_m(_gen.cell_size)
+        assert half > _RIVER_WIDTH_M["stream"] / 2.0 + 1.0
+        reach = half + TREE_WATER_CLEARANCE_M
 
         def in_stream(trees):
             return np.abs(trees[:, 2] - RIVER_Z) < reach - 0.01

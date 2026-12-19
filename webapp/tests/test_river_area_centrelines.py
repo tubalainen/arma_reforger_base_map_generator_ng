@@ -19,6 +19,7 @@ from shapely.geometry import LineString, Point, Polygon, shape
 from services.river_area_centrelines import (
     FLOWING_AREA_TYPES,
     add_area_centrelines,
+    join_tributaries_to_area_lines,
 )
 
 # A map ~2 km across at Garphyttan's latitude.
@@ -237,3 +238,118 @@ def test_the_fetch_step_never_fails_the_job(tmp_path, monkeypatch):
     asyncio.run(_add_river_area_centrelines(result, bbox, tmp_path, None))
     assert len(result["water"]["features"]) == 1
     assert not (tmp_path / "osm_water.geojson").exists()
+
+
+class TestTributariesJoinTheAreasLine:
+    """#626: Hydrografi ends a tributary at the river polygon's outline;
+    it is carried on to the line through the area, which gets a node."""
+
+    # The strip's upper edge at x = 500 is about y = 191; its centre 175.
+    TRIB = LineString([(520, 420), (500, 192)])
+
+    def _joined(self, *extra, trib=None):
+        water = _fc(_area(STRIP), _line(trib or self.TRIB), *extra)
+        add_area_centrelines(water, BBOX)
+        stats = join_tributaries_to_area_lines(water, BBOX)
+        return water, stats
+
+    def test_the_fixture_ends_at_the_outline(self):
+        end = Point(self.TRIB.coords[-1])
+        assert STRIP.exterior.distance(end) < 3.0
+        assert 10.0 < COURSE.distance(end) < 20.0
+
+    def test_the_end_is_carried_on_to_the_centre_line(self):
+        water, stats = self._joined()
+        assert stats["joined"] == 1 and 10.0 < stats["m"] < 20.0
+        centre = _metric(_drawn(water)[0])
+        trib = _metric(water["features"][1])
+        assert len(trib.coords) == len(self.TRIB.coords) + 1
+        assert centre.distance(Point(trib.coords[-1])) < 0.05
+        # The rest of the line is untouched.
+        assert LineString(trib.coords[:-1]).hausdorff_distance(self.TRIB) < 0.05
+
+    def test_the_centre_line_gets_one_node_there(self):
+        before = _fc(_area(STRIP))
+        add_area_centrelines(before, BBOX)
+        n = len(_drawn(before)[0]["geometry"]["coordinates"])
+        water, _ = self._joined()
+        centre = _drawn(water)[0]
+        assert len(centre["geometry"]["coordinates"]) == n + 1
+        end = Point(_metric(water["features"][1]).coords[-1])
+        assert min(Point(c).distance(end) for c in _metric(centre).coords) < 0.05
+        # A node on the line: its course is the same.
+        assert _metric(centre).hausdorff_distance(_metric(_drawn(before)[0])) < 0.05
+
+    def test_a_line_that_starts_at_the_area_is_joined_at_its_start(self):
+        water, stats = self._joined(trib=LineString(list(self.TRIB.coords)[::-1]))
+        assert stats["joined"] == 1
+        trib = _metric(water["features"][1])
+        assert _metric(_drawn(water)[0]).distance(Point(trib.coords[0])) < 0.05
+
+    def test_a_line_from_one_river_area_to_another_is_left_alone(self):
+        """SE_59N_15E at (2890, 152): the spillway round a dam, from the
+        pond above it to the river below. Carried on to the pond's line it
+        cut a 3 m channel into the dam's upstream face."""
+        other = STRIP.__class__([(480, 300), (540, 300), (540, 340), (480, 340)])
+        spill = LineString([(500, 192), (510, 300)])
+        water, stats = self._joined(_area(other), trib=spill)
+        assert stats["joined"] == 0 and stats["between_areas"] >= 1
+        assert len(water["features"][1]["geometry"]["coordinates"]) == 2
+        # Presence: the same line ending on dry land is joined.
+        _, stats = self._joined(trib=spill)
+        assert stats["joined"] == 1
+
+    def test_an_osm_style_join_is_left_alone(self):
+        """The tributary already ends on the line through the area."""
+        through = _line(COURSE, water_type="river", fid=20)
+        node = COURSE.interpolate(COURSE.project(Point(500, 175)))
+        trib = _line(LineString([(520, 420), (node.x, node.y)]), fid=21)
+        water = _fc(_area(STRIP), through, trib)
+        before = json.dumps(water)
+        assert join_tributaries_to_area_lines(water, BBOX)["joined"] == 0
+        assert json.dumps(water) == before
+
+    def test_a_mapped_line_through_the_area_is_joined_to(self):
+        through = _line(COURSE, water_type="river", fid=20)
+        water = _fc(_area(STRIP), through, _line(self.TRIB))
+        assert join_tributaries_to_area_lines(water, BBOX)["joined"] == 1
+        assert _metric(through).distance(Point(_metric(water["features"][2]).coords[-1])) < 0.05
+        assert len(through["geometry"]["coordinates"]) == len(COURSE.coords) + 1
+
+    def test_a_stream_that_ends_short_of_the_area_is_not(self):
+        water, stats = self._joined(trib=LineString([(520, 420), (505, 230)]))
+        assert stats["joined"] == 0
+
+    def test_no_way_round_a_headland(self):
+        """The straight way to the line leaves the area: not joined."""
+        bay = STRIP.union(Polygon([(480, 191), (520, 191), (560, 260), (540, 262)]))
+        trib = LineString([(600, 400), (552, 258)])
+        water = _fc(_area(bay), _line(COURSE, water_type="river", fid=20), _line(trib))
+        stats = join_tributaries_to_area_lines(water, BBOX)
+        assert stats == {"joined": 0, "m": 0.0, "blocked": 1, "between_areas": 0}
+
+    def test_no_areas_or_no_lines(self):
+        assert join_tributaries_to_area_lines(_fc(_line(self.TRIB)), BBOX)["joined"] == 0
+        assert join_tributaries_to_area_lines(_fc(_area(STRIP)), BBOX)["joined"] == 0
+        assert join_tributaries_to_area_lines(None, BBOX)["joined"] == 0
+
+
+def test_the_fetch_step_joins_and_rewrites_osm_water(tmp_path):
+    from services.map_generator import _add_river_area_centrelines
+
+    class Job:
+        def __init__(self):
+            self.logs = []
+
+        def add_log(self, msg, *a, **k):
+            self.logs.append(msg)
+
+    through = _line(COURSE, water_type="river", fid=20)
+    result = {"water": _fc(_area(STRIP), through, _line(TestTributariesJoinTheAreasLine.TRIB))}
+    job = Job()
+    bbox = dict(zip(("west", "south", "east", "north"), BBOX))
+    asyncio.run(_add_river_area_centrelines(result, bbox, tmp_path, job))
+    written = json.loads((tmp_path / "osm_water.geojson").read_text())
+    assert written["features"][2]["properties"]["joined_to_area_line"] is True
+    assert any("joined" in m for m in job.logs)
+
