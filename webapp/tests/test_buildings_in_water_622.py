@@ -396,12 +396,13 @@ class TestALakesLevelBesideItsRing:
         assert low.wet_share(box, BUILDING_LAKE_REACH_M)[0] == pytest.approx(1.0)
 
     def test_a_river_area_has_no_reach(self):
-        """A river area's level slopes: only a lake's counts outside its ring."""
+        """A river area's level slopes: only a lake's counts outside its
+        ring, also where a lake's levelled vertices lie inside the area's."""
         building = _one()
         area = _lake_west(building, 2.0)
         water = WrittenWater(
             _flat(LEVEL - 1.0), TR, CELL, water_features=_fc(_lake(area, "river")),
-            river_area_level=_level_raster(area),
+            river_area_level=_level_raster(area), lake_level=_level_raster(area),
         )
         assert water.rings and water.wet_share(_box(building), BUILDING_LAKE_REACH_M) == (0.0, "")
 
@@ -834,6 +835,76 @@ def pipeline(tmp_path_factory):
         )
         out[name] = (before, buildings, result)
     return out
+
+
+def _plane_dem() -> bytes:
+    """The pipeline's ground: a plane falling east and south, as a GeoTIFF."""
+    from rasterio.io import MemoryFile
+    from rasterio.transform import from_origin
+
+    margin = 0.004
+    west, north = BBOX["west"] - margin, BBOX["north"] + margin
+    east, south = BBOX["east"] + margin, BBOX["south"] - margin
+    step = 0.00005
+    w, h = int(round((east - west) / step)), int(round((north - south) / step))
+    lon = west + (np.arange(w) + 0.5) * step
+    lat = north - (np.arange(h) + 0.5) * step
+    arr = (200.0 - (lon[None, :] - west) * 57_000.0 * 0.01
+           + (lat[:, None] - south) * 111_000.0 * 0.01).astype(np.float32)
+    with MemoryFile() as mem:
+        with mem.open(
+            driver="GTiff", height=h, width=w, count=1, dtype="float32",
+            transform=from_origin(west, north, step, step), crs="EPSG:4326",
+        ) as ds:
+            ds.write(arr, 1)
+        return mem.read()
+
+
+class TestBelowAPondInTheHeightmapStep:
+    """A house on the falling ground just east of a pond, 3 m from its ring
+    and wholly outside it: below the pond's level."""
+
+    @pytest.fixture(scope="class")
+    def runs(self, tmp_path_factory):
+        pytest.importorskip("rasterio")
+        from services.map_generator import step_generate_heightmap, step_resolve_building_overlaps
+
+        dem = _plane_dem()
+        pond = rect(640.0, 560.0, 720.0, 640.0)
+        out = {}
+        for name, dams in (
+            ("no_dam", None),
+            ("dam", _dam(721.0, 560.0, 640.0)),
+            ("far_dam", _dam(800.0, 560.0, 640.0)),
+        ):
+            buildings = extract_building_features(_fc(_building(725.0, 596.0, osm_id="below")), "SE")
+            step_resolve_building_overlaps(buildings, TR)
+            box = _box(buildings["buildings"][0])
+            result = step_generate_heightmap(
+                dem_bytes=dem, osm_data={"roads": None, "water": _fc(_lake(pond, "pond")), "dams": dams},
+                target_size=N, target_resolution=CELL,
+                output_dir=tmp_path_factory.mktemp(name), transformer=TR,
+                building_features=buildings, road_flatten=True,
+            )
+            out[name] = (box, _ids(buildings["buildings"]), result)
+        return out
+
+    def test_the_house_is_outside_the_ring_and_within_reach(self, runs):
+        box, _, _ = runs["no_dam"]
+        (ring,) = written_rings(_fc(_lake(rect(640.0, 560.0, 720.0, 640.0), "pond")), TR, CELL)["lake"]
+        assert not ring.intersects(box) and ring.distance(box) <= BUILDING_LAKE_REACH_M
+
+    def test_it_goes(self, runs):
+        _, kept, result = runs["no_dam"]
+        assert kept == [] and result["_buildings_in_water"]["dropped_by_water"] == {"lake": 1}
+
+    def test_at_a_dam_it_stays(self, runs):
+        _, kept, result = runs["dam"]
+        assert kept == ["below"] and result["_buildings_in_water"]["dropped"] == 0
+
+    def test_a_dam_far_off_changes_nothing(self, runs):
+        box, kept, _ = runs["far_dam"]
+        assert box.bounds[2] + DAM_POWER_BUILDING_CLEAR_M < 800.0 and kept == []
 
 
 def _plan(result, gap=True):

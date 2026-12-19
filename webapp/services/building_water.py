@@ -263,14 +263,14 @@ class WrittenWater:
 
     def ring_level(self, i: int) -> float:
         """The level of lake ring ``i``: the median of the lake's levelled
-        vertices inside it (NaN for a river area's ring, or a ring with no
-        levelled vertex of its own)."""
+        vertices inside it (NaN for a ring with no levelled vertex of its
+        own)."""
         import shapely
 
         if i in self._ring_levels:
             return self._ring_levels[i]
         level = float("nan")
-        if self._lake_level is not None and self.ring_kinds[i] == "lake":
+        if self._lake_level is not None:
             x0, z0, x1, z1 = self.rings[i].bounds
             c0, c1 = max(int(np.floor(x0 / self.sx)), 0), min(int(np.ceil(x1 / self.sx)), self.w - 1)
             r0 = max(int(np.floor((self.h - 1) - z1 / self.sz)), 0)
