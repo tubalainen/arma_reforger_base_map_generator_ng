@@ -466,15 +466,13 @@ ROAD_FOOT_CYCLE_PAVED_SURFACES: frozenset[str] = frozenset({
 ROAD_FOOT_CYCLE_GRAVEL_SURFACES: frozenset[str] = frozenset({"gravel"})
 # A gravel path is RG_TrailGravel_01 at the prefab's own width.
 ROAD_FOOT_CYCLE_GRAVEL_WIDTH_M = 1.75
-# A `highway=path` outside a town with no made surface (no `surface` tag, or
-# one of ROAD_NATURAL_PATH_SURFACES): a hiking trail through forest, and
-# every Lantmäteriet path. The owner's decision reads "2.5 m for footways and
-# paths", so it is built like any other path. 1.75 here keeps such trails at
-# the trail's own width without touching footways, cycleways or town paths.
-ROAD_NATURAL_PATH_WIDTH_M = 2.5
-ROAD_NATURAL_PATH_SURFACES: frozenset[str] = frozenset({
-    "", "dirt", "earth", "ground", "mud", "sand", "grass",
-})
+# A natural path: a `highway=path` outside a town with no `surface` tag (a
+# hiking trail through forest), and every Lantmäteriet footpath. It stays a
+# trail at the trail's own width (owner, 2026-12-19, from the pictures: at
+# 2.5 m it read as a small road). Footways, cycleways, town paths and paths
+# with a surface tag keep ROAD_FOOT_CYCLE_WIDTH_M.
+ROAD_NATURAL_PATH_WIDTH_M = 1.75
+ROAD_NATURAL_PATH_SURFACES: frozenset[str] = frozenset({""})
 # Inside a town: the middle of the way lies in urban land use
 # (URBAN_LAND_USE_TYPES), or a building stands within
 # ROAD_SIDEWALK_BUILT_UP_BUILDING_M of it: the built-up test of #323, where

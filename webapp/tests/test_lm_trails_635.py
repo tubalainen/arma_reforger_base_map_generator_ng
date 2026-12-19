@@ -352,12 +352,15 @@ class TestBuiltAsATrail:
         feats, _ = lt.trail_road_features(
             [_line(7, 1624, _tm((500, 100), (900, 100)))], _roads(), _bbox())
         lm = classify_road_features(_roads(*feats), None, "SE")["features"][0]
-        osm = _osm_way(1, [(100, 100), (500, 100)], highway="path", surface="dirt")
+        # Untagged, like the Lantmäteriet footpath: both are natural paths
+        # of one width (#637), so only the source keeps them apart.
+        osm = _osm_way(1, [(100, 100), (500, 100)], highway="path", surface="")
         osm["geometry"]["coordinates"][-1] = list(lm["geometry"]["coordinates"][0])
         osm = classify_road_features(_roads(osm), None, "SE")["features"][0]
         assert len(stitch_ways([osm, lm])) == 2
         # Guard the guard: two OSM paths meeting the same way are one road.
-        twin = {**lm, "properties": {**lm["properties"], "source": "", "osm_id": 2}}
+        twin = {**lm, "properties": {
+            **lm["properties"], "source": "", "surface": "", "osm_id": 2}}
         assert len(stitch_ways([osm, twin])) == 1
 
 

@@ -112,11 +112,13 @@ TABLE = [
     ("cycleway", {"surface": "compacted"}, "RG_TrailDirt_01", 3.0, "dirt"),
     ("cycleway", {"surface": "fine_gravel"}, "RG_TrailDirt_01", 3.0, "dirt"),
     ("footway", {"surface": "ground"}, "RG_TrailDirt_01", 2.5, "dirt"),
+    ("path", {"surface": "ground"}, "RG_TrailDirt_01", 2.5, "dirt"),
     ("path", {"surface": "compacted"}, "RG_TrailDirt_01", 2.5, "dirt"),
     # A literal surface=gravel keeps the gravel trail at its own width.
     ("cycleway", {"surface": "gravel"}, "RG_TrailGravel_01", 1.75, "gravel"),
     ("path", {"surface": "gravel"}, "RG_TrailGravel_01", 1.75, "gravel"),
-    # No surface tag, outside a town: the stone-dust strip.
+    # No surface tag, outside a town: the stone-dust strip; an untagged
+    # `path` there is a natural path and stays a trail at 1.75 m.
     ("cycleway", {}, "RG_TrailDirt_01", 3.0, "dirt"),
     ("footway", {}, "RG_TrailDirt_01", 2.5, "dirt"),
     ("path", {}, "RG_TrailDirt_01", ROAD_NATURAL_PATH_WIDTH_M, "dirt"),
@@ -181,6 +183,18 @@ class TestTheClassTable:
         assert road_width_override_m("RG_TrailDirt_01", 1.75) is None
         assert road_width_override_m("RG_Road_Forest_01", 3.0) == 3.0
         assert road_width_override_m("RG_Road_Forest_01", 4.5) is None
+
+    def test_a_natural_path_stays_a_trail(self, transformer):
+        """Owner, 2026-12-19, from the pictures: an untagged `path` outside
+        a town is 1.75 m. A footway, a cycleway, a surface-tagged path and a
+        path in a town are not."""
+        assert ROAD_NATURAL_PATH_WIDTH_M == 1.75
+        assert feature_built_width_m(_one(transformer, "path", {})) == 1.75
+        assert feature_built_width_m(_one(transformer, "path", {"surface": "ground"})) == 2.5
+        assert feature_built_width_m(_one(transformer, "footway", {})) == 2.5
+        assert feature_built_width_m(_one(transformer, "cycleway", {})) == 3.0
+        town = _fc(_square(transformer, 400, 300, 800, 700, "residential"))
+        assert feature_built_width_m(_one(transformer, "path", {}, land_use=town)) == 2.5
 
     def test_a_bridleway_stays_the_dirt_trail(self, transformer):
         f = _one(transformer, "bridleway", {})
@@ -262,7 +276,8 @@ class TestTractorRoads:
         # although all are built over the 2 m the rule used to read.
         assert has_road_verge(_one(transformer, "track", {}))
         for highway, tags in (("track", {"tracktype": "grade4"}), ("cycleway", {}),
-                              ("footway", {"surface": "asphalt"}), ("path", {})):
+                              ("footway", {"surface": "asphalt"}),
+                              ("path", {"surface": "compacted"})):
             f = _one(transformer, highway, tags)
             assert feature_built_width_m(f) >= 2.0
             assert not has_road_verge(f), highway
@@ -313,7 +328,8 @@ class TestTheLayer:
             1: ("RG_Road_Asphalt_E_01_Narrow", 3.0, 3.0),
             2: ("RG_TrailDirt_01", 3.0, 3.0),
             3: ("RG_Road_Asphalt_E_01_Narrow", 2.5, 2.5),
-            4: ("RG_TrailDirt_01", ROAD_NATURAL_PATH_WIDTH_M, ROAD_NATURAL_PATH_WIDTH_M),
+            # A natural path at the trail's own width: no line.
+            4: ("RG_TrailDirt_01", None, 1.75),
             # The gravel trail at its own width: no line.
             5: ("RG_TrailGravel_01", None, 1.75),
             6: ("RG_Road_Forest_01", 3.0, 3.0),

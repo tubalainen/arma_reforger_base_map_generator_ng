@@ -65,7 +65,7 @@ from config.roads import (
     ROAD_WIDTH_PROP,
     URBAN_LAND_USE_TYPES,
 )
-from config.lm_trails import LM_TRAILS_TRACTOR_TYPE
+from config.lm_trails import LM_TRAILS_SOURCE, LM_TRAILS_TRACTOR_TYPE
 from services.road_bridges import is_deck_bridge
 from services.road_topology import build_road_network, metres_between
 
@@ -543,7 +543,11 @@ def classify_road_features(
             if kind == ROAD_KIND_TRACTOR:
                 surface, width = ROAD_TRACTOR_SURFACE, ROAD_TRACTOR_WIDTH_M
             elif kind == ROAD_KIND_FOOT_CYCLE:
-                width = foot_cycle_width(highway, props.get("surface") or "", surface)
+                # A Lantmäteriet line's surface is the file's own stamp,
+                # not a tag: its footpath is a natural path.
+                tagged = "" if props.get("source") == LM_TRAILS_SOURCE else (
+                    props.get("surface") or "")
+                width = foot_cycle_width(highway, tagged, surface)
             else:
                 width = infer_road_width(
                     highway, props.get("width") or "", props.get("lanes") or "", surface,
