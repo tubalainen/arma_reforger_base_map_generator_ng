@@ -24,7 +24,8 @@ that water's level wherever it is lower, and from there it falls at
 1 : ``LAKE_RIM_SLOPE_RUN`` until it meets the ground. Ground is only ever
 raised, by ``LAKE_RIM_MAX_FILL_M`` at most.
 
-Left open is a **mouth**: the channel of a stream, river or canal that gets
+Left open is a **mouth**: the channel (its carved half width, no bank) of a
+stream, river or canal that gets
 water (``WET_WATER_TYPES``, not intermittent) whose surface there is no more
 than ``LAKE_RIM_MOUTH_TOLERANCE_M`` below the standing water, and that runs
 on beyond the rim. There water meets water. A stream that leaves over a
@@ -178,7 +179,7 @@ def _mouths(
                 keep = (dd > rim_px) & (dd <= reach_px)
             if keep.any():
                 np.maximum.at(
-                    stamp, (r[a:b][keep], c[a:b][keep]), half[sel][a:b][keep] + 1.0,
+                    stamp, (r[a:b][keep], c[a:b][keep]), half[sel][a:b][keep],
                 )
     seeds = stamp > 0
     if not seeds.any():
