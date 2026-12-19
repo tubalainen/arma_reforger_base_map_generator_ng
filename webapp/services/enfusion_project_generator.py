@@ -4021,15 +4021,11 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             )
 
             margin = 1.0
-            def _inside(pts):
-                return [
-                    pt for pt in pts
-                    if -margin <= pt["x"] <= self.terrain_width + margin
-                    and -margin <= pt["z"] <= self.terrain_depth + margin
-                ]
-
-            in_bounds = _inside(local_points)
-            unsampled = in_bounds if local_points is own_points else _inside(own_points)
+            in_bounds = [
+                pt for pt in local_points
+                if -margin <= pt["x"] <= self.terrain_width + margin
+                and -margin <= pt["z"] <= self.terrain_depth + margin
+            ]
             if len(in_bounds) < 2:
                 skipped += 1
                 continue
@@ -7475,15 +7471,11 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             from shapely.geometry import Polygon, box, MultiPolygon
             from shapely.validation import make_valid
         except ImportError:
-            def _inside(pts):
-                return [
-                    pt for pt in pts
-                    if -margin <= pt["x"] <= self.terrain_width + margin
-                    and -margin <= pt["z"] <= self.terrain_depth + margin
-                ]
-
-            in_bounds = _inside(local_points)
-            unsampled = in_bounds if local_points is own_points else _inside(own_points)
+            in_bounds = [
+                pt for pt in local_points
+                if -margin <= pt["x"] <= self.terrain_width + margin
+                and -margin <= pt["z"] <= self.terrain_depth + margin
+            ]
             return [in_bounds] if len(in_bounds) >= 3 else []
 
         if len(local_points) < 3:
