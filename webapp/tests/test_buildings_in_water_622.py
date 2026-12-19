@@ -4,7 +4,9 @@ A building with more than 5 % of its placed prefab box on ground below the
 water is skipped (owner, 2026-12-19). Wet is measured: inside the water as
 the layer writes it (a lake's ring, a river area's ring, a stream's ribbon)
 *and* on ground lower than that water. A building inside an outline on dry
-ground stays. A large building on a stream is kept and the stream is dry
+ground stays. Beside a lake (ring within 3 m of the box) ground under the
+box below the lake's level is wet outside the ring too, except for a
+building at a mapped dam. A large building on a stream is kept and the stream is dry
 under it. A neighbour that the overlap pass dropped for a building that then
 goes for water comes back.
 
@@ -27,14 +29,17 @@ if str(WEBAPP_DIR) not in sys.path:
 from shapely.geometry import Point, Polygon, box as rect  # noqa: E402
 
 from config.buildings import (  # noqa: E402
+    BUILDING_LAKE_REACH_M,
     BUILDING_STREAM_GAP_MIN_AREA_M2,
     BUILDING_WATER_MAX_SHARE,
 )
+from config.dams import DAM_POWER_BUILDING_CLEAR_M  # noqa: E402
 from config.lakes import LAKE_RING_CLOSE_M, lake_ring_buffer_m  # noqa: E402
 from services.building_overlap import placed_box, resolve_building_overlaps  # noqa: E402
 from services.building_water import (  # noqa: E402
     WrittenWater,
     grown_ring,
+    local_dams,
     skip_wet_buildings,
     stream_gap_mask,
     written_rings,
@@ -216,8 +221,9 @@ class TestWetIsMeasured:
         assert skip_wet_buildings(buildings, wet, TR)["dropped"] == 1 and not buildings
 
     def test_low_ground_outside_the_water_is_dry(self):
-        """A hollow beside a lake holds no water: the lake's ring ends
-        ``RING`` outside its shore."""
+        """Inside the written water only (no reach): a hollow beside a
+        lake holds no water, the lake's ring ends ``RING`` outside its
+        shore."""
         building = _one()
         box = _box(building)
         x0, z0, _, z1 = box.bounds
@@ -305,6 +311,170 @@ class TestWetIsMeasured:
         buildings = [building]
         water = WrittenWater(_flat(LEVEL), TR, CELL)
         assert skip_wet_buildings(buildings, water, TR)["dropped"] == 0 and buildings
+
+
+def _lake_west(building, gap_m: float, water_type="lake") -> Polygon:
+    """A lake west of ``building`` whose ring ends ``gap_m`` short of its box."""
+    x0, z0, _, z1 = _box(building).bounds
+    return rect(x0 - 80.0, z0 - 40.0, x0 - RING - gap_m, z1 + 40.0)
+
+
+def _dam(x: float, z0: float, z1: float) -> dict:
+    return {"type": "FeatureCollection", "features": [{
+        "type": "Feature", "properties": {"category": "dams"},
+        "geometry": {"type": "LineString", "coordinates": [_ll(x, z0), _ll(x, z1)]},
+    }]}
+
+
+class TestALakesLevelBesideItsRing:
+    """Owner, 2026-12-19: the garage below the outlet of Lake_NE_007 had 53 %
+    of its box under the pond's level and 1 % inside its ring, and its
+    steps in the water. Beside a lake the level counts outside the ring."""
+
+    def test_the_reach_is_three_metres(self):
+        assert BUILDING_LAKE_REACH_M == 3.0
+
+    def test_low_ground_beside_a_lake_takes_the_building(self):
+        building = _one()
+        box = _box(building)
+        water = _lake_scene(building, _flat(LEVEL - 1.0), _lake_west(building, 2.0))
+        assert water.wet_share(box) == (0.0, "")       # nothing inside the ring
+        assert water.wet_share(box, BUILDING_LAKE_REACH_M) == (pytest.approx(1.0), "lake")
+        buildings = [building]
+        stats = skip_wet_buildings(buildings, water, TR)
+        assert not buildings and stats["dropped_by_water"] == {"lake": 1}
+
+    def test_without_the_reach_it_stays(self):
+        building = _one()
+        water = _lake_scene(building, _flat(LEVEL - 1.0), _lake_west(building, 2.0))
+        buildings = [building]
+        assert skip_wet_buildings(buildings, water, TR, lake_reach_m=0.0)["dropped"] == 0
+        assert buildings == [building]
+
+    def test_a_lake_further_off_takes_nothing(self):
+        building = _one()
+        water = _lake_scene(building, _flat(LEVEL - 1.0), _lake_west(building, 4.0))
+        buildings = [building]
+        assert skip_wet_buildings(buildings, water, TR)["dropped"] == 0 and buildings
+
+    def test_a_house_on_the_bank_stays(self):
+        """Ground above the level beside the lake: an ordinary shore."""
+        building = _one()
+        water = _lake_scene(building, _flat(LEVEL + 0.3), _lake_west(building, 0.5))
+        buildings = [building]
+        assert skip_wet_buildings(buildings, water, TR)["dropped"] == 0 and buildings
+
+    def test_only_the_ground_below_the_level_counts(self):
+        building = _one()
+        box = _box(building)
+        x0, _, x1, _ = box.bounds
+        x, _ = _grid()
+        ground = np.where(x < 0.5 * (x0 + x1), LEVEL - 1.0, LEVEL + 1.0)
+        water = _lake_scene(building, ground, _lake_west(building, 2.0))
+        share, kind = water.wet_share(box, BUILDING_LAKE_REACH_M)
+        assert share == pytest.approx(0.5, abs=0.06) and kind == "lake"
+
+    def test_the_level_is_that_lakes_own(self):
+        """Ground between the levels of two lakes: the near, lower lake
+        decides, not the higher one across the map."""
+        building = _one()
+        box = _box(building)
+        near = _lake_west(building, 2.0)
+        far = rect(700.0, 400.0, 800.0, 600.0)
+        level = np.where(np.isfinite(_level_raster(near)), LEVEL, _level_raster(far, LEVEL + 2.0))
+        water = WrittenWater(
+            _flat(LEVEL + 1.0), TR, CELL, water_features=_fc(_lake(near), _lake(far)),
+            lake_level=level,
+        )
+        assert sorted(water.ring_level(i) for i in range(len(water.rings))) == [LEVEL, LEVEL + 2.0]
+        assert water.wet_share(box, BUILDING_LAKE_REACH_M) == (0.0, "")
+        # Guard: ground below the near lake's level is wet.
+        low = WrittenWater(
+            _flat(LEVEL - 1.0), TR, CELL, water_features=_fc(_lake(near), _lake(far)),
+            lake_level=level,
+        )
+        assert low.wet_share(box, BUILDING_LAKE_REACH_M)[0] == pytest.approx(1.0)
+
+    def test_a_river_area_has_no_reach(self):
+        """A river area's level slopes: only a lake's counts outside its ring."""
+        building = _one()
+        area = _lake_west(building, 2.0)
+        water = WrittenWater(
+            _flat(LEVEL - 1.0), TR, CELL, water_features=_fc(_lake(area, "river")),
+            river_area_level=_level_raster(area),
+        )
+        assert water.rings and water.wet_share(_box(building), BUILDING_LAKE_REACH_M) == (0.0, "")
+
+    def test_a_ring_with_no_level_reaches_nothing(self):
+        building = _one()
+        lake = _lake_west(building, 2.0)
+        other = rect(700.0, 400.0, 800.0, 600.0)
+        water = WrittenWater(
+            _flat(LEVEL - 1.0), TR, CELL, water_features=_fc(_lake(lake), _lake(other)),
+            lake_level=_level_raster(other),
+        )
+        assert water.wet_share(_box(building), BUILDING_LAKE_REACH_M) == (0.0, "")
+
+    def test_a_building_at_a_dam_is_not_measured_against_its_lake(self):
+        building = _one()
+        box = _box(building)
+        x0, z0, _, z1 = box.bounds
+        water = _lake_scene(building, _flat(LEVEL - 1.0), _lake_west(building, 2.0))
+        at = local_dams(_dam(x0 - DAM_POWER_BUILDING_CLEAR_M + 2.0, z0, z1), TR)
+        buildings = [building]
+        assert skip_wet_buildings(buildings, water, TR, dams=at)["dropped"] == 0
+        assert buildings == [building]
+        # Guard: a dam further off than a station stands exempts nobody.
+        off = local_dams(_dam(x0 - DAM_POWER_BUILDING_CLEAR_M - 3.0, z0, z1), TR)
+        assert skip_wet_buildings(buildings, water, TR, dams=off)["dropped"] == 1 and not buildings
+
+    def test_at_a_dam_the_water_inside_the_ring_still_counts(self):
+        building = _one()
+        x0, z0, _, z1 = _box(building).bounds
+        dams = local_dams(_dam(x0 - 5.0, z0, z1), TR)
+        buildings = [building]
+        stats = skip_wet_buildings(buildings, _lake_scene(building, _flat(LEVEL - 1.0)), TR, dams=dams)
+        assert not buildings and stats["dropped"] == 1
+
+    def test_dams_come_as_lines_and_areas_in_terrain_metres(self):
+        line = _dam(300.0, 100.0, 200.0)
+        area = {"type": "Feature", "properties": {}, "geometry": {
+            "type": "Polygon", "coordinates": [_ring([(400, 100), (410, 100), (410, 200), (400, 200)])]}}
+        line["features"].append(area)
+        a, b = local_dams(line, TR)
+        assert a.geom_type == "LineString" and a.length == pytest.approx(100.0, abs=0.5)
+        assert a.centroid.x == pytest.approx(300.0, abs=0.5)
+        assert b.geom_type == "Polygon" and b.area == pytest.approx(1000.0, rel=0.02)
+        assert local_dams(None, TR) == [] and local_dams({"features": []}, TR) == []
+
+    def test_the_heightmap_step_hands_over_the_dams(self, monkeypatch):
+        import services.building_water as bw
+        from services.heightmap_generator import _skip_wet_buildings_step
+
+        building = _one()
+        x0, z0, _, z1 = _box(building).bounds
+        lake = _lake_west(building, 2.0)
+        seen = {}
+        real = bw.skip_wet_buildings
+
+        def spy(*args, **kwargs):
+            seen.update(kwargs)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(bw, "skip_wet_buildings", spy)
+
+        def run(dam_features):
+            features = {"buildings": [building]}
+            stats = _skip_wet_buildings_step(
+                _flat(LEVEL - 1.0), features, TR, {"warped_to_terrain": True}, CELL,
+                _fc(_lake(lake)), _level_raster(lake), None, None, None, None, None, None,
+                dam_features=dam_features,
+            )
+            return stats["dropped"]
+
+        assert run(_dam(x0 - 10.0, z0, z1)) == 0
+        assert len(seen["dams"]) == 1
+        assert run(None) == 1
 
 
 def _stretch_through(box: Polygon, width=8.0, surface=LEVEL, water_type="stream"):

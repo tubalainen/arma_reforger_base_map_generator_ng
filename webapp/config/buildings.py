@@ -447,6 +447,14 @@ BUILDING_OVERLAP_MAX_SHARE = 0.02
 # catalogue building stands in water. A building inside an outline on dry
 # ground stays.
 BUILDING_WATER_MAX_SHARE = 0.05
+# A lake's level also counts just outside its ring (owner, 2026-12-19): for a
+# building whose box is within this distance of a lake's ring, ground under
+# the box below that lake's level is wet, inside the ring or not. On
+# SE_59N_15E a garage stood on the slope below a pond's outlet, 53 % of its
+# box under the pond's level and 1 % inside its ring, with its steps in the
+# water. Not for a building at a mapped dam (``DAM_POWER_BUILDING_CLEAR_M``),
+# which stands below its lake by right.
+BUILDING_LAKE_REACH_M = 3.0
 # A large building on a stream is kept and the stream is left dry under it
 # (owner, 2026-12-19): a mapped footprint of this size or more. 100 m², the
 # size up to which a building at a dam is a hut (#605): below it a building

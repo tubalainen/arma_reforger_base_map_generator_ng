@@ -2573,7 +2573,7 @@ def _stream_gap_step(building_features, transformer, metadata, shape, cell_size_
 def _skip_wet_buildings_step(
     elevation, building_features, transformer, metadata, cell_size_m,
     water_features, lake_level, river_area_level, river_profiles,
-    sea_mask, sloping_area_mask, stream_gap, job,
+    sea_mask, sloping_area_mask, stream_gap, job, dam_features=None,
 ):
     """Step 5'' of ``generate_heightmap`` (#622): skip the buildings with
     more than 5 % of their placed box on ground below the water, and put
@@ -2587,7 +2587,7 @@ def _skip_wet_buildings_step(
     if not buildings or transformer is None or not metadata.get("warped_to_terrain"):
         return None
     try:
-        from services.building_water import WrittenWater, skip_wet_buildings
+        from services.building_water import WrittenWater, local_dams, skip_wet_buildings
         from services.river_water import plan_river_water
 
         stretches, _ = plan_river_water(
@@ -2601,7 +2601,10 @@ def _skip_wet_buildings_step(
             lake_level=lake_level, river_area_level=river_area_level,
             stretches=stretches,
         )
-        stats = skip_wet_buildings(buildings, water, transformer, evicted=evicted)
+        stats = skip_wet_buildings(
+            buildings, water, transformer, evicted=evicted,
+            dams=local_dams(dam_features, transformer),
+        )
     except Exception:  # noqa: BLE001 - a step may not fail the job
         logger.warning("Buildings not checked against water", exc_info=True)
         return None
@@ -3209,7 +3212,7 @@ def generate_heightmap(
     in_water_stats = _skip_wet_buildings_step(
         elevation, building_features, transformer, metadata, target_resolution_m,
         water_features_wgs84, lake_level, flat_area_level, river_profiles,
-        sea_bed_mask, sloping_area_mask, stream_gap, job,
+        sea_bed_mask, sloping_area_mask, stream_gap, job, dam_features=dam_features,
     )
 
     # 5a. The road bed (#317): level ground under every road, at the height
