@@ -350,10 +350,13 @@ class TestSteepGround:
         assert abs(at(pieces[1], 40.0) - 50.0) < 0.01
 
     def test_the_ground_shows_the_shared_height(self, transformer):
-        """The same junction through ``build_road_bed``: 10 m up the side
-        road, past the street's own shoulder, the ground is on its way down
-        from the street's height (50.10), not from the top of the bump
-        (50.29 without the join)."""
+        """The same junction through ``build_road_bed``. The side road keeps
+        the street's height (50.93) across the street's level bed (6 m,
+        #662) and comes down from there: 10 m up the side road the ground is
+        the eased profile's (50.48), under the street's height and with no
+        step down to the bump's own flank (50.29 without the join)."""
+        from services.road_bed import _join_at_junctions, _pieces
+
         street = _north_south(transformer)
         side = _road(
             transformer, [(500.0 - d, 380.0) for d in range(0, 200, 8)],
@@ -362,7 +365,19 @@ class TestSteepGround:
         x, z = _grid()
         before = 50.0 + 1.5 * np.exp(-((x - 500.0) ** 2 + (z - 380.0) ** 2) / (2 * 4.0 ** 2))
         after, _ = build_road_bed(before, _collection(street, side), transformer, CELL)
-        assert float(sample_surface_local(after, 490.0, 380.0, SIZE)) < 50.15
+        pieces = _pieces(_collection(street, side), transformer, before, None, CELL)
+        _join_at_junctions(pieces)
+        shared = float(np.interp(280.0, pieces[0].s, pieces[0].profile))
+        ground = lambda d: float(sample_surface_local(after, 500.0 - d, 380.0, SIZE))
+        assert abs(ground(0.0) - shared) < 0.01
+        assert abs(ground(5.0) - shared) < 0.01                    # on the street's bed
+        eased = float(np.interp(10.0, pieces[1].s, pieces[1].profile))
+        assert abs(ground(10.0) - eased) < 0.03
+        assert 0.3 < shared - ground(10.0) < 0.6
+        # ...and no steeper than 17 % anywhere on the way down (the bump is
+        # 1.5 m high): node-eased, the shoulder's 4 m fell 0.75 m.
+        along = np.array([ground(d) for d in np.arange(0.0, 30.0, 1.0)])
+        assert ((along[:-4] - along[4:]) / 4.0).max() < 0.17
 
     def test_the_bed_says_how_many_junctions_it_joined_and_what_it_left_out(self, transformer):
         """Both were silent: a network that delivers no shared points, or no

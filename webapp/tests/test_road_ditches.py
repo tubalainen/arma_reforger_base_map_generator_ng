@@ -264,19 +264,20 @@ class TestWhereNot:
         # The driveway's bed is no ditch, though it was cut before it was laid.
         assert not (stats["ditch"] & stats["flat"]).any()
         # Along the driveway, across the main road's ditch zone, the ground
-        # never drops into the ditch: it is the driveway's own bed, which
-        # follows the natural ground it was given. Next to the main road's
-        # level bed its shoulder may still hold the ground up (where that
-        # hand-over falls depends on float rounding: the image's wheels put
-        # it 2 m further out than the host's), so only past the shoulder must
-        # it be the natural ground exactly.
+        # never drops into the ditch: it is the driveway's own bed. The
+        # driveway leaves the main road's level bed (6 m) at the main road's
+        # height, 0.24 m over its own ground on this 4 % fall, and is eased
+        # back to the natural ground it was given over the 15 m beyond
+        # (#662): above it on the way, never under it, and on it from there.
         xs = np.arange(X + 6.0, X + 30.0, 0.5)
         zs = np.full_like(xs, 500.0)
         along = sample_surface_local(with_ditch, xs, zs, SIZE)
         natural = sample_surface_local(terrain, xs, zs, SIZE)
         assert (along - natural).min() > -0.05
-        past_shoulder = xs >= X + 6.0 + 4.0
-        assert np.abs(along - natural)[past_shoulder].max() < 0.05
+        assert (along - natural).max() < 0.04 * 6.0 + 0.05
+        past_the_ease = xs >= X + 6.0 + 15.0 + 1.0
+        assert past_the_ease.sum() >= 10
+        assert np.abs(along - natural)[past_the_ease].max() < 0.05
         # Without the driveway the same line runs through the ditch.
         alone, _ = _bed(terrain, transformer, main)
         through = sample_surface_local(alone, xs, zs, SIZE)
