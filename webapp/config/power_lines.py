@@ -225,6 +225,12 @@ NATIONAL_JOIN_M = 45.0
 # Inside the buffer, a national line more than this off the kept line's
 # direction crosses it rather than running along it, and is not cut.
 NATIONAL_CROSS_DEG = 30.0
+# Where along the piece that is judged (shares of its length), and how far
+# either way the direction of each line is read there. Three places and the
+# majority: a piece that follows a kept line round a bend is not a crossing,
+# whatever its two ends do (#674).
+NATIONAL_CROSS_SAMPLES = (0.25, 0.5, 0.75)
+NATIONAL_CROSS_WINDOW_M = 5.0
 
 # Norway: NVE Nettanlegg4 (open ArcGIS service, no key).
 NVE_QUERY_URL = "https://kart.nve.no/enterprise/rest/services/Nettanlegg4/MapServer/{layer}/query"
