@@ -203,6 +203,13 @@
                         </div>
                         <p class="small mb-1" id="progress-step">Initializing...</p>
                         <div id="progress-steps" class="small"></div>
+                        <!-- #645: stops the running job; turns into Close
+                             once the job has stopped or failed. -->
+                        <div class="progress-actions">
+                            <button class="btn btn-sm btn-outline-danger" id="btn-stop" disabled>
+                                <i class="bi bi-stop-circle"></i> <span id="btn-stop-label">Stop</span>
+                            </button>
+                        </div>
 
                         <!-- The Activity Log is parked here during a run and
                              moved to #results-log-slot when the job ends. -->

@@ -419,6 +419,7 @@ function enableLiveEditing(layer) {
 // ===========================================================================
 
 document.getElementById('btn-generate').addEventListener('click', startGeneration);
+document.getElementById('btn-stop').addEventListener('click', onStopButton);
 document.getElementById('btn-clear').addEventListener('click', clearSelection);
 document.getElementById('btn-close-results').addEventListener('click', closeResults);
 
@@ -696,6 +697,7 @@ async function startGeneration() {
         if (data.job_id) {
             currentJobId = data.job_id;
             currentAccessToken = data.access_token;  // Store access token for download
+            setStopButton('Stop', false);
             startPolling(data.job_id);
         } else {
             hideProgress();
@@ -704,6 +706,46 @@ async function startGeneration() {
     } catch (err) {
         hideProgress();
         alert('Failed to start generation: ' + err.message);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Stop button (#645)
+// ---------------------------------------------------------------------------
+// One button, two jobs: "Stop" while the generation runs, "Close" once it has
+// stopped or failed (the overlay stays open then, so the log can be read).
+// The server stops at the next pipeline step, so between the click and the
+// "cancelled" status the button shows "Stopping...".
+
+let stopButtonCloses = false;
+
+function setStopButton(label, disabled, closes = false) {
+    const btn = document.getElementById('btn-stop');
+    btn.disabled = disabled;
+    document.getElementById('btn-stop-label').textContent = label;
+    stopButtonCloses = closes;
+}
+
+function onStopButton() {
+    if (stopButtonCloses) {
+        hideProgress();
+    } else {
+        stopGeneration();
+    }
+}
+
+async function stopGeneration() {
+    if (!currentJobId) return;
+    const jobId = currentJobId;
+    setStopButton('Stopping...', true);
+    try {
+        const resp = await fetch(`/api/job/${jobId}/cancel`, { method: 'POST' });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        // The polling shows the rest: "Stopping..." until the job is cancelled.
+    } catch (err) {
+        if (jobId !== currentJobId) return;
+        addConsoleLog(`Could not stop the generation: ${err.message}`, 'error');
+        setStopButton('Stop', false);
     }
 }
 
@@ -772,6 +814,7 @@ function startPolling(jobId) {
                 document.getElementById('btn-generate').disabled = false;
                 document.getElementById('progress-step').textContent =
                     'Job lost — the server no longer has it. Please generate again.';
+                setStopButton('Close', false, true);
                 return;
             }
             if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -821,7 +864,25 @@ function startPolling(jobId) {
             document.getElementById('btn-generate').disabled = false;
             document.getElementById('progress-step').textContent =
                 'Generation failed — see the Activity Log below.';
+            setStopButton('Close', false, true);
+        } else if (job.status === 'cancelled') {
+            // Stopped by the user (#645): not a failure, nothing to download.
+            // The server has removed the job's files; a new generation can
+            // start at once.
+            stopPolling();
+            document.getElementById('btn-generate').disabled = false;
+            document.getElementById('progress-step').textContent =
+                'Generation stopped. Nothing was saved — you can generate again.';
+            const bar = document.getElementById('progress-bar');
+            bar.classList.remove('progress-bar-animated');
+            setStopButton('Close', false, true);
         } else {
+            if (job.cancel_requested) {
+                // The step in progress has to finish before the job stops.
+                setStopButton('Stopping...', true);
+                document.getElementById('progress-step').textContent =
+                    `Stopping — waiting for the current step to finish (${job.current_step})`;
+            }
             schedule();
         }
     };
@@ -909,6 +970,10 @@ function showProgress() {
     document.getElementById('btn-generate').disabled = true;
     document.getElementById('progress-bar').style.width = '0%';
     document.getElementById('progress-bar').textContent = '0%';
+    document.getElementById('progress-bar').classList.add('progress-bar-animated');
+    // Stop is enabled once the server has answered with the job id (#645).
+    currentJobId = null;
+    setStopButton('Stop', true);
     document.getElementById('progress-step').textContent = 'Starting...';
     document.getElementById('progress-steps').innerHTML = '';
     clearConsoleLog();

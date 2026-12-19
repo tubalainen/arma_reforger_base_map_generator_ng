@@ -72,6 +72,19 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
         return "ip:unknown"
 
+    def refund_generate(self, request: Request) -> bool:
+        """
+        Give back the newest /api/generate slot of this request's bucket (#645).
+
+        Called once per stopped job, so a generation the user stopped does not
+        count against the hourly limit. Returns False if the bucket was empty.
+        """
+        counts = self.generate_counts.get(self._get_rate_limit_key(request))
+        if not counts:
+            return False
+        counts.pop()
+        return True
+
     def _clean_old_requests(
         self, timestamps: list[datetime], window: timedelta
     ) -> list[datetime]:
@@ -130,6 +143,9 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
         key = self._get_rate_limit_key(request)
         now = datetime.utcnow()
+
+        # Lets an endpoint hand a generate slot back (refund_generate, #645).
+        request.state.rate_limiter = self
 
         # Clean old timestamps and check general rate limit
         self.request_counts[key] = self._clean_old_requests(

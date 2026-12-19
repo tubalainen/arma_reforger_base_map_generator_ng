@@ -750,6 +750,33 @@ async def list_job_files(request: Request, job_id: str):
     return {"files": files}
 
 
+@app.post("/api/job/{job_id}/cancel")
+async def cancel_job(request: Request, job_id: str):
+    """
+    Stop a running generation (#645). Owner only (session cookie).
+
+    Sets a flag and returns at once; the pipeline stops at its next step
+    boundary, removes the job's files and ends as "cancelled". The caller
+    keeps polling /status until then. Idempotent, and a no-op on a job that
+    has already ended: the answer is then just the job's current status.
+    """
+    from services.map_generator import request_cancel
+
+    job = get_session_job(request, job_id)
+
+    if request_cancel(job):
+        # A stopped generation does not count against the hourly limit.
+        limiter = getattr(request.state, "rate_limiter", None)
+        if limiter is not None:
+            limiter.refund_generate(request)
+
+    return {
+        "job_id": job.job_id,
+        "status": job.status,
+        "cancel_requested": job.cancel_requested,
+    }
+
+
 @app.delete("/api/job/{job_id}")
 async def delete_job(request: Request, job_id: str):
     """Clean up job output files."""
