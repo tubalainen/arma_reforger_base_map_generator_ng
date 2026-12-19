@@ -88,6 +88,45 @@ GOLF_SURFACES: dict[str, str] = {
 # outline is not a keep-clear site.
 GOLF_COURSE_TYPE = "golf_course"
 
+# #630: the colour a course gets in the terrain's colour map. The lawn of a
+# course is Grass_01, the lawn of every garden, and the base game draws it
+# with the base grass's ground texture, in practically the base grass's
+# colour ((59, 65, 40) against (57, 65, 39), config.enfusion
+# SURFACE_COLOUR_SRGB): from the air a course had no edge. A surface has one
+# colour, so a course's own colour is painted over the colour map where the
+# course is (services.colour_overlay), on the lawn and the sand it already
+# has: no new surface, no new layer in any block.
+#
+# The hue is measured, the strength is chosen. On Lantmäteriet's orthophoto
+# of Lanna Lodge (SE_59N_15E, 2026-12-19) mown turf has the green of the
+# ordinary grass round the course but less red and blue: fairway 0.89, 1.00,
+# 0.90 of the grass (R, G, B), green 0.89, 1.07, 0.90; the bunker is 1.9
+# times as bright and almost neutral. Carried over as measured, a fairway
+# would be (51, 65, 35): the colour map's own variation takes the grass's
+# green up to 75, and the course would still have no edge. So the shift away
+# from red and blue is made twice as strong and the turf's green a third
+# brighter (a green a half), which clears that variation. Both stay inside
+# the range the base game's own colour maps use (their brightest surface is
+# the standing crop, 108, 97, 69). The rough has no entry: it keeps the
+# colour of its tall grass.
+GOLF_COLOUR_SRGB: dict[str, tuple[int, int, int]] = {
+    "golf_fairway": (50, 86, 34),
+    "golf_tee": (50, 86, 34),
+    "golf_course": (50, 86, 34),        # the unmapped rest of the outline (#606)
+    "golf_green": (56, 98, 38),
+    # Sand: BeachGrass_01's own hue (79, 76, 58), 1.6 times as bright. Brighter
+    # than any base-game colour, as a bunker is the brightest ground on the photo.
+    "golf_bunker": (126, 120, 92),
+}
+# Where two parts overlap, the first here wins its colour, as its surface
+# wins the ground (SITE_PAINT_PRIORITY: sand before lawn).
+GOLF_COLOUR_PRIORITY: tuple[str, ...] = (
+    "golf_bunker", "golf_green", "golf_tee", "golf_fairway", "golf_course",
+)
+# Mown turf is even: this share of the colour map's soft variation
+# (services.colour_map.variation) is left on a course.
+GOLF_COLOUR_NOISE_SCALE = 0.3
+
 # ``surface=*`` of a car park, a pitch or a track -> the surface painted.
 # Grass in any form is the lawn; clay is dirt (the base game has no red
 # clay); a running track's tartan and a court's acrylic are asphalt (no

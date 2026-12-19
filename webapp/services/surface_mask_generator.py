@@ -57,7 +57,14 @@ from config.enfusion import (
     SURFACE_IMPORT_ORDER,
 )
 from config.lakes import LAKE_SHORE_BLEND_PX
-from config.sites import GOLF_COURSE_TYPE, SITE_TYPES
+from config.sites import (
+    GOLF_COLOUR_NOISE_SCALE,
+    GOLF_COLOUR_PRIORITY,
+    GOLF_COLOUR_SRGB,
+    GOLF_COURSE_TYPE,
+    GOLF_SURFACES,
+    SITE_TYPES,
+)
 from services.crop_stage import staged
 from services.grass_variety import dry_slope_weight, grass_patch_weight
 from services.river_banks import river_bank_paint
@@ -1697,6 +1704,7 @@ def generate_surface_masks(
     golf_course_binary = _rasterize_polygons(
         _features_of_type(land_use, [GOLF_COURSE_TYPE]), bounds, w, h,
     )
+    golf_ground = np.zeros((h, w), dtype=bool)
     if golf_course_binary.any():
         golf_ground = golf_course_binary & ~(
             site_taken | forest_binary | water_binary | sea_binary | wetland_binary
@@ -2372,6 +2380,42 @@ def generate_surface_masks(
     # =========================================================================
     # Step 8b: The colour map the satellite-map import takes (#448)
     # =========================================================================
+    # #630: a golf course's own colours, over the lawn and the sand it has
+    # (config.sites.GOLF_COLOUR_SRGB). A pitch, a garden's lawn and a beach
+    # are not in it; the weight is the saved mask's, so a block where the
+    # lawn gave way to another surface keeps that surface's colour.
+    colour_overlay = None
+    colour_overlay_info = None
+    try:
+        from services.colour_overlay import build_colour_overlay, write_colour_overlay
+        parts = []
+        for kind in GOLF_COLOUR_PRIORITY:
+            if kind == GOLF_COURSE_TYPE:
+                where, surface = golf_ground, "lawn"
+            else:
+                where = _rasterize_polygons(_features_of_type(land_use, [kind]), bounds, w, h)
+                surface = GOLF_SURFACES[kind]
+            if where.any() and surface in masks:
+                parts.append((where, GOLF_COLOUR_SRGB[kind], mask_arrays[surface]))
+        colour_overlay = build_colour_overlay(parts)
+        if colour_overlay is not None:
+            colour_overlay_info = write_colour_overlay(
+                colour_overlay, output_dir, GOLF_COLOUR_NOISE_SCALE,
+            )
+            covered = np.logical_or.reduce([where for where, _, _ in parts])
+            bare = int((covered & (colour_overlay[..., 3] < 128)).sum())
+            logger.info(
+                f"Golf colours: {colour_overlay_info['painted_px']} px painted; "
+                f"{bare} px of {int(covered.sum())} on the courses keep another "
+                f"surface's colour (a road, a bed, a wood's edge, a full block)"
+            )
+    except Exception as e:
+        colour_overlay = None
+        colour_overlay_info = None
+        logger.error(f"Failed to write the colour overlay: {e}", exc_info=True)
+        if job:
+            job.add_log(f"Could not write colour_overlay.png: {e}", "warning")
+
     colour_map_path = None
     try:
         from services.colour_map import write_colour_map
@@ -2380,6 +2424,8 @@ def generate_surface_masks(
             coverage_stats["recommended_default"],
             output_dir,
             cell_size_m,
+            colour_overlay,
+            GOLF_COLOUR_NOISE_SCALE,
         ))
     except Exception as e:
         logger.error(f"Failed to write the colour map: {e}", exc_info=True)
@@ -2467,6 +2513,8 @@ def generate_surface_masks(
         "surfaces_present": surfaces_present,
         "skipped_surfaces": skipped_surfaces,
         "colour_map": colour_map_path,
+        # #630: the golf courses' own colours over it, or None.
+        "colour_overlay": colour_overlay_info if colour_map_path else None,
         "coverage": coverage_stats,
         "field_margin": field_margin_stats,
         "road_verge": road_verge_stats,

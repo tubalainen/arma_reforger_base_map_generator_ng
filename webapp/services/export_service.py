@@ -166,6 +166,8 @@ def organize_export_structure(output_dir: Path, map_name: str, job=None):
         "colour_map.png",
         # #462: the paved airfield, for the colour map's alpha (importer).
         "paved_mask.png",
+        # #630: the golf courses' own colours over the colour map (importer).
+        "colour_overlay.png",
         # Every mask the generator can write, from the one surface table:
         # a hand-kept list here left #391's new masks outside Sourcefiles/.
         *(f"surface_{name}.png" for name in SURFACE_MATERIAL_MAP),

@@ -184,6 +184,24 @@
         { "type": "null" }
       ]
     },
+    "colour_overlay": {
+      "description": "#630: colours painted over the surfaces' colours in the colour map (supertexture), for places that share a surface with others but not its look (a golf course's lawn). 8-bit RGBA PNG on the surface masks' grid, row 0 north, sRGB, straight alpha. Per texel, a = alpha / 255: colour = surfaces * (1 - a) + rgb * a, and the soft variation factor f becomes 1 + (f - 1) * (1 - a * (1 - noise_scale)). Sourcefiles/colour_map.png already has it. null when no place has a colour of its own; an importer may ignore it.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["file", "dimensions", "noise_scale"],
+          "properties": {
+            "file": { "$ref": "#/$defs/packagePath" },
+            "dimensions": { "$ref": "#/$defs/axisPairInt" },
+            "row_0": { "const": "north" },
+            "format": { "type": "string" },
+            "noise_scale": { "type": "number", "minimum": 0, "maximum": 1 },
+            "meaning": { "type": "string" }
+          }
+        },
+        { "type": "null" }
+      ]
+    },
     "airfield": {
       "description": "Importer #21: the road generators in airfield.layer (runway edge band, edge lines, skid marks), which are not among roads.splines. Workbench builds them with the roads, so an importer that counts built road generators expects roads.spline_count + road_generator_count. Each entry names the SplineShapeEntity the generator sits under. null when airfield.layer carries none.",
       "oneOf": [
