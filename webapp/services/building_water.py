@@ -25,8 +25,12 @@ real boathouses included):
 It runs before the overlap pass and before the heightmap, so a skipped
 building evicts no neighbour and gets no pad, yard, garden or fence. The
 heightmap does not exist yet, so the test is the outline, not "ground below
-the level": the outline is where the water is carved, and it is never less
-than the wet ground inside it.
+the level". A ring is never less than the wet ground inside it. A stream's
+ribbon is a prediction: its water is written as wide as the carved channel
+turns out (7.5 m at the median on SE_59N_15E, 4 to 14 m), along the carved
+line. So the pass also takes a building that stands inside an outline on
+ground above the water: on SE_59N_15E 13 went, 8 of them more than 5 % wet
+as measured on the finished map, a sports hall 4.7 % wet and four sheds dry.
 
 The box is the overlap pass's (``building_overlap.placed_box``): the measured
 prefab box at the written yaw, joined with the base game's fallback box for
