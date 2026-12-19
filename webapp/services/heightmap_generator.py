@@ -2270,10 +2270,11 @@ def _stream_crossings_step(
     return crossings, open_mask
 
 
-def _plan_bridges_step(road_features_wgs84, transformer, job):
+def _plan_bridges_step(road_features_wgs84, transformer, job, water_features_wgs84=None):
     """Where the decks over the bridge ways go (#375,
     ``road_bridges.plan_bridges``). ``([], {})`` on a failure, which is
-    flagged: the bridge roads then dip into what they cross, as before."""
+    flagged: the bridge roads then dip into what they cross, as before.
+    ``water_features_wgs84`` (#625): the pillars keep out of that water."""
     if transformer is None or not road_features_wgs84:
         return [], {}
     try:
@@ -2281,7 +2282,7 @@ def _plan_bridges_step(road_features_wgs84, transformer, job):
         from services.road_processor import classify_road_features
 
         roads = classify_road_features(road_features_wgs84, None, "")
-        plans, stats = plan_bridges(roads, transformer)
+        plans, stats = plan_bridges(roads, transformer, water_features_wgs84)
     except Exception:  # noqa: BLE001 - a failed step must not fail the job
         logger.warning("Planning the bridge decks failed", exc_info=True)
         from services.degraded_run import mark as _mark_degraded
@@ -3099,7 +3100,8 @@ def generate_heightmap(
     bridges: list = []
     bridge_plan_stats: dict = {}
     if bed_roads:
-        bridges, bridge_plan_stats = _plan_bridges_step(road_features_wgs84, transformer, job)
+        bridges, bridge_plan_stats = _plan_bridges_step(
+            road_features_wgs84, transformer, job, water_features_wgs84)
     if bed_roads or bed_rails:
         open_mask = None
         if bed_roads or bed_rails:

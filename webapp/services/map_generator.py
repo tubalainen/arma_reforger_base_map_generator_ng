@@ -1117,6 +1117,17 @@ async def _add_river_area_centrelines(result: dict, bbox: dict, output_dir: Path
         )
     except Exception:  # noqa: BLE001
         logger.warning("River area centre lines failed; areas keep no line", exc_info=True)
+    # #623: a river area split where a bridge crosses it: the lines through
+    # its two pieces are joined under the bridge, so the water runs under it.
+    gaps = {"joined": 0}
+    try:
+        from services.river_area_bridge_gaps import join_area_gaps_under_bridges
+
+        gaps = await asyncio.to_thread(
+            join_area_gaps_under_bridges, water, result.get("roads"), box_deg,
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("Joining river areas under bridges failed; pieces kept apart", exc_info=True)
     # #626: a tributary that ends at a river area's outline is carried on
     # to the line through the area (drawn above or mapped), as OSM joins them.
     joins = {"joined": 0}
@@ -1126,8 +1137,13 @@ async def _add_river_area_centrelines(result: dict, bbox: dict, output_dir: Path
         )
     except Exception:  # noqa: BLE001
         logger.warning("Joining tributaries to river areas failed", exc_info=True)
-    if not stats["added"] and not joins["joined"]:
+    if not stats["added"] and not joins["joined"] and not gaps["joined"]:
         return
+    if job is not None and gaps["joined"]:
+        job.add_log(
+            f"Rivers: {gaps['joined']} river area(s) split at a bridge joined by a line under it "
+            f"(gaps up to {gaps['max_gap_m']:g} m)"
+        )
     if job is not None and stats["added"]:
         job.add_log(
             f"Rivers: {stats['added']} river area(s) with no line through them "
@@ -1743,8 +1759,14 @@ def step_generate_surface_masks(
     river_stretches=None,
     dam_crest=None,
     dam_reshaped=None,
+    road_bridges=None,
 ) -> dict:
     """Step 5: Generate surface masks using the elevation array from step 4.
+
+    ``road_bridges`` (#631, the heightmap step's ``_road_bridges``): the
+    bridge decks. The ground close under one is painted as bare gravel, and
+    a bridge way that got no deck is painted as the road it is. ``None``:
+    the decks are not known and every bridge way is left unpainted.
 
     ``dam_crest`` / ``dam_reshaped`` (#605, the shape of ``elevation_array``):
     the dams' tops, painted gravel, and their embankments, which are land
@@ -1797,6 +1819,20 @@ def step_generate_surface_masks(
     else:
         bounds = (bbox["west"], bbox["south"], bbox["east"], bbox["north"])
 
+    deck_bare_mask = None
+    deck_way_ids = None
+    if road_bridges is not None:
+        try:
+            from services.road_bridges import bare_ground_under_decks, decked_way_ids
+
+            deck_way_ids = decked_way_ids(road_bridges)
+            size = getattr(transformer, "terrain_size_m", None)
+            if road_bridges and size and elevation_array is not None:
+                deck_bare_mask = bare_ground_under_decks(road_bridges, elevation_array, size)
+        except Exception:  # noqa: BLE001 - a failed step must not fail the job
+            logger.warning("Could not find the ground under the bridge decks", exc_info=True)
+            deck_bare_mask = None
+
     return generate_surface_masks(
         elevation=elevation_array,
         osm_data=osm_data,
@@ -1812,6 +1848,8 @@ def step_generate_surface_masks(
         field_ditch_mask=field_ditch_mask,
         dam_crest=dam_crest,
         dam_reshaped=dam_reshaped,
+        deck_bare_mask=deck_bare_mask,
+        deck_way_ids=deck_way_ids,
     )
 
 
@@ -3066,6 +3104,7 @@ async def _run_pipeline(job: MapGenerationJob):
             river_stretches=river_stretches,
             dam_crest=heightmap_result.get("_dam_crest"),
             dam_reshaped=heightmap_result.get("_dam_reshaped"),
+            road_bridges=heightmap_result.get("_road_bridges"),
         )
 
         job.progress = 75

@@ -17,7 +17,8 @@ inputs exist:
    spans' places in plan. The OSM bridge plus ``BRIDGE_END_MARGIN_M`` at each
    end is covered by 26 m spans and at most one 13 m one, centred on the
    bridge; the joints are walked along the way, so a curved bridge bends at
-   its joints. A way lying mostly on a deck already planned (a cycleway
+   its joints. Where a joint's pillar would stand in water the spans are
+   laid another way (#625, :func:`_dry_layout`). A way lying mostly on a deck already planned (a cycleway
    beside the road, two OSM ways drawn over one bridge) shares that deck.
 2. :func:`seat_bridges` (inside ``road_bed.build_road_bed``, after the
    junctions are joined): the deck's heights. Each end takes the height of
@@ -33,7 +34,8 @@ inputs exist:
    joints (owner, Q4) are written.
 
 Water is not touched: the bed keeps off water and its banks as it always
-has, and the deck passes over. No stream culvert is laid under a deck
+has, and the deck passes over. The pillars keep out of it where the spans
+allow (#625). No stream culvert is laid under a deck
 (:func:`drop_crossings_under`).
 """
 
@@ -48,6 +50,8 @@ import numpy as np
 
 from config.bridges import (
     BRIDGE_ABUTMENT_M,
+    BRIDGE_BARE_GROUND_EDGE_CELLS,
+    BRIDGE_BARE_GROUND_WITHIN_M,
     BRIDGE_CUT_END_RISE,
     BRIDGE_CUT_REACH_M,
     BRIDGE_CUT_SIDE_SLOPE,
@@ -85,6 +89,11 @@ from config.bridges import (
     BRIDGE_PILLAR_BOTTOM_M,
     BRIDGE_PILLAR_CENTRE_X_M,
     BRIDGE_PILLAR_CLEAR_M,
+    BRIDGE_PILLAR_HALF_LENGTH_M,
+    BRIDGE_PILLAR_WATER_CLEAR_M,
+    BRIDGE_WATER_EDGE_M,
+    BRIDGE_WATER_EXTRA_M,
+    BRIDGE_WATER_SLIDE_STEP_M,
     BRIDGE_PILLAR_HEIGHT_M,
     BRIDGE_PILLAR_MAX_STACK,
     BRIDGE_PILLAR_MIN_DROP_M,
@@ -187,6 +196,11 @@ class BridgePlan:
     # mark_ends_on_water): what an end off the ground is counted as.
     end_roads: tuple = (True, True)
     end_water: tuple = (False, False)
+    # #625: the stretches of the way over water, ``(s0, s1)`` along it from A
+    # (the water as ``water_shapes`` gives it, across the deck's width), and
+    # whether the spans were laid afresh to keep the pillars out of it.
+    wet: list = field(default_factory=list)
+    relaid_for_water: bool = False
 
     @property
     def half_width_m(self) -> float:
@@ -297,7 +311,6 @@ def _layout(line: np.ndarray, length_m: float, wide: bool, keys: Optional[list] 
         turn = max(turn, math.degrees(math.acos(max(-1.0, min(1.0, c)))))
     return keys, joints, joint_s, turn
 
-
 def _project(polyline: np.ndarray, x: float, z: float) -> tuple[float, float]:
     """``(s, distance)`` of the nearest point of ``polyline`` to (x, z)."""
     a = polyline[:-1]
@@ -339,6 +352,261 @@ def _run_projection(plan: BridgePlan, x: float, z: float) -> tuple[float, float]
     """``(s along the way from A, distance from the spans' centre line)``."""
     s_run, dist = _project(plan.joints, x, z)
     return s_run + float(plan.joint_s[0]), dist
+
+
+# --- #625: the pillars and the water ---------------------------------------
+
+# The weights the layouts are compared by. A pillar in the water outweighs
+# everything; among layouts that must keep one (a river wider than a span) it
+# stands as near mid-river as they allow. More deck than the way needs is
+# taken only to get a pillar out of the water, never for the clearance alone
+# (owner, D5: a rule of thumb). Decks side by side keep their joints in step.
+_COST_WET = 1000.0
+_COST_OFF_MIDDLE_PER_M = 5.0
+_COST_NEAR_EDGE_PER_M = 10.0
+_COST_EXTRA_PER_M = 60.0 / 13.0
+_COST_OUT_OF_STEP_PER_M = 2.0
+_COST_SLIDE_PER_M = 0.1
+# The 13 m span moved to the chain's other end, or in between two 26 m spans
+# (a short span in the middle of a long bridge is the odd one out).
+_COST_ORDER_END = 1.0
+_COST_ORDER_BETWEEN = 15.0
+# The wet stretches are read this far beyond the way's ends (a joint of a
+# long overhang lies there).
+_WATER_REACH_M = 40.0
+# How many of the best layouts are walked along the way before the first
+# that the way's bends allow is taken.
+_LAYOUT_TRIES = 12
+
+
+def water_shapes(water_features: Optional[dict], transformer):
+    """The open water the pillars keep out of (#625), as a ``shapely.STRtree``
+    of local (x, z) polygons; ``None`` when there is none. ``water_features``:
+    the map's water as WGS84 GeoJSON, as the heightmap step has it. Every
+    flowing line the carve cuts (not the stretches OSM puts under ground) at
+    its nominal width, every river area and every standing water, each grown
+    by ``BRIDGE_WATER_EDGE_M``."""
+    import shapely
+    from shapely.geometry import shape
+
+    from services.feature_extractor import _estimate_river_width
+    from services.heightmap_generator import (
+        FLOWING_AREA_TYPES, STANDING_WATER_TAGS, _RIVER_WATER_TYPES,
+    )
+    from services.stream_crossings import is_covered
+
+    if not water_features or transformer is None:
+        return None
+
+    def to_local(coords):
+        x, z = transformer.wgs84_to_local_arrays(coords[:, 0], coords[:, 1])
+        return np.column_stack([x, z])
+
+    standing = set(STANDING_WATER_TAGS["water_type"])
+    shapes = []
+    for feature in water_features.get("features") or []:
+        props = feature.get("properties") or {}
+        geom = feature.get("geometry") or {}
+        kind = geom.get("type")
+        water_type = props.get("water_type", "")
+        if kind in ("LineString", "MultiLineString"):
+            if water_type not in _RIVER_WATER_TYPES or is_covered(props):
+                continue
+            grow = _estimate_river_width(water_type) / 2.0 + BRIDGE_WATER_EDGE_M
+        elif kind in ("Polygon", "MultiPolygon"):
+            if not (water_type in FLOWING_AREA_TYPES or water_type in standing
+                    or props.get("natural") in STANDING_WATER_TAGS["natural"]):
+                continue
+            grow = BRIDGE_WATER_EDGE_M
+        else:
+            continue
+        try:
+            local = shapely.transform(shape(geom), to_local)
+            if kind.endswith("Polygon") and not local.is_valid:
+                local = local.buffer(0)
+            grown = local.buffer(grow)
+        except Exception:  # noqa: BLE001 - one broken shape is not the map's water
+            continue
+        if not grown.is_empty:
+            shapes.append(grown)
+    return shapely.STRtree(shapes) if shapes else None
+
+
+def _wet_stretches(line: np.ndarray, half_width_m: float, water) -> list[tuple[float, float]]:
+    """Where the way lies over water: ``(s0, s1)`` along it from A, for
+    every piece of ``water`` under a strip ``half_width_m`` to each side of
+    the way (the pillar is as wide as the deck), read ``_WATER_REACH_M``
+    beyond each end, overlapping pieces as one."""
+    import shapely
+    from shapely.geometry import LineString
+
+    if water is None:
+        return []
+    path = LineString(np.vstack([
+        line[0] - _tangent(line, True) * _WATER_REACH_M, line,
+        line[-1] + _tangent(line, False) * _WATER_REACH_M,
+    ]))
+    strip = path.buffer(half_width_m, cap_style=2)
+    found = []
+    for i in water.query(strip, predicate="intersects"):
+        part = water.geometries[int(i)].intersection(strip)
+        for piece in getattr(part, "geoms", [part]):
+            if piece.is_empty or piece.geom_type != "Polygon":
+                continue
+            s = shapely.line_locate_point(path, shapely.points(np.asarray(piece.exterior.coords)))
+            found.append((float(s.min()) - _WATER_REACH_M, float(s.max()) - _WATER_REACH_M))
+    found.sort()
+    merged: list[tuple[float, float]] = []
+    for s0, s1 in found:
+        if merged and s0 <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], s1))
+        else:
+            merged.append((s0, s1))
+    return merged
+
+
+def _pillar_in_water(s: float, wet: list) -> bool:
+    """Whether the pillar under a joint at ``s`` meets a wet stretch."""
+    return any(s0 - BRIDGE_PILLAR_HALF_LENGTH_M < s < s1 + BRIDGE_PILLAR_HALF_LENGTH_M
+               for s0, s1 in wet)
+
+
+def _water_cost(interior: np.ndarray, wet: list, in_step: tuple = ()) -> tuple[float, int]:
+    """What a layout's interior joints (``s`` along the way) cost against
+    the water, and how many of their pillars stand in it. ``in_step``: the
+    joints of the deck beside this one, on this way's ``s``."""
+    cost, in_water = 0.0, 0
+    for s in interior:
+        for s0, s1 in wet:
+            gap = max(s0 - s, s - s1)        # from the water's edge out to the joint
+            if gap < BRIDGE_PILLAR_HALF_LENGTH_M:
+                in_water += 1
+                cost += _COST_WET + _COST_OFF_MIDDLE_PER_M * abs(s - (s0 + s1) / 2.0)
+                break
+            near = BRIDGE_PILLAR_HALF_LENGTH_M + BRIDGE_PILLAR_WATER_CLEAR_M - gap
+            if near > 0.0:
+                cost += _COST_NEAR_EDGE_PER_M * near
+        if len(in_step):
+            cost += _COST_OUT_OF_STEP_PER_M * float(np.min(np.abs(np.asarray(in_step) - s)))
+    return cost, in_water
+
+
+def _keys_for(total_m: float, wide: bool) -> list[str]:
+    return _span_keys(total_m - 1e-6, wide)
+
+
+def _orders(keys: list) -> list[list]:
+    """The orders the spans can lie in: the one 13 m span at each place,
+    the order given first."""
+    out = [list(keys)]
+    if "narrow_13" in keys and len(keys) > 1:
+        rest = [k for k in keys if k != "narrow_13"]
+        for at in range(len(keys) - 1, -1, -1):
+            order = rest[:at] + ["narrow_13"] + rest[at:]
+            if order not in out:
+                out.append(order)
+    return out
+
+
+def _interior(keys: list, over: float) -> np.ndarray:
+    """The interior joints' ``s`` on a straight way."""
+    return np.cumsum([_DECKS[k].length_m for k in keys])[:-1] - over
+
+
+def _dry_layouts(length_m: float, wide: bool, wet: list, keys: list,
+                 over: Optional[float] = None, in_step: tuple = ()) -> list[tuple]:
+    """The layouts of a deck that cost less against the water than
+    ``keys`` laid as today (centred, or ``over`` before A), best first:
+    ``(cost, pillars in water, keys, over)``. Empty when today's layout has
+    no pillar in the water (it is then kept as it is, the clearance being a
+    rule of thumb), or when nothing is better.
+
+    Tried: the 13 m span at each place (Narrow only); the chain slid along
+    the way, ``BRIDGE_WATER_SLIDE_STEP_M`` at a time, never less than
+    ``BRIDGE_END_MARGIN_M`` over an end; then up to ``BRIDGE_WATER_EXTRA_M``
+    more deck. With ``over`` given (a deck held at one end only, whose other
+    end stops at the way's node) only the order is tried."""
+    total = sum(_DECKS[k].length_m for k in keys)
+    fixed = over is not None
+    start = over if fixed else (total - length_m) / 2.0
+    today, today_wet = _water_cost(_interior(keys, start), wet, in_step)
+    if not today_wet:
+        return []
+    found = []
+    step = 26.0 if wide else 13.0
+    extras = [0.0] if fixed else [step * k for k in range(int(BRIDGE_WATER_EXTRA_M // step) + 1)]
+    for extra in extras:
+        chain = list(keys) if not extra else _keys_for(total + extra, wide)
+        chain_total = sum(_DECKS[k].length_m for k in chain)
+        centred = over if fixed else (chain_total - length_m) / 2.0
+        slack = 0.0 if fixed else centred - BRIDGE_END_MARGIN_M
+        slides = [0.0]
+        n = int(max(slack, 0.0) // BRIDGE_WATER_SLIDE_STEP_M)
+        for k in range(1, n + 1):
+            slides += [k * BRIDGE_WATER_SLIDE_STEP_M, -k * BRIDGE_WATER_SLIDE_STEP_M]
+        for index, order in enumerate(_orders(chain)):
+            moved = 0.0 if not index else (
+                _COST_ORDER_END if "narrow_13" in (order[0], order[-1]) else _COST_ORDER_BETWEEN)
+            for slide in slides:
+                cost, in_water = _water_cost(_interior(order, centred + slide), wet, in_step)
+                cost += _COST_EXTRA_PER_M * extra + _COST_SLIDE_PER_M * abs(slide) + moved
+                if cost < today - 1e-9:
+                    found.append((cost, in_water, order, centred + slide))
+    found.sort(key=lambda c: c[0])
+    return found
+
+
+def _lay_spans(line: np.ndarray, length_m: float, wide: bool, wet: list,
+               in_step: tuple = (), keys: Optional[list] = None, over: Optional[float] = None):
+    """``_layout`` with the pillars kept out of the water (#625): today's
+    layout where none of its pillars meets ``wet``, else the best of
+    ``_dry_layouts`` that the way's bends allow. Returns ``(keys, joints,
+    joint_s, turn, relaid)``."""
+    base = _layout(line, length_m, wide, keys, over)
+    if not wet:
+        return (*base, False)
+    for _cost, _n, order, start in _dry_layouts(
+            length_m, wide, wet, base[0], over, in_step)[:_LAYOUT_TRIES]:
+        laid = _layout(line, length_m, wide, order, start)
+        if laid[3] <= max(BRIDGE_MAX_JOINT_TURN_DEG, base[3]):
+            return (*laid, True)
+    return (*base, False)
+
+
+def _joints_beside(plans: list[BridgePlan], line: np.ndarray, length_m: float) -> tuple:
+    """The interior joints of a deck already planned that lies beside this
+    way (the other carriageway: parallel within
+    ``BRIDGE_TWIN_MAX_ANGLE_DEG``, within ``BRIDGE_PAIR_MAX_GAP_M``, of
+    comparable length), as ``s`` along this way: its pillars are kept in step
+    with them. Empty when there is none."""
+    from shapely.geometry import LineString
+
+    way = LineString(line)
+    d = line[-1] - line[0]
+    for plan in plans:
+        if len(plan.joints) < 3:
+            continue
+        if min(length_m, plan.length_m) < BRIDGE_PAIR_MIN_LENGTH_SHARE * max(length_m, plan.length_m):
+            continue
+        dp = plan.line[-1] - plan.line[0]
+        cos = abs(float(d @ dp)) / max(1e-9, float(np.hypot(*d) * np.hypot(*dp)))
+        if cos < math.cos(math.radians(BRIDGE_TWIN_MAX_ANGLE_DEG)):
+            continue
+        if way.distance(LineString(plan.line)) > BRIDGE_PAIR_MAX_GAP_M:
+            continue
+        mid = (plan.line[0] + plan.line[-1]) / 2.0
+        s_mid, _ = _project(line, float(mid[0]), float(mid[1]))
+        if not (0.0 < s_mid < length_m):
+            continue
+        # On the way's own line, run on straight past its ends (a joint of
+        # the other deck may lie beside this one's overhang).
+        ta, tb = _tangent(line, True), _tangent(line, False)
+        path = np.vstack([line[0] - ta * _WATER_REACH_M, line, line[-1] + tb * _WATER_REACH_M])
+        return tuple(
+            _project(path, float(x), float(z))[0] - _WATER_REACH_M
+            for x, z in (plan.joints - plan.offset)[1:-1]
+        )
+    return ()
 
 
 def _ends_met(features: list, transformer) -> dict[int, tuple[bool, bool]]:
@@ -393,16 +661,26 @@ def _ends_met(features: list, transformer) -> dict[int, tuple[bool, bool]]:
     return out
 
 
-def plan_bridges(road_features: Optional[dict], transformer) -> tuple[list[BridgePlan], dict]:
-    """Where the decks go, in plan (step 1). Returns ``(plans, stats)``."""
+def plan_bridges(road_features: Optional[dict], transformer,
+                 water_features: Optional[dict] = None) -> tuple[list[BridgePlan], dict]:
+    """Where the decks go, in plan (step 1). Returns ``(plans, stats)``.
+
+    ``water_features`` (#625): the map's water, WGS84 GeoJSON. With it the
+    spans are laid so that no pillar stands in water where they can avoid it
+    (:func:`_lay_spans`); without it every deck is laid as before."""
     from services.road_processor import feature_built_width_m
     from services.road_topology import road_rank
 
     stats = {"ways": 0, "decks": 0, "shared": 0, "off_terrain": 0, "too_curved": 0, "spans": 0,
-             "unconnected": 0, "footpaths": 0}
+             "unconnected": 0, "footpaths": 0, "over_water": 0, "relaid_for_water": 0}
     size = getattr(transformer, "terrain_size_m", None)
     if not size or not road_features:
         return [], stats
+    try:
+        water = water_shapes(water_features, transformer)
+    except Exception:  # noqa: BLE001 - the decks are laid all the same, as before #625
+        logger.warning("Reading the water under the bridges failed", exc_info=True)
+        water = None
     width_m, depth_m = size
     features = road_features.get("features") or []
     ends_met = _ends_met(features, transformer)
@@ -466,7 +744,11 @@ def plan_bridges(road_features: Optional[dict], transformer) -> tuple[list[Bridg
             stats["footpaths"] += 1
             continue
         wide = built >= BRIDGE_WIDE_MIN_BUILT_M
-        keys, joints, joint_s, turn = _layout(line, length, wide)
+        half_width = _DECKS["wide_26" if wide else "narrow_26"].half_width_m
+        wet = _wet_stretches(line, half_width, water)
+        keys, joints, joint_s, turn, relaid = _lay_spans(
+            line, length, wide, wet,
+            _joints_beside(plans, line, length) if wet else ())
         if turn > BRIDGE_MAX_JOINT_TURN_DEG:
             # Straight spans cannot follow a bend this tight: the chain
             # would gape at its joints. Left as the ground is.
@@ -477,8 +759,10 @@ def plan_bridges(road_features: Optional[dict], transformer) -> tuple[list[Bridg
             highway=props.get("highway") or "",
             built_width_m=built, wide=wide, node_a=node_a, node_b=node_b,
             line=line, length_m=length, spans=keys, joints=joints, joint_s=joint_s,
-            max_joint_deg=turn,
+            max_joint_deg=turn, wet=wet, relaid_for_water=relaid,
         ))
+        stats["over_water"] += int(bool(wet))
+        stats["relaid_for_water"] += int(relaid)
     stats["twins_parted"] = _part_twins(plans)
     stats["decks"] = len(plans)
     stats["spans"] = sum(len(p.spans) for p in plans)
@@ -1034,8 +1318,10 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
             # way overhangs the other, onto its approach.
             total = sum(_DECKS[k].length_m for k in plan.spans)
             over = total - plan.length_m if held_a else 0.0
-            plan.spans, plan.joints, plan.joint_s, plan.max_joint_deg = _layout(
-                plan.line, plan.length_m, plan.wide, plan.spans, over)
+            # #625: the spans in the order that keeps the pillars out of the
+            # water with the overhang where it has to be.
+            plan.spans, plan.joints, plan.joint_s, plan.max_joint_deg, _ = _lay_spans(
+                plan.line, plan.length_m, plan.wide, plan.wet, keys=plan.spans, over=over)
             plan.joints = plan.joints + plan.offset
         plan.height_a, plan.height_b = heights[0][0], heights[1][0]
         plan.seated_a, plan.seated_b = bool(heights[0][2]), bool(heights[1][2])
@@ -1202,7 +1488,7 @@ def _slope_and_pair_stats(plans: list[BridgePlan]) -> dict:
     }
 
 
-def _deck_cells(plans: list[BridgePlan], shape, size, reach_m: float):
+def _deck_cells(plans: list[BridgePlan], shape, size, reach_m: float, widen_cells: float = 1.5):
     """Per span of every seated deck, the raster window round it: yields
     ``(plan, window, s, d, past)``, with ``window`` the ``(rows, cols)``
     slices; per cell in it ``s``, the way's length coordinate of its
@@ -1210,7 +1496,8 @@ def _deck_cells(plans: list[BridgePlan], shape, size, reach_m: float):
     footprint (``<= 0`` inside), the deck 1.5 cells wider than it is, the
     diagonal of the cells a point on its edge is read from; and ``past``,
     how far it lies on beyond the deck's own end, along the road, less
-    the 1.5 cells."""
+    the 1.5 cells. ``widen_cells``: that widening, for a caller that wants
+    another (#631)."""
     import shapely
     from shapely.geometry import LineString
 
@@ -1232,7 +1519,7 @@ def _deck_cells(plans: list[BridgePlan], shape, size, reach_m: float):
             pre = cell if k > 0 else 0.0
             post = cell if k < last else 0.0
             span = LineString([a - u * pre, b + u * post])
-            foot = span.buffer(plan.half_width_m + 1.5 * cell, cap_style=2)
+            foot = span.buffer(plan.half_width_m + widen_cells * cell, cap_style=2)
             x0, z0, x1, z1 = foot.buffer(reach_m).bounds if reach_m > 0 else foot.bounds
             c0 = max(int(math.floor(x0 / width_m * (cols - 1))), 0)
             c1 = min(int(math.ceil(x1 / width_m * (cols - 1))), cols - 1)
@@ -1254,7 +1541,7 @@ def _deck_cells(plans: list[BridgePlan], shape, size, reach_m: float):
                 past = np.maximum(past, along - length)
             # From 1.5 cells on: the ground the deck's end is read from is
             # cut as beside it.
-            past = np.maximum(past - 1.5 * cell, 0.0)
+            past = np.maximum(past - widen_cells * cell, 0.0)
             yield plan, (slice(r0, r1 + 1), slice(c0, c1 + 1)), s, d, past
 
 
@@ -1266,6 +1553,36 @@ def deck_footprints(plans: list[BridgePlan], shape, size) -> np.ndarray:
     for _plan, window, _s, d, _past in _deck_cells(plans, shape, size, 0.0):
         mask[window] |= d <= 0.0
     return mask
+
+
+def bare_ground_under_decks(plans: list[BridgePlan], ground, size) -> np.ndarray:
+    """#631: the cells of ``ground`` (the built terrain, on the decks' own
+    datum) that lie under a seated deck, out to
+    ``BRIDGE_BARE_GROUND_EDGE_CELLS`` beyond its edge, and no more than
+    ``BRIDGE_BARE_GROUND_WITHIN_M`` under its drive surface (or above it).
+    The surface masks paint them as bare gravel: the deck hides nothing
+    that grows under it, and at an end on land its drive surface is 0.1 m
+    over the ground (:func:`cut_under_decks`), so grass rooted there stood
+    up through the asphalt. Ground further down keeps its surface."""
+    ground = np.asarray(ground)
+    mask = np.zeros(ground.shape, dtype=bool)
+    for plan, window, s, d, _past in _deck_cells(plans, ground.shape, size, 0.0,
+                                                 widen_cells=BRIDGE_BARE_GROUND_EDGE_CELLS):
+        gap = plan.deck_y(s) - ground[window]
+        mask[window] |= (d <= 0.0) & (gap <= BRIDGE_BARE_GROUND_WITHIN_M)
+    return mask
+
+
+def decked_way_ids(plans: list[BridgePlan]) -> frozenset:
+    """#631: the OSM ids of the bridge ways that lie on a seated deck, their
+    own or one they share. Any other bridge way is built on the ground."""
+    ids = set()
+    for plan in plans or ():
+        if plan.height_a is None:
+            continue
+        ids.update(plan.osm_ids)
+        ids.update(plan.shared_ids)
+    return frozenset(ids)
 
 
 def mark_ends_on_water(plans: list[BridgePlan], protect_mask, size) -> None:
@@ -1361,7 +1678,10 @@ def _cut_for_what_passes_under(part: np.ndarray, plan: BridgePlan, window, under
     that where it is the elevation model's own ground (``natural``) or an
     abutment: level with the deck's underside under its overhang, where the
     approaches are held on it, and sloping down from the bridge way's ends
-    at 1 in ``BRIDGE_CUT_SIDE_SLOPE``. Without it the approaches' beds, laid over the lesser
+    at 1 in ``BRIDGE_CUT_SIDE_SLOPE``. #638: the level part reaches no
+    further from what passes under than the bridge way's end does on that
+    side; from there out the ground is the abutment (a wall under the deck,
+    as an underpass has). Without it the approaches' beds, laid over the lesser
     road under them up to the deck's height, left it a notch narrower than
     itself. ``part`` is the window's limit, lowered in place on the cells
     under the deck; ``s_way`` the cells' length coordinate on the way."""
@@ -1386,16 +1706,60 @@ def _cut_for_what_passes_under(part: np.ndarray, plan: BridgePlan, window, under
     floor = plan.deck_y(s) - BRIDGE_GROUND_UNDER_DECK_M - inward / BRIDGE_CUT_SIDE_SLOPE
     if natural is not None:
         floor = np.maximum(floor, natural[sub_r, sub_c])
+    # #638: the abutment, where an approach is held on the deck: level with
+    # the deck's underside (and the elevation model's ground where higher).
+    abutment = plan.deck_y(s) - BRIDGE_GROUND_UNDER_DECK_M
+    if natural is not None:
+        abutment = np.maximum(abutment, natural[sub_r, sub_c])
+    px, pz = shapely.get_x(points), shapely.get_y(points)
     for u in roads:
         line = LineString(u["line"])
         dist = shapely.distance(line, points)
         along = shapely.line_locate_point(line, points)
         height = np.interp(along, u["line_s"], u["profile"])
-        level = u["half_m"] + ROAD_BED_MARGIN_M
+        level = np.full(len(dist), u["half_m"] + ROAD_BED_MARGIN_M)
+        # #638: what passes under is cleared no further out than the bridge
+        # way's own end on that side, measured from its line: the opening's
+        # wall stands where the bridge ends, parallel to what passes under.
+        # A path crossing at 45 degrees under a 9 m bridge (E18 at Lanna)
+        # had its 3.75 m strip reach past the way's ends, 2.9-4.7 m from its
+        # line, and the approaches' last metres lay in the trench. Never
+        # narrower than the road that is built there.
+        reach = _reach_to_way_ends(plan, line, px, pz)
+        if reach is not None:
+            level = np.minimum(level, np.maximum(reach, u["half_m"]))
         bank = dist > level
         cap = height + np.maximum(dist - level, 0.0) / BRIDGE_CUT_SIDE_SLOPE
         cap[bank] = np.maximum(cap[bank], floor[bank])
+        if reach is not None:
+            beyond = bank & (dist >= reach)
+            cap[beyond] = np.maximum(cap[beyond], abutment[beyond])
         part[sub_r, sub_c] = np.minimum(part[sub_r, sub_c], cap.astype(np.float32))
+
+
+def _reach_to_way_ends(plan: BridgePlan, line, px: np.ndarray, pz: np.ndarray) -> Optional[np.ndarray]:
+    """Per point, how far from ``line`` (what passes under ``plan``) the
+    bridge way's end on the point's side of it lies. ``None`` where the
+    line does not pass between the way's two ends."""
+    from shapely.geometry import Point
+
+    a, b = plan.line[0], plan.line[-1]
+    mid = line.project(Point(*((a + b) / 2.0)))
+    p0 = line.interpolate(max(mid - 1.0, 0.0))
+    p1 = line.interpolate(min(mid + 1.0, line.length))
+    tx, tz = p1.x - p0.x, p1.y - p0.y
+    if math.hypot(tx, tz) < 1e-6:
+        return None
+
+    def side(x, z):
+        return tx * (z - p0.y) - tz * (x - p0.x)
+
+    side_a, side_b = side(float(a[0]), float(a[1])), side(float(b[0]), float(b[1]))
+    if side_a * side_b >= 0.0:
+        return None
+    reach_a = line.distance(Point(*a))
+    reach_b = line.distance(Point(*b))
+    return np.where(side(px, pz) * side_a >= 0.0, reach_a, reach_b)
 
 
 def _layer_meeting_decks(plans: list[BridgePlan]) -> int:
@@ -1527,6 +1891,50 @@ def _deck_at(plans: list[BridgePlan], x: float, z: float, y: Optional[float], ow
     return None, None
 
 
+def _approached_ends(plans: list[BridgePlan], points: list[dict],
+                     own: Optional[BridgePlan]) -> list[tuple[BridgePlan, str]]:
+    """#638: the deck ends this spline arrives at, ``(plan, "a" | "b")``: an
+    end of the spline lies on the bridge way's end node (within
+    ``_JUNCTION_M``). Such a road is that deck's approach whatever height
+    the ground gave its points: under a short bridge the strip cleared for
+    the path below reaches the way's end, and at a river the bank does, so
+    the approach's last point read 2-6 m under the deck and was taken for a
+    road passing under it (SE_59N_15E: 10 splines dived under their deck's
+    end)."""
+    out = []
+    for plan in plans:
+        if plan is own or plan.height_a is None:
+            continue
+        for side, node in (("a", plan.line[0]), ("b", plan.line[-1])):
+            if any(math.hypot(p["x"] - float(node[0]), p["z"] - float(node[1])) <= _JUNCTION_M
+                   for p in (points[0], points[-1])):
+                out.append((plan, side))
+    return out
+
+
+def _on_overhang(approached: list[tuple[BridgePlan, str]], x: float, z: float):
+    """The deck whose overhang (x, z) lies under, among the ends the spline
+    arrives at, and the drive surface there: from the deck's end to the
+    bridge way's node, the stretch :func:`seat_bridges` holds an approach
+    on."""
+    for plan, side in approached:
+        s, dist = _run_projection(plan, x, z)
+        if dist > plan.half_width_m:
+            continue
+        # Not on past the deck's own end (the projection stops there).
+        k = 0 if side == "a" else len(plan.joints) - 2
+        end = plan.joints[0] if side == "a" else plan.joints[-1]
+        along = plan.joints[k + 1] - plan.joints[k]
+        ahead = (x - float(end[0])) * float(along[0]) + (z - float(end[1])) * float(along[1])
+        if side == "a":
+            on = ahead >= 0.0 and s <= _JUNCTION_M
+        else:
+            on = ahead <= 0.0 and s >= plan.length_m - _JUNCTION_M
+        if on:
+            return plan, float(plan.deck_y(s))
+    return None, None
+
+
 def _plans_near(plans: list[BridgePlan], points: list[dict]) -> list[BridgePlan]:
     """The seated plans whose deck could hold a point on the polyline
     through ``points``, in their order: a deck holds (x, z) only within
@@ -1572,9 +1980,12 @@ def hold_on_decks(points: list[dict], plans: list[BridgePlan], own: Optional[Bri
     ``BRIDGE_ROAD_BELOW_DECK_M`` under its drive surface (Q3).
 
     ``own``: the deck of a bridge way's own road, which is held on it
-    whatever the terrain under it says. Any other road is held only where it
+    whatever the terrain under it says. Any other road is held where it
     lies on a deck's level already (an approach, held there by
     :func:`seat_bridges`): a road passing under a bridge is metres below it.
+    #638: a road that ends on the bridge way's end node is its approach by
+    that alone, and is held under that end's overhang whatever the ground
+    there reads (:func:`_approached_ends`).
     Where a spline enters or leaves a deck a point is put on the deck's edge
     and one ``_INSIDE_STEP_M`` inside, so the road goes under the surface at
     the deck's end. Returns ``(points, points held)``."""
@@ -1585,21 +1996,34 @@ def hold_on_decks(points: list[dict], plans: list[BridgePlan], own: Optional[Bri
     # misses the spline's box cannot hold any of them; the order of the rest
     # is kept, so the first match is the same deck as before.
     plans = _plans_near(plans, points)
+    approached = _approached_ends(plans, points, own)
 
     def status(p):
+        """``(plan, surface, by node)``: the last set where the point is on
+        the deck as an approach's (#638), its own height far off the deck."""
         plan, surface = _deck_at(plans, p["x"], p["z"], p["y"], own)
-        return plan, surface
+        if plan is None and approached:
+            plan, surface = _on_overhang(approached, p["x"], p["z"])
+            return plan, surface, plan is not None
+        return plan, surface, False
 
     marks = [status(p) for p in points]
     out: list[dict] = []
     fixed: list[bool] = []     # an edge, inner or held point: never dropped
     held = 0
     for k, p in enumerate(points):
-        plan, surface = marks[k]
+        plan, surface, _by_node = marks[k]
         if k > 0 and (marks[k - 1][0] is None) != (plan is None):
             # Crossing a deck edge between k-1 and k: bisect for it.
             a, b = points[k - 1], p
             inside_b = plan is not None
+            # #638: an approach held by its node may lie metres under the
+            # deck; the edge point is then read towards its held height,
+            # not towards the ground under the overhang.
+            if inside_b and marks[k][2]:
+                b = dict(b, y=surface - BRIDGE_ROAD_BELOW_DECK_M)
+            elif not inside_b and marks[k - 1][2]:
+                a = dict(a, y=marks[k - 1][1] - BRIDGE_ROAD_BELOW_DECK_M)
             lo, hi = 0.0, 1.0
             for _ in range(24):
                 mid = (lo + hi) / 2.0
@@ -1612,7 +2036,7 @@ def hold_on_decks(points: list[dict], plans: list[BridgePlan], own: Optional[Bri
             edge = _lerp(a, b, hi)
             step = _INSIDE_STEP_M / seg
             inner = _lerp(a, b, min(1.0, hi + step) if inside_b else max(0.0, hi - step))
-            inner_plan, inner_surface = status(inner)
+            inner_plan, inner_surface, _ = status(inner)
             extra = [edge]
             if inner_plan is not None and 0.0 < (hi + step if inside_b else hi - step) < 1.0:
                 inner = dict(inner, y=inner_surface - BRIDGE_ROAD_BELOW_DECK_M)
@@ -1764,7 +2188,7 @@ def place_bridges(plans: list[BridgePlan], ground) -> tuple[list[dict], dict]:
     from shapely.geometry import LineString
 
     out: list[dict] = []
-    stats = {"decks": 0, "spans": 0, "pillars": 0, "pillar_joints": 0,
+    stats = {"decks": 0, "spans": 0, "pillars": 0, "pillar_joints": 0, "pillars_in_water": 0,
              "max_end_step_m": 0.0, "ends_off": 0, "ends_off_water": 0, "ends_off_no_road": 0,
              "junction_spans": 0, "railings": 0, "railings_left_out": 0,
              "max_slope_deg": 0.0, "decks_too_steep": 0, "path_decks_over_cap": 0}
@@ -1842,6 +2266,9 @@ def place_bridges(plans: list[BridgePlan], ground) -> tuple[list[dict], dict]:
             if top - g < BRIDGE_PILLAR_MIN_DROP_M:
                 continue
             stats["pillar_joints"] += 1
+            # #625: a pillar that still stands in the water (a river wider
+            # than one span keeps one, about mid-river).
+            stats["pillars_in_water"] += int(_pillar_in_water(s, plan.wet))
             for _ in range(BRIDGE_PILLAR_MAX_STACK):
                 out.append({
                     "path": pillar.path, "guid": pillar.guid, "role": "pillar",
@@ -1872,6 +2299,12 @@ def bridge_summary(plans: list[BridgePlan], plan_stats: dict, seat_stats: dict, 
         "spans": sum(by_kind.values()),
         "spans_by_kind": by_kind,
         "pillars": place_stats.get("pillars", 0),
+        # #625: the decks over water, those whose spans were laid afresh to
+        # keep their pillars out of it, and the joints whose pillar still
+        # stands in it.
+        "decks_over_water": plan_stats.get("over_water", 0),
+        "relaid_for_water": plan_stats.get("relaid_for_water", 0),
+        "pillars_in_water": place_stats.get("pillars_in_water", 0),
         "lifted": seat_stats.get("lifted", 0),
         "max_lift_m": round(float(seat_stats.get("max_lift_m", 0.0)), 2),
         "over_rail": seat_stats.get("over_rail", 0),

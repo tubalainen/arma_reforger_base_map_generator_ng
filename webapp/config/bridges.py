@@ -41,6 +41,14 @@ Owner decision, 2026-12-17 (issue #601, "Ingen bro alls"):
   z-fight).
 * (Q4) Long bridges are chains of 26 m spans with a pillar at every joint,
   stacked down to the ground.
+
+Owner decisions, 2026-12-18 (issue #625, pillars in the water):
+
+* Q4's "a pillar at every joint" stands, but the joints are laid so that no
+  pillar stands in water where the spans can avoid it.
+* A river wider than one span keeps one pillar in it, about mid-river.
+* A pillar stands about 1 m from the water's edge (a rule of thumb, not a
+  limit). No other bridge prefab is used for short spans.
 """
 
 from __future__ import annotations
@@ -171,6 +179,25 @@ BRIDGE_PILLAR_MAX_STACK = 8
 # No pillar where the ground under the joint is within this of the pillar's
 # top: it would be buried whole.
 BRIDGE_PILLAR_MIN_DROP_M = 1.0
+# #625: the pillar's half length along the deck (its box above: 5.683 m),
+# and how far its face is wanted from the water's edge (owner, 2026-12-18:
+# about 1 m, a rule of thumb). A deck is laid afresh only when a pillar's
+# box meets the water; the clearance then picks among the layouts that
+# keep every pillar dry.
+BRIDGE_PILLAR_HALF_LENGTH_M = 2.85
+BRIDGE_PILLAR_WATER_CLEAR_M = 1.0
+# The water as the pillars see it: the mapped water (a waterway's line at
+# its nominal width, a river area, a lake) and this far beyond it. The
+# carve cuts one terrain cell beyond the mapped channel, and the water
+# stands there too: on SE_59N_15E (v1.49.0) the 3 m stream under the deck
+# at (1842, 2096) was wet over 4.5 m, and its one pillar stood in it.
+BRIDGE_WATER_EDGE_M = 2.0
+# The chain of spans is tried this far apart when it is slid along the way
+# (never less than BRIDGE_END_MARGIN_M over an end).
+BRIDGE_WATER_SLIDE_STEP_M = 0.5
+# At most this much more deck than the way needs, to get a pillar out of
+# the water.
+BRIDGE_WATER_EXTRA_M = 26.0
 # No pillar on a road or track that passes under the bridge: kept this far
 # beyond the half width of what passes under, from the pillar's centre.
 BRIDGE_PILLAR_CLEAR_M = 3.5
@@ -241,6 +268,18 @@ BRIDGE_TREE_CLEAR_M = 3.0
 BRIDGE_GROUND_UNDER_DECK_M = 0.1
 BRIDGE_CUT_SIDE_SLOPE = 1.5
 BRIDGE_CUT_REACH_M = 20.0
+# #631: the ground this close under a deck's drive surface is painted as the
+# clutter-free gravel bed (Pebbles_01, as under buildings, #549). The deck
+# is 1.325 m thick (BRIDGE_DECK_DEPTH_M) and the tallest ground clutter
+# stands about 0.7 m (MountainGrass); the rest is slack for the 2 m cells.
+# Measured on SE_59N_15E (v1.49.0): on 21 of 52 spans grass-type ground lay
+# within 1 m under the drive surface, at 0.03-0.17 m at the deck ends on
+# land, and grass stood up through the asphalt. Ground further down (a
+# valley, a road or a stream under the span) keeps its own surface.
+BRIDGE_BARE_GROUND_WITHIN_M = 2.2
+# ... out to this many cells beyond the deck's own edge (the masks' cells
+# do not follow it).
+BRIDGE_BARE_GROUND_EDGE_CELLS = 1.0
 # Past a deck's end the cut's slope rises this much more per metre along the
 # road (m/m): a deck end lower than its approach (an end off the ground)
 # does not get a trench either side of the approach, which is a bed and
@@ -294,3 +333,16 @@ BRIDGE_PAIR_MIN_LENGTH_SHARE = 0.5
 # (``pairs_unlevel``) and told in the job log.
 BRIDGE_PAIR_LEVEL_OK_M = 0.05
 BRIDGE_NOT_A_DECK = frozenset({"no", "boardwalk", "low_water_crossing"})
+
+# #623: a river drawn as an area is often split where a bridge crosses it
+# (SE_59N_15E, T 691 at (2242, 3398): the two pieces 17 m apart, no line
+# through the gap), and no water then runs under the deck. Two pieces of
+# flowing area whose gap is at most BRIDGE_AREA_GAP_MAX_M and is crossed by
+# a mapped bridge way are joined through it: the gap is filled between the
+# pieces' facing parts (each piece's part within the gap plus
+# BRIDGE_AREA_GAP_FACE_M of the other).
+BRIDGE_AREA_GAP_MAX_M = 40.0
+BRIDGE_AREA_GAP_FACE_M = 5.0
+# The bridge must cross the gap near its middle: the shortest line between
+# the pieces passes within this (or half the gap, if more) of the bridge way.
+BRIDGE_AREA_GAP_REACH_M = 15.0

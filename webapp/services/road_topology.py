@@ -212,6 +212,14 @@ def snap_junctions(
 
     A main road is never moved to fit a side road, and an end is not snapped if
     the road is too short to survive it.
+
+    #638: only a *loose* end is moved. An end whose node is a vertex of another
+    way (or again of its own: a loop) is joined in OSM already, and stays where
+    it is: moved, a slip road's diverge node landed on the motorway's next
+    vertex 6.8 m on, its bridge became a stub across the carriageway, and a
+    footway joined to a path was pulled 11 m onto the slip road (SE_59N_15E:
+    26 of 30 snaps moved such an end). The joins are counted before any end
+    moves, so the result does not depend on the order of the ways.
     """
     lines = [
         f for f in (features or [])
@@ -247,10 +255,27 @@ def snap_junctions(
             key = (int(c[0] / cell_lon), int(c[1] / cell_lat))
             grid.setdefault(key, []).append((li, ci))
 
+    # #638: how many times each node is used as a vertex, over every way, as
+    # OSM drew them. An end used once is loose.
+    vertex_use: dict[tuple[float, float], int] = {}
+    for f in lines:
+        for c in f["geometry"]["coordinates"]:
+            key = _node_key(c)
+            vertex_use[key] = vertex_use.get(key, 0) + 1
+    end_keys = [
+        (_node_key(f["geometry"]["coordinates"][0]),
+         _node_key(f["geometry"]["coordinates"][-1]))
+        for f in lines
+    ]
+
     snapped = 0
+    joined = 0
     for li, f in enumerate(lines):
         coords = f["geometry"]["coordinates"]
         for end_idx in (0, -1):
+            if vertex_use.get(end_keys[li][end_idx], 0) > 1:
+                joined += 1
+                continue  # joined in OSM already: not a loose end
             # The vertex the moving end is anchored to. A two-point side road
             # (very common in OSM — a straight stub off a main road) has to be
             # snappable too, so the guard is "don't collapse the segment",
@@ -279,8 +304,9 @@ def snap_junctions(
 
     logger.info(
         f"Road junctions: checked {len(lines) * 2} road end(s) against a "
-        f"{tolerance_m:.0f} m tolerance — snapped {snapped} onto a more "
-        f"important road"
+        f"{tolerance_m:.0f} m tolerance — snapped {snapped} loose end(s) "
+        f"onto a more important road; {joined} end(s) already joined were "
+        f"left where they are"
     )
     return snapped
 

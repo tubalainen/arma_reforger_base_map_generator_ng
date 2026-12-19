@@ -148,6 +148,74 @@ class TestSnapJunctions:
         assert snap_junctions([main, side], tolerance_m=12.0) == 0
 
 
+class TestOnlyLooseEndsAreSnapped:
+    """#638: an end OSM already joins to another way is not a loose end."""
+
+    # 0.0001 deg of longitude is 6.4 m at 55 N; of latitude, 11 m.
+    MOTORWAY = [[13.0, 55.0], [13.0001, 55.0], [13.0002, 55.0], [13.001, 55.0]]
+
+    def _diverge(self):
+        """A slip road leaving a motorway at a node they share, 6.4 m before
+        the motorway's next vertex, as the E18 off-ramp at Lanna."""
+        motorway_in = _way(self.MOTORWAY[:2], highway="motorway", ref="in")
+        motorway_on = _way(self.MOTORWAY[1:], highway="motorway", bridge="yes")
+        link = _way([[13.0001, 55.0], [13.0002, 54.99996], [13.0005, 54.9999]],
+                    highway="motorway_link")
+        return motorway_in, motorway_on, link
+
+    def test_a_slip_road_stays_on_its_diverge_node(self):
+        motorway_in, motorway_on, link = self._diverge()
+        before = [list(c) for c in link["geometry"]["coordinates"]]
+        assert snap_junctions([motorway_in, motorway_on, link], tolerance_m=12.0) == 0
+        assert link["geometry"]["coordinates"] == before
+
+    def test_the_loose_end_of_the_same_road_is_still_snapped(self):
+        """Populated input: the rule leaves the joined end and moves the loose
+        one of the same way, so it is the join that holds the first."""
+        motorway_in, motorway_on, link = self._diverge()
+        primary = _way([[13.0005, 54.9998], [13.0006, 54.9998], [13.0007, 54.9998]],
+                       highway="primary")
+        link["geometry"]["coordinates"][-1] = [13.00061, 54.99985]
+        link["properties"]["highway"] = "secondary"
+        assert snap_junctions([motorway_in, motorway_on, link, primary], tolerance_m=12.0) == 1
+        assert link["geometry"]["coordinates"][0] == [13.0001, 55.0]
+        assert link["geometry"]["coordinates"][-1] == [13.0006, 54.9998]
+
+    def test_a_footway_joined_to_a_path_is_not_pulled_onto_a_road(self):
+        """A T-junction on a way of its own rank: the end looked for a more
+        important road and found one 9 m off."""
+        path = _way([[13.0, 55.0], [13.0005, 55.0], [13.001, 55.0]], highway="path")
+        footway = _way([[13.0005, 55.0], [13.0005, 55.0005]], highway="footway")
+        road = _way([[13.0004, 54.99995], [13.00055, 54.99992], [13.0007, 54.9999]],
+                    highway="tertiary")
+        before = [list(c) for c in footway["geometry"]["coordinates"]]
+        assert snap_junctions([path, footway, road], tolerance_m=12.0) == 0
+        assert footway["geometry"]["coordinates"] == before
+
+    def test_an_end_on_the_middle_of_another_way_is_joined(self):
+        """The other way need not end there: a vertex of it is a join."""
+        through = _way([[13.0, 55.0], [13.0005, 55.0], [13.001, 55.0]], highway="service")
+        side = _way([[13.0005, 55.0], [13.0005, 55.0004]], highway="service")
+        main = _way([[13.0004, 54.99996], [13.0006, 54.99996]], highway="primary")
+        assert snap_junctions([through, side, main], tolerance_m=12.0) == 0
+
+    def test_the_result_does_not_depend_on_the_order_of_the_ways(self):
+        """Before, a footway's end landed on a slip road's node before that
+        node itself was moved."""
+        def run(order):
+            motorway_in, motorway_on, link = self._diverge()
+            stub = _way([[13.00007, 54.99996], [13.00007, 54.9995]], highway="service")
+            ways = [motorway_in, motorway_on, link, stub]
+            snap_junctions([ways[i] for i in order], tolerance_m=12.0)
+            return [w["geometry"]["coordinates"] for w in ways]
+
+        first = run([0, 1, 2, 3])
+        assert run([3, 2, 1, 0]) == first
+        assert run([2, 3, 0, 1]) == first
+        # The stub's loose end did move (the test is not empty).
+        assert first[3][0] != [13.00007, 54.99996]
+
+
 class TestDensify:
     def test_long_segment_gains_intermediate_points(self):
         """Enfusion interpolates straight between control points, so a sparse
