@@ -181,6 +181,8 @@ def organize_export_structure(output_dir: Path, map_name: str, job=None):
         "features.json",
         "metadata.json",
         "national_power.geojson",
+        # #635: the Lantmäteriet paths and tractor roads added to the roads.
+        "lantmateriet_trails.geojson",
     ]
 
     # Also move any osm_*.geojson files to Reference/

@@ -677,6 +677,8 @@ def process_roads(
             # A runway's designator ("08/26"), for its markings (#425). Kept
             # apart from "ref": the entity namer would rename numbered roads.
             "runway_ref": props.get("ref", "") if props.get("aeroway") == "runway" else "",
+            # #635: where the way came from when not OSM (config.lm_trails).
+            "source": props.get("source") or "",
             "highway_type": highway_type,
             "surface": surface,
             "width_m": width,
@@ -858,6 +860,10 @@ def export_roads_geojson(processed_roads: dict) -> dict:
                 "enfusion_prefab": road["enfusion_prefab"],
             },
         }
+        # #635: only a way that is not OSM's says so; an OSM way's
+        # properties are what they were.
+        if road.get("source"):
+            feature["properties"]["source"] = road["source"]
         features.append(feature)
 
     return {
@@ -948,6 +954,8 @@ def export_roads_geojson_local(processed_roads: dict, transformer) -> dict:
                 "coordinate_system": "enfusion_local_metres",
             },
         }
+        if road.get("source"):
+            feature["properties"]["source"] = road["source"]
         features.append(feature)
 
     return {
