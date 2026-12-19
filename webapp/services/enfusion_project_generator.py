@@ -130,6 +130,7 @@ from services.closed_spline import untangle_closed_ring
 from services.entity_naming import EntityNamer, expected_surface, terrain_entity_name
 from services.forest_decor_planting import ForestDecorPlanting
 from services.military_layer import MilitaryLayer
+from services.power_corridor_planting import PowerCorridorPlanting
 from services.shrub_line_planting import ShrubLinePlanting
 from services.spline_spacing import grade_spacing
 from services.spline_cleanup import (
@@ -266,7 +267,8 @@ def _shape_point_block(index: int, position: str, tangent: Optional[tuple[str, s
     lines.append(f"{indent}}}")
     return "\n".join(lines)
 
-class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryLayer):
+class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestDecorPlanting,
+                               MilitaryLayer):
     """
     Generates all Enfusion Workbench project files from map generation metadata.
 
@@ -570,6 +572,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
         self.bale_stats: dict = {}
         # #480: shrub lines along roads, ponds, railways and poles.
         self.plant_shrub_lines: bool = True
+        # #636: bushes and young trees in the power lines' corridors through
+        # forest (with the trees: off when they are).
+        self.dress_power_corridors: bool = True
         self._reset_tree_state()
         # Object pack key -> number of its prefabs written to a layer (#309).
         # Filled by the buildings layer; the project's dependency list is
@@ -691,6 +696,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
         # #480: shrubs per kind of line, and how many were written.
         self.shrub_line_counts: dict = {}
         self._power_corridor_ids: set[int] = set()
+        # #636: the lines' cuts among them (not the stations' ground), and
+        # what was planted in them where they cross forest.
+        self._power_line_cut_ids: set[int] = set()
+        self.power_corridor_stats: dict = {}
         self._culvert_xz: list = []
         self.edge_length_m: float = 0.0
         self.edge_forests: int = 0
@@ -1467,6 +1476,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
             "edge_shrub_count": int(self.edge_shrub_count),
             # #480: shrub lines along roads, ponds, railways and poles.
             "shrub_lines": dict(self.shrub_line_counts),
+            # #636: in the power lines' corridors through forest.
+            "power_corridors": dict(self.power_corridor_stats),
             "edge_length_m": round(float(self.edge_length_m), 1),
             "edge_forests": int(self.edge_forests),
             "forests_failed": int(self.forests_failed),
@@ -2686,6 +2697,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
             self.tree_count = 0
             self.tree_density_factor = 1.0
             self._reset_forest_decor()
+            self.power_corridor_stats = {}
             for forest in pending:
                 if forest.get("record") is not None:
                     forest["record"]["tree_count"] = 0
@@ -2761,6 +2773,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
         # of poles, planted with the extras (never thinned).
         shrub_lines = self._plant_shrub_lines(pending, heights, terrain, clear, water_beds)
         extra_count += len(shrub_lines)
+        # #636: what grows in a power line's corridor where it crosses a
+        # forest, planted with the extras (never thinned).
+        corridors = self._plant_power_corridors(pending, heights, terrain, clear, water_beds)
+        extra_count += len(corridors)
         # #466: gardens round houses, planted with the extras (never
         # thinned) and written after the forests, off their trees.
         gardens = self._plant_gardens(heights, clear, index, water_beds)
@@ -2833,11 +2849,13 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
             raise RuntimeError(f"all {len(pending)} forest(s) failed to plant")
         # #480 before #392's: no line grows in a forest's edge band.
         shrub_line_count = self._write_shrub_lines(shrub_lines, stands)
+        corridor_count = self._write_power_corridors(corridors, stands)
         edge_count = self._write_forest_edges(edges, stands)
         garden_count = self._write_gardens(gardens, stands)
         yard_count = self._write_yard_planting(yards, stands)
         self.tree_count = (total + extra_count - len(edges) + edge_count
                            - len(shrub_lines) + shrub_line_count
+                           - len(corridors) + corridor_count
                            - garden_planned + garden_count - yard_planned + yard_count)
         logger.info(
             f"Planted {total} trees and bushes in {len(planted)} of "
@@ -4619,7 +4637,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
             water_ids = {id(g) for g in self._water_ground} | self._water_layer_ids
             beds = self._terrain_mask(self.water_bed_mask, "Water-bed")
             stones, dropped = drop_on_clear_ground(
-                stones, self._clear_ground, water_ids, keep_off=self._water_beds(),
+                stones, self._stone_clear_ground(land), water_ids, keep_off=self._water_beds(),
                 group_ids=frozenset(self._landmark_stone_ids),
                 bank_keep_off=(GroundMask(beds, self.cell_size)
                                if beds is not None and beds.any() else None),
@@ -5983,6 +6001,11 @@ class EnfusionProjectGenerator(ShrubLinePlanting, ForestDecorPlanting, MilitaryL
                     self._keep_clear(cut)
                 # #480: the shrubs at a pole's foot stand in its corridor.
                 self._power_corridor_ids = {id(cut) for cut in cuts}
+                # #636: a line's cut is dressed where it crosses forest.
+                self._power_line_cut_ids = {
+                    id(cut) for cut, (geom, _) in zip(cuts, result["corridors"])
+                    if geom.geom_type == "LineString"
+                }
                 corridor_area = unary_union(cuts).area
             except Exception:  # noqa: BLE001
                 logger.warning("Could not record the power line corridors", exc_info=True)

@@ -57,6 +57,13 @@ from config.enfusion import (
     SURFACE_IMPORT_ORDER,
 )
 from config.lakes import LAKE_SHORE_BLEND_PX
+from config.power_corridors import (
+    CORRIDOR_HEATH_PATCH_M,
+    CORRIDOR_HEATH_SEED,
+    CORRIDOR_HEATH_SHARE,
+    CORRIDOR_SURFACE_EDGE_M,
+    CORRIDOR_SURFACE_ENABLED,
+)
 from config.sites import GOLF_COURSE_TYPE, SITE_TYPES
 from services.crop_stage import staged
 from services.grass_variety import dry_slope_weight, grass_patch_weight
@@ -985,6 +992,24 @@ def road_verge_keep(verge_zone: np.ndarray) -> np.ndarray:
     the field margin draws it), half on the cell beside it, all beyond. The
     share taken goes to grass, the complement of the masks."""
     return 1.0 - road_paint_mask(verge_zone)
+
+
+def corridor_heath_patches(conifer_corridor: np.ndarray, cell_size_m: float) -> np.ndarray:
+    """Where a power line's corridor through coniferous forest is heather
+    (#636): patches of ``CORRIDOR_HEATH_PATCH_M`` grain covering
+    ``CORRIDOR_HEATH_SHARE`` of ``conifer_corridor`` (a boolean mask). The
+    rest of the corridor is tall grass."""
+    out = np.zeros(conifer_corridor.shape, dtype=bool)
+    rows, cols = np.nonzero(conifer_corridor)
+    if not rows.size or CORRIDOR_HEATH_SHARE <= 0:
+        return out
+    from services.forest_planter import patch_field
+
+    field = patch_field(cols * cell_size_m, rows * cell_size_m, CORRIDOR_HEATH_PATCH_M,
+                        CORRIDOR_HEATH_SEED)
+    pick = field >= np.quantile(field, 1.0 - CORRIDOR_HEATH_SHARE)
+    out[rows[pick], cols[pick]] = True
+    return out
 
 
 def field_margin(
@@ -2003,6 +2028,61 @@ def generate_surface_masks(
         river_bank_float = river_bank_float * bank_room
         meadow_float = np.maximum(meadow_float, river_bank_float)
 
+    # #636: the floor of a power line's corridor through forest. Tall wild
+    # grass (the meadow surface) instead of forest floor, with heather in
+    # patches where the forest is coniferous; only inside the forest
+    # outlines, so open ground under a line keeps what it had. Optional like
+    # the bank's grass: where a block has no room for the surface the forest
+    # floor stays. Before the roads take their footprint, so a road through
+    # the corridor keeps its own ground.
+    power_corridor_stats = {"corridor_m2": 0.0, "meadow_m2": 0.0, "heath_m2": 0.0,
+                            "kept_forest_floor_m2": 0.0}
+    corridor_binary = np.zeros((h, w), dtype=bool)
+    if CORRIDOR_SURFACE_ENABLED:
+        corridor_binary = (
+            _rasterize_polygons(osm_data.get("power_corridors"), bounds, w, h)
+            & forest_binary.astype(bool) & ~water_mask_bool
+        )
+    if corridor_binary.any():
+        corridor_float = soft_edge_mask(
+            corridor_binary,
+            transition_px=max(1, int(round(CORRIDOR_SURFACE_EDGE_M / cell_size_m))),
+        )
+        heather = corridor_heath_patches(corridor_binary & coniferous_binary.astype(bool), cell_size_m)
+        floor = np.clip(forest_float + pine_float, 0.0, 1.0)
+        wants = [corridor_float * ~heather, corridor_float * heather]
+        room = _room_in_blocks([
+            rock_float, forest_float, pine_float, asphalt_float, gravel_float, crop_float,
+            dirt_float, sand_float, water_edge_float, heath_float, fell_float, meadow_float,
+            wetland_float, row_crop_float, lawn_float, np.ones((h, w), dtype=np.float32),
+        ], [(wants[0] * floor, meadow_float), (wants[1] * floor, heath_float)])
+        # A heather patch with no room for heath is tall grass where that
+        # has room. Only the forest floor's own share of a cell is repainted:
+        # a yard, a verge or a clearing that lies inside a forest outline is
+        # not forest floor and stays what it is, and the masks keep their sum.
+        share_meadow = wants[0] * room[0] + wants[1] * ~room[1] * room[0]
+        share_heath = wants[1] * room[1]
+        painted = share_meadow + share_heath
+        to_meadow = share_meadow * floor
+        to_heath = share_heath * floor
+        forest_float *= 1.0 - painted
+        pine_float *= 1.0 - painted
+        meadow_float = np.clip(meadow_float + to_meadow, 0.0, 1.0)
+        heath_float = np.clip(heath_float + to_heath, 0.0, 1.0)
+        cell_m2 = cell_size_m * cell_size_m
+        power_corridor_stats = {
+            "corridor_m2": round(float(corridor_binary.sum()) * cell_m2, 1),
+            "meadow_m2": round(float(to_meadow.sum()) * cell_m2, 1),
+            "heath_m2": round(float(to_heath.sum()) * cell_m2, 1),
+            "kept_forest_floor_m2": round(
+                float(((corridor_float - painted).clip(min=0.0) * floor).sum()) * cell_m2, 1),
+        }
+        logger.info(
+            f"Power-line corridors: {power_corridor_stats['corridor_m2'] / 1e4:.1f} ha through "
+            f"forest, {power_corridor_stats['meadow_m2'] / 1e4:.1f} ha tall grass and "
+            f"{power_corridor_stats['heath_m2'] / 1e4:.1f} ha heather"
+        )
+
     # Roads win their own footprint (#271). Land cover is cleared under a road
     # in proportion to the road's weight there, before the normalisation
     # below. Without this a gravel road through a forest kept pine floor at
@@ -2470,6 +2550,8 @@ def generate_surface_masks(
         "coverage": coverage_stats,
         "field_margin": field_margin_stats,
         "road_verge": road_verge_stats,
+        # #636: the floor painted in the power lines' corridors through forest.
+        "power_corridor": power_corridor_stats,
         # #449: how much of the open grass the dry slopes and patches took.
         "grass_variety": variety,
         # #450: how many fields stand and how many are cut.
