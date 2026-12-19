@@ -10,6 +10,7 @@ form Workbench itself saves:
      {
       RoadGeneratorEntity : "{GUID}PrefabLibrary/…/RG_….et" {
        coords 0.000 0.000 0.000
+       AdjustHeightMap 0
       }
      }
     }
@@ -175,6 +176,7 @@ class TestRoadsLayerSplineOnly:
             ' {\n'
             f'  RoadGeneratorEntity : "{fully_qualified_road_prefab(prefabs[0])}" {{\n'
             '   coords 0.000 0.000 0.000\n'
+            '   AdjustHeightMap 0\n'
             '   {\n'
             '    RoadEntity {\n'
             '     ID "556C655491CDCD64"\n'
@@ -545,3 +547,130 @@ class TestRoadEntityLines:
             len(cid) == 16 and len(names) == (0 if name.startswith("RG_Runway_") else 2)
             for name, (cid, names) in ROAD_ENTITY_CHILD.items()
         )
+
+
+# ---------------------------------------------------------------------------
+# #632: no road generator levels the ground again
+# ---------------------------------------------------------------------------
+
+def _generator_blocks(layer: str) -> dict[str, str]:
+    """Each spline's generator block (from ``RoadGeneratorEntity :`` on), by
+    spline name."""
+    blocks = {}
+    for body in layer.split("SplineShapeEntity ")[1:]:
+        if "RoadGeneratorEntity :" in body:
+            blocks[body.split(" ", 1)[0]] = body.split("RoadGeneratorEntity :", 1)[1]
+    return blocks
+
+
+_ALL_ROAD_KINDS = [
+    "RG_Road_Asphalt_E_01", "RG_Road_Asphalt_E_01_DashedLine",
+    "RG_Road_Asphalt_E_01_Narrow", "RG_Road_Dirt_01", "RG_Road_Dirt_02",
+    "RG_Road_Forest_01", "RG_TrailDirt_01", "RG_TrailGravel_01",
+]
+
+
+def _roads_of_every_kind() -> list[dict]:
+    roads = [_road(i, prefab) for i, prefab in enumerate(_ALL_ROAD_KINDS)]
+    # A narrow asphalt road with its own RoadWidth (#323), as on the map the
+    # setting was tested on.
+    narrow = _road(len(roads), "RG_Road_Asphalt_E_01_Narrow")
+    narrow["built_width_m"] = 5.0
+    return roads + [narrow]
+
+
+class TestNoRoadGeneratorLevelsTheGround:
+    """#632: the heightmap carries every road's bed, and the generator's own
+    flatter moved it again when the road was rebuilt (0.174 m along a main
+    road at a junction, Workbench 2026-12-19). Every road generator is
+    written with AdjustHeightMap 0: roads, tracks and trails alike."""
+
+    def test_every_generator_carries_adjust_height_map_0(self, make_generator):
+        import re
+
+        gen = make_generator(_roads_of_every_kind())
+        layer = gen._generate_roads_layer()
+        blocks = _generator_blocks(layer)
+        # Presence first: a generator under every spline, one with RoadWidth.
+        assert len(blocks) == len(_ALL_ROAD_KINDS) + 1
+        assert layer.count("RoadGeneratorEntity :") == len(blocks)
+        assert sum("RoadWidth" in b for b in blocks.values()) == 1
+        for name, block in blocks.items():
+            # Exactly once, right after the generator's coords and before
+            # RoadWidth and the built road: the form tested (and the order
+            # Workbench saves a generator's properties in).
+            assert block.count("AdjustHeightMap") == 1, name
+            assert re.match(
+                r' "\{[0-9A-F]{16}\}[^"]+\.et" \{\n'
+                r"   coords 0\.000 0\.000 0\.000\n"
+                r"   AdjustHeightMap 0\n"
+                r"(   RoadWidth [0-9.]+\n)?"
+                r"   \{\n"
+                r"    RoadEntity \{\n",
+                block,
+            ), name
+        assert layer.count("AdjustHeightMap 0") == len(blocks)
+        assert gen.roads_flatter_off == len(blocks) and gen.roads_flatter_kept == 0
+        # The manifest says so for every spline.
+        assert len(gen.road_splines) == len(blocks)
+        assert not any(s["adjust_height_map"] for s in gen.road_splines)
+
+    @pytest.mark.parametrize("elevation", [
+        {"road_flatten": False, "road_bed": None},   # the switch off (#324)
+        {"road_flatten": True, "road_bed": None},    # the bed step failed
+    ])
+    def test_a_heightmap_without_the_bed_keeps_the_prefabs_flatter(
+        self, make_generator, elevation,
+    ):
+        """No bed in the heightmap: only Workbench's flatter levels the
+        ground under the roads, so the prefab's AdjustHeightMap 1 stays."""
+        gen = make_generator(_roads_of_every_kind())
+        gen.metadata["elevation"].update(elevation)
+        layer = gen._generate_roads_layer()
+        assert layer.count("RoadGeneratorEntity :") == len(_ALL_ROAD_KINDS) + 1
+        assert "AdjustHeightMap" not in layer
+        assert all(s["adjust_height_map"] for s in gen.road_splines)
+        assert gen.roads_flatter_kept == len(gen.road_splines)
+
+    def test_a_bed_in_the_heightmap_is_said_by_its_stats(self, make_generator):
+        gen = make_generator(_roads_of_every_kind())
+        gen.metadata["elevation"].update({"road_flatten": True, "road_bed": {"roads": 9}})
+        layer = gen._generate_roads_layer()
+        assert layer.count("AdjustHeightMap 0") == layer.count("RoadGeneratorEntity :") > 0
+
+    def test_a_bridge_way_without_a_deck_keeps_the_prefabs_flatter(self, make_generator):
+        """The bed step leaves a bridge way out; without a deck its road lies
+        on ground only Workbench levels."""
+        roads = _roads_of_every_kind()
+        roads[0]["is_bridge"] = True
+        gen = make_generator(roads)
+        layer = gen._generate_roads_layer()
+        blocks = _generator_blocks(layer)
+        assert len(blocks) == len(roads)
+        kept = [name for name, block in blocks.items() if "AdjustHeightMap" not in block]
+        assert len(kept) == 1
+        flags = {s["entity"]: s["adjust_height_map"] for s in gen.road_splines}
+        assert [name for name, on in flags.items() if on] == kept
+
+
+class TestSetupGuideOnTheRoadFlatter:
+    """#632: the guide says the roads carry the setting off, and to switch it
+    on for a road moved by hand."""
+
+    def _phase(self, elevation):
+        from services.setup_guide_generator import SetupGuideGenerator
+
+        metadata = _metadata_for_4km_terrain()
+        metadata["elevation"].update(elevation)
+        gen = SetupGuideGenerator("TestMap", metadata)
+        return gen._road_flatter_line(), gen._road_flatter_paragraph()
+
+    def test_said_on_a_map_with_the_bed(self):
+        line, paragraph = self._phase({"road_bed": {"roads": 3}})
+        assert line == "\n   AdjustHeightMap 0"
+        assert "The road generators carry `AdjustHeightMap 0`" in paragraph
+        assert "switch Adjust Height Map on for that road" in paragraph
+        assert "bridge deck" in paragraph
+
+    def test_not_said_on_a_map_without_the_bed(self):
+        assert self._phase({"road_flatten": False, "road_bed": None}) == ("", "")

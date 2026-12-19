@@ -1388,7 +1388,7 @@ def _attribute_samples(pts: np.ndarray, parts_px: list) -> tuple[np.ndarray, str
 def _carve_flowing_water_step(
     elevation, water_features, bbox, cell_size_m, sea_mask, job, standing_mask=None,
     area_mask=None, profiles_out=None, flat_area_level_out=None, outcome=None,
-    field_mask=None,
+    field_mask=None, stream_gap_mask=None,
 ):
     """Run ``carve_flowing_water``; a failure leaves the streams uncarved and
     flags the run, it never fails the job (and never falls back to levelling
@@ -1410,6 +1410,7 @@ def _carve_flowing_water_step(
         carved, stats = carve_flowing_water(
             elevation, water_features, bbox, cell_size_m, area_mask=area_mask,
             profiles_out=profiles, flat_area_level_out=flat_level, field_mask=field_mask,
+            stream_gap_mask=stream_gap_mask,
         )
         if sea_mask is not None and sea_mask.any():
             # The sea was carved to its own profile already (#215).
@@ -1597,8 +1598,14 @@ def carve_flowing_water(
     profiles_out: list | None = None,
     flat_area_level_out: np.ndarray | None = None,
     field_mask: np.ndarray | None = None,
+    stream_gap_mask: np.ndarray | None = None,
 ) -> tuple[np.ndarray, dict]:
     """Carve every river, stream, canal, ditch and drain along its own profile.
+
+    ``stream_gap_mask`` (#622, bool, the raster's shape): a stream's samples
+    inside it cut nothing, and no stream cuts the ground inside it. A large
+    building on a stream is kept, and the stream is dry under it
+    (``building_water.stream_gap_mask``).
 
     For each line: the ground under it (the lowest pixel within the channel's
     half width, so a line drawn a metre off the real channel still finds it),
@@ -1822,6 +1829,13 @@ def carve_flowing_water(
         rr_all = np.rint(pts[:, 1]).astype(np.intp)
         cc_all = np.rint(pts[:, 0]).astype(np.intp)
         cuts = ~area_mask[rr_all, cc_all] if line_level is not None else np.ones(len(pts), bool)
+        if stream and stream_gap_mask is not None:
+            # #622: no channel through a large building and round it. The
+            # samples there cut nothing at all: a stream that skirts the
+            # building just inside the gap leaves no half bank outside it.
+            in_gap = stream_gap_mask[rr_all, cc_all]
+            cuts = cuts & ~in_gap
+            stats["building_gap_samples"] = stats.get("building_gap_samples", 0) + int(in_gap.sum())
         for c0 in range(0, len(pts), _FLOW_CHUNK):
             c_pts = pts[c0:c0 + _FLOW_CHUNK][cuts[c0:c0 + _FLOW_CHUNK]]
             c_lv = surface_levels[c0:c0 + _FLOW_CHUNK][cuts[c0:c0 + _FLOW_CHUNK]]
@@ -1866,6 +1880,9 @@ def carve_flowing_water(
             t = (dist - hw_here) / np.maximum(bank_here, 1e-6)
             bank = surface + (win_src - surface) * t
             target = np.where(in_bank, bank, target)
+            if stream and stream_gap_mask is not None:
+                # #622: nor the bank of a sample outside it.
+                target = np.where(stream_gap_mask[r0:r1, q0:q1], np.inf, target)
 
             np.minimum(win_out, target, out=win_out)
 
@@ -2537,6 +2554,76 @@ def _raise_dams_step(
     return result
 
 
+def _stream_gap_step(building_features, transformer, metadata, shape, cell_size_m):
+    """#622: where the streams are left dry for a large building
+    (``building_water.stream_gap_mask``); ``None`` without one, off the
+    terrain raster, or on a failure (the streams are then carved as ever)."""
+    buildings = (building_features or {}).get("buildings")
+    if not buildings or transformer is None or not metadata.get("warped_to_terrain"):
+        return None
+    try:
+        from services.building_water import stream_gap_mask
+
+        return stream_gap_mask(buildings, transformer, shape, cell_size_m)
+    except Exception:  # noqa: BLE001 - a step may not fail the job
+        logger.warning("Streams under large buildings not left dry", exc_info=True)
+        return None
+
+
+def _skip_wet_buildings_step(
+    elevation, building_features, transformer, metadata, cell_size_m,
+    water_features, lake_level, river_area_level, river_profiles,
+    sea_mask, sloping_area_mask, stream_gap, job,
+):
+    """Step 5'' of ``generate_heightmap`` (#622): skip the buildings with
+    more than 5 % of their placed box on ground below the water, and put
+    back the neighbours the overlap pass dropped for them
+    (``building_water.skip_wet_buildings``). The flowing water is planned
+    here as it will be for the layer (``plan_river_water``), on the
+    heightmap as it stands. Returns the counts, ``None`` when the test did
+    not run. The overlap pass's eviction list is used up either way."""
+    evicted = (building_features or {}).pop("overlap_evicted", None)
+    buildings = (building_features or {}).get("buildings")
+    if not buildings or transformer is None or not metadata.get("warped_to_terrain"):
+        return None
+    try:
+        from services.building_water import WrittenWater, skip_wet_buildings
+        from services.river_water import plan_river_water
+
+        stretches, _ = plan_river_water(
+            river_profiles, elevation, transformer.terrain_size_m,
+            lake_level=lake_level, river_area_level=river_area_level,
+            sea_mask=sea_mask, sloping_area_mask=sloping_area_mask,
+            building_gap_mask=stream_gap,
+        )
+        water = WrittenWater(
+            elevation, transformer, cell_size_m, water_features=water_features,
+            lake_level=lake_level, river_area_level=river_area_level,
+            stretches=stretches,
+        )
+        stats = skip_wet_buildings(buildings, water, transformer, evicted=evicted)
+    except Exception:  # noqa: BLE001 - a step may not fail the job
+        logger.warning("Buildings not checked against water", exc_info=True)
+        return None
+    summary = building_features.setdefault("stats", {})
+    summary["in_water"] = stats
+    if stats["dropped"]:
+        summary["total"] = len(buildings)
+        by_type: dict = {}
+        for building in buildings:
+            kind = building.get("building_type")
+            by_type[kind] = by_type.get(kind, 0) + 1
+        summary["by_type"] = by_type
+        if job:
+            job.add_log(
+                f"Buildings: skipped {stats['dropped']} whose prefab would stand in "
+                f"water (more than {stats['max_share']:.0%} of it below a lake, a "
+                f"river or a stream)"
+                + (f"; {stats['readmitted']} neighbour(s) put back" if stats["readmitted"] else "")
+            )
+    return stats
+
+
 def _seat_buildings_step(
     elevation, buildings, transformer, metadata, cell_size_m,
     road_features, road_mask, water_mask_union, job,
@@ -2888,6 +2975,8 @@ def generate_heightmap(
     river_profiles: list | None = None
     flat_area_level: np.ndarray | None = None
     sloping_area_mask: np.ndarray | None = None
+    # #622: where the streams are left dry for a large building.
+    stream_gap: np.ndarray | None = None
     # #391: the open sea that was carved, for the surface masks: on an OSM
     # map it is only a coastline line and a flood fill, so nothing
     # downstream can find it again from the features.
@@ -3007,6 +3096,12 @@ def generate_heightmap(
                     flat_area_level = np.full(elevation.shape, np.nan, dtype=np.float64)
                 carved_profiles: list = []
                 carve_outcome: dict = {}
+                # #622: a large building on a stream is kept; the stream is
+                # not carved through it.
+                stream_gap = _stream_gap_step(
+                    building_features, transformer, metadata, elevation.shape,
+                    target_resolution_m,
+                )
                 elevation = _carve_flowing_water_step(
                     elevation, water_features, bbox_tuple,
                     target_resolution_m, sea_mask, job, standing_mask=lake_mask,
@@ -3016,6 +3111,7 @@ def generate_heightmap(
                         field_features, land_use_features, elevation.shape, bbox_tuple,
                         transformer,
                     ),
+                    stream_gap_mask=stream_gap,
                 )
                 # #569: None (no water planned, the lines stay bare splines)
                 # when the carve failed.
@@ -3106,6 +3202,15 @@ def generate_heightmap(
         if water_mask_union is not None:
             # The crest is dry land now: the road bed and the pads treat it so.
             water_mask_union = water_mask_union & ~dam_result["crest"]
+
+    # 5''. #622: the buildings that would stand in the water just carved are
+    # skipped, before the road bed (its ditches keep off buildings) and the
+    # pads. Measured: ground below the water inside the water as written.
+    in_water_stats = _skip_wet_buildings_step(
+        elevation, building_features, transformer, metadata, target_resolution_m,
+        water_features_wgs84, lake_level, flat_area_level, river_profiles,
+        sea_bed_mask, sloping_area_mask, stream_gap, job,
+    )
 
     # 5a. The road bed (#317): level ground under every road, at the height
     # the road's spline will read from this same raster. After the final
@@ -3361,6 +3466,12 @@ def generate_heightmap(
         # raster's pixels (carve_flowing_water's profiles_out); None when the
         # carve did not run or failed.
         "_river_profiles": river_profiles,
+        # #622: bool, the shape of _elevation_array: where a stream is left
+        # dry under and round a large building; None without one.
+        "_stream_gap_mask": stream_gap,
+        # #622: the counts of the buildings skipped for standing in water;
+        # None when the test did not run.
+        "_buildings_in_water": in_water_stats,
         # #569: the level of each river area carved flat (NaN elsewhere), for
         # its Lake Generator; None when there is none.
         "_river_area_level": flat_area_level,

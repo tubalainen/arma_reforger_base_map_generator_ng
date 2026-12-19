@@ -1218,7 +1218,9 @@ class TestRoadsLayer:
         Rust importer, v1.36) and the approach roads beside it whose flatter
         reaches under the deck (up to 9.6 m once the bridge roads were off).
         Every road part whose flatter reaches a deck carries
-        AdjustHeightMap 0; every other keeps the prefab's own setting."""
+        AdjustHeightMap 0 and is counted as such. Since #632 every other
+        road carries it too (the heightmap has their bed), so the count of
+        deck parts is checked against the flatter's reach, not the line."""
         from shapely.geometry import LineString
         from shapely.ops import unary_union
 
@@ -1237,6 +1239,7 @@ class TestRoadsLayer:
         blocks = {b.split(" ", 1)[0]: b for b in layer.split("SplineShapeEntity ")[1:]}
         decks = unary_union([_footprint(p) for p in plans if p.height_a is not None])
         off = on = beside = 0
+        assert gen.road_splines                                           # presence
         for spline in gen.road_splines:
             block = blocks[spline["entity"]]
             ox, oz = (float(v) for v in re.search(r"\n coords (\S+) \S+ (\S+)", block).groups())
@@ -1247,30 +1250,32 @@ class TestRoadsLayer:
             width = float(spline["road_width_m"] or geo["width"])
             reach = width / 2 + geo["falloff_start"] + geo["falloff"] + ROAD_FLATTER_MARGIN_M
             reaches = LineString(pts).buffer(reach).intersects(decks)
-            if spline["adjust_height_map"]:
-                on += 1
-                assert "AdjustHeightMap" not in block
-                assert not reaches, spline["entity"]
-            else:
+            # No part whose flatter reaches a deck keeps the flatter.
+            assert not (reaches and spline["adjust_height_map"]), spline["entity"]
+            if reaches:
                 off += 1
-                assert reaches, spline["entity"]
                 # The approaches 828544515 and 986128070 end where the
                 # bridge way does: never on the deck, but under its reach.
                 beside += spline["osm_id"] not in bridges
+            else:
+                on += 1
+            if not spline["adjust_height_map"]:
                 # Inside the generator, before RoadWidth and the built road,
                 # the order Workbench saves them in.
                 gen_block = block.split("RoadGeneratorEntity", 1)[1]
-                assert re.search(r"\n   AdjustHeightMap 0\n", gen_block)
+                assert len(re.findall(r"\n   AdjustHeightMap 0\n", gen_block)) == 1
                 ahm = gen_block.index("AdjustHeightMap")
                 for later in ("RoadWidth", "RoadEntity"):
                     if later in gen_block:
                         assert ahm < gen_block.index(later)
+            else:
+                assert "AdjustHeightMap" not in block
         assert off and on and beside                                      # all three kinds present
         assert gen.roads_near_decks_unflattened == beside
         assert gen.roads_on_decks_unflattened == off
         assert gen.bridge_summary()["roads_unflattened"] == off
 
-    def test_without_decks_no_road_is_unflattened(self, transformer):
+    def test_without_decks_no_road_is_counted_beside_a_deck(self, transformer):
         from services.road_processor import process_roads
 
         _, _, bedded, _ = _seated(transformer, "rail")
@@ -1278,8 +1283,22 @@ class TestRoadsLayer:
         gen = self._generator(transformer, [], bedded, road_data)
         layer = gen._generate_roads_layer()
         assert gen.road_splines                                          # presence
-        assert "AdjustHeightMap" not in layer
-        assert all(s["adjust_height_map"] for s in gen.road_splines)
+        assert gen.roads_on_decks_unflattened == 0
+        assert gen.roads_near_decks_unflattened == 0
+        assert gen.bridge_summary()["roads_unflattened"] == 0
+        # #632: a bridge way that got no deck has no bed in the heightmap
+        # (the bed step leaves structures out), so it keeps its prefab's
+        # flatter; every other road is written with AdjustHeightMap 0.
+        blocks = {b.split(" ", 1)[0]: b for b in layer.split("SplineShapeEntity ")[1:]}
+        bridge_ways = {r["osm_id"] for r in road_data["roads"] if r["is_bridge"]}
+        kept = [s for s in gen.road_splines if s["adjust_height_map"]]
+        assert kept and len(kept) < len(gen.road_splines)                # both kinds present
+        for spline in gen.road_splines:
+            on_bridge = spline["osm_id"] in bridge_ways
+            assert spline["adjust_height_map"] is on_bridge, spline["entity"]
+            assert ("AdjustHeightMap 0" in blocks[spline["entity"]]) is not on_bridge
+        assert gen.roads_flatter_kept == len(kept)
+        assert gen.roads_flatter_off == len(gen.road_splines) - len(kept)
 
     def test_trees_keep_off_the_decks(self, transformer):
         from shapely.geometry import Point
