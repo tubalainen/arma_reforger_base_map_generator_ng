@@ -165,6 +165,50 @@ class TestGapFillRules:
         out, _ = _fill([_osm([(0, 0), (1000, 0)]), _nat([(500, -400), (500, 400)])])
         assert len(_national(out)) == 2
 
+    # #674: the HV line of SE_59N_15E as it lies in a 1024 x 1280 m map, and
+    # Lantmateriet's copy of it a few metres off. It turns twice.
+    BENT = [(275.0, 1280.0), (201.0, 650.0), (734.0, 609.0), (804.0, 229.0), (784.0, 0.0)]
+
+    def test_a_copy_that_follows_the_line_round_two_bends_is_dropped(self):
+        """End to end the copy points 64 degrees off the mapped line at its
+        middle; it was taken for a crossing and built as a second pole row."""
+        copy = [(x + 3.0, z + 3.0) for x, z in self.BENT]
+        chord = LineString([copy[0], copy[-1]])
+        assert LineString(copy).length == pytest.approx(1785, abs=5)        # presence
+        assert abs(chord.coords[1][0] - chord.coords[0][0]) > 400           # it does turn
+        out, nat = _fill([_osm(self.BENT), _nat(copy)])
+        assert _national(out) == []
+        assert nat["nve"]["km_osm_has"] == pytest.approx(1.785, abs=0.01)
+        assert nat["nve"]["km_filled"] == 0
+
+    def test_a_corner_at_the_middle_of_the_copy_is_no_crossing(self):
+        """The copy turns its corner 12 m before the mapped line does, right
+        at its own midpoint: there alone the two point 45 degrees apart."""
+        osm = [(0.0, 0.0), (500.0, 0.0), (500.0, 500.0)]
+        copy = [(-8.0, 4.0), (488.0, 4.0), (488.0, 500.0)]
+        mid = LineString(copy).interpolate(0.5, normalized=True)
+        assert (mid.x, mid.y) == pytest.approx((488.0, 4.0))                # presence
+        out, nat = _fill([_osm(osm), _nat(copy)])
+        assert _national(out) == []
+        assert nat["nve"]["km_osm_has"] == pytest.approx(0.992, abs=0.01)
+
+    def test_an_oblique_crossing_of_a_bent_line_is_not_cut(self):
+        # 45 degrees across the first leg of the bent line, well clear of its bends.
+        cross = [(-60.0, 660.0), (640.0, 1360.0)]
+        out, nat = _fill([_osm(self.BENT), _nat(cross)])
+        [w] = _national(out)
+        assert LineString(w[1]).length == pytest.approx(LineString(cross).length)
+        assert nat["nve"]["km_osm_has"] == 0
+
+    def test_a_bent_line_beyond_the_buffer_is_kept(self):
+        far = [(x + 60.0, z + 60.0) for x, z in self.BENT]
+        gap = LineString(far).distance(LineString(self.BENT))
+        assert cfg.NATIONAL_GAP_BUFFER_M < gap < 2 * cfg.NATIONAL_GAP_BUFFER_M   # just outside
+        out, nat = _fill([_osm(self.BENT), _nat(far)])
+        [w] = _national(out)
+        assert LineString(w[1]).length == pytest.approx(LineString(far).length)
+        assert nat["nve"]["km_filled"] == pytest.approx(LineString(far).length / 1000, abs=0.01)
+
     def test_a_cut_end_continues_the_osm_line(self):
         out, _ = _fill([_osm([(0, 0), (500, 0)]), _nat([(0, 3), (1000, 3)])])
         [w] = _national(out)

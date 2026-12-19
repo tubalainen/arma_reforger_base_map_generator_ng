@@ -64,6 +64,8 @@ from config.power_lines import (
     LV_01_POLE_JUNCTION,
     MINOR_LINE_SPAN_SPLIT_M,
     NATIONAL_CROSS_DEG,
+    NATIONAL_CROSS_SAMPLES,
+    NATIONAL_CROSS_WINDOW_M,
     NATIONAL_GAP_BUFFER_BY_SOURCE,
     NATIONAL_GAP_BUFFER_M,
     NATIONAL_JOIN_M,
@@ -924,24 +926,37 @@ def _is_national(props: dict) -> bool:
 
 def _crossing(piece, near_lines) -> bool:
     """A piece of a national line inside the buffer that crosses the kept
-    line instead of running along it: it differs from the kept line's
-    direction there by more than ``NATIONAL_CROSS_DEG``."""
-    from shapely.geometry import Point
+    line instead of running along it: its direction differs from the kept
+    line's by more than ``NATIONAL_CROSS_DEG``.
 
-    (x0, z0), (x1, z1) = piece.coords[0], piece.coords[-1]
-    if math.hypot(x1 - x0, z1 - z0) < 1e-6:
+    Judged where the two lines are, at ``NATIONAL_CROSS_SAMPLES`` along the
+    piece, each over ``NATIONAL_CROSS_WINDOW_M`` either way on both lines;
+    it crosses when most of them say so. Not from the piece's first point
+    to its last (#674): a piece that follows the kept line round a bend
+    has a chord that points somewhere else, and was kept whole as a second
+    line a few metres beside the mapped one. More than one place, because
+    one alone can fall on a corner the two lines turn a few metres apart."""
+    length = piece.length
+    if length < 1e-6:
         return False
-    mid = piece.interpolate(0.5, normalized=True)
-    best = min(near_lines, key=lambda g: g.distance(mid))
-    s = best.project(mid)
-    a = best.interpolate(max(0.0, s - 5.0))
-    c = best.interpolate(min(best.length, s + 5.0))
-    if Point(a.x, a.y).distance(Point(c.x, c.y)) < 1e-6:
-        return False
-    d1 = math.atan2(z1 - z0, x1 - x0)
-    d2 = math.atan2(c.y - a.y, c.x - a.x)
-    diff = abs((d1 - d2 + math.pi / 2) % math.pi - math.pi / 2)
-    return math.degrees(diff) > NATIONAL_CROSS_DEG
+    w = NATIONAL_CROSS_WINDOW_M
+    votes = 0
+    for share in NATIONAL_CROSS_SAMPLES:
+        s = length * share
+        p0 = piece.interpolate(max(0.0, s - w))
+        p1 = piece.interpolate(min(length, s + w))
+        at = piece.interpolate(s)
+        best = min(near_lines, key=lambda g: g.distance(at))
+        t = best.project(at)
+        a = best.interpolate(max(0.0, t - w))
+        c = best.interpolate(min(best.length, t + w))
+        if p0.distance(p1) < 1e-6 or a.distance(c) < 1e-6:
+            continue
+        d1 = math.atan2(p1.y - p0.y, p1.x - p0.x)
+        d2 = math.atan2(c.y - a.y, c.x - a.x)
+        diff = abs((d1 - d2 + math.pi / 2) % math.pi - math.pi / 2)
+        votes += math.degrees(diff) > NATIONAL_CROSS_DEG
+    return votes * 2 > len(NATIONAL_CROSS_SAMPLES)
 
 
 def _gap_fill(ways: list, stats: dict, bounds=None) -> list:
