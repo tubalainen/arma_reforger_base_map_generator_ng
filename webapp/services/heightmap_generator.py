@@ -2228,6 +2228,35 @@ def _crossing_blocked(
     return blocked
 
 
+def _narrow_large_mouths_step(elevation, crossings, profiles, transformer, blocked, job):
+    """#664: ``culverts.narrow_large_mouths`` on the finished ground. On a
+    failure the ground is left as it was and the run is flagged: the pipes
+    and the water then find the mouths themselves, at a bed as wide as it
+    was carved."""
+    try:
+        from services.culverts import narrow_large_mouths
+
+        out = np.array(elevation, copy=True)
+        stats = narrow_large_mouths(
+            out, crossings, profiles, transformer.terrain_size_m, keep=blocked,
+        )
+    except Exception:  # noqa: BLE001 - a failed step must not fail the job
+        logger.warning("Narrowing the stream beds at the large culverts failed", exc_info=True)
+        for c in crossings:
+            c.pop("large_mouths", None)
+        from services.degraded_run import mark as _mark_degraded
+
+        _mark_degraded(job, "culvert_mouths_not_narrowed")
+        return elevation
+    if stats["chains"]:
+        logger.info(
+            f"Large culverts: {stats['chains']} chain(s) end at the foot of the slope; the "
+            f"bed narrows to {stats['mouths']} open mouth(s) ({stats['raised_cells']} "
+            f"vertices raised, at most {stats['max_raise_m']:.2f} m)"
+        )
+    return out
+
+
 def _stream_crossings_step(
     road_features_wgs84, water_features_wgs84, transformer, shape, cell_size_m,
     water_mask_union, blocked, job, rail_features=None, bridges=None,
@@ -3280,6 +3309,15 @@ def generate_heightmap(
         # street's is.
         street_bed = dam_result["crest"] if street_bed is None else (street_bed | dam_result["crest"])
 
+    # 5a'. #664: the stream's bed narrows to the mouth of a large pipe, and
+    # the pipes' chains end at the foot of the embankment's slope, read on
+    # the ground the road bed left. Before the plots: a pad levelled next
+    # stays exactly flat.
+    if stream_crossings and river_profiles:
+        elevation = _narrow_large_mouths_step(
+            elevation, stream_crossings, river_profiles, transformer, crossing_blocked, job,
+        )
+
     # 5b. Level the ground under buildings with a shallow foundation (#309).
     # After the roads, the water and the final smoothing pass: each of those
     # is a blur that would tilt a pad again, and a pad that is not exactly
@@ -3337,6 +3375,11 @@ def generate_heightmap(
         # #569: the river levels are on the same datum as the ground.
         if flat_area_level is not None:
             flat_area_level = flat_area_level - land_datum
+        if stream_crossings:
+            # #664: and the beds read at the large culverts' mouths.
+            from services.culverts import shift_large_mouths
+
+            shift_large_mouths(stream_crossings, land_datum)
         for profile in river_profiles or ():
             profile["level"] = profile["level"] - land_datum
             if profile.get("surface_level") is not None:

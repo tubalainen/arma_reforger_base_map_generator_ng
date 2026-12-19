@@ -872,13 +872,17 @@ def plan_river_water(
             continue
         direction = c.get("water_dir")
         if direction is not None and c.get("angle_deg") is not None:
-            from services.culverts import stream_water_ends
+            from services.culverts import stream_large_mouths, stream_water_ends
 
             # #634: into a large pipe's open mouths, on the finished ground.
             back, ahead = stream_water_ends(c, crossing_ground)
+            # #664: and those mouths, where the water narrows (NaN: none).
+            m_back, m_ahead = stream_large_mouths(c, crossing_ground)
             crossings.append((
                 float(c["x"]), float(c["z"]), float(direction[0]), float(direction[1]),
                 float(back), float(ahead),
+                math.nan if m_back is None else float(m_back),
+                math.nan if m_ahead is None else float(m_ahead),
             ))
             line = c.get("water_line")
             if line is not None and len(line) >= 2:
@@ -888,14 +892,26 @@ def plan_river_water(
         else:
             crossing_lines.append(None)
             reach = float(c.get("road_half_m") or 0.0) + RIVER_CROSSING_CLEAR_M
-            crossings.append((float(c["x"]), float(c["z"]), 0.0, 0.0, reach, reach))
+            crossings.append((
+                float(c["x"]), float(c["z"]), 0.0, 0.0, reach, reach, math.nan, math.nan,
+            ))
     crossing_tree = None
+    from services.culverts import (
+        STREAM_CULVERT_LARGE_MOUTH_WIDTH_M,
+        STREAM_CULVERT_LARGE_WATER_IN_M,
+    )
+
+    mouth_taper_m = (
+        2.0 * STREAM_MAX_HALF_WIDTH_M - STREAM_CULVERT_LARGE_MOUTH_WIDTH_M
+    ) / RIVER_WIDTH_RAMP_SHARE
     if crossings:
         from scipy.spatial import cKDTree
 
         crossing_tree = cKDTree(np.array([(c[0], c[1]) for c in crossings]))
         crossing_data = np.array(crossings)
         crossing_reach = float(crossing_data[:, 4:6].max()) * 1.2 + 1.0
+        if np.isfinite(crossing_data[:, 6:8]).any():
+            crossing_reach += mouth_taper_m
 
     # Main lines first: a tributary is dry where the water of the line it
     # joins lies, as that water was written.
@@ -1121,6 +1137,9 @@ def plan_river_water(
 
         # 2. Road crossings on an embankment.
         dry_crossing = np.zeros(n, dtype=bool)
+        # #664: in a large pipe's open mouth, from the mouth to the water's
+        # end inside it (on the embankment's slope, which is not the bed).
+        in_mouth = np.zeros(n, dtype=bool)
         if crossing_tree is not None:
             k_near = min(3, len(crossings))
             dist, idx = crossing_tree.query(
@@ -1154,6 +1173,30 @@ def plan_river_water(
                     dist[hit, j] <= c[:, 4],
                 )
                 dry_crossing[hit[inside]] = True
+                # #664: the water is no wider than the bed narrowed before a
+                # large pipe's mouth (culverts.narrow_large_mouths):
+                # STREAM_CULVERT_LARGE_MOUTH_WIDTH_M at the mouth and
+                # RIVER_AREA_EDGE_OVERLAP_M into each bank, as everywhere,
+                # RIVER_WIDTH_RAMP_SHARE wider a metre away from the mouth
+                # and as much narrower a metre inside it: the width between
+                # two points of the spline runs straight, so the water's end
+                # inside the mouth sets its width at the mouth.
+                for col, side in ((6, -1.0), (7, 1.0)):
+                    out = side * along - c[:, col]
+                    at = np.flatnonzero(
+                        by_chain & in_chan[hit] & np.isfinite(out) & (across <= reach_side)
+                        & (out >= -STREAM_CULVERT_LARGE_WATER_IN_M - 1e-6)
+                        & (out <= mouth_taper_m) & ~inside
+                    )
+                    if not len(at):
+                        continue
+                    cap = (
+                        STREAM_CULVERT_LARGE_MOUTH_WIDTH_M + 2.0 * RIVER_AREA_EDGE_OVERLAP_M
+                        + RIVER_WIDTH_RAMP_SHARE * out[at]
+                    )
+                    widths[hit[at]] = np.where(
+                        out[at] <= 0.0, cap, np.minimum(widths[hit[at]], cap))
+                    in_mouth[hit[at[out[at] <= 0.0]]] = True
 
         # 3. Depth over the ground: at the written point itself (where a
         # road embankment's toe or a smoothed channel can lift it), and over
@@ -1218,7 +1261,7 @@ def plan_river_water(
         hard = (
             dry_standing | dry_crossing | intermittent | dry_joins | dry_barrier | dry_building
         )
-        soft = (dry_unbanked | dry_too_wide | dry_shallow | dry_spill) & ~hard
+        soft = (dry_unbanked | dry_too_wide | dry_shallow | dry_spill) & ~hard & ~in_mouth
         wet = ~(hard | soft)
         mean_step = float(np.mean(step)) if len(step) else 1.0
         gap = int(RIVER_GAP_FILL_M / max(mean_step, 1e-6))
