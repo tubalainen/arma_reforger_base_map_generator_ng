@@ -90,7 +90,8 @@ _WIDTH_M = {"river": 15.0, "stream": 3.0, "canal": 8.0}
 
 # Why a sample is dry, in the order the checks run.
 DRY_REASONS = (
-    "standing_water", "crossing", "intermittent", "joins_river", "barrier", "unbanked",
+    "standing_water", "crossing", "intermittent", "joins_river", "barrier", "building",
+    "unbanked",
     "too_wide", "shallow", "spill",
 )
 
@@ -740,6 +741,7 @@ def plan_river_water(
     sea_mask: Optional[np.ndarray] = None,
     sloping_area_mask: Optional[np.ndarray] = None,
     stream_crossings: Iterable[dict] = (),
+    building_gap_mask: Optional[np.ndarray] = None,
 ) -> tuple[Optional[list[RiverStretch]], dict]:
     """The wet stretches of every carved flowing line (see the module doc).
 
@@ -757,6 +759,9 @@ def plan_river_water(
     than the limit too (``too_wide``).
     ``stream_crossings``:
     ``find_stream_crossings`` records (local metres, ``road_half_m``).
+    ``building_gap_mask`` (#622): where a stream has no water, under and
+    round a large building (``building_water.stream_gap_mask``, the mask the
+    carve left uncut).
     """
     from services.heightmap_generator import FLOW_BANK_PX as _BANK_PX
 
@@ -1204,7 +1209,15 @@ def plan_river_water(
                 at_mouth |= (other != 0) & (other != own)
             dry_spill[idx[at_mouth]] = False
 
-        hard = dry_standing | dry_crossing | intermittent | dry_joins | dry_barrier
+        # 5. #622: a large building on the stream. Kept; the stream is dry.
+        dry_building = np.zeros(n, dtype=bool)
+        if (building_gap_mask is not None and water_type in STREAM_WIDTH_TYPES
+                and np.shape(building_gap_mask) == (h, w)):
+            dry_building = np.asarray(building_gap_mask, dtype=bool)[rc, cc]
+
+        hard = (
+            dry_standing | dry_crossing | intermittent | dry_joins | dry_barrier | dry_building
+        )
         soft = (dry_unbanked | dry_too_wide | dry_shallow | dry_spill) & ~hard
         wet = ~(hard | soft)
         mean_step = float(np.mean(step)) if len(step) else 1.0
@@ -1227,6 +1240,11 @@ def plan_river_water(
             (
                 "barrier",
                 dry_barrier & ~dry_standing & ~dry_crossing & ~intermittent & ~dry_joins,
+            ),
+            (
+                "building",
+                dry_building & ~dry_standing & ~dry_crossing & ~intermittent & ~dry_joins
+                & ~dry_barrier,
             ),
             ("unbanked", dry_unbanked & ~hard & ~wet),
             ("too_wide", dry_too_wide & ~hard & ~wet),

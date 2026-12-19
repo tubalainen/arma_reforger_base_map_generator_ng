@@ -20,7 +20,12 @@ from pathlib import Path
 
 from services.entity_naming import terrain_entity_name
 from config.roads import ROAD_DITCH_DEPTH_M, ROAD_DITCH_DEPTH_RANGE_M
-from config.buildings import building_catalogue, select_building_prefab
+from config.buildings import (
+    BUILDING_STREAM_GAP_MIN_AREA_M2,
+    building_catalogue,
+    select_building_prefab,
+)
+from services.river_water import stream_water_half_width_m as stream_gap_margin_m
 from config.forests import FOREST_GENERATOR_MEASURED, KNOWN_FOREST_PREFABS
 from config.forest_trees import (
     FOREST_RECIPES,
@@ -2673,7 +2678,10 @@ all of this under `rivers` (`across_areas`, `area_km`, `area_max_width_m`). Wher
 ground bars a stream higher than its channel is cut (an old mill dam or a
 causeway that no map data knows), the water stops in front of it and starts
 again behind it; `rivers.barriers` lists each such place (local x, z and the
-height of the rise), so you can open a gap there by hand.
+height of the rise), so you can open a gap there by hand. A stream drawn
+through a large building (a footprint of {BUILDING_STREAM_GAP_MIN_AREA_M2:.0f} m² or more) is not cut and has
+no water under the building and {stream_gap_margin_m(float(self.hm.get('grid_cell_size_m', 2.0))):.0f} m round it (`dry_km.building`): the
+building stays, and the stream ends on each side of it.
 
 > Keep each river spline where it is. Its points follow the carved channel
 > and its height is the water level the channel was cut below. Moving a
@@ -2875,14 +2883,20 @@ prefab by hand where you want a gap filled.
         if not dropped:
             return ""
         share = wet.get("max_share") or 0.0
+        readmitted = wet.get("readmitted") or 0
+        back = (
+            f"{readmitted} building(s) that had been skipped for standing inside one "
+            "of them are placed after all. " if readmitted else ""
+        )
         return f"""
 **{dropped} building(s) were skipped because their prefab would have stood in
 water.** A catalogue prefab is often wider than the footprint it stands for,
 and the water reaches a little past the mapped shoreline, so a shed or a
 boathouse on the bank ended up in the lake or across the stream. Where more
-than {share:.0%} of a placed prefab would lie inside a lake's or river's
-outline, or in a stream's water, the building is left out, with its yard,
-garden and fence. Drag in a prefab by hand where you want one at the water.
+than {share:.0%} of a placed prefab would stand on ground below the water of a
+lake, a river or a stream, the building is left out, with its yard, garden
+and fence; a building at the water's edge on dry ground stays. {back}Drag in a
+prefab by hand where you want one at the water.
 """
 
     def _road_signs_note(self) -> str:

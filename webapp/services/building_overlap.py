@@ -84,6 +84,7 @@ def resolve_building_overlaps(
     buildings: Optional[list[dict]],
     transformer,
     max_share: float = BUILDING_OVERLAP_MAX_SHARE,
+    evicted_out: Optional[list] = None,
 ) -> dict:
     """Remove from ``buildings`` (in place) every building whose box would
     overlap an already kept one by more than ``max_share`` of the smaller
@@ -92,6 +93,11 @@ def resolve_building_overlaps(
     A building without a measured prefab or a usable centre is kept as it
     is: it has no box to compare, and what happens to it is decided where
     it is written.
+
+    ``evicted_out`` (#622), when given, gets one ``(building, evicted_by)``
+    pair per building dropped: the kept building it stood inside. A
+    building that later goes for standing in water gives its neighbour
+    back (``building_water.skip_wet_buildings``).
     """
     from shapely.strtree import STRtree
 
@@ -110,6 +116,7 @@ def resolve_building_overlaps(
     tree = STRtree([boxes[i] for i in indexed])
     kept = [False] * len(buildings)
     dropped: set[int] = set()
+    evicted_by: dict[int, int] = {}
     for i in sorted(range(len(buildings)), key=lambda k: _precedence(buildings[k])):
         box = boxes[i]
         if box is None:
@@ -123,6 +130,7 @@ def resolve_building_overlaps(
             shared = box.intersection(other).area
             if shared > max_share * min(box.area, other.area):
                 dropped.add(i)
+                evicted_by[i] = j
                 break
         else:
             kept[i] = True
@@ -131,6 +139,8 @@ def resolve_building_overlaps(
         by_type = Counter(
             str(buildings[i].get("building_type") or "yes") for i in dropped
         )
+        if evicted_out is not None:
+            evicted_out.extend((buildings[i], buildings[j]) for i, j in evicted_by.items())
         buildings[:] = [b for k, b in enumerate(buildings) if k not in dropped]
         stats["dropped"] = len(dropped)
         stats["dropped_by_type"] = dict(by_type.most_common())

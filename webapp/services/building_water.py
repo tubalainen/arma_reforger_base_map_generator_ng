@@ -9,28 +9,30 @@ fatter than the footprint it stands for (a 7.0 x 8.2 m garage on a 10.4 x
 (a lake's ring, a stream's carved channel), so a footprint that is dry on the
 map is no proof that the building is.
 
-This pass skips a building when more than
-``config.buildings.BUILDING_WATER_MAX_SHARE`` of its placed box lies inside
-the water's outline as the water layer writes it (owner, 2026-12-19: 5 %,
-real boathouses included):
+Two rules (owner, 2026-12-19):
 
-* a lake, pond or reservoir: its ring, ``lake_ring_buffer_m`` out of the
-  source shoreline (islands stay land);
-* a river drawn as an area: its ring, a cell and
-  ``RIVER_AREA_RING_BUFFER_M`` out;
-* a stream, river or canal line that gets water (not a ditch, a drain, an
-  intermittent or a covered one): a ribbon as wide as its water is written,
-  a stream's from the carve's own channel (``stream_water_half_width_m``).
+* **A building with more than ``BUILDING_WATER_MAX_SHARE`` (5 %) of its
+  placed box on ground below the water is skipped**, real boathouses
+  included. Wet is measured, not predicted: a point of the box is wet where
+  it lies inside water as the water layer writes it (a lake's or a flat
+  river area's ring, the ribbon of a stream, river or canal at its written
+  width) *and* the ground there is lower than that water. A building inside
+  an outline on ground above the water stays. So the test runs in the
+  heightmap step, after the water is carved and levelled and before the
+  road bed and the pads: a skipped building gets no pad, yard, garden or
+  fence.
+* **A large building on a stream is kept, and the stream is dry under it**
+  (``stream_gap_mask``): a footprint of ``BUILDING_STREAM_GAP_MIN_AREA_M2``
+  or more is not given up for a stream line drawn through it. The stream is
+  not carved and gets no water inside the building's box and
+  ``stream_water_half_width_m`` round it. Such a building can still be more
+  than 5 % wet from a lake or a river, and then goes like any other.
 
-It runs before the overlap pass and before the heightmap, so a skipped
-building evicts no neighbour and gets no pad, yard, garden or fence. The
-heightmap does not exist yet, so the test is the outline, not "ground below
-the level". A ring is never less than the wet ground inside it. A stream's
-ribbon is a prediction: its water is written as wide as the carved channel
-turns out (7.5 m at the median on SE_59N_15E, 4 to 14 m), along the carved
-line. So the pass also takes a building that stands inside an outline on
-ground above the water: on SE_59N_15E 13 went, 8 of them more than 5 % wet
-as measured on the finished map, a sports hall 4.7 % wet and four sheds dry.
+The overlap pass (#310) runs earlier, so a building that goes here may have
+evicted a dry neighbour there. The pass hands over whom it evicted and by
+whom (``overlap_evicted``), and a building evicted by one that goes for
+water is put back, when it is itself dry and stands clear of every building
+that is kept.
 
 The box is the overlap pass's (``building_overlap.placed_box``): the measured
 prefab box at the written yaw, joined with the base game's fallback box for
@@ -41,16 +43,22 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from typing import Optional
+from typing import Iterable, Optional
 
 import numpy as np
 
-from config.buildings import BUILDING_WATER_MAX_SHARE
+from config.buildings import (
+    BUILDING_OVERLAP_MAX_SHARE,
+    BUILDING_STREAM_GAP_MIN_AREA_M2,
+    BUILDING_WATER_MAX_SHARE,
+)
 
 logger = logging.getLogger(__name__)
 
 # As the water layer writes them (``_generate_water_layer``).
 _STANDING_TYPES = ("lake", "pond", "reservoir", "water")
+# The box is read every this many metres.
+_SAMPLE_M = 0.5
 
 
 def _local_polygons(geometry: dict, transformer) -> list:
@@ -86,63 +94,30 @@ def _local_polygons(geometry: dict, transformer) -> list:
     return out
 
 
-def _local_lines(geometry: dict, transformer) -> list:
-    from shapely.geometry import LineString
-
-    coords = (geometry or {}).get("coordinates") or []
-    if geometry.get("type") == "LineString":
-        coords = [coords]
-    elif geometry.get("type") != "MultiLineString":
-        return []
-    out = []
-    for part in coords:
-        arr = np.asarray([(p[0], p[1]) for p in part if len(p) >= 2], dtype=np.float64)
-        if len(arr) < 2:
-            continue
-        x, z = transformer.wgs84_to_local_arrays(arr[:, 0], arr[:, 1])
-        out.append(LineString(np.column_stack([x, z])))
-    return out
-
-
-def written_water(water_features: Optional[dict], transformer, cell_size_m: float) -> dict:
-    """The outline of the water as the water layer writes it, in terrain
-    metres, by kind: ``{"lake": [...], "river_area": [...], "ribbon": [...]}``
-    (shapely polygons). Empty lists without water."""
+def written_rings(water_features: Optional[dict], transformer, cell_size_m: float) -> dict:
+    """The rings of the standing water as the water layer writes them, in
+    terrain metres: ``{"lake": [...], "river_area": [...]}`` (shapely
+    polygons; islands stay land). A lake's ring lies ``lake_ring_buffer_m``
+    outside its source shoreline, a river area's a cell and
+    ``RIVER_AREA_RING_BUFFER_M``."""
     from shapely.ops import unary_union
 
     from config.lakes import lake_ring_buffer_m
-    from config.rivers import RIVER_AREA_RING_BUFFER_M, WET_WATER_TYPES
-    from services.heightmap_generator import FLOWING_AREA_TYPES, is_intermittent
-    from services.river_water import _WIDTH_M, stream_water_half_width_m
-    from services.stream_crossings import is_covered
+    from config.rivers import RIVER_AREA_RING_BUFFER_M
+    from services.heightmap_generator import FLOWING_AREA_TYPES
 
     cell = float(cell_size_m)
-    standing, areas, ribbons = [], [], []
+    standing, areas = [], []
     for feature in (water_features or {}).get("features") or []:
         geometry = feature.get("geometry") or {}
-        props = feature.get("properties") or {}
-        water_type = props.get("water_type", "")
-        kind = geometry.get("type")
+        water_type = (feature.get("properties") or {}).get("water_type", "")
+        if geometry.get("type") not in ("Polygon", "MultiPolygon"):
+            continue
         try:
-            if kind in ("Polygon", "MultiPolygon"):
-                if water_type in _STANDING_TYPES:
-                    standing.extend(_local_polygons(geometry, transformer))
-                elif water_type in FLOWING_AREA_TYPES:
-                    areas.extend(_local_polygons(geometry, transformer))
-            elif kind in ("LineString", "MultiLineString"):
-                if (water_type not in WET_WATER_TYPES or is_intermittent(props)
-                        or is_covered(props)):
-                    continue
-                if water_type == "stream":
-                    half = stream_water_half_width_m(cell)
-                else:
-                    half = _WIDTH_M.get(water_type, 0.0) / 2.0
-                if half <= 0:
-                    continue
-                ribbons.extend(
-                    line.buffer(half, cap_style="flat")
-                    for line in _local_lines(geometry, transformer)
-                )
+            if water_type in _STANDING_TYPES:
+                standing.extend(_local_polygons(geometry, transformer))
+            elif water_type in FLOWING_AREA_TYPES:
+                areas.extend(_local_polygons(geometry, transformer))
         except Exception:  # noqa: BLE001 - one broken outline hides no other
             continue
 
@@ -157,50 +132,171 @@ def written_water(water_features: Optional[dict], transformer, cell_size_m: floa
     return {
         "lake": rings(standing, lake_ring_buffer_m(cell)),
         "river_area": rings(areas, RIVER_AREA_RING_BUFFER_M + cell),
-        "ribbon": [r for r in ribbons if not r.is_empty],
     }
 
 
-def water_share(box, water: dict, trees: Optional[dict] = None) -> tuple[float, str]:
-    """``(share, kind)``: the part of ``box`` inside the water of
-    ``written_water`` (all kinds together), and the kind that holds most of
-    it ("" when dry)."""
-    from shapely.ops import unary_union
-    from shapely.strtree import STRtree
+class WrittenWater:
+    """The water of a map as it will be written, with its levels, for
+    asking how much of a box is under it.
 
-    if box is None or box.area <= 0:
-        return 0.0, ""
-    hits, by_kind = [], {}
-    for kind, shapes in water.items():
-        if not shapes:
-            continue
-        tree = (trees or {}).get(kind) or STRtree(shapes)
-        near = [shapes[int(i)] for i in tree.query(box) if shapes[int(i)].intersects(box)]
-        if near:
-            part = unary_union(near).intersection(box)
-            by_kind[kind] = part.area
-            hits.append(part)
-    if not hits:
-        return 0.0, ""
-    wet = unary_union(hits).area
-    return wet / box.area, max(by_kind, key=by_kind.get)
+    ``elevation``: the heightmap after the water is carved and levelled
+    (row 0 north). ``lake_level`` / ``river_area_level``: the heightmap
+    step's per-vertex levels (NaN elsewhere). ``stretches``: the wet
+    stretches of the flowing lines (``river_water.plan_river_water`` on the
+    same heightmap)."""
+
+    def __init__(
+        self, elevation, transformer, cell_size_m: float,
+        water_features: Optional[dict] = None,
+        lake_level=None, river_area_level=None,
+        stretches: Optional[Iterable] = None,
+    ):
+        from scipy import ndimage
+        from shapely.strtree import STRtree
+
+        from config.lakes import lake_ring_buffer_m
+        from config.rivers import RIVER_AREA_RING_BUFFER_M
+        from services.river_water import stretch_ribbon
+
+        self.elevation = np.asarray(elevation, dtype=np.float64)
+        self.h, self.w = self.elevation.shape
+        width_m, depth_m = transformer.terrain_size_m
+        self.sx = float(width_m) / (self.w - 1)
+        self.sz = float(depth_m) / (self.h - 1)
+        cell = float(cell_size_m)
+
+        # The level a ring's water stands at: the nearest levelled vertex,
+        # no further off than the ring lies outside its water.
+        self.level = None
+        rings = written_rings(water_features, transformer, cell)
+        self.rings = rings["lake"] + rings["river_area"]
+        self.ring_kinds = ["lake"] * len(rings["lake"]) + ["river_area"] * len(rings["river_area"])
+        finite = np.zeros(self.elevation.shape, dtype=bool)
+        levels = np.full(self.elevation.shape, np.nan)
+        for raster in (river_area_level, lake_level):      # a lake's level wins
+            if raster is not None and np.shape(raster) == self.elevation.shape:
+                here = np.isfinite(raster)
+                levels[here] = np.asarray(raster, dtype=np.float64)[here]
+                finite |= here
+        if self.rings and finite.any():
+            reach = max(lake_ring_buffer_m(cell), RIVER_AREA_RING_BUFFER_M + cell) + cell
+            dist, (ir, ic) = ndimage.distance_transform_edt(~finite, return_indices=True)
+            field = levels[ir, ic]
+            field[dist * cell > reach] = np.nan
+            self.level = field
+        else:
+            self.rings, self.ring_kinds = [], []
+        self._ring_tree = STRtree(self.rings) if self.rings else None
+
+        self.ribbons = []
+        for st in stretches or ():
+            if len(st.points) < 2:
+                continue
+            try:
+                poly = stretch_ribbon(st)
+            except Exception:  # noqa: BLE001 - one broken stretch hides no other
+                continue
+            if poly.is_empty:
+                continue
+            pts = np.asarray(st.points, dtype=np.float64)
+            self.ribbons.append((poly, pts[:, [0, 2]], pts[:, 1]))
+        self._ribbon_tree = STRtree([r[0] for r in self.ribbons]) if self.ribbons else None
+
+    def any(self) -> bool:
+        return bool(self.rings or self.ribbons)
+
+    def _ground(self, x, z):
+        from services.utils.terrain_surface import sample_surface
+
+        return sample_surface(self.elevation, x / self.sx, (self.h - 1) - z / self.sz)
+
+    def wet_share(self, box) -> tuple[float, str]:
+        """``(share, kind)``: the part of ``box`` on ground below the water,
+        and the kind of water that takes most of it ("lake", "river_area",
+        "ribbon"; "" when dry)."""
+        import shapely
+
+        if box is None or box.area <= 0 or not self.any():
+            return 0.0, ""
+        rings = (
+            [int(i) for i in self._ring_tree.query(box) if self.rings[int(i)].intersects(box)]
+            if self._ring_tree is not None else []
+        )
+        ribbons = (
+            [int(i) for i in self._ribbon_tree.query(box) if self.ribbons[int(i)][0].intersects(box)]
+            if self._ribbon_tree is not None else []
+        )
+        if not rings and not ribbons:
+            return 0.0, ""
+        x0, z0, x1, z1 = box.bounds
+        gx, gz = np.meshgrid(
+            np.arange(x0 + _SAMPLE_M / 2, x1, _SAMPLE_M), np.arange(z0 + _SAMPLE_M / 2, z1, _SAMPLE_M),
+        )
+        gx, gz = gx.ravel(), gz.ravel()
+        inside = shapely.contains_xy(box, gx, gz)
+        gx, gz = gx[inside], gz[inside]
+        if not len(gx):
+            return 0.0, ""
+        ground = self._ground(gx, gz)
+        wet = np.zeros(len(gx), dtype=bool)
+        by_kind: Counter = Counter()
+        if rings:
+            rows = np.clip(np.rint((self.h - 1) - gz / self.sz).astype(np.intp), 0, self.h - 1)
+            cols = np.clip(np.rint(gx / self.sx).astype(np.intp), 0, self.w - 1)
+            level = self.level[rows, cols]
+            below = np.isfinite(level) & (ground < level)
+            for i in rings:
+                here = below & shapely.contains_xy(self.rings[i], gx, gz) & ~wet
+                by_kind[self.ring_kinds[i]] += int(here.sum())
+                wet |= here
+        for i in ribbons:
+            poly, xy, y = self.ribbons[i]
+            in_ribbon = shapely.contains_xy(poly, gx, gz)
+            if not in_ribbon.any():
+                continue
+            idx = np.flatnonzero(in_ribbon)
+            d2 = (gx[idx, None] - xy[None, :, 0]) ** 2 + (gz[idx, None] - xy[None, :, 1]) ** 2
+            surface = y[np.argmin(d2, axis=1)]
+            here = np.zeros(len(gx), dtype=bool)
+            here[idx] = ground[idx] < surface
+            here &= ~wet
+            by_kind["ribbon"] += int(here.sum())
+            wet |= here
+        if not wet.any():
+            return 0.0, ""
+        return float(wet.mean()), by_kind.most_common(1)[0][0]
 
 
-def skip_buildings_in_water(
+def _log_one(what: str, building: dict, box, share: float, kind: str) -> None:
+    centre = box.centroid
+    logger.info(
+        f"Buildings in water: {what} {building.get('building_type') or 'yes'} at "
+        f"({centre.x:.1f}, {centre.y:.1f}), footprint "
+        f"{float(building.get('footprint_area_m2') or 0.0):.0f} m2, "
+        f"{share:.1%} wet{f' ({kind})' if kind else ''}"
+    )
+
+
+def skip_wet_buildings(
     buildings: Optional[list[dict]],
-    water_features: Optional[dict],
+    water: WrittenWater,
     transformer,
-    cell_size_m: float,
+    evicted: Optional[list] = None,
     max_share: float = BUILDING_WATER_MAX_SHARE,
 ) -> dict:
     """Remove from ``buildings`` (in place) every building with more than
-    ``max_share`` of its placed box in water. Returns the counts.
+    ``max_share`` of its placed box on ground below the water, and put back
+    the buildings the overlap pass dropped for one of them. Returns the
+    counts.
 
-    A building without a measured prefab or a usable centre is kept: it has
-    no box to test."""
+    ``evicted``: the overlap pass's ``(building, evicted_by)`` pairs. A
+    building is put back when the one that evicted it goes here, it is not
+    wet itself, and its box stands clear of every kept building's (the
+    overlap pass's own share). A building without a measured prefab or a
+    usable centre is kept: it has no box to test."""
     from shapely.strtree import STRtree
 
-    from services.building_overlap import placed_box
+    from services.building_overlap import _precedence, placed_box
 
     stats = {
         "considered": len(buildings or ()),
@@ -208,32 +304,103 @@ def skip_buildings_in_water(
         "max_share": max_share,
         "dropped_by_type": {},
         "dropped_by_water": {},
+        "readmitted": 0,
     }
-    if not buildings or transformer is None:
+    if not buildings or transformer is None or water is None or not water.any():
         return stats
-    water = written_water(water_features, transformer, cell_size_m)
-    if not any(water.values()):
-        return stats
-    trees = {kind: STRtree(shapes) for kind, shapes in water.items() if shapes}
 
+    boxes = [placed_box(building, transformer) for building in buildings]
     dropped: dict[int, str] = {}
-    for i, building in enumerate(buildings):
+    for i, box in enumerate(boxes):
+        if box is None:
+            continue
+        share, kind = water.wet_share(box)
+        if share > max_share:
+            dropped[i] = kind
+            _log_one("skipped", buildings[i], box, share, kind)
+    if not dropped:
+        return stats
+
+    gone = {id(buildings[i]) for i in dropped}
+    by_type = Counter(str(buildings[i].get("building_type") or "yes") for i in dropped)
+    by_water = Counter(dropped.values())
+    kept_boxes = [b for k, b in enumerate(boxes) if k not in dropped and b is not None]
+    buildings[:] = [b for k, b in enumerate(buildings) if k not in dropped]
+
+    # The dry neighbours a wet building pushed off the map.
+    back = sorted(
+        (b for b, by in evicted or () if id(by) in gone and id(b) not in gone),
+        key=_precedence,
+    )
+    if back:
+        tree = STRtree(kept_boxes) if kept_boxes else None
+        added: list = []
+        for building in back:
+            box = placed_box(building, transformer)
+            if box is None or water.wet_share(box)[0] > max_share:
+                continue
+            near = [kept_boxes[int(i)] for i in tree.query(box)] if tree is not None else []
+            if any(
+                box.intersection(other).area
+                > BUILDING_OVERLAP_MAX_SHARE * min(box.area, other.area)
+                for other in near + added
+            ):
+                continue
+            buildings.append(building)
+            added.append(box)
+            _log_one("put back", building, box, water.wet_share(box)[0], "")
+        stats["readmitted"] = len(added)
+
+    stats["dropped"] = len(dropped)
+    stats["dropped_by_type"] = dict(by_type.most_common())
+    stats["dropped_by_water"] = dict(by_water.most_common())
+    logger.info(
+        f"Buildings: skipped {len(dropped)} of {stats['considered']} whose prefab "
+        f"would stand more than {max_share:.0%} in water (#622); by water "
+        f"{dict(by_water)}, by type {dict(by_type.most_common(5))}; "
+        f"{stats['readmitted']} neighbour(s) they had evicted put back"
+    )
+    return stats
+
+
+def stream_gap_mask(
+    buildings: Optional[list[dict]], transformer, shape: tuple[int, int], cell_size_m: float,
+) -> Optional[np.ndarray]:
+    """Where a stream is neither carved nor given water (#622, owner): the
+    placed box of every building whose footprint is
+    ``BUILDING_STREAM_GAP_MIN_AREA_M2`` or more, and
+    ``stream_water_half_width_m`` round it, as a bool raster of ``shape``
+    (row 0 north). ``None`` without such a building."""
+    import shapely
+
+    from services.building_overlap import placed_box
+    from services.river_water import stream_water_half_width_m
+
+    if not buildings or transformer is None:
+        return None
+    h, w = shape
+    width_m, depth_m = transformer.terrain_size_m
+    sx, sz = float(width_m) / (w - 1), float(depth_m) / (h - 1)
+    margin = stream_water_half_width_m(cell_size_m)
+    mask = None
+    for building in buildings:
+        if float(building.get("footprint_area_m2") or 0.0) < BUILDING_STREAM_GAP_MIN_AREA_M2:
+            continue
         box = placed_box(building, transformer)
         if box is None:
             continue
-        share, kind = water_share(box, water, trees)
-        if share > max_share:
-            dropped[i] = kind
-    if dropped:
-        by_type = Counter(str(buildings[i].get("building_type") or "yes") for i in dropped)
-        by_water = Counter(dropped.values())
-        buildings[:] = [b for k, b in enumerate(buildings) if k not in dropped]
-        stats["dropped"] = len(dropped)
-        stats["dropped_by_type"] = dict(by_type.most_common())
-        stats["dropped_by_water"] = dict(by_water.most_common())
-        logger.info(
-            f"Buildings: skipped {len(dropped)} of {stats['considered']} whose "
-            f"prefab would stand more than {max_share:.0%} in water (#622); "
-            f"by water {dict(by_water)}, by type {dict(by_type.most_common(5))}"
-        )
-    return stats
+        zone = box.buffer(margin)
+        x0, z0, x1, z1 = zone.bounds
+        c0, c1 = max(int(np.floor(x0 / sx)), 0), min(int(np.ceil(x1 / sx)), w - 1)
+        r0 = max(int(np.floor((h - 1) - z1 / sz)), 0)
+        r1 = min(int(np.ceil((h - 1) - z0 / sz)), h - 1)
+        if c1 < c0 or r1 < r0:
+            continue
+        cc, rr = np.meshgrid(np.arange(c0, c1 + 1), np.arange(r0, r1 + 1))
+        inside = shapely.contains_xy(zone, cc * sx, ((h - 1) - rr) * sz)
+        if not inside.any():
+            continue
+        if mask is None:
+            mask = np.zeros((h, w), dtype=bool)
+        mask[r0:r1 + 1, c0:c1 + 1] |= inside
+    return mask

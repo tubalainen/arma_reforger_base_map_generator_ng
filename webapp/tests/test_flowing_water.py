@@ -867,3 +867,52 @@ class TestAStreamsBedAndBanksVary:
         canal = _line("canal", [[STREAM_X, 380.0], [STREAM_X, RIVER_Y]])
         left, _, right = self._sides(canal)
         assert np.abs(left - right).max() < 1e-9
+
+
+class TestNoStreamThroughALargeBuilding:
+    """#622 (owner, 2026-12-19): a large building on a stream is kept, and
+    the stream is not carved under it and round it."""
+
+    GAP = _field_rows(180.0, 220.0, STREAM_X - 20.0, STREAM_X + 20.0)
+
+    @staticmethod
+    def _carve(mask, line=STREAM):
+        terrain = _valley_side()
+        out, stats = carve_flowing_water(terrain, _features(line), BBOX, CELL, stream_gap_mask=mask)
+        return terrain, out, stats
+
+    def test_the_stream_cuts_there_without_the_gap(self):
+        terrain, out, _ = self._carve(None)
+        assert (terrain - out)[self.GAP].max() > 0.8
+
+    def test_nothing_is_cut_inside_the_gap(self):
+        terrain, out, stats = self._carve(self.GAP)
+        assert np.array_equal(out[self.GAP], terrain[self.GAP])
+        assert stats["building_gap_samples"] > 5
+
+    def test_the_stream_is_cut_as_ever_outside_it(self):
+        terrain, plain, _ = self._carve(None)
+        _, gapped, _ = self._carve(self.GAP)
+        far = ~_field_rows(160.0, 240.0)
+        assert np.array_equal(gapped[far], plain[far])
+        assert (terrain - gapped)[far].max() > 0.8
+
+    def test_a_stream_along_the_gaps_edge_leaves_no_half_bank(self):
+        """The stream runs a metre inside the gap's east edge: its samples
+        there cut nothing, the far bank outside the gap included."""
+        gap = _field_rows(180.0, 220.0, STREAM_X - 40.0, STREAM_X + 1.5)
+        row, col = _px(STREAM_X, 200.0)
+        assert gap[row, col] and not gap[row, col + 2]
+        terrain, plain, _ = self._carve(None)
+        assert (terrain - plain)[row, col + 2] > 0.1            # presence: the bank is cut there
+        _, out, _ = self._carve(gap)
+        beside = _field_rows(186.0, 214.0, STREAM_X + 2.0, STREAM_X + 20.0)
+        assert np.array_equal(out[beside], terrain[beside])
+
+    def test_a_river_is_not_held_back(self):
+        """Only a stream gives way: a building in a river is a building in
+        the water."""
+        river = _line("river", [[STREAM_X, 380.0], [STREAM_X, RIVER_Y]])
+        terrain, out, stats = self._carve(self.GAP, river)
+        assert (terrain - out)[self.GAP].max() > 0.5
+        assert not stats.get("building_gap_samples")
