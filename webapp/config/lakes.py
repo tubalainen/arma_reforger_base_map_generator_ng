@@ -45,6 +45,20 @@ def lake_ring_buffer_m(cell_size_m: float) -> float:
     ``LAKE_RING_BUFFER_M``."""
     return LAKE_RING_BUFFER_M + float(cell_size_m)
 
+
+# #622: a tongue of land between two stretches of a lake's ring that leaves
+# less than twice this much between them is under the ring: what a closing
+# by this much adds to the ring is added (``building_water.grown_ring``).
+# A spit 7-12 m wide stood 1-6 m wide between the 3 m rings on its two
+# sides, half of it carved below the level, and showed as a straight-edged
+# hole in the sheet; the 5 m ring had swallowed it. At 2 m cells: tongues
+# under 12 m wide. Measured on that spit (SE_59N_15E, 43 m2 between the
+# rings, 23 m2 of it below the level), the ground left bare below the level:
+#   0 m 23 m2, 1 m 20 m2, 2 m 19 m2, 2.5 m 13 m2, 3 m 0 m2.
+# The written ring is simplified after this, so a change here moves a few
+# of its other points by a metre or two as well.
+LAKE_RING_CLOSE_M = 3.0
+
 # Deepest point of a lake, in metres below its water surface. The old value of
 # 8 m was rarely reached (see LAKE_SHORE_SLOPE_M_PER_M).
 LAKE_MAX_DEPTH_M = 15.0

@@ -59,6 +59,8 @@ logger = logging.getLogger(__name__)
 _STANDING_TYPES = ("lake", "pond", "reservoir", "water")
 # The box is read every this many metres.
 _SAMPLE_M = 0.5
+# What a ring's closing adds counts as a tongue from this size (``grown_ring``).
+_TONGUE_MIN_AREA_M2 = 1.0
 
 
 def _local_polygons(geometry: dict, transformer) -> list:
@@ -94,15 +96,42 @@ def _local_polygons(geometry: dict, transformer) -> list:
     return out
 
 
+def grown_ring(shape, buffer_m: float, close_m: float = 0.0):
+    """``shape`` (a shapely polygon in terrain metres) grown ``buffer_m``
+    outward with a mitre join, as a standing water's ring is written.
+
+    ``close_m`` (#622, ``LAKE_RING_CLOSE_M``): what a closing by that much
+    adds is added, so a tongue of not-water less than twice ``close_m`` wide
+    between two stretches of the ring is inside it. Only those tongues: the
+    rest of the ring is the plain one, vertex for vertex.
+    """
+    from shapely.ops import unary_union
+
+    plain = shape.buffer(buffer_m, join_style=2)
+    if close_m <= 0 or plain.is_empty:
+        return plain
+    closed = shape.buffer(buffer_m + close_m, join_style=2).buffer(-close_m, join_style=2)
+    added = closed.difference(plain)
+    # Every corner leaves a speck where the two buffers round differently,
+    # and a blunt notch a fraction of a square metre: no tongue.
+    tongues = [
+        g for g in getattr(added, "geoms", [added])
+        if g.geom_type == "Polygon" and g.area >= _TONGUE_MIN_AREA_M2
+    ]
+    if not tongues:
+        return plain
+    return unary_union([plain, *tongues])
+
+
 def written_rings(water_features: Optional[dict], transformer, cell_size_m: float) -> dict:
     """The rings of the standing water as the water layer writes them, in
     terrain metres: ``{"lake": [...], "river_area": [...]}`` (shapely
     polygons; islands stay land). A lake's ring lies ``lake_ring_buffer_m``
-    outside its source shoreline, a river area's a cell and
-    ``RIVER_AREA_RING_BUFFER_M``."""
+    outside its source shoreline, closed by ``LAKE_RING_CLOSE_M``; a river
+    area's a cell and ``RIVER_AREA_RING_BUFFER_M``."""
     from shapely.ops import unary_union
 
-    from config.lakes import lake_ring_buffer_m
+    from config.lakes import LAKE_RING_CLOSE_M, lake_ring_buffer_m
     from config.rivers import RIVER_AREA_RING_BUFFER_M
     from services.heightmap_generator import FLOWING_AREA_TYPES
 
@@ -121,16 +150,16 @@ def written_rings(water_features: Optional[dict], transformer, cell_size_m: floa
         except Exception:  # noqa: BLE001 - one broken outline hides no other
             continue
 
-    def rings(polygons, buffer_m):
+    def rings(polygons, buffer_m, close_m=0.0):
         # Unioned first, as the layer's rings are (#93): two lakes that touch
-        # are one water. A mitre join, as ``_buffer_local_ring`` draws it.
+        # are one water. ``grown_ring``, as ``_buffer_local_ring`` draws it.
         if not polygons:
             return []
-        grown = unary_union(polygons).buffer(buffer_m, join_style=2)
+        grown = grown_ring(unary_union(polygons), buffer_m, close_m)
         return [g for g in getattr(grown, "geoms", [grown]) if not g.is_empty]
 
     return {
-        "lake": rings(standing, lake_ring_buffer_m(cell)),
+        "lake": rings(standing, lake_ring_buffer_m(cell), LAKE_RING_CLOSE_M),
         "river_area": rings(areas, RIVER_AREA_RING_BUFFER_M + cell),
     }
 
@@ -154,7 +183,7 @@ class WrittenWater:
         from scipy import ndimage
         from shapely.strtree import STRtree
 
-        from config.lakes import lake_ring_buffer_m
+        from config.lakes import LAKE_RING_CLOSE_M, lake_ring_buffer_m
         from config.rivers import RIVER_AREA_RING_BUFFER_M
         from services.river_water import stretch_ribbon
 
@@ -179,7 +208,11 @@ class WrittenWater:
                 levels[here] = np.asarray(raster, dtype=np.float64)[here]
                 finite |= here
         if self.rings and finite.any():
-            reach = max(lake_ring_buffer_m(cell), RIVER_AREA_RING_BUFFER_M + cell) + cell
+            # A closed tongue of a lake's ring lies that much further in.
+            reach = max(
+                lake_ring_buffer_m(cell) + LAKE_RING_CLOSE_M,
+                RIVER_AREA_RING_BUFFER_M + cell,
+            ) + cell
             dist, (ir, ic) = ndimage.distance_transform_edt(~finite, return_indices=True)
             field = levels[ir, ic]
             field[dist * cell > reach] = np.nan

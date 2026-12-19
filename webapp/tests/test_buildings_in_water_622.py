@@ -30,10 +30,11 @@ from config.buildings import (  # noqa: E402
     BUILDING_STREAM_GAP_MIN_AREA_M2,
     BUILDING_WATER_MAX_SHARE,
 )
-from config.lakes import lake_ring_buffer_m  # noqa: E402
+from config.lakes import LAKE_RING_CLOSE_M, lake_ring_buffer_m  # noqa: E402
 from services.building_overlap import placed_box, resolve_building_overlaps  # noqa: E402
 from services.building_water import (  # noqa: E402
     WrittenWater,
+    grown_ring,
     skip_wet_buildings,
     stream_gap_mask,
     written_rings,
@@ -311,6 +312,116 @@ def _stretch_through(box: Polygon, width=8.0, surface=LEVEL, water_type="stream"
     zc = 0.5 * (z0 + z1)
     pts = [(x, surface, zc) for x in np.arange(x0 - 60.0, x1 + 60.0, 3.0)]
     return RiverStretch(water_type=water_type, name="", width_m=width, points=pts)
+
+
+def _lake_with_tongue(width: float) -> Polygon:
+    """A 200 x 200 m lake with a tongue of land ``width`` wide reaching 120 m
+    into it from its north shore."""
+    return rect(400.0, 400.0, 600.0, 600.0).difference(
+        rect(500.0 - width / 2.0, 480.0, 500.0 + width / 2.0, 600.0)
+    )
+
+
+# The widest tongue the ring closes over: a ring on each side and the closing.
+_TONGUE_M = 2.0 * (RING + LAKE_RING_CLOSE_M)
+_ON_TONGUE = Point(500.0, 540.0)
+
+
+class TestALandTongue:
+    """#622 (pictures, 2026-12-19): a spit of land 6-12 m wide stood 0-6 m
+    wide between the 3 m rings on its two sides, most of it carved below
+    the level: a straight-edged hole in the lake's sheet. The 5 m ring had
+    swallowed it. The ring is closed by ``LAKE_RING_CLOSE_M``."""
+
+    def test_the_closing_is_three_metres(self):
+        assert LAKE_RING_CLOSE_M == 3.0 and _TONGUE_M == pytest.approx(12.0)
+
+    @pytest.mark.parametrize("width, closed", [
+        (_TONGUE_M - 1.0, True), (6.5, True), (_TONGUE_M + 1.0, False), (30.0, False),
+    ])
+    def test_a_thin_tongue_is_under_the_ring(self, width, closed):
+        lake = _lake_with_tongue(width)
+        plain = lake.buffer(RING, join_style=2)
+        assert not lake.contains(_ON_TONGUE)
+        if width > 2.0 * RING:
+            assert not plain.contains(_ON_TONGUE)      # guard: the plain ring leaves it
+        ring = grown_ring(lake, RING, LAKE_RING_CLOSE_M)
+        assert ring.contains(_ON_TONGUE) == closed
+        if not closed:
+            assert ring.equals(plain)
+
+    def test_without_a_closing_the_tongue_stays(self):
+        lake = _lake_with_tongue(_TONGUE_M - 1.0)
+        assert grown_ring(lake, RING).equals(lake.buffer(RING, join_style=2))
+        assert grown_ring(lake, RING, 0.0).equals(lake.buffer(RING, join_style=2))
+
+    def test_a_ring_with_no_tongue_is_the_plain_ring(self):
+        """Corners and bays wider than the closing: not a vertex moves."""
+        lake = Polygon([
+            (400, 400), (600, 400), (600, 460), (520, 520), (600, 600), (440, 600),
+            (470, 520), (400, 500),
+        ])
+        ring = grown_ring(lake, RING, LAKE_RING_CLOSE_M)
+        plain = lake.buffer(RING, join_style=2)
+        assert list(ring.exterior.coords) == list(plain.exterior.coords)
+
+    def test_the_rest_of_the_ring_does_not_move(self):
+        lake = _lake_with_tongue(_TONGUE_M - 1.0)
+        plain = lake.buffer(RING, join_style=2)
+        ring = grown_ring(lake, RING, LAKE_RING_CLOSE_M)
+        added = ring.difference(plain)
+        assert added.area == pytest.approx(5.0 * 120.0, rel=0.02)   # ring to ring, shore to tip
+        assert added.bounds[0] > 495.0 and added.bounds[2] < 505.0
+        kept = set(ring.exterior.coords)
+        away = [c for c in plain.exterior.coords if abs(c[0] - 500.0) > 10.0]
+        assert len(away) >= 4 and all(c in kept for c in away)
+
+    def test_only_tongues_are_added_not_the_whole_closing(self):
+        """A nick the rings leave a hand wide (under a square metre) is
+        what every corner of a real shore leaves: the ring is not redrawn
+        for it."""
+        nick = rect(450.0 - 3.075, 595.0, 450.0 + 3.075, 600.0)
+        lake = _lake_with_tongue(_TONGUE_M - 1.0).difference(nick)
+        plain = lake.buffer(RING, join_style=2)
+        in_nick = Point(450.0, 601.0)
+        closing = lake.buffer(RING + LAKE_RING_CLOSE_M, join_style=2).buffer(
+            -LAKE_RING_CLOSE_M, join_style=2)
+        assert closing.contains(in_nick) and not plain.contains(in_nick)   # presence
+        ring = grown_ring(lake, RING, LAKE_RING_CLOSE_M)
+        assert ring.contains(_ON_TONGUE) and not ring.contains(in_nick)
+
+    def test_the_layers_ring_and_the_measured_ring_are_one(self):
+        lake = _lake_with_tongue(_TONGUE_M - 1.0)
+        (ring,) = written_rings(_fc(_lake(lake)), TR, CELL)["lake"]
+        assert ring.contains(_ON_TONGUE)
+        assert ring.area == pytest.approx(grown_ring(lake, RING, LAKE_RING_CLOSE_M).area, rel=1e-3)
+
+    def test_a_river_areas_ring_is_not_closed(self):
+        lake = _lake_with_tongue(_TONGUE_M - 1.0)
+        (ring,) = written_rings(_fc(_lake(lake, water_type="river")), TR, CELL)["river_area"]
+        assert not ring.contains(_ON_TONGUE)
+
+    def test_low_ground_on_a_closed_tongue_is_wet(self):
+        """The middle of the tongue is further from the levelled water than
+        the plain ring reaches: the level is read that far."""
+        lake = _lake_with_tongue(_TONGUE_M - 1.0)
+        box = rect(499.0, 539.0, 501.0, 541.0)
+
+        def scene(ground):
+            return WrittenWater(
+                ground, TR, CELL, water_features=_fc(_lake(lake)),
+                lake_level=_level_raster(lake),
+            )
+
+        assert scene(_flat(LEVEL - 0.3)).wet_share(box) == (pytest.approx(1.0), "lake")
+        assert scene(_flat(LEVEL + 0.3)).wet_share(box) == (0.0, "")
+        # Guard: on a tongue too wide to close, the same low ground is dry.
+        wide = _lake_with_tongue(_TONGUE_M + 4.0)
+        dry = WrittenWater(
+            _flat(LEVEL - 0.3), TR, CELL, water_features=_fc(_lake(wide)),
+            lake_level=_level_raster(wide),
+        )
+        assert dry.wet_share(box) == (0.0, "")
 
 
 class TestAStreamsWater:

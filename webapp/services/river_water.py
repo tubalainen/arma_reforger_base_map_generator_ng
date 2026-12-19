@@ -1222,8 +1222,11 @@ def plan_river_water(
         wet = ~(hard | soft)
         mean_step = float(np.mean(step)) if len(step) else 1.0
         gap = int(RIVER_GAP_FILL_M / max(mean_step, 1e-6))
-        # A soft gap next to the water this line joins is closed as well.
-        wet = _close_gaps(wet | dry_joins, gap) & ~hard
+        # A soft gap next to the water this line joins is closed as well,
+        # and one next to standing water (#622): where a river area opens
+        # onto a lake it has no bank, and the lake's ring, 3 m out, no
+        # longer lies over those last metres as it did 5 m out.
+        wet = _close_gaps(wet | dry_joins | dry_standing, gap) & ~hard
         # The last sample before a flat river area's water lies in it: the
         # two waters meet under the area's ring, 1 m outside the area.
         if dry_flat.any():
