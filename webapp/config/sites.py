@@ -106,19 +106,24 @@ GOLF_COURSE_TYPE = "golf_course"
 # green up to 75, and the course would still have no edge. So the shift is
 # made stronger than measured. How much is set by the eye, in Workbench: the
 # game shows the colour map far stronger than the file does (it is blended
-# into the ground and tints every grass blade), and a first try at (50, 86,
-# 34), green (56, 98, 38), was artificial turf from the air and on the ground
-# (owner, 2026-12-19). The colours here are halfway from the lawn's own
-# (59, 65, 40) to that try, in linear light: an edge from the air, mown grass
-# to the eye. The rough has no entry: it keeps the colour of its tall grass.
+# into the ground and tints every grass blade). Three tries, the owner's
+# verdicts of 2026-12-19:
+#   1. fairway (50, 86, 34), green (56, 98, 38): artificial turf, from the air
+#      and on the ground;
+#   2. halfway from the lawn's own (59, 65, 40) to the first, in linear light,
+#      (55, 76, 37) and (58, 83, 39): grass, but the edge barely shows from
+#      the air;
+#   3. a quarter of the way back from the second to the first: these.
+# The rough has no entry: it keeps the colour of its tall grass.
 GOLF_COLOUR_SRGB: dict[str, tuple[int, int, int]] = {
-    "golf_fairway": (55, 76, 37),
-    "golf_tee": (55, 76, 37),
-    "golf_course": (55, 76, 37),        # the unmapped rest of the outline (#606)
-    "golf_green": (58, 83, 39),
+    "golf_fairway": (54, 79, 36),
+    "golf_tee": (54, 79, 36),
+    "golf_course": (54, 79, 36),        # the unmapped rest of the outline (#606)
+    "golf_green": (58, 87, 39),
     # Sand: a yellow tan, 1.3 times as bright as BeachGrass_01's own (79, 76,
     # 58) and with less blue. A paler, more neutral colour (126, 120, 92)
-    # bleached the blades of the beach grass to cream: bleached grass, not sand.
+    # bleached the blades of the beach grass to cream; this one is golden sand
+    # in Workbench (owner, 2026-12-19).
     "golf_bunker": (108, 96, 64),
 }
 # Where two parts overlap, the first here wins its colour, as its surface

@@ -165,13 +165,15 @@ class TestColours:
         for kind in ("golf_fairway", "golf_tee", "golf_course", "golf_green"):
             r, g, b = GOLF_COLOUR_SRGB[kind]
             # Brighter, and above all a purer green: less red and blue for its green.
-            assert g >= grass[1] * 1.15, kind
+            # (55, 76, 37) had too weak an edge from the air (same day).
+            assert g >= grass[1] * 1.2, kind
             assert g / r > grass[1] / grass[0] * 1.2 and g / b > grass[1] / grass[2] * 1.2, kind
             # Not artificial turf: the game shows the colour far stronger than
             # the file, and (50, 86, 34), green (56, 98, 38), was neon in
-            # Workbench (owner, 2026-12-19). No more than a third brighter, and
-            # red and blue kept near the lawn's own.
-            assert g <= grass[1] * 1.3, kind
+            # Workbench (owner, 2026-12-19). A fairway no more than 1.3 times
+            # the grass's green, a green 1.4, and red and blue kept near the
+            # lawn's own.
+            assert g <= grass[1] * (1.4 if kind == "golf_green" else 1.3), kind
             assert r >= lawn[0] - 5 and b >= lawn[2] - 5, kind
 
     def test_the_green_is_a_shade_lighter_than_the_fairway(self):
@@ -226,17 +228,17 @@ class TestOverlay:
         grass = np.full((300, 400), 255, np.uint8)
         g = np.array(surface_colour(SURFACE_MATERIAL_MAP["grass"]), float)
         overlay = np.zeros((300, 400, 4), np.uint8)
-        overlay[:, 100:200] = (55, 76, 37, 255)
-        overlay[:, 200:300] = (55, 76, 37, 51)
+        overlay[:, 100:200] = (54, 79, 36, 255)
+        overlay[:, 200:300] = (54, 79, 36, 51)
         flat = paint_colour_map({"grass": grass}, "grass", None, overlay, 0.3)
         assert (flat[0, 50] == g).all()
-        assert tuple(flat[0, 150]) == (55, 76, 37)
-        assert (flat[0, 250] == np.rint(0.8 * g + 0.2 * np.array([55, 76, 37]))).all()
+        assert tuple(flat[0, 150]) == (54, 79, 36)
+        assert (flat[0, 250] == np.rint(0.8 * g + 0.2 * np.array([54, 79, 36]))).all()
 
         f = variation((300, 400), 2.0)
         rgb = paint_colour_map({"grass": grass}, "grass", 2.0, overlay, 0.3).astype(float)
         assert np.abs(rgb[:, :100] - g * f[:, :100]).max() <= 0.5 + 1e-6, "outside: as before"
-        want = np.array([55, 76, 37]) * (1 + 0.3 * (f[:, 100:200] - 1))
+        want = np.array([54, 79, 36]) * (1 + 0.3 * (f[:, 100:200] - 1))
         assert np.abs(rgb[:, 100:200] - want).max() <= 0.5 + 1e-6
         # Presence: the variation is there to be reduced.
         assert np.abs(f[:, 100:200] - 1).max() > 0.05
