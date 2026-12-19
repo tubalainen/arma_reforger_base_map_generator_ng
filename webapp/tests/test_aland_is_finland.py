@@ -109,3 +109,62 @@ def test_without_the_alias_aland_is_its_own_country(monkeypatch):
     assert result["primary_country"] == "AX"
     assert result["crs"] != "EPSG:3067"
     assert result["primary_country"] not in ELEVATION_CONFIGS
+
+
+# --- Place names: Swedish first on Åland, Finnish first on the mainland ------------
+
+TURKU = (22.27, 60.45)
+VILLAGE = 3010110
+
+
+def _nls(pid, spelling, lang, lonlat):
+    return {"type": "Feature",
+            "geometry": {"type": "Point", "coordinates": list(lonlat)},
+            "properties": {"placeId": pid, "placeType": VILLAGE, "spelling": spelling,
+                           "language": lang, "scaleRelevance": 25000}}
+
+
+def _names(features):
+    from services.national_place_names import nls_places
+    return sorted(p.name for p in nls_places(features))
+
+
+def test_territory_at():
+    assert cd.territory_at(*MARIEHAMN) == "AX"
+    assert cd.territory_at(*TURKU) is None
+    assert cd.territory_at(18.07, 59.33) is None      # Stockholm
+    assert cd.territory_at(-25.0, 50.0) is None       # open ocean
+
+
+def test_aland_place_takes_the_swedish_name():
+    for order in (("fin", "swe"), ("swe", "fin")):    # either order from the service
+        feats = [_nls(1, {"fin": "Maarianhamina", "swe": "Mariehamn"}[lang], lang, MARIEHAMN)
+                 for lang in order]
+        assert _names(feats) == ["Mariehamn"]
+
+
+def test_aland_place_without_a_swedish_name_keeps_the_finnish_one():
+    assert _names([_nls(1, "Ahvenanmaa", "fin", MARIEHAMN)]) == ["Ahvenanmaa"]
+
+
+def test_mainland_place_stays_finnish_first():
+    """Guard: the Swedish preference is by position, not for all of Finland."""
+    for order in (("fin", "swe"), ("swe", "fin")):
+        feats = [_nls(1, {"fin": "Turku", "swe": "Åbo"}[lang], lang, TURKU) for lang in order]
+        assert _names(feats) == ["Turku"]
+
+
+def test_one_map_over_aland_and_the_mainland_mixes_by_position():
+    feats = [
+        _nls(1, "Maarianhamina", "fin", MARIEHAMN), _nls(1, "Mariehamn", "swe", MARIEHAMN),
+        _nls(2, "Turku", "fin", TURKU), _nls(2, "Åbo", "swe", TURKU),
+    ]
+    assert _names(feats) == ["Mariehamn", "Turku"]
+
+
+def test_without_the_territory_order_aland_is_finnish_first(monkeypatch):
+    """Guard: NLS_TERRITORY_LANGUAGES is what gives 'Mariehamn'."""
+    from config import place_names as cfg
+    monkeypatch.setattr(cfg, "NLS_TERRITORY_LANGUAGES", {})
+    feats = [_nls(1, "Maarianhamina", "fin", MARIEHAMN), _nls(1, "Mariehamn", "swe", MARIEHAMN)]
+    assert _names(feats) == ["Maarianhamina"]

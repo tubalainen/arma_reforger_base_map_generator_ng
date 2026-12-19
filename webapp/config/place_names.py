@@ -337,6 +337,13 @@ NLS_PAGE_SIZE = 1000
 NLS_MAX_PAGES = 20
 # The languages whose spelling is printed, in order (Finnish, then Swedish).
 NLS_LANGUAGES: tuple[str, ...] = ("fin", "swe")
+# A place on one of these territories (raw Natural Earth code, see
+# COUNTRY_ALIASES) takes its name in this order instead. Åland is
+# Swedish-speaking: "Mariehamn", not "Maarianhamina" (#644). Decided per place,
+# so a map over Åland and the mainland gets Swedish names only on Åland.
+NLS_TERRITORY_LANGUAGES: dict[str, tuple[str, ...]] = {
+    "AX": ("swe", "fin"),
+}
 # placeType -> kind (Paikannimirekisterin paikkaluokitus, 2022).
 NLS_TYPE_KINDS: dict[int, str] = {
     3010105: "town", 3020105: "settlement", 3010110: "village", 3030105: "farm",

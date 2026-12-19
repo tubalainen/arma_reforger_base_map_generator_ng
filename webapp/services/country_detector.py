@@ -133,6 +133,29 @@ def _get_country_for_point(lng: float, lat: float) -> Optional[str]:
     return _nearest_country(pt)
 
 
+def territory_at(lng: float, lat: float) -> Optional[str]:
+    """The aliased territory a point lies on (``"AX"`` on Åland), or None.
+
+    The dataset's own code where it differs from the country the point
+    counts as. Same rule as ``_get_country_for_point``: the polygon that
+    contains the point, else the nearest one within the tolerance, so an
+    islet the simplified coastline misses goes to the nearer of Åland and
+    the mainland.
+    """
+    pt = Point(lng, lat)
+    idx = next((i for i in _candidate_indices(pt) if _GEOMS[i].contains(pt)), None)
+    if idx is None:
+        if not _GEOMS:
+            return None
+        try:
+            idx = int(_TREE.nearest(pt))
+        except Exception:
+            return None
+        if _GEOMS[idx].distance(pt) > _NEAREST_COUNTRY_TOLERANCE_DEG:
+            return None
+    return _RAW_CODES[idx] if _RAW_CODES[idx] != _CODES[idx] else None
+
+
 def _detect_countries_polygon(polygon_coords: list[list[float]]) -> list[str]:
     """Offline polygon-based country detection. Returns sorted ISO A2 codes."""
     user_poly = Polygon([(c[0], c[1]) for c in polygon_coords])
