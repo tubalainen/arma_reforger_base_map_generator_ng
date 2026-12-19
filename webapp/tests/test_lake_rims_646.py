@@ -254,6 +254,23 @@ class TestMouths:
         assert np.array_equal(out[channel], ground[channel])
         assert result is None or result["stats"]["mouths_open"] == 1
 
+    def test_the_mouth_is_as_wide_as_the_channel_and_no_wider(self):
+        # Low ground beside the channel has no water of the stream's: it is
+        # banked, or the lake's water would lie dry next to the stream.
+        ground, levels, lake, profile, channel = self._outlet(0.1)
+        rim, _ = _rim(lake)
+        rows = np.flatnonzero((channel & rim)[:, C])
+        beside = np.zeros_like(lake)
+        for dc in (-2, 2):
+            beside[rows, C + dc] = True
+        beside &= rim
+        assert beside.sum() >= 4
+        ground[beside] = LEVEL - 1.0
+        out, _ = hold_standing_water(ground, levels, CELL, river_profiles=[profile])
+        assert (out[beside] >= LEVEL + LAKE_RIM_LIP_M - EPS).all()
+        for dc in (-1, 0, 1):
+            assert np.array_equal(out[rows, C + dc], ground[rows, C + dc])
+
     def test_without_its_profile_the_channel_is_closed(self):
         ground, levels, lake, _profile_, channel = self._outlet(0.1)
         rim, _ = _rim(lake)
