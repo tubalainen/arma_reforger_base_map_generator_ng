@@ -59,6 +59,32 @@ def lake_ring_buffer_m(cell_size_m: float) -> float:
 # of its other points by a metre or two as well.
 LAKE_RING_CLOSE_M = 3.0
 
+# ---------------------------------------------------------------------------
+# The shore holds the water (#646, ``services.lake_rims``)
+# ---------------------------------------------------------------------------
+# The Lake Generator fills all ground inside the ring that is lower than the
+# level; where the ground at the ring is lower too, the sheet ends in the
+# air. Measured on SE_59N_15E (32 rings with water, 10.7 km): 53 m of ring
+# on 5 bodies, up to 5.5 m above the ground, every stretch at an outlet over
+# a dam or weir that is in the elevation data but not on the map, or where a
+# stream's channel was cut through the shore.
+#
+# The ground is held this far above the water's level ...
+LAKE_RIM_LIP_M = 0.2
+# ... from the water out to the ring and this many cells beyond it: the
+# ring's ground is read between vertices up to a cell's diagonal from it.
+LAKE_RIM_CELLS = 2
+# Beyond that the bank falls at 1 : this (a dam's side slope, ``config.dams``).
+LAKE_RIM_SLOPE_RUN = 2.0
+# Never raised by more than this: a lake drawn across a hillside must not
+# build a wall. The largest fill the measured map needs is 5.6 m.
+LAKE_RIM_MAX_FILL_M = 6.0
+# A stream, river or canal with water that meets the lake no more than this
+# far below its level keeps its channel through the bank (water meets
+# water); a lower one gets the bank across it and comes out at its foot. The
+# river areas' own tolerance (``RIVER_AREA_FLOAT_TOLERANCE_M``).
+LAKE_RIM_MOUTH_TOLERANCE_M = 0.3
+
 # Deepest point of a lake, in metres below its water surface. The old value of
 # 8 m was rarely reached (see LAKE_SHORE_SLOPE_M_PER_M).
 LAKE_MAX_DEPTH_M = 15.0

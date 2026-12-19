@@ -2554,6 +2554,57 @@ def _raise_dams_step(
     return result
 
 
+def _earthworks(dam_result, rim_result):
+    """The cells the dams (#605) and the lake banks (#646) raised, for the
+    surface masks (earthworks: no slope rock, no water paint); None without
+    either."""
+    out = None
+    for result in (dam_result, rim_result):
+        if result is None or result.get("reshaped") is None:
+            continue
+        out = result["reshaped"] if out is None else (out | result["reshaped"])
+    return out
+
+
+def _hold_lake_rims_step(
+    elevation, lake_level, flat_area_level, river_profiles, cell_size_m,
+    sea_mask, dam_crest, sloping_area_mask, job,
+):
+    """Step 5'+ of ``generate_heightmap`` (#646): the ground round standing
+    water is raised where it does not hold the water
+    (``services.lake_rims.hold_standing_water``). Returns its result with
+    the new raster under ``elevation``, or ``None`` when nothing was raised
+    or the step failed (the sheet then ends in the air there, as before)."""
+    if lake_level is None and flat_area_level is None:
+        return None
+    try:
+        from services.lake_rims import hold_standing_water, standing_levels
+
+        keep = None
+        for mask in (sea_mask, dam_crest):
+            if mask is not None and np.shape(mask) == elevation.shape:
+                mask = np.asarray(mask, dtype=bool)
+                keep = mask if keep is None else (keep | mask)
+        raised, result = hold_standing_water(
+            elevation, standing_levels(lake_level, flat_area_level), cell_size_m,
+            river_profiles=river_profiles, keep=keep, sloping_area_mask=sloping_area_mask,
+        )
+    except Exception:  # noqa: BLE001 - the map is built without the banks
+        logger.warning("The shores of the lakes could not be checked", exc_info=True)
+        return None
+    if result is None:
+        return None
+    stats = result["stats"]
+    if job and stats["cells"]:
+        job.add_log(
+            f"Raised the shore of the lakes where it did not hold the water "
+            f"({stats['cells']} cells, up to {stats['max_fill_m']:.1f} m)",
+            "info",
+        )
+    result["elevation"] = raised
+    return result
+
+
 def _stream_gap_step(building_features, transformer, metadata, shape, cell_size_m):
     """#622: where the streams are left dry for a large building
     (``building_water.stream_gap_mask``); ``None`` without one, off the
@@ -3206,6 +3257,19 @@ def generate_heightmap(
             # The crest is dry land now: the road bed and the pads treat it so.
             water_mask_union = water_mask_union & ~dam_result["crest"]
 
+    # 5'+. #646: the shore of every lake and flat river area holds its
+    # water: a bank where the ground at the ring lies below the level (an
+    # outlet over a fall, a channel cut through the shore). After the dams,
+    # whose crests it leaves alone, and before the buildings are tested
+    # against the water and the road bed is laid.
+    rim_result = _hold_lake_rims_step(
+        elevation, lake_level, flat_area_level, river_profiles, target_resolution_m,
+        sea_bed_mask, None if dam_result is None else dam_result["crest"],
+        sloping_area_mask, job,
+    )
+    if rim_result is not None:
+        elevation = rim_result.pop("elevation")
+
     # 5''. #622: the buildings that would stand in the water just carved are
     # skipped, before the road bed (its ditches keep off buildings) and the
     # pads. Measured: ground below the water inside the water as written.
@@ -3430,6 +3494,9 @@ def generate_heightmap(
     # #605: and the dams. Absent on a map without one.
     if dam_result is not None:
         height_info["dams"] = dam_result["stats"]
+    # #646: and the banks that hold the lakes. Absent when none was needed.
+    if rim_result is not None:
+        height_info["lake_rims"] = rim_result["stats"]
 
     # 7. Export
     if job:
@@ -3495,9 +3562,10 @@ def generate_heightmap(
         # The surface masks paint no slope rock on it.
         "_road_bed_reshaped": bed_reshaped,
         # #605: bool, the shape of _elevation_array: the dams' crests and
-        # every cell their embankments raised; None without a dam.
+        # every cell their embankments raised; None without a dam. #646:
+        # _dam_reshaped also holds the cells the lake banks raised.
         "_dam_crest": None if dam_result is None else dam_result["crest"],
-        "_dam_reshaped": None if dam_result is None else dam_result["reshaped"],
+        "_dam_reshaped": _earthworks(dam_result, rim_result),
         "_ditch_entrances": ditch_entrances,
         # #336: the road/stream crossings the bed was laid over, where the
         # culverts go (``stream_crossings.find_stream_crossings``).
