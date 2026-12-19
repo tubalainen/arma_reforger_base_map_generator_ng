@@ -1965,6 +1965,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             # #662: near a junction the heights are read every 2 m, so the
             # simplifier below sees the other road's level bed and keeps the
             # points that hold this road on it.
+            own_points = local_points
             if not road.get("is_bridge"):
                 sampled = self._sample_near_junctions(points, local_points, junctions)
                 self.road_points_sampled_at_junctions += len(sampled) - len(local_points)
@@ -1976,11 +1977,15 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             # (#268). Roads arriving here are normally already clipped, which
             # leaves this filter as an idempotent guard.
             margin = ROAD_CLIP_MARGIN_M
-            in_bounds = [
-                pt for pt in local_points
-                if -margin <= pt["x"] <= self.terrain_width + margin
-                and -margin <= pt["z"] <= self.terrain_depth + margin
-            ]
+            def _inside(pts):
+                return [
+                    pt for pt in pts
+                    if -margin <= pt["x"] <= self.terrain_width + margin
+                    and -margin <= pt["z"] <= self.terrain_depth + margin
+                ]
+
+            in_bounds = _inside(local_points)
+            unsampled = in_bounds if local_points is own_points else _inside(own_points)
 
             if len(in_bounds) < 2:
                 clipped += 1
@@ -1993,6 +1998,16 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             simplified = self._simplify_road_polyline(
                 in_bounds, max_pts=MAX_SPLINE_POINTS
             )
+            if len(in_bounds) > len(unsampled) and self._over_the_cap(in_bounds, simplified):
+                # #662: the heights read near junctions took the road over
+                # the cap, where the simplifier loosens both tolerances for
+                # the whole road (a 2.6 km path lay 0.65 m under its ground
+                # far from any junction). Such a road is simplified from its
+                # own points, as it was.
+                self.road_points_sampled_at_junctions -= len(in_bounds) - len(unsampled)
+                simplified = self._simplify_road_polyline(
+                    unsampled, max_pts=MAX_SPLINE_POINTS
+                )
             on_own_deck = False
             if self.road_bridges:
                 # #375: on a deck the road runs just under its drive
@@ -4006,11 +4021,15 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             )
 
             margin = 1.0
-            in_bounds = [
-                pt for pt in local_points
-                if -margin <= pt["x"] <= self.terrain_width + margin
-                and -margin <= pt["z"] <= self.terrain_depth + margin
-            ]
+            def _inside(pts):
+                return [
+                    pt for pt in pts
+                    if -margin <= pt["x"] <= self.terrain_width + margin
+                    and -margin <= pt["z"] <= self.terrain_depth + margin
+                ]
+
+            in_bounds = _inside(local_points)
+            unsampled = in_bounds if local_points is own_points else _inside(own_points)
             if len(in_bounds) < 2:
                 skipped += 1
                 continue
@@ -6873,6 +6892,14 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
 
     # --- #662: heights near a junction ---------------------------------------
 
+    @classmethod
+    def _over_the_cap(cls, pts: list[dict], simplified: list[dict]) -> bool:
+        """Whether ``simplified`` is ``pts`` simplified on loosened
+        tolerances: at the set ones it has more than ``MAX_SPLINE_POINTS``."""
+        if len(simplified) > MAX_SPLINE_POINTS:
+            return True
+        return len(cls._simplify_road_polyline(pts, max_pts=len(pts))) > MAX_SPLINE_POINTS
+
     @staticmethod
     def _junction_key(point: dict) -> tuple[float, float]:
         return (round(float(point["x"]), 7), round(float(point["y"]), 7))
@@ -7448,11 +7475,15 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             from shapely.geometry import Polygon, box, MultiPolygon
             from shapely.validation import make_valid
         except ImportError:
-            in_bounds = [
-                pt for pt in local_points
-                if -margin <= pt["x"] <= self.terrain_width + margin
-                and -margin <= pt["z"] <= self.terrain_depth + margin
-            ]
+            def _inside(pts):
+                return [
+                    pt for pt in pts
+                    if -margin <= pt["x"] <= self.terrain_width + margin
+                    and -margin <= pt["z"] <= self.terrain_depth + margin
+                ]
+
+            in_bounds = _inside(local_points)
+            unsampled = in_bounds if local_points is own_points else _inside(own_points)
             return [in_bounds] if len(in_bounds) >= 3 else []
 
         if len(local_points) < 3:
