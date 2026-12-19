@@ -103,20 +103,23 @@ GOLF_COURSE_TYPE = "golf_course"
 # 0.90 of the grass (R, G, B), green 0.89, 1.07, 0.90; the bunker is 1.9
 # times as bright and almost neutral. Carried over as measured, a fairway
 # would be (51, 65, 35): the colour map's own variation takes the grass's
-# green up to 75, and the course would still have no edge. So the shift away
-# from red and blue is made twice as strong and the turf's green a third
-# brighter (a green a half), which clears that variation. Both stay inside
-# the range the base game's own colour maps use (their brightest surface is
-# the standing crop, 108, 97, 69). The rough has no entry: it keeps the
-# colour of its tall grass.
+# green up to 75, and the course would still have no edge. So the shift is
+# made stronger than measured. How much is set by the eye, in Workbench: the
+# game shows the colour map far stronger than the file does (it is blended
+# into the ground and tints every grass blade), and a first try at (50, 86,
+# 34), green (56, 98, 38), was artificial turf from the air and on the ground
+# (owner, 2026-12-19). The colours here are halfway from the lawn's own
+# (59, 65, 40) to that try, in linear light: an edge from the air, mown grass
+# to the eye. The rough has no entry: it keeps the colour of its tall grass.
 GOLF_COLOUR_SRGB: dict[str, tuple[int, int, int]] = {
-    "golf_fairway": (50, 86, 34),
-    "golf_tee": (50, 86, 34),
-    "golf_course": (50, 86, 34),        # the unmapped rest of the outline (#606)
-    "golf_green": (56, 98, 38),
-    # Sand: BeachGrass_01's own hue (79, 76, 58), 1.6 times as bright. Brighter
-    # than any base-game colour, as a bunker is the brightest ground on the photo.
-    "golf_bunker": (126, 120, 92),
+    "golf_fairway": (55, 76, 37),
+    "golf_tee": (55, 76, 37),
+    "golf_course": (55, 76, 37),        # the unmapped rest of the outline (#606)
+    "golf_green": (58, 83, 39),
+    # Sand: a yellow tan, 1.3 times as bright as BeachGrass_01's own (79, 76,
+    # 58) and with less blue. A paler, more neutral colour (126, 120, 92)
+    # bleached the blades of the beach grass to cream: bleached grass, not sand.
+    "golf_bunker": (108, 96, 64),
 }
 # Where two parts overlap, the first here wins its colour, as its surface
 # wins the ground (SITE_PAINT_PRIORITY: sand before lawn).

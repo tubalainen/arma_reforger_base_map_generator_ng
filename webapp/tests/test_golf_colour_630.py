@@ -158,27 +158,34 @@ class TestColours:
         assert set(GOLF_COLOUR_PRIORITY) == set(GOLF_COLOUR_SRGB)
         assert GOLF_COLOUR_PRIORITY[0] == "golf_bunker" and GOLF_COLOUR_PRIORITY[-1] == GOLF_COURSE_TYPE
 
-    def test_turf_is_clearly_greener_and_brighter_than_the_grass(self):
+    def test_turf_is_greener_and_brighter_than_the_grass_but_not_artificial(self):
         grass = np.array(SURFACE_COLOUR_SRGB["Grass_02"])
         lawn = np.array(SURFACE_COLOUR_SRGB["Grass_01"])
         assert np.abs(lawn - grass).max() <= 2, "the reason for #630: the surfaces' colours do not differ"
         for kind in ("golf_fairway", "golf_tee", "golf_course", "golf_green"):
             r, g, b = GOLF_COLOUR_SRGB[kind]
-            # Past the colour map's own +-15 % variation of the grass's green.
-            assert g >= grass[1] * 1.3, kind
+            # Brighter, and above all a purer green: less red and blue for its green.
+            assert g >= grass[1] * 1.15, kind
             assert g / r > grass[1] / grass[0] * 1.2 and g / b > grass[1] / grass[2] * 1.2, kind
-            # Still a colour-map colour (#448): no brighter than the base game's brightest.
-            assert max(r, g, b) <= 108, kind
+            # Not artificial turf: the game shows the colour far stronger than
+            # the file, and (50, 86, 34), green (56, 98, 38), was neon in
+            # Workbench (owner, 2026-12-19). No more than a third brighter, and
+            # red and blue kept near the lawn's own.
+            assert g <= grass[1] * 1.3, kind
+            assert r >= lawn[0] - 5 and b >= lawn[2] - 5, kind
 
     def test_the_green_is_a_shade_lighter_than_the_fairway(self):
         fairway, green = GOLF_COLOUR_SRGB["golf_fairway"], GOLF_COLOUR_SRGB["golf_green"]
-        assert all(g >= f for g, f in zip(green, fairway)) and green[1] >= fairway[1] + 8
+        assert all(g >= f for g, f in zip(green, fairway)) and green[1] >= fairway[1] + 5
         assert GOLF_COLOUR_SRGB["golf_tee"] == GOLF_COLOUR_SRGB["golf_course"] == fairway
 
     def test_the_bunker_is_sand_not_grass(self):
         r, g, b = GOLF_COLOUR_SRGB["golf_bunker"]
         beach = SURFACE_COLOUR_SRGB["BeachGrass_01"]
-        assert r > g > b and r >= beach[0] * 1.4
+        assert r > g > b and r >= beach[0] * 1.25
+        # A yellow tan, not the pale near-neutral (126, 120, 92) that bleached
+        # the beach grass's blades to cream in Workbench (owner, 2026-12-19).
+        assert r <= beach[0] * 1.4 and r / b >= 1.6
 
     def test_the_surface_table_is_untouched(self):
         """The importer keeps the same table (colour.rs): #630 adds nothing to it."""
@@ -219,17 +226,17 @@ class TestOverlay:
         grass = np.full((300, 400), 255, np.uint8)
         g = np.array(surface_colour(SURFACE_MATERIAL_MAP["grass"]), float)
         overlay = np.zeros((300, 400, 4), np.uint8)
-        overlay[:, 100:200] = (50, 86, 34, 255)
-        overlay[:, 200:300] = (50, 86, 34, 51)
+        overlay[:, 100:200] = (55, 76, 37, 255)
+        overlay[:, 200:300] = (55, 76, 37, 51)
         flat = paint_colour_map({"grass": grass}, "grass", None, overlay, 0.3)
         assert (flat[0, 50] == g).all()
-        assert tuple(flat[0, 150]) == (50, 86, 34)
-        assert (flat[0, 250] == np.rint(0.8 * g + 0.2 * np.array([50, 86, 34]))).all()
+        assert tuple(flat[0, 150]) == (55, 76, 37)
+        assert (flat[0, 250] == np.rint(0.8 * g + 0.2 * np.array([55, 76, 37]))).all()
 
         f = variation((300, 400), 2.0)
         rgb = paint_colour_map({"grass": grass}, "grass", 2.0, overlay, 0.3).astype(float)
         assert np.abs(rgb[:, :100] - g * f[:, :100]).max() <= 0.5 + 1e-6, "outside: as before"
-        want = np.array([50, 86, 34]) * (1 + 0.3 * (f[:, 100:200] - 1))
+        want = np.array([55, 76, 37]) * (1 + 0.3 * (f[:, 100:200] - 1))
         assert np.abs(rgb[:, 100:200] - want).max() <= 0.5 + 1e-6
         # Presence: the variation is there to be reduced.
         assert np.abs(f[:, 100:200] - 1).max() > 0.05
@@ -298,7 +305,8 @@ class TestCourse:
         cols = slice(cols.start, BUNKER[0] - 2)
         fairway = rgb[rows, cols].mean(axis=(0, 1))
         grass = rgb[130:158, 230:310][masks["grass"][130:158, 230:310] == 255].mean(axis=0)
-        assert fairway[1] - grass[1] > 10 and fairway[0] < grass[0], (fairway, grass)
+        assert fairway[1] - grass[1] > 3 and fairway[0] < grass[0] - 3, (fairway, grass)
+        assert fairway[1] / fairway[0] > grass[1] / grass[0] * 1.15, (fairway, grass)
         # Before: the same place differed from the grass by a code value or two.
         _, _, _, before = no_course
         assert np.abs(before[rows, cols].mean(axis=(0, 1)) - grass).max() < 12
