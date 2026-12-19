@@ -275,6 +275,12 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "the road dips into each stream instead of running on over a pipe, "
         "and no culvert was laid. Regenerate to try again.",
     ),
+    "culvert_mouths_not_narrowed": (
+        "Streams are not narrowed at the large culverts — regenerate",
+        "The step that narrows a stream's bed to the mouth of a 2 m pipe "
+        "failed, so the stream meets the pipe at its full width. Regenerate "
+        "to try again.",
+    ),
     "road_bridges_unavailable": (
         "Roads on bridges have no deck — regenerate",
         "The step that lays concrete bridge decks over the ways OpenStreetMap "
