@@ -52,14 +52,12 @@ N_KINDS = len(CORRIDOR_KINDS)
 
 
 def _hv(points) -> CorridorLine:
-    return CorridorLine(LineString(points), W_HV, "hv", HV.min_clearance_m, REACH_HV)
+    return CorridorLine(LineString(points), W_HV, "hv", HV.min_clearance_m)
 
 
 def _line_of(family: str, points) -> CorridorLine:
     fam = FAMILIES[family]
-    reach = max(abs(s[0]) for p in (fam.pole, fam.end_pole) if p is not None for s in p.slots)
-    return CorridorLine(LineString(points), fam.corridor_half_width_m, family,
-                        fam.min_clearance_m, reach)
+    return CorridorLine(LineString(points), fam.corridor_half_width_m, family, fam.min_clearance_m)
 
 
 def _feet(xs, z=Z0):
@@ -80,11 +78,6 @@ def _stage(planted) -> np.ndarray:
 
 def _top(planted) -> np.ndarray:
     return np.array([KIND_OF[CORRIDOR_SPECIES[k].guid].top_m if k < N_KINDS else 0.0
-                     for k in planted.kind]) * planted.scale
-
-
-def _half(planted) -> np.ndarray:
-    return np.array([KIND_OF[CORRIDOR_SPECIES[k].guid].half_m if k < N_KINDS else 0.0
                      for k in planted.kind]) * planted.scale
 
 
@@ -140,6 +133,21 @@ class TestConfig:
         for k in CORRIDOR_KINDS:
             if k.group == "young" and k.stage == 0:
                 assert k.top_m * k.kind.scale_max <= lowest - WIRE_CLEARANCE_MARGIN_M, k
+
+    def test_nothing_outgrows_a_transmission_line(self):
+        """Every prefab at its largest stays under the 5 m a transmission
+        line allows, so the height rule drops nothing there; and the two
+        "stage 1" prefabs that cannot are not in the tables."""
+        limit = HV.min_clearance_m - WIRE_CLEARANCE_MARGIN_M
+        assert limit == 5.0 and len(CORRIDOR_KINDS) > 25
+        for k in CORRIDOR_KINDS:
+            assert k.top_m * k.kind.scale_max <= limit, k
+            assert k.kind.scale_min < k.kind.scale_max
+        tall = [k for k in CORRIDOR_KINDS if k.top_m * k.kind.scale_max > limit - 0.1]
+        assert len(tall) >= 4                                       # the caps do bind
+        paths = {k.kind.path.rsplit("/", 1)[-1] for k in CORRIDOR_KINDS}
+        assert "t_betula_pendula_1sw.et" in paths
+        assert not paths & {"t_betula_pendula_1s.et", "t_picea_abies_1f.et"}
 
     def test_the_wires_hang_inside_the_wire_zone(self):
         for fam in FAMILIES.values():
@@ -225,22 +233,28 @@ class TestPlacement:
         assert ((_group(planted) == "young") & (zone == 0) & (_stage(planted) == 1)).sum() > 5
 
     def test_nothing_tall_under_or_beside_the_wires(self, long_run):
-        planted, _ = long_run
-        top, half, d = _top(planted), _half(planted), np.abs(planted.z - Z0)
+        """The whole cut is low, its edge zone too: nothing over the wires'
+        clearance less the margin (5 m on this line), and nothing dropped
+        for it, since no prefab is scaled past that."""
+        planted, stats = long_run
+        top, d = _top(planted), np.abs(planted.z - Z0)
         limit = HV.min_clearance_m - WIRE_CLEARANCE_MARGIN_M
-        tall = top > limit
-        assert tall.sum() > 10                                      # presence: tall ones exist
-        assert (d[tall] - half[tall] >= REACH_HV + WIRE_SIDE_MARGIN_M - 1e-9).all()
-        assert clear_of_wires(top, half, d, HV.min_clearance_m, REACH_HV).all()
-        # Under the outermost wire itself nothing reaches the limit.
-        assert top[d <= REACH_HV].size > 50 and top[d <= REACH_HV].max() <= limit
+        edge = d > CORRIDOR_ZONES[-1].lo * W_HV
+        assert edge.sum() > 200 and top[edge].max() > limit - 1.0   # presence: the edge has its tall ones
+        assert top.max() <= limit
+        assert clear_of_wires(top, HV.min_clearance_m).all()
+        assert stats["dropped"]["wires"] == 0
 
-    def test_the_wire_rule_bites(self, monkeypatch):
-        monkeypatch.setattr(PC, "clear_of_wires", lambda top, *a: np.ones(np.size(top), dtype=bool))
-        planted, _ = plant_corridors([_hv(LONG)], [(WOOD, CONIFEROUS)], [], None, salt="m")
-        ok = clear_of_wires(_top(planted), _half(planted), np.abs(planted.z - Z0),
-                            HV.min_clearance_m, REACH_HV)
-        assert (~ok).sum() >= 1
+    def test_the_wire_rule_bites(self):
+        """A distribution line hangs lower (4 m is its limit): the bushes
+        that fit a transmission line's cut and not this one are dropped."""
+        line = _line_of("distribution", LONG)
+        fam = FAMILIES["distribution"]
+        limit = fam.min_clearance_m - WIRE_CLEARANCE_MARGIN_M
+        planted, stats = plant_corridors([line], [(WOOD, CONIFEROUS)], [], None, salt="m")
+        assert limit < HV.min_clearance_m - WIRE_CLEARANCE_MARGIN_M
+        assert stats["dropped"]["wires"] >= 3
+        assert _top(planted).max() <= limit and _top(planted).max() > limit - 1.0
 
     def test_nothing_at_a_poles_foot(self, long_run):
         xs = np.arange(540.0, 2500.0, 80.0)
@@ -360,8 +374,7 @@ class TestPlacement:
         assert not ((groups == "young") & (stage != 0)).any()
         assert np.abs(planted.z - Z0).max() <= line.half_m
         fam = FAMILIES["distribution"]
-        assert clear_of_wires(_top(planted), _half(planted), np.abs(planted.z - Z0),
-                              fam.min_clearance_m, line.wire_reach_m).all()
+        assert clear_of_wires(_top(planted), fam.min_clearance_m).all()
         # The same ground under an HV line does get stage 1.
         hv, _ = plant_corridors([_hv(LONG)], [(WOOD, CONIFEROUS)], [], None, salt="m")
         assert ((_group(hv) == "young") & (_stage(hv) == 1)).sum() > 20

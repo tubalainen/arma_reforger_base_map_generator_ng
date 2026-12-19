@@ -97,10 +97,14 @@ CORRIDOR_STUMPS_PER_HA = 10.0
 CORRIDOR_STUMP_SPECIES = STUMP_SPECIES
 
 # --- Clearances -----------------------------------------------------------------
-# Under the wires nothing reaches higher than the family's ground clearance
-# (PowerFamily.min_clearance_m) less this. An object taller than that stands
-# only where its crown stays this far, sideways, from the outermost wire.
+# Nothing in a corridor reaches higher than the family's ground clearance
+# (PowerFamily.min_clearance_m) less this, under the wires or beside them:
+# 5 m on a transmission line, 4 m on a distribution line. The largest scale
+# of each prefab below keeps it under 5 m, so a transmission line loses
+# nothing to the rule; two "stage 1" prefabs cannot be scaled to it and are
+# left out (t_betula_pendula_1s, 6.9 m, and t_picea_abies_1f, 8.6 m).
 WIRE_CLEARANCE_MARGIN_M = 2.0
+# The wires hang inside the stage-0 zone with this much to spare, sideways.
 WIRE_SIDE_MARGIN_M = 2.0
 # Nothing within the pole's measured footprint grown by this (the same as
 # STATION_CLEAR_M), and only bushes and tufts within POLE_BUSH_ONLY_M of a
@@ -146,7 +150,7 @@ SALLOW_0 = _k("bush", 0, "79545A04A5051E53", _BUSH + "b_salix_cinerea_0.et", 1.3
 SALLOW_1 = _k("bush", 1, "9CC816FDA9E08938", _BUSH + "b_salix_cinerea_1.et", 3.77, 2.81, 0.77, 1.18)
 SALLOW_1W = _k("bush", 1, "932E56F57F6F0C9A", _BUSH + "b_salix_cinerea_1w.et", 3.02, 3.81, 0.68, 1.21)
 JUNIPER_0 = _k("bush", 0, "3B137DBFF3AF57C6", _BUSH + "b_juniperus_communis_0.et", 1.23, 1.25, 0.85, 1.19)
-JUNIPER_1S = _k("bush", 1, "797885BBBC1FEFA0", _BUSH + "b_juniperus_communis_1s.et", 4.47, 2.05, 0.76, 1.17)
+JUNIPER_1S = _k("bush", 1, "797885BBBC1FEFA0", _BUSH + "b_juniperus_communis_1s.et", 4.47, 2.05, 0.76, 1.11)
 JUNIPER_2W = _k("bush", 2, "B1062DFA6850D829", _BUSH + "b_juniperus_communis_2w.et", 1.79, 2.81, 0.80, 1.20)
 ROSE_0 = _k("bush", 0, "1F1980176A5052DC", _BUSH + "b_rosa_canina_0s.et", 0.94, 1.03, 0.91, 1.24)
 ROSE_1 = _k("bush", 1, "6813E89F9EF2BDAC", _BUSH + "b_rosa_canina_1s.et", 1.80, 1.24, 0.80, 1.25)
@@ -156,14 +160,12 @@ SPRUCE_0 = _k("young", 0, "053196EF2505964A", _TREE + "t_picea_abies_0.et", 2.14
 PINE_0F = _k("young", 0, "62F83A9D7FC42B7A", _TREE + "t_pinus_sylvestris_0f.et", 2.53, 1.07, 0.80, 1.20)
 PINE_0S = _k("young", 0, "D174C13435C394FF", _TREE + "t_pinus_sylvestris_0s.et", 2.44, 0.99, 0.80, 1.20)
 HORNBEAM_0 = _k("young", 0, "79BC4FC331405E37", _TREE + "t_carpinus_betulus_0.et", 1.57, 0.51, 0.79, 1.20)
-BIRCH_1S = _k("young", 1, "425761285F36BF16", _TREE + "t_betula_pendula_1s.et", 6.94, 1.85, 0.67, 1.15)
-BIRCH_1SW = _k("young", 1, "960EA50FD57CD7D5", _TREE + "t_betula_pendula_1sw.et", 4.19, 1.62, 0.80, 1.25)
-BIRCH_1F = _k("young", 1, "F1DB9A8115310093", _TREE + "t_betula_pendula_1f.et", 5.22, 1.50, 0.81, 1.18)
-SPRUCE_1S = _k("young", 1, "CED0732AEAD82213", _TREE + "t_picea_abies_1s.et", 4.49, 2.26, 0.66, 1.17)
-SPRUCE_1F = _k("young", 1, "7D5C8883A0DF9D96", _TREE + "t_picea_abies_1f.et", 8.63, 3.28, 0.64, 1.21)
+BIRCH_1SW = _k("young", 1, "960EA50FD57CD7D5", _TREE + "t_betula_pendula_1sw.et", 4.19, 1.62, 0.80, 1.19)
+BIRCH_1F = _k("young", 1, "F1DB9A8115310093", _TREE + "t_betula_pendula_1f.et", 5.22, 1.50, 0.81, 0.95)
+SPRUCE_1S = _k("young", 1, "CED0732AEAD82213", _TREE + "t_picea_abies_1s.et", 4.49, 2.26, 0.66, 1.11)
 PINE_1F = _k("young", 1, "9C6CE0F73E3AED80", _TREE + "t_pinus_sylvestris_1f.et", 4.06, 1.37, 0.80, 1.20)
 PINE_1S = _k("young", 1, "2FE01B5E743D5205", _TREE + "t_pinus_sylvestris_1s.et", 2.69, 1.19, 0.73, 1.17)
-ROWAN_1W = _k("young", 1, "3475D26BFBAD50D5", _TREE + "t_sorbus_aucuparia_1w.et", 4.37, 2.22, 0.80, 1.20)
+ROWAN_1W = _k("young", 1, "3475D26BFBAD50D5", _TREE + "t_sorbus_aucuparia_1w.et", 4.37, 2.22, 0.80, 1.14)
 
 # Wood small-reed (bergrör), the grass of Swedish clearings, and dwarf
 # birch. Only the base folder holds them (no PrefabLibrary twin).
@@ -199,21 +201,21 @@ CORRIDOR_MIX: dict[str, dict[str, _Mix]] = {
     CONIFEROUS: {
         "bush": _BUSHES_CONIFEROUS,
         "young0": ((SPRUCE_0, 35), (PINE_0F, 20), (PINE_0S, 20), (BIRCH_0, 25)),
-        "young1": ((SPRUCE_1S, 28), (PINE_1F, 20), (PINE_1S, 20), (BIRCH_1SW, 10), (BIRCH_1F, 8),
-                   (BIRCH_1S, 4), (SPRUCE_1F, 5), (ROWAN_1W, 5)),
+        "young1": ((SPRUCE_1S, 33), (PINE_1F, 20), (PINE_1S, 20), (BIRCH_1SW, 14), (BIRCH_1F, 8),
+                   (ROWAN_1W, 5)),
         "tuft": _TUFTS,
     },
     MIXED: {
         "bush": _BUSHES_LEAFY,
         "young0": ((BIRCH_0, 45), (SPRUCE_0, 35), (PINE_0F, 10), (PINE_0S, 10)),
-        "young1": ((BIRCH_1S, 18), (BIRCH_1SW, 20), (BIRCH_1F, 17), (SPRUCE_1S, 25), (SPRUCE_1F, 5),
+        "young1": ((BIRCH_1SW, 29), (BIRCH_1F, 26), (SPRUCE_1S, 30),
                    (PINE_1S, 5), (ROWAN_1W, 10)),
         "tuft": _TUFTS,
     },
     DECIDUOUS: {
         "bush": _BUSHES_LEAFY,
         "young0": ((BIRCH_0, 70), (SPRUCE_0, 20), (HORNBEAM_0, 10)),
-        "young1": ((BIRCH_1S, 28), (BIRCH_1SW, 26), (BIRCH_1F, 26), (ROWAN_1W, 12), (SPRUCE_1S, 8)),
+        "young1": ((BIRCH_1SW, 40), (BIRCH_1F, 40), (ROWAN_1W, 12), (SPRUCE_1S, 8)),
         "tuft": _TUFTS_LEAFY,
     },
 }

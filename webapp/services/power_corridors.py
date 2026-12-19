@@ -14,8 +14,8 @@ Rules (config.power_corridors):
   so a neighbour's edge zone never reaches under another line's wires;
 * young trees of stage 0 under the wires, 0 and 1 in the middle, 1 at the
   edge; never a later stage;
-* nothing taller than the wires' ground clearance less a margin, unless its
-  crown stays clear of the outermost wire sideways;
+* nothing taller than the wires' ground clearance less a margin, anywhere
+  in the cut;
 * nothing within a pole's footprint and its margin; no tree near a pole;
 * clumps and glades (a smooth random field), seeded per line.
 """
@@ -35,7 +35,7 @@ from config.power_corridors import (
     CORRIDOR_SEED, CORRIDOR_STUMP_KINDS, CORRIDOR_STUMP_SPECIES, CORRIDOR_STUMPS_PER_HA,
     CORRIDOR_TUFT_GAP_SHARE, CORRIDOR_TUFT_PATCH_M, CORRIDOR_TUFTS_PER_HA, CORRIDOR_ZONES,
     POLE_BUSH_ONLY_M, STAGE0_ONLY_FAMILIES, STAGE0_ONLY_YOUNG_PER_HA, WIRE_CLEARANCE_MARGIN_M,
-    WIRE_SIDE_MARGIN_M, CorridorZone,
+    CorridorZone,
 )
 from services.forest_planter import _EMPTY, PlantedForest, TerrainHeights, forest_seed, patch_field
 
@@ -53,7 +53,6 @@ _POOL_MAIN, _POOL_TUFT, _POOL_STUMP = range(3)
 _KIND_INDEX = {k.kind.guid: i for i, k in enumerate(CORRIDOR_KINDS)}
 _STUMP_INDEX = {k.guid: len(CORRIDOR_KINDS) + i for i, k in enumerate(CORRIDOR_STUMP_KINDS)}
 _TOP = np.array([k.top_m for k in CORRIDOR_KINDS] + [0.0] * len(CORRIDOR_STUMP_KINDS))
-_HALF = np.array([k.half_m for k in CORRIDOR_KINDS] + [0.0] * len(CORRIDOR_STUMP_KINDS))
 _SCALE_MIN = np.array([k.kind.scale_min for k in CORRIDOR_KINDS]
                       + [k.scale_min for k in CORRIDOR_STUMP_KINDS])
 _SCALE_MAX = np.array([k.kind.scale_max for k in CORRIDOR_KINDS]
@@ -63,14 +62,13 @@ _SCALE_MAX = np.array([k.kind.scale_max for k in CORRIDOR_KINDS]
 @dataclass(frozen=True)
 class CorridorLine:
     """One line's corridor: its centre line (a shapely LineString, terrain
-    metres), the cut's half-width, the family's key, the wires' ground
-    clearance and how far the outermost wire hangs from the centre line."""
+    metres), the cut's half-width, the family's key and the wires' ground
+    clearance."""
 
     line: object
     half_m: float
     family: str
     clearance_m: float
-    wire_reach_m: float
 
     @property
     def key(self) -> str:
@@ -101,13 +99,11 @@ def zone_of(share: np.ndarray) -> np.ndarray:
     return np.searchsorted(edges, share, side="right")
 
 
-def clear_of_wires(top_m, half_m, dist_m, clearance_m, wire_reach_m) -> np.ndarray:
-    """Whether an object ``top_m`` high and ``half_m`` wide, ``dist_m`` from
-    the line's centre, keeps clear of the wires: under them by the margin,
-    or beside the outermost one by the side margin."""
-    low = np.asarray(top_m) <= np.asarray(clearance_m) - WIRE_CLEARANCE_MARGIN_M
-    aside = np.asarray(dist_m) - np.asarray(half_m) >= np.asarray(wire_reach_m) + WIRE_SIDE_MARGIN_M
-    return low | aside
+def clear_of_wires(top_m, clearance_m) -> np.ndarray:
+    """Whether an object ``top_m`` high keeps under the wires by the margin.
+    The same beside them: a cut is kept low to its edge, and a tree taller
+    than the wires hang reads as forest left standing in it."""
+    return np.asarray(top_m) <= np.asarray(clearance_m) - WIRE_CLEARANCE_MARGIN_M
 
 
 @lru_cache(maxsize=None)
@@ -334,9 +330,7 @@ def plant_corridors(
 
     # 6. Clear of the wires.
     clearance = np.array([ln.clearance_m for ln in lines])[line_of]
-    reach = np.array([ln.wire_reach_m for ln in lines])[line_of]
-    dist = best_share * half[line_of]
-    safe = clear_of_wires(_TOP[kind] * scale, _HALF[kind] * scale, dist, clearance, reach)
+    safe = clear_of_wires(_TOP[kind] * scale, clearance)
     stats["dropped"]["wires"] = int((keep & ~safe).sum())
     keep &= safe
 

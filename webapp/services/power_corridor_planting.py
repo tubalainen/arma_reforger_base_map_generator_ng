@@ -42,9 +42,7 @@ class PowerCorridorPlanting:
             fam = FAMILIES.get(key)
             if fam is None or half <= 0:
                 continue
-            prefabs = [p for p in (fam.pole, fam.end_pole) if p is not None]
-            reach = max(abs(slot[0]) for p in prefabs for slot in p.slots)
-            out.append(CorridorLine(line, float(half), key, fam.min_clearance_m, reach))
+            out.append(CorridorLine(line, float(half), key, fam.min_clearance_m))
         return out
 
     def _corridor_pole_feet(self) -> list:
