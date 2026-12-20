@@ -525,6 +525,10 @@ class MapGenerationJob:
             self._phase_name = value
             self._phase_start = now
         self._current_step = value
+        # #687: the step a restart would cut it off at (a no-op unless the
+        # job is running under run_generation).
+        from services import job_markers
+        job_markers.note_step(self.job_id, value, self.progress)
 
     def raise_if_cancelled(self) -> None:
         """Raise JobCancelled if a stop was requested and the job still runs."""
@@ -2918,6 +2922,10 @@ async def run_generation(job: MapGenerationJob):
     that later, because the job is no longer live.
     """
     timeout_s = JOB_TIMEOUT_MINUTES * 60
+    from services import job_markers
+
+    # #687: if the server process dies under this job, the next one can say so.
+    job_markers.start(job)
     try:
         async with asyncio.timeout(timeout_s):
             job.raise_if_cancelled()  # stopped while still pending
@@ -2944,6 +2952,7 @@ async def run_generation(job: MapGenerationJob):
             job.status = "failed"
             job.current_step = "Error: generation was cancelled"
             job.errors.append("Generation was cancelled")
+        job_markers.end(job.job_id)
         # Every terminal state gets its output deleted after the retention
         # period, counted from the end of the job (#282). Failed jobs used to
         # keep their partial output for ever.
