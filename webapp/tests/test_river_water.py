@@ -830,12 +830,17 @@ class TestWaterRunsOverAFall:
         z = (H - 1 - rows) * CELL
         x = cols * CELL
         terrain = _slope() - np.where(z < cls.LIP_Z, 3.0, 0.0)
-        ledge = (z >= cls.LIP_Z) & (z < cls.LIP_Z + 10.0) & (x > STREAM_X + 3.0)
-        return terrain - np.where(ledge, 1.0, 0.0)
+        ledge = (z >= cls.LIP_Z) & (z < cls.LIP_Z + 10.0) & (x > STREAM_X + 1.0)
+        return terrain, np.where(ledge, 1.0, 0.0)
 
     def _plan(self):
-        carved, profiles = _carve(_fc(STREAM_UP), self._terrain())
-        return plan_river_water(profiles, carved, SIZE)
+        # The land east of the stream drops after the carve, as a later step
+        # (a wetland, a lake's shore) lowers it: a stream's bank is a cell
+        # from its line since 2026-12-20, and land lower before the carve
+        # lowers the level the channel is read at with it.
+        terrain, drop = self._terrain()
+        carved, profiles = _carve(_fc(STREAM_UP), terrain)
+        return plan_river_water(profiles, carved - drop, SIZE)
 
     def test_one_stretch_down_the_fall(self):
         stretches, plan = self._plan()
@@ -864,9 +869,10 @@ class TestWaterRunsOverAFall:
         cols = np.arange(W)[None, :]
         z = (H - 1 - rows) * CELL
         x = cols * CELL
-        ledge = (z >= 150.0) & (z < 190.0) & (x > STREAM_X + 3.0)
-        carved, profiles = _carve(_fc(STREAM_UP), self._terrain() - np.where(ledge, 1.5, 0.0))
-        _, plan = plan_river_water(profiles, carved, SIZE)
+        ledge = (z >= 150.0) & (z < 190.0) & (x > STREAM_X + 1.0)
+        terrain, drop = self._terrain()
+        carved, profiles = _carve(_fc(STREAM_UP), terrain)
+        _, plan = plan_river_water(profiles, carved - drop - np.where(ledge, 1.5, 0.0), SIZE)
         assert plan["dry_km"]["spill"] > 0.02
 
 
@@ -949,7 +955,12 @@ class TestATributaryMeetsTheMainWater:
         assert stats["mouths_tied"] == 1
         assert gap == 0.0
         assert overlap < 10.0
-        assert abs(step) <= 0.05
+        # 0.05 m until v2.0.0. The stream's water ends where its one-cell
+        # core (#718) leaves the area, so its end level is read up to a cell
+        # from where #626's join meets the river: with both on the vertex
+        # rule (#684) the step is 0.051 m at STREAM_X 161.0, 0.063 m at 161.4
+        # and 0.075 m at 161.2 (main: 0.022 / 0.046; #684 alone: 0.039).
+        assert abs(step) <= 0.08
         # The river's water does not narrow at the node (60 m area).
         assert narrowest >= 2 * TestSlopingRiverAreas.HALF - 2
         assert plan["dry_km"]["joins_river"] > 0.02
