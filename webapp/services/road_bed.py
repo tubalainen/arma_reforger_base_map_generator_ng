@@ -142,6 +142,13 @@ def _is_structure(props: dict) -> bool:
     return False
 
 
+def _is_ford_way(props: dict) -> bool:
+    """A way that goes through a small stream as a ford (#628, #668)."""
+    from services.stream_crossings import FORD_HIGHWAYS
+
+    return props.get("highway") in FORD_HIGHWAYS
+
+
 def _built_width_m(feature: dict) -> Optional[float]:
     """Width of the road that will be built along ``feature``; ``None`` when
     the feature was never classified (it then gets no bed)."""
@@ -452,6 +459,7 @@ def _smooth_profiles(sampled) -> list[np.ndarray]:
 
 def _pieces(
     road_features, transformer, elevation, keep, cell_size_m, counts=None, lay=None,
+    on_ground=None,
 ) -> list[_Piece]:
     """The roads that get a bed, sampled every half cell along their centre
     lines, each with the natural ground under it. ``counts["structures"]``
@@ -460,7 +468,11 @@ def _pieces(
     ``lay`` (``build_road_bed``): where it opens water ``keep`` holds off (a
     stream crossing, #336), the stations the ground beside the water cannot
     give a height are bridged, straight from the last good station on one
-    side to the first on the other."""
+    side to the first on the other.
+
+    ``on_ground`` (#668): tells of a way's properties whether a way tagged as
+    a bridge is built on the ground all the same (``path_fords``); it then
+    gets a bed like any other."""
     size = getattr(transformer, "terrain_size_m", None)
     if not size:
         return []
@@ -476,7 +488,7 @@ def _pieces(
         props = feature.get("properties") or {}
         if geom.get("type") != "LineString":
             continue
-        if _is_structure(props):
+        if _is_structure(props) and not (on_ground is not None and on_ground(props)):
             if counts is not None:
                 counts["structures"] = counts.get("structures", 0) + 1
             continue
@@ -533,7 +545,10 @@ def _pieces(
                 np.rint((rows - 1) - piece.z / depth_m * (rows - 1)).astype(np.intp), 0, rows - 1,
             )
             piece.weight *= keep[row, col]
-        if not piece.weight.any():
+        # #668: a path wholly beside the water (a short way over a stream)
+        # is kept: its ford is laid through the water all the same.
+        beside_water = on_ground is not None and not rail and _is_ford_way(props) and inside.any()
+        if not piece.weight.any() and not beside_water:
             continue
         opened = None
         if lay is not None and lay is not keep:
@@ -553,6 +568,12 @@ def _pieces(
                 at = at[(at > good[0]) & (at < good[-1])]
                 piece.profile[at] = np.interp(at, good, piece.profile[good])
                 piece.valid[at] = True
+        if not piece.valid.any() and on_ground is not None and not piece.rail and _is_ford_way(
+            piece.feature.get("properties") or {}
+        ):
+            # No ground of its own to take a height from: the ground as it
+            # is. Laid only where a ford is shaped (``path_fords``).
+            piece.valid = inside.copy()
         if piece.valid.any():
             pieces.append(piece)
     return pieces
@@ -1585,6 +1606,7 @@ def build_road_bed(
     open_mask: Optional[np.ndarray] = None,
     bridges: Optional[list] = None,
     field_ditches: Optional[list] = None,
+    fords: Optional[list] = None,
 ) -> tuple[np.ndarray, Optional[dict]]:
     """Level the ground under the roads of ``road_features``.
 
@@ -1627,6 +1649,14 @@ def build_road_bed(
             off water, buildings and urban land as a road ditch is
             (``no_ditch_mask``). ``stats["field_ditch"]`` is the cells cut
             and not filled again by a bed, to pop like ``ditch``.
+        fords: ``path_fords.find_path_fords`` records (#668): where a path
+            goes through a small stream. With a list (an empty one too), a
+            bridge way that gets no deck (``path_fords.on_the_ground``) is a
+            way on the ground and gets a bed, and each ford is shaped
+            (``path_fords.shape_fords``): the path's own bed is laid through
+            the water at the carved bed's height, down ramps from the banks.
+            ``stats["fords"]`` holds the numbers, and ``records`` to pop.
+            ``None``: as before #668.
 
     Returns ``(elevation, stats)``. ``stats`` is ``None`` when there was
     nothing to do, and then ``elevation`` is the array that was passed in.
@@ -1674,7 +1704,15 @@ def build_road_bed(
 
     # --- 1. each road's height along itself ------------------------------
     counts: dict[str, int] = {}
-    pieces = _pieces(road_features, transformer, elevation, keep, cell_size_m, counts, lay)
+    on_ground = None
+    if fords is not None:
+        from services.path_fords import on_the_ground
+
+        def on_ground(props):
+            return on_the_ground(props, bridges)
+    pieces = _pieces(
+        road_features, transformer, elevation, keep, cell_size_m, counts, lay, on_ground,
+    )
     if not pieces:
         return elevation, None
     if any(piece.rail for piece in pieces):
@@ -1686,6 +1724,15 @@ def build_road_bed(
 
         bridge_stats = seat_bridges(bridges, pieces, elevation, size, RAIL_KIND_BED)
         lay = _open_abutments(lay, protect_mask, pieces, shape, size, cell_size_m)
+    # #668: a path's height through a small stream, after the junctions, so
+    # nothing moves it again. ``ford_strip``: its own bed there, laid whole.
+    ford_strip = ford_piece = ford_stats = None
+    if fords is not None:
+        from services.path_fords import shape_fords
+
+        ford_strip, ford_piece, ford_stats = shape_fords(
+            pieces, fords, elevation, protect_mask, size, cell_size_m,
+        )
 
     # --- 2 and 3. the ground beside it ------------------------------------
     # One class and built width at a time, the least important first, so the
@@ -1754,8 +1801,9 @@ def build_road_bed(
         # A little wider than the bed can reach; the distance below decides.
         draw_px = 2 * (half_width_px(built, cell_size_m, margin + shoulder) + 1) + 1
         near = _draw(shape, lines, lambda f, w=draw_px: w)
+        fording = ford_strip is not None and any(ford_piece[index_of[id(m)]] for m in members)
         if lay is not None:
-            near &= lay > 0
+            near &= ((lay > 0) | ford_strip) if fording else (lay > 0)
         if not near.any():
             continue
         valid = [m.valid for m in members]
@@ -1800,6 +1848,10 @@ def build_road_bed(
                 core[rr[dist <= flat_half], cc[dist <= flat_half]] = True
             if lay is not None:
                 held = lay[rr, cc]
+                if fording:
+                    # #668: a path's own bed through its ford, whole.
+                    own_ford = ford_strip[rr, cc] & ford_piece[piece_at[station]] & (dist <= flat_half)
+                    held = np.where(own_ford, np.float32(1.0), held)
                 strength *= held
                 level &= held >= 1.0
             if apron is not None:
@@ -1814,7 +1866,11 @@ def build_road_bed(
                 own = (owner[rr, cc] == piece_at[station]) & (dist > flat_half)
                 strength[own] = 0.0
             ground = work[rr, cc]
-            work[rr, cc] = ground + (bed.astype(np.float32) - ground) * strength
+            laid = ground + (bed.astype(np.float32) - ground) * strength
+            if fording:
+                # #668: a ford never raises the stream's carve, it cuts it.
+                laid = np.where(own_ford & (protect_mask[rr, cc] > 0), np.minimum(laid, ground), laid)
+            work[rr, cc] = laid
             touched[rr, cc] |= strength > 0
             flat[rr[level], cc[level]] = True
             streets = level & is_street[station]
@@ -1860,6 +1916,7 @@ def build_road_bed(
         "junctions_joined": junctions,
         "structures_skipped": counts.get("structures", 0),
         **({"bridges": bridge_stats} if bridge_stats is not None else {}),
+        **({"fords": ford_stats} if ford_stats is not None else {}),
         "cells_levelled": int(flat.sum()),
         "cells_changed": int((moved > 0.005).sum()),
         "share_of_terrain": float(touched.mean()),
