@@ -370,6 +370,20 @@ class TestFrontendPerAxisSizing:
         assert "m: a.size_x_m" in js and "m: a.size_z_m" in js
         assert "getElementById('large-map-size').textContent" in js
 
+    def test_selection_readout_is_in_the_sidebar(self):
+        # v2.0.1: #693 took the selection and terrain readout away; the owner
+        # wants it back. Countries, bbox, drawn size, and the terrain grid with
+        # X and Z printed separately, from the server's grid when it arrives.
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        js = APP_JS.read_text(encoding="utf-8")
+        for el in ("selection-info", "info-countries", "info-bbox", "info-size",
+                   "terrain-size-display", "no-selection"):
+            assert f'id="{el}"' in html, el
+        assert "function updateTerrainSizeDisplay(t)" in js
+        assert "updateTerrainSizeDisplay(t);" in js
+        assert "tiles: a.tiles_x" in js and "heightmapPx: a.heightmap_px_z" in js
+        assert "${t.x.N} &times; ${t.z.N}" in js
+
     def test_both_tools_say_what_they_draw(self):
         # #693: the sidebar's help card is gone; the buttons' tooltips say it.
         js = APP_JS.read_text(encoding="utf-8")
