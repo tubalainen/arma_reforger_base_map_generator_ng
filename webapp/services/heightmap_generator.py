@@ -1645,6 +1645,9 @@ def carve_flowing_water(
         STREAM_BANK_NOISE_WAVE_M,
         STREAM_BED_NOISE_M,
         STREAM_BED_NOISE_WAVE_M,
+        STREAM_BANK_SHORTER_PX,
+        STREAM_CORE_FULL_PX,
+        STREAM_CORE_ZERO_PX,
         STREAM_DEPTH_M,
         STREAM_MEANDER_SHARE,
         STREAM_MEANDER_WAVE_M,
@@ -1652,6 +1655,7 @@ def carve_flowing_water(
         STREAM_SOURCE_TAPER_M,
         WET_WATER_TYPES,
     )
+    from scipy.spatial import cKDTree
     from services.colour_map import value_noise
     from services.feature_extractor import _estimate_river_width
 
@@ -1783,6 +1787,13 @@ def carve_flowing_water(
         depths = np.where(in_field, min(FIELD_STREAM_DEPTH_M, float(depth_m)), float(depth_m))
         hws = np.where(in_field, 0.0, float(hw_px))
         banks = np.full(n_pts, float(bank_px))
+        # Owner 2026-12-20: a small stream's channel by the true distance to
+        # its line (see config.rivers.STREAM_CORE_FULL_PX), its bank shorter.
+        narrow = (~in_field).astype(np.float64) if stream else np.zeros(n_pts)
+        if stream:
+            banks = np.where(
+                in_field, banks, float(max(bank_px - STREAM_BANK_SHORTER_PX, 1)),
+            )
         lean = np.zeros(n_pts)
         if stream:
             if in_field.any():
@@ -1842,7 +1853,7 @@ def carve_flowing_water(
             c_dp = depths[c0:c0 + _FLOW_CHUNK][cuts[c0:c0 + _FLOW_CHUNK]]
             c_per = [
                 v[c0:c0 + _FLOW_CHUNK][cuts[c0:c0 + _FLOW_CHUNK]]
-                for v in (hws, banks, lean, tang[:, 0], tang[:, 1])
+                for v in (hws, banks, lean, tang[:, 0], tang[:, 1], narrow)
             ]
             if not len(c_pts):
                 continue
@@ -1862,7 +1873,7 @@ def carve_flowing_water(
             depth_here = depth_img[ir, ic]
             # The sample's own half width, bank length, lean and direction,
             # read at the nearest centre cell as the depth is.
-            hw_here, bank_here, lean_here, tx_here, ty_here = (
+            hw_here, bank_here, lean_here, tx_here, ty_here, narrow_here = (
                 _stamped(level_img.shape, rr, cc, v)[ir, ic] for v in c_per
             )
             win_src = source[r0:r1, q0:q1]
@@ -1880,6 +1891,27 @@ def carve_flowing_water(
             t = (dist - hw_here) / np.maximum(bank_here, 1e-6)
             bank = surface + (win_src - surface) * t
             target = np.where(in_bank, bank, target)
+            if (narrow_here > 0.5).any():
+                # A small stream (owner 2026-12-20): the depth by the true
+                # distance to the line, so where the line runs between two
+                # vertices both are cut, and a diagonal stream has water over
+                # its whole length on the terrain's split cells.
+                dt, _ = cKDTree(c_pts).query(
+                    np.column_stack(((gc + q0).ravel(), (gr + r0).ravel())))
+                dt = dt.reshape(level_img.shape)
+                # #620's meander: the deep side's core reaches further out
+                # (never less far on the other side, which would dam a
+                # diagonal stream).
+                zero = STREAM_CORE_ZERO_PX * (1.0 + np.maximum(lean_here * side, 0.0))
+                core = np.clip(
+                    (zero - dt) / (zero - STREAM_CORE_FULL_PX), 0.0, 1.0,
+                )
+                t_n = (dt - zero) / np.maximum(bank_here, 1e-6)
+                target_n = np.where(
+                    dt <= zero, surface - depth_here * core,
+                    np.where(t_n <= 1.0, surface + (win_src - surface) * t_n, np.inf),
+                )
+                target = np.where(narrow_here > 0.5, target_n, target)
             if stream and stream_gap_mask is not None:
                 # #622: nor the bank of a sample outside it.
                 target = np.where(stream_gap_mask[r0:r1, q0:q1], np.inf, target)

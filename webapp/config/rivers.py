@@ -69,6 +69,24 @@ RIVER_CROSSING_CLEAR_M = 1.5
 # Rivers, canals, ditches and drains keep their profile.
 STREAM_DEPTH_M = 1.0
 
+# Owner 2026-12-20 (v2.0.0): a small stream's water was 7-8 m wide; it is
+# narrower now, at the same depth. Its channel is cut by the true distance
+# from each vertex to its line (in cells): full depth within
+# STREAM_CORE_FULL_PX, none from STREAM_CORE_ZERO_PX, straight between, and
+# its bank ramp is STREAM_BANK_SHORTER_PX cells shorter than a river's.
+# Before, the depth went by the distance to the nearest centre cell: the
+# line's cell at full depth and one each side at half. 3-4 m of water is not
+# reachable on the 2 m grid: with a one-vertex floor the terrain's cells,
+# split on one diagonal, put the ground between two floor vertices of a
+# diagonal stream on two bank vertices, and the water stood under the ground
+# on 15 % of a 45 degree line (output/tmp/v2/streams/angle.py). This is the
+# narrowest channel with water over its whole line at every angle: on
+# synthetic ground 6.0 m of water at the median (7.96 m before), 0.75 m deep
+# (0.79), at least 0.38 m at 45 degrees. Field watercourses keep #621's.
+STREAM_CORE_FULL_PX = 0.5
+STREAM_CORE_ZERO_PX = 1.0
+STREAM_BANK_SHORTER_PX = 1
+
 # #620 (owner: the water's width follows the channel): a stream's water is
 # as wide at each point as its carved channel there, from where the ground
 # reaches the water on one side to where it does on the other (searched in
