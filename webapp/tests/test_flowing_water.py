@@ -964,3 +964,66 @@ class TestALineEndingJustPastItsAreaCutsNoPit:
         out, _ = carve_flowing_water(terrain, _features(self.AREA, line), BBOX, CELL)
         row, col = _px(STREAM_X + 80.0, 150.0)
         assert out[row, col] < terrain[row, col] - 1.0
+
+
+class TestAnOutletOverAWeirKeepsItsCrest:
+    """#683 (SE_59N_15E, ``Lake_SW_004``): a stream leaves a lake over a
+    weir that is in the height data but not in OSM. Its level was read off
+    the weir's downstream face (the 3x3 minimum at the lip), so the channel
+    cut the crest from 57.3 to 54.2 under a lake at 56.77, and the lake
+    drained through it. The crest is now kept: its samples hold the lake's
+    level and cut nothing, and no channel cuts its ground."""
+
+    LAKE_Y = 300.0       # the lake's south shore
+    CREST_Y = (292.0, 300.0)
+    LEVEL = 56.8
+
+    def _terrain(self, fall=True):
+        rows = np.arange(N)
+        north_m = (N - 0.5 - rows) * CELL
+        z = np.where(north_m >= self.LAKE_Y, self.LEVEL, 0.0)
+        crest = (north_m >= self.CREST_Y[0]) & (north_m < self.CREST_Y[1])
+        z = np.where(crest, self.LEVEL + 0.5, z)
+        below = north_m < self.CREST_Y[0]
+        foot = (self.LEVEL - 4.5) if fall else (self.LEVEL - 0.05)
+        z = np.where(below, foot - 0.01 * (self.CREST_Y[0] - north_m), z)
+        return np.repeat(z[:, None], N, axis=1)
+
+    def _carve(self, terrain, standing=True):
+        lake = _area("lake", 0.0, self.LAKE_Y, N * CELL, N * CELL)
+        stream = _line("stream", [[STREAM_X, 360.0], [STREAM_X, 100.0]])
+        mask = None
+        if standing:
+            from services.utils.rasterize import rasterize_features_to_mask
+
+            mask = rasterize_features_to_mask(_features(lake), N, N, BBOX).astype(bool)
+        out, stats = carve_flowing_water(
+            terrain, _features(stream), BBOX, CELL, standing_mask=mask,
+        )
+        return out, stats
+
+    def test_the_fixture_cuts_the_crest_without_the_rule(self):
+        terrain = self._terrain()
+        out, _ = self._carve(terrain, standing=False)
+        row, col = _px(STREAM_X, 295.0)
+        assert out[row, col] < self.LEVEL - 1.0                 # presence
+
+    def test_the_crest_is_kept(self):
+        terrain = self._terrain()
+        out, stats = self._carve(terrain)
+        assert stats.get("outlet_crests") == 1
+        r0, c = _px(STREAM_X, self.CREST_Y[1] - 1.0)
+        r1, _ = _px(STREAM_X, self.CREST_Y[0] + 1.0)
+        crest = out[r0:r1 + 1, c - 3:c + 4]
+        assert crest.size and crest.min() >= self.LEVEL
+        # Below the weir the stream is carved as ever.
+        row, col = _px(STREAM_X, 250.0)
+        assert out[row, col] < terrain[row, col] - 0.5
+
+    def test_a_gentle_outlet_is_cut_as_before(self):
+        """No fall within the reach: the lip is the start of a stream, cut."""
+        terrain = self._terrain(fall=False)
+        with_rule, stats = self._carve(terrain)
+        without, _ = self._carve(terrain, standing=False)
+        assert "outlet_crests" not in stats
+        np.testing.assert_array_equal(with_rule, without)

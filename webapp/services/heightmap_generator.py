@@ -1091,6 +1091,14 @@ DEEP_CHANNEL_TYPES = ("stream",)
 # covers.
 _FLOW_STEP_PX = 0.5
 _FLOW_CHUNK = 400
+# #683: a line that leaves standing water over a crest that is only in the
+# height data (a dam or a weir OpenStreetMap does not have) is not cut
+# through it: from where it leaves the water, as long as the raw ground
+# holds the water's level, at most OUTLET_HOLD_MAX_M along the line, and
+# only where the ground then falls OUTLET_FALL_M or more under that level
+# within the same reach (a weir, not the gentle start of a stream).
+OUTLET_HOLD_MAX_M = 12.0
+OUTLET_FALL_M = 1.0
 # #628: the water of a wet line is drawn through the foot of every step of
 # its level (``ease_level_steps``), and the channel is cut below that eased
 # surface, at most this far below the stepped level. A higher step keeps
@@ -1410,7 +1418,7 @@ def _carve_flowing_water_step(
         carved, stats = carve_flowing_water(
             elevation, water_features, bbox, cell_size_m, area_mask=area_mask,
             profiles_out=profiles, flat_area_level_out=flat_level, field_mask=field_mask,
-            stream_gap_mask=stream_gap_mask,
+            stream_gap_mask=stream_gap_mask, standing_mask=standing_mask,
         )
         if sea_mask is not None and sea_mask.any():
             # The sea was carved to its own profile already (#215).
@@ -1553,6 +1561,51 @@ def _area_end_stubs(in_area: np.ndarray, near_area: np.ndarray) -> np.ndarray:
     return stub
 
 
+def _outlet_crests(pts, source, labels, lake_levels, pixel_size_m):
+    """#683: per sample of a line (downstream order, pixels), whether it is
+    on a crest the line leaves standing water over, and the water's level
+    there; ``(None, None)`` when it has none.
+
+    From each sample where the line leaves a body of ``labels`` (the lake
+    pass's cells), the samples whose raw ``source`` ground holds that body's
+    level (the lake pass's own: the 10th percentile of its ground), at most
+    ``OUTLET_HOLD_MAX_M`` along the line, are the crest, if the ground then
+    falls ``OUTLET_FALL_M`` or more under the level within that reach."""
+    rows, cols = source.shape
+    rc = np.rint(pts[:, ::-1]).astype(np.intp)
+    rc[:, 0] = np.clip(rc[:, 0], 0, rows - 1)
+    rc[:, 1] = np.clip(rc[:, 1], 0, cols - 1)
+    body = labels[rc[:, 0], rc[:, 1]]
+    raw = source[rc[:, 0], rc[:, 1]]
+    n = len(pts)
+    if n < 2 or not body.any():
+        return None, None
+    along = np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(pts, axis=0).T)))) * pixel_size_m
+    held = np.zeros(n, dtype=bool)
+    level_at = np.full(n, np.nan)
+    for i in np.flatnonzero((body[:-1] > 0) & (body[1:] == 0)) + 1:
+        label = int(body[i - 1])
+        if label not in lake_levels:
+            lake_levels[label] = float(np.percentile(source[labels == label], 10))
+        lake = lake_levels[label]
+        reach = (along >= along[i]) & (along <= along[i] + OUTLET_HOLD_MAX_M)
+        reach[:i] = False
+        stop = i
+        while stop < n and reach[stop] and body[stop] == 0 and raw[stop] >= lake:
+            stop += 1
+        if stop == i:
+            continue
+        after = reach.copy()
+        after[:stop] = False
+        if not (after & (raw <= lake - OUTLET_FALL_M)).any():
+            continue
+        held[i:stop] = True
+        level_at[i:stop] = lake
+    if not held.any():
+        return None, None
+    return held, level_at
+
+
 def _stamped(shape, rr, cc, values) -> np.ndarray:
     """``values`` written at the cells (``rr``, ``cc``) of a zero raster."""
     img = np.zeros(shape)
@@ -1616,8 +1669,13 @@ def carve_flowing_water(
     flat_area_level_out: np.ndarray | None = None,
     field_mask: np.ndarray | None = None,
     stream_gap_mask: np.ndarray | None = None,
+    standing_mask: np.ndarray | None = None,
 ) -> tuple[np.ndarray, dict]:
     """Carve every river, stream, canal, ditch and drain along its own profile.
+
+    ``standing_mask`` (#683, the lake pass's cells): a line that leaves such
+    water over a crest in the height data (``_outlet_crests``) cuts nothing
+    on the crest, and no channel cuts the crest's ground.
 
     ``stream_gap_mask`` (#622, bool, the raster's shape): a stream's samples
     inside it cut nothing, and no stream cuts the ground inside it. A large
@@ -1725,6 +1783,42 @@ def carve_flowing_water(
         if np.sum(ground - down) > np.sum(ground[::-1] - up):
             pts, ground = pts[::-1], ground[::-1]
         prepared.append([hw_px, depth_m, pts, ground, water_type, info])
+
+    # #683: the crests the lines leave standing water over. Their samples
+    # take the water's level (so the level does not start at the foot of
+    # the weir) and cut nothing, and their ground is kept from every channel.
+    held_by_run: dict[int, np.ndarray] = {}   # by id() of the run's samples
+    crest_keep = None
+    if standing_mask is not None and np.shape(standing_mask) == source.shape:
+        standing = np.asarray(standing_mask, dtype=bool)
+        if standing.any():
+            labels, _n = ndimage.label(standing)
+            lake_levels: dict[int, float] = {}
+            for run in prepared:
+                hw_px, _d, pts, ground = run[:4]
+                held, lake_lv = _outlet_crests(
+                    pts, source, labels, lake_levels, pixel_size_m,
+                )
+                if held is None:
+                    continue
+                held_by_run[id(pts)] = held
+                run[3] = np.where(held, np.minimum(np.maximum(ground, lake_lv), source[
+                    np.rint(pts[:, 1]).astype(np.intp), np.rint(pts[:, 0]).astype(np.intp)]),
+                    ground)
+                if crest_keep is None:
+                    crest_keep = np.zeros(source.shape, dtype=bool)
+                rc = np.rint(pts[held][:, ::-1]).astype(np.intp)
+                # The channel's and its banks' reach: the crest is kept from
+                # the lake's samples' banks and the foot's alike.
+                r = int(hw_px) + int(bank_px) + 1
+                for dr in range(-r, r + 1):
+                    for dc in range(-r, r + 1):
+                        if dr * dr + dc * dc > r * r:
+                            continue
+                        rr = np.clip(rc[:, 0] + dr, 0, source.shape[0] - 1)
+                        cc = np.clip(rc[:, 1] + dc, 0, source.shape[1] - 1)
+                        crest_keep[rr, cc] |= source[rr, cc] >= lake_lv[held]
+                stats["outlet_crests"] = stats.get("outlet_crests", 0) + 1
 
     # 3. Levels, upstream lines first, each tied to the lines ending where
     # it starts.
@@ -1854,6 +1948,9 @@ def carve_flowing_water(
             cuts &= ~_area_end_stubs(
                 ~cuts, area_dist[rr_all, cc_all] <= hw_px,
             )
+        held = held_by_run.get(id(pts))
+        if held is not None:
+            cuts = cuts & ~held
         if stream and stream_gap_mask is not None:
             # #622: no channel through a large building and round it. The
             # samples there cut nothing at all: a stream that skirts the
@@ -1908,6 +2005,9 @@ def carve_flowing_water(
             if stream and stream_gap_mask is not None:
                 # #622: nor the bank of a sample outside it.
                 target = np.where(stream_gap_mask[r0:r1, q0:q1], np.inf, target)
+            if crest_keep is not None:
+                # #683: nor a weir's crest the water leaves a lake over.
+                target = np.where(crest_keep[r0:r1, q0:q1], np.inf, target)
 
             np.minimum(win_out, target, out=win_out)
 
