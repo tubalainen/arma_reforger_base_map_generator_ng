@@ -916,3 +916,51 @@ class TestNoStreamThroughALargeBuilding:
         terrain, out, stats = self._carve(self.GAP, river)
         assert (terrain - out)[self.GAP].max() > 0.5
         assert not stats.get("building_gap_samples")
+
+
+class TestALineEndingJustPastItsAreaCutsNoPit:
+    """#682 (SE_59N_15E, ``Lake_RiverArea_SW_001``): a river line ends one
+    cell outside its own river area. Inside the area the line cuts nothing
+    (#633), but its last sample outside cut the river's full channel: a pit
+    1.9 m under the ground beside the area, which pulled the lake's spline
+    down. A stub of line that only reaches past the area within the
+    channel's half width is the area's, and cuts nothing either."""
+
+    AREA = _area("river", STREAM_X - 15.0, 150.0, STREAM_X + 15.0, 250.0)
+
+    def _carve(self, end_y):
+        rows = np.arange(N)
+        north_m = (N - 0.5 - rows) * CELL
+        terrain = np.repeat((10.0 + 0.001 * north_m)[:, None], N, axis=1)
+        line = _line("river", [[STREAM_X, 330.0], [STREAM_X, end_y]])
+        flat = np.full(terrain.shape, np.nan)
+        out, stats = carve_flowing_water(
+            terrain, _features(self.AREA, line), BBOX, CELL, flat_area_level_out=flat,
+        )
+        return terrain, out, flat
+
+    def test_no_pit_past_the_areas_end(self):
+        terrain, out, flat = self._carve(end_y=148.0)
+        level = float(np.nanmedian(flat[np.isfinite(flat)]))
+        # The cells south of the area, round where the line ends.
+        r0, c0 = _px(STREAM_X - 12.0, 148.0)
+        r1, c1 = _px(STREAM_X + 12.0, 140.0)
+        south = out[r0:r1 + 1, c0:c1 + 1]
+        assert south.size > 20                                  # presence
+        assert south.min() >= level - 0.2
+
+    def test_a_line_running_on_past_the_area_still_cuts(self):
+        """Guard: a line that goes on beyond the area cuts its channel there."""
+        terrain, out, _ = self._carve(end_y=60.0)
+        row, col = _px(STREAM_X, 100.0)
+        assert out[row, col] < terrain[row, col] - 1.0
+
+    def test_a_line_ending_short_of_the_area_still_cuts(self):
+        """Guard: a line that ends before it reaches an area is no stub."""
+        rows = np.arange(N)
+        north_m = (N - 0.5 - rows) * CELL
+        terrain = np.repeat((10.0 + 0.001 * north_m)[:, None], N, axis=1)
+        line = _line("river", [[STREAM_X + 80.0, 330.0], [STREAM_X + 80.0, 148.0]])
+        out, _ = carve_flowing_water(terrain, _features(self.AREA, line), BBOX, CELL)
+        row, col = _px(STREAM_X + 80.0, 150.0)
+        assert out[row, col] < terrain[row, col] - 1.0

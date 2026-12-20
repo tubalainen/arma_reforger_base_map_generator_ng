@@ -1536,6 +1536,23 @@ _MOUTH_RUN_PX = 100
 _SOURCE_CLEAR_PX = 3
 
 
+def _area_end_stubs(in_area: np.ndarray, near_area: np.ndarray) -> np.ndarray:
+    """#682: the samples at either end of a line that lie past its river
+    area's outline, each of them within reach of it (``near_area``), where
+    the line has been through the area (``in_area``). A line that runs on
+    beyond the area, or only ends near one, has none."""
+    stub = np.zeros(len(in_area), dtype=bool)
+    if not in_area.any():
+        return stub
+    first = int(np.argmax(in_area))
+    last = len(in_area) - 1 - int(np.argmax(in_area[::-1]))
+    if first > 0 and near_area[:first].all():
+        stub[:first] = True
+    if last < len(in_area) - 1 and near_area[last + 1:].all():
+        stub[last + 1:] = True
+    return stub
+
+
 def _stamped(shape, rr, cc, values) -> np.ndarray:
     """``values`` written at the cells (``rr``, ``cc``) of a zero raster."""
     img = np.zeros(shape)
@@ -1754,6 +1771,7 @@ def carve_flowing_water(
 
     # 4. Raster: the channel and its banks, window by window.
     line_level = np.full(source.shape, np.inf) if area_mask.any() else None
+    area_dist = ndimage.distance_transform_edt(~area_mask) if line_level is not None else None
     parts_px_by_type: dict[str, list] = {}
     for (hw_px, depth_m, pts, ground, water_type, info, levels, surface_levels), is_source in zip(
         prepared, sources,
@@ -1829,6 +1847,13 @@ def carve_flowing_water(
         rr_all = np.rint(pts[:, 1]).astype(np.intp)
         cc_all = np.rint(pts[:, 0]).astype(np.intp)
         cuts = ~area_mask[rr_all, cc_all] if line_level is not None else np.ones(len(pts), bool)
+        if line_level is not None:
+            # #682: nor does a stub of it past the area's outline, within
+            # the channel's half width of it: the river's full channel cut
+            # there is a pit beside the area (1.9 m on SE_59N_15E).
+            cuts &= ~_area_end_stubs(
+                ~cuts, area_dist[rr_all, cc_all] <= hw_px,
+            )
         if stream and stream_gap_mask is not None:
             # #622: no channel through a large building and round it. The
             # samples there cut nothing at all: a stream that skirts the
