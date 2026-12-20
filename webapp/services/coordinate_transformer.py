@@ -467,6 +467,17 @@ class CoordinateTransformer:
             for sub_geom in geom.get("geometries", []):
                 self._transform_geometry_coords(sub_geom)
 
+    def local_heights(self, elevation_array: np.ndarray, local_x, local_z) -> np.ndarray:
+        """The height of the terrain at local metres, on the surface the
+        engine draws (two triangles per cell). Until #317 a spline point read
+        the vertex to the south-west of it, up to a cell away: on a slope the
+        road spline sat that much above or below its ground."""
+        if self.terrain_size_m:
+            size = self.terrain_size_m
+        else:
+            size = (self._projected_width, self._projected_depth)
+        return sample_surface_local(elevation_array, local_x, local_z, size)
+
     def transform_points(
         self,
         points: list[dict],
@@ -491,19 +502,8 @@ class CoordinateTransformer:
 
         heights = None
         if elevation_array is not None and local:
-            # The height of the terrain *at the point*, on the surface the
-            # engine draws (two triangles per cell). Until #317 this read the
-            # vertex to the south-west of the point, up to a cell away: on a
-            # slope the road spline sat that much above or below its ground.
-            if self.terrain_size_m:
-                size = self.terrain_size_m
-            else:
-                size = (self._projected_width, self._projected_depth)
-            heights = sample_surface_local(
-                elevation_array,
-                [xz[0] for xz in local],
-                [xz[1] for xz in local],
-                size,
+            heights = self.local_heights(
+                elevation_array, [xz[0] for xz in local], [xz[1] for xz in local],
             )
 
         result = []

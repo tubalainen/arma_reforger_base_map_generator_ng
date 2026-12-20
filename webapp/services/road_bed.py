@@ -645,6 +645,68 @@ def _pin_rails_at_crossings(pieces: list[_Piece]) -> None:
             )
 
 
+# #662: how far along a lesser road the junction is looked at for the stretch
+# that lies on the more important road's level bed, and how far along that
+# road its heights are read. A side road at a right angle leaves a 13 m road's
+# bed after 8.5 m; one that leaves at 15 degrees after 33 m.
+_HOLD_WINDOW_M = 40.0
+
+
+def _tier(piece: _Piece) -> tuple[int, bool, float]:
+    """The order the beds are laid in (``build_road_bed``): the later one
+    has the ground where two overlap."""
+    return (piece.level, piece.street, piece.width)
+
+
+def _held_span(piece: _Piece, at: float, tops: list[_Piece]):
+    """#662: the stretch of ``piece`` round its station ``at`` (a junction)
+    whose centre line runs on the level bed of ``tops``, the roads laid over
+    it there: the stations, and the bed's height abreast of each (the height
+    ``build_road_bed`` gives the ground there). ``None`` when the piece
+    leaves the bed within a station of the junction, or never leaves it."""
+    flat = tops[0].width / 2.0 + ROAD_BED_MARGIN_M
+    x0 = float(np.interp(at, piece.s, piece.x))
+    z0 = float(np.interp(at, piece.s, piece.z))
+    sx, sz, heights, joined = [], [], [], []
+    for top in tops:
+        near = top.valid & (np.hypot(top.x - x0, top.z - z0) <= _HOLD_WINDOW_M + flat + 2.0)
+        if not near.any():
+            continue
+        sx.append(top.x[near])
+        sz.append(top.z[near])
+        heights.append(top.profile[near])
+        joined.append(np.append(np.diff(np.flatnonzero(near)) == 1, False))
+    if not sx:
+        return None
+    sx, sz = np.concatenate(sx), np.concatenate(sz)
+    heights, joined = np.concatenate(heights), np.concatenate(joined)
+    window = np.flatnonzero(piece.valid & (np.abs(piece.s - at) <= _HOLD_WINDOW_M))
+    stations = np.unique(np.append(piece.s[window], at))
+    points = np.column_stack([
+        np.interp(stations, piece.s, piece.x), np.interp(stations, piece.s, piece.z),
+    ])
+    _, nearest = cKDTree(np.column_stack([sx, sz])).query(points)
+    dist, bed = _project(points, nearest, sx, sz, heights, joined)
+    on_bed = dist <= flat
+    node = int(np.searchsorted(stations, at))
+    if not on_bed[node]:
+        return None
+    lo = hi = node
+    while lo > 0 and on_bed[lo - 1] and stations[lo] - stations[lo - 1] <= 2.0 * (piece.s[1] - piece.s[0]):
+        lo -= 1
+    while hi < len(stations) - 1 and on_bed[hi + 1] and stations[hi + 1] - stations[hi] <= 2.0 * (piece.s[1] - piece.s[0]):
+        hi += 1
+    if hi - lo < 2:
+        return None
+    if (lo == 0 and stations[0] <= piece.s[0] < at) or (
+            hi == len(stations) - 1 and stations[-1] >= piece.s[-1] > at):
+        # A stub that never leaves the bed has no stretch of its own to be
+        # eased on: its far end keeps the height it had (a bridge's end is
+        # seated on it, ``road_bridges.seat_bridges``, #447).
+        return None
+    return stations[lo:hi + 1], bed[lo:hi + 1], float(bed[node])
+
+
 def _join_at_junctions(pieces: list[_Piece]) -> int:
     """Give the roads that meet at a point of the network one height there.
 
@@ -652,6 +714,17 @@ def _join_at_junctions(pieces: list[_Piece]) -> int:
     class meet in the middle. Every other road is moved onto that height and
     eased back to its own over ``ROAD_BED_JUNCTION_BLEND_M``. Returns the
     number of junctions: points of the network that two or more roads share.
+
+    #662: a road that meets one laid over it (a more important class, or a
+    street or a wider road of its own class) takes that road's bed height
+    for as long as its centre line runs on that road's level bed (built / 2 +
+    ``ROAD_BED_MARGIN_M``), abreast of each station, and is eased back to its
+    own from the bed's edge, not from the junction's point. The ground there
+    is the other road's (it is laid last), level across it: a side road that
+    left the point on its own grade lay under that ground where it fell away
+    (0.19 m at 5 m on a 4 % road) and hung over it where it climbed. The more
+    important road keeps its heights; airside strips (their own hold below)
+    and railways (a crossing is pinned first) are left as they were.
     """
     nodes: dict[tuple[float, float], list[tuple[int, float]]] = {}
     for index, piece in enumerate(pieces):
@@ -687,6 +760,8 @@ def _join_at_junctions(pieces: list[_Piece]) -> int:
     for _ in range(2):
         anchors: dict[int, dict[float, list[float]]] = {}
         held = {}
+        # #662: (stations, change of height at each) per piece and junction.
+        spans: dict[int, dict[float, tuple[np.ndarray, np.ndarray]]] = {}
         for members in shared:
             here = []
             for index, at in members:
@@ -700,6 +775,31 @@ def _join_at_junctions(pieces: list[_Piece]) -> int:
             height = float(np.mean([h for index, _, h in here if pieces[index].level == top]))
             for index, at, own in here:
                 anchors.setdefault(index, {}).setdefault(at, []).append(height - own)
+            # #662: the stretch of each road that lies on the level bed of
+            # the roads laid over it here.
+            roads_here = [
+                index for index, _, _ in here
+                if not pieces[index].rail and not airside[index]
+            ]
+            for index, at, own in here:
+                piece = pieces[index]
+                over = [
+                    o for o in roads_here
+                    if o != index and _tier(pieces[o]) > _tier(piece)
+                ]
+                if index not in roads_here or not over:
+                    continue
+                best = max(_tier(pieces[o]) for o in over)
+                span = _held_span(
+                    piece, at, [pieces[o] for o in dict.fromkeys(over) if _tier(pieces[o]) == best],
+                )
+                if span is None:
+                    continue
+                stations, bed, bed_at = span
+                # The junction's own height stands; the bed's heights are
+                # taken relative to it.
+                change = bed + (height - bed_at) - np.interp(stations, piece.s, piece.profile)
+                spans.setdefault(index, {})[at] = (stations, change)
             # An airside strip is held at the junction's height as far as
             # the widest other airside strip there reaches, then eased: the
             # strips are 20-60 m wide, and a taxiway leaving a runway on its
@@ -729,23 +829,38 @@ def _join_at_junctions(pieces: list[_Piece]) -> int:
             else:
                 blend = ROAD_BED_JUNCTION_BLEND_M
             length = float(piece.s[-1])
-            ats = sorted(at_delta)
-            deltas = [float(np.mean(at_delta[at])) for at in ats]
+            # One group of (station, change) per junction: the point itself,
+            # or the stretch on the other road's bed (#662). A group stops
+            # where the one before it ended.
+            groups: list[tuple[list[float], list[float]]] = []
+            reached = -math.inf
+            for at in sorted(at_delta):
+                span = spans.get(index, {}).get(at)
+                if span is None:
+                    group = ([at], [float(np.mean(at_delta[at]))])
+                else:
+                    keep = span[0] > reached
+                    group = (span[0][keep].tolist(), span[1][keep].tolist())
+                if not group[0] or group[0][0] <= reached:
+                    continue
+                groups.append(group)
+                reached = group[0][-1]
             xs: list[float] = []
             ys: list[float] = []
-            if ats[0] > blend:
-                xs.append(ats[0] - blend)
+            if groups[0][0][0] > blend:
+                xs.append(groups[0][0][0] - blend)
                 ys.append(0.0)
-            for k, (at, delta) in enumerate(zip(ats, deltas)):
-                xs.append(at)
-                ys.append(delta)
-                following = ats[k + 1] if k + 1 < len(ats) else None
+            for k, (stations, changes) in enumerate(groups):
+                xs.extend(stations)
+                ys.extend(changes)
+                end = stations[-1]
+                following = groups[k + 1][0][0] if k + 1 < len(groups) else None
                 if following is None:
-                    if length - at > blend:
-                        xs.append(at + blend)
+                    if length - end > blend:
+                        xs.append(end + blend)
                         ys.append(0.0)
-                elif following - at > 2.0 * blend:
-                    xs.extend((at + blend, following - blend))
+                elif following - end > 2.0 * blend:
+                    xs.extend((end + blend, following - blend))
                     ys.extend((0.0, 0.0))
             if airside[index]:
                 if xs[0] > 0.0 and ys[0] != 0.0 and _free(piece, 0):
