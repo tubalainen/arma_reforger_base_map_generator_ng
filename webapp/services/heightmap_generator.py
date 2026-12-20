@@ -3444,6 +3444,20 @@ def generate_heightmap(
         )
         path_fords = field_out.get("fords") or []
         del open_mask
+        if path_fords and rim_result is not None and transformer is not None:
+            # #692: a ford's ramps never cut a lake's raised bank under the
+            # water's level.
+            try:
+                from services.lake_rims import hold_rim_under_fords
+
+                held = hold_rim_under_fords(
+                    rim_result, elevation, before_bed, path_fords,
+                    transformer.terrain_size_m,
+                )
+                if held["cells"]:
+                    rim_result["stats"]["ford_rim_cells_held"] = held["cells"]
+            except Exception:  # noqa: BLE001 - the ford is left as it was cut
+                logger.warning("The banks under the fords could not be held", exc_info=True)
         field_ditch_mask = field_out.get("mask")
         if field_plan is not None and bed_stats is not None:
             field_ditch_lines, field_ditch_crossings = _field_ditch_results(
