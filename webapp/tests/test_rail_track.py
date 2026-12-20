@@ -767,6 +767,59 @@ class TestPortals:
         assert out["portals"] == [] and out["summary"]["portals"]["tunnel_ends"] == 0
 
 
+
+
+class TestTunnelMouths:
+    """#708, Workbench on Bergensbanen (2026-12-20): of eight portals, two
+    stood across the track (the bore's corner is rounded across the mouth),
+    three 1.7-3.2 m deep in the hill face, and two had no track in front
+    (the piece at the mouth dropped as too steep, or the approach as off
+    the ground)."""
+
+    def test_the_portal_faces_the_track_where_the_line_bends_at_the_mouth(self, transformer):
+        hill = _ground(lambda x, z: 40.0 + np.clip(60.0 - np.abs(x - 1000.0) * 0.6, 0.0, None))
+        c, s = math.cos(math.radians(20.0)), math.sin(math.radians(20.0))
+        # The line comes in 20 degrees off the bore and bends at the mouth.
+        west = _rail(transformer, [(900.0 - 20.0 * k * c, 1000.0 + 20.0 * k * s) for k in range(40, -1, -1)])
+        out = _plan(transformer, west, *_tunnel_line(transformer)[1:], ground=hill)
+        from shapely.geometry import LineString, Point
+
+        centre = [LineString(rt._centre(run)) for run in rt._line_runs(out["entities"], 0)]
+        assert len(out["portals"]) == 2
+        for p in out["portals"]:
+            h = math.radians(p["yaw"])
+            for t in (0.0, rt._PORTAL_AIM_M, rt._PORTAL_STUB_M):
+                q = Point(p["coords"][0] + math.sin(h) * t, p["coords"][2] + math.cos(h) * t)
+                # Before: 1.4 m off the portal's axis half way in, 2 m at its end.
+                assert min(c_.distance(q) for c_ in centre) < 1.0
+
+    def test_the_portal_stands_at_the_hill_face_not_in_it(self, transformer):
+        # A steep face 6 m out of each OSM mouth: 12 m of ground over the
+        # rail at the mouth itself.
+        hill = _ground(lambda x, z: 40.0 + np.clip((106.0 - np.abs(x - 1000.0)) * 2.0, 0.0, 60.0))
+        out = _plan(transformer, *_tunnel_line(transformer), ground=hill)
+        portals = sorted(out["portals"], key=lambda p: p["coords"][0])
+        assert len(portals) == 2 and out["summary"]["portals"]["on_line"] == 0
+        for p in portals:
+            assert p["ground"] - p["coords"][1] <= rt._PORTAL_FACE_M + 0.05
+        assert 900.0 - rt._PORTAL_SLIDE_M <= portals[0]["coords"][0] < 900.0
+        assert 1100.0 < portals[1]["coords"][0] <= 1100.0 + rt._PORTAL_SLIDE_M
+
+    def test_a_steep_grade_through_a_short_tunnel_is_eased_at_its_ends(self, transformer):
+        # The ground at the two mouths of an 80 m tunnel 7 m apart: the
+        # straight grade between the joints either side is over 3 degrees.
+        hill = _ground(lambda x, z: np.where(x < 1000.0, 47.0, 40.0)
+                     + np.clip(60.0 - np.abs(x - 1000.0) * 1.5, 0.0, None))
+        out = _plan(transformer, *_tunnel_line(transformer, a=960.0, b=1040.0), ground=hill)
+        s = out["summary"]
+        # Before: every piece in the tunnel left out as too steep.
+        assert s["pieces_too_steep"] == 0 and s["pieces_off_ground"] == 0
+        inside = [e for e in out["entities"] if e.get("tunnel")]
+        assert inside and all(abs(e["pitch"]) <= rt._TUNNEL_GRADE_DEG + 0.05 for e in inside)
+        assert len(rt._line_runs(out["entities"], 0)) == 1
+        assert s["portals"]["on_line"] == 0 and len(out["portals"]) == 2
+
+
 def _wire_points(w):
     x, y, z = w["coords"]
     return [((x + a[0], y + a[1], z + a[2]), (x + b[0], y + b[1], z + b[2])) for a, b in w["cables"]]

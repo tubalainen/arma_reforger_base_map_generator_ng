@@ -93,6 +93,12 @@ _SAMPLES_PER_PIECE = 5
 _MEDIAN_JOINTS = 7           # joints in the running median of the ground (~175 m)
 _DIP_M = 0.3                 # a joint further than this off it is spanned
 _MAX_PITCH_DEG = 3.0         # steeper (5 %) is not a main line: the piece is left out
+# A tunnel's straight grade steeper than this is eased at its two ends
+# (#708), each moved at most ``_MOUTH_EASE_M`` (inside the off-ground
+# backstop): below the pitch limit, so the pieces' own rail heights leave
+# a margin.
+_TUNNEL_GRADE_DEG = 2.8
+_MOUTH_EASE_M = 0.9
 _EDGE_M = 5.0                # the track keeps this far inside the terrain
 _DONE_SLACK_M = 5.0
 _LINE_END_M = 0.5           # a piece may end this far past the line's end
@@ -1011,7 +1017,15 @@ def _joint_ground(run: list[Placed], heights) -> list[float]:
     half = _MEDIAN_JOINTS // 2
     padded = np.pad(raw, half, mode="edge")
     med = np.array([np.median(padded[k:k + _MEDIAN_JOINTS]) for k in range(len(raw))])
-    g = np.where(np.abs(raw - med) > _DIP_M, med, raw).tolist()
+    g = np.where(np.abs(raw - med) > _DIP_M, med, raw)
+    # The joints where a run of tunnel pieces meets open track are the foot
+    # of the hill, not a spike (#708, Bergensbanen 2026-12-20): the median
+    # put one 1.3 m below the ground at a mouth, the track on the approach
+    # into the hill face, and the approach piece was dropped as off the
+    # ground. They keep the ground the track meets there.
+    for k in _mouth_joints(run):
+        g[k] = raw[k]
+    g = g.tolist()
     i = 0
     while i < len(run):
         if run[i].anchor != "bridge":
@@ -1025,14 +1039,25 @@ def _joint_ground(run: list[Placed], heights) -> list[float]:
         for k in range(1, n):
             g[i + k] = a + (b - a) * k / n
         i = j
-    return _tunnel_grade(run, g)
+    return _tunnel_grade(run, g, ease=True)
 
 
-def _tunnel_grade(run: list[Placed], g: list[float]) -> list[float]:
+def _mouth_joints(run: list[Placed]) -> list[int]:
+    """The joints of ``run`` where tunnel pieces meet open track."""
+    return [k for k in range(1, len(run)) if run[k - 1].tunnel != run[k].tunnel]
+
+
+def _tunnel_grade(run: list[Placed], g: list[float], ease: bool = False) -> list[float]:
     """``g`` (joint heights) with every joint inside a run of tunnel pieces
     on the straight line between the joints at its two ends. A tunnel run
     that starts or ends the run (the tunnel runs off the terrain, or no
-    track was laid beyond it) stays level with its one open end."""
+    track was laid beyond it) stays level with its one open end.
+
+    With ``ease``, a grade steeper than ``_TUNNEL_GRADE_DEG`` is eased by
+    moving its two end joints towards each other, each by at most
+    ``_MOUTH_EASE_M`` (#708: across an 80 m tunnel on Bergensbanen the
+    ground either side fell 5.7 m, 3.1 degrees, and the piece at the mouth
+    was dropped as too steep; it needed 0.27 m at each end)."""
     g = list(g)
     i = 0
     while i < len(run):
@@ -1048,9 +1073,21 @@ def _tunnel_grade(run: list[Placed], g: list[float]) -> list[float]:
             a = b = min(g[i], g[j])
         a = b if a is None else a
         b = a if b is None else b
+        lengths = [RAIL_PIECES[run[k].key].length_m for k in range(i, j)]
+        total = sum(lengths) or 1.0
+        if ease and 0 < i and j < len(run):
+            excess = abs(b - a) - total * math.tan(math.radians(_TUNNEL_GRADE_DEG))
+            if excess > 0.0:
+                shift = min(excess / 2.0, _MOUTH_EASE_M) * (1.0 if b > a else -1.0)
+                a, b = a + shift, b - shift
+                g[i], g[j] = a, b
         n = j - i
-        for k in range(0 if i == 0 else 1, n if j < len(run) else n + 1):
-            g[i + k] = a + (b - a) * k / n
+        done = 0.0
+        for k in range(0, n + 1):
+            if (k > 0 or i == 0) and (k < n or j == len(run)):
+                g[i + k] = a + (b - a) * done / total
+            if k < n:
+                done += lengths[k]
         i = j
     return g
 
@@ -1144,6 +1181,45 @@ def _on_track(entities: list[dict], s: float):
     return None
 
 
+# The portal's opening stands where the hill face meets the track (#708):
+# from the OSM mouth it slides out along the track, at most
+# ``_PORTAL_SLIDE_M``, to the first station with no more than
+# ``_PORTAL_FACE_M`` of ground over the rail's foot. Bergensbanen's mouths
+# had the opening 1.7-3.2 m deep in the hill face, the track running into
+# the earth in front of it. It faces the track ``_PORTAL_AIM_M`` in: the
+# middle of RER's 25 m stub (its cave probe).
+_PORTAL_SLIDE_M = 15.0
+_PORTAL_FACE_M = 0.5
+_PORTAL_AIM_M = 12.5
+
+
+def _portal_face(entities: list[dict], heights, s_end: float, inward: int, on):
+    """``(station, _on_track there)`` for the portal of the mouth at
+    ``s_end``: ``on`` (the track at ``s_end``) slid out of the hill face."""
+    import numpy as np
+
+    def cover(q) -> float:
+        (x, y, z), _, rail_y = q
+        return float(np.asarray(heights.at(np.array([x]), np.array([z])))[0]) - (y - rail_y)
+
+    best = (cover(on), s_end, on)
+    if best[0] <= _PORTAL_FACE_M:
+        return s_end, on
+    d = 1.0
+    while d <= _PORTAL_SLIDE_M + 1e-6:
+        s = s_end - inward * d
+        q = _on_track(entities, s)
+        if q is None:
+            break
+        c = cover(q)
+        if c <= _PORTAL_FACE_M:
+            return s, q
+        if c < best[0]:
+            best = (c, s, q)
+        d += 1.0
+    return best[1], best[2]
+
+
 def tunnel_portals(lines: list[TrackLine], entities: list[dict], heights, bounds) -> tuple[list[dict], dict]:
     """A portal at each end of each tunnel that lies inside the terrain,
     facing out of the tunnel, its mouth on the end of the track. Returns
@@ -1172,16 +1248,20 @@ def tunnel_portals(lines: list[TrackLine], entities: list[dict], heights, bounds
                     if d <= _PORTAL_SEARCH_M and (best is None or d < best[0]):
                         best = (d, pt, h, joint)
                 if on is not None:
+                    s_at, on = _portal_face(mine, heights, s_end, inward, on)
                     pt, h, rail_y = on
                     x, z = pt[0], pt[2]
-                    # Facing along the bore, the straight line between the
-                    # two mouths (#680), whatever the track does at the mouth.
-                    if any(abs(a0 - t0) < 0.5 and abs(a1 - t1) < 0.5 for a0, a1 in tl.straight):
-                        a, b = line.at(t0), line.at(t1)
-                        heading = math.degrees(math.atan2(b[0] - a[0], b[1] - a[1]))
+                    # Facing along the track it stands on, across its stub
+                    # (#708): where a straight bore meets a curved line the
+                    # corner is rounded across the mouth, and a portal
+                    # facing the bore stood up to 25 degrees across the
+                    # track (Bergensbanen 2026-12-20).
+                    inner = _on_track(mine, s_at + inward * _PORTAL_AIM_M)
+                    if inner is not None:        # into the tunnel
+                        q = inner[0]
+                        heading = math.degrees(math.atan2(q[0] - x, q[2] - z))
                     else:
-                        heading = h
-                    heading += 0.0 if inward > 0 else 180.0
+                        heading = h + (0.0 if inward > 0 else 180.0)
                     base = pt[1] - rail_y
                 elif best is not None:
                     _, pt, heading, joint = best
