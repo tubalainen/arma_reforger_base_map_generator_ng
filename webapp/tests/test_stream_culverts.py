@@ -1606,12 +1606,25 @@ class TestTheStreamNarrowsToALargeMouth:
     def test_the_width_changes_no_faster_than_a_rivers_may(self, planned):
         from config.rivers import RIVER_WIDTH_RAMP_SHARE
 
+        from config.rivers import STREAM_END_WIDTH_M, STREAM_SOURCE_TAPER_M
+
         c, _g, stretches, _wide, _plan = planned
+        checked = 0
         for st in stretches:
             p = np.array(st.points)
             step = np.hypot(np.diff(p[:, 0]), np.diff(p[:, 2]))
             change = np.abs(np.diff(st.widths))
-            assert (change <= RIVER_WIDTH_RAMP_SHARE * step + 0.02).all()
+            # #690: a tapered end (narrowed to STREAM_END_WIDTH_M) keeps its
+            # round head, which the ramp would draw as a wedge.
+            along = np.concatenate(([0.0], np.cumsum(step)))
+            free = np.ones(len(step), dtype=bool)
+            if st.widths[0] == pytest.approx(STREAM_END_WIDTH_M):
+                free &= along[1:] > STREAM_SOURCE_TAPER_M
+            if st.widths[-1] == pytest.approx(STREAM_END_WIDTH_M):
+                free &= along[:-1] < along[-1] - STREAM_SOURCE_TAPER_M
+            checked += int(free.sum())
+            assert (change[free] <= RIVER_WIDTH_RAMP_SHARE * step[free] + 0.02).all()
+        assert checked > 10                                   # presence
 
 
 class TestTheMouthOverTheGrid:
