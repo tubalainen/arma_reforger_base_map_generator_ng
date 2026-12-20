@@ -562,7 +562,8 @@ def level_building_pads(
     # withdrawn. Every round only withdraws, so it ends, and in the worst
     # case with the terrain as it was.
     result = elevation.copy()
-    touched = _apply(result, elevation, plans, kept, cell_size_m, None, streets)
+    banks: dict = {}    # #712: the street bank per band, computed once
+    touched = _apply(result, elevation, plans, kept, cell_size_m, None, streets, banks)
     for _ in range(_MAX_REPAIR_ROUNDS):
         harmed = [
             plan for plan in plans
@@ -598,7 +599,7 @@ def level_building_pads(
                         changed = True
         if not changed:
             break
-        touched = _apply(result, elevation, plans, kept, cell_size_m, touched, streets)
+        touched = _apply(result, elevation, plans, kept, cell_size_m, touched, streets, banks)
 
     largest_changes = []
     worse: list[str] = []
@@ -838,6 +839,7 @@ def _apply(
     cell: float,
     previous: Optional[tuple[slice, slice]],
     streets: Optional[np.ndarray] = None,
+    banks: Optional[dict] = None,
 ) -> Optional[tuple[slice, slice]]:
     """Cut every planned pad into ``result`` (a copy of ``elevation`` that an
     earlier call may already have cut into; ``previous`` is what that call
@@ -848,7 +850,8 @@ def _apply(
     than its distance to the nearest street over that. A track or a drive
     the pad lifts with its plot (only streets are kept) otherwise rose a
     metre in the two metres before the street it ends at. The ground a
-    building stands on keeps its pad.
+    building stands on keeps its pad. ``banks`` keeps each band's bank
+    between calls: the streets never change.
 
     The work is confined to that rectangle, the one that holds all pads and
     their rings, and done a band of rows at a time: a 16 384 vertex terrain
@@ -906,7 +909,13 @@ def _apply(
         change = np.zeros(natural.shape, dtype=natural.dtype)
         change[moved] = asked[moved] / weights[moved]
         if streets is not None and moved.any():
-            cap = _street_bank(streets, top, bottom, span, cell)
+            key = (top, bottom, span.start, span.stop)
+            if banks is not None and key in banks:
+                cap = banks[key]
+            else:
+                cap = _street_bank(streets, top, bottom, span, cell)
+                if banks is not None:
+                    banks[key] = cap
             if cap is not None:
                 np.clip(change, -cap, cap, out=change)
         out[moved] += change[moved]
