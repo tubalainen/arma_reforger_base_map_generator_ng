@@ -207,3 +207,30 @@ def test_the_wrapper_passes_every_parameter_on():
     src = inspect.getsource(smg.generate_surface_masks)
     for name in outer:
         assert f"{name}={name}" in src, name
+
+
+@pytest.mark.parametrize("strip_rows", [1, 3, 7])
+def test_strips_and_spill_write_the_same_surfaces_as_whole_map_in_ram(tmp_path, monkeypatch, strip_rows):
+    """A small map fits in one strip, so force strips of a few rows plus the
+    disk spill, and compare every surface_*.png with one whole-map pass in RAM."""
+    import functools
+    import services.colour_map as cm
+
+    real = {
+        (smg, "normalize_with_grass"): smg.normalize_with_grass,
+        (smg, "quantize_masks_to_uint8"): smg.quantize_masks_to_uint8,
+        (cm, "paint_colour_map"): cm.paint_colour_map,
+    }
+
+    def run(chunk, mode):
+        for (mod, name), fn in real.items():
+            monkeypatch.setattr(mod, name, functools.partial(fn, chunk_pixels=chunk))
+        return _run(tmp_path, monkeypatch, mode)
+
+    whole, whole_hashes, _ = run(1 << 40, "0")
+    strips, strip_hashes, out = run(W * strip_rows, "1")
+    surfaces = [n for n in whole_hashes if n.startswith("surface_")]
+    assert len(surfaces) >= 5, surfaces
+    assert whole_hashes == strip_hashes
+    assert whole["coverage"] == strips["coverage"]
+    assert not (out / ".spill").exists()
