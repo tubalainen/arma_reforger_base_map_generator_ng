@@ -882,10 +882,11 @@ function startPolling(jobId) {
             setStopButton('Close', false, true);
         } else {
             if (job.cancel_requested) {
-                // The step in progress has to finish before the job stops.
+                // The job stops at its next checkpoint, usually within
+                // seconds (#653).
                 setStopButton('Stopping...', true);
                 document.getElementById('progress-step').textContent =
-                    `Stopping — waiting for the current step to finish (${job.current_step})`;
+                    `Stopping... (${job.current_step})`;
             }
             schedule();
         }
