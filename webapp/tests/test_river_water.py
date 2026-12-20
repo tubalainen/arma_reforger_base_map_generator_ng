@@ -46,7 +46,7 @@ CELL = 2.0
 H, W = 121, 161                      # not square: rows and columns differ
 SIZE = ((W - 1) * CELL, (H - 1) * CELL)   # terrain metres, x by z
 BBOX = (0.0, 0.0, SIZE[0], SIZE[1])
-STREAM_X = 161.0                     # off the cell grid on purpose
+STREAM_X = 161.4                     # off the cell grid on purpose (#684: 0.7 cell past a vertex, not on a tie)
 
 
 def _slope() -> np.ndarray:

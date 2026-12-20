@@ -287,7 +287,7 @@ def level_site_pads_step(
         if bbox and road_features and road_features.get("features"):
             streets = rasterize_features_to_mask(
                 road_features, elevation.shape[1], elevation.shape[0], bbox,
-                filter_tags={"highway": list(ROAD_STREET_CLASSES)},
+                filter_tags={"highway": list(ROAD_STREET_CLASSES)}, vertices=True,
                 buffer_px=BUILDING_PAD_STREET_HALF_WIDTH_PX,
             ).astype(bool)
             keep = streets if keep is None else (keep | streets)

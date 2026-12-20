@@ -234,7 +234,7 @@ STREAM_CULVERT_LARGE_MIN_DEPTH_M = 0.15
 # side slope reaches at the water's edge, so the edge stood in the air).
 STREAM_CULVERT_LARGE_BANK_END_M = 0.3
 # #667: the water lies on the stream's own line, which the pipes lie on
-# (``seat_crossings_on_carved_lines``), this far out from the mouth; from
+# (the carve and the crossings share the vertex rule since #684), this far out from the mouth; from
 # there it may move over to the middle between its banks at its usual rate
 # (river_water.plan_river_water).
 STREAM_CULVERT_LARGE_ON_AXIS_M = 2.0
@@ -721,104 +721,6 @@ def _large_chain(crossing, heights, point_at, ends, bed, is_open) -> list[dict] 
     return out
 
 
-# A crossing moved into the carve's frame lies this near a carved line, or
-# it is left where it was (the carve's samples are a cell's half apart).
-_SEAT_LINE_M = 0.75
-# and it is moved only where that brings it at least this much nearer its line.
-_SEAT_GAIN_M = 0.05
-
-
-def seat_crossings_on_carved_lines(crossings, profiles, terrain_size_m, shape) -> dict:
-    """#667: move every crossing onto its stream's line as the carve cut it.
-
-    The carve maps a line to the heightmap's cells as pixel centres
-    (``heightmap_generator._carve_flowing_water_step``: column
-    ``x / width * cols - 0.5``), and the water is written along those cells
-    read as vertices (``x = column * cell``). A crossing's own record
-    (``find_stream_crossings``) is in the terrain's metres as the roads are,
-    where a vertex is ``x / width * (cols - 1)``. The two differ by
-    ``x / (cols - 1) - cell / 2`` on each axis: nothing in the map's middle,
-    a cell's half at its edges, 1.4 m in a corner of a 2 m mesh. The pipes
-    were laid on the record and so lay that far beside the bed and the water
-    (0.93 m at ``Culvert_NE_125``, whose bore is 1.59 m).
-
-    ``water_line`` of each record is moved into the carve's frame, and
-    ``x``, ``z`` (``water_at_m`` along it) to where that line passes the
-    road's own line: sideways onto the stream, not along it, so the crossing
-    stays under its road. A carved line (``profiles``) then lies within
-    ``_SEAT_LINE_M`` of it; a record with no such line is left, and so is
-    one that lies nearer its line where it is. Each is moved once
-    (``on_carved_line``). Returns counts."""
-    import shapely
-
-    stats = {"seated": 0, "no_line": 0}
-    if not crossings or not profiles or not terrain_size_m or shape is None:
-        return stats
-    rows, cols = shape
-    cell_x = float(terrain_size_m[0]) / (cols - 1)
-    cell_z = float(terrain_size_m[1]) / (rows - 1)
-    lines = []
-    for prof in profiles:
-        px = np.asarray(prof.get("px"), dtype=np.float64)
-        if px.ndim == 2 and len(px) >= 2:
-            lines.append(shapely.linestrings(np.column_stack(
-                (px[:, 0] * cell_x, (rows - 1 - px[:, 1]) * cell_z))))
-    if not lines:
-        return stats
-    tree = shapely.STRtree(lines)
-
-    def carved(x, z):
-        return x * cols / (cols - 1) - cell_x / 2.0, z * rows / (rows - 1) - cell_z / 2.0
-
-    for c in crossings:
-        if c.get("on_carved_line") or c.get("x") is None or c.get("z") is None:
-            continue
-        was = (float(c["x"]), float(c["z"]))
-        x, z = carved(*was)
-        line = at = None
-        if c.get("water_line") and len(c["water_line"]) >= 2:
-            # The crossing stays under its road: where the moved line passes
-            # the road's own line, not that far along the stream as well (a
-            # chain of small pipes lies evenly about it).
-            line = [carved(float(px), float(pz)) for px, pz in c["water_line"]]
-            moved_line = shapely.linestrings(line)
-            road = c.get("road_dir")
-            hit = None
-            if road is not None:
-                reach = 2.0 * max(cell_x, cell_z)
-                across = shapely.linestrings([
-                    (was[0] - road[0] * reach, was[1] - road[1] * reach),
-                    (was[0] + road[0] * reach, was[1] + road[1] * reach),
-                ])
-                hit = shapely.get_coordinates(shapely.intersection(across, moved_line))
-            if hit is not None and len(hit):
-                x, z = (float(v) for v in hit[np.argmin(np.hypot(hit[:, 0] - was[0], hit[:, 1] - was[1]))])
-            else:
-                x, z = (float(v) for v in shapely.get_coordinates(shapely.line_interpolate_point(
-                    moved_line, shapely.line_locate_point(moved_line, shapely.points(*was))))[0])
-            at = float(shapely.line_locate_point(moved_line, shapely.points(x, z)))
-        moved = shapely.points(x, z)
-        near = tree.query(moved, predicate="dwithin", distance=_SEAT_LINE_M)
-        if not len(near):
-            stats["no_line"] += 1
-            continue
-        # (A record that lies on its carved line already stays: there the
-        # line was cut in the terrain's own metres.)
-        on = [lines[k] for k in near]
-        if shapely.distance(shapely.points(*was), on).min() <= (
-                shapely.distance(moved, on).min() + _SEAT_GAIN_M):
-            c["on_carved_line"] = True
-            continue
-        c["x"], c["z"] = x, z
-        if line is not None:
-            c["water_line"] = line
-            if c.get("water_at_m") is not None:
-                c["water_at_m"] = at
-        c["on_carved_line"] = True
-        stats["seated"] += 1
-    return stats
-
-
 def narrow_large_mouths(elevation, crossings, profiles, terrain_size_m, keep=None) -> dict:
     """#664: narrow the stream's bed in front of every open mouth of a chain
     of ``ROAD_CULVERT_LARGE_PREFAB``, and fix where those chains end.
@@ -866,10 +768,6 @@ def narrow_large_mouths(elevation, crossings, profiles, terrain_size_m, keep=Non
     from services.forest_planter import TerrainHeights
 
     stats = {"chains": 0, "mouths": 0, "raised_cells": 0, "max_raise_m": 0.0, "no_own_line": 0}
-    if elevation is not None and terrain_size_m:
-        # #667: every crossing, the small pipes' too, on the line as carved.
-        stats.update(seat_crossings_on_carved_lines(
-            crossings, profiles, terrain_size_m, elevation.shape))
     large = [
         c for c in (crossings or [])
         if _large_pipe_fits(c) and c.get("water_dir") is not None

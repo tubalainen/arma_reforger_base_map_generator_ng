@@ -1153,8 +1153,8 @@ def plan_river_water(
                 # there no more of it than its own rate allows. The middle
                 # between the banks lay up to 0.45 m beside the line at the
                 # water's end (SE_59N_15E; the rest of the 1.4 m measured
-                # there was the crossing's own place,
-                # culverts.seat_crossings_on_carved_lines).
+                # there was the crossing's own place, off the carve's
+                # frame until #684 put both on the vertex rule).
                 room = np.full(n, np.inf)
                 for hit, c, along, across, by_chain, reach_side, _d in _at_crossings(x, z):
                     for col, side in ((6, -1.0), (7, 1.0)):
