@@ -193,3 +193,17 @@ def test_the_float_masks_are_freed_before_the_colour_map(monkeypatch, tmp_path):
     _run(tmp_path, monkeypatch, "0")
     assert seen["locals"] > 50          # it did look at the mask step's frame
     assert seen["floats"] == [], seen
+
+
+def test_the_wrapper_passes_every_parameter_on():
+    """generate_surface_masks only adds the spill around the step: a parameter
+    added to one and not the other would be dropped silently."""
+    import inspect
+
+    outer = inspect.signature(smg.generate_surface_masks).parameters
+    inner = dict(inspect.signature(smg._generate_surface_masks).parameters)
+    inner.pop("spill")
+    assert list(outer) == list(inner)
+    src = inspect.getsource(smg.generate_surface_masks)
+    for name in outer:
+        assert f"{name}={name}" in src, name
