@@ -28,11 +28,12 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-# Measured 2026-12-20 on v1.51.2: a 5376x5376 px terrain (10.7 km at 2 m)
-# peaked at 15.5 GB, in the colour map after the surface masks (~540 bytes per
-# terrain pixel). Kept a little above that, so a job is not admitted on an
-# estimate it then overruns.
-BYTES_PER_PIXEL = 560
+# Measured 2026-12-20 on a 5376x5376 px terrain (10.7 km at 2 m), Linux under a
+# cgroup: the surface-mask step, the heaviest, peaked at ~160 bytes of
+# anonymous memory per terrain pixel once its rasters were parked on disk
+# (#687; 490 before), and the earlier steps hold ~50 per pixel when it starts.
+# Kept well above that sum, so a job is not admitted on an estimate it overruns.
+BYTES_PER_PIXEL = 250
 # The server's own footprint plus a job's fixed overhead (imports, OSM data,
 # GDAL caches) that does not scale with the terrain.
 BASE_BYTES = 1024 ** 3
