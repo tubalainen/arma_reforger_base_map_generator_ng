@@ -2609,6 +2609,10 @@ def build_metadata(
             # sea, before the land datum). Absent without one.
             **({"dams": heightmap_result["dams"]}
                if heightmap_result.get("dams") else {}),
+            # #646: the banks that hold the lakes' water where the shore
+            # did not. Absent when none was needed.
+            **({"lake_rims": heightmap_result["lake_rims"]}
+               if heightmap_result.get("lake_rims") else {}),
             # #317: how much ground the road bed moved. None without a bed.
             "road_bed": heightmap_result.get("road_bed"),
             # #324: False when the user switched road levelling off, which
