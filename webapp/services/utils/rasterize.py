@@ -435,6 +435,7 @@ def _clip_polyline(
     pixels: list[tuple[float, float]],
     width: int,
     height: int,
+    vertices: bool = False,
 ) -> list[list[tuple[int, int]]]:
     """Split a polyline into the pieces that lie inside the raster.
 
@@ -451,11 +452,28 @@ def _clip_polyline(
     the crossing point exact, so a road that merely passes through the corner
     of the map paints only the part that is really there.
 
+    ``vertices``: the points are vertex-grid samples (``vertex_px``), on
+    ``[0, width - 1]``, and go to the nearest one. Otherwise they are face-grid
+    positions on ``[0, width]`` and go to the face they lie in, ``floor`` as
+    the polygons do (``_coords_to_pixels``). Rounding them instead put every
+    painted line half a face east and south of the polygons on the same
+    masks, and clipping at ``width - 1`` moved the last face's points back a
+    whole face onto the one before it.
+
     Returns a list of polylines, each with >= 2 integer points.
     """
     if len(pixels) < 2:
         return []
-    xmax, ymax = float(width - 1), float(height - 1)
+    if vertices:
+        xmax, ymax = float(width - 1), float(height - 1)
+
+        def to_px(x: float, y: float) -> tuple[int, int]:
+            return (int(round(x)), int(round(y)))
+    else:
+        xmax, ymax = float(width), float(height)
+
+        def to_px(x: float, y: float) -> tuple[int, int]:
+            return (min(math.floor(x), width - 1), min(math.floor(y), height - 1))
     runs: list[list[tuple[int, int]]] = []
     current: list[tuple[int, int]] = []
     for (x0, y0), (x1, y1) in zip(pixels, pixels[1:]):
@@ -466,8 +484,8 @@ def _clip_polyline(
             current = []
             continue
         cx0, cy0, cx1, cy1 = clipped
-        a = (int(round(cx0)), int(round(cy0)))
-        b = (int(round(cx1)), int(round(cy1)))
+        a = to_px(cx0, cy0)
+        b = to_px(cx1, cy1)
         if not current:
             current = [a, b]
         elif current[-1] == a:
@@ -498,7 +516,7 @@ def _draw_clipped_line(
     pixels = _coords_to_pixels_unclamped(
         coords, west, north, lng_range, lat_range, width, height, vertices,
     )
-    for run in _clip_polyline(pixels, width, height):
+    for run in _clip_polyline(pixels, width, height, vertices):
         draw.line(run, fill=255, width=line_width)
 
 
