@@ -93,6 +93,17 @@ class TestMergeKeepsTheWetBed:
         assert masks["gravel"].max() == 120
         assert smg.check_block_saturation(masks)["violations"] == 0
 
+    def test_a_road_beside_the_wet_bed_keeps_its_paint(self):
+        masks, wet = self._block()
+        masks["dirt"][3, :] = 30                       # a faint road: the weakest
+        masks["meadow"][4, :] = 200
+        smg.auto_merge_violations(
+            masks, default_surface="grass", bed=np.zeros_like(wet), wet_bed=wet,
+        )
+        assert masks["dirt"].max() == 30
+        assert masks["gravel"].max() == 120
+        assert masks["meadow"].max() == 0              # a land cover went instead
+
 
 W = H = 128
 SBOX = (13.0, 55.0, 13.004, 55.0023)

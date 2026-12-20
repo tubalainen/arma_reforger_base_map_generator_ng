@@ -596,6 +596,7 @@ def auto_merge_violations(
     and the bed of standing water. In a block with such cells the gravel is
     not taken out while another surface can be: with it gone, the stream
     bed took the default layer (standing wheat in the water on SE_632P0).
+    Nor is a road surface while a surface no road paints can be.
 
     Args:
         masks: Dict mapping surface name to uint8 mask array.
@@ -659,9 +660,12 @@ def auto_merge_violations(
                     candidates = ["gravel"]
                 elif spared:
                     candidates = spared
-        if wet_bed is not None and "gravel" in candidates and len(candidates) > 1:
+        if wet_bed is not None and len(candidates) > 1:
             if wet_bed[by:by + block_size, bx:bx + block_size].any():
-                candidates = [n for n in candidates if n != "gravel"]
+                # The wet bed's gravel stays, and (as beside a building's
+                # bed) no road loses its paint while a land cover can go.
+                keep = [n for n in candidates if n != "gravel"] or candidates
+                candidates = [n for n in keep if n not in ROAD_SURFACES] or keep
 
         for name in candidates:
             if block_max is not None and name in order:
