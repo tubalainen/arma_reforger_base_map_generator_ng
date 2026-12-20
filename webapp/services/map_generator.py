@@ -469,7 +469,7 @@ class MapGenerationJob:
         # if it ends completed or failed instead): hands the rate-limit slot
         # back. Set by request_cancel.
         self.on_cancelled: Optional[Callable[[], None]] = None
-        self.progress = 0
+        self._progress = 0
         # Phase timing. Assigning to `current_step` closes the previous phase
         # and opens a new one, so every step boundary in run_generation is
         # measured without the orchestrator having to say so.
@@ -506,6 +506,22 @@ class MapGenerationJob:
         # #570: bridges on OSM ways the road query does not build, set by
         # osm_service.note_unlisted_bridges; None until a road query lands.
         self.unlisted_bridges: Optional[dict] = None
+
+    @property
+    def progress(self) -> int:
+        return self._progress
+
+    @progress.setter
+    def progress(self, value: int) -> None:
+        # #653: the long steps move the bar between their own phases (the
+        # heightmap's resampling, road bed, water levelling; the masks'
+        # rasterizing, soft edges, normalizing; the export), so every move
+        # is a place to stop too, also inside a step run in a worker thread:
+        # the JobCancelled ends that thread's call, and the pipeline unwinds
+        # from its await. A stop request runs on the event loop, so it cannot
+        # land between the pipeline's last check and its "completed".
+        self.raise_if_cancelled()
+        self._progress = value
 
     @property
     def current_step(self) -> str:
@@ -623,15 +639,53 @@ def create_job(
     return job
 
 
+# #653: how often a download waiting on the network looks for a stop.
+STOP_POLL_SECONDS = 0.5
+
+
+async def until_stopped(job: "MapGenerationJob", aw):
+    """
+    Await ``aw``, but give up on it within STOP_POLL_SECONDS of a stop (#653).
+
+    For the downloads (elevation, features, satellite): their time goes in
+    requests in flight, which no checkpoint between requests can cut short.
+    On a stop the download is cancelled at its current ``await``, the way the
+    job timeout cancels it, and JobCancelled is raised here. A worker thread
+    the download was awaiting runs on to its end; what it writes after the
+    stopped job's files are gone is removed by the periodic output sweep,
+    the same as after a timeout. A JobCancelled raised inside ``aw`` itself
+    comes through as it is.
+    """
+    task = asyncio.ensure_future(aw)
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=STOP_POLL_SECONDS)
+            if done:
+                return task.result()
+            if job.cancel_requested and job.status in ("pending", "running"):
+                task.cancel()
+                try:
+                    await task
+                except BaseException:  # noqa: BLE001 - it is being abandoned
+                    pass
+                raise JobCancelled()
+    finally:
+        # Cancelled from outside (the job timeout): take the download along.
+        if not task.done():
+            task.cancel()
+
+
 def request_cancel(
     job: MapGenerationJob, on_cancelled: Optional[Callable[[], None]] = None,
 ) -> bool:
     """
     Ask a pending or running job to stop (#645).
 
-    Only sets a flag: the pipeline stops at its next step boundary, and
-    ``run_generation`` then removes the job's files. A step running in a
-    worker thread is left to finish; nothing is killed.
+    Only sets a flag. The pipeline stops at its next checkpoint: a step
+    boundary, a move of the progress bar (also inside a step running in a
+    worker thread), or, in a download, within STOP_POLL_SECONDS
+    (``until_stopped``, #653). ``run_generation`` then removes the job's
+    files. Nothing is killed.
 
     ``on_cancelled`` is called once when the job has reached "cancelled",
     and not at all if it ends completed or failed first. It is kept only
@@ -645,7 +699,7 @@ def request_cancel(
             return False
         job.cancel_requested = True
         job.on_cancelled = on_cancelled
-    job.add_log("Stop requested — stopping after the current step...", "warning")
+    job.add_log("Stop requested — stopping...", "warning")
     logger.info(f"Stop requested for job {job.job_id[:8]}...")
     return True
 
@@ -1487,6 +1541,11 @@ async def _fetch_features_sweden(
         osm_task,
         return_exceptions=True,
     )
+    # #653: a stop raised in one branch comes back here as a result, which
+    # the fallbacks below would take for a failed source.
+    for _branch in (lm_water, lm_land_cover, lm_buildings, osm_features):
+        if isinstance(_branch, JobCancelled):
+            raise _branch
 
     if isinstance(osm_features, Exception):
         logger.error(f"OSM roads/buildings fetch failed: {osm_features}")
@@ -2807,6 +2866,7 @@ def _write_zip_archive(
     zip_file: Path,
     sanitized_name: str,
     job_id: str,
+    job: Optional["MapGenerationJob"] = None,
 ) -> int:
     """
     Pack *output_dir* into *zip_file* under a ``{sanitized_name}/`` top-level
@@ -2817,6 +2877,9 @@ def _write_zip_archive(
     pipeline and it sits immediately before completion, so running it inline
     stalled ``/status`` exactly when the Activity Log had the most to say
     (#175). Callers must await it via ``asyncio.to_thread``.
+
+    ``job``, when given, is asked before every file whether it was stopped
+    (#653); the half-written archive is removed with the job's files.
     """
     files_to_zip = [p for p in output_dir.rglob("*") if p.is_file()]
     raw_bytes = sum(p.stat().st_size for p in files_to_zip)
@@ -2827,6 +2890,8 @@ def _write_zip_archive(
     )
     with zipfile.ZipFile(str(zip_file), "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for done, fpath in enumerate(files_to_zip, start=1):
+            if job is not None:
+                job.raise_if_cancelled()
             arcname = sanitized_name + "/" + str(fpath.relative_to(output_dir))
             size = fpath.stat().st_size
             # Deflating a PNG re-compresses data that is already deflated:
@@ -3110,10 +3175,10 @@ async def _run_pipeline(job: MapGenerationJob):
             (en - es) / max(bbox["north"] - bbox["south"], 1e-12),
         )
         max_vertex = max(target_size_x, target_size_z)
-        elevation_result = await step_fetch_elevation(
+        elevation_result = await until_stopped(job, step_fetch_elevation(
             elevation_bbox, primary_country, job,
             max_pixels=math.ceil(max_vertex * 2 * span_ratio),
-        )
+        ))
 
         job.progress = 25
         job.steps_completed.append({
@@ -3136,9 +3201,9 @@ async def _run_pipeline(job: MapGenerationJob):
         logger.info(f"[{job.job_id}] Step 3: Geographic feature extraction")
         job.add_log("Fetching map features (roads, water, forests, buildings)...")
 
-        osm_data = await step_fetch_features(
+        osm_data = await until_stopped(job, step_fetch_features(
             bbox, primary_country, output_dir, job=job
-        )
+        ))
 
         if osm_data is None:
             raise RuntimeError(
@@ -3146,12 +3211,12 @@ async def _run_pipeline(job: MapGenerationJob):
                 "providers failed; aborting map generation."
             )
         if power_lines_requested(job.options):
-            await step_fetch_national_power(
-                osm_data, bbox, country_info.get("countries") or [primary_country], output_dir, job)
+            await until_stopped(job, step_fetch_national_power(
+                osm_data, bbox, country_info.get("countries") or [primary_country], output_dir, job))
         # #635: Lantmäteriet's paths and tractor roads where OSM has none,
         # before anything reads the roads.
-        lm_trails_meta = await step_merge_lm_trails(
-            osm_data, bbox, country_info.get("countries") or [primary_country], output_dir, job)
+        lm_trails_meta = await until_stopped(job, step_merge_lm_trails(
+            osm_data, bbox, country_info.get("countries") or [primary_country], output_dir, job))
         # #390: paved runways and taxiways join the roads before anything
         # reads them (the bed, the masks, the splines).
         from services.aeroways import merge_aeroways_into_roads
@@ -3282,10 +3347,12 @@ async def _run_pipeline(job: MapGenerationJob):
             from services.global_dem.cop30_aws import fetch_elevation_cop30_aws
             from services.elevation_service import fetch_elevation_opentopography
 
-            fallback_data = await fetch_elevation_cop30_aws(elevation_bbox, job=job)
+            fallback_data = await until_stopped(
+                job, fetch_elevation_cop30_aws(elevation_bbox, job=job))
             fallback_source_label = "AWS Open Data"
             if not fallback_data:
-                fallback_data = await fetch_elevation_opentopography(elevation_bbox, "COP30")
+                fallback_data = await until_stopped(
+                    job, fetch_elevation_opentopography(elevation_bbox, "COP30"))
                 fallback_source_label = "OpenTopography"
             if not fallback_data:
                 raise RuntimeError(
@@ -3490,14 +3557,14 @@ async def _run_pipeline(job: MapGenerationJob):
         else:
             job.add_log("Downloading satellite imagery from Sentinel-2 Cloudless...")
 
-        satellite_result = await step_fetch_satellite_imagery(
+        satellite_result = await until_stopped(job, step_fetch_satellite_imagery(
             bbox=sat_fetch_bbox,
             target_size_x=sat_fetch_w,
             target_size_z=sat_fetch_h,
             output_dir=output_dir,
             country_codes=country_info.get("countries", []),
             job=job,
-        )
+        ))
 
         job.progress = 77
         sat_source = satellite_result.get("source", "Sentinel-2 Cloudless")
@@ -4172,7 +4239,7 @@ async def _run_pipeline(job: MapGenerationJob):
         # can copy that named folder straight into their addons directory,
         # matching the SETUP_GUIDE "Copy the {map_name}/ folder" instruction.
         raw_bytes = await asyncio.to_thread(
-            _write_zip_archive, output_dir, zip_file, sanitized_name, job.job_id
+            _write_zip_archive, output_dir, zip_file, sanitized_name, job.job_id, job,
         )
 
         packed = zip_file.stat().st_size
