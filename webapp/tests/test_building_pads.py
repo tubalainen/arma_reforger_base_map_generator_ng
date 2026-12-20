@@ -1189,6 +1189,70 @@ def test_a_road_is_kept_by_its_true_distance_722():
     assert not kept[dist > radius + 0.02].any()
 
 
+def _edge_change_722(slope: float, side: int, gap_m: float, phase_m: float):
+    """#722: a VILLA on a slope and a 4.5 m service way beside it, at a slant
+    (1 in 20) and ``phase_m`` off the vertex grid, ``gap_m`` from its box on
+    ``side`` (-1 west, 1 east). Through the heightmap step: the largest
+    change of the ground at either edge of the way beside the house
+    (bilinear, as the road reads it), and the step's stats."""
+    from services.utils.terrain_surface import sample_surface_local
+
+    ground = _slope(slope)
+    villa = _building(VILLA, 300.0, 300.0)
+    placed = place_building(villa, _Transformer())
+    x0 = placed.centre_x + side * (placed.half_size[0] + gap_m + 2.25) + phase_m
+    k = 0.05
+    way = {"type": "Feature", "properties": {"highway": "service", "built_width_m": 4.5},
+           "geometry": {"type": "LineString",
+                        "coordinates": [[x0 - k * 300.0, 0.0], [x0 + k * 468.0, 768.0]]}}
+    out, stats = _run_step(ground, [dict(villa)], [way])
+    extent = (SIZE - 1) * CELL
+    zs = np.arange(placed.centre_z - 20.0, placed.centre_z + 20.0, 0.5)
+    xs = x0 + k * (zs - 300.0)
+    n = np.array([1.0, -k]) / np.hypot(1.0, k)
+    worst = 0.0
+    for edge in (-1.0, 1.0):
+        ex, ez = xs + edge * 2.25 * n[0], zs + edge * 2.25 * n[1]
+        moved = (sample_surface_local(out, ex, ez, (extent, extent))
+                 - sample_surface_local(ground, ex, ez, (extent, extent)))
+        worst = max(worst, float(np.abs(moved).max()))
+    return worst, stats
+
+
+@pytest.mark.parametrize("slope", [-0.1, -0.06, 0.06, 0.1])
+@pytest.mark.parametrize("side", [-1, 1])
+@pytest.mark.parametrize("gap_m", [1.0, 2.0, 3.0])
+@pytest.mark.parametrize("phase_m", [0.0, 0.5, 1.0, 1.5])
+def test_a_pad_beside_a_road_leaves_its_edges_722(slope, side, gap_m, phase_m):
+    """#722 (Vretavägen and SW_016 on SE_59N_15E): a road's edge lies
+    between vertices, and the road reads the next vertex out. The pads
+    measured their bank from the nearest kept vertex, a whole cell from
+    that one, and let it move 0.75 m. Now they measure it from the road:
+    the ground at either edge moves at most 0.2 m, whatever the side, the
+    gap and where the way lies on the grid."""
+    worst, _ = _edge_change_722(slope, side, gap_m, phase_m)
+    assert worst <= 0.2, worst
+
+
+def test_the_pad_edge_control_722(monkeypatch):
+    """The control: measured from the nearest kept vertex, as before #722,
+    a pad beside the same road moves its edge by more than 0.3 m."""
+    import services.heightmap_generator as hg
+
+    reach = hg._built_roads_reach
+    monkeypatch.setattr(hg, "_built_roads_reach", lambda *a, **k: (reach(*a, **k)[0], None))
+    worst = max(_edge_change_722(0.1, 1, 1.0, phase)[0] for phase in (0.0, 0.5))
+    assert worst > 0.3, worst
+
+
+def test_pads_are_still_cut_beside_a_road_722():
+    """Measured from the road, a pad beside it on a gentle slope is still
+    cut where its bank allows it (not every one is withdrawn)."""
+    levelled = sum(_edge_change_722(0.06, side, gap, 0.0)[1]["levelled"]
+                   for side in (-1, 1) for gap in (1.0, 2.0, 3.0))
+    assert levelled > 0
+
+
 def _trench(gap_m: float):
     """A VILLA on a slope, a 4.5 m service way ``gap_m`` beside its box. The
     worst excess of the ground's change over a 1-in-4 bank from the road's
