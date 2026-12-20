@@ -461,7 +461,21 @@ document.getElementById('btn-toggle-console').addEventListener('click', function
     }
 });
 
-function updateSelectionDisplay() {
+function updateSelectionDisplay(coords) {
+    document.getElementById('selection-info').classList.remove('d-none');
+    document.getElementById('no-selection').classList.add('d-none');
+
+    const lngs = coords.map(c => c[0]);
+    const lats = coords.map(c => c[1]);
+    const west = Math.min(...lngs), east = Math.max(...lngs);
+    const south = Math.min(...lats), north = Math.max(...lats);
+    document.getElementById('info-bbox').textContent =
+        `${south.toFixed(4)}, ${west.toFixed(4)} - ${north.toFixed(4)}, ${east.toFixed(4)}`;
+    const latKm = (north - south) * 111;
+    const lngKm = (east - west) * 111 * Math.cos((north + south) / 2 * Math.PI / 180);
+    document.getElementById('info-size').textContent =
+        `~${lngKm.toFixed(1)} x ${latKm.toFixed(1)} km`;
+
     // The selection auto-snaps to a valid terrain size on each axis and each
     // axis is clamped to the maximum, so any drawn selection is generatable.
     document.getElementById('btn-generate').disabled = false;
@@ -471,12 +485,16 @@ function updateSelectionDisplay() {
 function onPolygonSelected(coords) {
     // The shape changed, so the server's grid is stale until detection returns.
     authoritativeTerrain = null;
-    updateSelectionDisplay();
+    document.getElementById('info-countries').textContent = '…';
+    updateSelectionDisplay(coords);
     detectCountries(coords);
 }
 
 function onPolygonCleared() {
     authoritativeTerrain = null;
+    document.getElementById('selection-info').classList.add('d-none');
+    document.getElementById('no-selection').classList.remove('d-none');
+    document.getElementById('info-countries').textContent = '-';
     document.getElementById('btn-generate').disabled = true;
     document.getElementById('country-sources').innerHTML = '';
     updateLargeMapWarning();
@@ -518,7 +536,9 @@ function updateLargeMapWarning() {
     // Prefer the server's answer; it is the one the pipeline will use.
     const a = authoritativeTerrain;
     const t = a
-        ? { x: { N: a.faces_x, m: a.size_x_m }, z: { N: a.faces_z, m: a.size_z_m } }
+        ? { x: { N: a.faces_x, m: a.size_x_m, tiles: a.tiles_x, heightmapPx: a.heightmap_px_x },
+            z: { N: a.faces_z, m: a.size_z_m, tiles: a.tiles_z, heightmapPx: a.heightmap_px_z },
+            square: a.faces_x === a.faces_z }
         : deriveTerrain(bounds, selectionIsSquare(currentPolygon));
     // Cost tracks total area, not the longest axis — a long thin rectangle is
     // cheaper than the square that would contain it (issue #197).
@@ -526,6 +546,21 @@ function updateLargeMapWarning() {
     document.getElementById('large-map-size').textContent =
         `${(t.x.m / 1000).toFixed(1)} × ${(t.z.m / 1000).toFixed(1)} km`;
     el.classList.toggle('d-none', !(megaFaces > (8192 * 8192) / 1e6));
+    updateTerrainSizeDisplay(t);
+}
+
+// The terrain the pipeline will build: the values to enter in the World
+// Editor "New Terrain" dialog, X and Z separately (rectangles are first-class).
+function updateTerrainSizeDisplay(t) {
+    document.getElementById('terrain-size-display').innerHTML =
+        '<table class="table table-sm table-dark mb-0">'
+        + `<tr><td>Terrain grid</td><td><strong>${t.x.N} &times; ${t.z.N}</strong>`
+        + `${t.square ? '' : ' <span class="text-info">(rectangular)</span>'}</td></tr>`
+        + `<tr><td>Tiles</td><td>${t.x.tiles} &times; ${t.z.tiles}</td></tr>`
+        + `<tr><td>In-game size</td><td>${(t.x.m / 1000).toFixed(2)} &times; ${(t.z.m / 1000).toFixed(2)} km</td></tr>`
+        + `<tr><td>Heightmap</td><td>${t.x.heightmapPx} &times; ${t.z.heightmapPx} px</td></tr>`
+        + `<tr><td>Grid cell size</td><td>${GRID_CELL_SIZE_M} m</td></tr>`
+        + '</table>';
 }
 
 // ===========================================================================
@@ -548,10 +583,17 @@ async function detectCountries(coords) {
         }
 
         if (data.countries && data.countries.length > 0) {
+            // A territory that uses another country's sources is shown with
+            // that country: "FI (Åland)" (#644).
+            const territories = data.territories || {};
+            document.getElementById('info-countries').textContent =
+                data.countries.map(code => territories[code]
+                    ? `${code} (${territories[code].name})` : code).join(', ');
             updateDataSourcesDisplay(data.countries, data.primary_country);
         }
     } catch (err) {
         console.error('Country detection failed:', err);
+        document.getElementById('info-countries').textContent = 'Detection failed';
     }
 }
 
