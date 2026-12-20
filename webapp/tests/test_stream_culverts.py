@@ -1487,16 +1487,17 @@ class TestTheStreamNarrowsToALargeMouth:
 
         c, g, stretches, _wide, _plan = planned
         water = self._ribbon(c, stretches)
-        # Presence: away from the road the stream is wide.
-        assert np.median(water[water[:, 0] > 40.0, 4]) > 6.0
-        near = water[water[:, 0] < 12.0]
-        assert len(near) > 80
         # The bed's width and the water's usual reach into each bank. (#667:
         # the bed is no narrower than the 2 m mesh holds water in, 3.4 m.)
         from services.culverts import large_mouth_width_m
 
         at_mouth_m = float(large_mouth_width_m(0.0, CELL)) + 2.0 * RIVER_AREA_EDGE_OVERLAP_M
         assert at_mouth_m == pytest.approx(math.sqrt(2.0) * CELL + 0.6 + 1.0)
+        # Presence: away from the road the stream is wider than at the mouth
+        # (about 6 m since 2026-12-20, 7-8 m before).
+        assert np.median(water[water[:, 0] > 40.0, 4]) > at_mouth_m
+        near = water[water[:, 0] < 12.0]
+        assert len(near) > 80
         rule = at_mouth_m + RIVER_WIDTH_RAMP_SHARE * near[:, 0]
         assert (near[:, 4] <= rule + 0.05).all(), near[near[:, 4] > rule + 0.05][:, [0, 4]].round(2).tolist()
         for side in (-1.0, 1.0):
@@ -1537,9 +1538,11 @@ class TestTheStreamNarrowsToALargeMouth:
             return float(np.max(rows[:, 2] - np.minimum(lo, hi)))
 
         assert air(g, near) < 0.1
-        # Presence: the same water over the bed as it was carved hangs in
-        # the air at its edges.
-        assert air(wide, near) > 0.2
+        # Presence: the narrowing did raise the bed's sides here. (Over the
+        # bed as carved the water no longer hangs in the air at its edges:
+        # since 2026-12-20 a stream's channel is about as narrow as the
+        # mouth's water, 6 m against 4.4 m.)
+        assert (g > wide + 0.05).any()
 
     @pytest.mark.parametrize("off_m", [0.0, 0.5, 0.9, 1.5])
     def test_a_line_between_two_rows_of_vertices(self, transformer, off_m):
