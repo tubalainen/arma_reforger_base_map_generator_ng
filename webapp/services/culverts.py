@@ -567,7 +567,9 @@ def place_stream_culverts(crossings, heights) -> tuple[list[dict], dict]:
     pipe). An end on level ground (a stretch under ground running on, a
     stream not carved there) is buried. In between, the bottoms run straight
     from one end to the other, and the small pipe lies lower where the ground
-    over it would not cover it by ``ROAD_CULVERT_COVER_M``.
+    over it would not cover it by ``ROAD_CULVERT_COVER_M``. Under the way
+    the cover wins over an open mouth (#648): the end piece sinks deeper
+    and its mouth half drowns (counted as ``cover_over_mouth``).
 
     The road bed was laid over each crossing, and an embankment with no pipe
     in it would be a dam, so none is left without. Where two crossings of one
@@ -581,6 +583,9 @@ def place_stream_culverts(crossings, heights) -> tuple[list[dict], dict]:
         "crossings": 0, "crossings_with_pipes": 0, "stream_pipes": 0, "covered": 0,
         "open_mouths": 0, "buried_ends": 0, "too_far": 0, "shared_pipes": 0,
         "large_chains": 0, "large_pipes": 0, "large_no_room": 0,
+        # #648: chains of small pipes laid deeper for the way's cover than
+        # their open mouth would sit.
+        "cover_over_mouth": 0,
     }
     # The large chains first: a small one on the same stream (a track beside
     # the road) is then not laid inside the large pipe's bore.
@@ -605,8 +610,9 @@ def place_stream_culverts(crossings, heights) -> tuple[list[dict], dict]:
                 counts["large_chains"] += 1
                 is_open = l_open
         if chain is None:
-            chain = _small_chain(heights, point_at, ends, n, mouth, is_open)
+            chain = _small_chain(heights, point_at, ends, n, mouth, is_open, crossing)
         counts["open_mouths"] += int(is_open.sum())
+        counts["cover_over_mouth"] += int(any(piece.get("cover_won") for piece in chain))
         counts["buried_ends"] += int((~is_open).sum())
         mine: list[tuple[float, float, float, float]] = []
         for piece in chain:
@@ -649,11 +655,20 @@ def _pieces(point_at, centres, half_len):
     return a, mid, b, d
 
 
-def _small_chain(heights, point_at, ends, n, mouth, is_open) -> list[dict]:
+def _small_chain(heights, point_at, ends, n, mouth, is_open, crossing=None) -> list[dict]:
+    """The chain of ``ROAD_CULVERT_PREFAB`` (``place_stream_culverts``).
+
+    #648: an open end is raised to at most half its mouth below the bed,
+    but never so far that the way over it leaves less than
+    ``ROAD_CULVERT_COVER_M`` over the pipe within ``_COVER_REACH_M`` (or its
+    carriageway's half width) of the way's centre line: there the cover
+    wins, the pipe lies deeper and its mouth is more than half drowned
+    (``cover_won`` on the piece)."""
     half_len = ROAD_CULVERT_LENGTH_M / 2.0
     cover = ROAD_CULVERT_DIAMETER_M + ROAD_CULVERT_COVER_M
     centres = ends[0] + half_len * (2 * np.arange(n) + 1)
     a, mid, b, d = _pieces(point_at, centres, half_len)
+    road_top = _road_over_pieces(heights, a, b, crossing)
     over_xz = np.stack([a, mid, b], axis=1).reshape(-1, 2)
     over = heights.at(over_xz[:, 0], over_xz[:, 1])
     if not np.isfinite(over).all():
@@ -668,11 +683,51 @@ def _small_chain(heights, point_at, ends, n, mouth, is_open) -> list[dict]:
         for k, last in ((0, i == 0), (1, i == n - 1)):
             if last and is_open[k]:
                 bottom = max(bottom, float(mouth[k, 0]) - ROAD_CULVERT_DIAMETER_M / 2.0)
-        out.append({
+        piece = {
             "cx": float(mid[i, 0]), "cz": float(mid[i, 1]), "y": bottom,
             "yaw": culvert_yaw_deg(float(d[i, 0]), float(d[i, 1])),
-        })
+        }
+        if np.isfinite(road_top[i]) and bottom > road_top[i] - cover + 1e-9:
+            piece["y"] = float(road_top[i] - cover)
+            piece["cover_won"] = True
+        out.append(piece)
     return out
+
+
+# #648: the way's cover is held over a small pipe this far from its centre
+# line at least (its carriageway's half width where that is wider).
+_COVER_REACH_M = 2.0
+
+
+def _road_over_pieces(heights, a, b, crossing) -> np.ndarray:
+    """Per piece (ends ``a`` to ``b``), the lowest ground over it within the
+    way's reach of its centre line (``_COVER_REACH_M``, or the carriageway's
+    half width); inf where none of it lies there or without a way."""
+    from config.roads import ROAD_BED_MARGIN_M
+
+    n = len(a)
+    top = np.full(n, np.inf)
+    if not crossing or crossing.get("road_dir") is None or crossing.get("x") is None:
+        return top
+    rx, rz = (float(v) for v in crossing["road_dir"])
+    norm = math.hypot(rx, rz)
+    if norm <= 0:
+        return top
+    rx, rz = rx / norm, rz / norm
+    reach = max(_COVER_REACH_M, float(crossing.get("road_half_m") or 0.0) - ROAD_BED_MARGIN_M)
+    t = np.linspace(0.0, 1.0, 17)
+    for i in range(n):
+        xs = a[i, 0] + (b[i, 0] - a[i, 0]) * t
+        zs = a[i, 1] + (b[i, 1] - a[i, 1]) * t
+        across = np.abs((xs - crossing["x"]) * rz - (zs - crossing["z"]) * rx)
+        under = across <= reach
+        if not under.any():
+            continue
+        h = np.asarray(heights.at(xs[under], zs[under]), dtype=np.float64)
+        h = h[np.isfinite(h)]
+        if h.size:
+            top[i] = float(h.min())
+    return top
 
 
 def _large_chain(crossing, heights, point_at, ends, bed, is_open) -> list[dict] | None:

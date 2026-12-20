@@ -69,6 +69,7 @@ from config.rivers import (
     RIVER_SURFACE_BELOW_LEVEL_M,
     FIELD_STREAM_MAX_HALF_WIDTH_M,
     STREAM_BANK_STEP_M,
+    STREAM_CORE_ZERO_PX,
     STREAM_END_SINK_M,
     STREAM_END_TAPER_M,
     STREAM_END_WIDTH_M,
@@ -1454,10 +1455,10 @@ def plan_river_water(
 
 def stream_water_half_width_m(cell_m: float) -> float:
     """Half the width of a stream's water on a ``cell_m`` grid, for what
-    must stay out of it (trees): the carve cuts the line's cell and one to
-    each side, and the water reaches a little up the banks (7.5 m wide at
-    the median on SE_59N_15E's 2 m grid)."""
-    return min(1.5 * float(cell_m) + 1.0, STREAM_MAX_HALF_WIDTH_M)
+    must stay out of it (trees): the carve cuts to STREAM_CORE_ZERO_PX cells
+    from the line, and the water reaches a little up the banks (6 m wide at
+    the median on the 2 m grid since 2026-12-20; 7.5 m before)."""
+    return min(STREAM_CORE_ZERO_PX * float(cell_m) + 1.0, STREAM_MAX_HALF_WIDTH_M)
 
 
 def stretch_ribbon(st: RiverStretch, margin_m: float = 0.0, origin=(0.0, 0.0)):

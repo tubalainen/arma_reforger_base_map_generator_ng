@@ -297,8 +297,9 @@ def _sea_left(cols):
 def test_sea_shore_gets_a_wide_sand_ring(tmp_path):
     result, masks = _run(tmp_path, {}, sea_mask=_sea_left(100))
     row = H // 2
-    # Nothing is painted on the sea.
-    assert sum(m[row, :98] for m in masks.values()).max() == 0
+    # Nothing but the gravel bed is painted on the sea (#695).
+    assert (masks["gravel"][row, :98] == 255).all()
+    assert sum(m[row, :98] for n, m in masks.items() if n != "gravel").max() == 0
     # Full sand from the waterline to 20 m (10 px), fading over the next 10 m.
     assert (masks["sand"][row, 100:109] == 255).all(), masks["sand"][row, 98:125]
     assert masks["sand"][row, 125] == 0
@@ -317,7 +318,8 @@ def test_lantmateriet_sea_polygon_gets_the_same_ring(tmp_path):
     _, masks = _run(tmp_path, {"water": _fc([hav])})
     row = H // 2
     assert masks["sand"][row, 101:108].min() == 255
-    assert sum(m[row, :98] for m in masks.values()).max() == 0
+    assert (masks["gravel"][row, :98] == 255).all()                 # #695: the bed
+    assert sum(m[row, :98] for n, m in masks.items() if n != "gravel").max() == 0
 
 
 def test_osm_coastline_line_alone_paints_no_sand(tmp_path):
