@@ -2050,8 +2050,12 @@ def step_generate_surface_masks(
     dam_crest=None,
     dam_reshaped=None,
     road_bridges=None,
+    golf_photo_path: Optional[Path] = None,
 ) -> dict:
     """Step 5: Generate surface masks using the elevation array from step 4.
+
+    ``golf_photo_path`` (#671): the warped orthophoto, when it is one the
+    golf courses can be read from; ``None`` keeps them even lawn.
 
     ``road_bridges`` (#631, the heightmap step's ``_road_bridges``): the
     bridge decks. The ground close under one is painted as bare gravel, and
@@ -2148,6 +2152,7 @@ def step_generate_surface_masks(
         dam_crest=dam_crest,
         dam_reshaped=dam_reshaped,
         deck_bare_mask=deck_bare_mask,
+        golf_photo_path=golf_photo_path,
         deck_way_ids=deck_way_ids,
     )
 
@@ -2714,6 +2719,8 @@ def build_metadata(
             "crop_stage": surface_result.get("crop_stage"),
             # #630: colour_overlay.png, the golf courses' colours, or None.
             "colour_overlay": surface_result.get("colour_overlay"),
+            # #671: the golf ground read from the orthophoto, or why not.
+            "golf_photo": surface_result.get("golf_photo"),
         },
         "roads": {
             "total_segments": road_result.get("stats", {}).get("total", 0),
@@ -3428,68 +3435,8 @@ async def _run_pipeline(job: MapGenerationJob):
                 f"rivers and canals ({river_plan_stats['wet_km']:.1f} km)"
             )
 
-        # Step 5: Generate surface masks (60% -> 75%)
-        # Reuses the elevation array from step 4 — no DEM re-parsing needed.
-        job.current_step = "Generating surface masks..."
-        job.progress = 60
-        logger.info(f"[{job.job_id}] Step 5: Surface mask generation")
-        job.add_log(
-            "Generating surface masks (grass, forest, pine, asphalt, gravel, crop, row crop, dirt, "
-            "rock, sand, water edge, wetland, heath, fell, meadow)..."
-        )
-
-        # Heightmap is at vertex resolution (N+1); surface weight masks must be
-        # at face resolution (N). At vertex resolution, Workbench's NVTT bake
-        # crashes in nvtt::CubeSurface::toGamma on the first manual paint
-        # stroke after import. (Issue #100)
-        hm_dims_str = heightmap_result["dimensions"]
-        hm_w, hm_h = (int(p) for p in hm_dims_str.split("x"))
-        mask_dims = (hm_w - 1, hm_h - 1)
-
-        # `road_osm_data` (classified before step 4) feeds the masks here and
-        # the splines in step 8, so a road's paint and its spline agree (#265).
-        surface_result = await asyncio.to_thread(
-            step_generate_surface_masks,
-            elevation_array=heightmap_result["_elevation_array"],
-            osm_data=road_osm_data,
-            bbox=bbox,
-            target_resolution=target_resolution,
-            output_dir=output_dir,
-            primary_country=primary_country,
-            heightmap_dimensions=mask_dims,
-            job=job,
-            transformer=transformer,
-            sea_mask=heightmap_result.get("_sea_mask"),
-            road_bed_reshaped=heightmap_result.get("_road_bed_reshaped"),
-            field_ditch_mask=heightmap_result.get("_field_ditch_mask"),
-            building_features=building_features,
-            river_stretches=river_stretches,
-            dam_crest=heightmap_result.get("_dam_crest"),
-            dam_reshaped=heightmap_result.get("_dam_reshaped"),
-            road_bridges=heightmap_result.get("_road_bridges"),
-        )
-
-        job.progress = 75
-        # Name the masks that were written, not every surface the generator
-        # computed: "Created 1 surface masks: grass, forest_floor, ..." was
-        # one more list disagreeing with the files (#267).
-        written_surfaces = surface_result.get("surfaces_present", surface_result["surfaces"])
-        note_block_saturation(job, surface_result)
-        job.steps_completed.append({
-            "step": "surface_masks",
-            "mask_count": surface_result["mask_count"],
-            "surfaces": written_surfaces,
-        })
-        logger.info(
-            f"[{job.job_id}] Surface masks: {surface_result['mask_count']} masks "
-            f"({', '.join(written_surfaces)})"
-        )
-        job.add_log(
-            f"Created {surface_result['mask_count']} surface masks: {', '.join(written_surfaces)}",
-            "success"
-        )
-
-        # Step 6: Coordinate transformer + satellite imagery (75% -> 77%)
+        # Step 6: Coordinate transformer + satellite imagery (60% -> 62%)
+        # #671: before the surface masks, which read golf courses from it.
         # The transformer is needed BEFORE the satellite fetch so we can compute
         # the WGS84 envelope of the projected terrain rectangle and fetch a region
         # that fully covers it. Without this, the WGS84-axis-aligned fetch bbox
@@ -3550,7 +3497,7 @@ async def _run_pipeline(job: MapGenerationJob):
                 )
 
         job.current_step = "Downloading satellite imagery..."
-        job.progress = 75
+        job.progress = 60
         logger.info(f"[{job.job_id}] Step 6: Satellite imagery")
         if primary_country == "SE":
             job.add_log("Downloading satellite imagery (trying Lantmäteriet historical orthophotos, then Sentinel-2)...")
@@ -3566,7 +3513,7 @@ async def _run_pipeline(job: MapGenerationJob):
             job=job,
         ))
 
-        job.progress = 77
+        job.progress = 62
         sat_source = satellite_result.get("source", "Sentinel-2 Cloudless")
         if satellite_result["success"]:
             job.steps_completed.append({
@@ -3584,10 +3531,10 @@ async def _run_pipeline(job: MapGenerationJob):
             logger.warning(f"[{job.job_id}] Satellite imagery download failed, continuing without it")
             job.add_log("Satellite imagery download failed (continuing without it)", "warning")
 
-        # Step 7: Coordinate transformation logging (77% -> 78%)
+        # Step 7: Coordinate transformation logging
         # (Transformer was created above, before the satellite fetch.)
         job.current_step = "Setting up coordinate transformation..."
-        job.progress = 77
+        job.progress = 62
         logger.info(f"[{job.job_id}] Step 7: Coordinate transformation")
 
         coord_verification = transformer.get_verification_data()
@@ -3607,6 +3554,7 @@ async def _run_pipeline(job: MapGenerationJob):
         # a projected CRS (e.g. EPSG:3006 for Sweden). At high latitudes the EPSG:3006 grid
         # is rotated relative to WGS84, causing up to ~90 m of displacement across a 5 km
         # terrain. Reprojecting the satellite to the same CRS fixes this.
+        reproject_ok = False
         if (
             satellite_result.get("success")
             and transformer._use_pyproj
@@ -3658,6 +3606,92 @@ async def _run_pipeline(job: MapGenerationJob):
                     logger.warning(
                         "Could not read final satellite dimensions: %s", exc
                     )
+
+        # #671: the orthophoto, warped onto the terrain rectangle, from which
+        # the masks read what OSM leaves open of a golf course. Only a real
+        # orthophoto fine enough to see a green, on the masks' rectangle.
+        golf_photo_path = None
+        try:
+            from services.golf_ortho import photo_is_usable
+            satellite_path = output_dir / "satellite_map.png"
+            sat_w = None
+            dims = str(satellite_result.get("dimensions") or "")
+            if "x" in dims:
+                sat_w = int(dims.split("x")[0])
+            usable, why = photo_is_usable(
+                sat_source if satellite_result.get("success") else None,
+                (terrain_size_m[0] / sat_w) if sat_w and terrain_size_m else None,
+            )
+            if usable and transformer._use_pyproj and not reproject_ok:
+                usable, why = False, "the photo is not on the terrain grid"
+            if usable and satellite_path.exists():
+                golf_photo_path = satellite_path
+            else:
+                logger.info(f"[{job.job_id}] Golf courses not read from the photo: {why}")
+        except Exception:  # noqa: BLE001 - the even lawn is the fallback
+            logger.warning("Could not judge the photo for the golf courses", exc_info=True)
+
+        # Step 5: Generate surface masks (62% -> 75%)
+        # Reuses the elevation array from step 4 — no DEM re-parsing needed.
+        job.current_step = "Generating surface masks..."
+        job.progress = 62
+        logger.info(f"[{job.job_id}] Step 5: Surface mask generation")
+        job.add_log(
+            "Generating surface masks (grass, forest, pine, asphalt, gravel, crop, row crop, dirt, "
+            "rock, sand, water edge, wetland, heath, fell, meadow)..."
+        )
+
+        # Heightmap is at vertex resolution (N+1); surface weight masks must be
+        # at face resolution (N). At vertex resolution, Workbench's NVTT bake
+        # crashes in nvtt::CubeSurface::toGamma on the first manual paint
+        # stroke after import. (Issue #100)
+        hm_dims_str = heightmap_result["dimensions"]
+        hm_w, hm_h = (int(p) for p in hm_dims_str.split("x"))
+        mask_dims = (hm_w - 1, hm_h - 1)
+
+        # `road_osm_data` (classified before step 4) feeds the masks here and
+        # the splines in step 8, so a road's paint and its spline agree (#265).
+        surface_result = await asyncio.to_thread(
+            step_generate_surface_masks,
+            elevation_array=heightmap_result["_elevation_array"],
+            osm_data=road_osm_data,
+            bbox=bbox,
+            target_resolution=target_resolution,
+            output_dir=output_dir,
+            primary_country=primary_country,
+            heightmap_dimensions=mask_dims,
+            job=job,
+            transformer=transformer,
+            sea_mask=heightmap_result.get("_sea_mask"),
+            road_bed_reshaped=heightmap_result.get("_road_bed_reshaped"),
+            field_ditch_mask=heightmap_result.get("_field_ditch_mask"),
+            building_features=building_features,
+            river_stretches=river_stretches,
+            dam_crest=heightmap_result.get("_dam_crest"),
+            dam_reshaped=heightmap_result.get("_dam_reshaped"),
+            road_bridges=heightmap_result.get("_road_bridges"),
+            golf_photo_path=golf_photo_path,
+        )
+
+        job.progress = 75
+        # Name the masks that were written, not every surface the generator
+        # computed: "Created 1 surface masks: grass, forest_floor, ..." was
+        # one more list disagreeing with the files (#267).
+        written_surfaces = surface_result.get("surfaces_present", surface_result["surfaces"])
+        note_block_saturation(job, surface_result)
+        job.steps_completed.append({
+            "step": "surface_masks",
+            "mask_count": surface_result["mask_count"],
+            "surfaces": written_surfaces,
+        })
+        logger.info(
+            f"[{job.job_id}] Surface masks: {surface_result['mask_count']} masks "
+            f"({', '.join(written_surfaces)})"
+        )
+        job.add_log(
+            f"Created {surface_result['mask_count']} surface masks: {', '.join(written_surfaces)}",
+            "success"
+        )
 
         # Step 8: Process roads (78% -> 82%)
         job.current_step = "Processing road network..."
