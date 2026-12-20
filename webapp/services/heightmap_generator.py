@@ -2872,12 +2872,49 @@ def _built_roads_mask(road_features, shape, bbox, cell_size_m: float):
                     pen.point(points, fill=1)
         return np.array(image, dtype=bool)
 
+    def stations(members) -> np.ndarray:
+        # Every way's line on the vertex grid, in metres (vertex i at
+        # i * cell_size_m), a point every half metre: the distance to the
+        # nearest is the distance to the line to within a centimetre.
+        out = []
+        for f in members:
+            geometry = f.get("geometry") or {}
+            parts = geometry.get("coordinates") or []
+            if geometry.get("type") == "LineString":
+                parts = [parts]
+            elif geometry.get("type") != "MultiLineString":
+                continue
+            for part in parts:
+                xy = np.array([((p[0] - west) * sx, (north - p[1]) * sz) for p in part],
+                              dtype=np.float64) * cell_size_m
+                if len(xy) == 1:
+                    out.append(xy)
+                for a, b in zip(xy[:-1], xy[1:]):
+                    n = max(1, int(math.ceil(float(np.hypot(*(b - a))) / 0.5)))
+                    out.append(a + (b - a) * np.linspace(0.0, 1.0, n + 1)[:, None])
+        return np.concatenate(out) if out else np.zeros((0, 2))
+
+    from scipy.spatial import cKDTree
+
     mask = np.zeros(shape, dtype=bool)
     for radius, members in groups.items():
         line = draw(members)
         if not line.any():
             continue
-        mask |= ndimage.distance_transform_edt(~line) * cell_size_m <= radius
+        # PIL puts a line on the pixel its coordinate truncates to, up to a
+        # vertex west and north of the way (#722: a road's east edge was
+        # left to a pad, 0.87 m above it). The drawn line only finds the
+        # vertices near the way; each is kept by its true distance.
+        near = ndimage.distance_transform_edt(~line) * cell_size_m <= radius + 2.0 * cell_size_m
+        rr, cc = np.nonzero(near)
+        points = stations(members)
+        if not rr.size or not len(points):
+            continue
+        dist, _ = cKDTree(points).query(
+            np.column_stack([cc, rr]) * cell_size_m, distance_upper_bound=radius + 1e-6, workers=-1,
+        )
+        hit = np.isfinite(dist)
+        mask[rr[hit], cc[hit]] = True
     return mask if mask.any() else None
 
 

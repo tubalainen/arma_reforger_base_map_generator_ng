@@ -1801,11 +1801,12 @@ def build_road_bed(
             all the same, off the water itself (#711).
         building_masks: ``building_pads.building_ground_masks``: the ground
             under the buildings, and that plus their aprons. A building keeps
-            the ground it stands on. A driveway, a track or a path keeps off
-            the apron too: it belongs to the plot and is levelled with it. A
-            street is level across its whole bed up to the building itself,
-            and only its shoulder stops at the apron: the plot is then
-            levelled from natural ground, and meets the street in a bank.
+            the ground it stands on. Every road is level across its whole
+            bed up to the building itself, and only its shoulder stops at
+            the apron: the plot is then levelled from natural ground, and
+            meets the road in a bank. (Before #722 a driveway, a track or a
+            path kept off the whole apron, for the plot's pad to level it
+            with the plot; since #712 no pad touches a built road.)
         no_ditch_mask: cells where no ditch is cut (#332): urban land, the
             ground near buildings. A ditch fades out towards them over
             ``ROAD_DITCH_FADE_M``. Only roads stamped ``ROAD_DITCH_PROP``
@@ -1968,7 +1969,6 @@ def build_road_bed(
         }
     for (_, _, built), members in sorted(tiers.items()):
         flat_half = built / 2.0 + margin
-        streets_here = members[0].street
         lines = [(m.feature, lines_of[id(m.feature)]) for m in members if id(m.feature) in lines_of]
         if not lines:
             continue
@@ -2048,9 +2048,13 @@ def build_road_bed(
                 strength *= held
                 level &= held >= 1.0
             if apron is not None:
-                off = apron[rr, cc]
-                if streets_here:
-                    off &= under[rr, cc] | (dist > flat_half)
+                # Every road is level up to the building itself, and only its
+                # shoulder stops at the apron. Before #722 a driveway, track
+                # or path kept off the whole apron, for the plot's pad to
+                # level it; since #712 no pad touches a built road, and such
+                # a way stayed on natural ground beside the plot (a 0.87 m
+                # edge on SE_59N_15E).
+                off = apron[rr, cc] & (under[rr, cc] | (dist > flat_half))
                 strength[off] = 0.0
                 level &= ~off
             if owner is not None:

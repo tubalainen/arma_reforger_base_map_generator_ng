@@ -1162,6 +1162,33 @@ def test_every_built_road_is_kept_from_pads_712():
     assert mask[50, 20] and not mask[50, 75:].any()
 
 
+def test_a_road_is_kept_by_its_true_distance_722():
+    """#722 (SW_016 on SE_59N_15E): the kept road was drawn with PIL, which
+    puts a line on the pixel its coordinate truncates to, up to a vertex
+    west and north of the way. Its east edge was left to a pad (0.87 m
+    above the road). Now every vertex within built / 2 + the margin of the
+    true line is kept, and none further, on both sides of a way that runs
+    off the grid at an angle."""
+    from shapely.geometry import LineString, Point
+
+    from config.buildings import BUILDING_PAD_ROAD_MARGIN_M
+    from services.heightmap_generator import _built_roads_mask
+
+    shape, cell = (101, 101), 2.0
+    bbox = (0.0, 0.0, 200.0, 200.0)               # metres, vertex i at 2 i
+    line = [(100.9, 10.3), (120.3, 189.7)]
+    way = {"type": "Feature", "properties": {"highway": "service", "built_width_m": 4.5},
+           "geometry": {"type": "LineString", "coordinates": [[x, 200.0 - z] for x, z in line]}}
+    mask = _built_roads_mask({"features": [way]}, shape, bbox, cell)
+    true = LineString(line)
+    radius = 2.25 + BUILDING_PAD_ROAD_MARGIN_M
+    rows, cols = np.mgrid[20:80, 40:70]
+    dist = np.vectorize(lambda r, c: true.distance(Point(c * cell, r * cell)))(rows, cols)
+    kept = mask[rows, cols]
+    assert kept[dist <= radius - 0.02].all()
+    assert not kept[dist > radius + 0.02].any()
+
+
 def _trench(gap_m: float):
     """A VILLA on a slope, a 4.5 m service way ``gap_m`` beside its box. The
     worst excess of the ground's change over a 1-in-4 bank from the road's
