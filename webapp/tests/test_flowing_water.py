@@ -800,17 +800,18 @@ class TestAFieldWatercoursesChannel:
         inner = np.flatnonzero(field)[15:-15]
         assert len(inner) > 50
         assert np.median(depth[inner]) == pytest.approx(FIELD_STREAM_DEPTH_M, abs=0.1)
-        # One cell wide: the cell beside the line's is on the bank there,
-        # and in the channel outside the field.
+        # One cell wide: the cell beside the line's is on the bank there.
+        # (Outside the field a stream's channel goes by the true distance to
+        # its line since 2026-12-20, so the cell beside it need not be cut
+        # deeper; the field's water is still the narrower,
+        # test_river_water.TestAFieldWatercoursesWater.)
         in_row, _ = _px(STREAM_X, 200.0)
         out_row, _ = _px(STREAM_X, 60.0)
         cut = terrain - out
         col = int(np.argmax(cut[in_row]))                         # the line's own cells
         assert cut[in_row, col] > 0.8 * FIELD_STREAM_DEPTH_M      # presence: the line's cell
         beside_in = max(cut[in_row, col - 1], cut[in_row, col + 1])
-        beside_out = min(cut[out_row, col - 1], cut[out_row, col + 1])
         assert beside_in < 0.35 * cut[in_row, col]
-        assert beside_out > beside_in + 0.15
 
     def test_the_level_and_the_sources_are_as_without_fields(self):
         _, _, plain, plain_stats = self._carve(None)
@@ -845,23 +846,38 @@ class TestAStreamsBedAndBanksVary:
         col = int(np.argmax(cut[_px(STREAM_X, 200.0)[0]]))        # the line's own cells
         return cut[rows, col - 1], cut[rows, col], cut[rows, col + 1]
 
+    @staticmethod
+    def _lean(x0):
+        """Per row along a stream at ``x0``: how far the vertex left of the
+        line's lies under the water's level, less the one right of it (the
+        deep side, owner 2026-12-20: the channel by the true distance to the
+        line, the deep side's core reaching further out)."""
+        line = _line("stream", [[x0, 380.0], [x0, RIVER_Y]])
+        terrain = _valley_side()
+        profiles: list = []
+        out, _ = carve_flowing_water(
+            terrain, _features(line), BBOX, CELL, profiles_out=profiles)
+        prof = profiles[0]
+        order = np.argsort(prof["px"][:, 1])
+        rows = np.arange(_px(x0, 340.0)[0], _px(x0, 60.0)[0])
+        level = np.interp(rows, prof["px"][order, 1], prof["surface_level"][order])
+        col = int(np.rint(np.median(prof["px"][:, 0])))
+        under = lambda c: np.clip(level - out[rows, c], 0.0, None)
+        return under(col - 1) - under(col + 1)
+
     def test_the_deep_side_wanders(self):
-        left, centre, right = self._sides(STREAM)
-        lean = left - right
+        lean = self._lean(STREAM_X)
         # It varies along the stream, and the other way round on another
         # stream (the noise is the map's, not the line's).
         assert np.ptp(lean) > 0.2
-        other = _line("stream", [[STREAM_X + 60.0, 380.0], [STREAM_X + 60.0, RIVER_Y]])
-        terrain = _valley_side()
-        out, _ = carve_flowing_water(terrain, _features(other), BBOX, CELL)
-        cut = terrain - out
-        rows = slice(_px(STREAM_X, 340.0)[0], _px(STREAM_X, 60.0)[0])
-        col = int(np.argmax(cut[_px(STREAM_X, 200.0)[0]]))
-        both = np.concatenate((lean, cut[rows, col - 1] - cut[rows, col + 1]))
-        assert both.max() > 0.1 and both.min() < -0.1
-        # Within the share of the config, about the half depth beside the line.
-        assert np.abs(lean).max() <= STREAM_MEANDER_SHARE * (
-            STREAM_DEPTH_M + STREAM_BED_NOISE_M / 2.0) + 0.3
+        other = self._lean(STREAM_X + 60.0)
+        # About each stream's own middle (the line lies off a vertex, so
+        # one side is the nearer and deeper throughout).
+        for each in (lean, other):
+            wander = each - np.median(each)
+            assert wander.max() > 0.1 and wander.min() < -0.1
+        # Never far past the channel's own depth (its pools included).
+        assert np.abs(np.concatenate((lean, other))).max() <= 1.5 * STREAM_DEPTH_M
 
     def test_a_canal_is_cut_evenly(self):
         canal = _line("canal", [[STREAM_X, 380.0], [STREAM_X, RIVER_Y]])
@@ -902,9 +918,11 @@ class TestNoStreamThroughALargeBuilding:
         there cut nothing, the far bank outside the gap included."""
         gap = _field_rows(180.0, 220.0, STREAM_X - 40.0, STREAM_X + 1.5)
         row, col = _px(STREAM_X, 200.0)
-        assert gap[row, col] and not gap[row, col + 2]
+        assert gap[row, col] and not gap[row, col + 1]
         terrain, plain, _ = self._carve(None)
-        assert (terrain - plain)[row, col + 2] > 0.1            # presence: the bank is cut there
+        # Presence: the bank is cut there (a cell out: the bank is two
+        # cells long since 2026-12-20).
+        assert (terrain - plain)[row, col + 1] > 0.1
         _, out, _ = self._carve(gap)
         beside = _field_rows(186.0, 214.0, STREAM_X + 2.0, STREAM_X + 20.0)
         assert np.array_equal(out[beside], terrain[beside])
