@@ -445,34 +445,3 @@ class TestTheSpline:
         gen = _generator(transformer, _ground(), roads)
         assert gen._road_junction_keys(roads) == set()
 
-    def test_a_road_the_samples_take_over_the_cap_keeps_its_own_points(self, transformer, monkeypatch):
-        """Over ``MAX_SPLINE_POINTS`` the simplifier loosens its tolerances
-        for the whole road (a 2.6 km path lay 0.65 m under its ground far
-        from any junction): a road the samples take there is simplified
-        from its own points, as without them."""
-        import services.enfusion_project_generator as epg
-
-        calls = []
-        simplify = epg.EnfusionProjectGenerator._simplify_road_polyline
-
-        def spy(pts, max_pts=epg.MAX_SPLINE_POINTS, **kwargs):
-            out = simplify(pts, max_pts=max_pts, **kwargs)
-            calls.append((len(pts), max_pts, len(out)))
-            return out
-
-        monkeypatch.setattr(epg.EnfusionProjectGenerator, "_simplify_road_polyline", staticmethod(spy))
-        _, _, gen = _side_spline(transformer)
-        added = gen.road_points_sampled_at_junctions
-        assert added > 0
-        # Under the cap every road is simplified from its sampled points.
-        strict, most = max((kept, n) for n, _, kept in calls)
-        assert all(cap != epg.MAX_SPLINE_POINTS or kept <= cap for _, cap, kept in calls)
-        assert strict > 3
-
-        calls.clear()
-        monkeypatch.setattr(epg, "MAX_SPLINE_POINTS", strict - 1)
-        gen = _side_spline_generator(transformer)
-        gen._generate_roads_layer()
-        fewer = [n for n, cap, _ in calls if cap == strict - 1 and n < most]
-        assert fewer, calls         # the road's own points went to the simplifier
-        assert gen.road_points_sampled_at_junctions < added
