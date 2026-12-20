@@ -86,6 +86,27 @@ def _end_slope_deg(plan):
     return math.degrees(math.atan2(abs(plan.height_b - plan.height_a), _run(plan)))
 
 
+@pytest.fixture(autouse=True)
+def two_decks(monkeypatch, request):
+    """#641: the south crossing's carriageways (two 5 m roads 7.1 m apart)
+    now fit on one wide deck and get it. The pairing of two decks (#427) is
+    what this module tests, and it still holds for twins too wide for one
+    deck: here the two are kept apart, as before #641, unless a test asks
+    for the merge (its name starts ``test_twins_that_fit``)."""
+    if not request.node.name.startswith("test_twins_that_fit"):
+        monkeypatch.setattr(road_bridges, "_merge_twins", lambda plans, water: 0)
+
+
+@pytest.mark.parametrize("window, decks", [("south", 1), ("north", 2)])
+def test_twins_that_fit_get_one_wide_deck(transformer, window, decks):
+    """#641: the south crossing's carriageways get one wide deck carrying
+    both; the north's (8 m and 5 m, too wide for one) a deck each."""
+    plans, _, stats = _seat(transformer, window)
+    assert len(plans) == decks
+    if decks == 1:
+        assert plans[0].wide and len(plans[0].shared_ids) == 1 and stats["carriageway_pairs"] == 0
+
+
 @pytest.fixture
 def no_gap_read(monkeypatch):
     monkeypatch.setattr(road_bridges, "_beyond_the_gap", lambda *a, **k: None)

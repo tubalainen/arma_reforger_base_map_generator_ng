@@ -63,6 +63,10 @@ from services.railways import bed_features
 from services.road_bed import build_road_bed
 from services.road_bridges import (
     _dry_layouts,
+    _in_step_relay,
+    _layout,
+    _out_of_step,
+    _pair_layouts,
     bridge_summary,
     _lay_spans,
     _pillar_in_water,
@@ -280,20 +284,67 @@ class TestWhichWays:
         ]
         return {**roads, "features": roads["features"] + [twin, *approaches]}, local, n
 
-    def test_twin_carriageways_get_two_decks_pushed_apart(self, transformer):
+    def test_twins_close_enough_share_one_wide_deck(self, transformer):
+        """#641 (owner, 2026-12-18): two carriageways mapped closer than their
+        two decks are wide, whose roads fit on one wide deck, get that deck,
+        centred between them: no road pushed off its deck, no gap between two."""
         roads, local, n = self._twin(transformer, 4.3)
         plans, stats = plan_bridges(roads, transformer)
         a, b = _plan(plans, 42214777), _plan(plans, 7)
-        assert a is not b and stats["twins_parted"] == 1
+        assert a is b and a.wide and set(a.spans) == {"wide_26"}
+        assert stats["twins_merged"] == 1 and stats["twins_parted"] == 0
+        assert 7 in a.shared_ids and len(a.merged_ends) == 2
+        # Both roads, at their whole built width, lie on the one deck.
+        half = a.built_width_m / 2.0
+        for offset in (0.0, 4.3):
+            for p in local:
+                q = p + n * offset
+                _, dist = _closest_s(a, {"x": q[0], "z": q[1]})
+                assert dist + half <= BRIDGE_DECK_WIDE_26.half_width_m + 1e-6
+        # The deck's centre line lies midway between the two roads.
+        _, mid = _closest_s(a, {"x": local[1][0] + n[0] * 2.15, "z": local[1][1] + n[1] * 2.15})
+        assert mid < 0.5
+
+    def test_twins_too_wide_for_one_deck_are_pushed_apart(self, transformer):
+        """Mutation of the test above: 9 m apart, the two 7.5 m roads need
+        16.5 m, more than the wide deck: two decks pushed apart, as before."""
+        roads, local, n = self._twin(transformer, 9.0)
+        plans, stats = plan_bridges(roads, transformer)
+        a, b = _plan(plans, 42214777), _plan(plans, 7)
+        assert a is not b and stats["twins_parted"] == 1 and stats["twins_merged"] == 0
         la, lb = shapely.LineString(a.joints), shapely.LineString(b.joints)
         gap = la.distance(lb) - a.half_width_m - b.half_width_m
         assert gap == pytest.approx(0.3, abs=0.15)
         # Each road still runs on its own deck.
-        for plan, offset in ((a, 0.0), (b, 4.3)):
+        for plan, offset in ((a, 0.0), (b, 9.0)):
             for p in local:
                 q = p + n * offset
                 s, dist = _closest_s(plan, {"x": q[0], "z": q[1]})
                 assert dist < plan.half_width_m - 0.5
+
+    def test_a_merged_twins_approaches_are_held_on_the_deck(self, transformer, monkeypatch):
+        """#641: the twin's own approaches meet the one deck at its ends."""
+        import services.road_bridges as rb
+
+        held = []
+        real = rb._hold_approach
+
+        def record(plan, piece, at_start, side, over, at_s=None):
+            held.append((piece.feature["properties"].get("osm_id"), at_s))
+            return real(plan, piece, at_start, side, over, at_s)
+
+        monkeypatch.setattr(rb, "_hold_approach", record)
+        roads, local, n = self._twin(transformer, 4.3)
+        plans, _ = plan_bridges(roads, transformer)
+        bedded, _ = build_road_bed(_ground("river"), roads, transformer, CELL, bridges=plans)
+        deck = _plan(plans, 7)
+        # Each of the twin's two approaches (osm ids 70, 71) held where its end lies.
+        assert {i for i, at_s in held if at_s is not None} >= {70, 71}
+        heights = TerrainHeights(bedded, CELL)
+        for (_node, at_s), end in zip(deck.merged_ends, (local[0], local[-1])):
+            q = end + n * 4.3
+            ground = float(heights.at(np.array([q[0]]), np.array([q[1]]))[0])
+            assert abs(ground - float(deck.deck_y(at_s))) < 0.35, (ground, float(deck.deck_y(at_s)))
 
     @pytest.mark.parametrize("dy, moved", [(0.0, True), (0.06, True), (-0.04, True), (0.4, False)])
     def test_decks_meeting_at_an_angle_do_not_share_a_surface(self, dy, moved):
@@ -318,6 +369,7 @@ class TestWhichWays:
         roads, _, _ = self._twin(transformer, 1.2)
         plans, stats = plan_bridges(roads, transformer)
         assert _plan(plans, 42214777) is _plan(plans, 7) and stats["twins_parted"] == 0
+        assert stats["twins_merged"] == 0       # shared as one structure, not merged
 
     @staticmethod
     def _lone_path_bridge(transformer, approaches, highway="path"):
@@ -2189,3 +2241,98 @@ def test_the_heightmap_step_hands_the_water_to_the_bridge_plan(transformer, monk
     road = _way(transformer, 1, [(0.0, 0.0), (30.0, 0.0)], bridge="yes", layer="1")
     _plan_bridges_step({"type": "FeatureCollection", "features": [road]}, transformer, None, water)
     assert seen == [water]
+
+
+# ---------------------------------------------------------------------------
+# #643: two decks side by side over the same water choose their layouts together
+# ---------------------------------------------------------------------------
+
+def _straight_plan(z, wet, length=57.0, osm_id=1):
+    """A straight motorway deck along x at ``z``, laid on its own against ``wet``."""
+    line = np.array([[0.0, z], [length, z]])
+    keys, joints, joint_s, turn, relaid = _lay_spans(line, length, False, wet)
+    return BridgePlan(osm_ids=[osm_id], highway="motorway", built_width_m=8.0, wide=False,
+                      node_a=(0.0, z), node_b=(length, z), line=line, length_m=length,
+                      spans=keys, joints=joints, joint_s=joint_s, max_joint_deg=turn,
+                      wet=wet, relaid_for_water=relaid)
+
+
+def _dry(plan):
+    return not any(_pillar_in_water(float(s), plan.wet) for s in plan.joint_s[1:-1])
+
+
+class TestPairsInStep:
+    """The owner's rule (2026-12-18): 1. no pillar in the water where the spans
+    can avoid it; 2. among the dry layouts the pair's joints side by side;
+    3. with none in step, each deck its own; 4. never in step at the cost of a
+    wet pillar."""
+
+    def test_a_pair_with_a_dry_in_step_layout_gets_it(self):
+        """Alone, each deck keeps its own water's pillars out of its way:
+        joints at 9/35 and 22/48. Together both give way to 22/35."""
+        a = _straight_plan(0.0, [(44.0, 50.0)])
+        b = _straight_plan(14.0, [(5.0, 12.0)], osm_id=2)
+        assert _out_of_step(a.joint_s[1:-1], b.joint_s[1:-1]) is None
+        assert _pair_layouts([a, b]) == 1
+        assert _dry(a) and _dry(b)
+        assert _out_of_step(a.joint_s[1:-1], b.joint_s[1:-1]) is not None
+        assert np.allclose(a.joint_s[1:-1], [22.0, 35.0]) and np.allclose(b.joint_s[1:-1], [22.0, 35.0])
+        # The joints in plan follow, on the deck's own line.
+        assert np.allclose(a.joints[1:-1, 0], [22.0, 35.0]) and np.allclose(b.joints[1:-1, 1], 14.0)
+
+    def test_a_pair_with_no_dry_layout_in_step_keeps_its_own(self):
+        a = _straight_plan(0.0, [(0.0, 14.0)])
+        b = _straight_plan(14.0, [(12.0, 26.0)], osm_id=2)
+        before = (list(a.spans), a.joint_s.copy(), list(b.spans), b.joint_s.copy())
+        assert _out_of_step(a.joint_s[1:-1], b.joint_s[1:-1]) is None
+        assert _pair_layouts([a, b]) == 0
+        assert (a.spans, b.spans) == (before[0], before[2])
+        assert np.array_equal(a.joint_s, before[1]) and np.array_equal(b.joint_s, before[3])
+        assert _dry(a) and _dry(b)
+
+    def test_never_in_step_at_the_cost_of_a_wet_pillar(self, monkeypatch):
+        """Mutation test of rule 4: the same pair as above, with the guard
+        (only the layouts with the fewest pillars in water) taken out of
+        ``_candidates``, does get a layout in step, with a pillar in the water."""
+        import services.road_bridges as rb
+
+        def every(plan, keys=None, over=None):
+            if keys is None:
+                keys = _span_keys(plan.length_m + 2.0 * rb.BRIDGE_END_MARGIN_M, plan.wide)
+            out = []
+            for cost, n, order, start in rb._all_layouts(plan.length_m, plan.wide, plan.wet, keys, over):
+                laid = _layout(plan.line, plan.length_m, plan.wide, order, start)
+                out.append(rb._Laid(cost, n, laid[0], laid[1], laid[2], laid[3]))
+            return out
+
+        a = _straight_plan(0.0, [(0.0, 14.0)])
+        b = _straight_plan(14.0, [(12.0, 26.0)], osm_id=2)
+        monkeypatch.setattr(rb, "_candidates", every)
+        assert _pair_layouts([a, b]) == 1
+        assert not (_dry(a) and _dry(b))
+
+    def test_a_single_deck_is_unchanged(self):
+        a = _straight_plan(0.0, [(44.0, 50.0)])
+        before = (list(a.spans), a.joint_s.copy())
+        far = _straight_plan(60.0, [(5.0, 12.0)], osm_id=2)       # beyond BRIDGE_PAIR_MAX_GAP_M
+        assert _pair_layouts([a]) == 0 and _pair_layouts([a, far]) == 0
+        assert a.spans == before[0] and np.array_equal(a.joint_s, before[1])
+
+    def test_a_deck_laid_again_from_a_held_end_steps_with_its_neighbour(self):
+        """``seat_bridges`` lays a deck held at one end only again, the whole
+        overhang at the other: it takes the order in step with the deck beside
+        it where that one is dry (alone it would put the 13 m span first)."""
+        a = _straight_plan(0.0, [])
+        a.spans, a.joints, a.joint_s, _ = _layout(
+            a.line, 57.0, False, ["narrow_26", "narrow_13", "narrow_26"], 8.0)
+        b = _straight_plan(14.0, [], osm_id=2)
+        b.wet = [(42.0, 46.0)]
+        keys = list(b.spans)
+        b.spans, b.joints, b.joint_s, _, _ = _lay_spans(b.line, 57.0, False, b.wet, keys=keys, over=8.0)
+        assert b.spans == ["narrow_13", "narrow_26", "narrow_26"]          # its own
+        stepped = _in_step_relay(b, [a, b], keys, 8.0)
+        assert stepped is not None and stepped.keys == ["narrow_26", "narrow_13", "narrow_26"]
+        assert np.allclose(stepped.joint_s[1:-1], a.joint_s[1:-1])
+        # Already in step: left as it is.
+        b.joint_s = stepped.joint_s
+        assert _in_step_relay(b, [a, b], keys, 8.0) is None
