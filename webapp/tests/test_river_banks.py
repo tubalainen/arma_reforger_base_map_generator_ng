@@ -138,6 +138,28 @@ class TestTheBedScalesWithTheWater:
         assert scale[row, 30] == pytest.approx(2.0 / RIVER_BED_FULL_WIDTH_M)
         assert scale[row, 100] == 1.0
 
+    def test_a_standard_stream_keeps_the_full_fringe(self):
+        """Owner, 2026-12-20: a 6 m stream (#718's standard carve) gets the
+        full fringe and fade; only narrower water gets less."""
+        from config.river_banks import RIVER_BED_FULL_WIDTH_M
+        from services.surface_mask_generator import river_bed_scale
+
+        assert RIVER_BED_FULL_WIDTH_M == 6.0
+        bounds = (0.0, 0.0, 256.0, 256.0)
+
+        def stream(width_m, z):
+            return {"type": "Feature", "geometry": None, "properties": {
+                "width_m": width_m, "line": [[20.0, z], [230.0, z]], "widths": None}}
+
+        six = {"type": "FeatureCollection", "features": [stream(6.0, 100.0)]}
+        assert river_bed_scale(six, bounds, 128, 128) is None
+        both = {"type": "FeatureCollection",
+                "features": [stream(6.0, 100.0), stream(4.5, 180.0)]}
+        scale = river_bed_scale(both, bounds, 128, 128)
+        assert scale is not None
+        assert scale[int((256.0 - 100.0) / 2.0), 60] == 1.0
+        assert scale[int((256.0 - 180.0) / 2.0), 60] == pytest.approx(4.5 / 6.0)
+
     def test_the_bed_polygons_carry_the_waters_width(self):
         from services.river_water import RiverStretch, stretch_polygons_projected
 
