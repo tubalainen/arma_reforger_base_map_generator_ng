@@ -495,6 +495,32 @@ ROAD_KIND_WIDTH_RANGE_M: dict[str, dict[str, tuple[float, float]]] = {
         ROAD_TRACTOR_PREFAB: (ROAD_TRACTOR_WIDTH_M, ROAD_TRACTOR_WIDTH_M),
     },
 }
+# #617: a pedestrian street (or living street) of stone, tagged sett,
+# paving_stones or cobblestone, is built on the base game's cobblestone road
+# instead of the narrow asphalt (#584). Central Stockholm: 291 of 413
+# pedestrian streets are sett or paving_stones; Gamla stan came out asphalt.
+# The paint under it stays asphalt (no stone mask; the owner may choose one).
+ROAD_KIND_STONE = "stone_street"
+ROAD_STONE_CLASSES: frozenset[str] = frozenset({"pedestrian", "living_street"})
+ROAD_STONE_SURFACES: frozenset[str] = frozenset({
+    "sett", "paving_stones", "cobblestone", "unhewn_cobblestone",
+})
+ROAD_STONE_PREFAB = "RG_Road_Cobblestone_01"
+# The narrowest RoadWidth RG_Road_Cobblestone_01 is built at (its own is
+# 8 m; Gamla stan's streets are 4-5 m). NOT MEASURED YET: the Workbench probe
+# (as #323's for asphalt, ENFUSION_CONTRACT 11.37) is queued as W0 of the
+# v2.0.0 round. Until it is set, no street is built on stone: at 8 m the road
+# reaches into the house walls. Set it to the narrowest width the probe built
+# with RoadWidth = built Width and the stones not squashed.
+ROAD_STONE_MIN_WIDTH_M: float | None = None
+
+
+def stone_streets_enabled() -> bool:
+    """Whether stone streets are built on the cobblestone road (#617): only
+    once its narrow ``RoadWidth`` is measured (``ROAD_STONE_MIN_WIDTH_M``)."""
+    return ROAD_STONE_MIN_WIDTH_M is not None
+
+
 # These kinds get no grass verge through a forest (#453: "no verge on
 # trails"; the rule was "built under 2 m" while every trail was 1.75 m).
 ROAD_NO_VERGE_KINDS: frozenset[str] = frozenset({ROAD_KIND_FOOT_CYCLE, ROAD_KIND_TRACTOR})
@@ -940,6 +966,9 @@ def road_width_for(prefab_name: str, width_m: float, kind: str = "") -> float:
     prefab = validate_road_prefab(prefab_name)
     default = road_built_width_m(prefab)
     kind_range = ROAD_KIND_WIDTH_RANGE_M.get(kind or "", {}).get(prefab)
+    if kind == ROAD_KIND_STONE and prefab == ROAD_STONE_PREFAB and stone_streets_enabled():
+        # #617: a stone street at its own width, no narrower than measured.
+        kind_range = (float(ROAD_STONE_MIN_WIDTH_M), default)
     if prefab in AEROWAY_WIDTH_RANGE_M or kind_range is not None:
         low, high = kind_range or AEROWAY_WIDTH_RANGE_M[prefab]
         try:
