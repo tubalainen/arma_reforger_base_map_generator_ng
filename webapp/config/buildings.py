@@ -424,12 +424,22 @@ BUILDING_PAD_MAX_CHANGE_M = 3.0
 BUILDING_PAD_GROW_M = 3.0
 BUILDING_PAD_RING_M = 6.0
 BUILDING_PAD_RING_PER_M = 4.0
-# A pad never rewrites a street (config.roads.ROAD_STREET_CLASSES): its centre
-# line plus this many heightmap vertices to each side, 6 m of carriageway at
-# 2 m per vertex. Narrower than the corridor the road step smooths, on
+# A pad never rewrites a built road (#712: every way built as a road; any
+# way but a street its centre line and one vertex either side). A street
+# (config.roads.ROAD_STREET_CLASSES): its centre line plus this many
+# heightmap vertices to each side, 6 m of carriageway at 2 m per vertex.
+# Narrower than the corridor the road step smooths, on
 # purpose: that corridor is 10 m wide for every way down to a footpath and
 # covered 30 % of a town, so that most houses stood partly "on a road".
 BUILDING_PAD_STREET_HALF_WIDTH_PX = 1
+# #712 (v2.0.0, coordinator 2026-12-20): in the heightmap step every built
+# road is kept over its built width (a way with none: this) and this margin
+# more each side, so a road's edge never meets a pad's wall. A pad whose
+# own ground would change more than a 1-in-BUILDING_PAD_RING_PER_M bank from
+# a kept road allows (plus BUILDING_PAD_ROAD_STEP_M) is withdrawn.
+BUILDING_PAD_ROAD_MARGIN_M = 0.5
+BUILDING_PAD_ROAD_DEFAULT_WIDTH_M = 3.0
+BUILDING_PAD_ROAD_STEP_M = 0.25
 
 # Overlapping prefabs (issue #310, services.building_overlap). A building is
 # skipped when its placed box would share more than this part of the smaller

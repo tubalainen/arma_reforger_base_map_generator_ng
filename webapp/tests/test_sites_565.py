@@ -775,6 +775,41 @@ class TestPitchPads:
         assert stats["levelled"] == 1
         assert np.array_equal(result[keep], natural[keep])
 
+    def test_a_road_beside_a_pitch_meets_it_on_a_bank_712(self):
+        """#712 (owner 2026-12-20: every built road): a road 6 m past the
+        pitch's east side is kept, and the ring meets it on a bank of at
+        most 1 in BUILDING_PAD_RING_PER_M. Closer, the pitch's own ground
+        would stand over the road's edge: the pad is withdrawn, no trench."""
+        from config.buildings import BUILDING_PAD_RING_PER_M
+        from services.site_pads import level_site_pads
+
+        natural = _plane(per_m_east=0.02)                   # 1 m across the pitch
+        for gap_m, levelled in ((6.0, 1), (1.0, 0)):
+            road = np.zeros(natural.shape, dtype=bool)
+            col = _vertex(300 + gap_m, 0)[1]
+            road[:, col] = True
+            result, stats = level_site_pads(
+                natural, _fc([_pitch(200, 200, 100, 64)]), _Transformer(), CELL,
+                road_mask=road,
+            )
+            assert stats["levelled"] == levelled, gap_m
+            assert stats["near_road"] == 1 - levelled
+            assert np.array_equal(result[road], natural[road])
+            row = _vertex(0, 232)[0]
+            beside = np.arange(_vertex(300, 0)[1] + 1, col)     # between pitch and road
+            metres = (col - beside) * CELL
+            moved = np.abs(result[row, beside] - natural[row, beside])
+            assert (moved <= metres / BUILDING_PAD_RING_PER_M + 1e-9).all(), gap_m
+        # The control: kept only (as before #712), the close road gets a pad
+        # whose wall stands a metre over it, two metres away.
+        road = np.zeros(natural.shape, dtype=bool)
+        col = _vertex(301.0, 0)[1]
+        road[:, col] = True
+        walled, stats = level_site_pads(natural, _fc([_pitch(200, 200, 100, 64)]), _Transformer(),
+                                        CELL, keep_mask=road)
+        assert stats["levelled"] == 1
+        assert abs(walled[row, col - 1] - natural[row, col - 1]) > 0.9
+
     @pytest.mark.parametrize("feature, reason", [
         (_pitch(200, 200, 100, 64, sport="motocross"), "skipped_sport"),
         (_pitch(100, 100, 200, 200), "too_large"),

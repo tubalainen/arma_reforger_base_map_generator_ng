@@ -110,8 +110,10 @@ from config.bridges import (
     BRIDGE_NO_DECK_CLASSES,
     BRIDGE_SHARED_PATH_CLASSES,
     BRIDGE_SHARED_SHARE,
+    BRIDGE_PAIR_IN_STEP_M,
     BRIDGE_TWIN_GAP_M,
     BRIDGE_TWIN_MAX_ANGLE_DEG,
+    BRIDGE_TWIN_MERGE_MAX_M,
     BRIDGE_WIDE_MIN_BUILT_M,
 )
 
@@ -201,6 +203,11 @@ class BridgePlan:
     # whether the spans were laid afresh to keep the pillars out of it.
     wet: list = field(default_factory=list)
     relaid_for_water: bool = False
+    # #641: the ends of a twin way merged onto this deck (_merge_twins), as
+    # ``(node, s, side)``: its OSM end node, where that lies along this way,
+    # and which way its approach leaves the deck ("a": towards A).
+    # Their approaches are held on the deck like this way's own.
+    merged_ends: list = field(default_factory=list)
 
     @property
     def half_width_m(self) -> float:
@@ -527,11 +534,19 @@ def _dry_layouts(length_m: float, wide: bool, wet: list, keys: list,
     more deck. With ``over`` given (a deck held at one end only, whose other
     end stops at the way's node) only the order is tried."""
     total = sum(_DECKS[k].length_m for k in keys)
-    fixed = over is not None
-    start = over if fixed else (total - length_m) / 2.0
+    start = over if over is not None else (total - length_m) / 2.0
     today, today_wet = _water_cost(_interior(keys, start), wet, in_step)
     if not today_wet:
         return []
+    return [c for c in _all_layouts(length_m, wide, wet, keys, over, in_step) if c[0] < today - 1e-9]
+
+
+def _all_layouts(length_m: float, wide: bool, wet: list, keys: list,
+                 over: Optional[float] = None, in_step: tuple = ()) -> list[tuple]:
+    """Every layout :func:`_dry_layouts` weighs, today's included, best
+    first: ``(cost, pillars in water, keys, over)``."""
+    fixed = over is not None
+    total = sum(_DECKS[k].length_m for k in keys)
     found = []
     step = 26.0 if wide else 13.0
     extras = [0.0] if fixed else [step * k for k in range(int(BRIDGE_WATER_EXTRA_M // step) + 1)]
@@ -550,8 +565,7 @@ def _dry_layouts(length_m: float, wide: bool, wet: list, keys: list,
             for slide in slides:
                 cost, in_water = _water_cost(_interior(order, centred + slide), wet, in_step)
                 cost += _COST_EXTRA_PER_M * extra + _COST_SLIDE_PER_M * abs(slide) + moved
-                if cost < today - 1e-9:
-                    found.append((cost, in_water, order, centred + slide))
+                found.append((cost, in_water, order, centred + slide))
     found.sort(key=lambda c: c[0])
     return found
 
@@ -573,40 +587,263 @@ def _lay_spans(line: np.ndarray, length_m: float, wide: bool, wet: list,
     return (*base, False)
 
 
-def _joints_beside(plans: list[BridgePlan], line: np.ndarray, length_m: float) -> tuple:
-    """The interior joints of a deck already planned that lies beside this
-    way (the other carriageway: parallel within
-    ``BRIDGE_TWIN_MAX_ANGLE_DEG``, within ``BRIDGE_PAIR_MAX_GAP_M``, of
-    comparable length), as ``s`` along this way: its pillars are kept in step
-    with them. Empty when there is none."""
+def _beside(line: np.ndarray, length_m: float, plan: BridgePlan) -> bool:
+    """Whether ``plan``'s deck lies beside the way ``line`` (the other
+    carriageway): parallel within ``BRIDGE_TWIN_MAX_ANGLE_DEG``, within
+    ``BRIDGE_PAIR_MAX_GAP_M``, of comparable length, its middle beside this
+    way."""
     from shapely.geometry import LineString
 
-    way = LineString(line)
+    if min(length_m, plan.length_m) < BRIDGE_PAIR_MIN_LENGTH_SHARE * max(length_m, plan.length_m):
+        return False
     d = line[-1] - line[0]
+    dp = plan.line[-1] - plan.line[0]
+    cos = abs(float(d @ dp)) / max(1e-9, float(np.hypot(*d) * np.hypot(*dp)))
+    if cos < math.cos(math.radians(BRIDGE_TWIN_MAX_ANGLE_DEG)):
+        return False
+    if LineString(line).distance(LineString(plan.line)) > BRIDGE_PAIR_MAX_GAP_M:
+        return False
+    mid = (plan.line[0] + plan.line[-1]) / 2.0
+    s_mid, _ = _project(line, float(mid[0]), float(mid[1]))
+    return 0.0 < s_mid < length_m
+
+
+def _s_on_way(line: np.ndarray, points: np.ndarray) -> np.ndarray:
+    """``s`` along the way ``line`` from A of each point, the way run on
+    straight past its ends (a joint of the deck beside it may lie beside this
+    one's overhang)."""
+    ta, tb = _tangent(line, True), _tangent(line, False)
+    path = np.vstack([line[0] - ta * _WATER_REACH_M, line, line[-1] + tb * _WATER_REACH_M])
+    points = np.asarray(points, dtype=np.float64).reshape(-1, 2)
+    if not len(points):
+        return np.zeros(0)
+    s, _ = _project_many(path, points[:, 0], points[:, 1])
+    return np.asarray(s) - _WATER_REACH_M
+
+
+def _joints_beside(plans: list[BridgePlan], line: np.ndarray, length_m: float) -> tuple:
+    """The interior joints of a deck already planned that lies beside this
+    way (:func:`_beside`), as ``s`` along this way: its pillars are kept in
+    step with them. Empty when there is none."""
     for plan in plans:
-        if len(plan.joints) < 3:
+        if len(plan.joints) < 3 or not _beside(line, length_m, plan):
             continue
-        if min(length_m, plan.length_m) < BRIDGE_PAIR_MIN_LENGTH_SHARE * max(length_m, plan.length_m):
-            continue
-        dp = plan.line[-1] - plan.line[0]
-        cos = abs(float(d @ dp)) / max(1e-9, float(np.hypot(*d) * np.hypot(*dp)))
-        if cos < math.cos(math.radians(BRIDGE_TWIN_MAX_ANGLE_DEG)):
-            continue
-        if way.distance(LineString(plan.line)) > BRIDGE_PAIR_MAX_GAP_M:
-            continue
-        mid = (plan.line[0] + plan.line[-1]) / 2.0
-        s_mid, _ = _project(line, float(mid[0]), float(mid[1]))
-        if not (0.0 < s_mid < length_m):
-            continue
-        # On the way's own line, run on straight past its ends (a joint of
-        # the other deck may lie beside this one's overhang).
-        ta, tb = _tangent(line, True), _tangent(line, False)
-        path = np.vstack([line[0] - ta * _WATER_REACH_M, line, line[-1] + tb * _WATER_REACH_M])
-        return tuple(
-            _project(path, float(x), float(z))[0] - _WATER_REACH_M
-            for x, z in (plan.joints - plan.offset)[1:-1]
-        )
+        return tuple(float(v) for v in _s_on_way(line, (plan.joints - plan.offset)[1:-1]))
     return ()
+
+
+# --- #643: the layouts of two decks side by side, chosen together ----------
+
+# How many of a deck's layouts (the fewest pillars in water, cheapest first)
+# are tried against the other deck's.
+_PAIR_TRIES = 60
+
+
+@dataclass
+class _Laid:
+    cost: float
+    wet: int
+    keys: list
+    joints: np.ndarray            # on the way's own line (no offset)
+    joint_s: np.ndarray
+    turn: float
+
+
+def _candidates(plan: BridgePlan, keys: Optional[list] = None,
+                over: Optional[float] = None) -> list[_Laid]:
+    """The layouts a deck may take, against its own water: those with the
+    fewest pillars in it, cheapest first, that the way's bends allow
+    (as :func:`_lay_spans`). ``keys``/``over``: a deck held at one end
+    (``seat_bridges``), only the order of ``keys`` tried."""
+    if keys is None:
+        keys = _span_keys(plan.length_m + 2.0 * BRIDGE_END_MARGIN_M, plan.wide)
+    base = _layout(plan.line, plan.length_m, plan.wide, keys, over)
+    every = _all_layouts(plan.length_m, plan.wide, plan.wet, base[0], over)
+    if not every:
+        return []
+    fewest = min(c[1] for c in every)
+    out = []
+    for cost, n, order, start in every:
+        if n != fewest:
+            continue
+        laid = _layout(plan.line, plan.length_m, plan.wide, order, start)
+        if laid[3] > max(BRIDGE_MAX_JOINT_TURN_DEG, base[3]):
+            continue
+        out.append(_Laid(cost, n, laid[0], laid[1], laid[2], laid[3]))
+        if len(out) >= _PAIR_TRIES:
+            break
+    return out
+
+
+def _out_of_step(s_a: np.ndarray, s_b: np.ndarray) -> Optional[float]:
+    """How far out of step two decks' interior joints stand (``s`` along one
+    way): the summed distance from each joint of the deck with fewer to the
+    nearest of the other's. ``None`` when not in step: one of them farther
+    than ``BRIDGE_PAIR_IN_STEP_M``. 0 when either has no interior joint."""
+    few, many = (s_a, s_b) if len(s_a) <= len(s_b) else (s_b, s_a)
+    if not len(few):
+        return 0.0
+    gaps = np.min(np.abs(np.asarray(few)[:, None] - np.asarray(many)[None, :]), axis=1)
+    if float(gaps.max()) > BRIDGE_PAIR_IN_STEP_M + 1e-6:
+        return None
+    return float(gaps.sum())
+
+
+def _set_layout(plan: BridgePlan, laid: _Laid) -> None:
+    plan.spans = list(laid.keys)
+    plan.joints = laid.joints + plan.offset
+    plan.joint_s = laid.joint_s
+    plan.max_joint_deg = laid.turn
+    plan.relaid_for_water = True
+
+
+def _pair_layouts(plans: list[BridgePlan]) -> int:
+    """#643 (owner's rule, 2026-12-18): two decks side by side (the
+    carriageways of one road, :func:`_beside`) over the same water choose
+    their layouts together. 1. no pillar in the water where the spans can
+    avoid it; 2. among those layouts the pair takes one whose joints stand
+    side by side (:func:`_out_of_step`), the cheapest of them; 3. when no
+    such pair of dry layouts exists, each deck keeps its own; 4. never in
+    step at the cost of a wet pillar. A pair already in step is left as it
+    is. Returns the number of pairs laid afresh."""
+    done = 0
+    for i, a in enumerate(plans):
+        for b in plans[i + 1:]:
+            if not (a.wet or b.wet) or not _beside(a.line, a.length_m, b):
+                continue
+            now = _out_of_step(a.joint_s[1:-1], _s_on_way(a.line, (b.joints - b.offset)[1:-1]))
+            if now is not None:
+                continue
+            best = None
+            cands_a, cands_b = _candidates(a), _candidates(b)
+            if not cands_a or not cands_b:
+                continue
+            on_a = [_s_on_way(a.line, cb.joints[1:-1]) for cb in cands_b]
+            for ca in cands_a:
+                for cb, sb in zip(cands_b, on_a):
+                    gap = _out_of_step(ca.joint_s[1:-1], sb)
+                    if gap is None:
+                        continue
+                    score = ca.cost + cb.cost + _COST_OUT_OF_STEP_PER_M * gap
+                    if best is None or score < best[0]:
+                        best = (score, ca, cb)
+            if best is None:
+                continue                      # rule 3: each keeps its own
+            _set_layout(a, best[1])
+            _set_layout(b, best[2])
+            done += 1
+    return done
+
+
+def _in_step_relay(plan: BridgePlan, plans: list[BridgePlan], keys: list, over: float):
+    """#643: a deck of a pair laid again from a held end (``seat_bridges``):
+    the cheapest of its layouts with the fewest pillars in the water whose
+    joints stand in step with the deck beside it. Read after the deck was
+    laid on its own (``plan.joint_s``); ``None`` when that layout is in step
+    already, when there is no
+    deck beside it over the same water, or none of those layouts is in step
+    (the deck then takes its own layout, :func:`_lay_spans`)."""
+    for other in plans:
+        if other is plan:
+            continue
+        if not (plan.wet or other.wet) or not _beside(plan.line, plan.length_m, other):
+            continue
+        beside = _s_on_way(plan.line, (other.joints - other.offset)[1:-1])
+        if _out_of_step(plan.joint_s[1:-1], beside) is not None:
+            return None                       # its own layout is in step already
+        best = None
+        for cand in _candidates(plan, keys, over):
+            gap = _out_of_step(cand.joint_s[1:-1], beside)
+            if gap is None:
+                continue
+            score = cand.cost + _COST_OUT_OF_STEP_PER_M * gap
+            if best is None or score < best[0]:
+                best = (score, cand)
+        return None if best is None else best[1]
+    return None
+
+
+# --- #641: twins close enough for one wide deck -----------------------------
+
+def _twin_fit(a: BridgePlan, b: BridgePlan) -> Optional[tuple[float, float]]:
+    """Whether ``b`` is ``a``'s twin (parallel, mapped closer than their two
+    decks are wide, lying alongside ``a`` for most of its length) whose road
+    fits beside ``a``'s on one wide deck: ``(centre, width)``, the deck's
+    centre line sideways off ``a``'s way (along its left normal) and the
+    width of road it carries; ``None`` otherwise."""
+    if a.merged_ends or b.merged_ends:
+        return None
+    da, db = a.line[-1] - a.line[0], b.line[-1] - b.line[0]
+    la, lb = float(np.hypot(*da)), float(np.hypot(*db))
+    if la < 1e-6 or lb < 1e-6:
+        return None
+    if abs(float(da @ db)) / (la * lb) < math.cos(math.radians(BRIDGE_TWIN_MAX_ANGLE_DEG)):
+        return None
+    # b's way, a point a metre, located along and beside a's.
+    seg = np.hypot(*np.diff(b.line, axis=0).T)
+    cum = np.concatenate([[0.0], np.cumsum(seg)])
+    s = np.linspace(0.0, b.length_m, max(2, int(math.ceil(b.length_m)) + 1))
+    pts = np.column_stack([np.interp(s, cum, b.line[:, 0]), np.interp(s, cum, b.line[:, 1])])
+    along = _s_on_way(a.line, pts)
+    inside = (along >= -BRIDGE_END_MARGIN_M) & (along <= a.length_m + BRIDGE_END_MARGIN_M)
+    if np.count_nonzero(inside) / len(pts) < BRIDGE_SHARED_SHARE:
+        return None
+    na = np.array([-da[1], da[0]]) / la
+    # Sideways: from the nearest point of a's way, along a's normal.
+    _, dist = _project_many(a.line, pts[inside, 0], pts[inside, 1])
+    sign = np.sign(((pts[inside] - a.line[0]) @ na))
+    off = float(np.median(dist * np.where(sign == 0.0, 1.0, sign)))
+    if abs(off) >= a.half_width_m + b.half_width_m + BRIDGE_TWIN_GAP_M:
+        return None                          # their own decks fit side by side
+    wa, wb = float(a.built_width_m), float(b.built_width_m)
+    lo = min(-wa / 2.0, off - wb / 2.0)
+    hi = max(wa / 2.0, off + wb / 2.0)
+    if hi - lo > BRIDGE_TWIN_MERGE_MAX_M + 1e-6:
+        return None
+    return (lo + hi) / 2.0, hi - lo
+
+
+def _merge_twins(plans: list[BridgePlan], water) -> int:
+    """#641 (owner, 2026-12-18): twin decks mapped closer than their two
+    decks are wide, whose roads fit on one wide deck (:func:`_twin_fit`),
+    become that one deck: the earlier (higher-ranked) way's, laid on the wide
+    spans, its centre line moved sideways to the middle of the two roads;
+    the other way rides on it (``shared_ids``) and its approaches are held on
+    it (``merged_ends``). Returns the number of ways merged."""
+    merged = 0
+    i = 0
+    while i < len(plans):
+        a = plans[i]
+        j = i + 1
+        while j < len(plans):
+            b = plans[j]
+            fit = _twin_fit(a, b)
+            if fit is None:
+                j += 1
+                continue
+            centre, _width = fit
+            d = a.line[-1] - a.line[0]
+            na = np.array([-d[1], d[0]]) / float(np.hypot(*d))
+            a.wide = True
+            a.offset = na * centre
+            a.wet = _wet_stretches(a.line + a.offset, _DECKS["wide_26"].half_width_m, water)
+            keys, joints, joint_s, turn, relaid = _lay_spans(a.line, a.length_m, True, a.wet)
+            a.spans, a.joints, a.joint_s, a.max_joint_deg = keys, joints + a.offset, joint_s, turn
+            a.relaid_for_water = relaid
+            a.shared_ids.extend(x for x in b.osm_ids + b.shared_ids if x is not None)
+            ends_s = _s_on_way(a.line, np.array([b.line[0], b.line[-1]]))
+            # The side by the pair, not by the half of a's length each end
+            # lies in: a ramp shorter than a and shifted along it has both
+            # ends in one half (Lanna: -3.7 and +3.2 m on an 8.6 m way).
+            first = 0 if ends_s[0] <= ends_s[1] else 1
+            a.merged_ends = [
+                (b.node_a, float(ends_s[0]), "a" if first == 0 else "b"),
+                (b.node_b, float(ends_s[1]), "b" if first == 0 else "a"),
+            ]
+            del plans[j]
+            merged += 1
+        i += 1
+    return merged
 
 
 def _ends_met(features: list, transformer) -> dict[int, tuple[bool, bool]]:
@@ -763,6 +1000,11 @@ def plan_bridges(road_features: Optional[dict], transformer,
         ))
         stats["over_water"] += int(bool(wet))
         stats["relaid_for_water"] += int(relaid)
+    # #641: twins that fit on one wide deck get it; #643: decks side by side
+    # over the same water lay their pillars in step; the twins left are
+    # pushed apart.
+    stats["twins_merged"] = _merge_twins(plans, water)
+    stats["pairs_in_step"] = _pair_layouts(plans)
     stats["twins_parted"] = _part_twins(plans)
     stats["decks"] = len(plans)
     stats["spans"] = sum(len(p.spans) for p in plans)
@@ -1264,6 +1506,17 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
                 profile = np.asarray(piece.profile, dtype=np.float64)
                 piece.profile = np.minimum(np.maximum(profile, edge - BRIDGE_RAMP_GRADE * t),
                                            edge + BRIDGE_RAMP_GRADE * t)
+        # #641: the approaches of a twin merged onto this deck.
+        read_gap = plan.highway not in BRIDGE_UNCAPPED_CLASSES
+        for node, at_s, side in plan.merged_ends:
+            over = (at_s - float(plan.joint_s[0])) if side == "a" else (float(plan.joint_s[-1]) - at_s)
+            for piece, at_start in ends.get(node, []):
+                if taken.get(id(piece), plan) is not plan:
+                    continue
+                if _end_height(piece, at_start, read_gap) is None:
+                    continue
+                _hold_approach(plan, piece, at_start, side, max(over, 0.0), at_s=at_s)
+                taken[id(piece)] = plan
 
     import shapely
     from shapely.geometry import LineString
@@ -1320,8 +1573,14 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
             over = total - plan.length_m if held_a else 0.0
             # #625: the spans in the order that keeps the pillars out of the
             # water with the overhang where it has to be.
+            keys = plan.spans
             plan.spans, plan.joints, plan.joint_s, plan.max_joint_deg, _ = _lay_spans(
-                plan.line, plan.length_m, plan.wide, plan.wet, keys=plan.spans, over=over)
+                plan.line, plan.length_m, plan.wide, plan.wet, keys=keys, over=over)
+            # #643: in step with the deck beside it where a dry layout allows.
+            stepped = _in_step_relay(plan, plans, keys, over)
+            if stepped is not None:
+                plan.spans, plan.joints, plan.joint_s, plan.max_joint_deg = (
+                    list(stepped.keys), stepped.joints, stepped.joint_s, stepped.turn)
             plan.joints = plan.joints + plan.offset
         plan.height_a, plan.height_b = heights[0][0], heights[1][0]
         plan.seated_a, plan.seated_b = bool(heights[0][2]), bool(heights[1][2])
@@ -1819,17 +2078,22 @@ def _passing_height(pieces: list, point) -> Optional[tuple]:
     return None if best is None else best[1:]
 
 
-def _hold_approach(plan: BridgePlan, piece, at_start: bool, side: str, over: float) -> None:
+def _hold_approach(plan: BridgePlan, piece, at_start: bool, side: str, over: float,
+                   at_s: Optional[float] = None) -> None:
     """Hold an approach on the deck's line under the overhang, then on a
     ramp of ``BRIDGE_RAMP_GRADE`` from the deck's end until it meets the
     road's own profile: climbing to a lifted deck, or cut down to one below
     the road. Where the road's own profile is already as near the deck, it
-    keeps it, so the ramp never steepens a road beyond its own grade."""
+    keeps it, so the ramp never steepens a road beyond its own grade.
+    ``at_s``: where along the way the approach arrives (#641, the end of a
+    twin merged onto the deck); the way's own end by default."""
+    if at_s is None:
+        at_s = 0.0 if side == "a" else plan.length_m
     length = float(piece.s[-1])
     t = piece.s if at_start else length - piece.s      # distance from the bridge's end
-    s_on_way = -t if side == "a" else plan.length_m + t
+    s_on_way = at_s - t if side == "a" else at_s + t
     target = plan.deck_y(s_on_way)
-    edge = float(plan.deck_y(-over if side == "a" else plan.length_m + over))
+    edge = float(plan.deck_y(at_s - over if side == "a" else at_s + over))
     profile = np.asarray(piece.profile, dtype=np.float64)
     on = t <= over
     beyond = ~on
@@ -2304,6 +2568,10 @@ def bridge_summary(plans: list[BridgePlan], plan_stats: dict, seat_stats: dict, 
         # stands in it.
         "decks_over_water": plan_stats.get("over_water", 0),
         "relaid_for_water": plan_stats.get("relaid_for_water", 0),
+        # #641: twin ways put on one wide deck with their twin; #643: pairs
+        # over water whose layouts were chosen together to stand in step.
+        "twins_merged": plan_stats.get("twins_merged", 0),
+        "pairs_in_step": plan_stats.get("pairs_in_step", 0),
         "pillars_in_water": place_stats.get("pillars_in_water", 0),
         "lifted": seat_stats.get("lifted", 0),
         "max_lift_m": round(float(seat_stats.get("max_lift_m", 0.0)), 2),

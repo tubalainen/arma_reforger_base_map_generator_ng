@@ -25,7 +25,9 @@ import math
 from typing import Optional
 
 import numpy as np
+from scipy import ndimage
 
+from config.buildings import BUILDING_PAD_RING_PER_M, BUILDING_PAD_ROAD_STEP_M
 from config.sites import (
     SITE_PAD_MAX_AREA_M2,
     SITE_PAD_MAX_CHANGE_M,
@@ -46,6 +48,7 @@ def _empty_stats() -> dict:
         "too_large": 0,
         "skipped_sport": 0,
         "blocked": 0,
+        "near_road": 0,
         "max_cut_m": 0.0,
         "max_fill_m": 0.0,
         "changed_vertices": 0,
@@ -103,6 +106,7 @@ def level_site_pads(
     cell_size_m: float,
     keep_mask: Optional[np.ndarray] = None,
     building_mask: Optional[np.ndarray] = None,
+    road_mask: Optional[np.ndarray] = None,
 ) -> tuple[np.ndarray, dict]:
     """Flatten the ground under every pitch and track of ``land_use``.
 
@@ -114,6 +118,12 @@ def level_site_pads(
       aprons. Never rewritten, so a building's seat is as the buildings step
       left it; ``building_vertices_moved`` in the stats counts what was
       rewritten there and is 0 by construction.
+    * ``road_mask``: the built roads (#712, owner 2026-12-20: every built
+      road). Kept like ``keep_mask``; besides, the ground is met on a bank
+      of at most 1 in ``BUILDING_PAD_RING_PER_M`` down to them, and a pad
+      whose own ground would change more than that bank allows (plus
+      ``BUILDING_PAD_ROAD_STEP_M``) is withdrawn (``near_road``): no road
+      in a trench beside a pitch, the rule the building pads follow.
 
     Per area: the pad is flat at the median natural height of the free
     vertices inside it. One that would move any of them more than
@@ -134,8 +144,12 @@ def level_site_pads(
         return elevation, stats
 
     height, width = elevation.shape
+    roads = None
+    road_reach = None       # metres to the nearest kept road, when needed
+    if road_mask is not None and road_mask.shape == elevation.shape and road_mask.any():
+        roads = road_mask.astype(bool)
     kept = None
-    for mask in (keep_mask, building_mask):
+    for mask in (keep_mask, building_mask, roads):
         if mask is not None and mask.shape == elevation.shape and mask.any():
             kept = mask.astype(bool) if kept is None else (kept | mask.astype(bool))
 
@@ -187,6 +201,15 @@ def level_site_pads(
         if largest > SITE_PAD_MAX_CHANGE_M:
             stats["too_steep"] += 1
             continue
+        if roads is not None:
+            if road_reach is None:
+                road_reach = (ndimage.distance_transform_edt(~roads)
+                              * cell_size_m).astype(np.float32)
+            allowed = road_reach[rows, cols] / BUILDING_PAD_RING_PER_M + BUILDING_PAD_ROAD_STEP_M
+            if (np.abs(natural - pad) > allowed)[free].any():
+                stats["near_road"] += 1
+                stats["blocked"] += 1
+                continue
         ring_m = max(SITE_PAD_RING_M, SITE_PAD_RING_PER_M * largest)
         weight = np.clip(1.0 - dist / ring_m, 0.0, 1.0)
         change = np.clip(pad - natural, -largest, largest)
@@ -212,7 +235,13 @@ def level_site_pads(
         weights[where] += weight
     out = natural.astype(np.float64).copy()
     moved = weights > 0
-    out[moved] += asked[moved] / weights[moved]
+    change = np.zeros(natural.shape, dtype=np.float64)
+    change[moved] = asked[moved] / weights[moved]
+    if road_reach is not None:
+        # The ring meets a road on a bank of at most 1 in RING_PER_M.
+        cap = road_reach[r0:r1, c0:c1] / BUILDING_PAD_RING_PER_M
+        np.clip(change, -cap, cap, out=change)
+    out[moved] += change[moved]
     claim = np.full(natural.shape, -np.inf)
     for rows, cols, inside, pad in claims:
         where = (slice(rows.start - r0, rows.stop - r0), slice(cols.start - c0, cols.stop - c0))
@@ -245,6 +274,7 @@ def _log(stats: dict) -> None:
         f"{stats['max_fill_m']:.2f} m, {stats['changed_vertices']} vertices); "
         f"{stats['too_steep']} too steep, {stats['too_large']} too large, "
         f"{stats['skipped_sport']} not a flat-ground sport, {stats['blocked']} on kept ground"
+        f" ({stats['near_road']} too close to a road)"
     )
 
 
@@ -272,32 +302,25 @@ def level_site_pads_step(
     try:
         from scipy import ndimage
 
-        from config.buildings import BUILDING_PAD_STREET_HALF_WIDTH_PX
-        from config.roads import ROAD_STREET_CLASSES
         from services.building_pads import building_ground_masks
-        from services.heightmap_generator import (
-            rasterize_features_to_mask,
-            terrain_raster_bounds,
-        )
+        from services.heightmap_generator import _built_roads_mask, terrain_raster_bounds
 
         keep = None
         if water_mask_union is not None and water_mask_union.any():
             keep = ndimage.binary_dilation(water_mask_union, iterations=4)
         bbox = terrain_raster_bounds(metadata, transformer)
+        # Every built road (#712, owner 2026-12-20), as the buildings step
+        # keeps it: over its built width and half a metre more each side.
+        roads = None
         if bbox and road_features and road_features.get("features"):
-            streets = rasterize_features_to_mask(
-                road_features, elevation.shape[1], elevation.shape[0], bbox,
-                filter_tags={"highway": list(ROAD_STREET_CLASSES)}, vertices=True,
-                buffer_px=BUILDING_PAD_STREET_HALF_WIDTH_PX,
-            ).astype(bool)
-            keep = streets if keep is None else (keep | streets)
+            roads = _built_roads_mask(road_features, elevation.shape, bbox, cell_size_m)
         if street_bed is not None and street_bed.shape == elevation.shape and street_bed.any():
-            keep = street_bed if keep is None else (keep | street_bed)
+            roads = street_bed if roads is None else (roads | street_bed)
         ground = building_ground_masks(buildings, transformer, elevation.shape, cell_size_m)
         building_mask = ground[1] if ground is not None else None
         result, stats = level_site_pads(
             elevation, land_use_features, transformer, cell_size_m,
-            keep_mask=keep, building_mask=building_mask,
+            keep_mask=keep, building_mask=building_mask, road_mask=roads,
         )
     except Exception:  # noqa: BLE001 - a failed step must not fail the job
         logger.warning("Levelling the ground under pitches failed", exc_info=True)
