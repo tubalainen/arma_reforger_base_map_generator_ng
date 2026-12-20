@@ -361,6 +361,8 @@ class TestFrontendPerAxisSizing:
     def test_rectangle_button_has_an_icon(self):
         assert "leaflet-draw-draw-rect" in STYLE_CSS.read_text(encoding="utf-8")
 
-    def test_sidebar_mentions_both_tools(self):
-        html = INDEX_HTML.read_text(encoding="utf-8").lower()
-        assert "rectangle" in html and "square" in html
+    def test_both_tools_say_what_they_draw(self):
+        # #693: the sidebar's help card is gone; the buttons' tooltips say it.
+        js = APP_JS.read_text(encoding="utf-8")
+        assert "squareBtn.title = 'Draw a square area (1:1)'" in js
+        assert "rectBtn.title = 'Draw a rectangular area (any aspect ratio)'" in js
