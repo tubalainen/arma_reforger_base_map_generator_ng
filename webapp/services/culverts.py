@@ -200,6 +200,13 @@ STREAM_CULVERT_LARGE_TOE_RISE_M = 0.3
 _TOE_STEP_M = 0.1
 # The bed in front of a mouth is the lowest ground over this far outside it.
 _BED_OUT_M = 2.0
+# #686: an open end that stands on the embankment's slope (its embankment
+# wider than the road's width and shoulder give) moves out along the stream
+# to the slope's foot, looked for this far past it and never past
+# STREAM_CULVERT_MAX_REACH_M from the crossing. SE_59N_15E's Culvert_SE_048
+# ended 2.5 m up such a slope, its mouth over the water and the stream's
+# water tapered out 3 m short of it.
+_FOOT_OUT_M = 6.0
 # #664: the stream is this wide at a large pipe's mouth, its bed and its
 # water alike, and widens away from it by RIVER_WIDTH_RAMP_SHARE (0.5 m a
 # metre, the most a river's width may change) until it is as wide as it was
@@ -453,6 +460,11 @@ def _large_ends(crossing, heights, point_at, dir_at, level_at=None):
     for k, sign in ((0, -1.0), (1, 1.0)):
         if not is_open[k] or too_far or covered[k] or least >= abs(geo[k]):
             continue
+        if level_at is not None:
+            foot = _slope_foot(heights, point_at, level_at, abs(geo[k]), sign)
+            if foot is not None:
+                ends[k] = sign * foot
+                continue
         s = np.append(np.arange(abs(geo[k]), least, -_TOE_STEP_M), least)
         xz = point_at(sign * s)
         ground = heights.at(xz[:, 0], xz[:, 1])
@@ -477,6 +489,33 @@ def _large_ends(crossing, heights, point_at, dir_at, level_at=None):
             at_end = _bed_levels(heights, point_at, ends)
             bed = np.where(moved & np.isfinite(at_end), at_end, bed)
     return ends, bed, is_open
+
+
+def _slope_foot(heights, point_at, level_at, at: float, sign: float) -> float | None:
+    """#686: where an open end ``at`` metres from the crossing (on the side
+    ``sign``) that stands on the embankment's slope reaches its foot, walking
+    out along the stream: the first point whose ground, as a depth under the
+    water's level, lies within ``STREAM_CULVERT_LARGE_TOE_RISE_M`` of the
+    lowest ground over the next ``_FOOT_OUT_M``. None where the end is not on
+    the slope (its own ground is that near the bed already) or no foot lies
+    within ``STREAM_CULVERT_MAX_REACH_M`` of the crossing."""
+    reach = min(_FOOT_OUT_M, STREAM_CULVERT_MAX_REACH_M - at)
+    if reach <= _TOE_STEP_M:
+        return None
+    s = at + np.arange(0.0, reach + 1e-9, _TOE_STEP_M)
+    xz = point_at(sign * s)
+    under = heights.at(xz[:, 0], xz[:, 1]) - level_at(xz)
+    if not np.isfinite(under).all():
+        return None
+    # On the slope as ``_large_ends`` reads it: the end stands the toe's
+    # rise over the ground in the first ``_BED_OUT_M`` in front of it.
+    front = under[: int(round(_BED_OUT_M / _TOE_STEP_M)) + 1]
+    if under[0] < float(front.min()) + STREAM_CULVERT_LARGE_TOE_RISE_M:
+        return None
+    near = np.flatnonzero(under < float(under.min()) + STREAM_CULVERT_LARGE_TOE_RISE_M)
+    if not len(near) or near[0] == 0:
+        return None
+    return float(s[near[0]])
 
 
 def shift_large_mouths(crossings, datum: float) -> None:

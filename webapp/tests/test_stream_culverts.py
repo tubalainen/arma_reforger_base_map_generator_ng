@@ -1160,6 +1160,10 @@ class TestTheLargeChainEndsAtTheFootOfTheSlope:
     def _bed(x):
         return float(60.0 - 0.01 * x + 0.02 * Z - DEEP_M)
 
+    @staticmethod
+    def _bed_v(x):
+        return 60.0 - 0.01 * np.asarray(x, dtype=np.float64) + 0.02 * Z - DEEP_M
+
     def test_both_ends_lie_where_the_ground_rises_from_the_bed(self, transformer):
         from services.culverts import STREAM_CULVERT_LARGE_TOE_RISE_M
 
@@ -1277,6 +1281,102 @@ class TestTheLargeChainEndsAtTheFootOfTheSlope:
         track = dict(c, highway="track")
         assert stream_large_mouths(track, heights) == (None, None)
         assert stream_water_ends(track, heights) == stream_chain_ends_of(track)
+
+
+class TestTheMouthMovesOutToTheFoot:
+    """#686: an embankment wider than the road's width and shoulder give.
+    The chain's end lay up its slope (Culvert_SE_048, 2.5 m up), the ground
+    in front of the mouth stood over the water, and the stream's water
+    tapered out short of it."""
+
+    RAISE = 1.5
+    WIDER_M = 6.0        # the slope starts this far outside the road's own half
+    CUT_M = 0.5          # the channel as carved into the slope
+    DEPTH_M = 0.6        # the water's level over the bed
+
+    def _ground(self, half_m):
+        x, _ = _grid()
+        bank = _plain() + self.RAISE - np.maximum(np.abs(x - X) - half_m, 0.0) / SLOPE
+        water = _water_mask()
+        bed = _plain() - DEEP_M
+        # The channel runs on into the slope, CUT_M under it, as the carve
+        # leaves it at the embankment's toe.
+        return np.where(water, np.maximum(bed, bank - self.CUT_M), np.maximum(_plain(), bank))
+
+    def _level_at(self, xz):
+        xz = np.asarray(xz, dtype=np.float64)
+        return TestTheLargeChainEndsAtTheFootOfTheSlope._bed_v(xz[..., 0]) + self.DEPTH_M
+
+    def _ends(self, transformer, half_m=None, level=True):
+        from services.culverts import _large_chain, _large_ends, chain_path, stream_chain_ends
+
+        (c,) = _crossings(transformer, _water(transformer))
+        half = c["road_half_m"] + self.WIDER_M if half_m is None else half_m
+        heights = TerrainHeights(self._ground(half), CELL)
+        point_at, dir_at = chain_path(c)
+        ends, bed, is_open = _large_ends(
+            c, heights, point_at, dir_at, self._level_at if level else None)
+        chain = _large_chain(c, heights, point_at, ends, bed, is_open)
+        return c, heights, ends, bed, is_open, chain, stream_chain_ends(c)
+
+    def test_the_end_moves_out_to_the_foot_with_water_over_its_bed(self, transformer):
+        from services.culverts import STREAM_CULVERT_LARGE_TOE_RISE_M
+
+        c, heights, ends, bed, is_open, chain, (back, ahead, _n, _far) = self._ends(transformer)
+        assert is_open.all() and chain
+        half = c["road_half_m"] + self.WIDER_M
+        foot = half + SLOPE * (self.RAISE + DEEP_M - self.CUT_M)
+        # Presence: the end the road gives lies up the slope.
+        assert max(back, ahead) < foot - 2.0
+        for sign, end in ((-1.0, -ends[0]), (1.0, ends[1])):
+            # At the foot (on the 2 m mesh the slope meets the bed a cell
+            # further out), never past the bed's first metre.
+            assert foot - 1.0 < end <= foot + 1.0
+            x = X + sign * end
+            rise = float(heights.at(np.array([x]), np.array([Z]))[0]) - float(self._level_at(np.array([x, Z])))
+            assert rise < STREAM_CULVERT_LARGE_TOE_RISE_M - self.DEPTH_M
+            # Water over the bed at the mouth and in front of it.
+            for out in (0.0, 0.5, 1.0, 2.0):
+                x = X + sign * (end + out)
+                ground = float(heights.at(np.array([x]), np.array([Z]))[0])
+                level = float(self._level_at(np.array([x, Z])))
+                assert level - ground > self.DEPTH_M - STREAM_CULVERT_LARGE_TOE_RISE_M - 0.05
+        # The bed under the mouth is the bed out there, not the slope.
+        for k in (0, 1):
+            assert bed[k] < TestTheLargeChainEndsAtTheFootOfTheSlope._bed(X + ends[k]) + 0.1
+
+    def test_more_pipes_to_reach_it(self, transformer):
+        from config.roads import ROAD_CULVERT_LARGE_LENGTH_M, ROAD_CULVERT_LARGE_PITCH_M
+
+        *_, chain, (back, ahead, _n, _far) = self._ends(transformer)
+        before = math.ceil((back + ahead - ROAD_CULVERT_LARGE_LENGTH_M) / ROAD_CULVERT_LARGE_PITCH_M - 1e-9) + 1
+        assert len(chain) > before
+
+    def test_without_the_waters_level_it_stays_as_it_was(self, transformer):
+        """``place_stream_culverts`` and ``stream_water_ends`` read the ends
+        ``narrow_large_mouths`` recorded; on their own they keep #664's."""
+        _c, _h, ends, *_rest, (back, ahead, _n, _far) = self._ends(transformer, level=False)
+        assert ends.tolist() == pytest.approx([-back, ahead])
+
+    def test_a_normal_chain_is_unchanged(self, transformer, monkeypatch):
+        """An embankment as wide as the road gives: the ends walk in to the
+        foot as before (#664), whether or not the foot rule could run."""
+        from services import culverts
+
+        c, *_ = self._ends(transformer)
+        half = c["road_half_m"]
+        _c, _h, ends, bed, *_rest = self._ends(transformer, half_m=half)
+        monkeypatch.setattr(culverts, "_slope_foot", lambda *a, **k: None)
+        _c, _h, before, bed_before, *_rest = self._ends(transformer, half_m=half)
+        assert ends.tolist() == pytest.approx(before.tolist())
+        assert bed.tolist() == pytest.approx(bed_before.tolist())
+
+    def test_never_past_the_reach(self, transformer, monkeypatch):
+        from services import culverts
+
+        monkeypatch.setattr(culverts, "STREAM_CULVERT_MAX_REACH_M", 13.0)
+        _c, _h, ends, *_rest = self._ends(transformer)
+        assert 12.0 < max(-ends[0], ends[1]) <= 13.0 + 1e-6
 
 
 def stream_chain_ends_of(crossing):
