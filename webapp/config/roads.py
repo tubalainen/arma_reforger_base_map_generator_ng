@@ -994,7 +994,9 @@ ROAD_BED_PROFILE_SIGMA_M = 5.0
 # distance along itself.
 ROAD_BED_JUNCTION_BLEND_M = 15.0
 # The bed keeps this far from water (and its banks) before it has full
-# strength, so a road meets a carved stream without a step. Bridges are not built yet.
+# strength, so a road meets a carved stream without a step. A road running
+# along the water, not across it, keeps its bed on its own carriageway and
+# margin (#711, road_bed._pieces); only the ground beyond keeps off.
 ROAD_BED_WATER_FEATHER_M = 6.0
 
 # --- Fords: a path through a small stream (services/path_fords.py, #668) ----
