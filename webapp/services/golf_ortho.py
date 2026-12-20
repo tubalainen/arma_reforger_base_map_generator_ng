@@ -75,6 +75,10 @@ GREEN_G_RATIO = 1.05
 GREEN_MAX_SD = 4.0
 GREEN_MIN_M2 = 150.0
 GREEN_MAX_M2 = 2000.0
+# ... and roundish: its bounding box no longer than this many times its
+# width, and at least this share of the box filled.
+GREEN_MAX_ASPECT = 2.0
+GREEN_MIN_FILL = 0.5
 # Bunker: a photo pixel this much brighter than the course's median and this
 # neutral ((max - min) / max of RGB). Lanna: L 182 against 82, RGB (183, 186,
 # 176). A cell is a bunker where at least this share of its pixels is.
@@ -206,6 +210,7 @@ def classify_cells(
         green = turf & (g >= GREEN_G_RATIO * turf_g) & (spread <= GREEN_MAX_SD)
         green = ndimage.binary_opening(green, iterations=1)
         green = _keep_sizes(green, GREEN_MIN_M2 / cell_m2, GREEN_MAX_M2 / cell_m2)
+        green = _keep_round(green)
         # The opening ate the edge; give it back where it is turf.
         green = ndimage.binary_dilation(green, iterations=1) & turf
 
@@ -231,6 +236,20 @@ def _set_in_grass(bunker: np.ndarray, grass: np.ndarray) -> np.ndarray:
         rim = ndimage.binary_dilation(mine, iterations=BUNKER_RIM_CELLS) & ~mine
         if rim.any() and grass[win][rim].mean() >= BUNKER_RIM_GRASS:
             keep[win] |= mine
+    return keep
+
+
+def _keep_round(binary: np.ndarray) -> np.ndarray:
+    """The parts of ``binary`` that are roundish: a green is, a mown stripe
+    down a fairway (Kvarntorp) is not."""
+    labels, n = ndimage.label(binary)
+    keep = np.zeros_like(binary)
+    for label, sl in enumerate(ndimage.find_objects(labels), start=1):
+        mine = labels[sl] == label
+        rows, cols = mine.shape
+        if (max(rows, cols) <= GREEN_MAX_ASPECT * min(rows, cols)
+                and mine.mean() >= GREEN_MIN_FILL):
+            keep[sl] |= mine
     return keep
 
 
