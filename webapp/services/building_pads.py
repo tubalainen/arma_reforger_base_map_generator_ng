@@ -562,7 +562,7 @@ def level_building_pads(
     # withdrawn. Every round only withdraws, so it ends, and in the worst
     # case with the terrain as it was.
     result = elevation.copy()
-    touched = _apply(result, elevation, plans, kept, cell_size_m, None)
+    touched = _apply(result, elevation, plans, kept, cell_size_m, None, streets)
     for _ in range(_MAX_REPAIR_ROUNDS):
         harmed = [
             plan for plan in plans
@@ -598,7 +598,7 @@ def level_building_pads(
                         changed = True
         if not changed:
             break
-        touched = _apply(result, elevation, plans, kept, cell_size_m, touched)
+        touched = _apply(result, elevation, plans, kept, cell_size_m, touched, streets)
 
     largest_changes = []
     worse: list[str] = []
@@ -837,10 +837,18 @@ def _apply(
     kept: Optional[np.ndarray],
     cell: float,
     previous: Optional[tuple[slice, slice]],
+    streets: Optional[np.ndarray] = None,
 ) -> Optional[tuple[slice, slice]]:
     """Cut every planned pad into ``result`` (a copy of ``elevation`` that an
     earlier call may already have cut into; ``previous`` is what that call
     returned). Returns the rectangle of the raster it wrote in, or ``None``.
+
+    #712: ``streets`` (kept, never rewritten) are met on a bank of at most
+    1 in ``BUILDING_PAD_RING_PER_M``: an apron or ring vertex moves no more
+    than its distance to the nearest street over that. A track or a drive
+    the pad lifts with its plot (only streets are kept) otherwise rose a
+    metre in the two metres before the street it ends at. The ground a
+    building stands on keeps its pad.
 
     The work is confined to that rectangle, the one that holds all pads and
     their rings, and done a band of rows at a time: a 16 384 vertex terrain
@@ -895,8 +903,14 @@ def _apply(
             asked[where] += weight * weight * change
             weights[where] += weight
         moved = weights > 0
-        out[moved] += asked[moved] / weights[moved]
-        del asked, weights, moved
+        change = np.zeros(natural.shape, dtype=natural.dtype)
+        change[moved] = asked[moved] / weights[moved]
+        if streets is not None and moved.any():
+            cap = _street_bank(streets, top, bottom, span, cell)
+            if cap is not None:
+                np.clip(change, -cap, cap, out=change)
+        out[moved] += change[moved]
+        del asked, weights, moved, change
 
         # 2. The ground each building stands on: its pad, or for a shielded
         #    building its natural ground. The highest claim wins.
@@ -923,6 +937,26 @@ def _apply(
         if kept is not None:
             np.copyto(out, natural, where=kept[top:bottom, span])
     return slice(row0, row1), span
+
+
+def _street_bank(
+    streets: np.ndarray, top: int, bottom: int, span: slice, cell: float,
+) -> Optional[np.ndarray]:
+    """For the rows ``top:bottom`` and columns ``span``: how far each vertex
+    may move, its distance to the nearest street vertex over
+    ``BUILDING_PAD_RING_PER_M`` (#712). ``None`` with no street near."""
+    from scipy import ndimage
+
+    height, width = streets.shape
+    pad = int(math.ceil(BUILDING_PAD_MAX_CHANGE_M * BUILDING_PAD_RING_PER_M / cell)) + 1
+    r0, r1 = max(0, top - pad), min(height, bottom + pad)
+    c0, c1 = max(0, span.start - pad), min(width, span.stop + pad)
+    near = streets[r0:r1, c0:c1]
+    if not near.any():
+        return None
+    metres = ndimage.distance_transform_edt(~near) * cell
+    cap = metres[top - r0:bottom - r0, span.start - c0:span.stop - c0] / BUILDING_PAD_RING_PER_M
+    return cap.astype(np.float32)
 
 
 def _window(

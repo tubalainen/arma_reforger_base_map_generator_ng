@@ -1087,3 +1087,32 @@ def test_a_town_on_rough_ground_ends_with_less_ground_in_floors():
     assert stats["floor_still_breached"] >= int((after > 1e-6).sum())
     assert (after > 1e-6).sum() <= (before > 1e-6).sum() // 3
     assert stats["made_worse"] == 0
+
+
+def test_a_pad_meets_a_street_on_a_bank_not_a_step(monkeypatch):
+    """#712: a plot on a slope with a street 2 m past its east wall. The
+    street is kept; the pad's apron and ring are met on a bank of at most
+    1 in BUILDING_PAD_RING_PER_M down to it. Before #712 the apron stood
+    ~1 m over the street's edge (on SE_59N_15E a track the pad lifted rose
+    a metre in the two metres before the street it ends at)."""
+    from config.buildings import BUILDING_PAD_RING_PER_M
+
+    ground = _slope(-0.12)                      # falls to the east
+    building = _building(VILLA, 300, 300)
+    street = np.zeros(ground.shape, dtype=bool)
+    street[:, 155:157] = True                   # x = 310..312
+    out, stats = level_building_pads(ground, [building], _Transformer(), CELL,
+                                     road_mask=street)
+    assert stats["levelled"] == 1 and stats["made_worse"] == 0
+    assert _gaps(out, [building])[0] <= 1e-6
+    assert np.array_equal(out[street], ground[street])
+    moved = np.abs(out - ground)[:, 145:155]
+    metres = (155 - np.arange(145, 155)) * CELL  # to the street's first vertex
+    assert (moved <= metres[None, :] / BUILDING_PAD_RING_PER_M + 1e-6).all()
+
+    # Control: without the bank the apron stands almost a metre over the
+    # street's edge, 2 m from it.
+    monkeypatch.setattr(building_pads, "_street_bank", lambda *a, **k: None)
+    walled, _ = level_building_pads(ground, [building], _Transformer(), CELL,
+                                    road_mask=street)
+    assert np.abs(walled - ground)[:, 154].max() > 0.9
