@@ -13,7 +13,9 @@ Nothing here is from memory (game 1.9 data paks and resource database):
   mip, 1920x1080, 1024x576 or 800x800. ``MissionThumbnails/GM_Eden.edds`` is
   uncompressed BGRA8 sRGB (DXGI 91); ``GM_Arland.edds`` stores its mip in a
   ``COPY`` block. This file is both: DXGI 91 in a ``COPY`` block, its header
-  fields those of ``GM_Eden.edds``.
+  fields those of ``GM_Eden.edds``. That pairing matches no vanilla file
+  (contract §11.17 proves uncompressed ``COPY`` textures for terrain tiles
+  only); if Workbench will not load it, it rebuilds it from the ``.tif``.
 * Its ``.meta``: the one Workbench 1.9 wrote for a registered ``.tif`` UI
   picture (``TIFFResourceClass`` on six platforms, ``TextureUnspecified``);
   the six preset GUIDs are the game's (``Configs/System/ResourceTypes``).
@@ -28,29 +30,15 @@ import struct
 from pathlib import Path
 from typing import Optional
 
-logger = logging.getLogger(__name__)
-
-# 16:9 like the loading screens; half of vanilla's 1920x1080 keeps the
-# uncompressed file at 3.5 MB.
-PREVIEW_SIZE = (1280, 720)
-PREVIEW_DIR = "UI/Textures/MissionThumbnails"
-# Tried in this order, in the job's output folder (before the export moves
-# them to Sourcefiles/).
-PREVIEW_SOURCES = ("satellite_map.png", "colour_map.png")
-
-# The mission header fields that name a picture (vanilla headers).
-MISSION_IMAGE_FIELDS = ("m_sIcon", "m_sLoadingScreen", "m_sPreviewImage")
-
-# Workbench's own preset per platform for a texture without a name suffix
-# (GUIDs checked against the game's resourceDatabase.rdb).
-_TEXTURE_PRESETS = (
-    ("PC", "DC555BD399D92412"),
-    ("XBOX_ONE", "8F13AE697AE60784"),
-    ("XBOX_SERIES", "D28E01700D90F52C"),
-    ("PS4", "C6CD3D8752652D2A"),
-    ("PS5", "6248F71B9D7C1E93"),
-    ("HEADLESS", "699C82A6807668A7"),
+from config.mission_preview import (  # noqa: F401 - MISSION_IMAGE_FIELDS is re-exported
+    MISSION_IMAGE_FIELDS,
+    PREVIEW_DIR,
+    PREVIEW_SIZE,
+    PREVIEW_SOURCES,
+    TEXTURE_PRESETS,
 )
+
+logger = logging.getLogger(__name__)
 
 _DXGI_B8G8R8A8_UNORM_SRGB = 91
 # The DDS header fields of the vanilla MissionThumbnails/GM_Eden.edds.
@@ -133,9 +121,8 @@ def edds_bytes(img) -> bytes:
 
 def edds_meta(guid: str, edds_path: str) -> str:
     configs = "\n".join(
-        f'  TIFFResourceClass {platform} : "{{{preset}}}Configs/System/ResourceTypes/'
-        f'{platform}/TextureUnspecified.conf" {{\n  }}'
-        for platform, preset in _TEXTURE_PRESETS
+        f'  TIFFResourceClass {platform} : "{{{preset}}}{path}" {{\n  }}'
+        for platform, path, preset in TEXTURE_PRESETS
     )
     return f'MetaFileClass {{\n Name "{{{guid}}}{edds_path}"\n Configurations {{\n{configs}\n }}\n}}\n'
 

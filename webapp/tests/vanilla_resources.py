@@ -256,6 +256,12 @@ def collect_config_references() -> dict[str, str | None]:
     for piece in landmarks.LANDMARK_PREFABS.values():
         add(piece.path, piece.guid)
 
+    # #658: the texture presets the preview picture's .edds.meta names.
+    from config import mission_preview
+
+    for _, path, guid in mission_preview.TEXTURE_PRESETS:
+        add(path, guid)
+
     # #481: hay bales on cut stubble fields.
     from config import hay_bales
 
