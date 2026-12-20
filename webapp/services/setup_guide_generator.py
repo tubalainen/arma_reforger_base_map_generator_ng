@@ -640,7 +640,7 @@ Import order is in `surface_assignments.json` (`surface_import_order`). Per Atla
 - **Do not enable *Resample heights*** on `.asc` import — the default Lowest/Highest fields rescale the map to a 0–1 m strip and have crashed Workbench on reopen (issue #120).
 - **`File > Save World`, not the Terrain Tool's Save button** — the latter only writes `.terr` and leaves the world unpersisted.
 - **Block saturation**: if any block exceeds 5 surfaces, *Info & Diags* → Ctrl+X in the viewport shows red 3×3 indicators. Use *Merge* to reduce. Current violations: **{block_violations} / {total_blocks}**.
-- **Sky / atmosphere** comes from the `GenericWorldEntity world {{ … }}` block written at the top of `default.layer` (v1.5.7+). Ocean materials are intentionally not shipped — drag one in if your map has coastline (Atlas 2 p.5).
+- **Sky / atmosphere** comes from the `GenericWorldEntity world {{ … }}` block written at the top of `default.layer` (v1.5.7+). Ocean materials are intentionally not shipped. On a map with sea, set them and build the shore map by hand (Step 6.2, *Sea and shore*), or the sea has no waves against the shore.
 - **Do not run *World Editor Plugins → World Setup → Entities Setup* on this project** (new in Reforger 1.8). That plugin populates a *fresh* terrain with the basic world entities from `Configs/Workbench/WorldEditor/WorldSetupPlugin/1_BaseWorldSetup.conf`. This project already ships those entities in `default.layer` and `managers.layer`, so running it would duplicate them.
 - **Normal map now feeds Far Hide (1.8)** — its alpha channel carries the grass coverage mask, so a stale normal map breaks long-range concealment as well as lighting. Regenerate via *Terrain Tool → Manage → Generate normal/vegetation map...* after any change to terrain height.
 - **Arma Reforger 1.9 changes nothing in this project's format** — a map generated before 1.9 loads as it is. Two things are new for terrain makers. World Editor plugins that sculpt or paint through script may have stopped working, because 1.9 removed `WorldEditorAPI.ModifyHeightMap` and `ModifyLayers`; the built-in imports this guide uses are unaffected. And the reworked vehicle simulation takes grip, dust and mud from the surface under each wheel, so the road surface masks now change how a road drives, not only how it looks — do not skip painting them.
@@ -2729,7 +2729,7 @@ building stays, and the stream ends on each side of it.
 > `-wbmodule=ResourceManager -plugin=GenerateFlowMaps -run -world="worlds/<map>.ent"`.
 > Not yet tried on a generated map: until it is built, expect the water to
 > stand still.
-
+{self._sea_shore_section()}
 ### Step 6.3: Buildings
 
 Your terrain has **{self.features.get('buildings', 0)}** building footprints
@@ -2982,6 +2982,38 @@ the plot it leads to."""
                 "quay): look at those from street level."
             )
         return text + "\n"
+
+    def _sea_shore_section(self) -> str:
+        """Step 6.2's sea-and-shore block, on a map with sea only (#721).
+
+        The package sets no ocean or shore material (contract §4) and cannot
+        hold a shore map: Workbench builds that from the imported terrain.
+        Without it the sea has no waves against the shore. The dialog labels
+        are the ones the #721 reporter used, not yet checked by us.
+        """
+        if not self.elev.get("is_coastal_map"):
+            return ""
+        return """
+#### Sea and shore (this map has sea)
+
+The package sets no ocean or shore material and has no shore map, so the
+sea shows **no waves against the shore** until you do these steps once,
+after the terrain is imported and the world saved:
+
+1. Select `GenericWorldEntity world` and open its **Environment** section.
+2. Set **Shore simulation** to
+   `ArmaReforger/Terrains/Common/Water/Ocean/Simulation/ShoreSim_base.emat`.
+   Bohemia's own worlds (Arland, Eden) also set the ocean slots:
+   **Ocean material** `Terrains/Common/Water/Ocean/ocean.emat` and
+   **Ocean simulation** `Terrains/Common/Water/Ocean/Simulation/oceanSimIsland.emat`.
+3. In the **Terrain Tool**, click **Build Shore map**.
+4. **File > Save World**. Bohemia's worlds keep the result beside the world
+   file, as `<world>.smd` and `<world>_SMD.conf`.
+
+> These labels are the ones reported in issue #721; check them against your
+> Workbench. Rebuild the shore map after you change the terrain along the
+> coast.
+"""
 
     def _phase_testing(self) -> str:
         return f"""## Phase 8: Testing (5 minutes)
@@ -3468,8 +3500,8 @@ about any file it does not recognise. You can safely ignore these warnings.
 - Verify `Lighting_Default.et` is present in the default layer and enabled.
 - Open the Environment tab on `GenericWorldEntity world` and confirm the
   sky / planets / clouds slots are populated. Ocean material slots are
-  intentionally empty — drag an ocean material in if your map has water
-  (per Atlas 2 p.5).
+  intentionally empty: on a map with sea, fill them and build the shore
+  map as Step 6.2 (*Sea and shore*) describes.
 - If you regenerated against an old build (≤ v1.5.6), see the "Workbench
   crashes on world reopen after heightmap import" entry above — those bundles
   also lack the env materials and will crash on reopen, not just render dark.
@@ -3675,7 +3707,7 @@ Once your basic terrain is set up, consider:
 3. **NavMesh generation**: AI cannot move without it. Build it last, in the scenario: see **Phase 9**.
 4. **Additional detail**: Add power lines, fences, rocks, and other environmental objects
 5. **Lighting refinement**: Adjust sun angle, fog density, and time of day
-6. **Ocean setup**: If your terrain has coastline, configure ocean properties on the WorldEntity
+6. **Ocean setup**: If your terrain has sea, set the ocean and shore slots on the WorldEntity and build the shore map (Step 6.2, *Sea and shore*)
 7. **Publishing**: When ready, use Workbench > Publish Addon to share your map
 
 ---
