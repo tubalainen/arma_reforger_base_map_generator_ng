@@ -777,6 +777,47 @@ def _rasterize_polygons(
     return mask.astype(bool)
 
 
+def river_bed_scale(
+    river_bed: dict | None,
+    bounds: tuple[float, float, float, float],
+    width: int,
+    height: int,
+) -> np.ndarray | None:
+    """#677: per mask cell of the wet channel, its water's share of
+    RIVER_BED_FULL_WIDTH_M (0..1): the share of the full gravel fringe and
+    fade it gets past the bed. From each feature's ``width_m`` (the
+    stretch's median), rasterised in 0.5 m steps; the widest water wins a
+    shared cell. None when every feature is that wide or has no width."""
+    from config.river_banks import RIVER_BED_FULL_WIDTH_M
+
+    features = (river_bed or {}).get("features") or []
+    groups: dict[float, list] = {}
+    for f in features:
+        wm = (f.get("properties") or {}).get("width_m")
+        if wm is None or float(wm) >= RIVER_BED_FULL_WIDTH_M:
+            continue
+        groups.setdefault(round(float(wm) * 2.0) / 2.0, []).append(f)
+    if not groups:
+        return None
+    scale = np.zeros((height, width), dtype=np.float32)
+    narrow = np.zeros((height, width), dtype=bool)
+    for wm in sorted(groups):
+        cells = _rasterize_polygons(
+            {"type": "FeatureCollection", "features": groups[wm]}, bounds, width, height,
+        )
+        scale[cells] = max(wm, 0.5) / RIVER_BED_FULL_WIDTH_M
+        narrow |= cells
+    # Everything else (wide water, features with no width): the full fringe.
+    in_groups = {id(f) for grp in groups.values() for f in grp}
+    wide = _rasterize_polygons(
+        {"type": "FeatureCollection", "features": [
+            f for f in features if id(f) not in in_groups
+        ]}, bounds, width, height,
+    )
+    scale[wide | ~narrow] = 1.0
+    return scale
+
+
 # The water types whose polygons have a shore: standing water, and a river,
 # canal or stream drawn as an area (#315), whose bed and banks are painted
 # like a lake's.
@@ -1643,7 +1684,10 @@ def generate_surface_masks(
     # crop field's: a field stops RIVER_BANK_CROP_FREE_M short of the bed.
     river_bed_binary = _rasterize_polygons(osm_data.get("river_bed"), bounds, w, h)
     river_paint = (
-        river_bank_paint(river_bed_binary, bounds, cell_size_m)
+        river_bank_paint(
+            river_bed_binary, bounds, cell_size_m,
+            scale=river_bed_scale(osm_data.get("river_bed"), bounds, w, h),
+        )
         if RIVER_BANKS_ENABLED and river_bed_binary.any() else None
     )
     if river_paint is not None:

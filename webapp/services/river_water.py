@@ -1490,6 +1490,9 @@ def stretch_polygons_projected(
         features.append({
             "type": "Feature",
             "geometry": mapping(poly),
-            "properties": {"surface": "river_bed", "water_type": st.water_type},
+            # #677: the water's own width (the stretch's median), which the
+            # gravel's fringe past the bed scales with.
+            "properties": {"surface": "river_bed", "water_type": st.water_type,
+                           "width_m": round(float(st.width_m), 2)},
         })
     return {"type": "FeatureCollection", "features": features}
