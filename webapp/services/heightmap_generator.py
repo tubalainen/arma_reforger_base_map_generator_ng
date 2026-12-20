@@ -2753,6 +2753,38 @@ def _stream_gap_step(building_features, transformer, metadata, shape, cell_size_
         return None
 
 
+def _skip_buildings_on_roads_step(building_features, road_features, transformer, metadata, job):
+    """Step 5''+ of ``generate_heightmap`` (#726): skip the buildings whose
+    prefab's box covers a built road's centre line where the mapped
+    footprint does not (``building_roads.skip_buildings_on_roads``). Returns
+    the counts, ``None`` when the test did not run."""
+    buildings = (building_features or {}).get("buildings")
+    if not buildings or not road_features or transformer is None or not metadata.get("warped_to_terrain"):
+        return None
+    try:
+        from services.building_roads import skip_buildings_on_roads
+
+        stats = skip_buildings_on_roads(buildings, road_features, transformer)
+    except Exception:  # noqa: BLE001 - a step may not fail the job
+        logger.warning("Buildings not checked against the roads", exc_info=True)
+        return None
+    summary = building_features.setdefault("stats", {})
+    summary["on_roads"] = stats
+    if stats["dropped"]:
+        summary["total"] = len(buildings)
+        by_type: dict = {}
+        for building in buildings:
+            kind = building.get("building_type")
+            by_type[kind] = by_type.get(kind, 0) + 1
+        summary["by_type"] = by_type
+        if job:
+            job.add_log(
+                f"Buildings: skipped {stats['dropped']} whose prefab would stand on a "
+                f"built road (the prefab's box is larger than the mapped footprint)"
+            )
+    return stats
+
+
 def _skip_wet_buildings_step(
     elevation, building_features, transformer, metadata, cell_size_m,
     water_features, lake_level, river_area_level, river_profiles,
@@ -3464,6 +3496,13 @@ def generate_heightmap(
         sea_bed_mask, sloping_area_mask, stream_gap, job, dam_features=dam_features,
     )
 
+    # 5''+. #726: a building whose prefab's box stands on a built road gives
+    # way to it, before the road bed (which keeps off a building's ground)
+    # and the pads (which keep off the road).
+    on_road_stats = _skip_buildings_on_roads_step(
+        building_features, road_features if bed_roads else None, transformer, metadata, job,
+    )
+
     # 5'+. #646: the shore of every lake and flat river area holds its
     # water: a bank where the ground at the ring lies below the level (an
     # outlet over a fall, a channel cut through the shore). After the dams,
@@ -3760,6 +3799,9 @@ def generate_heightmap(
         # #622: the counts of the buildings skipped for standing in water;
         # None when the test did not run.
         "_buildings_in_water": in_water_stats,
+        # #726: the counts of the buildings skipped for standing on a built
+        # road; None when the test did not run.
+        "_buildings_on_roads": on_road_stats,
         # #569: the level of each river area carved flat (NaN elsewhere), for
         # its Lake Generator; None when there is none.
         "_river_area_level": flat_area_level,
