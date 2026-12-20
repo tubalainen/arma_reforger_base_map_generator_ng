@@ -422,6 +422,39 @@ class TestRoadsFollowTerrain:
             f"spline would cut through the terrain"
         )
 
+    def test_a_long_road_keeps_its_tolerances_and_is_chunked(self, monkeypatch):
+        """#689: a road whose simplified line is over MAX_SPLINE_POINTS is not
+        simplified again on loosened tolerances (2x .. 32x, for the whole
+        road: a 2.6 km path hung 0.45 m over a stream on SE_59N_15E). It keeps
+        every point the set tolerances keep and is chunked into splines of at
+        most MAX_SPLINE_POINTS that share their boundary vertex."""
+        import math
+
+        import services.enfusion_project_generator as epg
+        from config.enfusion import MAX_SPLINE_POINTS
+
+        class Ripples(_HillTransformer):
+            def transform_points(self, points, elevation_array=None):
+                out = super().transform_points(points, elevation_array)
+                for q in out:
+                    q["y"] = round(2.0 * math.sin(q["x"] / 15.0), 3)
+                return out
+
+        road = self._straight_road_over_hill(n=3000)
+        gen = self._hill_generator(road)
+        gen.transformer = Ripples()
+        local = gen.transformer.transform_points(road["spline_points"])
+        strict = epg.EnfusionProjectGenerator._simplify_road_polyline(local, max_pts=len(local))
+        assert len(strict) > MAX_SPLINE_POINTS          # the case: over the cap at the set tolerances
+        out = gen._generate_roads_layer()
+        parts = out.count("SplineShapeEntity ")
+        points = out.count("ShapePoint sp_")
+        assert parts > 1
+        # Every kept point is written; the parts share their boundary vertex.
+        assert points >= len(strict) + parts - 1
+        for block in out.split("SplineShapeEntity ")[1:]:
+            assert block.count("ShapePoint sp_") <= MAX_SPLINE_POINTS
+
     def test_simplified_spline_stays_within_vertical_tolerance(self):
         """Every dropped point must leave the spline within tolerance of the
         real ground height."""
