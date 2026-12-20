@@ -1992,7 +1992,6 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             # #662: near a junction the heights are read every 2 m, so the
             # simplifier below sees the other road's level bed and keeps the
             # points that hold this road on it.
-            own_points = local_points
             if not road.get("is_bridge"):
                 sampled = self._sample_near_junctions(points, local_points, junctions)
                 self.road_points_sampled_at_junctions += len(sampled) - len(local_points)
@@ -2012,29 +2011,20 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                 ]
 
             in_bounds = _inside(local_points)
-            unsampled = in_bounds if local_points is own_points else _inside(own_points)
 
             if len(in_bounds) < 2:
                 clipped += 1
                 continue
 
             # Simplify on horizontal *and* vertical error so the spline keeps
-            # the control points that hold it on the ground (#161), then chunk
-            # anything still over the Workbench-safe cap into splines that
-            # share their boundary vertex.
-            simplified = self._simplify_road_polyline(
-                in_bounds, max_pts=MAX_SPLINE_POINTS
-            )
-            if len(in_bounds) > len(unsampled) and self._over_the_cap(in_bounds, simplified):
-                # #662: the heights read near junctions took the road over
-                # the cap, where the simplifier loosens both tolerances for
-                # the whole road (a 2.6 km path lay 0.65 m under its ground
-                # far from any junction). Such a road is simplified from its
-                # own points, as it was.
-                self.road_points_sampled_at_junctions -= len(in_bounds) - len(unsampled)
-                simplified = self._simplify_road_polyline(
-                    unsampled, max_pts=MAX_SPLINE_POINTS
-                )
+            # the control points that hold it on the ground (#161), at the set
+            # tolerances whatever the road's length: anything still over the
+            # Workbench-safe cap is chunked below into splines that share
+            # their boundary vertex. #689: loosening the tolerances for the
+            # whole road once it was over the cap (2x .. 32x) let a 2.6 km
+            # path on SE_59N_15E hang 0.45 m over a stream it crosses and lie
+            # 0.65 m under its ground elsewhere, far from any junction.
+            simplified = self._simplify_road_polyline(in_bounds, max_pts=len(in_bounds))
             if self.path_fords and road.get("highway_type") in _FORD_HIGHWAYS:
                 # #668: after the simplifier, so every point through a ford
                 # stays: a ramp down a bank is 4 m long.
@@ -6946,14 +6936,6 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         return result
 
     # --- #662: heights near a junction ---------------------------------------
-
-    @classmethod
-    def _over_the_cap(cls, pts: list[dict], simplified: list[dict]) -> bool:
-        """Whether ``simplified`` is ``pts`` simplified on loosened
-        tolerances: at the set ones it has more than ``MAX_SPLINE_POINTS``."""
-        if len(simplified) > MAX_SPLINE_POINTS:
-            return True
-        return len(cls._simplify_road_polyline(pts, max_pts=len(pts))) > MAX_SPLINE_POINTS
 
     @staticmethod
     def _junction_key(point: dict) -> tuple[float, float]:

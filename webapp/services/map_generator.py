@@ -17,6 +17,7 @@ The orchestrator (run_generation) coordinates them and tracks progress.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import math
@@ -469,7 +470,7 @@ class MapGenerationJob:
         # if it ends completed or failed instead): hands the rate-limit slot
         # back. Set by request_cancel.
         self.on_cancelled: Optional[Callable[[], None]] = None
-        self.progress = 0
+        self._progress = 0
         # Phase timing. Assigning to `current_step` closes the previous phase
         # and opens a new one, so every step boundary in run_generation is
         # measured without the orchestrator having to say so.
@@ -506,6 +507,22 @@ class MapGenerationJob:
         # #570: bridges on OSM ways the road query does not build, set by
         # osm_service.note_unlisted_bridges; None until a road query lands.
         self.unlisted_bridges: Optional[dict] = None
+
+    @property
+    def progress(self) -> int:
+        return self._progress
+
+    @progress.setter
+    def progress(self, value: int) -> None:
+        # #653: the long steps move the bar between their own phases (the
+        # heightmap's resampling, road bed, water levelling; the masks'
+        # rasterizing, soft edges, normalizing; the export), so every move
+        # is a place to stop too, also inside a step run in a worker thread:
+        # the JobCancelled ends that thread's call, and the pipeline unwinds
+        # from its await. A stop request runs on the event loop, so it cannot
+        # land between the pipeline's last check and its "completed".
+        self.raise_if_cancelled()
+        self._progress = value
 
     @property
     def current_step(self) -> str:
@@ -623,15 +640,53 @@ def create_job(
     return job
 
 
+# #653: how often a download waiting on the network looks for a stop.
+STOP_POLL_SECONDS = 0.5
+
+
+async def until_stopped(job: "MapGenerationJob", aw):
+    """
+    Await ``aw``, but give up on it within STOP_POLL_SECONDS of a stop (#653).
+
+    For the downloads (elevation, features, satellite): their time goes in
+    requests in flight, which no checkpoint between requests can cut short.
+    On a stop the download is cancelled at its current ``await``, the way the
+    job timeout cancels it, and JobCancelled is raised here. A worker thread
+    the download was awaiting runs on to its end; what it writes after the
+    stopped job's files are gone is removed by the periodic output sweep,
+    the same as after a timeout. A JobCancelled raised inside ``aw`` itself
+    comes through as it is.
+    """
+    task = asyncio.ensure_future(aw)
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=STOP_POLL_SECONDS)
+            if done:
+                return task.result()
+            if job.cancel_requested and job.status in ("pending", "running"):
+                task.cancel()
+                try:
+                    await task
+                except BaseException:  # noqa: BLE001 - it is being abandoned
+                    pass
+                raise JobCancelled()
+    finally:
+        # Cancelled from outside (the job timeout): take the download along.
+        if not task.done():
+            task.cancel()
+
+
 def request_cancel(
     job: MapGenerationJob, on_cancelled: Optional[Callable[[], None]] = None,
 ) -> bool:
     """
     Ask a pending or running job to stop (#645).
 
-    Only sets a flag: the pipeline stops at its next step boundary, and
-    ``run_generation`` then removes the job's files. A step running in a
-    worker thread is left to finish; nothing is killed.
+    Only sets a flag. The pipeline stops at its next checkpoint: a step
+    boundary, a move of the progress bar (also inside a step running in a
+    worker thread), or, in a download, within STOP_POLL_SECONDS
+    (``until_stopped``, #653). ``run_generation`` then removes the job's
+    files. Nothing is killed.
 
     ``on_cancelled`` is called once when the job has reached "cancelled",
     and not at all if it ends completed or failed first. It is kept only
@@ -645,7 +700,7 @@ def request_cancel(
             return False
         job.cancel_requested = True
         job.on_cancelled = on_cancelled
-    job.add_log("Stop requested — stopping after the current step...", "warning")
+    job.add_log("Stop requested — stopping...", "warning")
     logger.info(f"Stop requested for job {job.job_id[:8]}...")
     return True
 
@@ -1487,6 +1542,11 @@ async def _fetch_features_sweden(
         osm_task,
         return_exceptions=True,
     )
+    # #653: a stop raised in one branch comes back here as a result, which
+    # the fallbacks below would take for a failed source.
+    for _branch in (lm_water, lm_land_cover, lm_buildings, osm_features):
+        if isinstance(_branch, JobCancelled):
+            raise _branch
 
     if isinstance(osm_features, Exception):
         logger.error(f"OSM roads/buildings fetch failed: {osm_features}")
@@ -1991,8 +2051,12 @@ def step_generate_surface_masks(
     dam_crest=None,
     dam_reshaped=None,
     road_bridges=None,
+    golf_photo_path: Optional[Path] = None,
 ) -> dict:
     """Step 5: Generate surface masks using the elevation array from step 4.
+
+    ``golf_photo_path`` (#671): the warped orthophoto, when it is one the
+    golf courses can be read from; ``None`` keeps them even lawn.
 
     ``road_bridges`` (#631, the heightmap step's ``_road_bridges``): the
     bridge decks. The ground close under one is painted as bare gravel, and
@@ -2089,6 +2153,7 @@ def step_generate_surface_masks(
         dam_crest=dam_crest,
         dam_reshaped=dam_reshaped,
         deck_bare_mask=deck_bare_mask,
+        golf_photo_path=golf_photo_path,
         deck_way_ids=deck_way_ids,
     )
 
@@ -2655,6 +2720,8 @@ def build_metadata(
             "crop_stage": surface_result.get("crop_stage"),
             # #630: colour_overlay.png, the golf courses' colours, or None.
             "colour_overlay": surface_result.get("colour_overlay"),
+            # #671: the golf ground read from the orthophoto, or why not.
+            "golf_photo": surface_result.get("golf_photo"),
         },
         "roads": {
             "total_segments": road_result.get("stats", {}).get("total", 0),
@@ -2807,6 +2874,7 @@ def _write_zip_archive(
     zip_file: Path,
     sanitized_name: str,
     job_id: str,
+    job: Optional["MapGenerationJob"] = None,
 ) -> int:
     """
     Pack *output_dir* into *zip_file* under a ``{sanitized_name}/`` top-level
@@ -2817,6 +2885,9 @@ def _write_zip_archive(
     pipeline and it sits immediately before completion, so running it inline
     stalled ``/status`` exactly when the Activity Log had the most to say
     (#175). Callers must await it via ``asyncio.to_thread``.
+
+    ``job``, when given, is asked before every file whether it was stopped
+    (#653); the half-written archive is removed with the job's files.
     """
     files_to_zip = [p for p in output_dir.rglob("*") if p.is_file()]
     raw_bytes = sum(p.stat().st_size for p in files_to_zip)
@@ -2827,6 +2898,8 @@ def _write_zip_archive(
     )
     with zipfile.ZipFile(str(zip_file), "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for done, fpath in enumerate(files_to_zip, start=1):
+            if job is not None:
+                job.raise_if_cancelled()
             arcname = sanitized_name + "/" + str(fpath.relative_to(output_dir))
             size = fpath.stat().st_size
             # Deflating a PNG re-compresses data that is already deflated:
@@ -3004,6 +3077,7 @@ async def _run_pipeline(job: MapGenerationJob):
     # every logger.* call from app modules into job.logs. The token is reset
     # in the outer finally block.
     job_token = current_job_var.set(job)
+    memory_hold = contextlib.AsyncExitStack()
 
     try:
         job.status = "running"
@@ -3087,6 +3161,18 @@ async def _run_pipeline(job: MapGenerationJob):
             f"(heightmap {target_size_x}×{target_size_z} px)"
         )
 
+        # #687: reserve this job's estimated peak memory before any big raster
+        # is allocated. Over the container's limit the kernel kills the whole
+        # server and every running job with it; a map that can never fit fails
+        # here instead, and one that does not fit beside the others waits.
+        # The reservation is released in the finally below.
+        from services.memory_budget import get_budget
+
+        await memory_hold.enter_async_context(
+            get_budget().reserve(target_size_x, target_size_z, job=job)
+        )
+        job.current_step = f"Downloading elevation data ({primary_country})..."
+
         # Pass the heightmap size to the elevation fetcher so it can limit
         # the output resolution.  Fetching at the native sensor resolution
         # (1 m → 15 000 px per axis for a 15 km area) then down-sampling to
@@ -3110,10 +3196,10 @@ async def _run_pipeline(job: MapGenerationJob):
             (en - es) / max(bbox["north"] - bbox["south"], 1e-12),
         )
         max_vertex = max(target_size_x, target_size_z)
-        elevation_result = await step_fetch_elevation(
+        elevation_result = await until_stopped(job, step_fetch_elevation(
             elevation_bbox, primary_country, job,
             max_pixels=math.ceil(max_vertex * 2 * span_ratio),
-        )
+        ))
 
         job.progress = 25
         job.steps_completed.append({
@@ -3136,9 +3222,9 @@ async def _run_pipeline(job: MapGenerationJob):
         logger.info(f"[{job.job_id}] Step 3: Geographic feature extraction")
         job.add_log("Fetching map features (roads, water, forests, buildings)...")
 
-        osm_data = await step_fetch_features(
+        osm_data = await until_stopped(job, step_fetch_features(
             bbox, primary_country, output_dir, job=job
-        )
+        ))
 
         if osm_data is None:
             raise RuntimeError(
@@ -3146,12 +3232,12 @@ async def _run_pipeline(job: MapGenerationJob):
                 "providers failed; aborting map generation."
             )
         if power_lines_requested(job.options):
-            await step_fetch_national_power(
-                osm_data, bbox, country_info.get("countries") or [primary_country], output_dir, job)
+            await until_stopped(job, step_fetch_national_power(
+                osm_data, bbox, country_info.get("countries") or [primary_country], output_dir, job))
         # #635: Lantmäteriet's paths and tractor roads where OSM has none,
         # before anything reads the roads.
-        lm_trails_meta = await step_merge_lm_trails(
-            osm_data, bbox, country_info.get("countries") or [primary_country], output_dir, job)
+        lm_trails_meta = await until_stopped(job, step_merge_lm_trails(
+            osm_data, bbox, country_info.get("countries") or [primary_country], output_dir, job))
         # #390: paved runways and taxiways join the roads before anything
         # reads them (the bed, the masks, the splines).
         from services.aeroways import merge_aeroways_into_roads
@@ -3282,10 +3368,12 @@ async def _run_pipeline(job: MapGenerationJob):
             from services.global_dem.cop30_aws import fetch_elevation_cop30_aws
             from services.elevation_service import fetch_elevation_opentopography
 
-            fallback_data = await fetch_elevation_cop30_aws(elevation_bbox, job=job)
+            fallback_data = await until_stopped(
+                job, fetch_elevation_cop30_aws(elevation_bbox, job=job))
             fallback_source_label = "AWS Open Data"
             if not fallback_data:
-                fallback_data = await fetch_elevation_opentopography(elevation_bbox, "COP30")
+                fallback_data = await until_stopped(
+                    job, fetch_elevation_opentopography(elevation_bbox, "COP30"))
                 fallback_source_label = "OpenTopography"
             if not fallback_data:
                 raise RuntimeError(
@@ -3361,68 +3449,8 @@ async def _run_pipeline(job: MapGenerationJob):
                 f"rivers and canals ({river_plan_stats['wet_km']:.1f} km)"
             )
 
-        # Step 5: Generate surface masks (60% -> 75%)
-        # Reuses the elevation array from step 4 — no DEM re-parsing needed.
-        job.current_step = "Generating surface masks..."
-        job.progress = 60
-        logger.info(f"[{job.job_id}] Step 5: Surface mask generation")
-        job.add_log(
-            "Generating surface masks (grass, forest, pine, asphalt, gravel, crop, row crop, dirt, "
-            "rock, sand, water edge, wetland, heath, fell, meadow)..."
-        )
-
-        # Heightmap is at vertex resolution (N+1); surface weight masks must be
-        # at face resolution (N). At vertex resolution, Workbench's NVTT bake
-        # crashes in nvtt::CubeSurface::toGamma on the first manual paint
-        # stroke after import. (Issue #100)
-        hm_dims_str = heightmap_result["dimensions"]
-        hm_w, hm_h = (int(p) for p in hm_dims_str.split("x"))
-        mask_dims = (hm_w - 1, hm_h - 1)
-
-        # `road_osm_data` (classified before step 4) feeds the masks here and
-        # the splines in step 8, so a road's paint and its spline agree (#265).
-        surface_result = await asyncio.to_thread(
-            step_generate_surface_masks,
-            elevation_array=heightmap_result["_elevation_array"],
-            osm_data=road_osm_data,
-            bbox=bbox,
-            target_resolution=target_resolution,
-            output_dir=output_dir,
-            primary_country=primary_country,
-            heightmap_dimensions=mask_dims,
-            job=job,
-            transformer=transformer,
-            sea_mask=heightmap_result.get("_sea_mask"),
-            road_bed_reshaped=heightmap_result.get("_road_bed_reshaped"),
-            field_ditch_mask=heightmap_result.get("_field_ditch_mask"),
-            building_features=building_features,
-            river_stretches=river_stretches,
-            dam_crest=heightmap_result.get("_dam_crest"),
-            dam_reshaped=heightmap_result.get("_dam_reshaped"),
-            road_bridges=heightmap_result.get("_road_bridges"),
-        )
-
-        job.progress = 75
-        # Name the masks that were written, not every surface the generator
-        # computed: "Created 1 surface masks: grass, forest_floor, ..." was
-        # one more list disagreeing with the files (#267).
-        written_surfaces = surface_result.get("surfaces_present", surface_result["surfaces"])
-        note_block_saturation(job, surface_result)
-        job.steps_completed.append({
-            "step": "surface_masks",
-            "mask_count": surface_result["mask_count"],
-            "surfaces": written_surfaces,
-        })
-        logger.info(
-            f"[{job.job_id}] Surface masks: {surface_result['mask_count']} masks "
-            f"({', '.join(written_surfaces)})"
-        )
-        job.add_log(
-            f"Created {surface_result['mask_count']} surface masks: {', '.join(written_surfaces)}",
-            "success"
-        )
-
-        # Step 6: Coordinate transformer + satellite imagery (75% -> 77%)
+        # Step 6: Coordinate transformer + satellite imagery (60% -> 62%)
+        # #671: before the surface masks, which read golf courses from it.
         # The transformer is needed BEFORE the satellite fetch so we can compute
         # the WGS84 envelope of the projected terrain rectangle and fetch a region
         # that fully covers it. Without this, the WGS84-axis-aligned fetch bbox
@@ -3483,23 +3511,23 @@ async def _run_pipeline(job: MapGenerationJob):
                 )
 
         job.current_step = "Downloading satellite imagery..."
-        job.progress = 75
+        job.progress = 60
         logger.info(f"[{job.job_id}] Step 6: Satellite imagery")
         if primary_country == "SE":
             job.add_log("Downloading satellite imagery (trying Lantmäteriet historical orthophotos, then Sentinel-2)...")
         else:
             job.add_log("Downloading satellite imagery from Sentinel-2 Cloudless...")
 
-        satellite_result = await step_fetch_satellite_imagery(
+        satellite_result = await until_stopped(job, step_fetch_satellite_imagery(
             bbox=sat_fetch_bbox,
             target_size_x=sat_fetch_w,
             target_size_z=sat_fetch_h,
             output_dir=output_dir,
             country_codes=country_info.get("countries", []),
             job=job,
-        )
+        ))
 
-        job.progress = 77
+        job.progress = 62
         sat_source = satellite_result.get("source", "Sentinel-2 Cloudless")
         if satellite_result["success"]:
             job.steps_completed.append({
@@ -3517,10 +3545,10 @@ async def _run_pipeline(job: MapGenerationJob):
             logger.warning(f"[{job.job_id}] Satellite imagery download failed, continuing without it")
             job.add_log("Satellite imagery download failed (continuing without it)", "warning")
 
-        # Step 7: Coordinate transformation logging (77% -> 78%)
+        # Step 7: Coordinate transformation logging
         # (Transformer was created above, before the satellite fetch.)
         job.current_step = "Setting up coordinate transformation..."
-        job.progress = 77
+        job.progress = 62
         logger.info(f"[{job.job_id}] Step 7: Coordinate transformation")
 
         coord_verification = transformer.get_verification_data()
@@ -3540,6 +3568,7 @@ async def _run_pipeline(job: MapGenerationJob):
         # a projected CRS (e.g. EPSG:3006 for Sweden). At high latitudes the EPSG:3006 grid
         # is rotated relative to WGS84, causing up to ~90 m of displacement across a 5 km
         # terrain. Reprojecting the satellite to the same CRS fixes this.
+        reproject_ok = False
         if (
             satellite_result.get("success")
             and transformer._use_pyproj
@@ -3591,6 +3620,92 @@ async def _run_pipeline(job: MapGenerationJob):
                     logger.warning(
                         "Could not read final satellite dimensions: %s", exc
                     )
+
+        # #671: the orthophoto, warped onto the terrain rectangle, from which
+        # the masks read what OSM leaves open of a golf course. Only a real
+        # orthophoto fine enough to see a green, on the masks' rectangle.
+        golf_photo_path = None
+        try:
+            from services.golf_ortho import photo_is_usable
+            satellite_path = output_dir / "satellite_map.png"
+            sat_w = None
+            dims = str(satellite_result.get("dimensions") or "")
+            if "x" in dims:
+                sat_w = int(dims.split("x")[0])
+            usable, why = photo_is_usable(
+                sat_source if satellite_result.get("success") else None,
+                (terrain_size_m[0] / sat_w) if sat_w and terrain_size_m else None,
+            )
+            if usable and transformer._use_pyproj and not reproject_ok:
+                usable, why = False, "the photo is not on the terrain grid"
+            if usable and satellite_path.exists():
+                golf_photo_path = satellite_path
+            else:
+                logger.info(f"[{job.job_id}] Golf courses not read from the photo: {why}")
+        except Exception:  # noqa: BLE001 - the even lawn is the fallback
+            logger.warning("Could not judge the photo for the golf courses", exc_info=True)
+
+        # Step 5: Generate surface masks (62% -> 75%)
+        # Reuses the elevation array from step 4 — no DEM re-parsing needed.
+        job.current_step = "Generating surface masks..."
+        job.progress = 62
+        logger.info(f"[{job.job_id}] Step 5: Surface mask generation")
+        job.add_log(
+            "Generating surface masks (grass, forest, pine, asphalt, gravel, crop, row crop, dirt, "
+            "rock, sand, water edge, wetland, heath, fell, meadow)..."
+        )
+
+        # Heightmap is at vertex resolution (N+1); surface weight masks must be
+        # at face resolution (N). At vertex resolution, Workbench's NVTT bake
+        # crashes in nvtt::CubeSurface::toGamma on the first manual paint
+        # stroke after import. (Issue #100)
+        hm_dims_str = heightmap_result["dimensions"]
+        hm_w, hm_h = (int(p) for p in hm_dims_str.split("x"))
+        mask_dims = (hm_w - 1, hm_h - 1)
+
+        # `road_osm_data` (classified before step 4) feeds the masks here and
+        # the splines in step 8, so a road's paint and its spline agree (#265).
+        surface_result = await asyncio.to_thread(
+            step_generate_surface_masks,
+            elevation_array=heightmap_result["_elevation_array"],
+            osm_data=road_osm_data,
+            bbox=bbox,
+            target_resolution=target_resolution,
+            output_dir=output_dir,
+            primary_country=primary_country,
+            heightmap_dimensions=mask_dims,
+            job=job,
+            transformer=transformer,
+            sea_mask=heightmap_result.get("_sea_mask"),
+            road_bed_reshaped=heightmap_result.get("_road_bed_reshaped"),
+            field_ditch_mask=heightmap_result.get("_field_ditch_mask"),
+            building_features=building_features,
+            river_stretches=river_stretches,
+            dam_crest=heightmap_result.get("_dam_crest"),
+            dam_reshaped=heightmap_result.get("_dam_reshaped"),
+            road_bridges=heightmap_result.get("_road_bridges"),
+            golf_photo_path=golf_photo_path,
+        )
+
+        job.progress = 75
+        # Name the masks that were written, not every surface the generator
+        # computed: "Created 1 surface masks: grass, forest_floor, ..." was
+        # one more list disagreeing with the files (#267).
+        written_surfaces = surface_result.get("surfaces_present", surface_result["surfaces"])
+        note_block_saturation(job, surface_result)
+        job.steps_completed.append({
+            "step": "surface_masks",
+            "mask_count": surface_result["mask_count"],
+            "surfaces": written_surfaces,
+        })
+        logger.info(
+            f"[{job.job_id}] Surface masks: {surface_result['mask_count']} masks "
+            f"({', '.join(written_surfaces)})"
+        )
+        job.add_log(
+            f"Created {surface_result['mask_count']} surface masks: {', '.join(written_surfaces)}",
+            "success"
+        )
 
         # Step 8: Process roads (78% -> 82%)
         job.current_step = "Processing road network..."
@@ -4174,7 +4289,7 @@ async def _run_pipeline(job: MapGenerationJob):
         # can copy that named folder straight into their addons directory,
         # matching the SETUP_GUIDE "Copy the {map_name}/ folder" instruction.
         raw_bytes = await asyncio.to_thread(
-            _write_zip_archive, output_dir, zip_file, sanitized_name, job.job_id
+            _write_zip_archive, output_dir, zip_file, sanitized_name, job.job_id, job,
         )
 
         packed = zip_file.stat().st_size
@@ -4233,4 +4348,5 @@ async def _run_pipeline(job: MapGenerationJob):
         job.close_timing()
         job.errors.append(str(e))
     finally:
+        await memory_hold.aclose()
         current_job_var.reset(job_token)
