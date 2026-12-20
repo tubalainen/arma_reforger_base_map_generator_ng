@@ -2810,13 +2810,30 @@ def _skip_wet_buildings_step(
     return stats
 
 
+# #722: how far out from a kept road the pads read their true distance to it
+# (beyond, the distance to the nearest kept vertex is close enough: the bank
+# it allows is two metres there and more).
+_PAD_ROAD_REACH_CELLS = 4
+
+
 def _built_roads_mask(road_features, shape, bbox, cell_size_m: float):
-    """The roads a building pad never rewrites (#712, owner 2026-12-20):
+    """``_built_roads_reach``'s mask alone."""
+    return _built_roads_reach(road_features, shape, bbox, cell_size_m)[0]
+
+
+def _built_roads_reach(road_features, shape, bbox, cell_size_m: float, reach_m: float = 0.0):
+    """``(mask, distance)``. The mask: the roads a building pad never rewrites (#712, owner 2026-12-20):
     every way built as a road on the ground (not a bridge or a tunnel),
     tracks, service ways, driveways and paths too, over its whole built
     width and ``BUILDING_PAD_ROAD_MARGIN_M`` more each side, so no edge of
     the road meets a pad's wall (a 4.5 m service way on a band of +-2 m
-    sat 1-2.5 m below the plot beside it)."""
+    sat 1-2.5 m below the plot beside it). ``None`` with no such road.
+
+    The distance (#722), with ``reach_m``: per vertex, metres from that
+    strip (0 on it), measured from the true lines, out to ``reach_m``
+    beyond it; ``inf`` further out. ``None`` without ``reach_m``. The pads'
+    withdrawal and bank read it (``building_pads.level_building_pads``'s
+    ``road_distance``)."""
     from config.buildings import BUILDING_PAD_ROAD_DEFAULT_WIDTH_M, BUILDING_PAD_ROAD_MARGIN_M
 
     features = (road_features or {}).get("features") or []
@@ -2846,7 +2863,7 @@ def _built_roads_mask(road_features, shape, bbox, cell_size_m: float):
 
     west, south, east, north = bbox
     if east <= west or north <= south:
-        return None
+        return None, None
     height, width = shape
     sx = (width - 1) / (east - west)
     sz = (height - 1) / (north - south)
@@ -2897,6 +2914,8 @@ def _built_roads_mask(road_features, shape, bbox, cell_size_m: float):
     from scipy.spatial import cKDTree
 
     mask = np.zeros(shape, dtype=bool)
+    # Half precision: within a few cm out to 8 m, at 2 bytes a vertex.
+    gap = np.full(shape, np.inf, dtype=np.float16) if reach_m > 0.0 else None
     for radius, members in groups.items():
         line = draw(members)
         if not line.any():
@@ -2905,17 +2924,24 @@ def _built_roads_mask(road_features, shape, bbox, cell_size_m: float):
         # vertex west and north of the way (#722: a road's east edge was
         # left to a pad, 0.87 m above it). The drawn line only finds the
         # vertices near the way; each is kept by its true distance.
-        near = ndimage.distance_transform_edt(~line) * cell_size_m <= radius + 2.0 * cell_size_m
+        bound = radius + max(reach_m, 0.0)
+        near = ndimage.distance_transform_edt(~line) * cell_size_m <= bound + 2.0 * cell_size_m
         rr, cc = np.nonzero(near)
+        del near, line
         points = stations(members)
         if not rr.size or not len(points):
             continue
         dist, _ = cKDTree(points).query(
-            np.column_stack([cc, rr]) * cell_size_m, distance_upper_bound=radius + 1e-6, workers=-1,
+            np.column_stack([cc, rr]) * cell_size_m, distance_upper_bound=bound + 1e-6, workers=-1,
         )
         hit = np.isfinite(dist)
-        mask[rr[hit], cc[hit]] = True
-    return mask if mask.any() else None
+        rr, cc, dist = rr[hit], cc[hit], dist[hit]
+        mask[rr[dist <= radius + 1e-6], cc[dist <= radius + 1e-6]] = True
+        if gap is not None:
+            np.minimum.at(gap, (rr, cc), np.maximum(dist - radius, 0.0).astype(np.float16))
+    if not mask.any():
+        return None, None
+    return mask, gap
 
 
 def _seat_buildings_step(
@@ -2952,12 +2978,15 @@ def _seat_buildings_step(
             # street). Not `road_mask`: that is the corridor the road step
             # smoothed, 10 m wide for every way down to a footpath, 30 % of a
             # town. Each way over its built width and half a metre more.
-            streets = None
+            streets = gap = None
             if road_mask is not None and road_mask.any():
                 pad_bbox = terrain_raster_bounds(metadata, transformer)
                 if pad_bbox:
-                    streets = _built_roads_mask(
+                    # #722: and how far each vertex near one is from it, for
+                    # the pads' withdrawal and bank.
+                    streets, gap = _built_roads_reach(
                         road_features, elevation.shape, pad_bbox, cell_size_m,
+                        reach_m=_PAD_ROAD_REACH_CELLS * cell_size_m,
                     )
             # And the bed a street was just given (#317), which reaches as
             # far as the street that will be built: a pad cut into it would
@@ -2970,6 +2999,7 @@ def _seat_buildings_step(
             seated, pad_stats = seat_buildings(
                 elevation, trial, transformer, cell_size_m,
                 protect_mask=banks, road_mask=streets, baseline=before_bed,
+                road_distance=gap,
             )
         except Exception:  # noqa: BLE001 - a failed step must not fail the job
             logger.warning("Levelling the ground under buildings failed", exc_info=True)
