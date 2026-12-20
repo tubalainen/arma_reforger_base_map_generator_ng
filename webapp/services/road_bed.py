@@ -258,7 +258,7 @@ class _Piece:
 
     __slots__ = (
         "feature", "level", "width", "street", "ditch", "s", "x", "z", "natural",
-        "weight", "profile", "valid", "vertex_s", "rail", "abutment",
+        "weight", "profile", "valid", "vertex_s", "rail", "abutment", "beside",
     )
 
 
@@ -459,7 +459,7 @@ def _smooth_profiles(sampled) -> list[np.ndarray]:
 
 def _pieces(
     road_features, transformer, elevation, keep, cell_size_m, counts=None, lay=None,
-    on_ground=None,
+    on_ground=None, water=None,
 ) -> list[_Piece]:
     """The roads that get a bed, sampled every half cell along their centre
     lines, each with the natural ground under it. ``counts["structures"]``
@@ -468,7 +468,11 @@ def _pieces(
     ``lay`` (``build_road_bed``): where it opens water ``keep`` holds off (a
     stream crossing, #336), the stations the ground beside the water cannot
     give a height are bridged, straight from the last good station on one
-    side to the first on the other.
+    side to the first on the other. #711: only a stretch of the piece that
+    crosses the water there (a station on ``water``): the strip a narrow
+    way's crossing opens (``stream_crossings``) runs on to the road it
+    leaves, and that road, running along the stream, was bridged there from
+    stations 20 m away, humped where each crossing way met it.
 
     ``on_ground`` (#668): tells of a way's properties whether a way tagged as
     a bridge is built on the ground all the same (``path_fords``); it then
@@ -545,6 +549,50 @@ def _pieces(
                 np.rint((rows - 1) - piece.z / depth_m * (rows - 1)).astype(np.intp), 0, rows - 1,
             )
             piece.weight *= keep[row, col]
+        piece.beside = None
+        if water is not None and keep is not None and not rail and inside.any():
+            # #711: the stations that run along the water, not across it:
+            # its centre line is off the water here and further than the
+            # water's feather from where it crosses. They take their height
+            # from their own ground and get a bed on their own carriageway
+            # (``build_road_bed``); only the ground beyond it keeps off.
+            wet = inside & water[row, col]
+            reach = ROAD_BED_WATER_FEATHER_M + 2.0 * cell_size_m
+            # The line carried on past each end: a road that stops short of
+            # the water (a bridge's approach, a way split where it crosses)
+            # is heading across it, not along.
+            wet_s = [piece.s[wet]]
+            for end, toward in ((0, -1.0), (-1, 1.0)):
+                other = 1 if end == 0 else -2
+                dx, dz = piece.x[end] - piece.x[other], piece.z[end] - piece.z[other]
+                norm = math.hypot(dx, dz)
+                if norm <= 0.0:
+                    continue
+                ahead = np.arange(step, reach + step, step)
+                ex = piece.x[end] + dx / norm * ahead
+                ez = piece.z[end] + dz / norm * ahead
+                ok = (ex >= 0.0) & (ex <= width_m) & (ez >= 0.0) & (ez <= depth_m)
+                if not ok.any():
+                    continue
+                ec = np.rint(ex[ok] / width_m * (cols - 1)).astype(np.intp)
+                er = np.rint((rows - 1) - ez[ok] / depth_m * (rows - 1)).astype(np.intp)
+                hit = water[er, ec]
+                if hit.any():
+                    wet_s.append(piece.s[end] + toward * ahead[ok][hit])
+            wet_s = np.sort(np.concatenate(wet_s))
+            if wet_s.size:
+                at = np.clip(np.searchsorted(wet_s, piece.s), 1, len(wet_s)) - 1
+                gap = np.minimum(
+                    np.abs(piece.s - wet_s[at]),
+                    np.abs(piece.s - wet_s[np.minimum(at + 1, len(wet_s) - 1)]),
+                )
+                beside = inside & (gap > reach)
+            else:
+                beside = inside.copy()
+            beside &= keep[row, col] < 1.0
+            if beside.any():
+                piece.beside = beside
+                piece.weight = np.where(beside, 1.0, piece.weight)
         # #668: a path wholly beside the water (a short way over a stream)
         # is kept: its ford is laid through the water all the same.
         beside_water = on_ground is not None and not rail and _is_ford_way(props) and inside.any()
@@ -553,6 +601,8 @@ def _pieces(
         opened = None
         if lay is not None and lay is not keep:
             opened = inside & (lay[row, col] > keep[row, col])
+            if water is not None and opened.any():
+                opened = _crossing_runs(opened, inside & water[row, col])
         sampled.append((piece, inside, opened, max(sigma_m / step, 0.5)))
     supports = _smooth_profiles(sampled)
     for (piece, inside, opened, _), support in zip(sampled, supports):
@@ -577,6 +627,17 @@ def _pieces(
         if piece.valid.any():
             pieces.append(piece)
     return pieces
+
+
+def _crossing_runs(opened: np.ndarray, wet: np.ndarray) -> np.ndarray:
+    """``opened`` with only its runs of stations (contiguous) that hold a
+    ``wet`` station: the stretches where a piece crosses the water."""
+    keep = np.zeros_like(opened)
+    edges = np.flatnonzero(np.diff(np.concatenate([[0], opened.astype(np.int8), [0]])))
+    for start, stop in zip(edges[::2], edges[1::2]):
+        if wet[start:stop].any():
+            keep[start:stop] = True
+    return keep
 
 
 def _ease_in(s: np.ndarray, ats: list[float], deltas: list[float], blend: float) -> np.ndarray:
@@ -1735,7 +1796,9 @@ def build_road_bed(
         cell_size_m: metres per raster cell.
         protect_mask: cells that keep their height whatever runs over them
             (water). The bed stays ``ROAD_BED_WATER_FEATHER_M`` away from
-            them and fades in after that.
+            them and fades in after that; a road that runs along the water
+            (not across it) keeps its bed on its own carriageway and margin
+            all the same, off the water itself (#711).
         building_masks: ``building_pads.building_ground_masks``: the ground
             under the buildings, and that plus their aprons. A building keeps
             the ground it stands on. A driveway, a track or a path keeps off
@@ -1825,8 +1888,11 @@ def build_road_bed(
 
         def on_ground(props):
             return on_the_ground(props, bridges)
+    water = None if protect_mask is None else np.asarray(protect_mask) > 0
+    dry = None if keep is None else ~water
     pieces = _pieces(
         road_features, transformer, elevation, keep, cell_size_m, counts, lay, on_ground,
+        water=water,
     )
     if not pieces:
         return elevation, None
@@ -1917,8 +1983,10 @@ def build_road_bed(
         draw_px = 2 * (half_width_px(built, cell_size_m, margin + shoulder) + 1) + 1
         near = _draw(shape, lines, lambda f, w=draw_px: w)
         fording = ford_strip is not None and any(ford_piece[index_of[id(m)]] for m in members)
+        along = dry is not None and any(m.beside is not None for m in members)
         if lay is not None:
-            near &= ((lay > 0) | ford_strip) if fording else (lay > 0)
+            open_here = ((lay > 0) | ford_strip) if fording else (lay > 0)
+            near &= (open_here | dry) if along else open_here
         if not near.any():
             continue
         valid = [m.valid for m in members]
@@ -1937,6 +2005,11 @@ def build_road_bed(
         joined = np.concatenate([
             np.append(np.diff(np.flatnonzero(v)) == 1, False) for v in valid
         ])
+        # #711: the stations that run along the water (``_pieces``).
+        beside = np.concatenate([
+            (m.beside[v] if m.beside is not None else np.zeros(int(v.sum()), dtype=bool))
+            for m, v in zip(members, valid)
+        ]) if along else None
         for top in range(0, rows, _BAND_ROWS):
             band = slice(top, min(top + _BAND_ROWS, rows))
             rr, cc = np.nonzero(near[band])
@@ -1963,6 +2036,11 @@ def build_road_bed(
                 core[rr[dist <= flat_half], cc[dist <= flat_half]] = True
             if lay is not None:
                 held = lay[rr, cc]
+                if beside is not None:
+                    # #711: a road along the water has its bed on its own
+                    # carriageway and margin, never on the water itself.
+                    own = beside[station] & (dist <= flat_half) & dry[rr, cc]
+                    held = np.where(own, np.float32(1.0), held)
                 if fording:
                     # #668: a path's own bed through its ford, whole.
                     own_ford = ford_strip[rr, cc] & ford_piece[piece_at[station]] & (dist <= flat_half)
