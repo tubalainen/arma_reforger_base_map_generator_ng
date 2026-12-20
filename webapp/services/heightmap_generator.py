@@ -2248,11 +2248,17 @@ def _narrow_large_mouths_step(elevation, crossings, profiles, transformer, block
 
         _mark_degraded(job, "culvert_mouths_not_narrowed")
         return elevation
+    if stats.get("seated") or stats.get("no_line"):
+        logger.info(
+            f"Stream crossings: {stats.get('seated', 0)} moved onto their stream's line as "
+            f"carved, {stats.get('no_line', 0)} with no carved line beside them left"
+        )
     if stats["chains"]:
         logger.info(
             f"Large culverts: {stats['chains']} chain(s) end at the foot of the slope; the "
             f"bed narrows to {stats['mouths']} open mouth(s) ({stats['raised_cells']} "
-            f"vertices raised, at most {stats['max_raise_m']:.2f} m)"
+            f"vertices raised, at most {stats['max_raise_m']:.2f} m; "
+            f"{stats.get('no_own_line', 0)} mouth(s) with no line of their own)"
         )
     return out
 

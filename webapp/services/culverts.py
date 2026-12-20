@@ -212,12 +212,59 @@ STREAM_CULVERT_LARGE_MOUTH_WIDTH_M = 2.5
 # the channel was carved under over STREAM_CULVERT_LARGE_BANK_TAPER_M.
 STREAM_CULVERT_LARGE_BANK_M = 0.5
 STREAM_CULVERT_LARGE_BANK_TAPER_M = 4.0
+# #667: the narrowed bed's sides. From the rule's width the ground rises
+# this much a metre outwards, up to the bank's height, and falls as much a
+# metre inwards, down to the bed as it was carved. A bed kept at its full
+# depth right up to its edge put the waterline wherever the next vertex out
+# lay, up to 1.6 m outside the rule's width on the 2 m mesh and so outside
+# the water's edge (0.55 m in the air at the worst); with sloped sides every
+# vertex lies on one section, and the ground crosses the water's level near
+# the rule's width whichever way the stream runs over the mesh.
+STREAM_CULVERT_LARGE_SIDE_SLOPE = 0.5
+# The least water over the bed's middle. The terrain's cells are split on
+# their NW-SE diagonal, so across a stream running NE-SW the ground between
+# two vertices half a cell's diagonal either side of its middle is their
+# mean: a bed narrower than that diagonal plus this depth's reach up the
+# side slope is a dam there. On a 2 m mesh that is 3.4 m, and the bed at the
+# mouth is that wide where the rule's STREAM_CULVERT_LARGE_MOUTH_WIDTH_M is
+# less (``large_mouth_width_m``).
+STREAM_CULVERT_LARGE_MIN_DEPTH_M = 0.15
+# The bank beside the bed is still this high where the narrowing ends
+# (it was RIVER_SURFACE_BELOW_LEVEL_M, 0.15 m: lower than the ground the
+# side slope reaches at the water's edge, so the edge stood in the air).
+STREAM_CULVERT_LARGE_BANK_END_M = 0.3
+# #667: the water lies on the stream's own line, which the pipes lie on
+# (``seat_crossings_on_carved_lines``), this far out from the mouth; from
+# there it may move over to the middle between its banks at its usual rate
+# (river_water.plan_river_water).
+STREAM_CULVERT_LARGE_ON_AXIS_M = 2.0
 # The narrowed bed runs on this far past the water's end inside the mouth.
 _MOUTH_IN_M = 2.0
-# The bed is looked for this far to either side of the pipe's axis.
+# A carved line within this of a mouth is the stream's own.
+_OWN_LINE_M = 1.0
+# The stream's own line is looked for this far to either side of the pipe's
+# axis (the axis runs straight on where the crossing's record of the line
+# ends).
 _MOUTH_BED_SEARCH_M = 3.0
 # Ground this much deeper under the water than the carved bed is still bed.
 _MOUTH_BED_SLACK_M = 0.3
+
+
+def large_mouth_width_m(out_m, cell_m: float):
+    """How wide the stream's bed is ``out_m`` metres outside a large pipe's
+    open mouth (negative: inside it) on a mesh of ``cell_m`` cells:
+    ``STREAM_CULVERT_LARGE_MOUTH_WIDTH_M`` at the mouth and
+    ``RIVER_WIDTH_RAMP_SHARE`` wider for every metre away from it (#664),
+    and never narrower than the mesh can hold with water over its middle
+    (#667, ``STREAM_CULVERT_LARGE_MIN_DEPTH_M``). The bed is narrowed to it
+    (``narrow_large_mouths``) and the water written to it
+    (``river_water.plan_river_water``)."""
+    from config.rivers import RIVER_WIDTH_RAMP_SHARE
+
+    least = math.sqrt(2.0) * float(cell_m) + (
+        2.0 * STREAM_CULVERT_LARGE_MIN_DEPTH_M / STREAM_CULVERT_LARGE_SIDE_SLOPE)
+    rule = STREAM_CULVERT_LARGE_MOUTH_WIDTH_M + RIVER_WIDTH_RAMP_SHARE * np.maximum(out_m, 0.0)
+    return np.maximum(rule, least)
 
 
 def stream_chain_ends(crossing: dict) -> tuple[float, float, int, bool]:
@@ -361,7 +408,7 @@ def _bed_levels(heights, point_at, ends) -> np.ndarray:
     return out
 
 
-def _large_ends(crossing, heights, point_at, dir_at):
+def _large_ends(crossing, heights, point_at, dir_at, level_at=None):
     """``(ends, bed, is_open)`` of a chain of ``ROAD_CULVERT_LARGE_PREFAB``
     at ``crossing``: where it ends along the stream (against ``water_dir``
     negative), the bed in front of each end (the ground at a buried one),
@@ -376,6 +423,13 @@ def _large_ends(crossing, heights, point_at, dir_at):
     mouth lies at the foot itself. Where the bed runs level right up to the
     road the end lies at the road's edge. A buried end and one OSM puts
     under ground (``covered_m``) stay where they were.
+
+    #667: with ``level_at`` (the water's level at local x/z points, from the
+    carve's profiles) the rise is read against that level, not against the
+    bed's height in front of the old end. A stream that falls steeply (one
+    in ten at ``Culvert_SW_057``) rises that 0.3 m along its own bed, and
+    the mouth then lay 1.5 m outside the slope's foot, the pipe free on the
+    bank. The bed is then the lowest ground in front of the end found.
 
     ``crossing["large_mouths"]`` (``narrow_large_mouths``, which read all
     three on the ground before it narrowed the bed) is taken as it is."""
@@ -402,13 +456,26 @@ def _large_ends(crossing, heights, point_at, dir_at):
         s = np.append(np.arange(abs(geo[k]), least, -_TOE_STEP_M), least)
         xz = point_at(sign * s)
         ground = heights.at(xz[:, 0], xz[:, 1])
-        high = np.flatnonzero(ground >= bed[k] + STREAM_CULVERT_LARGE_TOE_RISE_M)
+        floor = bed[k]
+        if level_at is not None:
+            # Both as depths under the water: the stream's own fall is out.
+            front = point_at(geo[k] + sign * np.arange(0.0, _BED_OUT_M + 1e-9, 0.25))
+            under = heights.at(front[:, 0], front[:, 1]) - level_at(front)
+            if np.isfinite(under).any():
+                ground = ground - level_at(xz)
+                floor = float(np.nanmin(under))
+        high = np.flatnonzero(ground >= floor + STREAM_CULVERT_LARGE_TOE_RISE_M)
         if not len(high):
             # The bed runs level right up to the road: its own width.
             ends[k] = sign * least
         elif high[0] > 0:
             # (0: the end lies on the slope already, and stays.)
             ends[k] = sign * s[high[0]]
+    if level_at is not None:
+        moved = is_open & (ends != geo)
+        if moved.any():
+            at_end = _bed_levels(heights, point_at, ends)
+            bed = np.where(moved & np.isfinite(at_end), at_end, bed)
     return ends, bed, is_open
 
 
@@ -654,6 +721,104 @@ def _large_chain(crossing, heights, point_at, ends, bed, is_open) -> list[dict] 
     return out
 
 
+# A crossing moved into the carve's frame lies this near a carved line, or
+# it is left where it was (the carve's samples are a cell's half apart).
+_SEAT_LINE_M = 0.75
+# and it is moved only where that brings it at least this much nearer its line.
+_SEAT_GAIN_M = 0.05
+
+
+def seat_crossings_on_carved_lines(crossings, profiles, terrain_size_m, shape) -> dict:
+    """#667: move every crossing onto its stream's line as the carve cut it.
+
+    The carve maps a line to the heightmap's cells as pixel centres
+    (``heightmap_generator._carve_flowing_water_step``: column
+    ``x / width * cols - 0.5``), and the water is written along those cells
+    read as vertices (``x = column * cell``). A crossing's own record
+    (``find_stream_crossings``) is in the terrain's metres as the roads are,
+    where a vertex is ``x / width * (cols - 1)``. The two differ by
+    ``x / (cols - 1) - cell / 2`` on each axis: nothing in the map's middle,
+    a cell's half at its edges, 1.4 m in a corner of a 2 m mesh. The pipes
+    were laid on the record and so lay that far beside the bed and the water
+    (0.93 m at ``Culvert_NE_125``, whose bore is 1.59 m).
+
+    ``water_line`` of each record is moved into the carve's frame, and
+    ``x``, ``z`` (``water_at_m`` along it) to where that line passes the
+    road's own line: sideways onto the stream, not along it, so the crossing
+    stays under its road. A carved line (``profiles``) then lies within
+    ``_SEAT_LINE_M`` of it; a record with no such line is left, and so is
+    one that lies nearer its line where it is. Each is moved once
+    (``on_carved_line``). Returns counts."""
+    import shapely
+
+    stats = {"seated": 0, "no_line": 0}
+    if not crossings or not profiles or not terrain_size_m or shape is None:
+        return stats
+    rows, cols = shape
+    cell_x = float(terrain_size_m[0]) / (cols - 1)
+    cell_z = float(terrain_size_m[1]) / (rows - 1)
+    lines = []
+    for prof in profiles:
+        px = np.asarray(prof.get("px"), dtype=np.float64)
+        if px.ndim == 2 and len(px) >= 2:
+            lines.append(shapely.linestrings(np.column_stack(
+                (px[:, 0] * cell_x, (rows - 1 - px[:, 1]) * cell_z))))
+    if not lines:
+        return stats
+    tree = shapely.STRtree(lines)
+
+    def carved(x, z):
+        return x * cols / (cols - 1) - cell_x / 2.0, z * rows / (rows - 1) - cell_z / 2.0
+
+    for c in crossings:
+        if c.get("on_carved_line") or c.get("x") is None or c.get("z") is None:
+            continue
+        was = (float(c["x"]), float(c["z"]))
+        x, z = carved(*was)
+        line = at = None
+        if c.get("water_line") and len(c["water_line"]) >= 2:
+            # The crossing stays under its road: where the moved line passes
+            # the road's own line, not that far along the stream as well (a
+            # chain of small pipes lies evenly about it).
+            line = [carved(float(px), float(pz)) for px, pz in c["water_line"]]
+            moved_line = shapely.linestrings(line)
+            road = c.get("road_dir")
+            hit = None
+            if road is not None:
+                reach = 2.0 * max(cell_x, cell_z)
+                across = shapely.linestrings([
+                    (was[0] - road[0] * reach, was[1] - road[1] * reach),
+                    (was[0] + road[0] * reach, was[1] + road[1] * reach),
+                ])
+                hit = shapely.get_coordinates(shapely.intersection(across, moved_line))
+            if hit is not None and len(hit):
+                x, z = (float(v) for v in hit[np.argmin(np.hypot(hit[:, 0] - was[0], hit[:, 1] - was[1]))])
+            else:
+                x, z = (float(v) for v in shapely.get_coordinates(shapely.line_interpolate_point(
+                    moved_line, shapely.line_locate_point(moved_line, shapely.points(*was))))[0])
+            at = float(shapely.line_locate_point(moved_line, shapely.points(x, z)))
+        moved = shapely.points(x, z)
+        near = tree.query(moved, predicate="dwithin", distance=_SEAT_LINE_M)
+        if not len(near):
+            stats["no_line"] += 1
+            continue
+        # (A record that lies on its carved line already stays: there the
+        # line was cut in the terrain's own metres.)
+        on = [lines[k] for k in near]
+        if shapely.distance(shapely.points(*was), on).min() <= (
+                shapely.distance(moved, on).min() + _SEAT_GAIN_M):
+            c["on_carved_line"] = True
+            continue
+        c["x"], c["z"] = x, z
+        if line is not None:
+            c["water_line"] = line
+            if c.get("water_at_m") is not None:
+                c["water_at_m"] = at
+        c["on_carved_line"] = True
+        stats["seated"] += 1
+    return stats
+
+
 def narrow_large_mouths(elevation, crossings, profiles, terrain_size_m, keep=None) -> dict:
     """#664: narrow the stream's bed in front of every open mouth of a chain
     of ``ROAD_CULVERT_LARGE_PREFAB``, and fix where those chains end.
@@ -670,27 +835,41 @@ def narrow_large_mouths(elevation, crossings, profiles, terrain_size_m, keep=Non
     ``surface_level``), for the water's level. ``keep``: cells never raised
     (lakes, the sea, river areas).
 
-    The bed is ``STREAM_CULVERT_LARGE_MOUTH_WIDTH_M`` wide at the mouth and
-    inside it, and ``RIVER_WIDTH_RAMP_SHARE`` wider for every metre away
-    from it. Outside that width the ground is raised (never lowered) above
-    the water's level: ``STREAM_CULVERT_LARGE_BANK_M`` above it at the mouth,
-    falling to the level the channel was carved under
-    ``STREAM_CULVERT_LARGE_BANK_TAPER_M`` away; inside it, beside the bed, to
-    a shelf just under the water, so that the ground between two vertices
-    meets the water at that width. A vertex within half a cell of the
-    stream's line, and the centre cell of any carved line, is never raised:
-    the bed keeps its depth, and on a 2 m grid the bed at the mouth is one
-    vertex wide (2.5 to 3.5 m of water). Returns counts."""
+    The bed is ``large_mouth_width_m`` wide: the rule's
+    ``STREAM_CULVERT_LARGE_MOUTH_WIDTH_M`` at the mouth and inside it and
+    ``RIVER_WIDTH_RAMP_SHARE`` wider for every metre away from it, and no
+    narrower than the mesh holds water in. The ground is only raised, never
+    lowered.
+
+    #667: one cross-section for every direction over the grid. At the rule's
+    width the ground lies at the water's level; from there it rises
+    ``STREAM_CULVERT_LARGE_SIDE_SLOPE`` a metre outwards, up to the bank
+    (``STREAM_CULVERT_LARGE_BANK_M`` over the water at the mouth,
+    ``STREAM_CULVERT_LARGE_BANK_END_M`` from
+    ``STREAM_CULVERT_LARGE_BANK_TAPER_M`` out), and falls as much a metre
+    inwards, down to the bed as it was carved. Every vertex is set on that
+    section by its own distance from the bed's middle, the carve's own row
+    of cells too, so the waterline follows the rule's width and not the
+    staircase of the cells. The middle is the stream's own line, which the
+    pipes lie on and the water is written along, not the row of vertices
+    the carve cut nearest to it. Left as they are: ``keep``, the centre
+    cells of any other carved line, and ground lying deeper under the water
+    than a bed does. Returns counts."""
     from config.rivers import (
         RIVER_SURFACE_BELOW_LEVEL_M,
         RIVER_WIDTH_RAMP_SHARE,
         STREAM_DEPTH_M,
         STREAM_MAX_HALF_WIDTH_M,
     )
+    import shapely
     from scipy.spatial import cKDTree
     from services.forest_planter import TerrainHeights
 
-    stats = {"chains": 0, "mouths": 0, "raised_cells": 0, "max_raise_m": 0.0}
+    stats = {"chains": 0, "mouths": 0, "raised_cells": 0, "max_raise_m": 0.0, "no_own_line": 0}
+    if elevation is not None and terrain_size_m:
+        # #667: every crossing, the small pipes' too, on the line as carved.
+        stats.update(seat_crossings_on_carved_lines(
+            crossings, profiles, terrain_size_m, elevation.shape))
     large = [
         c for c in (crossings or [])
         if _large_pipe_fits(c) and c.get("water_dir") is not None
@@ -703,12 +882,42 @@ def narrow_large_mouths(elevation, crossings, profiles, terrain_size_m, keep=Non
     cell_z = float(terrain_size_m[1]) / (rows - 1)
     cell = 0.5 * (cell_x + cell_z)
 
-    # 1. Every chain's ends, on the ground as it is.
+    # 1. The water's level along the streams, and each line's own cells.
+    xs, zs, levels, owner = [], [], [], []
+    own_line: dict[int, object] = {}
+    centre = np.zeros((rows, cols), dtype=np.int32)
+    for number, prof in enumerate(profiles or (), start=1):
+        px = np.asarray(prof.get("px"), dtype=np.float64)
+        if px.ndim != 2 or len(px) < 2:
+            continue
+        centre[
+            np.rint(np.clip(px[:, 1], 0.0, rows - 1.0)).astype(np.intp),
+            np.rint(np.clip(px[:, 0], 0.0, cols - 1.0)).astype(np.intp),
+        ] = number
+        surface = prof.get("surface_level")
+        if prof.get("water_type") != "stream" or surface is None or len(surface) != len(px):
+            continue
+        xs.append(px[:, 0] * cell_x)
+        zs.append((rows - 1 - px[:, 1]) * cell_z)
+        levels.append(np.asarray(surface, dtype=np.float64) - RIVER_SURFACE_BELOW_LEVEL_M)
+        owner.append(np.full(len(px), number, dtype=np.int32))
+        own_line[number] = np.column_stack((xs[-1], zs[-1]))
+    water = levels_all = None
+    if xs:
+        water = cKDTree(np.column_stack((np.concatenate(xs), np.concatenate(zs))))
+        levels_all = np.concatenate(levels)
+        owner = np.concatenate(owner)
+
+    def level_at(xz):
+        return levels_all[water.query(np.asarray(xz, dtype=np.float64))[1]]
+
+    # 2. Every chain's ends, on the ground as it is.
     heights = TerrainHeights(np.array(elevation, dtype=np.float64), cell_x)
     mouths = []
     for c in large:
         point_at, dir_at = chain_path(c)
-        ends, bed, is_open = _large_ends(c, heights, point_at, dir_at)
+        ends, bed, is_open = _large_ends(
+            c, heights, point_at, dir_at, level_at if water is not None else None)
         c["large_mouths"] = {
             "ends_m": (float(-ends[0]), float(ends[1])),
             "bed_y": (float(bed[0]), float(bed[1])),
@@ -718,58 +927,34 @@ def narrow_large_mouths(elevation, crossings, profiles, terrain_size_m, keep=Non
             continue
         stats["chains"] += 1
         mouths.extend((point_at, float(ends[k]), sign) for k, sign in ((0, -1.0), (1, 1.0)) if is_open[k])
-    if not mouths:
+    if not mouths or water is None:
         return stats
-
-    # 2. The water's level along the streams, and the cells no line gives up.
-    xs, zs, levels = [], [], []
-    centre = np.zeros((rows, cols), dtype=bool)
-    for prof in profiles or ():
-        px = np.asarray(prof.get("px"), dtype=np.float64)
-        if px.ndim != 2 or len(px) < 2:
-            continue
-        centre[
-            np.rint(np.clip(px[:, 1], 0.0, rows - 1.0)).astype(np.intp),
-            np.rint(np.clip(px[:, 0], 0.0, cols - 1.0)).astype(np.intp),
-        ] = True
-        surface = prof.get("surface_level")
-        if prof.get("water_type") != "stream" or surface is None or len(surface) != len(px):
-            continue
-        xs.append(px[:, 0] * cell_x)
-        zs.append((rows - 1 - px[:, 1]) * cell_z)
-        levels.append(np.asarray(surface, dtype=np.float64) - RIVER_SURFACE_BELOW_LEVEL_M)
-    if not xs:
-        return stats
-    water = cKDTree(np.column_stack((np.concatenate(xs), np.concatenate(zs))))
-    levels = np.concatenate(levels)
-    fixed = centre if keep is None else (centre | np.asarray(keep, dtype=bool))
+    levels = levels_all
+    kept = np.zeros((rows, cols), dtype=bool) if keep is None else np.asarray(keep, dtype=bool)
 
     # 3. The ground beside each mouth.
     width = STREAM_CULVERT_LARGE_MOUTH_WIDTH_M
+    slope = STREAM_CULVERT_LARGE_SIDE_SLOPE
     depth = STREAM_DEPTH_M - RIVER_SURFACE_BELOW_LEVEL_M
     out_m = max(0.0, 2.0 * STREAM_MAX_HALF_WIDTH_M - width) / RIVER_WIDTH_RAMP_SHARE
     in_m = STREAM_CULVERT_LARGE_WATER_IN_M + _MOUTH_IN_M
     side = STREAM_MAX_HALF_WIDTH_M + cell
     s_out = np.arange(-in_m - 0.25, out_m + 0.25 + 1e-9, 0.25)
-    across = np.arange(-_MOUTH_BED_SEARCH_M, _MOUTH_BED_SEARCH_M + 1e-9, 0.25)
     for point_at, end, sign in mouths:
         line = point_at(end + sign * s_out)
-        # The bed is where the carve left it, which is the row of vertices
-        # nearest the stream's line and not always under the pipe's axis.
-        # The narrowing closes in on the bed, so it never fills it: its
-        # middle is the lowest wet ground across the axis.
-        normal = np.gradient(line, axis=0)
-        normal = np.column_stack((-normal[:, 1], normal[:, 0]))
-        normal /= np.maximum(np.hypot(normal[:, 0], normal[:, 1]), 1e-9)[:, None]
-        probe = line[:, None, :] + across[None, :, None] * normal[:, None, :]
-        low = heights.at(probe[..., 0].ravel(), probe[..., 1].ravel()).reshape(len(line), len(across))
-        low = np.where(np.isfinite(low), low, np.inf)
-        # Of ground as low as the lowest (5 cm), the one nearest the axis.
-        best = np.argmin(np.where(low <= low.min(axis=1)[:, None] + 0.05, np.abs(across)[None, :], np.inf), axis=1)
-        wet = low[np.arange(len(line)), best] < levels[water.query(line)[1]]
-        off = np.where(wet, across[best], 0.0)
-        off = np.convolve(np.pad(off, 4, mode="edge"), np.full(9, 1.0 / 9.0), mode="valid")
-        line = line + off[:, None] * normal
+        # The stream's own lines: those that run through this mouth.
+        mouth_xz = point_at(end + sign * np.array([0.0, 1.0, 2.0]))
+        own = np.unique(owner[np.concatenate(water.query_ball_point(mouth_xz, _OWN_LINE_M)).astype(np.intp)])
+        if len(own):
+            # The bed's middle is the stream's line as the carve and the
+            # water have it. The chain's path is that line too, but runs
+            # straight on where the crossing's record of it ends.
+            stream = shapely.multilinestrings([shapely.linestrings(own_line[k]) for k in own])
+            to = shapely.get_coordinates(shapely.shortest_line(shapely.points(line), stream))[1::2] - line
+            to[np.hypot(to[:, 0], to[:, 1]) > _MOUTH_BED_SEARCH_M] = 0.0
+            line = line + to
+        else:
+            stats["no_own_line"] += 1
         c0 = max(0, int(math.floor((line[:, 0].min() - side) / cell_x)))
         c1 = min(cols - 1, int(math.ceil((line[:, 0].max() + side) / cell_x)))
         r0 = max(0, int(math.floor((rows - 1) - (line[:, 1].max() + side) / cell_z)))
@@ -781,26 +966,21 @@ def narrow_large_mouths(elevation, crossings, profiles, terrain_size_m, keep=Non
         d, i = cKDTree(line).query(vertices)
         far, near = water.query(vertices)
         s = s_out[i]
-        half = (width + RIVER_WIDTH_RAMP_SHARE * np.maximum(s, 0.0)) / 2.0
+        half = large_mouth_width_m(s, cell) / 2.0
         bank = np.interp(
             s, [0.0, STREAM_CULVERT_LARGE_BANK_TAPER_M],
-            [STREAM_CULVERT_LARGE_BANK_M, RIVER_SURFACE_BELOW_LEVEL_M],
+            [STREAM_CULVERT_LARGE_BANK_M, STREAM_CULVERT_LARGE_BANK_END_M],
         )
-        # The water's edge lies where the ground between two vertices
-        # crosses its level, so both are set on one line through the edge:
-        # falling from the bank's height a cell outside it (a shallow shelf
-        # inside it), or, where the vertex nearer the line is the bed's own,
-        # from the bed up through the edge.
-        inner = d - cell
-        shelf = bank * (d - half) / cell
-        from_bed = depth * (d - half) / np.maximum(half - inner, 1e-6)
-        rise = np.where((inner <= cell / 2.0) & (d >= half), from_bed, shelf)
-        target = levels[near] + np.minimum(rise, bank)
+        # One section through the water's edge at the rule's width: up to
+        # the bank outside it, down to the bed inside it.
+        target = levels[near] + np.minimum(slope * (d - half), bank)
         window = elevation[r0:r1 + 1, c0:c1 + 1]
         ground = window.ravel()
+        others = centre[r0:r1 + 1, c0:c1 + 1].ravel()
+        others = (others != 0) & ~np.isin(others, own)
         raise_ = (
-            (i > 0) & (i < len(s_out) - 1) & (d > cell / 2.0) & (d <= side)
-            & (far <= side + cell) & ~fixed[r0:r1 + 1, c0:c1 + 1].ravel()
+            (i > 0) & (i < len(s_out) - 1) & (d <= side)
+            & (far <= side + cell) & ~kept[r0:r1 + 1, c0:c1 + 1].ravel() & ~others
             & (target > ground)
             # Ground lying deeper under the water than the bed does is not
             # the stream's (a hillside falling away, another cut): left.

@@ -1335,7 +1335,7 @@ class TestTheStreamNarrowsToALargeMouth:
 
     def test_the_bed_narrows_to_the_mouth(self, transformer):
         from config.rivers import RIVER_WIDTH_RAMP_SHARE
-        from services.culverts import STREAM_CULVERT_LARGE_MOUTH_WIDTH_M
+        from services.culverts import STREAM_CULVERT_LARGE_MOUTH_WIDTH_M, large_mouth_width_m
 
         c, before, ground, stats = self._narrowed(transformer)
         assert stats["chains"] == 1 and stats["mouths"] == 2 and stats["raised_cells"] > 0
@@ -1344,13 +1344,13 @@ class TestTheStreamNarrowsToALargeMouth:
             mouth = X + sign * end
             # Presence: the bed was 8 m and more across here.
             assert self._wet_width(before, mouth + sign * 1.0) > 8.0
-            # On a 2 m grid the narrowed bed is one vertex wide.
             for out in (0.5, 1.0, 2.0, 4.0, 8.0):
-                rule = STREAM_CULVERT_LARGE_MOUTH_WIDTH_M + RIVER_WIDTH_RAMP_SHARE * out
+                rule = float(large_mouth_width_m(out, CELL))
+                assert rule >= STREAM_CULVERT_LARGE_MOUTH_WIDTH_M + RIVER_WIDTH_RAMP_SHARE * out
                 got = self._wet_width(ground, mouth + sign * out)
                 assert got <= rule + 0.75, (out, got)
                 assert got >= min(rule, 2.0) - 0.75, (out, got)
-            assert self._wet_width(ground, mouth + sign * 1.0) < 3.6
+            assert self._wet_width(ground, mouth + sign * 1.0) < 4.0
             # Wider away from the mouth, and as carved beyond the taper.
             assert self._wet_width(ground, mouth + sign * 8.0) > self._wet_width(
                 ground, mouth + sign * 1.0) + 2.0
@@ -1360,6 +1360,7 @@ class TestTheStreamNarrowsToALargeMouth:
     def test_only_raised_and_never_the_bed_itself(self, transformer):
         c, before, ground, stats = self._narrowed(transformer)
         assert (ground >= before).all() and (ground > before).any()
+        # The row of vertices on the stream's line is the bed's middle here.
         assert np.array_equal(ground[self.ROW], before[self.ROW])
         assert stats["max_raise_m"] <= 1.6
         # Nothing far from the mouths.
@@ -1376,12 +1377,18 @@ class TestTheStreamNarrowsToALargeMouth:
         plain = {k: v for k, v in c.items() if k != "large_mouths"}
         ends, _bed, is_open = _large_ends(plain, TerrainHeights(before, CELL), *chain_path(plain))
         assert is_open.all()
-        assert c["large_mouths"]["ends_m"] == pytest.approx((-ends[0], ends[1]))
+        # (Read against the water's level there, #667: the plain's own fall
+        # of 1 in 100 moves the foot by 0.1 m at most.)
+        assert c["large_mouths"]["ends_m"] == pytest.approx((-ends[0], ends[1]), abs=0.11)
         was, _ = place_stream_culverts([plain], TerrainHeights(before, CELL))
         now, counts = place_stream_culverts([c], TerrainHeights(ground, CELL))
         assert counts["large_chains"] == 1 and counts["open_mouths"] == 2
-        assert [p["x"] for p in now] == pytest.approx([p["x"] for p in was], abs=0.01)
-        assert [p["y"] for p in now] == pytest.approx([p["y"] for p in was], abs=0.05)
+        for pick in (min, max):
+            a, b = (pick(pipes, key=lambda p: p["x"]) for pipes in (now, was))
+            assert (a["x"], a["y"]) == pytest.approx((b["x"], b["y"]), abs=0.11)
+        # Taken as recorded: the same pipes on the ground before and after.
+        same, _ = place_stream_culverts([c], TerrainHeights(before, CELL))
+        assert [(p["x"], p["y"]) for p in now] == pytest.approx([(p["x"], p["y"]) for p in same])
 
     def test_ground_far_below_the_water_is_not_the_streams(self, transformer):
         """A hillside falling away beside the mouth, or another cut, lies
@@ -1481,15 +1488,20 @@ class TestTheStreamNarrowsToALargeMouth:
         assert np.median(water[water[:, 0] > 40.0, 4]) > 6.0
         near = water[water[:, 0] < 12.0]
         assert len(near) > 80
-        # The bed's width and the water's usual reach into each bank.
-        at_mouth_m = STREAM_CULVERT_LARGE_MOUTH_WIDTH_M + 2.0 * RIVER_AREA_EDGE_OVERLAP_M
+        # The bed's width and the water's usual reach into each bank. (#667:
+        # the bed is no narrower than the 2 m mesh holds water in, 3.4 m.)
+        from services.culverts import large_mouth_width_m
+
+        at_mouth_m = float(large_mouth_width_m(0.0, CELL)) + 2.0 * RIVER_AREA_EDGE_OVERLAP_M
+        assert at_mouth_m == pytest.approx(math.sqrt(2.0) * CELL + 0.6 + 1.0)
         rule = at_mouth_m + RIVER_WIDTH_RAMP_SHARE * near[:, 0]
         assert (near[:, 4] <= rule + 0.05).all(), near[near[:, 4] > rule + 0.05][:, [0, 4]].round(2).tolist()
         for side in (-1.0, 1.0):
             here = near[(np.sign(near[:, 1] - c["x"]) == side)]
             at_mouth = here[np.argmin(np.abs(here[:, 0]))]
             assert abs(at_mouth[0]) < 0.25
-            assert STREAM_CULVERT_LARGE_MOUTH_WIDTH_M <= at_mouth[4] <= at_mouth_m + 0.05
+            assert STREAM_CULVERT_LARGE_MOUTH_WIDTH_M <= at_mouth[4] <= (
+                at_mouth_m + RIVER_WIDTH_RAMP_SHARE * abs(at_mouth[0]) + 0.05)
             # It ends inside the mouth, narrower still.
             end = here[np.argmin(here[:, 0])]
             assert -STREAM_CULVERT_LARGE_WATER_IN_M - 0.01 <= end[0] < -0.2
@@ -1500,7 +1512,7 @@ class TestTheStreamNarrowsToALargeMouth:
         from services import culverts
 
         c, g, stretches, _wide, plan = planned
-        monkeypatch.setattr(culverts, "STREAM_CULVERT_LARGE_MOUTH_WIDTH_M", 4.5)
+        monkeypatch.setattr(culverts, "STREAM_CULVERT_LARGE_MOUTH_WIDTH_M", 5.5)
         was = self._ribbon(c, stretches)
         now = self._ribbon(c, plan(g, c))
         for water in (was, now):
@@ -1524,14 +1536,16 @@ class TestTheStreamNarrowsToALargeMouth:
         assert air(g, near) < 0.1
         # Presence: the same water over the bed as it was carved hangs in
         # the air at its edges.
-        assert air(wide, near) > 0.3
+        assert air(wide, near) > 0.2
 
     @pytest.mark.parametrize("off_m", [0.0, 0.5, 0.9, 1.5])
     def test_a_line_between_two_rows_of_vertices(self, transformer, off_m):
         """The carve cuts the row of vertices nearest the stream's line, up
-        to half a cell from it. The bed's own row is never raised, so the
-        bed keeps its depth and lies up to that far off the line; the water
-        still covers it, its edges on the ground."""
+        to half a cell from it, and a pipe's axis can lie further off still.
+        #667: in front of the mouth the bed is the pipe's axis whichever row
+        was cut, its sides sloped, so the water lies in front of the bore
+        with its edges on the ground; the bed is shallower where no vertex
+        lies near the axis, and never dry."""
         from config.rivers import RIVER_SURFACE_BELOW_LEVEL_M
         from services.culverts import narrow_large_mouths
         from services.river_water import plan_river_water
@@ -1553,8 +1567,7 @@ class TestTheStreamNarrowsToALargeMouth:
         }
         ground = carved.copy()
         stats = narrow_large_mouths(ground, [c], [prof], SIZE)
-        assert stats["mouths"] == 2
-        assert np.array_equal(ground[self.ROW], carved[self.ROW])
+        assert stats["mouths"] == 2 and (ground >= carved).all()
         stretches, _ = plan_river_water([prof], ground, SIZE, stream_crossings=[c])
         water = self._ribbon(c, stretches)
         near = water[(water[:, 0] >= 0.0) & (water[:, 0] < 12.0)]
@@ -1565,21 +1578,27 @@ class TestTheStreamNarrowsToALargeMouth:
             hi = sample_surface_local(g, rows[:, 1], rows[:, 3] + rows[:, 4] / 2.0, SIZE)
             return float(np.max(rows[:, 2] - np.minimum(lo, hi)))
 
-        # The carve never leaves the bed further than half a cell from the
-        # line; a pipe's axis can lie further off (1.5 m here), and then
-        # the bed is still not filled, but the water lies beside it.
+        # (The carve never leaves the bed further than half a cell from the
+        # line. A line further off, 1.5 m here, is a pipe's axis beside the
+        # bed: past the mouth's own metres the water follows the bed.)
         if off_m <= CELL / 2.0:
-            assert air(ground, near) < 0.2
-            assert air(carved, near) > 0.3
+            assert air(ground, near) < 0.1
+        assert air(ground, near[near[:, 0] < 2.0]) < 0.1
+        assert air(carved, near) > 0.3
+        # The water's end lies on the pipe's axis.
+        ends = water[water[:, 0] < 0.0]
+        assert len(ends) and np.abs(ends[:, 3] - (Z + off_m)).max() < 0.1
         # Under the water's level the bed is about the mouth's width across,
-        # and still its full depth.
+        # about the axis, and holds water.
         back, ahead = c["large_mouths"]["ends_m"]
         for mouth_x in (X - back - 1.0, X + ahead + 1.0):
-            zs = np.arange(Z - 6.0, Z + 6.0 + 1e-9, 0.05)
+            zs = np.arange(Z + off_m - 6.0, Z + off_m + 6.0 + 1e-9, 0.05)
             surface = 60.0 - 0.01 * mouth_x + 0.02 * Z - RIVER_SURFACE_BELOW_LEVEL_M
             depth = surface - sample_surface_local(ground, np.full_like(zs, mouth_x), zs, SIZE)
-            assert 2.0 <= float((depth > 0).sum() * 0.05) <= 4.5
-            assert depth.max() > 0.8
+            wet = zs[depth > 0]
+            assert 2.0 <= float(len(wet) * 0.05) <= 4.3
+            assert abs(float(wet.mean()) - (Z + off_m)) < 0.5
+            assert depth.max() >= 0.15
 
     def test_the_width_changes_no_faster_than_a_rivers_may(self, planned):
         from config.rivers import RIVER_WIDTH_RAMP_SHARE
@@ -1590,3 +1609,497 @@ class TestTheStreamNarrowsToALargeMouth:
             step = np.hypot(np.diff(p[:, 0]), np.diff(p[:, 2]))
             change = np.abs(np.diff(st.widths))
             assert (change <= RIVER_WIDTH_RAMP_SHARE * step + 0.02).all()
+
+
+class TestTheMouthOverTheGrid:
+    """#667: at some large mouths the water's edge stood in the air above
+    the bank, its end lay beside the pipe, and one chain ended 1.5 m outside
+    the foot of its slope. One sloped section about the pipe's axis for the
+    bed, the water on that axis, and the foot read against the water's
+    level; for a stream in any direction over the 2 m grid."""
+
+    RAISE = 1.5
+    LEVEL = 60.0
+    ANGLES = [90.0, 80.0, 70.0, 60.0, 50.0, 45.0]
+    SHIFTS = [0.0, 0.7]
+
+    @classmethod
+    def _stream(cls, transformer, angle_deg, shift_m=0.0, fall=0.0, raise_m=None,
+                at=None, carve_frame=False):
+        """A stream through (X, Z + shift) at ``angle_deg`` to the road,
+        carved as the heightmap step carves it (the cells nearest its line
+        at full depth, their neighbours at half), under a road on a bank
+        with sloped sides. ``fall``: how steeply it falls eastwards. ``at``:
+        the crossing elsewhere on the map, under a road of its own.
+        ``carve_frame``: the line cut where the carve cuts it, its
+        coordinates read as pixel centres (``x / width * cols - 0.5``), not
+        as the terrain's vertices. Returns ``(crossing, ground, profile)``."""
+        from scipy import ndimage
+
+        from config.rivers import STREAM_DEPTH_M
+
+        a = math.radians(angle_deg)
+        ux, uz = math.sin(a), math.cos(a)
+        cx, cz = (X, Z) if at is None else at
+        if at is None:
+            (c,) = _crossings(transformer, _water(transformer, angle_deg=angle_deg))
+        else:
+            ends = [(cx + ux * t, cz + uz * t) for t in range(-400, 401, 20)]
+            ends = [(x, z) for x, z in ends if 1.0 < x < SIZE[0] - 1.0 and 1.0 < z < SIZE[1] - 1.0]
+            water = {
+                "type": "Feature", "properties": {"water_type": "stream"},
+                "geometry": {"type": "LineString", "coordinates": [
+                    list(transformer.local_to_wgs84(x, z)) for x, z in ends]},
+            }
+            lo, hi = int(max(4.0, cz - 300.0)), int(min(SIZE[1] - 4.0, cz + 300.0))
+            road = _road(transformer, [(cx, z) for z in range(lo, hi, 8)], ditch=False)
+            (c,) = _crossings(transformer, water, road=road)
+        c = dict(c, z=c["z"] + shift_m, water_line=[(x, z + shift_m) for x, z in c["water_line"]])
+        t = np.arange(-420.0, 420.0, 0.5)
+        lx, lz = cx + ux * t, cz + shift_m + uz * t
+        if carve_frame:
+            lx = lx * N / (N - 1) - CELL / 2.0
+            lz = lz * N / (N - 1) - CELL / 2.0
+        inside = (lx > 2) & (lx < SIZE[0] - 2) & (lz > 2) & (lz < SIZE[1] - 2)
+        lx, lz, t = lx[inside], lz[inside], t[inside]
+        px = np.column_stack((lx / CELL, (N - 1) - lz / CELL))
+        level = cls.LEVEL - fall * (lx - cx)
+        centre = np.zeros((N, N), dtype=bool)
+        rr, cc = np.rint(px[:, 1]).astype(int), np.rint(px[:, 0]).astype(int)
+        centre[rr, cc] = True
+        level_img = np.full((N, N), np.inf)
+        np.minimum.at(level_img, (rr, cc), level)
+        dist, (ir, ic) = ndimage.distance_transform_edt(~centre, return_indices=True)
+        x, _z = _grid()
+        plain = cls.LEVEL - fall * (x - cx) + 0.3 * np.clip(dist - 2.0, 0.0, 6.0)
+        cut = level_img[ir, ic] - STREAM_DEPTH_M * np.clip(1.0 - dist / 2.0, 0.0, 1.0)
+        carved = np.where(dist <= 1.0, np.minimum(plain, cut), plain)
+        bank = cls.LEVEL + (cls.RAISE if raise_m is None else raise_m) - np.maximum(
+            np.abs(x - cx) - c["road_half_m"], 0.0) / SLOPE
+        prof = {
+            "water_type": "stream", "name": "", "half_width_px": 1, "source": False,
+            "intermittent": np.zeros(len(px), dtype=bool), "field": np.zeros(len(px), dtype=bool),
+            "px": px, "level": level, "surface_level": level,
+        }
+        return c, np.maximum(carved, bank), prof
+
+    @staticmethod
+    def _water_rows(c, stretches):
+        """The stream's water every 0.25 m: metres outside the nearer mouth
+        along the chain, metres beside the chain's line, level, and the
+        ground's coordinates of its two edges (x, z, x, z), and metres along
+        the stream from the crossing."""
+        back, ahead = c["large_mouths"]["ends_m"]
+        wx, wz = c["water_dir"]
+        rows = []
+        for st in stretches:
+            p = np.column_stack((np.array(st.points), st.widths))
+            seg = np.hypot(np.diff(p[:, 0]), np.diff(p[:, 2]))
+            cum = np.concatenate(([0.0], np.cumsum(seg)))
+            at = np.unique(np.concatenate((np.arange(0.0, cum[-1], 0.25), cum)))
+            q = np.column_stack([np.interp(at, cum, p[:, k]) for k in range(4)])
+            i = np.clip(np.searchsorted(cum, at, side="right") - 1, 0, len(seg) - 1)
+            tx, tz = (np.diff(p[:, 0]) / seg)[i], (np.diff(p[:, 2]) / seg)[i]
+            along = (q[:, 0] - c["x"]) * wx + (q[:, 2] - c["z"]) * wz
+            beside = (q[:, 0] - c["x"]) * wz - (q[:, 2] - c["z"]) * wx
+            out = np.where(along < 0, -along - back, along - ahead)
+            half = q[:, 3] / 2.0
+            rows.append(np.column_stack((
+                out, beside, q[:, 1],
+                q[:, 0] - tz * half, q[:, 2] + tx * half, q[:, 0] + tz * half, q[:, 2] - tx * half,
+                along,
+            )))
+        return np.vstack(rows)
+
+    @classmethod
+    def _made(cls, transformer, angle_deg, shift_m=0.0, fall=0.0, raise_m=None):
+        from services.culverts import narrow_large_mouths
+        from services.river_water import plan_river_water
+
+        c, carved, prof = cls._stream(transformer, angle_deg, shift_m, fall, raise_m)
+        ground = carved.copy()
+        stats = narrow_large_mouths(ground, [c], [prof], SIZE)
+        assert stats["chains"] == 1 and stats["mouths"] == 2
+        stretches, _ = plan_river_water([prof], ground, SIZE, stream_crossings=[c])
+        stretches = [st for st in stretches if st.water_type == "stream"]
+        assert len(stretches) == 2 and all(st.widths is not None for st in stretches)
+        return c, carved, ground, cls._water_rows(c, stretches), prof
+
+    @staticmethod
+    def _air(ground, rows):
+        """How far the water's edge stands over the ground, at the worst."""
+        lo = sample_surface_local(ground, rows[:, 3], rows[:, 4], SIZE)
+        hi = sample_surface_local(ground, rows[:, 5], rows[:, 6], SIZE)
+        return float(np.max(rows[:, 2] - np.minimum(lo, hi)))
+
+    @pytest.mark.parametrize("angle_deg", ANGLES)
+    def test_the_waters_edge_lies_on_the_ground(self, transformer, angle_deg):
+        was = []
+        for shift_m in self.SHIFTS:
+            c, carved, ground, water, _prof = self._made(transformer, angle_deg, shift_m)
+            near = water[(water[:, 0] >= 0.0) & (water[:, 0] < 4.0)]
+            assert len(near) > 25 and (near[:, 0] < 0.5).any()
+            assert self._air(ground, near) <= 0.1, shift_m
+            was.append(self._air(carved, near))
+            # Further out the bed is as wide as the rule or narrower, and
+            # the water its own width; it was no better there.
+            far = water[(water[:, 0] >= 4.0) & (water[:, 0] < 12.0)]
+            assert len(far) > 50
+            assert self._air(ground, far) <= max(0.1, self._air(carved, far) + 0.05), shift_m
+        # Presence: over the bed as it was carved the same water's edge
+        # hangs in the air.
+        assert max(was) > 0.3
+
+    def test_a_bed_cut_square_to_its_edge_leaves_the_edge_in_the_air(self, transformer, monkeypatch):
+        """The rule's own measure: with sides as good as upright (the bed at
+        its full depth right up to the rule's width, as it was) the edge
+        stands in the air again."""
+        from services import culverts
+
+        def worst():
+            return max(
+                self._air(g, w[(w[:, 0] >= 0.0) & (w[:, 0] < 4.0)])
+                for _c, _b, g, w, _p in (
+                    self._made(transformer, a, s) for a in self.ANGLES for s in self.SHIFTS)
+            )
+
+        sloped = worst()
+        # (The least width is the same bed in both.)
+        least = float(culverts.large_mouth_width_m(0.0, CELL))
+        monkeypatch.setattr(culverts, "STREAM_CULVERT_LARGE_SIDE_SLOPE", 50.0)
+        monkeypatch.setattr(culverts, "STREAM_CULVERT_LARGE_MIN_DEPTH_M", 0.15 * 50.0 / 0.5)
+        assert float(culverts.large_mouth_width_m(0.0, CELL)) == pytest.approx(least)
+        square = worst()
+        assert sloped <= 0.1
+        assert square > 0.25
+
+    @pytest.mark.parametrize("shift_m", SHIFTS)
+    @pytest.mark.parametrize("angle_deg", ANGLES + [120.0, 135.0])
+    def test_the_bed_is_the_rules_width_and_holds_water(self, transformer, angle_deg, shift_m):
+        from config.rivers import RIVER_SURFACE_BELOW_LEVEL_M
+        from services.culverts import (
+            STREAM_CULVERT_LARGE_MIN_DEPTH_M,
+            chain_path,
+            large_mouth_width_m,
+        )
+
+        c, carved, ground, _water, _prof = self._made(transformer, angle_deg, shift_m)
+        assert (ground >= carved).all()
+        point_at, dir_at = chain_path(c)
+        level = self.LEVEL - RIVER_SURFACE_BELOW_LEVEL_M
+        offs = np.arange(-8.0, 8.0 + 1e-9, 0.05)
+        for sign, end in zip((-1.0, 1.0), c["large_mouths"]["ends_m"]):
+            for out in (0.5, 1.0, 2.0, 3.0):
+                s = np.array([sign * (end + out)])
+                (px, pz), (dx, dz) = point_at(s)[0], dir_at(s)[0]
+                depth = level - sample_surface_local(ground, px - dz * offs, pz + dx * offs, SIZE)
+                wet = offs[depth > 0]
+                # One stretch of water, about the pipe's axis.
+                assert len(wet) and np.diff(wet).max() < 0.06
+                rule = float(large_mouth_width_m(out, CELL))
+                assert rule - 0.8 <= wet[-1] - wet[0] <= rule + 1.0, (out, wet[0], wet[-1])
+                assert abs(wet.mean()) < 0.45
+            # No bar across the bed: water over its middle all the way from
+            # a metre outside the mouth (at the mouth the slope's foot lies
+            # in it, by the rise that defines the mouth).
+            mid = point_at(sign * (end + np.arange(1.0, 8.0, 0.1)))
+            over = level - sample_surface_local(ground, mid[:, 0], mid[:, 1], SIZE)
+            assert over.min() >= STREAM_CULVERT_LARGE_MIN_DEPTH_M - 0.05, over.min()
+
+    def test_a_narrower_bed_than_the_mesh_holds_is_a_dam(self, transformer, monkeypatch):
+        """The rule's own measure: at the rule's 2.5 m a stream askew to the
+        mesh has a bar of ground across its bed in front of some mouths (the
+        cells are split on their NW-SE diagonal, and the two vertices on it
+        lie outside so narrow a bed). Where the bar lies depends on where
+        the mouth falls among the vertices, so several are tried."""
+        from config.rivers import RIVER_SURFACE_BELOW_LEVEL_M
+        from services import culverts
+        from services.culverts import chain_path
+
+        def least_water():
+            least = []
+            for angle_deg in (45.0, 60.0):
+                for raise_m in (1.5, 2.4):
+                    c, _carved, ground, _water, _prof = self._made(transformer, angle_deg, 0.5, raise_m=raise_m)
+                    point_at, _ = chain_path(c)
+                    for sign, end in zip((-1.0, 1.0), c["large_mouths"]["ends_m"]):
+                        mid = point_at(sign * (end + np.arange(0.0, 2.0, 0.05)))
+                        least.append(float((self.LEVEL - RIVER_SURFACE_BELOW_LEVEL_M - sample_surface_local(
+                            ground, mid[:, 0], mid[:, 1], SIZE)).min()))
+            assert len(least) == 8
+            return min(least)
+
+        assert least_water() >= 0.1
+        monkeypatch.setattr(culverts, "STREAM_CULVERT_LARGE_MIN_DEPTH_M", -10.0)
+        assert float(culverts.large_mouth_width_m(0.0, CELL)) == culverts.STREAM_CULVERT_LARGE_MOUTH_WIDTH_M
+        assert least_water() < 0.05
+
+    @pytest.mark.parametrize("angle_deg", [90.0, 60.0, 45.0])
+    def test_the_waters_end_lies_on_the_pipes_axis(self, transformer, angle_deg, monkeypatch):
+        """The carved row lies 0.7 m beside the stream's line here. Bed and
+        water lie about the line all the same, in front of the bore."""
+        from services import culverts
+        from services.river_water import plan_river_water
+
+        c, carved, ground, water, prof = self._made(transformer, angle_deg, 0.7)
+
+        def ends(rows):
+            """How far beside the line the water lies where it ends in each
+            mouth, and at the worst from there to the mouth."""
+            out = []
+            for side in (-1.0, 1.0):
+                here = rows[np.sign(rows[:, 7]) == side]
+                inside = here[here[:, 0] <= 0.0]
+                assert len(inside) >= 2
+                out.append((abs(float(here[np.argmin(here[:, 0]), 1])), float(np.abs(inside[:, 1]).max())))
+            return np.array(out)
+
+        got = ends(water)
+        assert got[:, 0].max() < 0.05 and got[:, 1].max() < 0.25
+        assert np.abs(water[water[:, 0] <= 6.0][:, 1]).max() < 0.5
+
+        def planned_on(ground):
+            stretches, _ = plan_river_water([prof], ground, SIZE, stream_crossings=[c])
+            return ends(self._water_rows(c, [st for st in stretches if st.water_type == "stream"]))
+
+        # The water's own part of it, on the bed as it was carved (its
+        # middle 0.7 m beside the line): held on the line at the mouth, and
+        # beside it without the rule.
+        held = planned_on(carved)
+        assert held[:, 0].max() < 0.05 and held[:, 1].max() < 0.25
+        monkeypatch.setattr(culverts, "STREAM_CULVERT_LARGE_ON_AXIS_M", -100.0)
+        assert planned_on(carved)[:, 0].max() > 0.3
+
+    def test_a_carved_cell_of_another_line_is_left(self, transformer):
+        """The stream's own row of cells is set on the section like any
+        other vertex; another line's (a tributary at the mouth) is not."""
+        from services.culverts import narrow_large_mouths
+
+        c, carved, prof = self._stream(transformer, 60.0, 0.7)
+        ground = carved.copy()
+        narrow_large_mouths(ground, [c], [prof], SIZE)
+        own = np.zeros((N, N), dtype=bool)
+        own[np.rint(prof["px"][:, 1]).astype(int), np.rint(prof["px"][:, 0]).astype(int)] = True
+        raised = own & (ground > carved + 0.05)
+        assert raised.sum() >= 2                      # presence: its own cells are raised
+        r, q = np.argwhere(raised)[0]
+        other = {**prof, "px": np.array([[q - 0.2, r + 0.2], [q, r], [q + 0.2, r - 0.2]], dtype=float),
+                 "level": prof["level"][:3], "surface_level": prof["surface_level"][:3],
+                 "intermittent": np.zeros(3, dtype=bool), "field": np.zeros(3, dtype=bool)}
+        again = carved.copy()
+        (c2,) = [dict(c)]
+        c2.pop("large_mouths")
+        # (The other line is listed last, so the shared cell is its own.)
+        narrow_large_mouths(again, [c2], [prof, other], SIZE)
+        assert again[r, q] == carved[r, q]
+        assert (again > carved).sum() > 20
+
+    def test_a_steep_stream_still_ends_at_the_foot(self, transformer):
+        """A stream falling 1 in 10 rises the foot's 0.3 m along its own bed
+        within 3 m. Read against the bed's height in front of the old end,
+        the lower mouth lay outside the foot (the pipe free on the bank,
+        ``Culvert_SW_057``) and the upper one inside it, on the slope."""
+        from services.culverts import _large_ends, chain_path, narrow_large_mouths
+
+        c, carved, prof = self._stream(transformer, 90.0, fall=0.1)
+        heights = TerrainHeights(carved, CELL)
+        plain = {k: v for k, v in c.items() if k != "large_mouths"}
+        by_height, _bed, is_open = _large_ends(plain, heights, *chain_path(plain))
+        assert is_open.all()
+        ground = carved.copy()
+        narrow_large_mouths(ground, [c], [prof], SIZE)
+        back, ahead = c["large_mouths"]["ends_m"]
+        # The lower (east) mouth lay further out by the bed's height, the
+        # upper one over a metre further in.
+        assert by_height[1] > ahead + 0.2
+        assert -by_height[0] < back - 1.0
+        # At the mouth found, the ground on the axis stands the foot's rise
+        # over the bed under the water there, and 0.5 m outside not yet.
+        level = lambda x: self.LEVEL - 0.1 * (x - X)
+
+        def over_bed(x):
+            return float(heights.at(np.array([x]), np.array([Z]))[0]) - (level(x) - 1.0)
+
+        for sign, end in ((-1.0, back), (1.0, ahead)):
+            # (Less the deepest of the bed in front of the old end, and the
+            # level is the nearest sample's, 0.05 m off at this fall.)
+            assert over_bed(X + sign * end) >= 0.15
+            assert over_bed(X + sign * (end + 0.5)) < 0.3
+            assert end > c["road_half_m"]
+        # The chain is laid, and each end pipe's bottom lies in the bed in
+        # front of its own mouth.
+        pipes, counts = place_stream_culverts([c], TerrainHeights(ground, CELL))
+        assert counts["large_chains"] == 1
+        for sign, end in ((-1.0, back), (1.0, ahead)):
+            pipe = max(pipes, key=lambda p: sign * p["x"])
+            bed = level(X + sign * (end + 1.0)) - 1.0
+            assert bed - 0.9 <= pipe["y"] <= bed - 0.3, (sign, pipe["y"], bed)
+
+
+class TestTheCrossingOnTheLineAsCarved:
+    """#667: the carve cuts a line where its coordinates fall as pixel
+    centres, the roads and the pipes lie in the terrain's own metres, and
+    the two differ by up to a cell's half on each axis at the map's edges.
+    The pipes lay that far beside the bed and the water."""
+
+    # Near the map's south-east corner: 0.88 m east, 0.84 m south.
+    AT = (960.0, 80.0)
+
+    def test_the_move_is_the_carves_own(self):
+        """The real carve's line against the move, on a stream beside the
+        east edge and one beside the south edge of a 400 m map."""
+        import shapely
+
+        from services.culverts import seat_crossings_on_carved_lines
+        from services.heightmap_generator import carve_flowing_water
+
+        n, cell = 201, 2.0
+        size = ((n - 1) * cell, (n - 1) * cell)
+        col = np.arange(n) * cell
+        terrain = 40.0 - 0.02 * col[None, :] + 0.02 * col[::-1][:, None]
+        lines = [[[380.0, 390.0], [380.0, 60.0]], [[20.0, 16.0], [300.0, 16.0]]]
+        features = {"type": "FeatureCollection", "features": [
+            {"type": "Feature", "properties": {"water_type": "stream"},
+             "geometry": {"type": "LineString", "coordinates": line}}
+            for line in lines
+        ]}
+        profiles: list = []
+        carve_flowing_water(terrain, features, (0.0, 0.0, *size), cell, profiles_out=profiles)
+        assert len(profiles) == 2
+        carved = [
+            shapely.linestrings(np.column_stack((p["px"][:, 0] * cell, (n - 1 - p["px"][:, 1]) * cell)))
+            for p in profiles
+        ]
+        crossings = [
+            {"x": 380.0, "z": 200.0, "water_line": [(380.0, 250.0), (380.0, 150.0)]},
+            {"x": 150.0, "z": 16.0, "water_line": [(100.0, 16.0), (200.0, 16.0)]},
+        ]
+        was = [min(shapely.distance(shapely.points(c["x"], c["z"]), carved)) for c in crossings]
+        assert min(was) > 0.8
+        stats = seat_crossings_on_carved_lines(crossings, profiles, size, (n, n))
+        assert stats == {"seated": 2, "no_line": 0}
+        for c in crossings:
+            assert min(shapely.distance(shapely.points(c["x"], c["z"]), carved)) < 0.02
+            assert min(shapely.distance(shapely.points(*c["water_line"][0]), carved)) < 0.02
+        # Once only.
+        again = [(c["x"], c["z"]) for c in crossings]
+        assert seat_crossings_on_carved_lines(crossings, profiles, size, (n, n))["seated"] == 0
+        assert again == [(c["x"], c["z"]) for c in crossings]
+
+    def test_a_crossing_with_no_carved_line_is_left(self, transformer):
+        from services.culverts import seat_crossings_on_carved_lines
+
+        c, _carved, prof = TestTheMouthOverTheGrid._stream(transformer, 90.0, at=self.AT)
+        far = dict(c, z=c["z"] + 30.0)
+        stats = seat_crossings_on_carved_lines([far], [prof], SIZE, (N, N))
+        assert stats == {"seated": 0, "no_line": 1}
+        assert far["z"] == c["z"] + 30.0 and "on_carved_line" not in far
+
+    def _built(self, transformer, angle_deg):
+        from services.culverts import narrow_large_mouths
+        from services.river_water import plan_river_water
+
+        mouth = TestTheMouthOverTheGrid
+        c, carved, prof = mouth._stream(transformer, angle_deg, at=self.AT, carve_frame=True)
+        drawn = (c["x"], c["z"])
+        ground = carved.copy()
+        stats = narrow_large_mouths(ground, [c], [prof], SIZE)
+        assert stats["chains"] == 1 and stats["mouths"] == 2
+        stretches, _ = plan_river_water([prof], ground, SIZE, stream_crossings=[c])
+        stretches = [st for st in stretches if st.water_type == "stream"]
+        assert len(stretches) == 2
+        pipes, counts = place_stream_culverts([c], TerrainHeights(ground, CELL))
+        assert counts["large_chains"] == 1
+        # How far beside the water's ends the nearest pipe's middle line lies.
+        beside = []
+        for st in stretches:
+            pts = np.array(st.points)[:, [0, 2]]
+            end = pts[np.argmin(np.hypot(pts[:, 0] - c["x"], pts[:, 1] - c["z"]))]
+            pipe = min(pipes, key=lambda p: math.hypot(p["x"] - end[0], p["z"] - end[1]))
+            yaw = math.radians(pipe["yaw"] + 90.0)
+            beside.append(abs(
+                (end[0] - pipe["x"]) * math.cos(yaw) - (end[1] - pipe["z"]) * math.sin(yaw)))
+        rows = mouth._water_rows(c, stretches)
+        near = rows[(rows[:, 0] >= 0.0) & (rows[:, 0] < 4.0)]
+        assert len(near) > 25
+        return stats, c, drawn, max(beside), mouth._air(ground, near)
+
+    @pytest.mark.parametrize("angle_deg", [90.0, 60.0])
+    def test_pipes_bed_and_water_on_one_line(self, transformer, angle_deg, monkeypatch):
+        from services import culverts
+
+        stats, c, drawn, beside, air = self._built(transformer, angle_deg)
+        assert stats["seated"] == 1 and stats["no_own_line"] == 0
+        # Moved onto the line, and still under the road's middle.
+        assert math.hypot(c["x"] - drawn[0], c["z"] - drawn[1]) > 0.7
+        assert c["x"] == pytest.approx(self.AT[0], abs=0.02)
+        from services.culverts import chain_path
+
+        here = chain_path(c)[0](np.array([0.0]))[0]
+        assert math.hypot(here[0] - c["x"], here[1] - c["z"]) < 0.02
+        assert beside < 0.15
+        assert air <= 0.1
+        # The measure: left where they were drawn, the pipes lie beside the
+        # water's ends.
+        monkeypatch.setattr(
+            culverts, "seat_crossings_on_carved_lines", lambda *a, **k: {"seated": 0, "no_line": 0})
+        stats, c, drawn, beside, _air = self._built(transformer, angle_deg)
+        assert (c["x"], c["z"]) == drawn
+        assert beside > 0.6
+
+
+class TestAStreamDrawnAsSeveralLines:
+    """#667: a stream is drawn as several lines, cut where another joins
+    it. A chain that reaches past such a joint follows the line the stream
+    goes on as, not its own line's last direction."""
+
+    JOINT = (X + 6.0, Z)
+
+    def _lines(self, transformer):
+        def feature(points):
+            return {
+                "type": "Feature", "properties": {"water_type": "stream"},
+                "geometry": {"type": "LineString", "coordinates": [
+                    list(transformer.local_to_wgs84(x, z)) for x, z in points]},
+            }
+
+        jx, jz = self.JOINT
+        on = math.radians(30.0)      # the stream goes on 30 degrees off
+        side = math.radians(-80.0)   # and a side stream joins it
+        own = feature([(jx, jz), (X - 100.0, Z), (X - 300.0, Z)])
+        onward = feature([(jx + 200.0 * math.cos(on), jz + 200.0 * math.sin(on)), (jx, jz)])
+        joining = feature([(jx, jz), (jx + 60.0 * math.cos(side), jz + 60.0 * math.sin(side))])
+        return own, onward, joining
+
+    def _beside_onward(self, transformer):
+        """How far beside the onward line the chain's path lies 20 m east
+        of the crossing, and the crossing on its own path."""
+        from services.culverts import chain_path
+
+        (c,) = _crossings(transformer, *self._lines(transformer))
+        point_at, _ = chain_path(c)
+        here = point_at(np.array([0.0]))[0]
+        assert math.hypot(here[0] - X, here[1] - Z) < 0.05
+        east = max(point_at(np.array([-20.0, 20.0])), key=lambda p: p[0])
+        jx, jz = self.JOINT
+        on = math.radians(30.0)
+        return abs((east[0] - jx) * math.sin(on) - (east[1] - jz) * math.cos(on)), east, c
+
+    def test_the_line_runs_on_over_the_joint(self, transformer):
+        beside, east, c = self._beside_onward(transformer)
+        assert east[0] > self.JOINT[0] + 10.0
+        assert beside < 0.05
+        # Its own line's 50 m either side, the onward line's share of it.
+        xs = [x for x, _z in c["water_line"]]
+        assert min(xs) == pytest.approx(X - 50.0, abs=0.1)
+        assert max(xs) == pytest.approx(self.JOINT[0] + 44.0 * math.cos(math.radians(30.0)), abs=0.1)
+
+    def test_a_sharper_turn_is_another_stream(self, transformer, monkeypatch):
+        from services import stream_crossings
+
+        monkeypatch.setattr(stream_crossings, "_JOINT_MAX_TURN_DEG", 20.0)
+        beside, _east, c = self._beside_onward(transformer)
+        assert max(x for x, _z in c["water_line"]) == pytest.approx(self.JOINT[0], abs=0.05)
+        # Straight on from the joint, 14 m past it: 7 m beside the stream.
+        assert beside > 6.0
+
