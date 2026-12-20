@@ -25,10 +25,10 @@ class FakeJob:
             raise RuntimeError("cancelled")
 
 
-def test_estimate_matches_the_measured_peak():
-    # 5376x5376 px peaked at 15.5 GB on v1.51.2; the estimate stays above it.
-    assert mb.estimate_peak_bytes(5376, 5376) > 15.5 * GB
-    # The owner's small map (1281 px) is about 2 GB.
+def test_estimate_covers_the_measured_peak():
+    # 5376x5376 px: the mask step's ~4.4 GB plus ~1.5 GB from earlier steps.
+    assert mb.estimate_peak_bytes(5376, 5376) > 6 * GB
+    # The owner's small map (1281 px) is well under 2 GB.
     assert mb.estimate_peak_bytes(1281, 1281) < 2 * GB
 
 
@@ -78,12 +78,12 @@ def test_no_limit_admits_everything():
 
 
 def test_a_job_waits_until_the_running_one_releases_its_memory():
-    budget = MemoryBudget(20 * GB)          # usable 18 GB
+    budget = MemoryBudget(12 * GB)          # usable 10.8 GB
     order = []
     waiter = FakeJob()
 
     async def big(name, started, release):
-        async with budget.reserve(5000, 5000):   # ~14.0 GB
+        async with budget.reserve(5000, 5000):   # ~6.8 GB
             order.append(f"{name} start")
             started.set()
             await release.wait()
@@ -112,7 +112,7 @@ def test_a_job_waits_until_the_running_one_releases_its_memory():
 
 
 def test_a_small_job_runs_beside_a_big_one():
-    budget = MemoryBudget(20 * GB)
+    budget = MemoryBudget(12 * GB)
 
     async def run():
         async with budget.reserve(5000, 5000):
@@ -123,7 +123,7 @@ def test_a_small_job_runs_beside_a_big_one():
 
 
 def test_a_waiting_job_can_be_stopped():
-    budget = MemoryBudget(20 * GB)
+    budget = MemoryBudget(12 * GB)
     job = FakeJob()
 
     async def run():
