@@ -470,6 +470,21 @@ class MapGenerationJob:
         # if it ends completed or failed instead): hands the rate-limit slot
         # back. Set by request_cancel.
         self.on_cancelled: Optional[Callable[[], None]] = None
+        # #731: when the browser last asked for this job's status. A job
+        # waiting in the generation queue that nobody asks about leaves it.
+        self.last_seen = time.monotonic()
+        # #731: what the job is waiting for before it can go on, if anything:
+        # {"reason": "queue"} for its turn, {"reason": "memory"} for room
+        # beside the other running maps (#687). Shown to the user as one
+        # wait state; neither wait counts as a pipeline step or against the
+        # job's timeout.
+        self.wait: Optional[dict] = None
+        # Taken out of the queue because no page asked for it any more.
+        self.abandoned = False
+        self._wait_started: Optional[float] = None
+        # The running job's asyncio.timeout, set by run_generation, so a wait
+        # can push the deadline back by as long as it took.
+        self._deadline = None
         self._progress = 0
         # Phase timing. Assigning to `current_step` closes the previous phase
         # and opens a new one, so every step boundary in run_generation is
@@ -543,6 +558,37 @@ class MapGenerationJob:
             self._phase_start = now
         self._current_step = value
 
+    def begin_wait(self, reason: str, text: str) -> None:
+        """
+        Start a wait (#731): the queue, or memory (#687). The text is shown
+        without opening a timing phase: a wait is not a pipeline step, and
+        must not show up among the slowest steps.
+        """
+        if self.wait is None:
+            self._wait_started = time.monotonic()
+        self.wait = {"reason": reason}
+        self._current_step = text
+
+    def end_wait(self) -> float:
+        """
+        End the wait and give its time back: to the phase it interrupted and
+        to the job's timeout. Returns the seconds waited.
+        """
+        if self.wait is None or self._wait_started is None:
+            return 0.0
+        waited = time.monotonic() - self._wait_started
+        self.wait = None
+        self._wait_started = None
+        self._phase_start += waited
+        deadline = self._deadline
+        if deadline is not None and deadline.when() is not None:
+            deadline.reschedule(deadline.when() + waited)
+        return waited
+
+    def touch(self) -> None:
+        """The browser asked for this job's status (#731)."""
+        self.last_seen = time.monotonic()
+
     def raise_if_cancelled(self) -> None:
         """Raise JobCancelled if a stop was requested and the job still runs."""
         if self.cancel_requested and self.status in ("pending", "running"):
@@ -582,9 +628,26 @@ class MapGenerationJob:
         })
 
     def to_dict(self) -> dict:
+        # #731: where a pending job stands in the generation queue. None once
+        # it has started (or before it has taken its place in line).
+        from services.job_queue import get_job_queue
+
+        wait = None if self.wait is None else dict(self.wait)
+        if wait is not None and wait["reason"] == "queue":
+            queue = get_job_queue()
+            position = queue.position(self)
+            if position is None:  # just admitted
+                wait = None
+            else:
+                wait.update(
+                    position=position,
+                    waiting=queue.waiting_count(),
+                    running=queue.running_count(),
+                )
         return {
             "job_id": self.job_id,
             "status": self.status,
+            "wait": wait,
             "cancel_requested": self.cancel_requested,
             "progress": self.progress,
             "current_step": self.current_step,
@@ -2990,11 +3053,18 @@ async def run_generation(job: MapGenerationJob):
     writes to the job folder after the cleanup, the periodic sweep removes
     that later, because the job is no longer live.
     """
+    from services.job_queue import get_job_queue
+
     timeout_s = JOB_TIMEOUT_MINUTES * 60
     try:
-        async with asyncio.timeout(timeout_s):
-            job.raise_if_cancelled()  # stopped while still pending
-            await _run_pipeline(job)
+        # #731: wait for this job's turn first. The timeout starts once the
+        # job runs, so a long queue does not use up a job's time.
+        async with get_job_queue().slot(job):
+            async with asyncio.timeout(timeout_s) as deadline:
+                # A memory wait inside the pipeline (#687) pushes this back.
+                job._deadline = deadline
+                job.raise_if_cancelled()  # stopped while still pending
+                await _run_pipeline(job)
     except JobCancelled:
         await _finish_cancelled(job)
     except TimeoutError:
@@ -3010,6 +3080,9 @@ async def run_generation(job: MapGenerationJob):
             job.errors.append(msg)
             job.add_log(msg, "error")
     finally:
+        # Whatever it was waiting for, it waits no more.
+        job.wait = None
+        job._deadline = None
         # A cancelled job (CancelledError is not an Exception) would otherwise
         # stay "running" for ever, and the output sweep never touches a
         # running job's files (#282).
@@ -3049,7 +3122,13 @@ async def _finish_cancelled(job: MapGenerationJob) -> None:
     job.close_timing()
     job.completed_at = datetime.utcnow().isoformat()
     job.result = None
-    job.add_log("Generation stopped by the user. Partial files were removed.", "warning")
+    if job.abandoned:
+        job.add_log(
+            "Left the queue unstarted. Generate again to take a new place in line.",
+            "warning",
+        )
+    else:
+        job.add_log("Generation stopped by the user. Partial files were removed.", "warning")
     callback, job.on_cancelled = job.on_cancelled, None
     if callback is not None:
         try:

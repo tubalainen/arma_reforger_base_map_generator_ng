@@ -468,6 +468,30 @@ async def start_generation(
     # Get session from request state
     session = request.state.session
 
+    # #731: one map at a time per session, queued or running. The answer
+    # names the job, so a page that was reloaded can pick it up again.
+    from services.map_generator import get_job
+
+    for owned_id in list(session.job_ids):
+        owned = get_job(owned_id)
+        if owned is not None and owned.status in ("pending", "running"):
+            # The rate limiter counted this request; nothing was started.
+            limiter = getattr(request.state, "rate_limiter", None)
+            if limiter is not None:
+                limiter.generate_refund_for(request)()
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": (
+                        "You already have a map in the queue or being generated. "
+                        "Wait for it to finish, or stop it, before starting another."
+                    ),
+                    "job_id": owned.job_id,
+                    "access_token": generate_access_token(owned.job_id, session.session_id),
+                    "status": owned.status,
+                },
+            )
+
     # Merge map_name into options so the pipeline can access it
     generation_options = dict(request_body.options)
     if request_body.map_name:
@@ -501,7 +525,7 @@ async def start_generation(
         "job_id": job.job_id,
         "access_token": access_token,
         "status": "pending",
-        "message": "Generation started",
+        "message": "Generation queued",
     }
 
 
@@ -534,6 +558,7 @@ async def get_job_status_public(job_id: str, since: int = 0):
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
 
+    job.touch()  # #731: a queued job nobody asks about leaves the queue
     job_data = job.to_dict()
 
     logs = job_data.get("logs") or []
@@ -581,6 +606,7 @@ async def get_job_status_protected(request: Request, job_id: str):
     # Verify session ownership
     job = get_session_job(request, job_id)
 
+    job.touch()  # #731
     job_data = job.to_dict()
 
     # Add retention information if cleanup is scheduled

@@ -695,6 +695,11 @@ async function startGeneration() {
         });
         const data = await resp.json();
 
+        if (resp.status === 409 && data.job_id) {
+            // #731: this session already has a map queued or running (the
+            // page was reloaded, say). Follow that one instead.
+            addConsoleLog('You already have a map in progress; showing it.', 'warning');
+        }
         if (data.job_id) {
             currentJobId = data.job_id;
             currentAccessToken = data.access_token;  // Store access token for download
@@ -702,7 +707,7 @@ async function startGeneration() {
             startPolling(data.job_id);
         } else {
             hideProgress();
-            alert('Failed to start generation: ' + (data.error || 'Unknown error'));
+            alert('Failed to start generation: ' + (data.error || data.detail || 'Unknown error'));
         }
     } catch (err) {
         hideProgress();
@@ -990,6 +995,25 @@ function hideProgress() {
     document.getElementById('btn-generate').disabled = false;
 }
 
+// #731: one map is generated at a time; the others wait in line. A map that
+// has its turn can still wait for memory beside the others (#687). Both are
+// one wait state to the user.
+function queueText(job) {
+    const w = job.wait;
+    if (!w) return '';
+    if (w.reason === 'queue') {
+        const ahead = w.position - 1 + w.running;
+        return `Waiting in queue: position ${w.position} of ${w.waiting}. ` +
+            `${ahead} map${ahead === 1 ? '' : 's'} ahead of yours; ` +
+            'it starts by itself — keep this page open.';
+    }
+    if (w.reason === 'memory') {
+        return 'Waiting for memory: other maps are being generated. ' +
+            'Yours starts by itself — keep this page open.';
+    }
+    return '';
+}
+
 function updateProgress(job) {
     const bar = document.getElementById('progress-bar');
     bar.style.width = job.progress + '%';
@@ -1005,7 +1029,7 @@ function updateProgress(job) {
         logsSinceCursor += job.logs.length;
     }
 
-    document.getElementById('progress-step').textContent = job.current_step;
+    document.getElementById('progress-step').textContent = queueText(job) || job.current_step;
 
     // Update completed steps and add new ones to console
     const stepsContainer = document.getElementById('progress-steps');
