@@ -67,7 +67,11 @@ RIVER_CROSSING_CLEAR_M = 1.5
 # It was 0.6 m and 0.3 m: 0.33 m of water at the median on SE_59N_15E, with
 # the bed showing through. On the 2 m grid the water is about 7 m wide.
 # Rivers, canals, ditches and drains keep their profile.
-STREAM_DEPTH_M = 1.0
+# 1.03 since v2.0.0 (#717): the narrower channel below gave a median of
+# 0.62 m on SE_59N_15E at 1.0 (0.68 m before). 1.04 and deeper leave the
+# water's edge 0.12 m over the ground past a Large mouth's narrowing on a
+# 60 deg stream (#686), so not deeper until that is settled.
+STREAM_DEPTH_M = 1.03
 
 # Owner 2026-12-20 (v2.0.0): a small stream's water was 7-8 m wide; it is
 # narrower now, at the same depth. Its channel is cut by the true distance

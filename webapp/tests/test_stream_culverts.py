@@ -1905,6 +1905,7 @@ class TestTheMouthOverTheGrid:
         within 3 m. Read against the bed's height in front of the old end,
         the lower mouth lay outside the foot (the pipe free on the bank,
         ``Culvert_SW_057``) and the upper one inside it, on the slope."""
+        from config.rivers import STREAM_DEPTH_M
         from services.culverts import _large_ends, chain_path, narrow_large_mouths
 
         c, carved, prof = self._stream(transformer, 90.0, fall=0.1)
@@ -1924,7 +1925,7 @@ class TestTheMouthOverTheGrid:
         level = lambda x: self.LEVEL - 0.1 * (x - X)
 
         def over_bed(x):
-            return float(heights.at(np.array([x]), np.array([Z]))[0]) - (level(x) - 1.0)
+            return float(heights.at(np.array([x]), np.array([Z]))[0]) - (level(x) - STREAM_DEPTH_M)
 
         for sign, end in ((-1.0, back), (1.0, ahead)):
             # (Less the deepest of the bed in front of the old end, and the
