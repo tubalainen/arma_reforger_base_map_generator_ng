@@ -128,8 +128,8 @@ def _rect(c0, r0, c1, r1, **props):
             "properties": props}
 
 
-def _generate(tmp_path, water, land_use):
-    osm = {"roads": _fc(), "water": _fc(*water), "forests": _fc(),
+def _generate(tmp_path, water, land_use, forests=()):
+    osm = {"roads": _fc(), "water": _fc(*water), "forests": _fc(*forests),
            "buildings": _fc(), "land_use": _fc(*land_use)}
     result = smg.generate_surface_masks(
         elevation=np.full((H, W), 50.0), osm_data=osm, bounds=SBOX,
@@ -162,3 +162,19 @@ class TestUnderWater:
         result, masks = _generate(tmp_path, [lake], [field])
         assert (masks["gravel"] > 128).mean() > 0.5                # presence: mostly bed
         assert result["coverage"]["recommended_default"] != "gravel"
+
+    def test_no_forest_floor_grows_in_a_lake_on_a_forest_map(self, tmp_path):
+        # #695: on the owner's maps the default layer was pine_floor and
+        # 97-99.8 % of the lake water was that floor, whose clutter set
+        # (spruce saplings, coppice, ferns, blueberry) stood in the water.
+        lake = _rect(70, 20, 120, 110, natural="water", water_type="lake")
+        pines = _rect(0, 0, 128, 128, natural="wood", leaf_type="needleleaved")
+        result, masks = _generate(tmp_path, [lake], [], forests=[pines])
+        assert masks["pine_floor"][64, 20] == 255                       # presence: the forest
+        assert result["coverage"]["recommended_default"] == "pine_floor"
+        inside = np.zeros((H, W), bool)
+        inside[22:108, 72:118] = True
+        assert (masks["gravel"][inside] == 255).all()
+        assert (masks["pine_floor"][inside] == 0).all()
+        total = sum(a.astype(int) for a in masks.values())
+        assert (total == 255).all(), "nothing is left to the default layer"
