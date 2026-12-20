@@ -3793,6 +3793,7 @@ async def _run_pipeline(job: MapGenerationJob):
             ditch_entrances=heightmap_result.get("_ditch_entrances"),
             road_signs=road_signs,
             stream_crossings=heightmap_result.get("_stream_crossings"),
+            path_fords=heightmap_result.get("_path_fords"),
             river_stretches=river_stretches,
             river_plan_stats=river_plan_stats,
             river_area_level=heightmap_result.get("_river_area_level"),

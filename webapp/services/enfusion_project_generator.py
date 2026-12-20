@@ -23,6 +23,7 @@ import math
 
 import numpy as np
 
+from config.bridges import BRIDGE_NO_DECK_CLASSES
 from config.buildings import (
     BUILDING_PREFAB_ADDON, BUILDING_PREFAB_FOOTPRINT_M, building_layer_y,
     building_prefab_reference, local_to_world,
@@ -269,6 +270,10 @@ def _shape_point_block(index: int, position: str, tangent: Optional[tuple[str, s
     lines.append(f"{indent}}}")
     return "\n".join(lines)
 
+# #668: the ways that go through a small stream as a ford (#628).
+from services.stream_crossings import FORD_HIGHWAYS as _FORD_HIGHWAYS  # noqa: E402
+
+
 class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestDecorPlanting,
                                MilitaryLayer):
     """
@@ -298,6 +303,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         tree_features: Optional[dict] = None,
         land_use_features: Optional[dict] = None,
         stream_crossings=None,
+        path_fords=None,
         field_ditch_crossings=None,
         field_ditch_lines=None,
         field_ditch_mask=None,
@@ -418,6 +424,12 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         # (stream_crossings.find_stream_crossings records); a pipe goes
         # under each.
         self.stream_crossings = list(stream_crossings or [])
+        # #668: the fords the heightmap shaped where a path goes through a
+        # small stream (path_fords.shape_fords records); the path's spline
+        # gets points there, so its curve follows the ramps.
+        self.path_fords = list(path_fords or [])
+        self.road_points_at_fords = 0
+        self.path_bridges_on_ground = 0
         # #488: where a ditch between two fields passes under a road (the
         # same records, ``field_ditches.plan_field_ditches``), and the
         # ditches' lines (shapely, local metres) and the cells they cut (a
@@ -2008,7 +2020,18 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                 simplified = self._simplify_road_polyline(
                     unsampled, max_pts=MAX_SPLINE_POINTS
                 )
+            if self.path_fords and road.get("highway_type") in _FORD_HIGHWAYS:
+                # #668: after the simplifier, so every point through a ford
+                # stays: a ramp down a bank is 4 m long.
+                from services.path_fords import densify_at_fords
+
+                simplified, at_fords = densify_at_fords(
+                    simplified, self.path_fords, self.elevation_array,
+                    getattr(self.transformer, "terrain_size_m", None), self.cell_size,
+                )
+                self.road_points_at_fords += at_fords
             on_own_deck = False
+            own = None
             if self.road_bridges:
                 # #375: on a deck the road runs just under its drive
                 # surface: a bridge way's own road all the way, an approach
@@ -2203,11 +2226,15 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                     # where the heightmap has no bed and only Workbench
                     # levels the ground: a map made without the bed, and a
                     # bridge way with no deck of its own (#386's parts stay
-                    # off there all the same).
+                    # off there all the same). #668: not a path bridge, which
+                    # is built on the ground and has a bed (and a ford where
+                    # it goes through a small stream).
+                    on_ground = own is None and self._path_bridge_on_ground(road)
                     flatter_off = unflatten or not (
                         self._heightmap_without_road_bed()
-                        or (bool(road.get("is_bridge")) and not on_own_deck)
+                        or (bool(road.get("is_bridge")) and not on_own_deck and not on_ground)
                     )
+                    self.path_bridges_on_ground += int(on_ground and flatter_off)
                     # Workbench saves a generator's properties in their
                     # declaration order: AdjustHeightMap before RoadWidth.
                     extra = [" AdjustHeightMap 0"] if flatter_off else []
@@ -2310,6 +2337,11 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                 f"{self.road_points_sampled_at_junctions} height(s) read near "
                 f"junctions before the road splines were simplified (#662)"
             )
+        if self.road_points_at_fords:
+            logger.info(
+                f"{self.road_points_at_fords} point(s) added on paths through "
+                f"{len(self.path_fords)} ford(s), so the path follows its ramps (#668)"
+            )
         if self.road_points_graded:
             logger.info(
                 f"{self.road_points_graded} point(s) added on long road segments "
@@ -2356,6 +2388,18 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         entities.extend(self._generate_culverts())
         entities.extend(self._generate_bridges())
         return header + "\n".join(entities) + "\n"
+
+    def _path_bridge_on_ground(self, road: dict) -> bool:
+        """#668: True for a way tagged as a bridge that the heightmap gave a
+        bed like any path's: a class that gets no deck (#601), on a map whose
+        bed step shaped the fords (``elevation.road_bed.fords``; absent when
+        that step failed or the package is older)."""
+        if not road.get("is_bridge"):
+            return False
+        bed = (self.metadata.get("elevation") or {}).get("road_bed") or {}
+        if not isinstance(bed.get("fords"), dict):
+            return False
+        return road.get("highway_type") in BRIDGE_NO_DECK_CLASSES
 
     def _heightmap_without_road_bed(self) -> bool:
         """#632: True when the heightmap was made without the road bed:

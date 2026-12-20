@@ -997,6 +997,29 @@ ROAD_BED_JUNCTION_BLEND_M = 15.0
 # strength, so a road meets a carved stream without a step. Bridges are not built yet.
 ROAD_BED_WATER_FEATHER_M = 6.0
 
+# --- Fords: a path through a small stream (services/path_fords.py, #668) ----
+#
+# A path, footway, bridleway or steps crossing a ditch, a drain or a stream
+# gets no pipe (#628) and no bridge deck (#601): it goes down to the carved
+# bed and the water runs over it. The bed step shapes that ford, so the path
+# lies on its ground and its generator carries AdjustHeightMap 0 (#632).
+#
+# The steepest ramp down a bank, rise over run. 1 in 4 is about what the
+# stream carve gives its own banks (18-26 % measured on SE_59N_15E), so the
+# ford mostly levels the ground across the path and seldom digs; a footpath
+# to a ford is commonly this steep, and a character walks it.
+PATH_FORD_SLOPE = 0.25
+# A ford is shaped only where each ramp is at most this long (a bank at most
+# PATH_FORD_SLOPE x this = 4 m above the bed). A deeper crossing is a ravine,
+# not a ford: the way keeps off the water as any road does.
+PATH_FORD_MAX_RAMP_M = 16.0
+# The stream's carved cells under the path's bed within this distance of the
+# crossing are the ford's bottom; none of them is ever raised.
+PATH_FORD_CHANNEL_M = 8.0
+# The path's spline gets a point at least this often through a ford (the
+# terrain's own cell, where it is larger), so the curve follows the ramps.
+PATH_FORD_POINT_SPACING_M = 2.0
+
 # Ground the bed step moved by more than this (bed, shoulders, ditches, fills)
 # is the pipeline's own earthwork: the surface masks paint no slope rock on
 # it (#434).

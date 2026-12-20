@@ -2146,7 +2146,7 @@ def _no_ditch_land_mask(road_features_wgs84, land_use_features, transformer, met
 
 def _lay_road_bed(
     elevation, roads, transformer, cell_size_m, water_mask_union, buildings, no_ditch,
-    open_mask=None, bridges=None, field_ditches=None,
+    open_mask=None, bridges=None, field_ditches=None, fords=None,
 ):
     """The bed, laid again around the buildings it would harm. Returns
     ``(bedded, stats)`` as ``build_road_bed`` does. ``open_mask``: the water
@@ -2157,7 +2157,7 @@ def _lay_road_bed(
     bedded, stats = build_road_bed(
         elevation, roads, transformer, cell_size_m,
         protect_mask=water_mask_union, no_ditch_mask=no_ditch,
-        open_mask=open_mask, bridges=bridges, field_ditches=field_ditches,
+        open_mask=open_mask, bridges=bridges, field_ditches=field_ditches, fords=fords,
     )
     # A building keeps the ground it stands on (#309's promise). Most have
     # foundation to spare and are left to the bed; the ones it would
@@ -2195,7 +2195,7 @@ def _lay_road_bed(
                 elevation, roads, transformer, cell_size_m,
                 protect_mask=water_mask_union, building_masks=masks,
                 no_ditch_mask=no_ditch, open_mask=open_mask, bridges=bridges,
-                field_ditches=field_ditches,
+                field_ditches=field_ditches, fords=fords,
             )
             kept_buildings = len(theirs)
             if stats is None:
@@ -2353,10 +2353,31 @@ def _plan_bridges_step(road_features_wgs84, transformer, job, water_features_wgs
     return plans, stats
 
 
+def _path_fords_step(roads, water_features_wgs84, transformer, bridges, blocked, job):
+    """#668: where a path goes through a small stream
+    (``path_fords.find_path_fords``), for the bed to shape. ``None`` without
+    water features (a caller that passes none: the bed is laid as before
+    #668) and on a failure, which is flagged: the paths then cross as the
+    ground is and a path bridge keeps its prefab's road flatter."""
+    if water_features_wgs84 is None or transformer is None:
+        return None
+    try:
+        from services.path_fords import find_path_fords
+
+        return find_path_fords(roads, water_features_wgs84, transformer, bridges, blocked)
+    except Exception:  # noqa: BLE001 - a failed step must not fail the job
+        logger.warning("Finding the path fords failed", exc_info=True)
+        from services.degraded_run import mark as _mark_degraded
+
+        _mark_degraded(job, "path_fords_unavailable")
+        return None
+
+
 def _road_bed_step(
     elevation, road_features_wgs84, transformer, cell_size_m, water_mask_union, job,
     buildings=None, no_ditch_land=None, open_mask=None, rail_features=None, bridges=None,
     field_ditches=None, field_out: Optional[dict] = None,
+    water_features_wgs84=None, crossing_blocked=None,
 ):
     """Step 5a of ``generate_heightmap``: the road bed (#317), with ditches
     beside rural roads on Nordic maps (#332), and between crop fields (#488).
@@ -2378,6 +2399,13 @@ def _road_bed_step(
     ``stats["rail"]``. Like every step it must not take the
     job down with it: on a failure the terrain is returned as it came and the
     run is flagged. A failure in the ditches alone costs only the ditches.
+
+    #668: with ``water_features_wgs84`` the fords are shaped where a path
+    goes through a small stream (``path_fords``; not where
+    ``crossing_blocked``), and their records come back in
+    ``field_out["fords"]`` (``None`` when the fords could not be found: the
+    paths then cross as before #668 and the run is flagged
+    ``path_fords_unavailable``).
     """
     from services.road_processor import classify_road_features
 
@@ -2402,6 +2430,9 @@ def _road_bed_step(
         # A no-op for the pipeline, whose roads arrive classified; a caller
         # with raw OSM ways gets the default classification.
         roads = classify_road_features(road_features_wgs84, None, "")
+        fords = _path_fords_step(
+            roads, water_features_wgs84, transformer, bridges, crossing_blocked, job,
+        )
         try:
             no_ditch = (
                 _no_ditch_mask(no_ditch_land, buildings, transformer, elevation.shape, cell_size_m)
@@ -2410,7 +2441,7 @@ def _road_bed_step(
             try:
                 bedded, stats = _lay_road_bed(
                     elevation, _with_rails(roads), transformer, cell_size_m, water_mask_union,
-                    buildings, no_ditch, open_mask, bridges, field_ditches,
+                    buildings, no_ditch, open_mask, bridges, field_ditches, fords,
                 )
             except Exception:  # noqa: BLE001 - the field ditches must not cost the rest
                 if not field_ditches:
@@ -2422,7 +2453,7 @@ def _road_bed_step(
                 field_ditches = None
                 bedded, stats = _lay_road_bed(
                     elevation, _with_rails(roads), transformer, cell_size_m, water_mask_union,
-                    buildings, no_ditch, open_mask, bridges,
+                    buildings, no_ditch, open_mask, bridges, None, fords,
                 )
         except Exception:  # noqa: BLE001 - the ditches must not cost the bed
             if not _has_ditches(roads):
@@ -2433,7 +2464,7 @@ def _road_bed_step(
             _mark_degraded(job, "road_ditches_unavailable")
             bedded, stats = _lay_road_bed(
                 elevation, _with_rails(_without_ditches(roads)), transformer, cell_size_m,
-                water_mask_union, buildings, None, open_mask, bridges,
+                water_mask_union, buildings, None, open_mask, bridges, None, fords,
             )
     except Exception:  # noqa: BLE001 - a failed step must not fail the job
         logger.warning("Levelling the ground under roads failed", exc_info=True)
@@ -2456,6 +2487,21 @@ def _road_bed_step(
     field_mask = stats.pop("field_ditch", None)
     if field_out is not None:
         field_out["mask"] = field_mask
+    ford_stats = stats.get("fords")
+    if ford_stats is not None:
+        # #668: where the roads layer puts spline points through a ford.
+        records = ford_stats.pop("records", [])
+        if field_out is not None:
+            field_out["fords"] = records
+        if ford_stats["crossings"]:
+            logger.info(
+                f"Path fords: {ford_stats['shaped']} of {ford_stats['crossings']} path "
+                f"crossing(s) of a small stream shaped as a ford "
+                f"({ford_stats['bridge_ways']} on a way tagged as a bridge), "
+                f"{ford_stats['over_limit']} too deep for one, "
+                f"{ford_stats['no_channel']} with no carved bed; deepest cut "
+                f"{ford_stats['max_cut_m']:.2f} m, longest ramp {ford_stats['max_ramp_m']:.1f} m"
+            )
     logger.info(
         f"Road bed: {stats['roads']} roads joined at "
         f"{stats['junctions_joined']} junctions, {stats['structures_skipped']} "
@@ -3231,6 +3277,8 @@ def generate_heightmap(
     before_bed: np.ndarray | None = None
     buildings = (building_features or {}).get("buildings")
     stream_crossings: list = []
+    # #668: the fords shaped where a path goes through a small stream.
+    path_fords: list = []
     rail_bed: dict | None = None
     # #375: the decks over the bridge ways, in plan; their heights are set
     # by the bed, from the roads that arrive at them.
@@ -3269,7 +3317,10 @@ def generate_heightmap(
             bridges=bridges,
             field_ditches=(field_plan or {}).get("lines") or None,
             field_out=field_out,
+            water_features_wgs84=water_features_wgs84 if bed_roads else None,
+            crossing_blocked=crossing_blocked,
         )
+        path_fords = field_out.get("fords") or []
         del open_mask
         field_ditch_mask = field_out.get("mask")
         if field_plan is not None and bed_stats is not None:
@@ -3502,6 +3553,9 @@ def generate_heightmap(
         # #336: the road/stream crossings the bed was laid over, where the
         # culverts go (``stream_crossings.find_stream_crossings``).
         "_stream_crossings": stream_crossings,
+        # #668: the fords the bed shaped (``path_fords.shape_fords``'
+        # records, local metres): the roads layer puts spline points there.
+        "_path_fords": path_fords,
         # #375: the bridge decks, seated by the bed (heights on the final
         # datum), for the roads layer, and the planning numbers.
         "_road_bridges": bridges,
