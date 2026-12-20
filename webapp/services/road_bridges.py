@@ -204,7 +204,8 @@ class BridgePlan:
     wet: list = field(default_factory=list)
     relaid_for_water: bool = False
     # #641: the ends of a twin way merged onto this deck (_merge_twins), as
-    # ``(node, s)``: its OSM end node and where that lies along this way.
+    # ``(node, s, side)``: its OSM end node, where that lies along this way,
+    # and which way its approach leaves the deck ("a": towards A).
     # Their approaches are held on the deck like this way's own.
     merged_ends: list = field(default_factory=list)
 
@@ -831,7 +832,14 @@ def _merge_twins(plans: list[BridgePlan], water) -> int:
             a.relaid_for_water = relaid
             a.shared_ids.extend(x for x in b.osm_ids + b.shared_ids if x is not None)
             ends_s = _s_on_way(a.line, np.array([b.line[0], b.line[-1]]))
-            a.merged_ends = [(b.node_a, float(ends_s[0])), (b.node_b, float(ends_s[1]))]
+            # The side by the pair, not by the half of a's length each end
+            # lies in: a ramp shorter than a and shifted along it has both
+            # ends in one half (Lanna: -3.7 and +3.2 m on an 8.6 m way).
+            first = 0 if ends_s[0] <= ends_s[1] else 1
+            a.merged_ends = [
+                (b.node_a, float(ends_s[0]), "a" if first == 0 else "b"),
+                (b.node_b, float(ends_s[1]), "b" if first == 0 else "a"),
+            ]
             del plans[j]
             merged += 1
         i += 1
@@ -1500,8 +1508,7 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
                                            edge + BRIDGE_RAMP_GRADE * t)
         # #641: the approaches of a twin merged onto this deck.
         read_gap = plan.highway not in BRIDGE_UNCAPPED_CLASSES
-        for node, at_s in plan.merged_ends:
-            side = "a" if at_s < plan.length_m / 2.0 else "b"
+        for node, at_s, side in plan.merged_ends:
             over = (at_s - float(plan.joint_s[0])) if side == "a" else (float(plan.joint_s[-1]) - at_s)
             for piece, at_start in ends.get(node, []):
                 if taken.get(id(piece), plan) is not plan:

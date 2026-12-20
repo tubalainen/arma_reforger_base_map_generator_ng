@@ -101,10 +101,26 @@ def two_decks(monkeypatch, request):
 def test_twins_that_fit_get_one_wide_deck(transformer, window, decks):
     """#641: the south crossing's carriageways get one wide deck carrying
     both; the north's (8 m and 5 m, too wide for one) a deck each."""
-    plans, _, stats = _seat(transformer, window)
+    from services.forest_planter import TerrainHeights
+
+    plans, bedded, stats = _seat(transformer, window)
     assert len(plans) == decks
+    _, placed = road_bridges.place_bridges(plans, TerrainHeights(bedded, CELL))
+    assert placed["decks_too_steep"] == 0 and placed["max_slope_deg"] <= BRIDGE_MAX_DECK_SLOPE_DEG + 1e-6
+    assert placed["max_end_step_m"] < 0.35
     if decks == 1:
-        assert plans[0].wide and len(plans[0].shared_ids) == 1 and stats["carriageway_pairs"] == 0
+        deck = plans[0]
+        assert deck.wide and len(deck.shared_ids) == 1 and stats["carriageway_pairs"] == 0
+        # The twin's approaches meet the deck where it ends, beside the
+        # host's: the ground on the twin's line at the deck's end stations.
+        heights = TerrainHeights(bedded, CELL)
+        assert sorted(side for _, _, side in deck.merged_ends) == ["a", "b"]
+        u = (deck.line[-1] - deck.line[0]) / np.hypot(*(deck.line[-1] - deck.line[0]))
+        for node, at_s, side in deck.merged_ends:
+            end_s = float(deck.joint_s[0] if side == "a" else deck.joint_s[-1])
+            p = np.asarray(transformer.wgs84_to_local(*node)) + u * (end_s - at_s)
+            ground = float(heights.at(np.array([p[0]]), np.array([p[1]]))[0])
+            assert abs(ground - float(deck.deck_y(end_s))) < 0.35, (side, ground, float(deck.deck_y(end_s)))
 
 
 @pytest.fixture

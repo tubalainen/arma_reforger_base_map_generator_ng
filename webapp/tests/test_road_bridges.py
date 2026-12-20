@@ -322,6 +322,32 @@ class TestWhichWays:
                 s, dist = _closest_s(plan, {"x": q[0], "z": q[1]})
                 assert dist < plan.half_width_m - 0.5
 
+    def test_a_short_twin_shifted_along_has_its_ends_on_both_sides(self):
+        """#641, Lanna: the 6.9 m ramp beside the 8.6 m carriageway lies
+        -3.7..+3.2 m along it, both ends in the carriageway's first half. Its
+        approaches still leave the deck one each way."""
+        from services.road_bridges import _merge_twins
+
+        def plan(osm_id, a, b, built):
+            line = np.array([a, b], dtype=float)
+            length = float(np.hypot(*(line[1] - line[0])))
+            keys, joints, joint_s, turn, _ = _lay_spans(line, length, False, [])
+            return BridgePlan(osm_ids=[osm_id], highway="motorway", built_width_m=built, wide=False,
+                              node_a=tuple(a), node_b=tuple(b), line=line, length_m=length,
+                              spans=keys, joints=joints, joint_s=joint_s, max_joint_deg=turn)
+
+        carriageway = plan(1, (0.0, 0.0), (8.6, 0.0), 8.0)
+        ramp = plan(2, (-3.7, -5.0), (3.2, -5.0), 6.0)
+        plans = [carriageway, ramp]
+        assert _merge_twins(plans, None) == 1 and plans == [carriageway]
+        ends = {node: (round(at_s, 1), side) for node, at_s, side in carriageway.merged_ends}
+        assert ends == {(-3.7, -5.0): (-3.7, "a"), (3.2, -5.0): (3.2, "b")}
+        # Reversed, the ramp's ends swap sides with it.
+        carriageway, ramp = plan(1, (0.0, 0.0), (8.6, 0.0), 8.0), plan(2, (3.2, -5.0), (-3.7, -5.0), 6.0)
+        _merge_twins([carriageway, ramp], None)
+        ends = {node: side for node, _s, side in carriageway.merged_ends}
+        assert ends == {(3.2, -5.0): "b", (-3.7, -5.0): "a"}
+
     def test_a_merged_twins_approaches_are_held_on_the_deck(self, transformer, monkeypatch):
         """#641: the twin's own approaches meet the one deck at its ends."""
         import services.road_bridges as rb
@@ -341,7 +367,7 @@ class TestWhichWays:
         # Each of the twin's two approaches (osm ids 70, 71) held where its end lies.
         assert {i for i, at_s in held if at_s is not None} >= {70, 71}
         heights = TerrainHeights(bedded, CELL)
-        for (_node, at_s), end in zip(deck.merged_ends, (local[0], local[-1])):
+        for (_node, at_s, _side), end in zip(deck.merged_ends, (local[0], local[-1])):
             q = end + n * 4.3
             ground = float(heights.at(np.array([q[0]]), np.array([q[1]]))[0])
             assert abs(ground - float(deck.deck_y(at_s))) < 0.35, (ground, float(deck.deck_y(at_s)))
