@@ -1736,7 +1736,7 @@ def rail_track_gap_log(track: dict) -> str:
         "off_line": "stretch(es) where the pieces could not follow the line",
         "bridge_missed": "bridge(s) the spans could not cover",
         "crossing_missed": "level crossing(s) the crossing piece could not take",
-        "tunnel": "tunnel(s): the track stops at the portal",
+        "tunnel": "tunnel(s) without track (the track runs through since #680)",
         "double_track": "piece(s) of a second track dropped beside the first",
         # #360: every yard branch left without track, by why.
         "siding_not_off_main_line": "yard track(s) not leaving a main line (a yard ladder or loose track)",
