@@ -432,6 +432,14 @@ BUILDING_PAD_RING_PER_M = 4.0
 # purpose: that corridor is 10 m wide for every way down to a footpath and
 # covered 30 % of a town, so that most houses stood partly "on a road".
 BUILDING_PAD_STREET_HALF_WIDTH_PX = 1
+# #712 (v2.0.0, coordinator 2026-12-20): in the heightmap step every built
+# road is kept over its built width (a way with none: this) and this margin
+# more each side, so a road's edge never meets a pad's wall. A pad whose
+# own ground would change more than a 1-in-BUILDING_PAD_RING_PER_M bank from
+# a kept road allows (plus BUILDING_PAD_ROAD_STEP_M) is withdrawn.
+BUILDING_PAD_ROAD_MARGIN_M = 0.5
+BUILDING_PAD_ROAD_DEFAULT_WIDTH_M = 3.0
+BUILDING_PAD_ROAD_STEP_M = 0.25
 
 # Overlapping prefabs (issue #310, services.building_overlap). A building is
 # skipped when its placed box would share more than this part of the smaller

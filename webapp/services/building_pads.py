@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
+from scipy import ndimage
 
 from config.buildings import (
     BUILDING_FLOOR_CLEARANCE_M,
@@ -41,6 +42,7 @@ from config.buildings import (
     BUILDING_PAD_MAX_CHANGE_M,
     BUILDING_PAD_RING_M,
     BUILDING_PAD_RING_PER_M,
+    BUILDING_PAD_ROAD_STEP_M,
     BUILDING_PREFAB_ADDON,
     BUILDING_PREFAB_FOOTPRINT_M,
     BUILDING_PREFAB_FOUNDATION_M,
@@ -454,6 +456,7 @@ def level_building_pads(
         "floor_still_breached": 0,
         "floor_made_worse": 0,
         "floor_buried": 0,
+        "near_road": 0,
         "max_cut_m": 0.0,
         "max_fill_m": 0.0,
         "median_change_m": 0.0,
@@ -474,6 +477,7 @@ def level_building_pads(
     wet, streets = _mask(protect_mask), _mask(road_mask)
     kept = wet if streets is None else (streets if wet is None else (wet | streets))
 
+    road_reach: Optional[np.ndarray] = None   # metres to the nearest kept road
     plans: list[_Plan] = []
     for building in buildings:
         placed = place_building(building, transformer)
@@ -539,6 +543,19 @@ def level_building_pads(
         if largest > BUILDING_PAD_MAX_CHANGE_M:
             stats["too_steep"] += 1
             continue
+        if streets is not None:
+            # #712: the pad's own ground is not capped by the bank, so a pad
+            # that would change it more than a 1-in-RING_PER_M bank from a
+            # kept road allows is withdrawn: else the road meets the pad's
+            # wall, a trench beside a plinth.
+            if road_reach is None:
+                road_reach = (ndimage.distance_transform_edt(~streets)
+                              * cell_size_m).astype(np.float32)
+            allowed = road_reach[rows, cols] / BUILDING_PAD_RING_PER_M + BUILDING_PAD_ROAD_STEP_M
+            if (np.abs(ground - pad) > allowed)[free].any():
+                stats["near_road"] += 1
+                stats["blocked"] += 1
+                continue
         if (under & ~free).any():
             # Would the pad still help? Try it on this building alone.
             patch = ground.copy()
