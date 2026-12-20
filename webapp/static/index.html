@@ -41,6 +41,23 @@
                      configured; the app works identically without one. -->
                 <div id="local-osm-status" class="alert small py-2 px-3 mb-3 d-none" role="status"></div>
 
+                <!-- Selection readout: what the drawn area becomes (#693 removed it,
+                     v2.0.1 brings it back without the help text). -->
+                <div class="sidebar-section">
+                    <h6><i class="bi bi-vector-pen"></i> Selection</h6>
+                    <div id="selection-info" class="d-none">
+                        <table class="table table-sm table-dark mb-0">
+                            <tr><td>Countries</td><td id="info-countries">-</td></tr>
+                            <tr><td>Bbox</td><td id="info-bbox" class="small">-</td></tr>
+                            <tr><td>Drawn area</td><td id="info-size">-</td></tr>
+                        </table>
+                        <div id="terrain-size-display" class="mt-2"></div>
+                    </div>
+                    <div id="no-selection" class="text-center py-2">
+                        <p class="small mb-0">Draw a square or rectangle on the map</p>
+                    </div>
+                </div>
+
                 <!-- Generation options -->
                 <div class="sidebar-section">
                     <h6><i class="bi bi-gear"></i> Generation Options</h6>
