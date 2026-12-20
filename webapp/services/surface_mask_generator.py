@@ -1368,6 +1368,7 @@ def generate_surface_masks(
             dam_reshaped=dam_reshaped,
             deck_bare_mask=deck_bare_mask,
             deck_way_ids=deck_way_ids,
+            golf_photo_path=golf_photo_path,
             spill=spill,
         )
     finally:
@@ -1392,6 +1393,7 @@ def _generate_surface_masks(
     dam_reshaped: Optional[np.ndarray] = None,
     deck_bare_mask: Optional[np.ndarray] = None,
     deck_way_ids: Optional[frozenset] = None,
+    golf_photo_path: Optional[Path] = None,
     spill: Optional[RasterSpill] = None,
 ) -> dict:
     """
