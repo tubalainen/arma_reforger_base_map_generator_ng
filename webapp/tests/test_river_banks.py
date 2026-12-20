@@ -122,13 +122,31 @@ class TestTheBedScalesWithTheWater:
         wide_only = {"type": "FeatureCollection", "features": [rect(70, 110, 12.0)]}
         assert river_bed_scale(wide_only, box, 128, 128) is None
 
+    def test_a_narrow_run_inside_a_wide_stretch_scales_on_its_own(self):
+        from config.river_banks import RIVER_BED_FULL_WIDTH_M
+        from services.surface_mask_generator import river_bed_scale
+
+        # Projected metres: a 256 m raster, 2 m cells, a stretch along z=100
+        # whose west half is 2 m of water and east half 10 m.
+        bounds = (0.0, 0.0, 256.0, 256.0)
+        line = [[20.0, 100.0], [120.0, 100.0], [130.0, 100.0], [230.0, 100.0]]
+        f = {"type": "Feature", "geometry": None,
+             "properties": {"width_m": 10.0, "line": line, "widths": [2.0, 2.0, 10.0, 10.0]}}
+        scale = river_bed_scale({"type": "FeatureCollection", "features": [f]}, bounds, 128, 128)
+        assert scale is not None
+        row = int((256.0 - 100.0) / 2.0)
+        assert scale[row, 30] == pytest.approx(2.0 / RIVER_BED_FULL_WIDTH_M)
+        assert scale[row, 100] == 1.0
+
     def test_the_bed_polygons_carry_the_waters_width(self):
         from services.river_water import RiverStretch, stretch_polygons_projected
 
         st = RiverStretch(water_type="stream", name="", width_m=2.4,
                           points=[(0.0, 0.0, 0.0), (20.0, 0.0, 0.0)])
         fc = stretch_polygons_projected([st], (0.0, 0.0))
-        assert fc["features"][0]["properties"]["width_m"] == 2.4
+        props = fc["features"][0]["properties"]
+        assert props["width_m"] == 2.4
+        assert props["line"] == [[0.0, 0.0], [20.0, 0.0]] and props["widths"] is None
 
 
 class TestSurfaceMasks:

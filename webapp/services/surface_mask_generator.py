@@ -785,36 +785,60 @@ def river_bed_scale(
 ) -> np.ndarray | None:
     """#677: per mask cell of the wet channel, its water's share of
     RIVER_BED_FULL_WIDTH_M (0..1): the share of the full gravel fringe and
-    fade it gets past the bed. From each feature's ``width_m`` (the
-    stretch's median), rasterised in 0.5 m steps; the widest water wins a
-    shared cell. None when every feature is that wide or has no width."""
-    from config.river_banks import RIVER_BED_FULL_WIDTH_M
+    fade it gets past the bed. Each segment of a feature's ``line`` with its
+    two points' ``widths`` (else the feature's ``width_m``), rasterised in
+    0.5 m steps; the widest water wins a shared cell. None when all of it is
+    that wide or has no width."""
+    from shapely.geometry import LineString, mapping
 
-    features = (river_bed or {}).get("features") or []
+    from config.river_banks import RIVER_BED_FULL_WIDTH_M
+    from config.rivers import RIVER_BED_MARGIN_M
+
     groups: dict[float, list] = {}
-    for f in features:
-        wm = (f.get("properties") or {}).get("width_m")
-        if wm is None or float(wm) >= RIVER_BED_FULL_WIDTH_M:
+    for f in (river_bed or {}).get("features") or []:
+        props = f.get("properties") or {}
+        line, widths, wm = props.get("line"), props.get("widths"), props.get("width_m")
+        if wm is None:
             continue
-        groups.setdefault(round(float(wm) * 2.0) / 2.0, []).append(f)
-    if not groups:
+        if not line or len(line) < 2:
+            key = min(round(float(wm) * 2.0) / 2.0, RIVER_BED_FULL_WIDTH_M)
+            groups.setdefault(key, []).append(f)
+            continue
+        for i in range(len(line) - 1):
+            seg_w = (
+                (float(widths[i]) + float(widths[i + 1])) / 2.0
+                if widths and len(widths) == len(line) else float(wm)
+            )
+            poly = LineString(line[i:i + 2]).buffer(
+                seg_w / 2.0 + RIVER_BED_MARGIN_M, cap_style="flat",
+            )
+            if not poly.is_empty:
+                key = min(round(seg_w * 2.0) / 2.0, RIVER_BED_FULL_WIDTH_M)
+                groups.setdefault(key, []).append(
+                    {"type": "Feature", "geometry": mapping(poly), "properties": {}})
+    if not groups or max(groups) >= RIVER_BED_FULL_WIDTH_M and len(groups) == 1:
         return None
-    scale = np.zeros((height, width), dtype=np.float32)
+    scale = np.ones((height, width), dtype=np.float32)
+    # Widest first: a cell two segments share takes the wider water's.
     narrow = np.zeros((height, width), dtype=bool)
-    for wm in sorted(groups):
+    for wm in sorted(groups, reverse=True):
         cells = _rasterize_polygons(
             {"type": "FeatureCollection", "features": groups[wm]}, bounds, width, height,
-        )
-        scale[cells] = max(wm, 0.5) / RIVER_BED_FULL_WIDTH_M
+        ) & ~narrow
+        scale[cells] = min(max(wm, 0.5) / RIVER_BED_FULL_WIDTH_M, 1.0)
         narrow |= cells
-    # Everything else (wide water, features with no width): the full fringe.
-    in_groups = {id(f) for grp in groups.values() for f in grp}
-    wide = _rasterize_polygons(
-        {"type": "FeatureCollection", "features": [
-            f for f in features if id(f) not in in_groups
-        ]}, bounds, width, height,
-    )
-    scale[wide | ~narrow] = 1.0
+    # The bed's own raster (one polygon per stretch) can take a cell more at
+    # an edge than these segments: such a cell takes its nearest segment's
+    # share, not the full fringe.
+    rows, cols = np.nonzero(narrow)
+    pad = 3
+    r0, r1 = max(rows.min() - pad, 0), min(rows.max() + pad + 1, height)
+    c0, c1 = max(cols.min() - pad, 0), min(cols.max() + pad + 1, width)
+    window = narrow[r0:r1, c0:c1]
+    dist, (ir, ic) = ndimage.distance_transform_edt(~window, return_indices=True)
+    fill = (dist > 0) & (dist <= 2.0)
+    sub = scale[r0:r1, c0:c1]
+    sub[fill] = sub[ir[fill], ic[fill]]
     return scale
 
 
