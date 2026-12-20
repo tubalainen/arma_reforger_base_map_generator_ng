@@ -693,6 +693,49 @@ class TestPortals:
             assert abs(p["coords"][1] - 40.0) < 0.05 and p["ground"] == pytest.approx(40.0, abs=0.01)
         assert out["summary"]["portals"]["on_line"] == 0
 
+    def test_a_curved_tunnel_is_bored_straight_mouth_to_mouth(self, transformer):
+        """Owner 2026-12-20 (#680): the track runs straight through the hill
+        between the two openings, and each portal faces along that line."""
+        hill = _ground(lambda x, z: 40.0 + np.clip(60.0 - np.abs(x - 1000.0) * 0.6, 0.0, None))
+        west = _straight(transformer, x0=100.0, x1=900.0)
+        # The OSM tunnel bows 60 m north between its mouths (900,1000) and (1100,1000).
+        bow = _rail(transformer, [(900.0 + 10.0 * k, 1000.0 + 60.0 * math.sin(math.pi * k / 20.0))
+                                  for k in range(21)], tunnel="yes")
+        east = _straight(transformer, x0=1100.0, x1=1900.0)
+        lines = rt.track_lines(_fc(west, bow, east), transformer)
+        rt.chain_line_bored(lines[0])
+        (t0, t1), = lines[0].tunnels
+        assert lines[0].straight and lines[0].curved_tunnels == 0
+        assert t1 - t0 == pytest.approx(200.0, abs=3.0)        # the chord, not the 239 m bow
+        out = _plan(transformer, west, bow, east, ground=hill)
+        inside = [e for e in out["entities"] if e.get("tunnel") and 930.0 < e["coords"][0] < 1070.0]
+        assert inside
+        for e in inside:
+            assert abs(e["start3"][2] - 1000.0) < RAIL_CHAIN_MAX_ERROR_M
+            assert abs(e["end3"][2] - 1000.0) < RAIL_CHAIN_MAX_ERROR_M
+        portals = sorted(out["portals"], key=lambda p: p["coords"][0])
+        assert len(portals) == 2
+        assert abs(portals[0]["yaw"] - 90.0) < 0.5 and abs(portals[1]["yaw"] - 270.0) < 0.5
+        assert "tunnel" not in out["summary"]["gaps"] and len(rt._line_runs(out["entities"], 0)) == 1
+
+    def test_straightening_moves_every_station_past_the_tunnel(self):
+        """A station keeps its place on the ground: past the tunnel it moves
+        back by what the chord saves over the bow."""
+        tl = rt.TrackLine(line=rt._Line([(0.0, 0.0), (100.0, 0.0), (150.0, 50.0), (200.0, 0.0), (400.0, 0.0)]))
+        bow = 2 * math.hypot(50.0, 50.0)
+        shift = bow - 100.0
+        tl.tunnels = [(100.0, 100.0 + bow)]
+        tl.bridges = [(300.0, 350.0)]                 # x 258.6 .. 308.6 on the ground
+        tl.crossings = [50.0, 380.0]
+        tl.electrified = [(0.0, tl.line.length)]
+        rt._straighten_tunnels(tl)
+        assert tl.line.length == pytest.approx(400.0)
+        assert tl.tunnels[0] == pytest.approx((100.0, 200.0))
+        assert tl.bridges[0] == pytest.approx((300.0 - shift, 350.0 - shift))
+        assert tl.line.at(tl.bridges[0][0]) == pytest.approx((300.0 - shift, 0.0))
+        assert tl.crossings == pytest.approx([50.0, 380.0 - shift])
+        assert tl.electrified[0] == pytest.approx((0.0, 400.0))
+
     def test_the_portal_stands_on_the_track_not_on_the_osm_line(self, transformer):
         """The mouth's point is read off the laid piece (its arc), so it
         lies on the rail centre line wherever the chain runs."""
@@ -1106,6 +1149,17 @@ class TestReferenceLines:
         tl = _fixture_line(name)
         track = rt.chain_line(tl)
         assert {r for _, _, r in track.gaps} <= {"tunnel"}
+        # Bored straight through its tunnels where it can be (#680), the line
+        # chains as well. Raundalen: four of its five tunnels; the first has
+        # a bridge and a tight curve at its exit and keeps its course.
+        tl = _fixture_line(name)
+        n_tunnels = len(tl.tunnels)
+        straight = rt.chain_line_bored(tl)
+        assert {r for _, _, r in straight.gaps} <= {"tunnel"}
+        assert all(p.error_m <= RAIL_CHAIN_MAX_ERROR_M for p in straight.pieces)
+        assert len(tl.straight) + tl.curved_tunnels == n_tunnels
+        if name == "rail_raundalen_line.json":
+            assert len(tl.straight) == 4 and tl.curved_tunnels == 1
         assert sum(p.s1 - p.s0 for p in track.pieces) / 1000.0 > km
         for p in track.pieces:
             assert p.error_m <= RAIL_CHAIN_MAX_ERROR_M
