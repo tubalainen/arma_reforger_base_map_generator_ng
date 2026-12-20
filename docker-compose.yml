@@ -53,15 +53,16 @@ services:
     # and concurrent tile downloads — more CPUs = faster generation.
     # Peak memory scales with the terrain's pixel count: about 250 bytes per
     # pixel plus 1 GB, the surface-mask step the heaviest (#687; it parks its
-    # rasters in files under the job's folder). With 6G a job may be up to about
-    # 4300x4300 px (8.7 km at 2 m); a larger one is refused at the start rather
+    # rasters in files under the job's folder). With 16G a job may be up to about
+    # 7600x7600 px (15 km at 2 m); a larger one is refused at the start rather
     # than letting the kernel kill the server, and every running job with it.
-    # Raise the limit below for larger maps: 16G takes about 7600x7600 px (15 km).
+    # This is a ceiling, not a reservation: memory is only used while a large
+    # map runs. On a smaller host lower it (6G takes about 4300x4300 px, 8.7 km).
     deploy:
       resources:
         limits:
           cpus: '4'
-          memory: 6G
+          memory: 16G
         reservations:
           cpus: '1'
           memory: 2G
