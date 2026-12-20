@@ -619,7 +619,9 @@ def test_a_town_on_rough_ground_leaves_no_building_worse_off():
     assert stats["made_worse"] == 0
     worse = after - np.maximum(before, 0.0)
     assert worse.max() <= 1e-6, f"building {int(worse.argmax())} is {worse.max():.3f} m worse"
-    assert (after > 0).sum() <= (before > 0).sum() - 15
+    # 13 of 37 fixed since #712 (v2.0.0): a pad whose bank would reach the
+    # street is withdrawn (15 before).
+    assert (after > 0).sum() <= (before > 0).sum() - 12
     assert np.array_equal(out[street | water], ground[street | water])
     assert np.abs(out - ground).max() <= BUILDING_PAD_MAX_CHANGE_M + 1e-9
 
@@ -864,9 +866,12 @@ def test_a_terrain_that_is_not_square(monkeypatch):
 
 # --- the heightmap step ---------------------------------------------------------
 
-def _way(highway: str, x: float) -> dict:
+def _way(highway: str, x: float, width: float = 0.0) -> dict:
     """A north-south way across the terrain at ``x`` metres."""
-    return {"type": "Feature", "properties": {"highway": highway},
+    props = {"highway": highway}
+    if width:
+        props["built_width_m"] = width
+    return {"type": "Feature", "properties": props,
             "geometry": {"type": "LineString", "coordinates": [[x, 0.0], [x, 768.0]]}}
 
 
@@ -1092,60 +1097,106 @@ def test_a_town_on_rough_ground_ends_with_less_ground_in_floors():
 
 
 def test_a_pad_meets_a_street_on_a_bank_not_a_step(monkeypatch):
-    """#712: a plot on a slope with a street 2 m past its east wall. The
-    street is kept; the pad's apron and ring are met on a bank of at most
-    1 in BUILDING_PAD_RING_PER_M down to it. Before #712 the apron stood
-    ~1 m over the street's edge (on SE_59N_15E a track the pad lifted rose
-    a metre in the two metres before the street it ends at)."""
-    from config.buildings import BUILDING_PAD_RING_PER_M
+    """#712: a plot on a slope with a street 6.6 m past its east wall. The
+    street is kept; the ground is met on a bank of at most 1 in
+    BUILDING_PAD_RING_PER_M down to it (the pad's own ground with
+    BUILDING_PAD_ROAD_STEP_M to spare). Before #712 the apron stood over the
+    street's edge (on SE_59N_15E a track the pad lifted rose a metre in the
+    two metres before the street it ends at). A metre closer, the bank
+    would cut the pad's own ground: the pad is withdrawn."""
+    from config.buildings import BUILDING_PAD_RING_PER_M, BUILDING_PAD_ROAD_STEP_M
 
     ground = _slope(-0.12)                      # falls to the east
     building = _building(VILLA, 300, 300)
     street = np.zeros(ground.shape, dtype=bool)
-    street[:, 155:157] = True                   # x = 310..312
+    street[:, 156:158] = True                   # x = 312..314
     out, stats = level_building_pads(ground, [building], _Transformer(), CELL,
                                      road_mask=street)
     assert stats["levelled"] == 1 and stats["made_worse"] == 0
     assert _gaps(out, [building])[0] <= 1e-6
     assert np.array_equal(out[street], ground[street])
-    moved = np.abs(out - ground)[:, 145:155]
-    metres = (155 - np.arange(145, 155)) * CELL  # to the street's first vertex
-    assert (moved <= metres[None, :] / BUILDING_PAD_RING_PER_M + 1e-6).all()
+    moved = np.abs(out - ground)[:, 145:156]
+    metres = (156 - np.arange(145, 156)) * CELL  # to the street's first vertex
+    allowed = metres[None, :] / BUILDING_PAD_RING_PER_M + BUILDING_PAD_ROAD_STEP_M
+    assert (moved <= allowed + 1e-6).all()
 
-    # Control: without the bank the apron stands almost a metre over the
-    # street's edge, 2 m from it.
+    # Control: without the bank the apron stands higher at the street.
     monkeypatch.setattr(building_pads, "_street_bank", lambda *a, **k: None)
     walled, _ = level_building_pads(ground, [building], _Transformer(), CELL,
                                     road_mask=street)
-    assert np.abs(walled - ground)[:, 154].max() > 0.9
+    assert np.abs(walled - ground)[:, 155].max() > np.abs(out - ground)[:, 155].max() + 0.15
+
+    closer = np.zeros(ground.shape, dtype=bool)
+    closer[:, 155:157] = True                   # x = 310..312
+    _, stats = level_building_pads(ground, [building], _Transformer(), CELL,
+                                   road_mask=closer)
+    assert stats["levelled"] == 0 and stats["near_road"] == 1 and stats["blocked"] == 1
 
 
 def test_every_built_road_is_kept_from_pads_712():
     """#712 (owner 2026-12-20): pads leave every built road alone, not only
-    streets. A track is kept on a centred band three vertices wide, so its
-    own line never sits on the band's edge; a bridge is not kept."""
-    from config.roads import ROAD_STREET_CLASSES
+    streets, over its built width and half a metre more each side; a
+    bridge is not kept."""
     from services.heightmap_generator import _built_roads_mask
 
-    bbox = (15.0, 59.0, 15.01, 59.01)          # 101 x 101 vertices
+    bbox = (15.0, 59.0, 15.01, 59.01)          # 101 x 101 vertices, 2 m
     shape = (101, 101)
 
-    def way(highway, lon, **props):
+    def way(highway, lon, width, **props):
         return {"type": "Feature",
-                "properties": {"highway": highway, **props},
+                "properties": {"highway": highway, "built_width_m": width, **props},
                 "geometry": {"type": "LineString",
                              "coordinates": [[lon, 59.001], [lon, 59.009]]}}
 
-    track = way("track", 15.005)
-    mask = _built_roads_mask({"features": [track]}, shape, bbox, ROAD_STREET_CLASSES, 1)
-    assert mask is not None
-    row = mask[50]
-    cols = np.flatnonzero(row)
-    # The line falls between vertices 50 and 51: the band covers both,
-    # and one more on a side, so neither is on its edge.
-    assert cols.size == 3 and {50, 51} <= set(cols.tolist())
+    # A 4.5 m service way: 2.25 + 0.5 m each side of its line, centred on
+    # the vertex the line runs through, so its edge never meets a pad's wall.
+    mask = _built_roads_mask({"features": [way("service", 15.005, 4.5)]}, shape, bbox, 2.0)
+    cols = np.flatnonzero(mask[50])
+    assert cols.tolist() == [49, 50, 51]                 # the line is at 50
+    wide = _built_roads_mask({"features": [way("tertiary", 15.005, 8.0)]}, shape, bbox, 2.0)
+    assert np.flatnonzero(wide[50]).size > cols.size
 
-    path = way("path", 15.002)
-    bridge = way("service", 15.008, bridge="yes")
-    mask = _built_roads_mask({"features": [path, bridge]}, shape, bbox, ROAD_STREET_CLASSES, 1)
-    assert mask[50, 20] and not mask[50, 80:].any()
+    path = way("path", 15.002, 1.5)
+    bridge = way("service", 15.008, 4.5, bridge="yes")
+    mask = _built_roads_mask({"features": [path, bridge]}, shape, bbox, 2.0)
+    assert mask[50, 20] and not mask[50, 75:].any()
+
+
+def _trench(gap_m: float):
+    """A VILLA on a slope, a 4.5 m service way ``gap_m`` beside its box. The
+    worst excess of the ground's change over a 1-in-4 bank from the road's
+    edge (plus 0.3 m), within 8 m of the edge, and the road's own column."""
+    ground = _slope(-0.2)
+    villa = _building(VILLA, 300.0, 300.0)
+    placed = place_building(villa, _Transformer())
+    row = (SIZE - 1) - int(round(placed.centre_z / CELL))
+    road_x = placed.centre_x + placed.half_size[0] + gap_m + 2.25
+    out, stats = _run_step(ground, [dict(villa)], [_way("service", road_x, 4.5)])
+    xs = np.arange(SIZE) * CELL
+    from_edge = np.abs(xs - road_x) - 2.25
+    near = (from_edge > 0) & (from_edge <= 8.0)
+    excess = np.abs(out[row] - ground[row])[near] - (from_edge[near] / 4.0 + 0.3)
+    col = int(round(road_x / CELL))
+    return float(excess.max()), stats, np.array_equal(out[:, col], ground[:, col])
+
+
+@pytest.mark.parametrize("gap_m", [1.0, 3.0, 6.0])
+def test_a_service_way_beside_a_raised_pad_is_not_in_a_trench_712(gap_m):
+    """#712, v2.0.0 W1: a 4.5 m service way beside a house on a slope. Its
+    pad made a plinth and the way stayed on natural ground, 1-2.5 m below,
+    the road's edge against the wall. Now the ground beside the road changes
+    no more than a 1-in-4 bank from its edge allows, plus 0.3 m, and the
+    road does not move."""
+    excess, stats, road_kept = _trench(gap_m)
+    assert excess <= 0.0, (gap_m, excess)
+    assert road_kept
+
+
+def test_the_trench_control_without_the_withdrawal_712(monkeypatch):
+    """The control: without the withdrawal the same house raises a plinth
+    the road meets well above a 1-in-4 bank."""
+    import services.building_pads as bp
+
+    monkeypatch.setattr(bp, "BUILDING_PAD_ROAD_STEP_M", 1e9)
+    excess, stats, _ = _trench(3.0)
+    assert stats["levelled"] == 1 and excess > 0.0
