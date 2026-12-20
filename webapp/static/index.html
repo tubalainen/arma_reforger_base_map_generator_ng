@@ -41,40 +41,6 @@
                      configured; the app works identically without one. -->
                 <div id="local-osm-status" class="alert small py-2 px-3 mb-3 d-none" role="status"></div>
 
-                <!-- Area selection info -->
-                <div class="sidebar-section">
-                    <h6><i class="bi bi-vector-pen"></i> Area Selection</h6>
-                    <p class="small mb-2">
-                        Click the <strong>square</strong> tool and drag out a 1:1
-                        area, or the <strong>rectangle</strong> tool below it for a
-                        free aspect ratio &mdash; useful for oblong regions, where a
-                        square would pull in a lot of terrain you never use. Once
-                        placed, drag the centre handle to move it or the corner
-                        handles to resize &mdash; no separate edit step. Use the
-                        <strong>trash</strong> tool to clear.
-                    </p>
-                    <div id="selection-info" class="d-none">
-                        <table class="table table-sm table-dark mb-1">
-                            <tr>
-                                <td>Countries</td>
-                                <td id="info-countries">-</td>
-                            </tr>
-                            <tr>
-                                <td>Bbox</td>
-                                <td id="info-bbox" class="small">-</td>
-                            </tr>
-                            <tr>
-                                <td>Approx. size</td>
-                                <td id="info-size">-</td>
-                            </tr>
-                        </table>
-                    </div>
-                    <div id="no-selection" class="text-center py-3">
-                        <i class="bi bi-hand-index-thumb"></i>
-                        <p class="small mt-1">Pick the square or rectangle tool to start</p>
-                    </div>
-                </div>
-
                 <!-- Generation options -->
                 <div class="sidebar-section">
                     <h6><i class="bi bi-gear"></i> Generation Options</h6>
@@ -87,16 +53,6 @@
                            title="Letters, numbers and underscores only">
                     <div class="form-text small mb-2" style="margin-top:-0.25rem; color:#8b949e;">
                         Used for Enfusion project folder name. Auto-generated if blank.
-                    </div>
-
-                    <label class="form-label small">Terrain</label>
-                    <div class="small mb-3" id="terrain-size-display">
-                        <span class="text-muted">Draw an area on the map to size the terrain.</span>
-                    </div>
-                    <div class="form-text small mb-3" style="margin-top:-0.5rem; color:#8b949e;">
-                        Derived from your selection — these are the values to
-                        enter in the World Editor "New Terrain" dialog. Grid
-                        cell size is fixed at 2 m (the Arma Reforger standard).
                     </div>
 
                     <label class="form-label small">Features to Generate</label>
@@ -159,6 +115,11 @@
                     <button class="btn btn-outline-secondary w-100 mt-2" id="btn-clear">
                         <i class="bi bi-trash"></i> Clear Selection
                     </button>
+                    <!-- Shown for a selection large enough to be slow and memory-heavy. -->
+                    <div id="large-map-warning" class="alert alert-warning py-1 px-2 mb-0 mt-2 small d-none">
+                        <i class="bi bi-exclamation-triangle-fill"></i> Large map &mdash;
+                        generation will be slow and memory-heavy.
+                    </div>
                 </div>
 
                 <!-- Data sources info -->

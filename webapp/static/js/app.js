@@ -461,45 +461,25 @@ document.getElementById('btn-toggle-console').addEventListener('click', function
     }
 });
 
-function updateSelectionDisplay(coords) {
-    document.getElementById('selection-info').classList.remove('d-none');
-    document.getElementById('no-selection').classList.add('d-none');
-
-    const lngs = coords.map(c => c[0]);
-    const lats = coords.map(c => c[1]);
-    const west = Math.min(...lngs);
-    const east = Math.max(...lngs);
-    const south = Math.min(...lats);
-    const north = Math.max(...lats);
-
-    document.getElementById('info-bbox').textContent =
-        `${south.toFixed(4)}, ${west.toFixed(4)} - ${north.toFixed(4)}, ${east.toFixed(4)}`;
-
-    const latKm = (north - south) * 111;
-    const lngKm = (east - west) * 111 * Math.cos((north + south) / 2 * Math.PI / 180);
-    document.getElementById('info-size').textContent =
-        `~${lngKm.toFixed(1)} x ${latKm.toFixed(1)} km`;
-
+function updateSelectionDisplay() {
     // The selection auto-snaps to a valid terrain size on each axis and each
     // axis is clamped to the maximum, so any drawn selection is generatable.
     document.getElementById('btn-generate').disabled = false;
-    updateTerrainSizeDisplay();
+    updateLargeMapWarning();
 }
 
 function onPolygonSelected(coords) {
     // The shape changed, so the server's grid is stale until detection returns.
     authoritativeTerrain = null;
-    updateSelectionDisplay(coords);
+    updateSelectionDisplay();
     detectCountries(coords);
 }
 
 function onPolygonCleared() {
     authoritativeTerrain = null;
-    document.getElementById('selection-info').classList.add('d-none');
-    document.getElementById('no-selection').classList.remove('d-none');
     document.getElementById('btn-generate').disabled = true;
-    document.getElementById('info-countries').textContent = '-';
     document.getElementById('country-sources').innerHTML = '';
+    updateLargeMapWarning();
 }
 
 function clearSelection() {
@@ -516,14 +496,15 @@ function clearSelection() {
 // Terrain grid as computed by the server, in the detected CRS's metres. The
 // browser cannot work this out: it needs the projected extent of the drawn
 // area, which depends on the country's CRS (issue #203). Until it arrives the
-// readout shows the local estimate, which is close but not authoritative.
+// local estimate stands in for it.
 let authoritativeTerrain = null;
 
-function updateTerrainSizeDisplay() {
-    const el = document.getElementById('terrain-size-display');
+// Show the large-map warning under the Generate button for a selection whose
+// terrain is big enough to be slow and memory-heavy.
+function updateLargeMapWarning() {
+    const el = document.getElementById('large-map-warning');
     if (!currentPolygonCoords) {
-        el.innerHTML =
-            '<span class="text-muted">Draw an area on the map to size the terrain.</span>';
+        el.classList.add('d-none');
         return;
     }
 
@@ -534,34 +515,15 @@ function updateTerrainSizeDisplay() {
     const bounds = L.latLngBounds(
         L.latLng(south, west), L.latLng(north, east));
 
-    const local = deriveTerrain(bounds, selectionIsSquare(currentPolygon));
     // Prefer the server's answer; it is the one the pipeline will use.
     const a = authoritativeTerrain;
     const t = a
-        ? { x: { N: a.faces_x, tiles: a.tiles_x, m: a.size_x_m, heightmapPx: a.heightmap_px_x },
-            z: { N: a.faces_z, tiles: a.tiles_z, m: a.size_z_m, heightmapPx: a.heightmap_px_z },
-            square: a.faces_x === a.faces_z }
-        : local;
-    const kmX = (t.x.m / 1000).toFixed(2);
-    const kmZ = (t.z.m / 1000).toFixed(2);
+        ? { x: { N: a.faces_x }, z: { N: a.faces_z } }
+        : deriveTerrain(bounds, selectionIsSquare(currentPolygon));
     // Cost tracks total area, not the longest axis — a long thin rectangle is
     // cheaper than the square that would contain it (issue #197).
     const megaFaces = (t.x.N * t.z.N) / 1e6;
-    const advisory = megaFaces > (8192 * 8192) / 1e6
-        ? '<div class="alert alert-warning py-1 px-2 mb-0 mt-2 small">'
-          + '<i class="bi bi-exclamation-triangle-fill"></i> Large map &mdash; '
-          + 'generation will be slow and memory-heavy.</div>'
-        : '';
-
-    el.innerHTML =
-        '<table class="table table-sm table-dark mb-0">'
-        + `<tr><td>Terrain grid size</td><td><strong>${t.x.N} &times; ${t.z.N}</strong>`
-        + `${t.square ? '' : ' <span class="text-info">(rectangular)</span>'}</td></tr>`
-        + `<tr><td>Tiles</td><td>${t.x.tiles} &times; ${t.z.tiles}</td></tr>`
-        + `<tr><td>In-game size</td><td>${kmX} &times; ${kmZ} km</td></tr>`
-        + `<tr><td>Heightmap</td><td>${t.x.heightmapPx} &times; ${t.z.heightmapPx} px</td></tr>`
-        + `<tr><td>Grid cell size</td><td>${GRID_CELL_SIZE_M} m</td></tr>`
-        + '</table>' + advisory;
+    el.classList.toggle('d-none', !(megaFaces > (8192 * 8192) / 1e6));
 }
 
 // ===========================================================================
@@ -580,23 +542,14 @@ async function detectCountries(coords) {
         // The server's terrain grid supersedes the local estimate.
         if (data.terrain) {
             authoritativeTerrain = data.terrain;
-            updateTerrainSizeDisplay();
+            updateLargeMapWarning();
         }
 
         if (data.countries && data.countries.length > 0) {
-            // A territory that uses another country's sources is shown with
-            // that country: "FI (Åland)" (#644).
-            const territories = data.territories || {};
-            document.getElementById('info-countries').textContent =
-                data.countries.map(code => territories[code]
-                    ? `${code} (${territories[code].name})` : code).join(', ');
-
-            // Update data sources display
             updateDataSourcesDisplay(data.countries, data.primary_country);
         }
     } catch (err) {
         console.error('Country detection failed:', err);
-        document.getElementById('info-countries').textContent = 'Detection failed';
     }
 }
 
@@ -1321,9 +1274,6 @@ function closeResults() {
 // ===========================================================================
 // Initialization
 // ===========================================================================
-
-// Update terrain size display on load
-updateTerrainSizeDisplay();
 
 // Fetch and display data sources status
 async function fetchDataSources() {
