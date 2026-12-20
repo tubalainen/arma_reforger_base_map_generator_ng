@@ -330,7 +330,9 @@ def test_no_lawn_on_the_water(scene):
     local_x0 = _local((LAKE_X0 + 1.0, LAKE_HOUSE[1]))[0]
     lake = (_X > local_x0) & _within(LAKE_HOUSE, 20.0)
     assert lake.sum() > 20
-    total = sum(_mask(scene, n) for n in scene["masks"])
+    # #695: under the water only its gravel bed.
+    assert (_mask(scene, "gravel")[lake] == 255).all()
+    total = sum(_mask(scene, n) for n in scene["masks"] if n != "gravel")
     assert (total[lake] == 0).all()
     # The dry side of the house has its lawn.
     dist = _distance_to_box(scene, 5)

@@ -576,6 +576,7 @@ def auto_merge_violations(
     saturation: dict | None = None,
     merged: dict[str, int] | None = None,
     bed: np.ndarray | None = None,
+    wet_bed: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
     """
     Auto-merge surfaces in blocks that exceed the 5-surface limit.
@@ -590,6 +591,11 @@ def auto_merge_violations(
     (``BED_MERGE_CHEAP``, ``BED_MERGE_FRINGE``); then the gravel when the
     block's gravel is all bed, which takes the beds out there; then the
     weakest other surface no road paints.
+
+    ``wet_bed`` (#688) marks the gravel under water: a stream's wet channel
+    and the bed of standing water. In a block with such cells the gravel is
+    not taken out while another surface can be: with it gone, the stream
+    bed took the default layer (standing wheat in the water on SE_632P0).
 
     Args:
         masks: Dict mapping surface name to uint8 mask array.
@@ -653,6 +659,9 @@ def auto_merge_violations(
                     candidates = ["gravel"]
                 elif spared:
                     candidates = spared
+        if wet_bed is not None and "gravel" in candidates and len(candidates) > 1:
+            if wet_bed[by:by + block_size, bx:bx + block_size].any():
+                candidates = [n for n in candidates if n != "gravel"]
 
         for name in candidates:
             if block_max is not None and name in order:
@@ -680,11 +689,72 @@ def auto_merge_violations(
     return masks
 
 
+# A mask ships (step 7) when this many pixels, 0.1 % of the map, are painted
+# at MEANINGFUL_INTENSITY or more, or MIN_STRONG_SURFACE_PIXELS above
+# STRONG_SURFACE_INTENSITY (#217: a road is thin).
+MEANINGFUL_INTENSITY = 64
+
+
+def _mask_ships(array: np.ndarray, total_pixels: int) -> bool:
+    """Whether step 7 writes this mask (grass is always written)."""
+    min_meaningful = max(1, total_pixels // 1000)
+    if int((array >= MEANINGFUL_INTENSITY).sum()) >= min_meaningful:
+        return True
+    return int((array > STRONG_SURFACE_INTENSITY).sum()) >= MIN_STRONG_SURFACE_PIXELS
+
+
+def fill_unpainted(
+    masks: dict[str, np.ndarray],
+    block_size: int = BLOCK_FACE_SIZE,
+    threshold: int = BLOCK_SURFACE_THRESHOLD,
+) -> int:
+    """#688: give every pixel the masks leave short of 255 its shortfall.
+
+    The importer fills a shortfall with the default layer, the map's most
+    common surface (Crop_Field_01 on a farmland map), whatever stands round
+    the pixel. The shortfall goes to the strongest surface at the pixel that
+    its block counts already (over ``threshold``), else to the block's
+    strongest surface, so no block gains a surface. Returns the pixels
+    filled; the masks are changed in place."""
+    names = [n for n in masks if n != "concrete"]
+    if not names:
+        return 0
+    total = np.zeros(next(iter(masks.values())).shape, dtype=np.uint16)
+    for array in masks.values():
+        total += array
+    short = total < 255
+    if not short.any():
+        return 0
+    rows, cols = np.nonzero(short)
+    deficit = (255 - total[rows, cols]).astype(np.int32)
+    vals = np.stack([masks[n][rows, cols] for n in names]).astype(np.int32)
+    block_max = np.stack([_block_max(masks[n], block_size) for n in names])
+    br, bc = rows // block_size, cols // block_size
+    counted = block_max[:, br, bc] > threshold
+    at_pixel = np.where(counted, vals, -1)
+    in_block = np.where(counted, block_max[:, br, bc].astype(np.int32), -1)
+    pick = np.where(at_pixel.max(axis=0) > 0, at_pixel.argmax(axis=0), in_block.argmax(axis=0))
+    # A block with nothing counted in it (all of it short): the grass.
+    nothing = ~counted.any(axis=0)
+    if nothing.any() and "grass" in names:
+        pick[nothing] = names.index("grass")
+    for i, name in enumerate(names):
+        sel = pick == i
+        if sel.any():
+            arr = masks[name]
+            arr[rows[sel], cols[sel]] = (
+                arr[rows[sel], cols[sel]].astype(np.int32) + deficit[sel]
+            ).astype(arr.dtype)
+    return int(rows.size)
+
+
 # ---------------------------------------------------------------------------
 # Coverage statistics
 # ---------------------------------------------------------------------------
 
-def compute_coverage_stats(masks: dict[str, np.ndarray]) -> dict:
+def compute_coverage_stats(
+    masks: dict[str, np.ndarray], land: np.ndarray | None = None,
+) -> dict:
     """
     Compute coverage statistics for each surface mask.
 
@@ -715,8 +785,13 @@ def compute_coverage_stats(masks: dict[str, np.ndarray]) -> dict:
         }
 
     # Determine recommended default surface
-    # The default should be the surface with the highest coverage
-    recommended_default = max(coverage, key=lambda k: coverage[k]["percentage"])
+    # The default should be the surface with the highest coverage. #695:
+    # on ``land`` when given: the bed under a lake is not the map's ground.
+    if land is not None:
+        on_land = {name: int(((mask > 128) & land).sum()) for name, mask in masks.items()}
+        recommended_default = max(on_land, key=on_land.get)
+    else:
+        recommended_default = max(coverage, key=lambda k: coverage[k]["percentage"])
 
     # Override: for mountain terrains, use rock if it's significant
     rock_pct = coverage.get("rock", {}).get("percentage", 0)
@@ -1761,6 +1836,9 @@ def generate_surface_masks(
     deck_bed_binary = _vertices_to_faces(deck_bare_mask, (h, w), min_corners=2)
     if deck_bed_binary.any():
         bed_binary = bed_binary | deck_bed_binary
+    # #688: the beds the block merge treats as a building's (#549): not the
+    # wet channel, whose gravel it must keep (see auto_merge_violations).
+    merge_bed_binary = bed_binary & ~river_bed_binary
     bed_float = bed_binary.astype(np.float32)
     # The lawn's fade does not reach into the bed it is cut round.
     lawn_float[bed_binary] = 0.0
@@ -1899,8 +1977,8 @@ def generate_surface_masks(
         That assumption is wrong for inland Sweden — Lake Storsjön is not a
         beach — and produced surface_sand.png masks where the entire lake
         polygon was painted full-coverage sand (often >30% of the map).
-        Underwater pixels now fall through to the project's default surface;
-        the water layer covers them visually anyway.
+        Underwater pixels are the gravel bed since #695 (they took the
+        project's default surface before, wheat on a farmland map).
         """
         sand = np.zeros((h, w), dtype=np.float32)
         if np.any(water_binary):
@@ -1976,12 +2054,15 @@ def generate_surface_masks(
 
     logger.info("Normalizing surface masks...")
 
-    # Zero all surface masks on water pixels — the water layer covers the
-    # underwater terrain in-game, so what we paint there isn't visible.
-    # Leaving them at 0 lets Enfusion fall back to the project's default
-    # surface for those pixels.
+    # Zero all surface masks on water pixels, then paint the bed below.
     # #391: the sea too. It was painted before (grass, or rock on the
     # carved shelf's slope) because only lake polygons were "water" here.
+    # #695/#688: the water does not hide what grows under it. Left at 0, a
+    # pixel took the import's default layer, the map's most common surface:
+    # Crop_Field_01 on a farmland map, so wheat stood in the lakes. The bed
+    # under standing water, river areas and the sea is the clutter-free
+    # gravel of the stream beds (Pebbles_01, #569), and vanilla's own river
+    # beds are stony (config.river_banks).
     water_mask_bool = water_binary.astype(bool) | sea_binary
     # #605: a dam crossing a water polygon is land: its embankment is
     # painted, its top gravel.
@@ -1996,6 +2077,7 @@ def generate_surface_masks(
         site_gravel_float, site_sand_float,
     ):
         cover[water_mask_bool] = 0
+    bed_float[water_mask_bool] = 1.0
 
     # #428: a yard is the building's, but a road keeps its own surface
     # through it: an asphalt yard does not repaint a gravel or a dirt road,
@@ -2012,7 +2094,10 @@ def generate_surface_masks(
     # does, below.
     bed_float *= 1.0 - np.maximum(asphalt_float, dirt_float)
     gravel_float = np.maximum(gravel_float, bed_float)
-    bed_cells = bed_float > 0.0     # for the block merge (ROAD_SURFACES)
+    # For the block merge: a building's bed (ROAD_SURFACES), and the wet bed
+    # under water and in the channel, whose gravel stays (#688).
+    bed_cells = (bed_float > 0.0) & merge_bed_binary & ~water_mask_bool
+    wet_bed_cells = river_bed_binary | water_mask_bool
     # #565: a gravel car park or court the same way, but it is not a bed.
     if site_gravel_float.any():
         site_gravel_float *= 1.0 - np.maximum(asphalt_float, dirt_float)
@@ -2250,8 +2335,9 @@ def generate_surface_masks(
 
     # Rounded together, not one mask at a time, so the masks sum to exactly
     # 255 on every land pixel (#270). The block merge and the save threshold
-    # below can still take a surface away from a pixel; Enfusion fills that
-    # share with the project's default surface.
+    # below can still take a surface away from a pixel; fill_unpainted then
+    # gives that share to a surface of its block (#688), not to the
+    # project's default surface.
     mask_floats = {
         "grass": grass_float,
         "forest_floor": forest_float,
@@ -2301,8 +2387,11 @@ def generate_surface_masks(
     # can need as many passes as there are surfaces over the limit (#391
     # took the count from 10 to 14).
     # Determine default surface for merging (highest coverage).
+    # #695: on land: the bed painted under a lake must not make the gravel
+    # the surface every merge falls back to.
+    land_px = ~water_mask_bool
     coverage_quick = {
-        name: int((mask > 128).sum())
+        name: int(((mask > 128) & land_px).sum())
         for name, mask in mask_arrays.items()
     }
     default_surface = max(coverage_quick, key=coverage_quick.get)
@@ -2335,7 +2424,20 @@ def generate_surface_masks(
             saturation=saturation,
             merged=merged_by_surface,
             bed=bed_cells,
+            wet_bed=wet_bed_cells,
         )
+
+    # #688: what the merge took out, and a mask too faint to ship (step 7),
+    # would leave the pixel short of 255, and the import fills a shortfall
+    # with the default layer (wheat in a stream on SE_632P0). It goes to a
+    # surface the block holds instead.
+    total_pixels = h * w
+    for name, array in mask_arrays.items():
+        if name != "grass" and not _mask_ships(array, total_pixels):
+            array[:] = 0
+    unpainted_filled = fill_unpainted(mask_arrays)
+    if unpainted_filled:
+        logger.info(f"Unpainted ground: {unpainted_filled} px given to a surface of their block")
 
     saturation_final = check_block_saturation(mask_arrays)
     if saturation_final["violations"] > 0:
@@ -2386,9 +2488,8 @@ def generate_surface_masks(
     # `pixels_dominant`. Faint-outline masks are still excluded, because that is
     # what the intensity test is for — `rock` on that map had 4427 non-zero
     # pixels and none above 128, and is still skipped.
-    total_pixels = h * w
     min_meaningful_pixels = max(1, total_pixels // 1000)  # 0.1% of pixels
-    meaningful_intensity_threshold = 64  # 25% of 255
+    meaningful_intensity_threshold = MEANINGFUL_INTENSITY
 
     for name, array in mask_arrays.items():
         # Grass is always saved (it's the complement/default surface).
@@ -2436,7 +2537,7 @@ def generate_surface_masks(
     # =========================================================================
     # Step 8: Compute coverage statistics
     # =========================================================================
-    coverage_stats = compute_coverage_stats(mask_arrays)
+    coverage_stats = compute_coverage_stats(mask_arrays, land=land_px)
 
     logger.info(
         f"Surface coverage: "
