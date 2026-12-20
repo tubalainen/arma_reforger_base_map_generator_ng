@@ -919,6 +919,45 @@ def _tunnel_grade(run: list[Placed], g: list[float]) -> list[float]:
 # Tunnel portals and catenary (#357)
 # ---------------------------------------------------------------------------
 
+# A tunnel piece needs this much ground over its rails (#680). A tunnel the
+# ground does not cover (cut-and-cover under a town, a short one the
+# elevation model smooths away) would put the track on the surface through
+# houses and trees, where tunnel ways get no bed and no clearance: such a
+# piece is left out, a "tunnel" gap as before #680, except within the
+# portal's own stub of the mouth (RER's portal: 25 m deep, its cave probe at
+# 12.5 m), which the portal covers.
+_TUNNEL_COVER_M = 1.0
+_PORTAL_STUB_M = 25.0
+
+
+def bare_tunnel_pieces(lines: list[TrackLine], entities: list[dict], heights) -> tuple[list[dict], int]:
+    """``entities`` less the tunnel pieces of the main lines with less than
+    ``_TUNNEL_COVER_M`` of ground over the rail anywhere along them, past
+    the portal stubs. Returns ``(kept, dropped)``."""
+    import numpy as np
+
+    kept, dropped = [], 0
+    for e in entities:
+        li = e["line"]
+        if not e.get("tunnel") or li >= len(lines) or "siding" in e:
+            kept.append(e)
+            continue
+        mid = (e["s"] + e["s1"]) / 2.0
+        inner = [min(mid - t0, t1 - mid) for t0, t1 in lines[li].tunnels if t0 - 1e-6 <= mid <= t1 + 1e-6]
+        if not inner or max(inner) <= _PORTAL_STUB_M:
+            kept.append(e)
+            continue
+        a, b = e["start3"], e["end3"]
+        t = np.linspace(0.0, 1.0, 5)
+        x, y, z = (a[i] + (b[i] - a[i]) * t for i in range(3))    # along the rail
+        cover = np.asarray(heights.at(x, z), dtype=float) - y
+        if float(np.nanmin(cover)) < _TUNNEL_COVER_M:
+            dropped += 1
+            continue
+        kept.append(e)
+    return kept, dropped
+
+
 # A track end this close (along the line) to a tunnel's end is where the
 # portal stands; with no track there the portal stands on the line itself.
 _PORTAL_SEARCH_M = 15.0
@@ -1710,6 +1749,9 @@ def plan_track(railways, transformer, crossings_wgs84, heights, bounds) -> dict:
         # ground took off a siding is its record's ``pieces_dropped``.
         siding_stats.pop("seat", None)
         entities = entities + siding_entities
+    bare_tunnel = 0
+    if heights is not None:
+        entities, bare_tunnel = bare_tunnel_pieces(lines, entities, heights)
     portals, portal_stats = tunnel_portals(lines, entities, heights, bounds) if heights is not None else ([], {})
     if not entities and portals:
         # A portal alone would make the project depend on the mod for no track:
@@ -1732,6 +1774,8 @@ def plan_track(railways, transformer, crossings_wgs84, heights, bounds) -> dict:
             gaps[reason] = gaps.get(reason, 0) + 1
     if seat_stats.get("pieces_off_ground"):
         gaps["off_ground"] = seat_stats["pieces_off_ground"]
+    if bare_tunnel:
+        gaps["tunnel"] = bare_tunnel
     # A yard branch that got no track is a gap like any other (#360).
     for reason, n in (siding_stats.get("not_laid") or {}).items():
         gaps[f"siding_{reason}"] = n

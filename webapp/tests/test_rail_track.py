@@ -259,17 +259,32 @@ class TestChain:
 
     def test_the_track_runs_through_a_tunnel(self, transformer):
         """#680: until then the track stopped a few metres into each portal."""
+        hill = _ground(lambda x, z: 40.0 + np.clip(60.0 - np.abs(x - 1000.0) * 0.6, 0.0, None))
         west = _straight(transformer, x0=100.0, x1=900.0)
         tunnel = _straight(transformer, x0=900.0, x1=1100.0, tunnel="yes")
         east = _straight(transformer, x0=1100.0, x1=1900.0)
-        out = _plan(transformer, west, tunnel, east)
+        out = _plan(transformer, west, tunnel, east, ground=hill)
         assert out["summary"]["tunnels"] == 1 and "tunnel" not in out["summary"]["gaps"]
         inside = [e for e in out["entities"] if 905.0 < e["coords"][0] < 1095.0]
-        assert inside and all(e.get("tunnel") for e in inside)
+        assert len(inside) >= 6 and all(e.get("tunnel") for e in inside)
         # One run of joined track from west to east.
         runs = rt._line_runs(out["entities"], 0)
         assert len(runs) == 1
         assert runs[0][0]["start3"][0] < 200.0 and runs[0][-1]["end3"][0] > 1800.0
+
+    def test_a_tunnel_with_no_hill_keeps_only_the_portal_stubs(self, transformer):
+        """A tunnel the ground does not cover (cut-and-cover, or one the
+        elevation model misses): the track would lie on the surface through
+        whatever stands there, so past the portal stubs it is left out, a
+        "tunnel" gap, as before #680."""
+        west = _straight(transformer, x0=100.0, x1=900.0)
+        tunnel = _straight(transformer, x0=900.0, x1=1100.0, tunnel="yes")
+        east = _straight(transformer, x0=1100.0, x1=1900.0)
+        out = _plan(transformer, west, tunnel, east)
+        assert out["summary"]["gaps"].get("tunnel", 0) > 0
+        mids = [(e["start3"][0] + e["end3"][0]) / 2.0 for e in out["entities"]]
+        assert not any(900.0 + rt._PORTAL_STUB_M + 13.0 < m < 1100.0 - rt._PORTAL_STUB_M - 13.0 for m in mids)
+        assert any(m > 1100.0 for m in mids) and len(out["portals"]) == 2
 
     def test_under_a_hill_the_tunnel_track_keeps_the_grade(self, transformer):
         """The hill over the tunnel is not the ground the track lies on: the
@@ -280,10 +295,12 @@ class TestChain:
         tunnel = _straight(transformer, x0=900.0, x1=1100.0, tunnel="yes")
         east = _straight(transformer, x0=1100.0, x1=1900.0)
         out = _plan(transformer, west, tunnel, east, ground=hill)
-        flat = _plan(transformer, west, tunnel, east)
+        # The same line with no tunnel, on flat ground: as many pieces.
+        plain = _plan(transformer, west, _straight(transformer, x0=900.0, x1=1100.0), east)
         s = out["summary"]
         assert s["pieces_off_ground"] == 0 and s["pieces_too_steep"] == 0
-        assert s["pieces"] == flat["summary"]["pieces"]
+        assert "tunnel" not in s["gaps"]
+        assert s["pieces"] == plain["summary"]["pieces"]
         inside = [e for e in out["entities"] if e.get("tunnel")]
         assert inside
         for e in inside:
@@ -685,8 +702,9 @@ class TestPortals:
         assert len(out["portals"]) == 2
         for p in out["portals"]:
             pt = (p["coords"][0], p["coords"][2])
-            centre = LineString(rt._centre(rt._line_runs(out["entities"], 0)[0]))
-            assert centre.distance(Point(*pt)) < 0.05
+            dist = min(LineString(rt._centre(run)).distance(Point(*pt))
+                       for run in rt._line_runs(out["entities"], 0))
+            assert dist < 0.05
 
     def test_a_tunnel_of_several_ways_is_one_tunnel(self, transformer):
         west, _, east = _tunnel_line(transformer)
