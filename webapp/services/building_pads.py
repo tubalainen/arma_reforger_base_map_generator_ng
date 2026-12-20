@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
+from scipy import ndimage
 
 from config.buildings import (
     BUILDING_FLOOR_CLEARANCE_M,
@@ -41,6 +42,7 @@ from config.buildings import (
     BUILDING_PAD_MAX_CHANGE_M,
     BUILDING_PAD_RING_M,
     BUILDING_PAD_RING_PER_M,
+    BUILDING_PAD_ROAD_STEP_M,
     BUILDING_PREFAB_ADDON,
     BUILDING_PREFAB_FOOTPRINT_M,
     BUILDING_PREFAB_FOUNDATION_M,
@@ -454,6 +456,7 @@ def level_building_pads(
         "floor_still_breached": 0,
         "floor_made_worse": 0,
         "floor_buried": 0,
+        "near_road": 0,
         "max_cut_m": 0.0,
         "max_fill_m": 0.0,
         "median_change_m": 0.0,
@@ -474,6 +477,7 @@ def level_building_pads(
     wet, streets = _mask(protect_mask), _mask(road_mask)
     kept = wet if streets is None else (streets if wet is None else (wet | streets))
 
+    road_reach: Optional[np.ndarray] = None   # metres to the nearest kept road
     plans: list[_Plan] = []
     for building in buildings:
         placed = place_building(building, transformer)
@@ -539,6 +543,19 @@ def level_building_pads(
         if largest > BUILDING_PAD_MAX_CHANGE_M:
             stats["too_steep"] += 1
             continue
+        if streets is not None:
+            # #712: the pad's own ground is not capped by the bank, so a pad
+            # that would change it more than a 1-in-RING_PER_M bank from a
+            # kept road allows is withdrawn: else the road meets the pad's
+            # wall, a trench beside a plinth.
+            if road_reach is None:
+                road_reach = (ndimage.distance_transform_edt(~streets)
+                              * cell_size_m).astype(np.float32)
+            allowed = road_reach[rows, cols] / BUILDING_PAD_RING_PER_M + BUILDING_PAD_ROAD_STEP_M
+            if (np.abs(ground - pad) > allowed)[free].any():
+                stats["near_road"] += 1
+                stats["blocked"] += 1
+                continue
         if (under & ~free).any():
             # Would the pad still help? Try it on this building alone.
             patch = ground.copy()
@@ -562,7 +579,8 @@ def level_building_pads(
     # withdrawn. Every round only withdraws, so it ends, and in the worst
     # case with the terrain as it was.
     result = elevation.copy()
-    touched = _apply(result, elevation, plans, kept, cell_size_m, None)
+    banks: dict = {}    # #712: the street bank per band, computed once
+    touched = _apply(result, elevation, plans, kept, cell_size_m, None, streets, banks)
     for _ in range(_MAX_REPAIR_ROUNDS):
         harmed = [
             plan for plan in plans
@@ -598,7 +616,7 @@ def level_building_pads(
                         changed = True
         if not changed:
             break
-        touched = _apply(result, elevation, plans, kept, cell_size_m, touched)
+        touched = _apply(result, elevation, plans, kept, cell_size_m, touched, streets, banks)
 
     largest_changes = []
     worse: list[str] = []
@@ -837,10 +855,20 @@ def _apply(
     kept: Optional[np.ndarray],
     cell: float,
     previous: Optional[tuple[slice, slice]],
+    streets: Optional[np.ndarray] = None,
+    banks: Optional[dict] = None,
 ) -> Optional[tuple[slice, slice]]:
     """Cut every planned pad into ``result`` (a copy of ``elevation`` that an
     earlier call may already have cut into; ``previous`` is what that call
     returned). Returns the rectangle of the raster it wrote in, or ``None``.
+
+    #712: ``streets`` (kept, never rewritten) are met on a bank of at most
+    1 in ``BUILDING_PAD_RING_PER_M``: an apron or ring vertex moves no more
+    than its distance to the nearest street over that. A track or a drive
+    the pad lifts with its plot (only streets are kept) otherwise rose a
+    metre in the two metres before the street it ends at. The ground a
+    building stands on keeps its pad. ``banks`` keeps each band's bank
+    between calls: the streets never change.
 
     The work is confined to that rectangle, the one that holds all pads and
     their rings, and done a band of rows at a time: a 16 384 vertex terrain
@@ -895,8 +923,20 @@ def _apply(
             asked[where] += weight * weight * change
             weights[where] += weight
         moved = weights > 0
-        out[moved] += asked[moved] / weights[moved]
-        del asked, weights, moved
+        change = np.zeros(natural.shape, dtype=natural.dtype)
+        change[moved] = asked[moved] / weights[moved]
+        if streets is not None and moved.any():
+            key = (top, bottom, span.start, span.stop)
+            if banks is not None and key in banks:
+                cap = banks[key]
+            else:
+                cap = _street_bank(streets, top, bottom, span, cell)
+                if banks is not None:
+                    banks[key] = cap
+            if cap is not None:
+                np.clip(change, -cap, cap, out=change)
+        out[moved] += change[moved]
+        del asked, weights, moved, change
 
         # 2. The ground each building stands on: its pad, or for a shielded
         #    building its natural ground. The highest claim wins.
@@ -923,6 +963,26 @@ def _apply(
         if kept is not None:
             np.copyto(out, natural, where=kept[top:bottom, span])
     return slice(row0, row1), span
+
+
+def _street_bank(
+    streets: np.ndarray, top: int, bottom: int, span: slice, cell: float,
+) -> Optional[np.ndarray]:
+    """For the rows ``top:bottom`` and columns ``span``: how far each vertex
+    may move, its distance to the nearest street vertex over
+    ``BUILDING_PAD_RING_PER_M`` (#712). ``None`` with no street near."""
+    from scipy import ndimage
+
+    height, width = streets.shape
+    pad = int(math.ceil(BUILDING_PAD_MAX_CHANGE_M * BUILDING_PAD_RING_PER_M / cell)) + 1
+    r0, r1 = max(0, top - pad), min(height, bottom + pad)
+    c0, c1 = max(0, span.start - pad), min(width, span.stop + pad)
+    near = streets[r0:r1, c0:c1]
+    if not near.any():
+        return None
+    metres = ndimage.distance_transform_edt(~near) * cell
+    cap = metres[top - r0:bottom - r0, span.start - c0:span.stop - c0] / BUILDING_PAD_RING_PER_M
+    return cap.astype(np.float32)
 
 
 def _window(
