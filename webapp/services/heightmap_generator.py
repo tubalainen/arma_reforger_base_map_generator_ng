@@ -1662,6 +1662,9 @@ def carve_flowing_water(
         STREAM_BANK_NOISE_WAVE_M,
         STREAM_BED_NOISE_M,
         STREAM_BED_NOISE_WAVE_M,
+        STREAM_BANK_SHORTER_PX,
+        STREAM_CORE_FULL_PX,
+        STREAM_CORE_ZERO_PX,
         STREAM_DEPTH_M,
         STREAM_MEANDER_SHARE,
         STREAM_MEANDER_WAVE_M,
@@ -1669,6 +1672,7 @@ def carve_flowing_water(
         STREAM_SOURCE_TAPER_M,
         WET_WATER_TYPES,
     )
+    from scipy.spatial import cKDTree
     from services.colour_map import value_noise
     from services.feature_extractor import _estimate_river_width
 
@@ -1801,6 +1805,13 @@ def carve_flowing_water(
         depths = np.where(in_field, min(FIELD_STREAM_DEPTH_M, float(depth_m)), float(depth_m))
         hws = np.where(in_field, 0.0, float(hw_px))
         banks = np.full(n_pts, float(bank_px))
+        # Owner 2026-12-20: a small stream's channel by the true distance to
+        # its line (see config.rivers.STREAM_CORE_FULL_PX), its bank shorter.
+        narrow = (~in_field).astype(np.float64) if stream else np.zeros(n_pts)
+        if stream:
+            banks = np.where(
+                in_field, banks, float(max(bank_px - STREAM_BANK_SHORTER_PX, 1)),
+            )
         lean = np.zeros(n_pts)
         if stream:
             if in_field.any():
@@ -1867,7 +1878,7 @@ def carve_flowing_water(
             c_dp = depths[c0:c0 + _FLOW_CHUNK][cuts[c0:c0 + _FLOW_CHUNK]]
             c_per = [
                 v[c0:c0 + _FLOW_CHUNK][cuts[c0:c0 + _FLOW_CHUNK]]
-                for v in (hws, banks, lean, tang[:, 0], tang[:, 1])
+                for v in (hws, banks, lean, tang[:, 0], tang[:, 1], narrow)
             ]
             if not len(c_pts):
                 continue
@@ -1887,7 +1898,7 @@ def carve_flowing_water(
             depth_here = depth_img[ir, ic]
             # The sample's own half width, bank length, lean and direction,
             # read at the nearest centre cell as the depth is.
-            hw_here, bank_here, lean_here, tx_here, ty_here = (
+            hw_here, bank_here, lean_here, tx_here, ty_here, narrow_here = (
                 _stamped(level_img.shape, rr, cc, v)[ir, ic] for v in c_per
             )
             win_src = source[r0:r1, q0:q1]
@@ -1905,6 +1916,27 @@ def carve_flowing_water(
             t = (dist - hw_here) / np.maximum(bank_here, 1e-6)
             bank = surface + (win_src - surface) * t
             target = np.where(in_bank, bank, target)
+            if (narrow_here > 0.5).any():
+                # A small stream (owner 2026-12-20): the depth by the true
+                # distance to the line, so where the line runs between two
+                # vertices both are cut, and a diagonal stream has water over
+                # its whole length on the terrain's split cells.
+                dt, _ = cKDTree(c_pts).query(
+                    np.column_stack(((gc + q0).ravel(), (gr + r0).ravel())))
+                dt = dt.reshape(level_img.shape)
+                # #620's meander: the deep side's core reaches further out
+                # (never less far on the other side, which would dam a
+                # diagonal stream).
+                zero = STREAM_CORE_ZERO_PX * (1.0 + np.maximum(lean_here * side, 0.0))
+                core = np.clip(
+                    (zero - dt) / (zero - STREAM_CORE_FULL_PX), 0.0, 1.0,
+                )
+                t_n = (dt - zero) / np.maximum(bank_here, 1e-6)
+                target_n = np.where(
+                    dt <= zero, surface - depth_here * core,
+                    np.where(t_n <= 1.0, surface + (win_src - surface) * t_n, np.inf),
+                )
+                target = np.where(narrow_here > 0.5, target_n, target)
             if stream and stream_gap_mask is not None:
                 # #622: nor the bank of a sample outside it.
                 target = np.where(stream_gap_mask[r0:r1, q0:q1], np.inf, target)
@@ -2379,7 +2411,9 @@ def _plan_bridges_step(road_features_wgs84, transformer, job, water_features_wgs
             f"{stats['off_terrain']} off the terrain, {stats['too_curved']} bending too sharply "
             f"for straight spans, {stats.get('unconnected', 0)} that no way meets at either end, "
             f"{stats.get('footpaths', 0)} path, footway, steps or bridleway bridge(s) left without one, "
-            f"{stats.get('twins_parted', 0)} twin pair(s) pushed apart"
+            f"{stats.get('twins_merged', 0)} twin way(s) on one wide deck with its twin, "
+            f"{stats.get('twins_parted', 0)} twin pair(s) pushed apart, "
+            f"{stats.get('pairs_in_step', 0)} pair(s) over water laid in step"
         )
     return plans, stats
 
@@ -2801,6 +2835,77 @@ def _skip_wet_buildings_step(
     return stats
 
 
+def _built_roads_mask(road_features, shape, bbox, cell_size_m: float):
+    """The roads a building pad never rewrites (#712, owner 2026-12-20):
+    every way built as a road on the ground (not a bridge or a tunnel),
+    tracks, service ways, driveways and paths too, over its whole built
+    width and ``BUILDING_PAD_ROAD_MARGIN_M`` more each side, so no edge of
+    the road meets a pad's wall (a 4.5 m service way on a band of +-2 m
+    sat 1-2.5 m below the plot beside it)."""
+    from config.buildings import BUILDING_PAD_ROAD_DEFAULT_WIDTH_M, BUILDING_PAD_ROAD_MARGIN_M
+
+    features = (road_features or {}).get("features") or []
+
+    def on_ground(f):
+        p = f.get("properties") or {}
+        return all(str(p.get(k) or "no").lower() in ("no", "false", "0")
+                   for k in ("bridge", "tunnel"))
+
+    def half_width(f):
+        p = f.get("properties") or {}
+        for key in ("built_width_m", "inferred_width_m"):
+            try:
+                value = float(p.get(key) or 0.0)
+            except (TypeError, ValueError):
+                value = 0.0
+            if value > 0.0:
+                return value / 2.0
+        return BUILDING_PAD_ROAD_DEFAULT_WIDTH_M / 2.0
+
+    groups: dict[float, list] = {}
+    for f in features:
+        if on_ground(f):
+            radius = round((half_width(f) + BUILDING_PAD_ROAD_MARGIN_M) * 4.0) / 4.0
+            groups.setdefault(radius, []).append(f)
+    from PIL import Image, ImageDraw
+
+    west, south, east, north = bbox
+    if east <= west or north <= south:
+        return None
+    height, width = shape
+    sx = (width - 1) / (east - west)
+    sz = (height - 1) / (north - south)
+
+    def draw(members) -> np.ndarray:
+        # On the vertex grid itself (vertex i at i, as sample_surface reads
+        # it), not `rasterize_features_to_mask`'s [0, width] pixels, which
+        # sit up to a vertex east of the line across a map.
+        image = Image.new("1", (width, height), 0)
+        pen = ImageDraw.Draw(image)
+        for f in members:
+            geometry = f.get("geometry") or {}
+            parts = geometry.get("coordinates") or []
+            if geometry.get("type") == "LineString":
+                parts = [parts]
+            elif geometry.get("type") != "MultiLineString":
+                continue
+            for part in parts:
+                points = [((p[0] - west) * sx, (north - p[1]) * sz) for p in part]
+                if len(points) >= 2:
+                    pen.line(points, fill=1, width=1)
+                elif points:
+                    pen.point(points, fill=1)
+        return np.array(image, dtype=bool)
+
+    mask = np.zeros(shape, dtype=bool)
+    for radius, members in groups.items():
+        line = draw(members)
+        if not line.any():
+            continue
+        mask |= ndimage.distance_transform_edt(~line) * cell_size_m <= radius
+    return mask if mask.any() else None
+
+
 def _seat_buildings_step(
     elevation, buildings, transformer, metadata, cell_size_m,
     road_features, road_mask, water_mask_union, job,
@@ -2821,9 +2926,6 @@ def _seat_buildings_step(
     from services.building_pads import revert_object_pack, seat_buildings
 
     if transformer is not None and metadata.get("warped_to_terrain"):
-        from config.buildings import BUILDING_PAD_STREET_HALF_WIDTH_PX
-        from config.roads import ROAD_STREET_CLASSES
-
         try:
             # Water keeps its shape. The water step also blends the shore for
             # a few cells outside its mask (`transition_px=3`), and that bank
@@ -2832,21 +2934,19 @@ def _seat_buildings_step(
             banks = None
             if water_mask_union is not None and water_mask_union.any():
                 banks = ndimage.binary_dilation(water_mask_union, iterations=4)
-            # Streets keep their profile. Not `road_mask`: that is the
-            # corridor the road step smoothed, 10 m wide for every way down
-            # to a footpath, 30 % of a town. A driveway or a path is levelled
-            # with its plot.
+            # Every built road keeps its profile (#712, owner 2026-12-20:
+            # tracks, service ways, driveways and paths too; a pad that lifted
+            # a track with its plot left a metre's step where it met the
+            # street). Not `road_mask`: that is the corridor the road step
+            # smoothed, 10 m wide for every way down to a footpath, 30 % of a
+            # town. Each way over its built width and half a metre more.
             streets = None
             if road_mask is not None and road_mask.any():
                 pad_bbox = terrain_raster_bounds(metadata, transformer)
                 if pad_bbox:
-                    streets = rasterize_features_to_mask(
-                        road_features,
-                        elevation.shape[1], elevation.shape[0],
-                        pad_bbox,
-                        filter_tags={"highway": list(ROAD_STREET_CLASSES)},
-                        buffer_px=BUILDING_PAD_STREET_HALF_WIDTH_PX,
-                    ).astype(bool)
+                    streets = _built_roads_mask(
+                        road_features, elevation.shape, pad_bbox, cell_size_m,
+                    )
             # And the bed a street was just given (#317), which reaches as
             # far as the street that will be built: a pad cut into it would
             # put the ground back above the road's edge.
