@@ -361,6 +361,15 @@ class TestFrontendPerAxisSizing:
     def test_rectangle_button_has_an_icon(self):
         assert "leaflet-draw-draw-rect" in STYLE_CSS.read_text(encoding="utf-8")
 
+    def test_large_map_warning_names_the_terrain_size(self):
+        # #693: the terrain readout is gone; the warning says how big it is,
+        # from the server's grid when it has arrived.
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        js = APP_JS.read_text(encoding="utf-8")
+        assert 'id="large-map-warning"' in html and 'id="large-map-size"' in html
+        assert "m: a.size_x_m" in js and "m: a.size_z_m" in js
+        assert "getElementById('large-map-size').textContent" in js
+
     def test_both_tools_say_what_they_draw(self):
         # #693: the sidebar's help card is gone; the buttons' tooltips say it.
         js = APP_JS.read_text(encoding="utf-8")

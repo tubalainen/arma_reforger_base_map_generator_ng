@@ -518,11 +518,13 @@ function updateLargeMapWarning() {
     // Prefer the server's answer; it is the one the pipeline will use.
     const a = authoritativeTerrain;
     const t = a
-        ? { x: { N: a.faces_x }, z: { N: a.faces_z } }
+        ? { x: { N: a.faces_x, m: a.size_x_m }, z: { N: a.faces_z, m: a.size_z_m } }
         : deriveTerrain(bounds, selectionIsSquare(currentPolygon));
     // Cost tracks total area, not the longest axis — a long thin rectangle is
     // cheaper than the square that would contain it (issue #197).
     const megaFaces = (t.x.N * t.z.N) / 1e6;
+    document.getElementById('large-map-size').textContent =
+        `${(t.x.m / 1000).toFixed(1)} × ${(t.z.m / 1000).toFixed(1)} km`;
     el.classList.toggle('d-none', !(megaFaces > (8192 * 8192) / 1e6));
 }
 
