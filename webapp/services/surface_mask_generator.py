@@ -1147,9 +1147,16 @@ def generate_surface_masks(
     dam_reshaped: Optional[np.ndarray] = None,
     deck_bare_mask: Optional[np.ndarray] = None,
     deck_way_ids: Optional[frozenset] = None,
+    golf_photo_path: Optional[Path] = None,
 ) -> dict:
     """
     Generate all surface masks for Enfusion.
+
+    ``golf_photo_path`` (#671): the orthophoto, warped onto the terrain
+    rectangle, when it is one fine enough to read a golf course from
+    (``services.golf_ortho.photo_is_usable``). The golf ground no mapped
+    part claims is then split into turf (lawn), greens, bunkers (sand) and
+    rough (fell) from it; ``None`` keeps the #606 even lawn.
 
     ``deck_bare_mask`` (#631, ``road_bridges.bare_ground_under_decks``, the
     shape of ``elevation``): the ground close under a bridge deck, painted
@@ -1741,6 +1748,50 @@ def generate_surface_masks(
             f"Golf courses: {int(golf_ground.sum())} px of "
             f"{int(golf_course_binary.sum())} px outside their mapped parts painted lawn"
         )
+    # #671: what OSM leaves open of a course, read from the orthophoto:
+    # rough (the tall grass, as a tagged golf=rough), bunkers (sand), and
+    # turf and greens that stay the lawn. Non-fatal: on any doubt the
+    # course stays the #606 even lawn.
+    golf_photo = None
+    golf_photo_stats: dict = {"reason": "no golf ground"}
+    if golf_ground.any():
+        if golf_photo_path is None:
+            golf_photo_stats = {"reason": "no orthophoto"}
+        else:
+            try:
+                from services.golf_ortho import classify_golf_from_photo
+                golf_photo, golf_photo_stats = classify_golf_from_photo(
+                    golf_photo_path, golf_ground, cell_size_m,
+                )
+            except Exception as e:  # noqa: BLE001 - the even lawn is the fallback
+                golf_photo = None
+                golf_photo_stats = {"reason": f"failed: {type(e).__name__}: {e}"}
+                logger.warning("Golf courses from the orthophoto failed", exc_info=True)
+                if job:
+                    job.add_log(f"Golf courses not read from the orthophoto: {e}", "warning")
+        if golf_photo is not None:
+            site_sand_float = np.maximum(site_sand_float, road_paint_mask(golf_photo.bunker))
+            site_binary["fell"] = site_binary.get(
+                "fell", np.zeros((h, w), dtype=bool),
+            ) | golf_photo.rough
+            # A course the photo did not hold up for stays even lawn.
+            golf_ground = golf_ground & ~(golf_photo.rough | golf_photo.bunker)
+            logger.info(
+                "Golf courses from the orthophoto: "
+                f"{int(golf_photo.turf.sum())} px turf, {int(golf_photo.green.sum())} px "
+                f"greens, {int(golf_photo.bunker.sum())} px bunkers, "
+                f"{int(golf_photo.rough.sum())} px rough"
+            )
+            if job:
+                job.add_log(
+                    f"Golf courses read from the orthophoto: "
+                    f"{golf_photo_stats.get('classified', 0)} course(s), fairways, "
+                    f"greens, bunkers and rough"
+                )
+        else:
+            logger.info(
+                f"Golf courses stay even lawn: {golf_photo_stats.get('reason')}"
+            )
         if golf_ground.any():
             lawn_float = np.maximum(lawn_float, road_paint_mask(golf_ground))
     # #549: the gravel bed under a building and round its walls, full weight
@@ -2475,6 +2526,11 @@ def generate_surface_masks(
             else:
                 where = _rasterize_polygons(_features_of_type(land_use, [kind]), bounds, w, h)
                 surface = GOLF_SURFACES[kind]
+                # #671: the greens and bunkers read from the photo.
+                if golf_photo is not None and kind == "golf_green":
+                    where = where | golf_photo.green
+                elif golf_photo is not None and kind == "golf_bunker":
+                    where = where | golf_photo.bunker
             if where.any() and surface in masks:
                 parts.append((where, GOLF_COLOUR_SRGB[kind], mask_arrays[surface]))
         colour_overlay = build_colour_overlay(parts)
@@ -2595,6 +2651,9 @@ def generate_surface_masks(
         "colour_map": colour_map_path,
         # #630: the golf courses' own colours over it, or None.
         "colour_overlay": colour_overlay_info if colour_map_path else None,
+        # #671: the golf ground read from the orthophoto (px per class), or
+        # the reason it stayed even lawn.
+        "golf_photo": golf_photo_stats,
         "coverage": coverage_stats,
         "field_margin": field_margin_stats,
         "road_verge": road_verge_stats,
