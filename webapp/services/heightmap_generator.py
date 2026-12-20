@@ -2776,6 +2776,41 @@ def _skip_wet_buildings_step(
     return stats
 
 
+def _built_roads_mask(road_features, shape, bbox, street_classes, street_px: int):
+    """The roads a building pad never rewrites (#712, owner 2026-12-20):
+    every way built as a road on the ground (not a bridge or a tunnel),
+    tracks, service ways, driveways and paths too. A street ``street_px``
+    vertices either side of its line, as before; any other way its centre
+    line and one vertex either side, a centred band three vertices wide (a
+    PIL line of width 2 sits off the centre, and the track's own line came
+    out on the band's edge, still lifted by the bank)."""
+    features = (road_features or {}).get("features") or []
+
+    def on_ground(f):
+        p = f.get("properties") or {}
+        return all(str(p.get(k) or "no").lower() in ("no", "false", "0")
+                   for k in ("bridge", "tunnel"))
+
+    streets, others = [], []
+    for f in features:
+        if on_ground(f):
+            highway = (f.get("properties") or {}).get("highway")
+            (streets if highway in street_classes else others).append(f)
+    mask = np.zeros(shape, dtype=bool)
+    if streets:
+        mask |= rasterize_features_to_mask(
+            {"type": "FeatureCollection", "features": streets},
+            shape[1], shape[0], bbox, buffer_px=street_px,
+        ).astype(bool)
+    if others:
+        line = rasterize_features_to_mask(
+            {"type": "FeatureCollection", "features": others},
+            shape[1], shape[0], bbox, buffer_px=0,
+        ).astype(bool)
+        mask |= ndimage.binary_dilation(line, structure=np.ones((3, 3), dtype=bool))
+    return mask if mask.any() else None
+
+
 def _seat_buildings_step(
     elevation, buildings, transformer, metadata, cell_size_m,
     road_features, road_mask, water_mask_union, job,
@@ -2807,21 +2842,21 @@ def _seat_buildings_step(
             banks = None
             if water_mask_union is not None and water_mask_union.any():
                 banks = ndimage.binary_dilation(water_mask_union, iterations=4)
-            # Streets keep their profile. Not `road_mask`: that is the
-            # corridor the road step smoothed, 10 m wide for every way down
-            # to a footpath, 30 % of a town. A driveway or a path is levelled
-            # with its plot.
+            # Every built road keeps its profile (#712, owner 2026-12-20:
+            # tracks, service ways, driveways and paths too; a pad that lifted
+            # a track with its plot left a metre's step where it met the
+            # street). Not `road_mask`: that is the corridor the road step
+            # smoothed, 10 m wide for every way down to a footpath, 30 % of a
+            # town. Streets over their carriageway as before; any other way
+            # over its own width (one vertex either side from 3 m).
             streets = None
             if road_mask is not None and road_mask.any():
                 pad_bbox = terrain_raster_bounds(metadata, transformer)
                 if pad_bbox:
-                    streets = rasterize_features_to_mask(
-                        road_features,
-                        elevation.shape[1], elevation.shape[0],
-                        pad_bbox,
-                        filter_tags={"highway": list(ROAD_STREET_CLASSES)},
-                        buffer_px=BUILDING_PAD_STREET_HALF_WIDTH_PX,
-                    ).astype(bool)
+                    streets = _built_roads_mask(
+                        road_features, elevation.shape, pad_bbox, ROAD_STREET_CLASSES,
+                        BUILDING_PAD_STREET_HALF_WIDTH_PX,
+                    )
             # And the bed a street was just given (#317), which reaches as
             # far as the street that will be built: a pad cut into it would
             # put the ground back above the road's edge.

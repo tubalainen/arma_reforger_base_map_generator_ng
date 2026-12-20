@@ -890,10 +890,11 @@ def _run_step(ground, buildings, ways, transformer=_Transformer(), warped=True, 
     )
 
 
-def test_the_step_keeps_a_street_and_levels_a_driveway():
+def test_the_step_keeps_every_built_road():
     """Through the heightmap step, with real road features: a residential
-    street through the box stays as it lies, a service way through the same
-    box is levelled with the plot. Each is the other's control."""
+    street and a service way through the box both stay as they lie (#712,
+    owner 2026-12-20: every built road is kept from pads, a driveway too);
+    with no way the pad levels that ground (the control)."""
     ground = _slope(-0.05)
     villa = _building(VILLA, 300.0, 300.0)
     placed = place_building(villa, _Transformer())
@@ -901,13 +902,14 @@ def test_the_step_keeps_a_street_and_levels_a_driveway():
     col = int(round(placed.centre_x / CELL))
     x = col * CELL
 
-    out, stats = _run_step(ground, [dict(villa)], [_way("service", x)])
+    out, stats = _run_step(ground, [dict(villa)], [])
     assert stats["levelled"] == 1
-    assert np.ptp(out[row, col - 2:col + 3]) < 1e-6      # the driveway is on the pad
+    assert np.ptp(out[row, col - 2:col + 3]) < 1e-6      # no way: all on the pad
 
-    out, stats = _run_step(ground, [dict(villa)], [_way("residential", x)])
-    assert np.array_equal(out[:, col], ground[:, col])   # the street did not move
-    assert np.ptp(out[row, col - 2:col + 3]) > 0.1
+    for highway in ("service", "residential"):
+        out, stats = _run_step(ground, [dict(villa)], [_way(highway, x)])
+        assert np.array_equal(out[:, col], ground[:, col]), highway  # did not move
+        assert np.ptp(out[row, col - 2:col + 3]) > 0.1, highway
 
 
 def test_without_the_terrain_raster_pack_houses_go_back_to_the_base_game():
@@ -1116,3 +1118,34 @@ def test_a_pad_meets_a_street_on_a_bank_not_a_step(monkeypatch):
     walled, _ = level_building_pads(ground, [building], _Transformer(), CELL,
                                     road_mask=street)
     assert np.abs(walled - ground)[:, 154].max() > 0.9
+
+
+def test_every_built_road_is_kept_from_pads_712():
+    """#712 (owner 2026-12-20): pads leave every built road alone, not only
+    streets. A track is kept on a centred band three vertices wide, so its
+    own line never sits on the band's edge; a bridge is not kept."""
+    from config.roads import ROAD_STREET_CLASSES
+    from services.heightmap_generator import _built_roads_mask
+
+    bbox = (15.0, 59.0, 15.01, 59.01)          # 101 x 101 vertices
+    shape = (101, 101)
+
+    def way(highway, lon, **props):
+        return {"type": "Feature",
+                "properties": {"highway": highway, **props},
+                "geometry": {"type": "LineString",
+                             "coordinates": [[lon, 59.001], [lon, 59.009]]}}
+
+    track = way("track", 15.005)
+    mask = _built_roads_mask({"features": [track]}, shape, bbox, ROAD_STREET_CLASSES, 1)
+    assert mask is not None
+    row = mask[50]
+    cols = np.flatnonzero(row)
+    # The line falls between vertices 50 and 51: the band covers both,
+    # and one more on a side, so neither is on its edge.
+    assert cols.size == 3 and {50, 51} <= set(cols.tolist())
+
+    path = way("path", 15.002)
+    bridge = way("service", 15.008, bridge="yes")
+    mask = _built_roads_mask({"features": [path, bridge]}, shape, bbox, ROAD_STREET_CLASSES, 1)
+    assert mask[50, 20] and not mask[50, 80:].any()
