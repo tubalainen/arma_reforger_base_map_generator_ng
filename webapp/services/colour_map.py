@@ -56,11 +56,16 @@ def value_noise(x: np.ndarray, z: np.ndarray, cell: float, seed: int) -> np.ndar
     return a + (b - a) * tz
 
 
-def variation(shape: tuple[int, int], cell_size_m: float) -> np.ndarray:
-    """Per-pixel RGB factors, shape (H, W, 3), for a raster with row 0 north."""
+def variation(shape: tuple[int, int], cell_size_m: float,
+              rows: tuple[int, int] | None = None) -> np.ndarray:
+    """Per-pixel RGB factors, shape (H, W, 3), for a raster with row 0 north.
+
+    ``rows`` (r0, r1) gives only those rows of it, the same values (#687).
+    """
     h, w = shape
-    x = (np.arange(w, dtype=np.float64) * cell_size_m)[None, :].repeat(h, 0)
-    z = ((h - 1 - np.arange(h, dtype=np.float64)) * cell_size_m)[:, None].repeat(w, 1)
+    r0, r1 = (0, h) if rows is None else rows
+    x = (np.arange(w, dtype=np.float64) * cell_size_m)[None, :].repeat(r1 - r0, 0)
+    z = ((h - 1 - np.arange(r0, r1, dtype=np.float64)) * cell_size_m)[:, None].repeat(w, 1)
     bright = 1.0 + sum(amp * value_noise(x, z, cell, k + 1)
                        for k, (cell, amp) in enumerate(NOISE))
     tint = TINT[1] * value_noise(x, z, TINT[0], 9)
@@ -70,7 +75,8 @@ def variation(shape: tuple[int, int], cell_size_m: float) -> np.ndarray:
 def paint_colour_map(masks: Mapping[str, np.ndarray], default_surface: str,
                      cell_size_m: float | None = None,
                      overlay: np.ndarray | None = None,
-                     overlay_noise_scale: float = 1.0) -> np.ndarray:
+                     overlay_noise_scale: float = 1.0,
+                     chunk_pixels: int = 1 << 20) -> np.ndarray:
     """RGB uint8: each pixel the surfaces' colours weighted by their masks.
 
     ``masks`` are the uint8 masks a user imports (0-255, the same shape);
@@ -83,10 +89,26 @@ def paint_colour_map(masks: Mapping[str, np.ndarray], default_surface: str,
     shape = next(iter(masks.values())).shape if masks else None
     if shape is None:
         raise ValueError("no surface masks to paint")
+    # #687: in row strips. Every step is per pixel, and the variation's float64
+    # rasters for a whole 10 km map came to ~4 GB.
+    out = np.empty(shape + (3,), dtype=np.uint8)
+    chunk_rows = max(1, chunk_pixels // max(1, shape[1]))
+    for r0 in range(0, shape[0], chunk_rows):
+        r1 = min(shape[0], r0 + chunk_rows)
+        out[r0:r1] = _paint_rows(
+            masks, default_surface, cell_size_m, overlay, overlay_noise_scale,
+            shape, r0, r1,
+        )
+    return out
+
+
+def _paint_rows(masks, default_surface, cell_size_m, overlay, overlay_noise_scale,
+                full_shape, r0, r1) -> np.ndarray:
+    shape = (r1 - r0, full_shape[1])
     acc = np.zeros(shape + (3,), dtype=np.float32)
     total = np.zeros(shape, dtype=np.float32)
     for name, mask in masks.items():
-        w = mask.astype(np.float32)
+        w = mask[r0:r1].astype(np.float32)
         acc += w[..., None] * np.asarray(surface_colour(SURFACE_MATERIAL_MAP[name]), np.float32)
         total += w
     rest = np.clip(255.0 - total, 0.0, None)
@@ -96,10 +118,10 @@ def paint_colour_map(masks: Mapping[str, np.ndarray], default_surface: str,
     acc /= np.maximum(total + rest, 1.0)[..., None]
     alpha = None
     if overlay is not None:
-        alpha = overlay[..., 3].astype(np.float32) / 255.0
-        acc += alpha[..., None] * (overlay[..., :3].astype(np.float32) - acc)
+        alpha = overlay[r0:r1, :, 3].astype(np.float32) / 255.0
+        acc += alpha[..., None] * (overlay[r0:r1, :, :3].astype(np.float32) - acc)
     if cell_size_m is not None:
-        factor = variation(shape, cell_size_m)
+        factor = variation(full_shape, cell_size_m, rows=(r0, r1))
         if alpha is not None:
             factor = 1.0 + (factor - 1.0) * (
                 1.0 - alpha * (1.0 - overlay_noise_scale))[..., None]

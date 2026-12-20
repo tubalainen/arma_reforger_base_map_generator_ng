@@ -290,6 +290,17 @@ BRIDGE_CUT_END_RISE = 1.0
 # than this angle to each other are not twins (owner decision, 2026-12-11).
 BRIDGE_TWIN_GAP_M = 0.3
 BRIDGE_TWIN_MAX_ANGLE_DEG = 20.0
+# #641 (owner, 2026-12-18): twins whose two roads fit side by side on ONE
+# wide deck get that deck, centred between the roads' outer edges, instead of
+# two decks pushed apart (each road 2-2.5 m off its own deck, a dark gap
+# between them: the Lanna interchange on SE_59N_15E). They fit when the
+# roads' built widths and the gap between them come to no more than the wide
+# deck's width (BRIDGE_DECK_WIDE_26, 13.04 m). Wider pairs are still parted.
+BRIDGE_TWIN_MERGE_MAX_M = 2.0 * BRIDGE_DECK_WIDE_26.half_width_m
+# #643 (owner's rule, 2026-12-18): two decks side by side over the same water
+# are "in step" when every pillar of the one with fewer has a pillar of the
+# other within this distance along the road.
+BRIDGE_PAIR_IN_STEP_M = 2.0
 # #427: the steepest a deck may lie (owner, 2026-12-13: 4 degrees, about
 # 7 %). A deck steeper than this from the heights its roads arrive at has
 # its lower end raised to it; a deck still steeper afterwards is counted

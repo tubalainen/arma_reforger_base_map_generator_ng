@@ -312,9 +312,10 @@ class TestSurfaces:
         crest[62:66, 30:90] = True
         return crest, reshaped
 
-    def test_without_the_dam_the_river_is_unpainted(self, tmp_path):
+    def test_without_the_dam_the_river_is_its_gravel_bed(self, tmp_path):
+        # #695: the bed under water is gravel (it took the default layer).
         out = _surfaces(tmp_path)
-        assert out["grass"][64, 60] == 0 and out["gravel"][64, 60] == 0
+        assert out["grass"][64, 60] == 0 and out["gravel"][64, 60] == 255
         assert out["grass"][64, 10] == 255
 
     def test_dam_top_is_gravel_and_slopes_are_land(self, tmp_path):
@@ -324,8 +325,8 @@ class TestSurfaces:
         assert out["gravel"][64, 60] == 255
         # The slopes inside the polygon: painted, not left to the default.
         assert int(out["grass"][58, 60]) + int(out["gravel"][58, 60]) == 255
-        # The rest of the river stays unpainted.
-        assert out["grass"][20, 60] == 0 and out["gravel"][20, 60] == 0
+        # The rest of the river is its gravel bed (#695).
+        assert out["grass"][20, 60] == 0 and out["gravel"][20, 60] == 255
 
 
 # --- the small buildings at a dam (owner, 2026-12-17: "Ta bort") ------------
