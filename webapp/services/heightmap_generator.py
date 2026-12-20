@@ -2755,8 +2755,8 @@ def _stream_gap_step(building_features, transformer, metadata, shape, cell_size_
 
 def _skip_buildings_on_roads_step(building_features, road_features, transformer, metadata, job):
     """Step 5''+ of ``generate_heightmap`` (#726): skip the buildings whose
-    prefab's box covers a built road's centre line where the mapped
-    footprint does not (``building_roads.skip_buildings_on_roads``). Returns
+    prefab's box covers more of a built road's centre line than the mapped
+    footprint does (``building_roads.skip_buildings_on_roads``). Returns
     the counts, ``None`` when the test did not run."""
     buildings = (building_features or {}).get("buildings")
     if not buildings or not road_features or transformer is None or not metadata.get("warped_to_terrain"):
@@ -2764,7 +2764,8 @@ def _skip_buildings_on_roads_step(building_features, road_features, transformer,
     try:
         from services.building_roads import skip_buildings_on_roads
 
-        stats = skip_buildings_on_roads(buildings, road_features, transformer)
+        # The roads as this function holds them: in the terrain's CRS.
+        stats = skip_buildings_on_roads(buildings, road_features, transformer, projected=True)
     except Exception:  # noqa: BLE001 - a step may not fail the job
         logger.warning("Buildings not checked against the roads", exc_info=True)
         return None

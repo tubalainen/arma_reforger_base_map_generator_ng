@@ -126,7 +126,10 @@ def test_only_the_building_on_the_road_goes():
 
 
 def test_the_step_records_the_counts_and_only_runs_on_the_warped_terrain():
-    roads = _roads(_road(WALL_W - 1.3, 280.0, WALL_W - 1.3, 350.0))
+    from services.heightmap_generator import project_features_to_terrain
+
+    roads = project_features_to_terrain(
+        _roads(_road(WALL_W - 1.3, 280.0, WALL_W - 1.3, 350.0)), _transformer())
     features = {"buildings": [_barn()], "stats": {"total": 1}}
     assert _skip_buildings_on_roads_step(features, roads, _transformer(), {}, None) is None
     assert len(features["buildings"]) == 1
@@ -145,3 +148,48 @@ def test_without_roads_the_step_does_not_run():
         features, None, _transformer(), {"warped_to_terrain": True}, None,
     ) is None
     assert len(features["buildings"]) == 1
+
+
+def test_a_road_that_clips_the_footprint_and_runs_on_in_the_box_gives_way():
+    """SW_023: the way cuts a corner of the mapped footprint (5.7 m of it) and
+    runs on inside the barn's box (26.6 m): what the prefab adds counts."""
+    buildings = [_barn()]
+    stats = skip_buildings_on_roads(
+        buildings, _roads(_road(WALL_W + 2.0, 296.0, WALL_W - 2.0, 336.0)), _transformer(),
+    )
+    assert buildings == [] and stats["dropped"] == 1
+
+
+def test_a_box_corner_over_a_road_is_left_to_the_pads():
+    """A road that only clips a corner of the box (less than
+    BUILDING_ROAD_GIVE_WAY_M of it inside) keeps the building."""
+    from config.buildings import BUILDING_ROAD_GIVE_WAY_M
+
+    tr = _transformer()
+    barn = _barn()
+    box = placed_box(barn, tr)
+    x0, z0 = box.exterior.coords[0][:2]   # a corner of the box, in terrain metres
+    lon_a, lat_a = tr.local_to_wgs84(x0 - 3.0, z0 + 0.5)
+    lon_b, lat_b = tr.local_to_wgs84(x0 + 0.5, z0 - 3.0)
+    road = {"type": "Feature", "geometry": {"type": "LineString",
+            "coordinates": [[lon_a, lat_a], [lon_b, lat_b]]}, "properties": {"highway": "service"}}
+    from shapely.geometry import LineString
+    inside = LineString([(x0 - 3.0, z0 + 0.5), (x0 + 0.5, z0 - 3.0)]).intersection(box).length
+    assert 0.0 < inside < BUILDING_ROAD_GIVE_WAY_M
+    buildings = [barn]
+    assert skip_buildings_on_roads(buildings, _roads(road), tr)["dropped"] == 0
+    assert len(buildings) == 1
+
+
+def test_roads_in_the_terrain_crs_are_read_as_generate_heightmap_holds_them():
+    """generate_heightmap holds the roads projected (project_features_to_terrain)."""
+    from services.heightmap_generator import project_features_to_terrain
+
+    tr = _transformer()
+    projected = project_features_to_terrain(
+        _roads(_road(WALL_W - 1.3, 280.0, WALL_W - 1.3, 350.0)), tr)
+    buildings = [_barn()]
+    assert skip_buildings_on_roads(buildings, projected, tr, projected=True)["dropped"] == 1
+    # The same features read as WGS84 are nowhere near the barn.
+    buildings = [_barn()]
+    assert skip_buildings_on_roads(buildings, projected, tr)["dropped"] == 0

@@ -457,6 +457,15 @@ BUILDING_OVERLAP_MAX_SHARE = 0.02
 # catalogue building stands in water. A building inside an outline on dry
 # ground stays.
 BUILDING_WATER_MAX_SHARE = 0.05
+
+# #726: a building gives way to a road built on the ground when its placed
+# prefab box covers more of the road's centre line than its mapped footprint
+# does, by more than this. A prefab can be far larger than its footprint (the
+# barn Hayloft_E_01, 24.9 x 18.7 m, on a 26.5 x 10.5 m outbuilding) and then
+# stands on the road beside it; on SE_59N_15E such boxes cover 4-39 m of a
+# road. Below this a box's corner only clips a centre line, which the pads'
+# withdrawal from the road (#720) already settles.
+BUILDING_ROAD_GIVE_WAY_M = 3.0
 # A lake's level also counts just outside its ring (owner, 2026-12-19): for a
 # building whose box is within this distance of a lake's ring, ground under
 # the box below that lake's level is wet, inside the ring or not. On
