@@ -2106,3 +2106,66 @@ class TestAStreamDrawnAsSeveralLines:
         # Straight on from the joint, 14 m past it: 7 m beside the stream.
         assert beside > 6.0
 
+
+
+class TestTheCoverWinsOverAnOpenMouth:
+    """#648: the small pipe's open end was raised to at most half its mouth
+    below the bed even under the way, so where a way lies less than about
+    0.73 m over the bed the pipe showed through its surface. Under the way
+    (within 2 m of its centre line, or its carriageway) the cover wins: the
+    pipe lies deeper and its mouth half drowns, and the crossing is
+    counted."""
+
+    BED = 50.0
+
+    def _ground(self, c, room_m):
+        """Land a metre over a level channel along the stream at BED, and
+        the way's surface ``room_m`` over the bed within the way's half
+        width of its line."""
+        x, z = _grid()
+        across = np.abs((x - c["x"]) * c["road_dir"][1] - (z - c["z"]) * c["road_dir"][0])
+        ground = np.where(_water_mask(), self.BED, self.BED + 1.0)
+        return np.where(across <= c["road_half_m"], self.BED + room_m, ground)
+
+    def _pipes(self, transformer, room_m):
+        track = _road(transformer, [(X, z) for z in range(100, 925, 8)],
+                      highway="track", ditch=False, width=3.0)
+        (c,) = _crossings(transformer, _water(transformer), road=track)
+        heights = TerrainHeights(self._ground(c, room_m), CELL)
+        pipes, counts = place_stream_culverts([c], heights)
+        return c, heights, pipes, counts
+
+    def _cover_left(self, c, heights, pipes):
+        """The least cover over any pipe within 2 m of the way's line."""
+        least = np.inf
+        rx, rz = c["road_dir"]
+        for p in pipes:
+            a, b, _ = TestThePipes._ends(p)
+            for t in np.linspace(0.0, 1.0, 17):
+                x, z = a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t
+                if abs((x - c["x"]) * rz - (z - c["z"]) * rx) <= 2.0:
+                    top = float(heights.at(np.array([x]), np.array([z]))[0])
+                    least = min(least, top - (p["y"] + ROAD_CULVERT_DIAMETER_M))
+        return least
+
+    def test_a_thin_way_covers_its_pipes(self, transformer):
+        c, heights, pipes, counts = self._pipes(transformer, room_m=0.3)
+        assert pipes
+        assert self._cover_left(c, heights, pipes) >= ROAD_CULVERT_COVER_M - 1e-6
+        assert counts["cover_over_mouth"] == 1
+
+    def test_room_enough_keeps_the_mouth(self, transformer):
+        c, heights, pipes, counts = self._pipes(transformer, room_m=1.5)
+        assert counts["cover_over_mouth"] == 0
+        # The mouths (the outermost pieces) sit no more than half under the
+        # bed, as before.
+        far = sorted(pipes, key=lambda p: math.hypot(p["x"] - c["x"], p["z"] - c["z"]))[-2:]
+        assert all(p["y"] >= self.BED - ROAD_CULVERT_DIAMETER_M / 2.0 - 1e-6 for p in far)
+
+    def test_without_the_rule_the_pipe_shows_through(self, transformer, monkeypatch):
+        """Presence: on the thin way the old rule leaves less than the cover."""
+        from services import culverts
+
+        monkeypatch.setattr(culverts, "_road_over_pieces", lambda h, a, b, c: np.full(len(a), np.inf))
+        c, heights, pipes, counts = self._pipes(transformer, room_m=0.3)
+        assert self._cover_left(c, heights, pipes) < ROAD_CULVERT_COVER_M - 0.05
