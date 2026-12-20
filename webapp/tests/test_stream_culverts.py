@@ -1388,7 +1388,10 @@ class TestTheStreamNarrowsToALargeMouth:
             assert (a["x"], a["y"]) == pytest.approx((b["x"], b["y"]), abs=0.11)
         # Taken as recorded: the same pipes on the ground before and after.
         same, _ = place_stream_culverts([c], TerrainHeights(before, CELL))
-        assert [(p["x"], p["y"]) for p in now] == pytest.approx([(p["x"], p["y"]) for p in same])
+        # (Flat lists: the image's pytest has no approx over nested tuples.)
+        assert len(now) == len(same)
+        for key in ("x", "y"):
+            assert [p[key] for p in now] == pytest.approx([p[key] for p in same])
 
     def test_ground_far_below_the_water_is_not_the_streams(self, transformer):
         """A hillside falling away beside the mouth, or another cut, lies
