@@ -2810,6 +2810,77 @@ def _skip_wet_buildings_step(
     return stats
 
 
+def _built_roads_mask(road_features, shape, bbox, cell_size_m: float):
+    """The roads a building pad never rewrites (#712, owner 2026-12-20):
+    every way built as a road on the ground (not a bridge or a tunnel),
+    tracks, service ways, driveways and paths too, over its whole built
+    width and ``BUILDING_PAD_ROAD_MARGIN_M`` more each side, so no edge of
+    the road meets a pad's wall (a 4.5 m service way on a band of +-2 m
+    sat 1-2.5 m below the plot beside it)."""
+    from config.buildings import BUILDING_PAD_ROAD_DEFAULT_WIDTH_M, BUILDING_PAD_ROAD_MARGIN_M
+
+    features = (road_features or {}).get("features") or []
+
+    def on_ground(f):
+        p = f.get("properties") or {}
+        return all(str(p.get(k) or "no").lower() in ("no", "false", "0")
+                   for k in ("bridge", "tunnel"))
+
+    def half_width(f):
+        p = f.get("properties") or {}
+        for key in ("built_width_m", "inferred_width_m"):
+            try:
+                value = float(p.get(key) or 0.0)
+            except (TypeError, ValueError):
+                value = 0.0
+            if value > 0.0:
+                return value / 2.0
+        return BUILDING_PAD_ROAD_DEFAULT_WIDTH_M / 2.0
+
+    groups: dict[float, list] = {}
+    for f in features:
+        if on_ground(f):
+            radius = round((half_width(f) + BUILDING_PAD_ROAD_MARGIN_M) * 4.0) / 4.0
+            groups.setdefault(radius, []).append(f)
+    from PIL import Image, ImageDraw
+
+    west, south, east, north = bbox
+    if east <= west or north <= south:
+        return None
+    height, width = shape
+    sx = (width - 1) / (east - west)
+    sz = (height - 1) / (north - south)
+
+    def draw(members) -> np.ndarray:
+        # On the vertex grid itself (vertex i at i, as sample_surface reads
+        # it), not `rasterize_features_to_mask`'s [0, width] pixels, which
+        # sit up to a vertex east of the line across a map.
+        image = Image.new("1", (width, height), 0)
+        pen = ImageDraw.Draw(image)
+        for f in members:
+            geometry = f.get("geometry") or {}
+            parts = geometry.get("coordinates") or []
+            if geometry.get("type") == "LineString":
+                parts = [parts]
+            elif geometry.get("type") != "MultiLineString":
+                continue
+            for part in parts:
+                points = [((p[0] - west) * sx, (north - p[1]) * sz) for p in part]
+                if len(points) >= 2:
+                    pen.line(points, fill=1, width=1)
+                elif points:
+                    pen.point(points, fill=1)
+        return np.array(image, dtype=bool)
+
+    mask = np.zeros(shape, dtype=bool)
+    for radius, members in groups.items():
+        line = draw(members)
+        if not line.any():
+            continue
+        mask |= ndimage.distance_transform_edt(~line) * cell_size_m <= radius
+    return mask if mask.any() else None
+
+
 def _seat_buildings_step(
     elevation, buildings, transformer, metadata, cell_size_m,
     road_features, road_mask, water_mask_union, job,
@@ -2830,9 +2901,6 @@ def _seat_buildings_step(
     from services.building_pads import revert_object_pack, seat_buildings
 
     if transformer is not None and metadata.get("warped_to_terrain"):
-        from config.buildings import BUILDING_PAD_STREET_HALF_WIDTH_PX
-        from config.roads import ROAD_STREET_CLASSES
-
         try:
             # Water keeps its shape. The water step also blends the shore for
             # a few cells outside its mask (`transition_px=3`), and that bank
@@ -2841,21 +2909,19 @@ def _seat_buildings_step(
             banks = None
             if water_mask_union is not None and water_mask_union.any():
                 banks = ndimage.binary_dilation(water_mask_union, iterations=4)
-            # Streets keep their profile. Not `road_mask`: that is the
-            # corridor the road step smoothed, 10 m wide for every way down
-            # to a footpath, 30 % of a town. A driveway or a path is levelled
-            # with its plot.
+            # Every built road keeps its profile (#712, owner 2026-12-20:
+            # tracks, service ways, driveways and paths too; a pad that lifted
+            # a track with its plot left a metre's step where it met the
+            # street). Not `road_mask`: that is the corridor the road step
+            # smoothed, 10 m wide for every way down to a footpath, 30 % of a
+            # town. Each way over its built width and half a metre more.
             streets = None
             if road_mask is not None and road_mask.any():
                 pad_bbox = terrain_raster_bounds(metadata, transformer)
                 if pad_bbox:
-                    streets = rasterize_features_to_mask(
-                        road_features,
-                        elevation.shape[1], elevation.shape[0],
-                        pad_bbox,
-                        filter_tags={"highway": list(ROAD_STREET_CLASSES)},
-                        buffer_px=BUILDING_PAD_STREET_HALF_WIDTH_PX,
-                    ).astype(bool)
+                    streets = _built_roads_mask(
+                        road_features, elevation.shape, pad_bbox, cell_size_m,
+                    )
             # And the bed a street was just given (#317), which reaches as
             # far as the street that will be built: a pad cut into it would
             # put the ground back above the road's edge.
