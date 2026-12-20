@@ -1057,7 +1057,8 @@ def _tunnel_grade(run: list[Placed], g: list[float], ease: bool = False) -> list
     moving its two end joints towards each other, each by at most
     ``_MOUTH_EASE_M`` (#708: across an 80 m tunnel on Bergensbanen the
     ground either side fell 5.7 m, 3.1 degrees, and the piece at the mouth
-    was dropped as too steep; it needed 0.27 m at each end)."""
+    was dropped as too steep; it needed 0.27 m at each end). A grade the
+    ease cannot bring under the limit is left as it is."""
     g = list(g)
     i = 0
     while i < len(run):
@@ -1077,8 +1078,10 @@ def _tunnel_grade(run: list[Placed], g: list[float], ease: bool = False) -> list
         total = sum(lengths) or 1.0
         if ease and 0 < i and j < len(run):
             excess = abs(b - a) - total * math.tan(math.radians(_TUNNEL_GRADE_DEG))
-            if excess > 0.0:
-                shift = min(excess / 2.0, _MOUTH_EASE_M) * (1.0 if b > a else -1.0)
+            # Past what the ease can take the pieces are too steep anyway:
+            # the approaches keep their ground.
+            if 0.0 < excess <= 2.0 * _MOUTH_EASE_M:
+                shift = excess / 2.0 * (1.0 if b > a else -1.0)
                 a, b = a + shift, b - shift
                 g[i], g[j] = a, b
         n = j - i
@@ -1181,12 +1184,12 @@ def _on_track(entities: list[dict], s: float):
     return None
 
 
-# The portal's opening stands where the hill face meets the track (#708):
-# from the OSM mouth it slides out along the track, at most
-# ``_PORTAL_SLIDE_M``, to the first station with no more than
-# ``_PORTAL_FACE_M`` of ground over the rail's foot. Bergensbanen's mouths
-# had the opening 1.7-3.2 m deep in the hill face, the track running into
-# the earth in front of it. It faces the track ``_PORTAL_AIM_M`` in: the
+# The portal's opening stands where the ground meets the track (#708): from
+# the OSM mouth it slides out along the track, at most ``_PORTAL_SLIDE_M``,
+# to the first station where the ground is within ``_PORTAL_FACE_M`` of the
+# rail's foot (else the nearest to it). Bergensbanen's mouths had the
+# opening 1.7-3.2 m deep in the hill face, the track running into the earth
+# in front of it; an eased grade can leave one standing on air. It faces the track ``_PORTAL_AIM_M`` in: the
 # middle of RER's 25 m stub (its cave probe).
 _PORTAL_SLIDE_M = 15.0
 _PORTAL_FACE_M = 0.5
@@ -1200,7 +1203,7 @@ def _portal_face(entities: list[dict], heights, s_end: float, inward: int, on):
 
     def cover(q) -> float:
         (x, y, z), _, rail_y = q
-        return float(np.asarray(heights.at(np.array([x]), np.array([z])))[0]) - (y - rail_y)
+        return abs(float(np.asarray(heights.at(np.array([x]), np.array([z])))[0]) - (y - rail_y))
 
     best = (cover(on), s_end, on)
     if best[0] <= _PORTAL_FACE_M:
