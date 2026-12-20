@@ -51,7 +51,12 @@ services:
     # Large maps (20+ km) with high-res elevation (1m LiDAR) need extra resources.
     # The pipeline uses ProcessPoolExecutor for CPU-bound heightmap/surface work
     # and concurrent tile downloads — more CPUs = faster generation.
-    # Peak memory for 20x20 km at 1m: ~1.5-2 GB (float32 arrays + merge buffers).
+    # Peak memory scales with the terrain's pixel count: about 560 bytes per
+    # pixel plus 1 GB (measured v1.51.2: a 10.7 km map at 2 m, 5376x5376 px,
+    # peaked at 15.5 GB). With 6G a job may be up to about 2800x2800 px
+    # (5.6 km); a larger one is refused at the start rather than letting the
+    # kernel kill the server, and every running job with it (#687). Raise the
+    # limit below for larger maps.
     deploy:
       resources:
         limits:

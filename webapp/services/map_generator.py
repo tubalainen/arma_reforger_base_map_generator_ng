@@ -17,6 +17,7 @@ The orchestrator (run_generation) coordinates them and tracks progress.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import math
@@ -3004,6 +3005,7 @@ async def _run_pipeline(job: MapGenerationJob):
     # every logger.* call from app modules into job.logs. The token is reset
     # in the outer finally block.
     job_token = current_job_var.set(job)
+    memory_hold = contextlib.AsyncExitStack()
 
     try:
         job.status = "running"
@@ -3086,6 +3088,18 @@ async def _run_pipeline(job: MapGenerationJob):
             f"{faces_x * cell_size:.0f}×{faces_z * cell_size:.0f} m in-game "
             f"(heightmap {target_size_x}×{target_size_z} px)"
         )
+
+        # #687: reserve this job's estimated peak memory before any big raster
+        # is allocated. Over the container's limit the kernel kills the whole
+        # server and every running job with it; a map that can never fit fails
+        # here instead, and one that does not fit beside the others waits.
+        # The reservation is released in the finally below.
+        from services.memory_budget import get_budget
+
+        await memory_hold.enter_async_context(
+            get_budget().reserve(target_size_x, target_size_z, job=job)
+        )
+        job.current_step = f"Downloading elevation data ({primary_country})..."
 
         # Pass the heightmap size to the elevation fetcher so it can limit
         # the output resolution.  Fetching at the native sensor resolution
@@ -4231,4 +4245,5 @@ async def _run_pipeline(job: MapGenerationJob):
         job.close_timing()
         job.errors.append(str(e))
     finally:
+        await memory_hold.aclose()
         current_job_var.reset(job_token)
