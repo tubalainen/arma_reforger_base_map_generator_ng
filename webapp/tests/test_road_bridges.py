@@ -1567,7 +1567,7 @@ class TestThePaintUnderADeck:
         assert masks["gravel"][250, 300] == 0                                    # not beside the deck
         assert masks["asphalt"][300, 256] == 255 and masks["gravel"][300, 256] == 0
 
-    def test_water_under_a_low_deck_stays_unpainted(self, tmp_path):
+    def test_water_under_a_low_deck_is_the_water_bed(self, tmp_path):
         from tests.test_railways import H, W, _lat, _lng
 
         under = np.zeros((H, W), dtype=bool)
@@ -1578,7 +1578,11 @@ class TestThePaintUnderADeck:
         osm = self._osm(self._way(60, 200), self._way(200, 340, bridge="yes", osm_id=7), water=[lake])
         masks = self._run(tmp_path, osm, deck_bare_mask=under, deck_way_ids=frozenset({7}))
         assert masks["gravel"][240, 256] == 255                                  # presence: land under the deck
-        assert masks["gravel"][305, 256] == 0
+        # #695: the lake's own bed, gravel, as everywhere under water.
+        assert masks["gravel"][305, 256] == 255
+        for name, array in masks.items():
+            if name != "gravel":
+                assert array[305, 256] == 0, name
 
     @pytest.mark.parametrize("decked, painted", [(frozenset(), 255), (frozenset({7}), 0), (None, 0)])
     def test_a_bridge_way_with_no_deck_is_painted_as_its_road(self, tmp_path, decked, painted):
