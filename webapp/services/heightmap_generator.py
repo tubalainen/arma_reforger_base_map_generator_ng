@@ -435,6 +435,7 @@ def _rasterize_river_mask(
     bbox_wgs84: tuple[float, float, float, float],
     pixel_size_m: float,
     water_types: tuple = _RIVER_WATER_TYPES,
+    vertices: bool = False,
 ) -> np.ndarray:
     """Rasterize OSM river/stream/canal LineStrings as a buffered band mask
     (only ``water_types``, all flowing lines by default)."""
@@ -458,6 +459,7 @@ def _rasterize_river_mask(
         bbox_wgs84,
         buffer_px_fn=_half_width_px,
         filter_fn=_is_river,
+        vertices=vertices,
     )
 
 
@@ -588,7 +590,19 @@ def warp_dem_to_terrain(
         src_bounds[0], src_bounds[1], src_bounds[2], src_bounds[3],
         elevation.shape[1], elevation.shape[0],
     )
-    dst_transform = from_bounds(min_x, min_y, max_x, max_y, size_x, size_z)
+    # The vertex rule (#684): vertex ``i`` holds the ground at ``min_x + i *
+    # cell``, as Enfusion reads the heightmap and as every spline is laid.
+    # ``from_bounds`` puts pixel *centres* half a pixel inside its bounds, so
+    # the bounds reach half a cell past the terrain on every side. Spreading
+    # the pixels over the terrain rectangle itself put vertex ``i`` at
+    # ``(i + 0.5) * width / size_x``: up to half a cell off at the edges.
+    cell_x = (max_x - min_x) / max(1, size_x - 1)
+    cell_z = (max_y - min_y) / max(1, size_z - 1)
+    dst_transform = from_bounds(
+        min_x - cell_x / 2.0, min_y - cell_z / 2.0,
+        max_x + cell_x / 2.0, max_y + cell_z / 2.0,
+        size_x, size_z,
+    )
 
     src = np.ascontiguousarray(elevation, dtype="float32")
     dst = np.empty((size_z, size_x), dtype="float32")
@@ -757,7 +771,7 @@ def _synthesize_sea_mask(
     sea_polygons = (
         rasterize_features_to_mask(
             polygon_only, width, height, bbox_wgs84,
-            filter_tags={"water_type": ["coastline"]},
+            filter_tags={"water_type": ["coastline"]}, vertices=True,
         ).astype(bool)
         if polygon_only["features"]
         else np.zeros((height, width), dtype=bool)
@@ -770,6 +784,7 @@ def _synthesize_sea_mask(
         bbox_wgs84,
         buffer_px_fn=lambda _f: 0,  # 1-px stroke (line_width = 2*0+1 = 1)
         filter_fn=_is_coastline,
+        vertices=True,
     )
     if coast.sum() == 0:
         # No line to flood-fill from; the polygon form is all we have (and on a
@@ -1121,7 +1136,7 @@ def flow_band_mask(river_mask: np.ndarray, bank_px: int = FLOW_BANK_PX) -> np.nd
     return ndimage.binary_dilation(np.asarray(river_mask, dtype=bool), iterations=bank_px + 1)
 
 
-def _rasterize_flowing_area_mask(water_features, width, height, bbox) -> np.ndarray:
+def _rasterize_flowing_area_mask(water_features, width, height, bbox, vertices=False) -> np.ndarray:
     """Boolean mask of the river / canal / stream *areas* (polygons only: the
     centre lines share their water_type and must not be drawn here)."""
     areas = {
@@ -1134,7 +1149,7 @@ def _rasterize_flowing_area_mask(water_features, width, height, bbox) -> np.ndar
     }
     if not areas["features"]:
         return np.zeros((height, width), dtype=bool)
-    return rasterize_features_to_mask(areas, width, height, bbox).astype(bool)
+    return rasterize_features_to_mask(areas, width, height, bbox, vertices=vertices).astype(bool)
 
 
 def bounded_downhill_levels(
@@ -1353,7 +1368,7 @@ def rasterize_crop_fields(
         return None
     mask = rasterize_features_to_mask(
         project_features_to_terrain({"type": "FeatureCollection", "features": feats}, transformer),
-        width, height, bbox,
+        width, height, bbox, vertices=True,
     ).astype(bool)
     return mask if mask.any() else None
 
@@ -1573,7 +1588,8 @@ def _source_starts(prepared: list, water_features: dict, area_mask, bbox) -> lis
     }
     water = np.asarray(area_mask, dtype=bool)
     if polygons["features"]:
-        water = water | rasterize_features_to_mask(polygons, width, height, bbox).astype(bool)
+        water = water | rasterize_features_to_mask(
+            polygons, width, height, bbox, vertices=True).astype(bool)
     reach = _SOURCE_CLEAR_PX
     for k in candidates:
         c, r = (int(round(v)) for v in prepared[k][2][0])
@@ -1661,14 +1677,16 @@ def carve_flowing_water(
 
     west, south, east, north = bbox
     height, width = elevation.shape
-    sx = width / (east - west)
-    sy = height / (north - south)
+    # The vertex rule (#684), as ``rasterize.vertex_px``: column ``c`` is the
+    # ground at ``west + c * (east - west) / (width - 1)``.
+    sx = (width - 1) / (east - west) if width > 1 else 0.0
+    sy = (height - 1) / (north - south) if height > 1 else 0.0
 
     source = np.asarray(elevation, dtype=np.float64)
     result = source.copy()
     ground_by_radius: dict[int, np.ndarray] = {}
 
-    # 1. Every line in pixel coordinates (pixel centres), cut to the raster.
+    # 1. Every line in vertex coordinates, cut to the raster.
     runs = []   # (half_width_px, depth_m, samples Nx2 (col,row), water_type, info)
     for water_type, coords, info in _flowing_lines(water_features):
         width_m = _estimate_river_width(water_type)
@@ -1676,7 +1694,7 @@ def carve_flowing_water(
         depth_m = min(FLOW_MAX_DEPTH_M, hw_px * pixel_size_m * FLOW_SHORE_SLOPE_M_PER_M)
         if water_type in DEEP_CHANNEL_TYPES:
             depth_m = STREAM_DEPTH_M
-        px = np.array([((x - west) * sx - 0.5, (north - y) * sy - 0.5) for x, y in coords])
+        px = np.array([((x - west) * sx, (north - y) * sy) for x, y in coords])
         pts = _densify_px(px, _FLOW_STEP_PX)
         inside = (
             (pts[:, 0] >= 0) & (pts[:, 0] <= width - 1)
@@ -1689,7 +1707,7 @@ def carve_flowing_water(
                 runs.append((hw_px, depth_m, pts[a:b], water_type, info))
 
     if area_mask is None:
-        area_mask = _rasterize_flowing_area_mask(water_features, width, height, bbox)
+        area_mask = _rasterize_flowing_area_mask(water_features, width, height, bbox, vertices=True)
     area_mask = np.asarray(area_mask, dtype=bool)
 
     stats = {
@@ -1765,7 +1783,7 @@ def carve_flowing_water(
         if water_type not in parts_px_by_type:
             parts_px_by_type[water_type] = [
                 (
-                    np.array([((x - west) * sx - 0.5, (north - y) * sy - 0.5)
+                    np.array([((x - west) * sx, (north - y) * sy)
                               for x, y in coords]),
                     name, intermittent,
                 )
@@ -2165,7 +2183,7 @@ def _no_ditch_land_mask(road_features_wgs84, land_use_features, transformer, met
         mask = rasterize_features_to_mask(
             project_features_to_terrain(land_use_features, transformer),
             shape[1], shape[0], bbox,
-            filter_tags={"type": list(ROAD_DITCH_NO_LAND_USE)},
+            filter_tags={"type": list(ROAD_DITCH_NO_LAND_USE)}, vertices=True,
         ).astype(bool)
     except Exception:  # noqa: BLE001 - the buildings still keep ditches out of town
         logger.warning("Urban land could not be rasterised for the ditches", exc_info=True)
@@ -2253,6 +2271,7 @@ def _crossing_blocked(
         | _rasterize_river_mask(
             water_features, cols, rows, bbox, cell_size_m,
             water_types=tuple(t for t in _RIVER_WATER_TYPES if t not in CROSSING_WATER_TYPES),
+            vertices=True,
         ).astype(bool)
     )
     if river_area_mask is not None and river_area_mask.any():
@@ -2280,11 +2299,6 @@ def _narrow_large_mouths_step(elevation, crossings, profiles, transformer, block
 
         _mark_degraded(job, "culvert_mouths_not_narrowed")
         return elevation
-    if stats.get("seated") or stats.get("no_line"):
-        logger.info(
-            f"Stream crossings: {stats.get('seated', 0)} moved onto their stream's line as "
-            f"carved, {stats.get('no_line', 0)} with no carved line beside them left"
-        )
     if stats["chains"]:
         logger.info(
             f"Large culverts: {stats['chains']} chain(s) end at the foot of the slope; the "
@@ -3198,6 +3212,7 @@ def generate_heightmap(
                 elevation.shape[1], elevation.shape[0],
                 bbox_tuple,
                 buffer_px=2,
+                vertices=True,
             )
             elevation = flatten_roads_in_heightmap(
                 elevation, road_mask, road_width_px=3, smooth_radius=5,
@@ -3251,22 +3266,23 @@ def generate_heightmap(
 
             lake_mask = rasterize_features_to_mask(
                 water_features, arr_w, arr_h, bbox_tuple,
-                filter_tags=STANDING_WATER_TAGS,
+                filter_tags=STANDING_WATER_TAGS, vertices=True,
             )
             # #315: a river drawn as an area is flowing water. It leaves the
             # lake pass (which gave it, and any lake it touched, one level)
             # and follows the profile of its centre line instead.
             river_area_mask = _rasterize_flowing_area_mask(
-                water_features, arr_w, arr_h, bbox_tuple,
+                water_features, arr_w, arr_h, bbox_tuple, vertices=True,
             )
             if river_area_mask.any():
                 lake_mask[river_area_mask] = 0
             river_mask = _rasterize_river_mask(
                 water_features, arr_w, arr_h, bbox_tuple, target_resolution_m,
+                vertices=True,
             )
             wetland_mask = rasterize_features_to_mask(
                 water_features, arr_w, arr_h, bbox_tuple,
-                filter_tags={"water_type": ["wetland"]},
+                filter_tags={"water_type": ["wetland"]}, vertices=True,
             )
             sea_mask = _synthesize_sea_mask(
                 water_features, elevation, bbox_tuple, target_resolution_m,

@@ -144,12 +144,13 @@ def _warp_plane(fetch_env):
             "transform": from_bounds(w, s, e, n, W, H)}
     out, _ = warp_dem_to_terrain(dem, meta, t, (fx + 1, fz + 1))
 
-    # Expected height at every output pixel centre, and which pixels lie
-    # outside the drawn bbox (the cells that used to have no DEM).
+    # Expected height at every vertex (#684: vertex c is c cells from the
+    # terrain's edge), and which lie outside the drawn bbox (the cells that
+    # used to have no DEM).
     x0, y0, x1, y1 = t.terrain_bounds_projected
     sx, sz = out.shape[1], out.shape[0]
-    xs = x0 + (np.arange(sx) + 0.5) * (x1 - x0) / sx
-    ys = y1 - (np.arange(sz) + 0.5) * (y1 - y0) / sz
+    xs = x0 + np.arange(sx) * (x1 - x0) / (sx - 1)
+    ys = y1 - np.arange(sz) * (y1 - y0) / (sz - 1)
     PX, PY = np.meshgrid(xs, ys)
     lon, lat = Transformer.from_crs(CRS, "EPSG:4326", always_xy=True).transform(PX, PY)
     margin = ((lon < BBOX["west"]) | (lon > BBOX["east"])
