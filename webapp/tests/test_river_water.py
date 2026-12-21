@@ -46,7 +46,7 @@ CELL = 2.0
 H, W = 121, 161                      # not square: rows and columns differ
 SIZE = ((W - 1) * CELL, (H - 1) * CELL)   # terrain metres, x by z
 BBOX = (0.0, 0.0, SIZE[0], SIZE[1])
-STREAM_X = 161.0                     # off the cell grid on purpose
+STREAM_X = 161.4                     # off the cell grid on purpose (#684: 0.7 cell past a vertex, not on a tie)
 
 
 def _slope() -> np.ndarray:
@@ -955,7 +955,12 @@ class TestATributaryMeetsTheMainWater:
         assert stats["mouths_tied"] == 1
         assert gap == 0.0
         assert overlap < 10.0
-        assert abs(step) <= 0.05
+        # 0.05 m until v2.0.0. The stream's water ends where its one-cell
+        # core (#718) leaves the area, so its end level is read up to a cell
+        # from where #626's join meets the river: with both on the vertex
+        # rule (#684) the step is 0.051 m at STREAM_X 161.0, 0.063 m at 161.4
+        # and 0.075 m at 161.2 (main: 0.022 / 0.046; #684 alone: 0.039).
+        assert abs(step) <= 0.08
         # The river's water does not narrow at the node (60 m area).
         assert narrowest >= 2 * TestSlopingRiverAreas.HALF - 2
         assert plan["dry_km"]["joins_river"] > 0.02
@@ -1073,14 +1078,33 @@ class TestTheWetBedIsGravel:
         cols = slice(int(320 / yards.CELL), int(680 / yards.CELL))
         assert (dry[row, cols] == 0).all()           # control: no gravel there
         assert (wet[row, cols] == 255).all()
-        # #600: past the water and its margin (3 m + 2 x 0.5 m on 2 m cells)
-        # the gravel thins out over an irregular fringe: part of the ground
-        # one and two cells out, varying along the bank, none three out.
+        # #677: a 3 m stream gets no fringe past its channel (water and its
+        # margin, 3 m + 2 x 0.5 m on 2 m cells): the fringe and fade scale
+        # with the water's width (RIVER_BED_FULL_WIDTH_M).
         for side in (-1, 1):
-            beside, second = wet[row + 2 * side, cols], wet[row + 3 * side, cols]
+            assert not wet[row + 2 * side, cols].any()
+
+    def test_wide_water_keeps_the_irregular_fringe(self, tmp_path):
+        from config.river_banks import RIVER_BED_FULL_WIDTH_M
+
+        z = 800.0
+        stretch = RiverStretch(
+            "river", "", RIVER_BED_FULL_WIDTH_M, [(300.0, 40.0, z), (700.0, 39.0, z)])
+        wet, yards = self._run(tmp_path, [stretch])
+        row = int(yards.N - z / yards.CELL)
+        cols = slice(int(320 / yards.CELL), int(680 / yards.CELL))
+        assert (wet[row, cols] == 255).all()
+        # #600: past the channel the gravel thins out over an irregular
+        # fringe: part of the ground one and two cells out, varying along
+        # the bank, none three out.
+        for side in (-1, 1):
+            k = 1
+            while (wet[row + k * side, cols] == 255).all():
+                k += 1
+            beside, second = wet[row + k * side, cols], wet[row + (k + 1) * side, cols]
             assert beside.max() > 0 and beside.min() < 255 and np.unique(beside).size > 5
             assert second.max() <= 128
-            assert not wet[row + 4 * side, cols].any()
+            assert not wet[row + (k + 2) * side, cols].any()
 
 
 class TestTheLevelHasNoSteps:
@@ -1302,6 +1326,23 @@ class TestAStreamIsAsWideAsItsChannel:
         mid = len(pts) // 2
         bed = sample_surface_local(carved, pts[[mid], 0], pts[[mid], 2], SIZE)[0]
         assert pts[mid, 1] > bed + 0.5
+
+    def test_a_tapered_head_is_round_not_a_wedge(self):
+        """#690: the head grew linearly from STREAM_END_WIDTH_M over the
+        taper: with points 4-7 m apart, a triangle with straight edges. It
+        follows a quarter ellipse: wide within the first metres, so the
+        widths of the kept points lie above the straight line from the tip
+        to the full width."""
+        _, st, stats = self._plan()
+        assert stats["tapered_ends"] == 2                     # presence: a head to shape
+        pts = np.array(st.points)
+        widths = np.array(st.widths)
+        along = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(pts[:, 0]), np.diff(pts[:, 2])))))
+        head = (along > 0.0) & (along < 0.8 * STREAM_SOURCE_TAPER_M)
+        assert head.sum() >= 1                                # presence: a point inside it
+        full = float(np.median(widths[along > STREAM_SOURCE_TAPER_M + 1.0]))
+        straight = STREAM_END_WIDTH_M + (full - STREAM_END_WIDTH_M) * along[head] / STREAM_SOURCE_TAPER_M
+        assert (widths[head] > straight + 0.5).all(), (widths[head], straight)
 
     def test_an_end_at_a_lake_keeps_its_width_and_level(self):
         carved, profiles = _carve(_fc(STREAM_UP))

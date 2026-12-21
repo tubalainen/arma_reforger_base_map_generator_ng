@@ -1154,8 +1154,8 @@ def plan_river_water(
                 # there no more of it than its own rate allows. The middle
                 # between the banks lay up to 0.45 m beside the line at the
                 # water's end (SE_59N_15E; the rest of the 1.4 m measured
-                # there was the crossing's own place,
-                # culverts.seat_crossings_on_carved_lines).
+                # there was the crossing's own place, off the carve's
+                # frame until #684 put both on the vertex rule).
                 room = np.full(n, np.inf)
                 for hit, c, along, across, by_chain, reach_side, _d in _at_crossings(x, z):
                     for col, side in ((6, -1.0), (7, 1.0)):
@@ -1340,6 +1340,7 @@ def plan_river_water(
         # #620: a stream's stretch that ends on dry ground narrows and sinks
         # into the bed; one that starts from nothing grows out of it.
         y = surface.copy()
+        tapered = np.zeros(n, dtype=bool)
         if water_type in STREAM_WIDTH_TYPES:
             hard_water = dry_standing | dry_crossing | dry_joins
             own = line_no[id(prof)]
@@ -1382,7 +1383,13 @@ def plan_river_water(
                     sel = np.flatnonzero(from_end < taper)
                     share = from_end[sel] / taper
                     sel = sel + a
-                    widths[sel] = np.maximum(STREAM_END_WIDTH_M, widths[sel] * share)
+                    # #690: a round head, not a wedge: the width follows a
+                    # quarter ellipse (most of it within the first metres),
+                    # so the few points the simplifier keeps no longer draw
+                    # a triangle with straight edges. The sink stays linear.
+                    round_share = np.sqrt(1.0 - (1.0 - share) ** 2)
+                    widths[sel] = np.maximum(STREAM_END_WIDTH_M, widths[sel] * round_share)
+                    tapered[sel] = True
                     drop = max(0.0, float(surface[end] - bed[end])) + STREAM_END_SINK_M
                     y[sel] -= drop * (1.0 - share)
                     stats["tapered_ends"] = stats.get("tapered_ends", 0) + 1
@@ -1405,6 +1412,9 @@ def plan_river_water(
                 in_chan[a:b], STREAM_MIN_WIDTH_M,
                 np.where(in_area[a:b], widths[a:b], widths[a:b] * RIVER_CORNER_MIN_WIDTH_SHARE),
             )
+            # #690: a tapered end keeps its round shape: the width ramp
+            # (RIVER_WIDTH_RAMP_SHARE) would draw it as a straight wedge again.
+            floor = np.where(tapered[a:b], widths[a:b], floor)
             idx = simplify_indices(
                 xyz, widths[a:b] if varying else None, narrow_to=floor,
             )
@@ -1491,6 +1501,15 @@ def stretch_polygons_projected(
         features.append({
             "type": "Feature",
             "geometry": mapping(poly),
-            "properties": {"surface": "river_bed", "water_type": st.water_type},
+            # #677: the water's width, which the gravel's fringe past the
+            # bed scales with: the stretch's median, and the centre line
+            # with a width per point where it varies.
+            "properties": {
+                "surface": "river_bed", "water_type": st.water_type,
+                "width_m": round(float(st.width_m), 2),
+                "line": [[round(p[0] + ox, 2), round(p[2] + oz, 2)] for p in st.points],
+                "widths": list(st.widths) if st.widths is not None
+                and len(st.widths) == len(st.points) else None,
+            },
         })
     return {"type": "FeatureCollection", "features": features}

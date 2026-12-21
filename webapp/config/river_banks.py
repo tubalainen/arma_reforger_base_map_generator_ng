@@ -60,6 +60,15 @@ RIVER_BANKS_ENABLED = True
 # out over RIVER_BED_FADE_M: an irregular edge, not a ruled line.
 RIVER_BED_FRINGE_M = 2.0
 RIVER_BED_FADE_M = 2.0
+# #677: those were measured along vanilla rivers 5 m and more wide; a stream
+# 1.5-3 m wide got a grey band two to four times its water's width. Water
+# at least RIVER_BED_FULL_WIDTH_M wide (the stretch's median width) gets the
+# full fringe and fade; narrower water gets them in proportion, so the
+# fringe and fade together reach at most two thirds of the water's width
+# past the bed (1.3 m for a 2 m stream). Owner, 2026-12-20: 6 m, the
+# standard carved stream since #718, so every such stream keeps vanilla's
+# full fringe; only narrower water (the 1.5 m minimum, tapered ends) thins.
+RIVER_BED_FULL_WIDTH_M = 6.0
 RIVER_BANK_NOISE_M = 12.0
 # A second, finer field breaks the edge up at the scale of the mask cells.
 RIVER_BANK_DETAIL_M = 4.0

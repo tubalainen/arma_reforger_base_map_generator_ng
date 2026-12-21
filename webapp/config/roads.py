@@ -495,6 +495,38 @@ ROAD_KIND_WIDTH_RANGE_M: dict[str, dict[str, tuple[float, float]]] = {
         ROAD_TRACTOR_PREFAB: (ROAD_TRACTOR_WIDTH_M, ROAD_TRACTOR_WIDTH_M),
     },
 }
+# #617: a town street of stone, tagged sett, paving_stones or cobblestone,
+# is built on the base game's cobblestone road instead of asphalt. Central
+# Stockholm: 291 of 413 pedestrian streets are sett or paving_stones; Gamla
+# stan came out asphalt. Which classes (the coordinator's call, the owner
+# left it open, 2026-12-20): pedestrian and living streets, and residential,
+# service and unclassified roads, the stone streets of an old town (Gamla
+# stan, Visby); tertiary and up stay asphalt (stone main roads are rare), and
+# so do tracks and paths. The paint under it stays asphalt (owner: no new
+# mask).
+ROAD_KIND_STONE = "stone_street"
+ROAD_STONE_CLASSES: frozenset[str] = frozenset({
+    "pedestrian", "living_street", "residential", "service", "unclassified",
+})
+ROAD_STONE_SURFACES: frozenset[str] = frozenset({
+    "sett", "paving_stones", "cobblestone", "unhewn_cobblestone",
+})
+ROAD_STONE_PREFAB = "RG_Road_Cobblestone_01"
+# The narrowest RoadWidth RG_Road_Cobblestone_01 is built at (its own is
+# 8 m). Measured 2026-12-20 (Workbench 1.9.0.42, v2.0.0 round W0, probe in
+# output/tmp/v2/617probe): RoadWidth 3.5, 4, 5, 6, 7 and 8 all built
+# exactly that wide, the stones tiled at their own size (not squashed), no
+# .ttile changed, no invalid segment. 3.5 m: the same floor as the narrow
+# asphalt (#323, ENFUSION_CONTRACT 11.37). ``None`` turns stone streets off.
+ROAD_STONE_MIN_WIDTH_M: float | None = 3.5
+
+
+def stone_streets_enabled() -> bool:
+    """Whether stone streets are built on the cobblestone road (#617): only
+    once its narrow ``RoadWidth`` is measured (``ROAD_STONE_MIN_WIDTH_M``)."""
+    return ROAD_STONE_MIN_WIDTH_M is not None
+
+
 # These kinds get no grass verge through a forest (#453: "no verge on
 # trails"; the rule was "built under 2 m" while every trail was 1.75 m).
 ROAD_NO_VERGE_KINDS: frozenset[str] = frozenset({ROAD_KIND_FOOT_CYCLE, ROAD_KIND_TRACTOR})
@@ -940,6 +972,9 @@ def road_width_for(prefab_name: str, width_m: float, kind: str = "") -> float:
     prefab = validate_road_prefab(prefab_name)
     default = road_built_width_m(prefab)
     kind_range = ROAD_KIND_WIDTH_RANGE_M.get(kind or "", {}).get(prefab)
+    if kind == ROAD_KIND_STONE and prefab == ROAD_STONE_PREFAB and stone_streets_enabled():
+        # #617: a stone street at its own width, no narrower than measured.
+        kind_range = (float(ROAD_STONE_MIN_WIDTH_M), default)
     if prefab in AEROWAY_WIDTH_RANGE_M or kind_range is not None:
         low, high = kind_range or AEROWAY_WIDTH_RANGE_M[prefab]
         try:

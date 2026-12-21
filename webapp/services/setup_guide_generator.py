@@ -2307,12 +2307,15 @@ with one of Bohemia's `PG_PowerLine_*` generators
             placed = int((track.get("portals") or {}).get("placed") or 0)
             if placed:
                 parts.append(
-                    f"The track stops at the mouth of the {track['tunnels']} tunnel(s); {placed} "
-                    "Rail Enfusion Redux tunnel portal(s) stand there, each a 25 m stub with its "
-                    "own cover mound. The bore beyond it is not built."
+                    f"The track runs on through the {track['tunnels']} tunnel(s), on a straight "
+                    f"grade under the hill between the mouths; {placed} Rail Enfusion Redux tunnel "
+                    "portal(s) stand at the mouths, each a 25 m stub with its own cover mound. The "
+                    "bore beyond it is not built: the hill is solid ground, so the track is seen "
+                    "running on into the dark, but nobody can pass through."
                 )
             else:
-                parts.append(f"The track stops at the {track['tunnels']} tunnel(s): no portal could be placed.")
+                parts.append(f"The track runs on under the hill through the {track['tunnels']} "
+                             "tunnel(s): no portal could be placed.")
         catenary = track.get("catenary") or {}
         if catenary.get("masts"):
             parts.append(

@@ -11,6 +11,8 @@ test over an empty fixture passes for the wrong reason.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pytest
 
@@ -28,7 +30,7 @@ from config.roads import (
     road_built_width_m,
 )
 from services.coordinate_transformer import CoordinateTransformer
-from services.road_bed import build_road_bed, half_width_px
+from services.road_bed import _built_width_m as _built_width, build_road_bed, half_width_px
 from services.road_processor import (
     ROAD_NETWORK_FLAG,
     build_network,
@@ -432,9 +434,13 @@ class TestBuildingsKeepTheirGround:
         assert under.any() and apron.sum() > under.sum() and not (under & ~apron).any()
         return under, apron
 
-    def test_a_driveway_stays_off_the_plot(self, transformer):
+    def test_a_driveway_is_level_over_its_carriageway_on_the_plot(self, transformer):
         """Its box is 5.4 m wide to each side, the apron 3 m more: the bed of
-        a driveway 12 m away reaches 10 m and would cut into both."""
+        a driveway 12 m away reaches 10 m and would cut into both. The house
+        keeps the ground it stands on; on the apron the driveway is level
+        across its whole bed, as a street is (#722: since #712 no pad levels
+        a built road, so a driveway left off the apron stayed on natural
+        ground beside the plot), and its shoulder stops there."""
         # Built 8 m wide, as that driveway was before #323: the bed has to
         # reach across the garage for the rounds to matter.
         drive = _north_south(transformer, x=500.0, highway="service", width=8.0)
@@ -446,12 +452,84 @@ class TestBuildingsKeepTheirGround:
         after, stats = build_road_bed(
             before, _collection(drive), transformer, CELL, building_masks=(under, apron),
         )
-        assert np.array_equal(after[apron], before[apron])
-        assert not (stats["flat"] & apron).any()
-        # Away from the house the bed is what it was.
         x, z = _grid()
+        assert np.array_equal(after[under], before[under])
+        reach = 8.0 / 2.0 + ROAD_BED_MARGIN_M
+        carriageway = apron & ~under & (np.abs(x - 500.0) <= reach - 1e-6)
+        assert carriageway.any() and stats["flat"][carriageway].all()
+        assert np.allclose(after[carriageway], free[carriageway])
+        beyond = apron & ~under & (np.abs(x - 500.0) > reach + 1e-6)
+        assert np.array_equal(after[beyond], before[beyond])
+        assert not (stats["flat"] & (under | beyond)).any()
+        assert not stats["street_flat"].any()
+        # Away from the house the bed is what it was.
         elsewhere = np.abs(z - 500.0) > 40.0
         assert np.array_equal(after[elsewhere], free[elsewhere])
+
+    @staticmethod
+    def _road_x_722(z):
+        return 480.7 + 0.03 * (z - 100.0)
+
+    @staticmethod
+    def _house_722(transformer):
+        return _house(transformer, TestBuildingsKeepTheirGround._road_x_722(500.0) + 2.25 + 3.4 + 5.4, 500.0)
+
+    @staticmethod
+    def _oblique_edges(transformer, building_masks=None):
+        """#722 (SW_016 on SE_59N_15E): a 4.5 m service way across the
+        hillside, off the vertex grid and at an angle, with a pack house
+        whose apron reaches over the way's east edge (its box 3.4 m from
+        it). The ground at both edges minus the ground on the centre line,
+        at every metre beside the house, and whether the house kept the
+        ground it stands on."""
+        road_x = TestBuildingsKeepTheirGround._road_x_722
+        drive = _road(transformer, [(road_x(z), z) for z in range(100, 925, 8)],
+                      highway="service", surface="gravel", width=4.5)
+        assert abs(_built_width(drive) - 4.5) < 1e-9
+        house = TestBuildingsKeepTheirGround._house_722(transformer)
+        masks = TestBuildingsKeepTheirGround._masks(None, transformer, house)
+        before = _hillside()
+        after, _ = build_road_bed(before, _collection(drive), transformer, CELL,
+                                  building_masks=masks if building_masks is None else building_masks)
+        under, apron = masks
+        zs = np.arange(470.0, 531.0, 1.0)
+        xs = road_x(zs)
+        # The way's normal: (1, -0.03) / |.|, east.
+        n = np.array([1.0, -0.03]) / math.hypot(1.0, 0.03)
+        centre = sample_surface_local(after, xs, zs, SIZE)
+        tilt = []
+        for side in (-1.0, 1.0):
+            ex, ez = xs + side * 2.25 * n[0], zs + side * 2.25 * n[1]
+            tilt.append(sample_surface_local(after, ex, ez, SIZE) - centre)
+        # Beside the house: the east edge's next vertex east is on its apron
+        # (not under its box: a road edge within a cell of a wall cannot be
+        # level on a 2 m grid, and the house keeps that ground).
+        col = np.ceil((xs + 2.25 * n[0]) / CELL).astype(int)
+        row = (N - 1) - np.round((zs + 2.25 * n[1]) / CELL).astype(int)
+        beside = apron[row, col] & ~under[row, col] & ~under[row - 1, col] & ~under[row + 1, col]
+        assert beside.sum() >= 10
+        return np.array(tilt)[:, beside], np.array_equal(after[under], before[under])
+
+    def test_a_driveway_beside_a_plot_is_level_to_its_edges_722(self, transformer):
+        """#722: the driveway is level across its built width beside the
+        house too (the ground at each edge within 5 cm of the centre line),
+        and the house keeps its ground."""
+        tilt, kept = self._oblique_edges(transformer)
+        assert kept
+        assert np.abs(tilt).max() < 0.05, np.abs(tilt).max()
+
+    def test_the_driveway_control_722(self, transformer):
+        """The control: a driveway kept off the whole apron, as before
+        #722, meets the hillside at its east edge, a step of more than
+        0.3 m (0.87 m on the map)."""
+        from services.building_pads import building_ground_masks
+
+        house = self._house_722(transformer)
+        under, apron = building_ground_masks([house], transformer, (N, N), CELL)
+        # The whole apron kept: what a driveway saw before #722.
+        tilt, kept = self._oblique_edges(transformer, (apron, apron))
+        assert kept
+        assert tilt[1].max() > 0.3, tilt[1].max()
 
     def test_a_street_is_level_up_to_the_wall(self, transformer):
         """A street keeps its whole bed, 6 m to each side, on the apron; it

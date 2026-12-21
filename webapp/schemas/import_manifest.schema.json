@@ -375,6 +375,8 @@
             "level_crossings": { "type": "object" },
             "bridges": { "type": "object" },
             "tunnels": { "type": "integer", "minimum": 0 },
+            "tunnels_straight": { "type": "integer", "minimum": 0, "description": "#680: tunnels bored straight from mouth to mouth" },
+            "tunnels_curved": { "type": "integer", "minimum": 0, "description": "#680: tunnels left on their OSM course (a straight bore could not be laid)" },
             "double_track_pieces_dropped": { "type": "integer", "minimum": 0 },
             "gaps": { "type": "object" },
             "error_m": { "type": "object" },

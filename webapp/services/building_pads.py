@@ -377,6 +377,7 @@ def level_building_pads(
     road_mask: Optional[np.ndarray] = None,
     still_open: Optional[list] = None,
     baseline: Optional[np.ndarray] = None,
+    road_distance: Optional[np.ndarray] = None,
 ) -> tuple[np.ndarray, dict]:
     """Flatten the ground under every building whose foundation is too
     shallow for the terrain inside its box.
@@ -442,6 +443,14 @@ def level_building_pads(
     counting from the terrain after it would hide that. The pads themselves
     are still decided, and withdrawn, against ``elevation``: that is the only
     ground they can give back.
+
+    ``road_distance``: per vertex, metres to the nearest kept road measured
+    from the road itself (its built width and margin), not from the nearest
+    kept vertex (#722); ``inf`` where not known. The withdrawal and the bank
+    (#712) read the lesser of the two. On a 2 m grid a road's edge lies
+    between vertices and reads the next one out; counted from the nearest
+    kept vertex, that one stood a whole cell away and could move 0.75 m,
+    and the edge with it.
     """
     stats = {
         "considered": 0,
@@ -475,6 +484,8 @@ def level_building_pads(
     if baseline is not None and baseline.shape != elevation.shape:
         baseline = None
     wet, streets = _mask(protect_mask), _mask(road_mask)
+    if streets is None or road_distance is None or road_distance.shape != elevation.shape:
+        road_distance = None
     kept = wet if streets is None else (streets if wet is None else (wet | streets))
 
     road_reach: Optional[np.ndarray] = None   # metres to the nearest kept road
@@ -551,6 +562,8 @@ def level_building_pads(
             if road_reach is None:
                 road_reach = (ndimage.distance_transform_edt(~streets)
                               * cell_size_m).astype(np.float32)
+                if road_distance is not None:
+                    np.minimum(road_reach, road_distance, out=road_reach)
             allowed = road_reach[rows, cols] / BUILDING_PAD_RING_PER_M + BUILDING_PAD_ROAD_STEP_M
             if (np.abs(ground - pad) > allowed)[free].any():
                 stats["near_road"] += 1
@@ -580,7 +593,8 @@ def level_building_pads(
     # case with the terrain as it was.
     result = elevation.copy()
     banks: dict = {}    # #712: the street bank per band, computed once
-    touched = _apply(result, elevation, plans, kept, cell_size_m, None, streets, banks)
+    touched = _apply(result, elevation, plans, kept, cell_size_m, None, streets, banks,
+                     road_distance)
     for _ in range(_MAX_REPAIR_ROUNDS):
         harmed = [
             plan for plan in plans
@@ -616,7 +630,8 @@ def level_building_pads(
                         changed = True
         if not changed:
             break
-        touched = _apply(result, elevation, plans, kept, cell_size_m, touched, streets, banks)
+        touched = _apply(result, elevation, plans, kept, cell_size_m, touched, streets, banks,
+                         road_distance)
 
     largest_changes = []
     worse: list[str] = []
@@ -724,6 +739,7 @@ def seat_buildings(
     protect_mask: Optional[np.ndarray] = None,
     road_mask: Optional[np.ndarray] = None,
     baseline: Optional[np.ndarray] = None,
+    road_distance: Optional[np.ndarray] = None,
 ) -> tuple[np.ndarray, dict]:
     """``level_building_pads``, and for what levelling cannot seat, a
     building that can stand there.
@@ -746,7 +762,7 @@ def seat_buildings(
         result, stats = level_building_pads(
             elevation, buildings, transformer, cell_size_m,
             protect_mask=protect_mask, road_mask=road_mask, still_open=unseated,
-            baseline=baseline,
+            baseline=baseline, road_distance=road_distance,
         )
         swapped = sum(1 for building in unseated if _fall_back_to_base(building))
         if not swapped:
@@ -757,6 +773,7 @@ def seat_buildings(
         result, stats = level_building_pads(
             elevation, buildings, transformer, cell_size_m,
             protect_mask=protect_mask, road_mask=road_mask, baseline=baseline,
+            road_distance=road_distance,
         )
     if fell_back:
         logger.info(
@@ -857,6 +874,7 @@ def _apply(
     previous: Optional[tuple[slice, slice]],
     streets: Optional[np.ndarray] = None,
     banks: Optional[dict] = None,
+    road_distance: Optional[np.ndarray] = None,
 ) -> Optional[tuple[slice, slice]]:
     """Cut every planned pad into ``result`` (a copy of ``elevation`` that an
     earlier call may already have cut into; ``previous`` is what that call
@@ -868,7 +886,8 @@ def _apply(
     the pad lifts with its plot (only streets are kept) otherwise rose a
     metre in the two metres before the street it ends at. The ground a
     building stands on keeps its pad. ``banks`` keeps each band's bank
-    between calls: the streets never change.
+    between calls: the streets never change. ``road_distance``: as for
+    ``level_building_pads``, the distance the bank is measured over (#722).
 
     The work is confined to that rectangle, the one that holds all pads and
     their rings, and done a band of rows at a time: a 16 384 vertex terrain
@@ -930,7 +949,7 @@ def _apply(
             if banks is not None and key in banks:
                 cap = banks[key]
             else:
-                cap = _street_bank(streets, top, bottom, span, cell)
+                cap = _street_bank(streets, top, bottom, span, cell, road_distance)
                 if banks is not None:
                     banks[key] = cap
             if cap is not None:
@@ -967,10 +986,13 @@ def _apply(
 
 def _street_bank(
     streets: np.ndarray, top: int, bottom: int, span: slice, cell: float,
+    road_distance: Optional[np.ndarray] = None,
 ) -> Optional[np.ndarray]:
     """For the rows ``top:bottom`` and columns ``span``: how far each vertex
-    may move, its distance to the nearest street vertex over
-    ``BUILDING_PAD_RING_PER_M`` (#712). ``None`` with no street near."""
+    may move, its distance to the nearest street over
+    ``BUILDING_PAD_RING_PER_M`` (#712), or to the street itself where
+    ``road_distance`` says it is nearer (#722). ``None`` with no street
+    near."""
     from scipy import ndimage
 
     height, width = streets.shape
@@ -981,6 +1003,8 @@ def _street_bank(
     if not near.any():
         return None
     metres = ndimage.distance_transform_edt(~near) * cell
+    if road_distance is not None:
+        np.minimum(metres, road_distance[r0:r1, c0:c1], out=metres)
     cap = metres[top - r0:bottom - r0, span.start - c0:span.stop - c0] / BUILDING_PAD_RING_PER_M
     return cap.astype(np.float32)
 

@@ -679,3 +679,67 @@ class TestInTheHeightmap:
         lake = np.isfinite(runs["on"]["_lake_level"])
         far = ndimage.distance_transform_edt(~lake) * CELL > 40.0
         assert np.allclose((on + shift)[far], off[far], atol=1e-3)
+
+
+class TestAFordKeepsTheBank:
+    """#692: a path that fords a stream at an open mouth inside the bank's
+    strip cut its ramps down to the stream's bed, about a metre under the
+    lake's level, after the bank was laid, and the lake's sheet ended in the
+    air over them. A ford's cut never leaves a raised rim cell lower than
+    ``FORD_RIM_FREEBOARD_M`` over the water, nor higher than it was before
+    the road bed."""
+
+    def _banked(self):
+        ground, levels, lake = _scene()
+        out, result = hold_standing_water(ground, levels, CELL)
+        assert result is not None and result["rim"].any()
+        return out, result
+
+    @staticmethod
+    def _ford_cut(before, at_rc, radius=3, depth=1.0):
+        """The ford's ramps cut ``depth`` under the water round ``at_rc``."""
+        cut = before.copy()
+        rr, cc = np.mgrid[0:N, 0:N]
+        here = (rr - at_rc[0]) ** 2 + (cc - at_rc[1]) ** 2 <= radius ** 2
+        cut[here] = np.minimum(cut[here], LEVEL - depth)
+        return cut, here
+
+    def test_the_rim_under_a_ford_holds_the_water(self):
+        from services.lake_rims import FORD_RIM_FREEBOARD_M, hold_rim_under_fords
+
+        banked, result = self._banked()
+        rim = result["rim"]
+        r, c = SHORE + 2, C
+        assert rim[r, c]                                          # presence
+        cut, here = self._ford_cut(banked, (r, c))
+        assert (cut[rim & here] < LEVEL).all()                   # the bug
+        size = ((N - 1) * CELL, (N - 1) * CELL)
+        ford = {"x": c * CELL, "z": (N - 1 - r) * CELL, "reach_m": 4.0}
+        was = cut.copy()
+        stats = hold_rim_under_fords(result, cut, banked, [ford], size)
+        assert stats["cells"] > 0
+        held = rim & here
+        assert np.all(cut[held] >= np.minimum(LEVEL + FORD_RIM_FREEBOARD_M, banked[held]) - 1e-5)
+        assert np.all(cut <= banked + 1e-5)
+        # Off the rim, the ford's cut stays (the stream's channel, the path).
+        np.testing.assert_array_equal(cut[~rim], was[~rim])
+
+    def test_a_cut_far_from_any_ford_is_left(self):
+        from services.lake_rims import hold_rim_under_fords
+
+        banked, result = self._banked()
+        r, c = SHORE + 2, C
+        cut, _ = self._ford_cut(banked, (r, c))
+        size = ((N - 1) * CELL, (N - 1) * CELL)
+        far = {"x": 5 * CELL, "z": 5 * CELL, "reach_m": 4.0}
+        before = cut.copy()
+        assert hold_rim_under_fords(result, cut, banked, [far], size)["cells"] == 0
+        np.testing.assert_array_equal(cut, before)
+
+    def test_the_step_holds_the_banks_after_the_bed(self):
+        """The call sits after the road bed in ``generate_heightmap``."""
+        import inspect
+
+        src = inspect.getsource(hg.generate_heightmap)
+        assert src.index("_road_bed_step(") < src.index("hold_rim_under_fords(") < src.index(
+            "bank_after(")

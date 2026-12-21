@@ -966,6 +966,71 @@ def _rasterize_polygons(
     return mask.astype(bool)
 
 
+def river_bed_scale(
+    river_bed: dict | None,
+    bounds: tuple[float, float, float, float],
+    width: int,
+    height: int,
+) -> np.ndarray | None:
+    """#677: per mask cell of the wet channel, its water's share of
+    RIVER_BED_FULL_WIDTH_M (0..1): the share of the full gravel fringe and
+    fade it gets past the bed. Each segment of a feature's ``line`` with its
+    two points' ``widths`` (else the feature's ``width_m``), rasterised in
+    0.5 m steps; the widest water wins a shared cell. None when all of it is
+    that wide or has no width."""
+    from shapely.geometry import LineString, mapping
+
+    from config.river_banks import RIVER_BED_FULL_WIDTH_M
+    from config.rivers import RIVER_BED_MARGIN_M
+
+    groups: dict[float, list] = {}
+    for f in (river_bed or {}).get("features") or []:
+        props = f.get("properties") or {}
+        line, widths, wm = props.get("line"), props.get("widths"), props.get("width_m")
+        if wm is None:
+            continue
+        if not line or len(line) < 2:
+            key = min(round(float(wm) * 2.0) / 2.0, RIVER_BED_FULL_WIDTH_M)
+            groups.setdefault(key, []).append(f)
+            continue
+        for i in range(len(line) - 1):
+            seg_w = (
+                (float(widths[i]) + float(widths[i + 1])) / 2.0
+                if widths and len(widths) == len(line) else float(wm)
+            )
+            poly = LineString(line[i:i + 2]).buffer(
+                seg_w / 2.0 + RIVER_BED_MARGIN_M, cap_style="flat",
+            )
+            if not poly.is_empty:
+                key = min(round(seg_w * 2.0) / 2.0, RIVER_BED_FULL_WIDTH_M)
+                groups.setdefault(key, []).append(
+                    {"type": "Feature", "geometry": mapping(poly), "properties": {}})
+    if not groups or max(groups) >= RIVER_BED_FULL_WIDTH_M and len(groups) == 1:
+        return None
+    scale = np.ones((height, width), dtype=np.float32)
+    # Widest first: a cell two segments share takes the wider water's.
+    narrow = np.zeros((height, width), dtype=bool)
+    for wm in sorted(groups, reverse=True):
+        cells = _rasterize_polygons(
+            {"type": "FeatureCollection", "features": groups[wm]}, bounds, width, height,
+        ) & ~narrow
+        scale[cells] = min(max(wm, 0.5) / RIVER_BED_FULL_WIDTH_M, 1.0)
+        narrow |= cells
+    # The bed's own raster (one polygon per stretch) can take a cell more at
+    # an edge than these segments: such a cell takes its nearest segment's
+    # share, not the full fringe.
+    rows, cols = np.nonzero(narrow)
+    pad = 3
+    r0, r1 = max(rows.min() - pad, 0), min(rows.max() + pad + 1, height)
+    c0, c1 = max(cols.min() - pad, 0), min(cols.max() + pad + 1, width)
+    window = narrow[r0:r1, c0:c1]
+    dist, (ir, ic) = ndimage.distance_transform_edt(~window, return_indices=True)
+    fill = (dist > 0) & (dist <= 2.0)
+    sub = scale[r0:r1, c0:c1]
+    sub[fill] = sub[ir[fill], ic[fill]]
+    return scale
+
+
 # The water types whose polygons have a shore: standing water, and a river,
 # canal or stream drawn as an area (#315), whose bed and banks are painted
 # like a lake's.
@@ -1901,7 +1966,10 @@ def _generate_surface_masks(
     # crop field's: a field stops RIVER_BANK_CROP_FREE_M short of the bed.
     river_bed_binary = _rasterize_polygons(osm_data.get("river_bed"), bounds, w, h)
     river_paint = (
-        river_bank_paint(river_bed_binary, bounds, cell_size_m)
+        river_bank_paint(
+            river_bed_binary, bounds, cell_size_m,
+            scale=river_bed_scale(osm_data.get("river_bed"), bounds, w, h),
+        )
         if RIVER_BANKS_ENABLED and river_bed_binary.any() else None
     )
     if river_paint is not None:

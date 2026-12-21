@@ -612,6 +612,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         self.project_guid = generate_guid(self.map_name)
         self.world_ent_guid = generate_guid(self.map_name + ":world.ent")
         self.mission_conf_guid = generate_guid(self.map_name + ":mission.conf")
+        # #658: the scenario's preview picture; set by generate_all when the
+        # picture is written, and only then named in the mission header.
+        self.preview_guid = generate_guid(self.map_name + ":mission_preview.edds")
+        self.preview = None
         # The scenario sub-scene (#319): a second world on top of the base
         # one, holding the game mode and the AI world. Its own GUID, like
         # every resource.
@@ -1352,6 +1356,17 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                 f"Wrote the Game Master scenario {self.scenario_name}.ent "
                 f"(game mode and AI world, navmesh ceiling {self.navmesh_map_max_y} m)"
             )
+
+        # #658: the preview picture, before the header that names it.
+        from services.mission_preview import write_preview
+
+        self.preview = write_preview(output_dir, self.map_name, self.map_name, self.preview_guid)
+        if self.preview:
+            files["mission.preview.edds"] = str(output_dir / self.preview["edds"])
+            if job:
+                job.add_log(
+                    f"Scenario preview picture {self.preview['edds']} "
+                    f"(from {self.preview['source']})", "success")
 
         # Mission header
         files["mission.conf"] = self._write_file(
@@ -6211,7 +6226,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         # #357: every Rail Enfusion Redux object written (pieces, portals,
         # masts, wires); the dependency hangs on this, not on pieces alone.
         block["rer_objects"] = int(getattr(self, "rer_entity_count", 0) or 0)
-        for key in ("line_km", "by_piece", "tunnels", "double_track_pieces_dropped", "gaps",
+        for key in ("line_km", "by_piece", "tunnels", "tunnels_straight", "tunnels_curved",
+                    "double_track_pieces_dropped", "gaps",
                     "error_m", "pieces_off_terrain", "pieces_too_steep", "pieces_off_ground",
                     "base_vs_ground_p95_m", "base_vs_ground_max_m", "portals", "catenary", "sidings"):
             if key in summary:
@@ -7745,6 +7761,17 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             + f'}}'
         )
 
+    def _mission_image_lines(self) -> str:
+        """The header's picture fields (#658), as vanilla headers name them;
+        nothing when no picture was written (a dangling reference is worse
+        than none)."""
+        from services.mission_preview import MISSION_IMAGE_FIELDS
+
+        if not self.preview:
+            return ""
+        ref = f'{{{self.preview_guid}}}{self.preview["edds"]}'
+        return "".join(f' {field} "{ref}"\n' for field in MISSION_IMAGE_FIELDS)
+
     def _generate_mission_conf(self) -> str:
         """Mission header: names the scenario world, as vanilla GM headers do.
 
@@ -7756,7 +7783,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         return f'''SCR_MissionHeader {{
  World "{{{self.scenario_ent_guid}}}Worlds/{self.scenario_name}.ent"
  m_sName "{self.map_name}"
- m_sGameMode "{SCENARIO_GAME_MODE_NAME}"
+{self._mission_image_lines()} m_sGameMode "{SCENARIO_GAME_MODE_NAME}"
  m_iPlayerCount {SCENARIO_PLAYER_COUNT}
 }}
 '''

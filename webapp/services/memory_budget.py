@@ -136,7 +136,13 @@ class MemoryBudget:
                     job.raise_if_cancelled()
                     if not announced:
                         announced = True
-                        job.current_step = "Waiting for memory: other maps are being generated..."
+                        text = "Waiting for memory: other maps are being generated..."
+                        # #731: one wait state with the queue's, left out of
+                        # the step timings and of the job's timeout.
+                        if hasattr(job, "begin_wait"):
+                            job.begin_wait("memory", text)
+                        else:
+                            job.current_step = text
                         job.add_log(
                             f"Waiting for memory: this map needs about {_gb(need)} and "
                             f"{self.holders} other map(s) hold {_gb(self.reserved)} of "
@@ -149,6 +155,8 @@ class MemoryBudget:
                     pass
             self.reserved += need
             self.holders += 1
+        if announced and hasattr(job, "end_wait"):
+            job.end_wait()
         try:
             yield need
         finally:

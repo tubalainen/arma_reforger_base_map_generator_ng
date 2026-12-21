@@ -140,7 +140,7 @@ def _fc(*features):
     return {"type": "FeatureCollection", "features": list(features)}
 
 
-def _run(tmp_path, monkeypatch, mode):
+def _run(tmp_path, monkeypatch, mode, river=False):
     monkeypatch.setenv("SURFACE_MASK_SPILL", mode)
     rng = np.random.default_rng(5)
     elevation = (100.0 + rng.random((H + 1, W + 1)) * 40.0).astype(np.float32)
@@ -154,7 +154,15 @@ def _run(tmp_path, monkeypatch, mode):
         "land_use": _fc(_poly(15.0005, 58.0018, 15.003, 58.0028, {"type": "farmland"}),
                         _poly(15.003, 58.0016, 15.0048, 58.0028, {"type": "heath"})),
     }
-    out = tmp_path / mode
+    if river:
+        # #677: a narrow stream's bed, whose gravel fringe scales with its
+        # water's width, and a wide one beside it with the full fringe.
+        osm["river_bed"] = _fc(
+            _poly(15.0005, 58.0013, 15.0045, 58.00133,
+                  {"surface": "river_bed", "water_type": "stream", "width_m": 3.0}),
+            _poly(15.0005, 58.0029, 15.0045, 58.00298,
+                  {"surface": "river_bed", "water_type": "river", "width_m": 9.0}))
+    out = tmp_path / (mode + ("_river" if river else ""))
     out.mkdir()
     result = generate_surface_masks(
         elevation=elevation, osm_data=osm, bounds=BBOX, cell_size_m=1.0,
@@ -171,6 +179,14 @@ def test_spilling_writes_the_same_files(tmp_path, monkeypatch):
     assert in_ram["coverage"] == spilled["coverage"]
     assert in_ram["block_saturation"] == spilled["block_saturation"]
     assert not (out / ".spill").exists()
+
+
+def test_a_scaled_river_fringe_writes_the_same_files(tmp_path, monkeypatch):
+    """#677's per-cell fringe scale goes through the strip path unchanged."""
+    in_ram, ram_hashes, _ = _run(tmp_path, monkeypatch, "0", river=True)
+    spilled, spill_hashes, _ = _run(tmp_path, monkeypatch, "1", river=True)
+    assert in_ram["coverage"] == spilled["coverage"]
+    assert ram_hashes and ram_hashes == spill_hashes
 
 
 def test_the_float_masks_are_freed_before_the_colour_map(monkeypatch, tmp_path):

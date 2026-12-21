@@ -458,6 +458,12 @@ def build_import_manifest(
             "scenario_world": f"Worlds/{SCENARIO_WORLD_PREFIX}{map_name}.ent",
             "scenario_layers_dir": f"Worlds/{SCENARIO_WORLD_PREFIX}{map_name}_Layers",
             "setup_guide": "SETUP_GUIDE.md",
+            # #658: the scenario's preview picture ({"edds", "source",
+            # "size"}), named by the mission header's m_sIcon,
+            # m_sLoadingScreen and m_sPreviewImage; its .tif source sits
+            # beside it (e.g. for the Workshop publish dialog). None when the
+            # map had no satellite or colour map to make it from.
+            "mission_preview": metadata.get("mission_preview"),
             # The base game, plus the addon of every object pack whose
             # prefabs the layers contain (#309) -- the same list addon.gproj
             # carries. `required_addons` says what each extra GUID is.

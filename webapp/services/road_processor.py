@@ -51,7 +51,12 @@ from config.roads import (
     ROAD_FOOT_CYCLE_WIDTH_M,
     ROAD_KIND_FOOT_CYCLE,
     ROAD_KIND_PROP,
+    ROAD_KIND_STONE,
     ROAD_KIND_TRACTOR,
+    ROAD_STONE_CLASSES,
+    ROAD_STONE_PREFAB,
+    ROAD_STONE_SURFACES,
+    stone_streets_enabled,
     ROAD_NATURAL_PATH_SURFACES,
     ROAD_NATURAL_PATH_WIDTH_M,
     ROAD_PATH_LIT_PROP,
@@ -125,6 +130,7 @@ def infer_road_surface(
             "sett": "asphalt",
             "cobblestone": "asphalt",
             "paving_stones": "asphalt",
+            "unhewn_cobblestone": "asphalt",   # #617: a stone street
             "gravel": "gravel",
             "fine_gravel": "gravel",
             "compacted": "gravel",
@@ -196,9 +202,17 @@ def unpaved_road_kind(
 
 def road_kind(
     highway_type: str, surface: str, tracktype: str = "", lm_type: str = "",
+    osm_surface: str = "",
 ) -> str:
     """What a way is beyond its class (#637, ``ROAD_KIND_PROP``): a foot or
-    cycle path, a tractor road, or ``""`` for any other road.
+    cycle path, a tractor road, a stone street (#617), or ``""`` for any
+    other road.
+
+    A stone street: a ``ROAD_STONE_CLASSES`` way whose own ``surface`` tag
+    (``osm_surface``) is one of ``ROAD_STONE_SURFACES``, once the cobblestone
+    road's narrow width is measured (``stone_streets_enabled``). It keeps the
+    asphalt surface the classifier gives it (paint, bed, lights); only its
+    prefab is the cobblestone road (``select_road_prefab``).
 
     A tractor road is an unpaved track tagged a rough one (grade4/5, the
     track #465 leaves a trail) or a Lantmäteriet Traktorväg (#635, which
@@ -213,6 +227,10 @@ def road_kind(
         return ROAD_KIND_TRACTOR
     if highway_type in ROAD_FOOT_CYCLE_CLASSES:
         return ROAD_KIND_FOOT_CYCLE
+    if (highway_type in ROAD_STONE_CLASSES and surface == "asphalt"
+            and (osm_surface or "").strip().lower() in ROAD_STONE_SURFACES
+            and stone_streets_enabled()):
+        return ROAD_KIND_STONE
     return ""
 
 
@@ -315,6 +333,8 @@ def select_road_prefab(highway_type: str, surface: str, width: float, kind: str 
         return aeroway_prefab(width)
     if kind == ROAD_KIND_TRACTOR:
         return ROAD_TRACTOR_PREFAB
+    if kind == ROAD_KIND_STONE:
+        return ROAD_STONE_PREFAB
     prefab = ROAD_ENFUSION_PREFAB.get(highway_type)
     if PREFAB_SURFACE.get(prefab) != surface or highway_type in ROAD_PREFAB_BY_WIDTH_HIGHWAYS:
         prefab = ROAD_PREFAB_BY_CLASS.get((surface, get_width_class(width)))
@@ -539,6 +559,7 @@ def classify_road_features(
             )
             kind = road_kind(
                 highway, surface, props.get("tracktype") or "", props.get("lm_type") or "",
+                props.get("surface") or "",
             )
             if kind == ROAD_KIND_TRACTOR:
                 surface, width = ROAD_TRACTOR_SURFACE, ROAD_TRACTOR_WIDTH_M
