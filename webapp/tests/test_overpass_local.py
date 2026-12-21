@@ -70,6 +70,10 @@ def no_real_downloads(monkeypatch):
     # seeder's own tests still exercise the real thing over a mock transport.
     monkeypatch.setattr(init, "_seed_replication", lambda *a, **k: None)
 
+    # A merged rebuild probes the running sidecar before wiping its database.
+    # No test may reach a real one; tests that care set it explicitly.
+    monkeypatch.setattr(init, "_sidecar_answering", lambda: False)
+
 
 @pytest.fixture
 def mock_mirror(monkeypatch):
@@ -102,6 +106,7 @@ def clean_env(monkeypatch):
         "OVERPASS_DIFF_URL",
         "OVERPASS_UPDATE_SLEEP",
         "OVERPASS_LOCAL_STALE_AFTER_HOURS",
+        "OVERPASS_LOCAL_REFRESH_DAYS",
     ):
         monkeypatch.delenv(var, raising=False)
 
@@ -125,13 +130,13 @@ class TestRegionResolution:
         monkeypatch.setenv("OVERPASS_LOCAL_REGION", "europe")
         assert cfg.local_region() == "europe"
 
-    def test_multiple_countries_is_an_error(self, monkeypatch):
-        # One sidecar holds one extract. Silently resolving "SE,NO" to the
-        # europe extract would mean a surprise 32 GB download.
+    def test_multiple_countries_merge_their_own_extracts(self, monkeypatch):
+        # Several countries are merged from their own extracts — never
+        # silently resolved to the 32 GB europe extract.
         monkeypatch.setenv("OVERPASS_LOCAL_COUNTRIES", "SE,NO")
-        with pytest.raises(cfg.LocalOverpassConfigError) as exc:
-            cfg.local_region()
-        assert "OVERPASS_LOCAL_REGION=europe" in str(exc.value)
+        assert cfg.local_region() == "europe/norway+europe/sweden"
+        assert "europe" not in cfg.local_regions()
+        assert cfg.is_merged()
 
     def test_unknown_country_is_an_error(self, monkeypatch):
         monkeypatch.setenv("OVERPASS_LOCAL_COUNTRIES", "XX")
@@ -141,7 +146,7 @@ class TestRegionResolution:
     def test_broken_config_still_counts_as_enabled(self, monkeypatch):
         # The operator meant to turn it on; the error belongs in the status
         # report, not in silently falling back as though it were never set.
-        monkeypatch.setenv("OVERPASS_LOCAL_COUNTRIES", "SE,NO")
+        monkeypatch.setenv("OVERPASS_LOCAL_COUNTRIES", "SE,XX")
         assert cfg.local_enabled()
 
     def test_every_mapped_extract_has_a_size(self):
@@ -193,10 +198,10 @@ class TestStatus:
         assert status["enabled"] is False
 
     def test_misconfigured_is_reported_not_raised(self, monkeypatch):
-        monkeypatch.setenv("OVERPASS_LOCAL_COUNTRIES", "SE,NO")
+        monkeypatch.setenv("OVERPASS_LOCAL_COUNTRIES", "SE,XX")
         status = asyncio.run(svc.get_local_status())
         assert status["state"] == "misconfigured"
-        assert "one extract" in status["message"]
+        assert "'XX'" in status["message"]
 
     def test_ready_when_serving_fresh_data(self, monkeypatch, tmp_path):
         from datetime import datetime, timezone
@@ -328,7 +333,7 @@ class TestPoolIntegration:
         assert self._pool(monkeypatch, "SE", ready=False) == []
 
     def test_broken_config_falls_back_to_public_mirrors(self, monkeypatch):
-        monkeypatch.setenv("OVERPASS_LOCAL_COUNTRIES", "SE,NO")
+        monkeypatch.setenv("OVERPASS_LOCAL_COUNTRIES", "SE,XX")
         labels = [ep["label"] for ep in self._pool(monkeypatch, "SE")]
         assert "Local Overpass" not in labels
         assert "overpass-api.de" in labels
@@ -1296,3 +1301,332 @@ class TestSeededFileOwnership:
     def test_nothing_is_chowned_when_seeding_failed(self, tmp_path, monkeypatch):
         chowned, _ = self._seed(tmp_path, monkeypatch, ok=False)
         assert chowned == []
+
+
+class TestSeveralCountries:
+    """A sidecar covering several countries: merged extracts, rebuilt monthly.
+
+    One Overpass database follows one diff stream and every country publishes
+    its own, so the extracts are merged into one file and the database is
+    rebuilt from fresh ones on an interval instead of following diffs.
+    """
+
+    def test_order_and_duplicates_do_not_change_the_identity(self, monkeypatch):
+        # The identity is the region marker: a different string re-imports.
+        monkeypatch.setenv("OVERPASS_LOCAL_COUNTRIES", "se, NO,dk,SE")
+        first = cfg.local_region()
+        monkeypatch.setenv("OVERPASS_LOCAL_COUNTRIES", "DK,NO,SE")
+        assert cfg.local_region() == first == (
+            "europe/denmark+europe/norway+europe/sweden"
+        )
+
+    def test_one_download_per_country(self, monkeypatch):
+        monkeypatch.setenv("OVERPASS_LOCAL_COUNTRIES", "SE,NO")
+        assert cfg.planet_urls() == [
+            ("europe/norway", "https://download.geofabrik.de/europe/norway-latest.osm.pbf"),
+            ("europe/sweden", "https://download.geofabrik.de/europe/sweden-latest.osm.pbf"),
+        ]
+
+    def test_each_country_is_translated_for_osmfr(self, monkeypatch):
+        monkeypatch.setenv("OVERPASS_LOCAL_COUNTRIES", "GB,SE")
+        monkeypatch.setenv("OVERPASS_LOCAL_MIRROR", "osmfr")
+        urls = [u for _, u in cfg.planet_urls()]
+        assert urls == [
+            "https://download.openstreetmap.fr/extracts/europe/united_kingdom-latest.osm.pbf",
+            "https://download.openstreetmap.fr/extracts/europe/sweden-latest.osm.pbf",
+        ]
+
+    def test_osmfr_gap_in_any_country_is_an_error(self, monkeypatch):
+        monkeypatch.setenv("OVERPASS_LOCAL_COUNTRIES", "SE,EE")
+        monkeypatch.setenv("OVERPASS_LOCAL_MIRROR", "osmfr")
+        with pytest.raises(cfg.LocalOverpassConfigError):
+            cfg.planet_urls()
+
+    def test_merged_has_no_diff_stream(self, monkeypatch):
+        monkeypatch.setenv("OVERPASS_LOCAL_COUNTRIES", "SE,NO")
+        assert cfg.diff_url() == ""
+
+    def test_size_is_summed(self, monkeypatch):
+        monkeypatch.setenv("OVERPASS_LOCAL_COUNTRIES", "EE,LV")
+        assert cfg.local_extract_size_gb() == pytest.approx(0.24)
+
+    def test_explicit_planet_url_is_never_merged(self, monkeypatch):
+        monkeypatch.setenv("OVERPASS_LOCAL_COUNTRIES", "SE,NO")
+        monkeypatch.setenv("OVERPASS_PLANET_URL", "file:///db/mine.osm.pbf")
+        assert not cfg.is_merged()
+        assert cfg.planet_urls() == [
+            ("europe/norway+europe/sweden", "file:///db/mine.osm.pbf")
+        ]
+
+    def test_refresh_interval_default_clamp_and_off(self, monkeypatch):
+        assert cfg.refresh_days() == 30
+        monkeypatch.setenv("OVERPASS_LOCAL_REFRESH_DAYS", "2")
+        assert cfg.refresh_days() == cfg.MIN_REFRESH_DAYS
+        monkeypatch.setenv("OVERPASS_LOCAL_REFRESH_DAYS", "0")
+        assert cfg.refresh_days() == 0
+        monkeypatch.setenv("OVERPASS_LOCAL_REFRESH_DAYS", "junk")
+        assert cfg.refresh_days() == 30
+
+    def test_merged_staleness_follows_the_rebuild_interval(self, monkeypatch):
+        # No diffs ever arrive, so the weekly-sweep threshold would call a
+        # healthy merged sidecar stale for three weeks of every month.
+        monkeypatch.setenv("OVERPASS_LOCAL_COUNTRIES", "SE,NO")
+        assert cfg.local_stale_after_hours() > 30 * 24
+        monkeypatch.setenv("OVERPASS_LOCAL_REFRESH_DAYS", "0")
+        assert cfg.local_stale_after_hours() == cfg.NEVER_STALE_HOURS
+
+    def test_pool_covers_every_listed_country_only(self, monkeypatch):
+        monkeypatch.setenv("OVERPASS_LOCAL_COUNTRIES", "SE,NO")
+
+        async def ready():
+            return {"url": "http://local/api/interpreter", "label": "Local Overpass",
+                    "slots": 8, "local": True}
+        monkeypatch.setattr("services.osm_service.local_endpoint_if_ready", ready)
+        for country in ("SE", "NO"):
+            labels = [ep["label"] for ep in asyncio.run(_pool_with_local(country))]
+            assert labels[0] == "Local Overpass", country
+        labels = [ep["label"] for ep in asyncio.run(_pool_with_local("DK"))]
+        assert "Local Overpass" not in labels
+
+    # --- the init step -----------------------------------------------------
+
+    @pytest.fixture
+    def run(self, tmp_path, monkeypatch):
+        import scripts.overpass_local_init as init
+
+        fetched, merges = [], []
+
+        def stub_fetch(url, destination, expected_gb=0.0, on_progress=None):
+            fetched.append((url, expected_gb))
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(FAKE_PBF)
+            return fetcher.FetchOutcome(ok=True, reason="stubbed", path=destination)
+
+        def stub_merge(pbfs, destination):
+            merges.append([p.name for p in pbfs])
+            destination.write_bytes(FAKE_PBF)
+            return conv.ConversionOutcome(ok=True, reason="merged", path=destination)
+
+        monkeypatch.setattr(init, "fetch_extract", stub_fetch)
+        monkeypatch.setattr(init.converter, "merge", stub_merge)
+        monkeypatch.setattr(init.converter, "available", lambda: False)
+        monkeypatch.setattr(init, "DB_DIR", tmp_path / "db")
+        monkeypatch.setattr(init, "META_DIR", tmp_path / "meta")
+        monkeypatch.setattr(init, "EXTRACT_DIR", tmp_path / "extract")
+        monkeypatch.setattr(init.Path, "is_mount", lambda self: True, raising=False)
+        (tmp_path / "db").mkdir(exist_ok=True)
+
+        def _run(countries="SE,NO", **env):
+            fetched.clear()
+            merges.clear()
+            monkeypatch.setenv("OVERPASS_LOCAL_COUNTRIES", countries)
+            for k, v in env.items():
+                monkeypatch.setenv(k, v)
+            rc = init.main()
+            launcher = tmp_path / "meta" / "start.sh"
+            return rc, (launcher.read_text(encoding="utf-8") if launcher.is_file() else "")
+
+        _run.fetched, _run.merges, _run.init = fetched, merges, init
+        _run.db, _run.meta = tmp_path / "db", tmp_path / "meta"
+        _run.extract = tmp_path / "extract"
+        return _run
+
+    def _built(self, run, days_ago):
+        """Pretend the import finished, with extracts fetched `days_ago`."""
+        from datetime import datetime, timedelta, timezone
+        (run.db / "init_done").write_text("")
+        (run.db / "db").mkdir(exist_ok=True)
+        (run.db / "db" / "nodes.bin").write_text("old")
+        stamp = datetime.now(timezone.utc) - timedelta(days=days_ago)
+        (run.meta / cfg.MERGED_BUILT_AT_NAME).write_text(stamp.isoformat())
+
+    def test_first_run_fetches_each_country_and_merges(self, run):
+        rc, script = run()
+        assert rc == 0
+        assert [u for u, _ in run.fetched] == [
+            "https://download.geofabrik.de/europe/norway-latest.osm.pbf",
+            "https://download.geofabrik.de/europe/sweden-latest.osm.pbf",
+        ]
+        # One shared budget for the volume, sized for every extract together.
+        assert [gb for _, gb in run.fetched] == pytest.approx([0.76 + 1.28] * 2)
+        assert run.merges == [[
+            "planet-europe_norway.osm.pbf", "planet-europe_sweden.osm.pbf",
+        ]]
+        merged = run.extract / "merged-europe_norway+europe_sweden.osm.pbf"
+        assert merged.is_file()
+        # The country files are dropped once merged.
+        assert not (run.extract / "planet-europe_norway.osm.pbf").exists()
+        assert f"OVERPASS_PLANET_URL='file://{merged.as_posix()}'" in script
+        assert "OVERPASS_DIFF_URL=''" in script
+        assert (run.meta / "region.txt").read_text() == "europe/norway+europe/sweden"
+        assert (run.meta / cfg.MERGED_BUILT_AT_NAME).is_file()
+
+    def test_reordering_the_list_keeps_the_database(self, run):
+        run("SE,NO")
+        self._built(run, days_ago=1)
+        rc, _ = run("NO,SE")
+        assert rc == 0
+        assert (run.db / "db" / "nodes.bin").is_file()
+        assert run.fetched == []
+
+    def test_adding_a_country_re_imports(self, run):
+        run("SE")
+        (run.db / "init_done").write_text("")
+        (run.db / "db").mkdir(exist_ok=True)
+        (run.db / "db" / "nodes.bin").write_text("old")
+        rc, _ = run("SE,NO")
+        assert rc == 0
+        assert not (run.db / "init_done").exists()
+        assert len(run.fetched) == 2
+
+    def test_a_current_database_is_left_alone(self, run):
+        run()
+        self._built(run, days_ago=3)
+        rc, _ = run()
+        assert rc == 0
+        assert run.fetched == []
+        assert (run.db / "init_done").is_file()
+
+    def test_rebuild_fetches_first_and_only_then_wipes(self, run, monkeypatch):
+        run()
+        self._built(run, days_ago=40)
+        seen_db_during_fetch = []
+        original = run.init.fetch_extract
+
+        def watching_fetch(url, destination, expected_gb=0.0, on_progress=None):
+            seen_db_during_fetch.append((run.db / "init_done").exists())
+            return original(url, destination, expected_gb, on_progress)
+
+        monkeypatch.setattr(run.init, "fetch_extract", watching_fetch)
+        rc, _ = run()
+        assert rc == 0
+        assert seen_db_during_fetch == [True, True]
+        assert not (run.db / "init_done").exists()
+        assert not (run.db / "db").exists()
+
+    def test_rebuild_waits_while_the_sidecar_is_serving(self, run, monkeypatch, capsys):
+        run()
+        self._built(run, days_ago=40)
+        monkeypatch.setattr(run.init, "_sidecar_answering", lambda: True)
+        rc, _ = run()
+        assert rc == 0
+        assert run.fetched == []
+        assert (run.db / "init_done").is_file()
+        assert "stop overpass-local" in capsys.readouterr().out
+
+    def test_failed_rebuild_keeps_serving_the_old_database(self, run, monkeypatch):
+        run()
+        self._built(run, days_ago=40)
+        monkeypatch.setattr(
+            run.init, "fetch_extract",
+            lambda *a, **k: fetcher.FetchOutcome(ok=False, reason="mirror down"),
+        )
+        rc, script = run()
+        assert rc == 0
+        assert (run.db / "init_done").is_file()
+        assert (run.db / "db" / "nodes.bin").is_file()
+        assert script
+
+    def test_failed_first_import_stops_the_sidecar(self, run, monkeypatch):
+        monkeypatch.setattr(
+            run.init, "fetch_extract",
+            lambda *a, **k: fetcher.FetchOutcome(ok=False, reason="mirror down"),
+        )
+        rc, _ = run()
+        assert rc == 1
+
+    def test_rebuilding_off_never_rebuilds(self, run):
+        run()
+        self._built(run, days_ago=400)
+        rc, _ = run(OVERPASS_LOCAL_REFRESH_DAYS="0")
+        assert rc == 0
+        assert run.fetched == []
+
+    def test_interrupted_run_resumes_from_the_merged_file(self, run):
+        merged = run.extract / "merged-europe_norway+europe_sweden.osm.pbf"
+        merged.parent.mkdir(parents=True, exist_ok=True)
+        merged.write_bytes(FAKE_PBF)
+        rc, _ = run()
+        assert rc == 0
+        assert run.fetched == []
+        assert run.merges == []
+
+    def test_going_back_to_one_country_drops_the_rebuild_stamp(self, run):
+        run()
+        assert (run.meta / cfg.MERGED_BUILT_AT_NAME).is_file()
+        rc, script = run("SE")
+        assert rc == 0
+        assert not (run.meta / cfg.MERGED_BUILT_AT_NAME).exists()
+        assert "europe/sweden-updates/" in script
+
+    def test_wiping_the_database_keeps_a_cached_extract(self, run):
+        cache = run.db / cfg.CACHE_DIR_NAME
+        cache.mkdir()
+        (cache / "x.osm.bz2").write_text("keep")
+        (run.db / "init_done").write_text("")
+        run.init._wipe_db()
+        assert (cache / "x.osm.bz2").is_file()
+        assert not (run.db / "init_done").exists()
+
+
+class TestMerge:
+    """`osmium merge` alone keeps both versions of a border object."""
+
+    def _fake(self, monkeypatch, rc=(0, 0)):
+        monkeypatch.setattr(conv.shutil, "which", lambda n: "/usr/bin/" + n)
+        seen = []
+
+        class FakeProc:
+            def __init__(self, argv, **kwargs):
+                seen.append(argv)
+                self.returncode = rc[len(seen) - 1]
+                self.stdout = _Pipe() if kwargs.get("stdout") is conv.subprocess.PIPE else None
+                if argv[1] == "time-filter" and self.returncode == 0:
+                    out = argv[argv.index("-o") + 1]
+                    with open(out, "wb") as fh:
+                        fh.write(FAKE_PBF)
+
+            def communicate(self):
+                return b"", b"boom"
+
+        class _Pipe:
+            def close(self):
+                pass
+
+        monkeypatch.setattr(conv.subprocess, "Popen", FakeProc)
+        return seen
+
+    def _inputs(self, tmp_path):
+        files = []
+        for name in ("a.osm.pbf", "b.osm.pbf"):
+            f = tmp_path / name
+            f.write_bytes(FAKE_PBF)
+            files.append(f)
+        return files
+
+    def test_merge_is_piped_through_time_filter(self, tmp_path, monkeypatch):
+        # Extracts are cut at different moments, so a border object can be in
+        # both at different versions. Merge writes both; time-filter keeps one.
+        seen = self._fake(monkeypatch)
+        out = conv.merge(self._inputs(tmp_path), tmp_path / "m.osm.pbf")
+        assert out.ok, out.reason
+        assert seen[0][:2] == ["osmium", "merge"]
+        assert seen[0][-2:] == [str(tmp_path / "a.osm.pbf"), str(tmp_path / "b.osm.pbf")]
+        assert seen[1][:2] == ["osmium", "time-filter"]
+        assert seen[1][-1] == "-"
+        assert (tmp_path / "m.osm.pbf").is_file()
+        assert not (tmp_path / "m.osm.pbf.part").exists()
+
+    def test_a_failed_merge_leaves_nothing_that_looks_finished(self, tmp_path, monkeypatch):
+        self._fake(monkeypatch, rc=(1, 0))
+        out = conv.merge(self._inputs(tmp_path), tmp_path / "m.osm.pbf")
+        assert not out.ok
+        assert "boom" in out.reason
+        assert not (tmp_path / "m.osm.pbf").exists()
+        assert not (tmp_path / "m.osm.pbf.part").exists()
+
+    def test_missing_input_is_reported(self, tmp_path, monkeypatch):
+        self._fake(monkeypatch)
+        out = conv.merge([tmp_path / "nope.osm.pbf"], tmp_path / "m.osm.pbf")
+        assert not out.ok
+        assert "nope.osm.pbf" in out.reason

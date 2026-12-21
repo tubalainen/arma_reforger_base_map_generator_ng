@@ -176,3 +176,75 @@ def convert(
         path=destination,
         threads=n,
     )
+
+
+def merge(pbfs: list[Path], destination: Path) -> ConversionOutcome:
+    """Merge several country extracts into one PBF at `destination`.
+
+    One Overpass database imports one file, so a sidecar covering several
+    countries needs them combined first:
+
+        osmium merge -o - a.pbf b.pbf | osmium time-filter -o merged.pbf -
+
+    `osmium merge` interleaves the sorted inputs in one streaming pass and
+    writes an object present in both extracts — a road crossing a border — once
+    when the copies are the same version. They often are not: the extracts are
+    cut at different moments (OpenStreetMap France's differ by minutes, which
+    on the Czech/Slovak border left 28 objects in two versions), and merge then
+    writes both, which is a history file rather than a snapshot. `time-filter`
+    with no time keeps the version valid now, so every object appears once.
+
+    Writes through a `.part` file, like `convert`, so an interrupted merge
+    never leaves something that looks finished.
+    """
+    if not shutil.which("osmium"):
+        return ConversionOutcome(
+            ok=False, reason="osmium is not installed in this image; cannot merge."
+        )
+    missing = [p.name for p in pbfs if not p.is_file()]
+    if missing:
+        return ConversionOutcome(
+            ok=False, reason=f"Missing extracts to merge: {', '.join(missing)}."
+        )
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    part = destination.with_suffix(destination.suffix + ".part")
+    # -f pbf everywhere: stdin, stdout and the .part suffix all hide the format
+    # from osmium's name sniffing.
+    merger = ["osmium", "merge", "-f", "pbf", "-o", "-"] + [str(p) for p in pbfs]
+    snapshot = [
+        "osmium", "time-filter", "--overwrite", "-F", "pbf", "-f", "pbf",
+        "-o", str(part), "-",
+    ]
+    try:
+        first = subprocess.Popen(merger, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        assert first.stdout is not None
+        second = subprocess.Popen(
+            snapshot, stdin=first.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+        )
+        first.stdout.close()
+        _, snapshot_err = second.communicate()
+        _, merge_err = first.communicate()
+    except OSError as e:
+        part.unlink(missing_ok=True)
+        return ConversionOutcome(ok=False, reason=f"Could not run osmium: {e}")
+
+    if first.returncode != 0 or second.returncode != 0 or not part.is_file():
+        part.unlink(missing_ok=True)
+        detail = (merge_err or b"").decode(errors="replace").strip()
+        detail = detail or (snapshot_err or b"").decode(errors="replace").strip()
+        return ConversionOutcome(
+            ok=False,
+            reason=(
+                f"Merging failed (osmium merge exit {first.returncode}, "
+                f"time-filter exit {second.returncode}): {detail[:500]}"
+            ),
+        )
+
+    part.replace(destination)
+    size = destination.stat().st_size
+    return ConversionOutcome(
+        ok=True,
+        reason=f"Merged {len(pbfs)} extracts into {size / 1e9:.2f} GB.",
+        path=destination,
+    )

@@ -317,7 +317,7 @@ To exclude the VK Maps mirror (Russian-operated), set `OVERPASS_DISABLE_VK=1`. T
 
 ### Removing the dependency entirely: the local Overpass sidecar
 
-If public mirrors keep letting you down, run your own. Set `OVERPASS_LOCAL_COUNTRIES` to one ISO country code in `.env`, then:
+If public mirrors keep letting you down, run your own. Set `OVERPASS_LOCAL_COUNTRIES` to one or more ISO country codes in `.env` (e.g. `SE` or `SE,NO,DK`), then:
 
 ```bash
 docker compose --profile local-osm up -d
@@ -335,7 +335,7 @@ docker compose --profile local-osm up -d --force-recreate overpass-local
 
 The init step notices the change, clears the old database and re-imports. Until you restart, the web UI flags that the running container no longer matches `.env`.
 
-**Coverage.** The sidecar holds one country, not the planet. The app only queries it for areas inside that country and uses the public pool everywhere else — you don't choose per generation, and there is no way to accidentally ask a Sweden extract about France. Which source served a generation is recorded in the Activity Log and in the SETUP_GUIDE's Data Sources appendix.
+**Coverage.** The sidecar holds the listed countries, not the planet. The app only queries it for areas inside those countries and uses the public pool everywhere else — you don't choose per generation, and there is no way to accidentally ask a Sweden extract about France. Which source served a generation is recorded in the Activity Log and in the SETUP_GUIDE's Data Sources appendix.
 
 ### Sidecar cannot download the extract — connections to download.geofabrik.de time out
 

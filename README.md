@@ -150,7 +150,7 @@ gives you PNG, SVG, an animated WebM or a share card. Generated from
 | [Data sources & API keys](docs/data-sources.md) | Per-country sources, free registrations, fallback chains, Sweden extras |
 | [Output files](docs/output-files.md) | Every file in the ZIP: project files, masks, GeoJSON, metadata |
 | [Production deployment](docs/deployment.md) | Security settings, nginx + Cloudflare, LAN access |
-| [Self-hosted OSM data](docs/local-overpass.md) | Optional local Overpass sidecar — one country, self-updating |
+| [Self-hosted OSM data](docs/local-overpass.md) | Optional local Overpass sidecar — one country self-updating, or several merged and rebuilt monthly |
 
 ## Tech stack
 

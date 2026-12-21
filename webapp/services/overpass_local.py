@@ -29,12 +29,14 @@ from config.overpass_local import (
     _env_marker_path,
     local_stale_after_hours,
     LocalOverpassConfigError,
+    is_merged,
     local_countries,
     local_enabled,
     local_only,
     local_region,
     local_extract_size_gb,
     local_url,
+    refresh_days,
 )
 
 logger = logging.getLogger(__name__)
@@ -88,6 +90,7 @@ async def get_local_status() -> dict:
     try:
         region = local_region()
         countries = local_countries()
+        merged = is_merged()
     except LocalOverpassConfigError as e:
         return {
             "state": "misconfigured",
@@ -101,6 +104,7 @@ async def get_local_status() -> dict:
         "region": region,
         "countries": countries,
         "extract_size_gb": local_extract_size_gb(),
+        "merged": merged,
         "local_only": local_only(),
         "url": local_url(),
     }
@@ -159,6 +163,16 @@ async def get_local_status() -> dict:
         status["data_age_hours"] = round(age_hours, 1)
         if age_hours > local_stale_after_hours():
             status["state"] = "stale"
+            if merged:
+                status["message"] = (
+                    f"Sidecar data is {age_hours / 24:.1f} days old. A merged "
+                    f"sidecar ({len(countries)} countries) gets no diffs and is "
+                    f"rebuilt every {refresh_days()} days when it starts. To "
+                    f"rebuild now: docker compose --profile local-osm stop "
+                    f"overpass-local, then docker compose --profile local-osm "
+                    f"up -d."
+                )
+                return status
             status["message"] = (
                 f"Sidecar data is {age_hours / 24:.1f} days old, past the "
                 f"{local_stale_after_hours() / 24:.1f}-day threshold — the "
