@@ -118,7 +118,6 @@ def _end_meets_another(tree, parts, line, x: float, z: float) -> int:
 
 
 @dataclass(frozen=True)
-
 class Road:
     """A written road: centre line in terrain metres, half its built width,
     its highway type and surface."""
