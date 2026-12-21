@@ -118,6 +118,11 @@ from config.forest_trees import (
     TREE_ENTITY_CLASS,
     TREE_MAX_OBJECTS,
     TREE_ROAD_CLEARANCE_M,
+    WORLD_BOUNDS_ABOVE_M,
+    WORLD_BOUNDS_BELOW_M,
+    WORLD_BOUNDS_MARGIN_M,
+    WORLD_STREAMING_BLOCK_M,
+    VEGETATION_WITHOUT_TREES,
     TREE_TERRAIN_INSET_M,
     TREE_WATER_CLEARANCE_M,
     WETLAND_KEPT_OPEN,
@@ -691,6 +696,11 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         self._pending_forests: list[dict] = []
         # #316: what was planted outside the forests, and its layer text.
         self._extras_text: str = ""
+        # #740: vegetation.layer's spline and generator text without the
+        # trees, set while the layer is written; then the whole layer
+        # without them (None until written).
+        self._treeless_body: Optional[str] = None
+        self.vegetation_without_trees: Optional[str] = None
         self.tree_lines: list[dict] = []
         self.single_tree_count: int = 0
         self.orchards: list[dict] = []
@@ -1303,6 +1313,17 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             layers_dir / "vegetation.layer",
             self._generate_vegetation_layer()
         )
+        # #740: the layer without its trees, outside the layers folder (no
+        # world loads it), for the importer to put in place of
+        # vegetation.layer once the trees are in Worlds/<map>.wst.
+        if self.tree_count and self.vegetation_without_trees is not None:
+            reference_dir = output_dir / "Reference"
+            reference_dir.mkdir(parents=True, exist_ok=True)
+            files[VEGETATION_WITHOUT_TREES] = self._write_file(
+                output_dir / VEGETATION_WITHOUT_TREES,
+                self.vegetation_without_trees,
+            )
+        self.vegetation_without_trees = None
         # Forest decoration: forest_decor.layer exists only when a log or a
         # branch pile is laid; they are placed with the trees.
         decor_layer = self._generate_forest_decor_layer()
@@ -1516,6 +1537,24 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             "gardens": dict(self.garden_counts),
             # #479: round farm buildings and works (in tree_count too).
             "yard_planting": dict(self.yard_planting_counts),
+            # #740: what the importer's -builddata needs to build the trees
+            # into Worlds/<map>.wst (import_manifest.json, forests.wst).
+            # tree_count is every Tree entity in vegetation.layer, which is
+            # what the build log's `streamable <bytes> <N>` counts.
+            "wst": self._wst_summary(),
+        }
+
+    def _wst_summary(self) -> dict:
+        lo, hi = self._world_bounds()
+        return {
+            "build": bool(self.tree_count),
+            "expected_streamable": int(self.tree_count),
+            "streaming_block": WORLD_STREAMING_BLOCK_M,
+            "world_bounds": {
+                "min": [round(v, 3) for v in lo],
+                "max": [round(v, 3) for v in hi],
+            },
+            "replacement": VEGETATION_WITHOUT_TREES if self.tree_count else None,
         }
 
     def object_pack_dependencies(self) -> list[dict]:
@@ -1675,18 +1714,26 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         BohemiaInteractive/Arma-Reforger-Samples (Assets_Showcase_Base) and
         the Utflandia community map.
 
-        BSP / boundMins / boundMaxs / blockSize are intentionally omitted —
-        they are Workbench-authored spatial data, rebuilt on first save.
-        Ocean materials are omitted by policy; user drags them in via Workbench
-        Environment tab per Atlas 2 p.5.
+        BSP and blockSize are omitted: Workbench-authored spatial data,
+        rebuilt on first save. ``boundMins`` / ``boundMaxs`` and
+        ``streamingBlock`` are written (#740): with them the importer's
+        ``-builddata`` writes the trees into ``Worlds/<map>.wst``, and
+        without the bounds it keeps only the objects within about 1 km of
+        the origin. A text world loads with them, with or without a
+        ``.wst`` (measured on 1.9.0.42); Workbench rewrites the bounds on
+        save. Ocean materials are omitted by policy; user drags them in via
+        Workbench Environment tab per Atlas 2 p.5.
         """
         planets = "\n".join(f'  "{p}"' for p in WORLD_ENV_PLANET_PRESET)
         head = (
             f'{WORLD_PREFAB_CLASS["world"]} {WORLD_PREFAB_INSTANCE_NAME["world"]}'
             f' : "{{{WORLD_PREFAB_GUIDS["world"]}}}{WORLD_PREFABS["world"]}"'
         )
+        lo, hi = self._world_bounds()
         return (
             f"{head} {{\n"
+            f" boundMins {lo[0]:.3f} {lo[1]:.3f} {lo[2]:.3f}\n"
+            f" boundMaxs {hi[0]:.3f} {hi[1]:.3f} {hi[2]:.3f}\n"
             f' SkyPreset "{WORLD_ENV_SKY_PRESET}"\n'
             " PlanetPreset {\n"
             f"{planets}\n"
@@ -1694,8 +1741,20 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             f" CloudsRenderer {WORLD_ENV_CLOUDS_RENDERER}\n"
             f' CloudsPreset "{WORLD_ENV_CLOUDS_PRESET}"\n'
             f' LensFlaresConfig "{WORLD_ENV_LENS_FLARES_CONFIG}"\n'
+            f" streamingBlock {WORLD_STREAMING_BLOCK_M}\n"
             "}\n"
         )
+
+    def _world_bounds(self) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+        """The world box written into ``GenericWorldEntity`` (#740): the
+        terrain with a margin, from below its lowest ground to well above
+        its highest. ``import_manifest.json`` (forests.wst) carries the
+        same box."""
+        m = WORLD_BOUNDS_MARGIN_M
+        lo = (-m, self.min_elevation - WORLD_BOUNDS_BELOW_M, -m)
+        hi = (self.terrain_width + m, self.max_elevation + WORLD_BOUNDS_ABOVE_M,
+              self.terrain_depth + m)
+        return lo, hi
 
     def _generate_default_layer(self) -> str:
         """Generate the default layer.
@@ -2672,7 +2731,21 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             naming_kind="Forest",
         )
         body = self._plant_forests(body)
-        return self._vegetation_header() + body
+        header = self._vegetation_header()
+        # #740: the same layer without its trees, for the importer's swap
+        # once it has built them into Worlds/<map>.wst.
+        self.vegetation_without_trees = (
+            header + self._WITHOUT_TREES_NOTE + self._treeless_body
+            if self._treeless_body is not None else None
+        )
+        self._treeless_body = None
+        return header + body
+
+    _WITHOUT_TREES_NOTE = (
+        "// THIS COPY HOLDS NO TREES (#740). The Map Importer builds the trees\n"
+        "// into Worlds/<map>.wst and then puts this file in place of\n"
+        "// vegetation.layer, so they are not loaded twice.\n"
+    )
 
     _TREE_TOKEN = re.compile(r"^ *(@@TREES:\d+@@)\n", re.M)
 
@@ -2771,6 +2844,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         pending = self._pending_forests
         if (not pending and not self._tree_extras_wanted() and not self._gardens_wanted()
                 and not self._yards_wanted() and not self._shrub_lines_wanted()):
+            self._treeless_body = self._TREE_TOKEN.sub("", body)
             return body
         planted: dict[str, str] = {}
         try:
@@ -2787,17 +2861,26 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                     forest["record"]["tree_count"] = 0
             planted = {}
 
+        from services.tree_storage import strip_trees
+
         parts = self._TREE_TOKEN.split(body)
         out: list[str] = []
+        bare: list[str] = []
         for i, part in enumerate(parts):
             if i % 2 == 0:
                 out.append(part)
+                bare.append(part)
                 continue
             text = planted.get(part)
             if text:
                 out.append(text + "\n")
         if self._extras_text:
             out.append(self._extras_text)
+            # The forests' blocks are left out above by token; the rows,
+            # single trees, gardens and the rest are stripped from their
+            # text (#740).
+            bare.append(strip_trees(self._extras_text))
+        self._treeless_body = "".join(bare)
         return "".join(out)
 
     def _forest_failed(self, forest: dict, step: str) -> None:

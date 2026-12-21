@@ -607,15 +607,36 @@ TREE_MAX_TILT_DEG = 2.7
 # Above this many planted objects in one map every forest is thinned by the
 # same factor, and the run says so (a degraded run, with the factor).
 #
-# Measured on an 8 km map of Lillehammer as generated, never saved, no
-# terrain yet (Workbench 1.9.0.42, #308). Opening the world took:
-#     no trees            47 s
-#       475 217 trees     65 s   (what this map really holds)
-#     1 900 868 trees    118 s   (the same layer four times over), 4.3 GiB
-# About 37 microseconds and 108 bytes of layer text per tree, linear, and
-# no 'Huge number of entities' warning at any size. The budget sits inside
-# that range; nothing above 1.9 million has been loaded.
-TREE_MAX_OBJECTS = 1_000_000
+# 8 million, the owner's choice for #740 (2026-12-21), one cap for every
+# import. The Map Importer moves the trees into a `.wst` streaming file
+# (import_manifest.json, forests.wst), so the World Editor no longer loads
+# them as entities. Measured on Workbench / game 1.9.0.42
+# (docs/plans/TREE_STORAGE_740.md):
+#   dedicated server, trees from a .wst   ~1 GiB + 0.6 KiB per tree
+#                                         (3.83 M: ready in 39 s, 3.3 GiB)
+#   World Editor, trees as layer text     0.86 KiB and ~15 us per entity
+#                                         (3.87 M: 62 s, 4.5 GiB)
+# At 8 M a server needs about 5.6 GiB. A manual import keeps the trees as
+# text: about 7.5 GiB and minutes to open, which SETUP_GUIDE says.
+TREE_MAX_OBJECTS = 8_000_000
+
+# The world's streaming cell size, written into GenericWorldEntity so the
+# importer's `-builddata` writes Worlds/<map>.wst (#740). 512 m, as the
+# measured builds; Everon uses 350.
+WORLD_STREAMING_BLOCK_M = 512
+
+# The world bounds written with it. -builddata keeps only objects inside
+# them; without bounds it used about +-1 km and dropped the rest. Margins
+# round the terrain and above its highest ground (the tallest tree is under
+# 50 m).
+WORLD_BOUNDS_MARGIN_M = 100.0
+WORLD_BOUNDS_BELOW_M = 50.0
+WORLD_BOUNDS_ABOVE_M = 200.0
+
+# vegetation.layer without its trees, relative to the project root, outside
+# the layers folder so no world loads it (#740). The importer puts it in
+# place of vegetation.layer once the trees are in Worlds/<map>.wst.
+VEGETATION_WITHOUT_TREES = "Reference/vegetation_without_trees.layer"
 
 
 # Why a map's forests were not planted, by the key the project generator
