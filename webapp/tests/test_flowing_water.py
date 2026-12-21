@@ -30,7 +30,9 @@ from config.rivers import (  # noqa: E402
 
 CELL = 2.0
 N = 200                                    # 400 m x 400 m
-BBOX = (0.0, 0.0, N * CELL, N * CELL)      # projected metres, north up
+# #684: N vertices span N - 1 cells; vertex (r, c) is at (c, N - 1 - r) cells.
+SPAN = (N - 1) * CELL
+BBOX = (0.0, 0.0, SPAN, SPAN)              # projected metres, north up
 RIVER_Y = 20.0                             # the river runs west-east here
 STREAM_X = 200.0                           # the stream runs north-south here
 
@@ -38,7 +40,7 @@ STREAM_X = 200.0                           # the stream runs north-south here
 def _valley_side() -> np.ndarray:
     """Flat floor along the river, then ground rising 0.15 m/m northwards."""
     rows = np.arange(N)
-    north_m = (N - 0.5 - rows) * CELL       # row 0 is the north edge
+    north_m = (N - 1 - rows) * CELL       # row 0 is the north edge
     z = 10.0 + np.maximum(0.0, north_m - 40.0) * 0.15
     return np.repeat(z[:, None], N, axis=1)
 
@@ -55,14 +57,14 @@ def _features(*features):
     return {"type": "FeatureCollection", "features": list(features)}
 
 
-RIVER = _line("river", [[0.0, RIVER_Y], [N * CELL, RIVER_Y]])
+RIVER = _line("river", [[0.0, RIVER_Y], [SPAN, RIVER_Y]])
 # Drawn downstream, as OSM draws a waterway: from the top of the slope to
 # the river.
 STREAM = _line("stream", [[STREAM_X, 380.0], [STREAM_X, RIVER_Y]])
 
 
 def _px(x_m, y_m):
-    return int((N * CELL - y_m) / CELL), int(x_m / CELL)
+    return int(round((SPAN - y_m) / CELL)), int(round(x_m / CELL))
 
 
 def _lower_bank_30m(terrain, row, col):
@@ -250,7 +252,7 @@ def _area(water_type, x0, y0, x1, y1, natural="water"):
 
 # A 30 m wide river area down the slope, its foot inside the lake.
 RIVER_AREA = _area("river", STREAM_X - 15.0, 40.0, STREAM_X + 15.0, 380.0)
-LAKE = _area("lake", 0.0, 0.0, N * CELL, LAKE_TOP_Y)
+LAKE = _area("lake", 0.0, 0.0, SPAN, LAKE_TOP_Y)
 CENTRE = _line("river", [[STREAM_X, 380.0], [STREAM_X, 20.0]])
 
 
@@ -322,7 +324,7 @@ LIP_Y = 200.0                              # the ground drops here, going south
 def _tread_and_drop(step_m: float) -> np.ndarray:
     """Level ground north of the lip, ``step_m`` lower south of it."""
     rows = np.arange(N)
-    north_m = (N - 0.5 - rows) * CELL
+    north_m = (N - 1 - rows) * CELL
     z = 20.0 + np.where(north_m >= LIP_Y, step_m, 0.0)
     return np.repeat(z[:, None], N, axis=1)
 
@@ -426,7 +428,7 @@ class TestWetlandsLeaveTheChannel:
         from services.heightmap_generator import flow_band_mask
         from services.utils.rasterize import rasterize_features_to_mask
         rows = np.arange(N)
-        north_m = (N - 0.5 - rows) * CELL
+        north_m = (N - 1 - rows) * CELL
         terrain = np.repeat((10.0 + 0.02 * north_m)[:, None], N, axis=1)
         carved, _ = carve_flowing_water(terrain, _features(STREAM), BBOX, CELL)
         river_mask = _rasterize_river_mask(_features(STREAM), N, N, BBOX, CELL)
@@ -473,7 +475,7 @@ class TestAFlatAreaIsHeldByItsShore:
 
     def _terrain(self, corridor=None):
         rows = np.arange(N)
-        north_m = (N - 0.5 - rows) * CELL
+        north_m = (N - 1 - rows) * CELL
         terrain = np.repeat((10.0 + 0.0005 * north_m)[:, None], N, axis=1)
         r0, c0 = _px(STREAM_X - 15.0, 220.0)
         r1, c1 = _px(STREAM_X + 15.0, 180.0)
@@ -525,7 +527,7 @@ class TestAFlatAreaIsHeldByItsShore:
 
     def test_a_contained_area_keeps_the_lines_level(self):
         rows = np.arange(N)
-        north_m = (N - 0.5 - rows) * CELL
+        north_m = (N - 1 - rows) * CELL
         terrain = np.repeat((10.0 + 0.0005 * north_m)[:, None], N, axis=1)
         r0, c0 = _px(STREAM_X - 15.0, 220.0)
         r1, c1 = _px(STREAM_X + 15.0, 180.0)
@@ -548,7 +550,7 @@ class TestALineThroughANarrowAreaLeavesItsShore:
 
     def _carve(self):
         rows = np.arange(N)
-        north_m = (N - 0.5 - rows) * CELL
+        north_m = (N - 1 - rows) * CELL
         terrain = np.repeat((10.0 + 0.001 * north_m)[:, None], N, axis=1)
         flat = np.full(terrain.shape, np.nan)
         out, stats = carve_flowing_water(
@@ -661,7 +663,7 @@ class TestANarrowFlatAreaIsCappedByItsShore:
 
     def test_a_narrow_pond_above_its_shore_is_capped(self):
         rows = np.arange(N)
-        north_m = (N - 0.5 - rows) * CELL
+        north_m = (N - 1 - rows) * CELL
         terrain = np.repeat((10.0 + 0.0005 * north_m)[:, None], N, axis=1)
         r0, c0 = _px(STREAM_X - 3.0, 240.0)
         r1, c1 = _px(STREAM_X + 3.0, 160.0)
@@ -721,7 +723,7 @@ class TestAStreamsChannel:
         # Past the tarn's own shore the channel is at its depth at once.
         first = int((380.0 - 356.0) / (0.5 * CELL))
         assert depth[first:first + 6].min() > STREAM_DEPTH_M - 0.2
-        off_map = _line("stream", [[STREAM_X, N * CELL - 1.0], [STREAM_X, RIVER_Y]])
+        off_map = _line("stream", [[STREAM_X, SPAN - 1.0], [STREAM_X, RIVER_Y]])
         prof, _ = self._depth(off_map)
         assert not prof["source"]
 
@@ -730,11 +732,11 @@ class TestAStreamsChannel:
         assert np.median(depth) < 0.75 * STREAM_DEPTH_M
 
 
-def _field_rows(y0: float, y1: float, x0: float = 0.0, x1: float = N * CELL) -> np.ndarray:
+def _field_rows(y0: float, y1: float, x0: float = 0.0, x1: float = SPAN) -> np.ndarray:
     """A crop field's cells: north ``y0``..``y1``, east ``x0``..``x1``."""
     rows = np.arange(N)[:, None]
     cols = np.arange(N)[None, :]
-    north = (N - 0.5 - rows) * CELL
+    north = (N - 1 - rows) * CELL
     east = (cols + 0.5) * CELL
     return (north >= y0) & (north <= y1) & (east >= x0) & (east <= x1)
 

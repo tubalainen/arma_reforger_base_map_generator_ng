@@ -28,6 +28,33 @@ from PIL import Image, ImageChops, ImageDraw
 from scipy import ndimage
 
 
+# Two kinds of raster share these functions (#684):
+#
+# * a **vertex grid** (``vertices=True``): the heightmap and everything
+#   registered to it. Its ``width`` samples span the terrain's ``width - 1``
+#   cells, so column ``c`` is the ground at ``west + c * range / (width - 1)``:
+#   the rule Enfusion reads a heightmap by, and the rule every spline is laid
+#   by (``CoordinateTransformer``, ``road_bed``).
+# * a **face grid** (the default): the surface masks, one pixel per terrain
+#   face, pixel ``c`` the face whose centre is at ``west + (c + 0.5) * range
+#   / width``.
+#
+# Drawing a vertex grid as a face grid put every feature up to half a cell
+# (a clipped line up to a whole cell) off its splines towards the map's edges.
+
+
+def vertex_px(
+    x: float, y: float, west: float, north: float, x_range: float, y_range: float,
+    width: int, height: int,
+) -> tuple[float, float]:
+    """A map coordinate as a float (column, row) on a vertex grid of
+    ``width`` x ``height`` samples: column ``c`` is ``west + c * x_range /
+    (width - 1)`` (#684)."""
+    sx = (width - 1) / x_range if width > 1 else 0.0
+    sy = (height - 1) / y_range if height > 1 else 0.0
+    return (x - west) * sx, (north - y) * sy
+
+
 def feature_matches_tags(
     feature: dict, filter_tags: dict[str, list[str]] | None,
 ) -> bool:
@@ -54,6 +81,7 @@ def rasterize_features_to_mask(
     bbox_wgs84: tuple[float, float, float, float],
     filter_tags: dict[str, list[str]] | None = None,
     buffer_px: int = 0,
+    vertices: bool = False,
 ) -> np.ndarray:
     """
     Fast rasterization of GeoJSON features to a binary mask using PIL.ImageDraw.
@@ -66,6 +94,8 @@ def rasterize_features_to_mask(
         filter_tags: Optional {tag_key: [allowed_values]} to filter features
         buffer_px: For lines, the half-width in pixels; for polygons,
                    morphological dilation iterations after drawing.
+        vertices: The raster is a vertex grid (the heightmap's), not a face
+                  grid (the surface masks'); see ``vertex_px`` (#684).
 
     Returns:
         Binary uint8 mask (0 or 1).
@@ -97,7 +127,7 @@ def rasterize_features_to_mask(
             has_polygons = True
             polygon_img = _composite_polygon_with_holes(
                 polygon_img, coords,
-                west, north, lng_range, lat_range, width, height,
+                west, north, lng_range, lat_range, width, height, vertices,
             )
 
         elif geom_type == "MultiPolygon" and coords:
@@ -105,14 +135,14 @@ def rasterize_features_to_mask(
             for polygon_rings in coords:
                 polygon_img = _composite_polygon_with_holes(
                     polygon_img, polygon_rings,
-                    west, north, lng_range, lat_range, width, height,
+                    west, north, lng_range, lat_range, width, height, vertices,
                 )
 
         elif geom_type == "LineString" and coords:
             line_width = max(1, buffer_px * 2) if buffer_px > 0 else 1
             _draw_clipped_line(
                 line_draw, coords, west, north, lng_range, lat_range,
-                width, height, line_width,
+                width, height, line_width, vertices,
             )
 
         elif geom_type == "MultiLineString" and coords:
@@ -120,7 +150,7 @@ def rasterize_features_to_mask(
             for line_coords in coords:
                 _draw_clipped_line(
                     line_draw, line_coords, west, north, lng_range, lat_range,
-                    width, height, line_width,
+                    width, height, line_width, vertices,
                 )
 
     # Merge polygon and line layers (per-pixel max)
@@ -144,6 +174,7 @@ def rasterize_lines_per_feature_width(
     bbox_wgs84: tuple[float, float, float, float],
     buffer_px_fn: Callable[[dict], int],
     filter_fn: Callable[[dict], bool] | None = None,
+    vertices: bool = False,
 ) -> np.ndarray:
     """
     Rasterize LineString / MultiLineString features with a per-feature buffer.
@@ -164,6 +195,7 @@ def rasterize_lines_per_feature_width(
         filter_fn: Optional callable receiving a feature dict and returning
             True if the feature should be drawn. Use this to reproduce the
             road-surface classification logic (so the mask matches the spline).
+        vertices: The raster is a vertex grid; see ``vertex_px`` (#684).
 
     Returns:
         Binary uint8 mask (0 or 1).
@@ -193,13 +225,13 @@ def rasterize_lines_per_feature_width(
         if geom_type == "LineString":
             _draw_clipped_line(
                 line_draw, coords, west, north, lng_range, lat_range,
-                width, height, line_width,
+                width, height, line_width, vertices,
             )
         elif geom_type == "MultiLineString":
             for line_coords in coords:
                 _draw_clipped_line(
                     line_draw, line_coords, west, north, lng_range, lat_range,
-                    width, height, line_width,
+                    width, height, line_width, vertices,
                 )
 
     return (np.array(line_img) > 0).astype(np.uint8)
@@ -214,6 +246,7 @@ def rasterize_lines_coverage(
     margin_px: float = 0.0,
     filter_fn: Callable[[dict], bool] | None = None,
     min_edge_px: float = 0.0,
+    vertices: bool = False,
 ) -> np.ndarray:
     """Paint weight of LineString / MultiLineString features by exact cover
     (#464): each cell gets ``clip(half + margin - d + 0.5, 0, 1)``, where
@@ -234,14 +267,23 @@ def rasterize_lines_coverage(
     than a cell is otherwise only blended in (owner, 2026-12-13: a trail
     gets a minimum width and full dirt).
 
+    ``vertices``: the raster is a vertex grid, each sample measured from its
+    vertex rather than a face's centre (``vertex_px``, #684).
+
     Returns float32 weights in [0, 1].
     """
     out = np.zeros((height, width), dtype=np.float32)
     west, south, east, north = bbox_wgs84
     if east <= west or north <= south:
         return out
-    sx = width / (east - west)
-    sy = height / (north - south)
+    if vertices:
+        sx = (width - 1) / (east - west) if width > 1 else 0.0
+        sy = (height - 1) / (north - south) if height > 1 else 0.0
+        centre = 0.0
+    else:
+        sx = width / (east - west)
+        sy = height / (north - south)
+        centre = 0.5
 
     def lines_of(geom):
         kind = geom.get("type", "")
@@ -277,8 +319,8 @@ def rasterize_lines_coverage(
                 r1 = min(height, int(math.ceil(max(y0, y1) + reach)) + 1)
                 if c0 >= c1 or r0 >= r1:
                     continue
-                cx = np.arange(c0, c1, dtype=np.float64) + 0.5
-                cy = np.arange(r0, r1, dtype=np.float64)[:, None] + 0.5
+                cx = np.arange(c0, c1, dtype=np.float64) + centre
+                cy = np.arange(r0, r1, dtype=np.float64)[:, None] + centre
                 dx, dy = x1 - x0, y1 - y0
                 L2 = dx * dx + dy * dy
                 if L2 > 0:
@@ -300,6 +342,7 @@ def _composite_polygon_with_holes(
     lat_range: float,
     width: int,
     height: int,
+    vertices: bool = False,
 ) -> Image.Image:
     """
     Render one Polygon (list of rings) and OR-composite it into the accumulator.
@@ -315,7 +358,9 @@ def _composite_polygon_with_holes(
 
     feature_img = Image.new("L", (width, height), 0)
     for i, ring in enumerate(rings):
-        pixels = _coords_to_pixels(ring, west, north, lng_range, lat_range, width, height)
+        pixels = _coords_to_pixels(
+            ring, west, north, lng_range, lat_range, width, height, vertices,
+        )
         if len(pixels) >= 3:
             fill = 255 if i == 0 else 0
             # A huge ring (a whole Vänern, #318) is drawn in a child process,
@@ -332,6 +377,7 @@ def _coords_to_pixels_unclamped(
     lat_range: float,
     width: int,
     height: int,
+    vertices: bool = False,
 ) -> list[tuple[float, float]]:
     """Geographic coordinates to *unclamped* float pixel coordinates.
 
@@ -343,10 +389,15 @@ def _coords_to_pixels_unclamped(
     for coord in coords:
         if isinstance(coord, (list, tuple)) and len(coord) >= 2:
             lng, lat = float(coord[0]), float(coord[1])
-            pixels.append((
-                (lng - west) / lng_range * width,
-                (north - lat) / lat_range * height,
-            ))
+            if vertices:
+                pixels.append(vertex_px(
+                    lng, lat, west, north, lng_range, lat_range, width, height,
+                ))
+            else:
+                pixels.append((
+                    (lng - west) / lng_range * width,
+                    (north - lat) / lat_range * height,
+                ))
     return pixels
 
 
@@ -384,6 +435,7 @@ def _clip_polyline(
     pixels: list[tuple[float, float]],
     width: int,
     height: int,
+    vertices: bool = False,
 ) -> list[list[tuple[int, int]]]:
     """Split a polyline into the pieces that lie inside the raster.
 
@@ -400,11 +452,28 @@ def _clip_polyline(
     the crossing point exact, so a road that merely passes through the corner
     of the map paints only the part that is really there.
 
+    ``vertices``: the points are vertex-grid samples (``vertex_px``), on
+    ``[0, width - 1]``, and go to the nearest one. Otherwise they are face-grid
+    positions on ``[0, width]`` and go to the face they lie in, ``floor`` as
+    the polygons do (``_coords_to_pixels``). Rounding them instead put every
+    painted line half a face east and south of the polygons on the same
+    masks, and clipping at ``width - 1`` moved the last face's points back a
+    whole face onto the one before it.
+
     Returns a list of polylines, each with >= 2 integer points.
     """
     if len(pixels) < 2:
         return []
-    xmax, ymax = float(width - 1), float(height - 1)
+    if vertices:
+        xmax, ymax = float(width - 1), float(height - 1)
+
+        def to_px(x: float, y: float) -> tuple[int, int]:
+            return (int(round(x)), int(round(y)))
+    else:
+        xmax, ymax = float(width), float(height)
+
+        def to_px(x: float, y: float) -> tuple[int, int]:
+            return (min(math.floor(x), width - 1), min(math.floor(y), height - 1))
     runs: list[list[tuple[int, int]]] = []
     current: list[tuple[int, int]] = []
     for (x0, y0), (x1, y1) in zip(pixels, pixels[1:]):
@@ -415,8 +484,8 @@ def _clip_polyline(
             current = []
             continue
         cx0, cy0, cx1, cy1 = clipped
-        a = (int(round(cx0)), int(round(cy0)))
-        b = (int(round(cx1)), int(round(cy1)))
+        a = to_px(cx0, cy0)
+        b = to_px(cx1, cy1)
         if not current:
             current = [a, b]
         elif current[-1] == a:
@@ -441,12 +510,13 @@ def _draw_clipped_line(
     width: int,
     height: int,
     line_width: int,
+    vertices: bool = False,
 ) -> None:
     """Project, clip to the raster, and draw a LineString's inside portions."""
     pixels = _coords_to_pixels_unclamped(
-        coords, west, north, lng_range, lat_range, width, height
+        coords, west, north, lng_range, lat_range, width, height, vertices,
     )
-    for run in _clip_polyline(pixels, width, height):
+    for run in _clip_polyline(pixels, width, height, vertices):
         draw.line(run, fill=255, width=line_width)
 
 
@@ -458,6 +528,7 @@ def _coords_to_pixels(
     lat_range: float,
     width: int,
     height: int,
+    vertices: bool = False,
 ) -> list[tuple[int, int]]:
     """Convert geographic coordinates to pixel coordinates, *not* clamped.
 
@@ -470,11 +541,18 @@ def _coords_to_pixels(
     Hedmarken map (Mjøsa) that was a step of up to 34 m along two map edges.
     Inside the raster ``floor`` equals the ``int`` truncation used before, so
     every in-range vertex lands on the same pixel as it always did.
+
+    ``vertices``: on a vertex grid a corner goes to its nearest sample
+    (``vertex_px``, #684); on a face grid to the face it lies in.
     """
     pixels = []
     for coord in coords:
         if isinstance(coord, (list, tuple)) and len(coord) >= 2:
             lng, lat = float(coord[0]), float(coord[1])
+            if vertices:
+                fx, fy = vertex_px(lng, lat, west, north, lng_range, lat_range, width, height)
+                pixels.append((int(round(fx)), int(round(fy))))
+                continue
             px = math.floor((lng - west) / lng_range * width)
             py = math.floor((north - lat) / lat_range * height)
             pixels.append((px, py))

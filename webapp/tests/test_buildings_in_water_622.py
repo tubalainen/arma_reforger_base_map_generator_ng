@@ -952,7 +952,10 @@ class TestTheHeightmapStep:
     def test_the_stream_is_dry_under_the_hall(self, pipeline):
         _, buildings, result = pipeline["hall"]
         hall = next(b for b in buildings["buildings"] if b["osm_id"] == "on_stream")
-        zone = _box(hall).buffer(stream_water_half_width_m(CELL) - 0.5)
+        # The gap is read at a sample's nearest vertex, so the water may end
+        # up to half a cell inside it (#684: the carve and the gap share the
+        # vertex rule; the carve's old half-cell shift hid this).
+        zone = _box(hall).buffer(stream_water_half_width_m(CELL) - 0.5 * CELL - 0.05)
         stretches, stats = _plan(result)
         assert stretches and stats["dry_km"]["building"] > 0.02
         points = [Point(p[0], p[2]) for st in stretches for p in st.points]

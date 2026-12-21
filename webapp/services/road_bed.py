@@ -210,7 +210,9 @@ def road_pixel_lines(
         local_x, local_z = transformer.wgs84_to_local_arrays(arr[:, 0], arr[:, 1])
         px = local_x / width_m * (cols - 1)
         py = (rows - 1) - local_z / depth_m * (rows - 1)
-        runs = _clip_polyline(list(zip(px.tolist(), py.tolist())), cols, rows)
+        runs = _clip_polyline(
+            list(zip(px.tolist(), py.tolist())), cols, rows, vertices=True,
+        )
         if runs:
             out.append((feature, runs))
     return out
