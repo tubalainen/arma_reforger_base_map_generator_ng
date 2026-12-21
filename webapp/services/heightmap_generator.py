@@ -1106,6 +1106,14 @@ DEEP_CHANNEL_TYPES = ("stream",)
 # covers.
 _FLOW_STEP_PX = 0.5
 _FLOW_CHUNK = 400
+# #683: a line that leaves standing water over a crest that is only in the
+# height data (a dam or a weir OpenStreetMap does not have) is not cut
+# through it: from where it leaves the water, as long as the raw ground
+# holds the water's level, at most OUTLET_HOLD_MAX_M along the line, and
+# only where the ground then falls OUTLET_FALL_M or more under that level
+# within the same reach (a weir, not the gentle start of a stream).
+OUTLET_HOLD_MAX_M = 12.0
+OUTLET_FALL_M = 1.0
 # #628: the water of a wet line is drawn through the foot of every step of
 # its level (``ease_level_steps``), and the channel is cut below that eased
 # surface, at most this far below the stepped level. A higher step keeps
@@ -1425,7 +1433,7 @@ def _carve_flowing_water_step(
         carved, stats = carve_flowing_water(
             elevation, water_features, bbox, cell_size_m, area_mask=area_mask,
             profiles_out=profiles, flat_area_level_out=flat_level, field_mask=field_mask,
-            stream_gap_mask=stream_gap_mask,
+            stream_gap_mask=stream_gap_mask, standing_mask=standing_mask,
         )
         if sea_mask is not None and sea_mask.any():
             # The sea was carved to its own profile already (#215).
@@ -1568,6 +1576,51 @@ def _area_end_stubs(in_area: np.ndarray, near_area: np.ndarray) -> np.ndarray:
     return stub
 
 
+def _outlet_crests(pts, source, labels, lake_levels, pixel_size_m):
+    """#683: per sample of a line (downstream order, pixels), whether it is
+    on a crest the line leaves standing water over, and the water's level
+    there; ``(None, None)`` when it has none.
+
+    From each sample where the line leaves a body of ``labels`` (the lake
+    pass's cells), the samples whose raw ``source`` ground holds that body's
+    level (the lake pass's own: the 10th percentile of its ground), at most
+    ``OUTLET_HOLD_MAX_M`` along the line, are the crest, if the ground then
+    falls ``OUTLET_FALL_M`` or more under the level within that reach."""
+    rows, cols = source.shape
+    rc = np.rint(pts[:, ::-1]).astype(np.intp)
+    rc[:, 0] = np.clip(rc[:, 0], 0, rows - 1)
+    rc[:, 1] = np.clip(rc[:, 1], 0, cols - 1)
+    body = labels[rc[:, 0], rc[:, 1]]
+    raw = source[rc[:, 0], rc[:, 1]]
+    n = len(pts)
+    if n < 2 or not body.any():
+        return None, None
+    along = np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(pts, axis=0).T)))) * pixel_size_m
+    held = np.zeros(n, dtype=bool)
+    level_at = np.full(n, np.nan)
+    for i in np.flatnonzero((body[:-1] > 0) & (body[1:] == 0)) + 1:
+        label = int(body[i - 1])
+        if label not in lake_levels:
+            lake_levels[label] = float(np.percentile(source[labels == label], 10))
+        lake = lake_levels[label]
+        reach = (along >= along[i]) & (along <= along[i] + OUTLET_HOLD_MAX_M)
+        reach[:i] = False
+        stop = i
+        while stop < n and reach[stop] and body[stop] == 0 and raw[stop] >= lake:
+            stop += 1
+        if stop == i:
+            continue
+        after = reach.copy()
+        after[:stop] = False
+        if not (after & (raw <= lake - OUTLET_FALL_M)).any():
+            continue
+        held[i:stop] = True
+        level_at[i:stop] = lake
+    if not held.any():
+        return None, None
+    return held, level_at
+
+
 def _stamped(shape, rr, cc, values) -> np.ndarray:
     """``values`` written at the cells (``rr``, ``cc``) of a zero raster."""
     img = np.zeros(shape)
@@ -1632,8 +1685,13 @@ def carve_flowing_water(
     flat_area_level_out: np.ndarray | None = None,
     field_mask: np.ndarray | None = None,
     stream_gap_mask: np.ndarray | None = None,
+    standing_mask: np.ndarray | None = None,
 ) -> tuple[np.ndarray, dict]:
     """Carve every river, stream, canal, ditch and drain along its own profile.
+
+    ``standing_mask`` (#683, the lake pass's cells): a line that leaves such
+    water over a crest in the height data (``_outlet_crests``) cuts nothing
+    on the crest, and no channel cuts the crest's ground.
 
     ``stream_gap_mask`` (#622, bool, the raster's shape): a stream's samples
     inside it cut nothing, and no stream cuts the ground inside it. A large
@@ -1747,6 +1805,42 @@ def carve_flowing_water(
         if np.sum(ground - down) > np.sum(ground[::-1] - up):
             pts, ground = pts[::-1], ground[::-1]
         prepared.append([hw_px, depth_m, pts, ground, water_type, info])
+
+    # #683: the crests the lines leave standing water over. Their samples
+    # take the water's level (so the level does not start at the foot of
+    # the weir) and cut nothing, and their ground is kept from every channel.
+    held_by_run: dict[int, np.ndarray] = {}   # by id() of the run's samples
+    crest_keep = None
+    if standing_mask is not None and np.shape(standing_mask) == source.shape:
+        standing = np.asarray(standing_mask, dtype=bool)
+        if standing.any():
+            labels, _n = ndimage.label(standing)
+            lake_levels: dict[int, float] = {}
+            for run in prepared:
+                hw_px, _d, pts, ground = run[:4]
+                held, lake_lv = _outlet_crests(
+                    pts, source, labels, lake_levels, pixel_size_m,
+                )
+                if held is None:
+                    continue
+                held_by_run[id(pts)] = held
+                run[3] = np.where(held, np.minimum(np.maximum(ground, lake_lv), source[
+                    np.rint(pts[:, 1]).astype(np.intp), np.rint(pts[:, 0]).astype(np.intp)]),
+                    ground)
+                if crest_keep is None:
+                    crest_keep = np.zeros(source.shape, dtype=bool)
+                rc = np.rint(pts[held][:, ::-1]).astype(np.intp)
+                # The channel's and its banks' reach: the crest is kept from
+                # the lake's samples' banks and the foot's alike.
+                r = int(hw_px) + int(bank_px) + 1
+                for dr in range(-r, r + 1):
+                    for dc in range(-r, r + 1):
+                        if dr * dr + dc * dc > r * r:
+                            continue
+                        rr = np.clip(rc[:, 0] + dr, 0, source.shape[0] - 1)
+                        cc = np.clip(rc[:, 1] + dc, 0, source.shape[1] - 1)
+                        crest_keep[rr, cc] |= source[rr, cc] >= lake_lv[held]
+                stats["outlet_crests"] = stats.get("outlet_crests", 0) + 1
 
     # 3. Levels, upstream lines first, each tied to the lines ending where
     # it starts.
@@ -1883,6 +1977,9 @@ def carve_flowing_water(
             cuts &= ~_area_end_stubs(
                 ~cuts, area_dist[rr_all, cc_all] <= hw_px,
             )
+        held = held_by_run.get(id(pts))
+        if held is not None:
+            cuts = cuts & ~held
         if stream and stream_gap_mask is not None:
             # #622: no channel through a large building and round it. The
             # samples there cut nothing at all: a stream that skirts the
@@ -1958,6 +2055,9 @@ def carve_flowing_water(
             if stream and stream_gap_mask is not None:
                 # #622: nor the bank of a sample outside it.
                 target = np.where(stream_gap_mask[r0:r1, q0:q1], np.inf, target)
+            if crest_keep is not None:
+                # #683: nor a weir's crest the water leaves a lake over.
+                target = np.where(crest_keep[r0:r1, q0:q1], np.inf, target)
 
             np.minimum(win_out, target, out=win_out)
 
@@ -2792,6 +2892,39 @@ def _stream_gap_step(building_features, transformer, metadata, shape, cell_size_
         return None
 
 
+def _skip_buildings_on_roads_step(building_features, road_features, transformer, metadata, job):
+    """Step 5''+ of ``generate_heightmap`` (#726): skip the buildings whose
+    prefab's box covers more of a built road's centre line than the mapped
+    footprint does (``building_roads.skip_buildings_on_roads``). Returns
+    the counts, ``None`` when the test did not run."""
+    buildings = (building_features or {}).get("buildings")
+    if not buildings or not road_features or transformer is None or not metadata.get("warped_to_terrain"):
+        return None
+    try:
+        from services.building_roads import skip_buildings_on_roads
+
+        # The roads as this function holds them: in the terrain's CRS.
+        stats = skip_buildings_on_roads(buildings, road_features, transformer, projected=True)
+    except Exception:  # noqa: BLE001 - a step may not fail the job
+        logger.warning("Buildings not checked against the roads", exc_info=True)
+        return None
+    summary = building_features.setdefault("stats", {})
+    summary["on_roads"] = stats
+    if stats["dropped"]:
+        summary["total"] = len(buildings)
+        by_type: dict = {}
+        for building in buildings:
+            kind = building.get("building_type")
+            by_type[kind] = by_type.get(kind, 0) + 1
+        summary["by_type"] = by_type
+        if job:
+            job.add_log(
+                f"Buildings: skipped {stats['dropped']} whose prefab would stand on a "
+                f"built road (the prefab's box is larger than the mapped footprint)"
+            )
+    return stats
+
+
 def _skip_wet_buildings_step(
     elevation, building_features, transformer, metadata, cell_size_m,
     water_features, lake_level, river_area_level, river_profiles,
@@ -2849,13 +2982,30 @@ def _skip_wet_buildings_step(
     return stats
 
 
+# #722: how far out from a kept road the pads read their true distance to it
+# (beyond, the distance to the nearest kept vertex is close enough: the bank
+# it allows is two metres there and more).
+_PAD_ROAD_REACH_CELLS = 4
+
+
 def _built_roads_mask(road_features, shape, bbox, cell_size_m: float):
-    """The roads a building pad never rewrites (#712, owner 2026-12-20):
+    """``_built_roads_reach``'s mask alone."""
+    return _built_roads_reach(road_features, shape, bbox, cell_size_m)[0]
+
+
+def _built_roads_reach(road_features, shape, bbox, cell_size_m: float, reach_m: float = 0.0):
+    """``(mask, distance)``. The mask: the roads a building pad never rewrites (#712, owner 2026-12-20):
     every way built as a road on the ground (not a bridge or a tunnel),
     tracks, service ways, driveways and paths too, over its whole built
     width and ``BUILDING_PAD_ROAD_MARGIN_M`` more each side, so no edge of
     the road meets a pad's wall (a 4.5 m service way on a band of +-2 m
-    sat 1-2.5 m below the plot beside it)."""
+    sat 1-2.5 m below the plot beside it). ``None`` with no such road.
+
+    The distance (#722), with ``reach_m``: per vertex, metres from that
+    strip (0 on it), measured from the true lines, out to ``reach_m``
+    beyond it; ``inf`` further out. ``None`` without ``reach_m``. The pads'
+    withdrawal and bank read it (``building_pads.level_building_pads``'s
+    ``road_distance``)."""
     from config.buildings import BUILDING_PAD_ROAD_DEFAULT_WIDTH_M, BUILDING_PAD_ROAD_MARGIN_M
 
     features = (road_features or {}).get("features") or []
@@ -2885,7 +3035,7 @@ def _built_roads_mask(road_features, shape, bbox, cell_size_m: float):
 
     west, south, east, north = bbox
     if east <= west or north <= south:
-        return None
+        return None, None
     height, width = shape
     sx = (width - 1) / (east - west)
     sz = (height - 1) / (north - south)
@@ -2911,13 +3061,59 @@ def _built_roads_mask(road_features, shape, bbox, cell_size_m: float):
                     pen.point(points, fill=1)
         return np.array(image, dtype=bool)
 
+    def stations(members) -> np.ndarray:
+        # Every way's line on the vertex grid, in metres (vertex i at
+        # i * cell_size_m), a point every half metre: the distance to the
+        # nearest is the distance to the line to within a centimetre.
+        out = []
+        for f in members:
+            geometry = f.get("geometry") or {}
+            parts = geometry.get("coordinates") or []
+            if geometry.get("type") == "LineString":
+                parts = [parts]
+            elif geometry.get("type") != "MultiLineString":
+                continue
+            for part in parts:
+                xy = np.array([((p[0] - west) * sx, (north - p[1]) * sz) for p in part],
+                              dtype=np.float64) * cell_size_m
+                if len(xy) == 1:
+                    out.append(xy)
+                for a, b in zip(xy[:-1], xy[1:]):
+                    n = max(1, int(math.ceil(float(np.hypot(*(b - a))) / 0.5)))
+                    out.append(a + (b - a) * np.linspace(0.0, 1.0, n + 1)[:, None])
+        return np.concatenate(out) if out else np.zeros((0, 2))
+
+    from scipy.spatial import cKDTree
+
     mask = np.zeros(shape, dtype=bool)
+    # Half precision: within a few cm out to 8 m, at 2 bytes a vertex.
+    gap = np.full(shape, np.inf, dtype=np.float16) if reach_m > 0.0 else None
     for radius, members in groups.items():
         line = draw(members)
         if not line.any():
             continue
-        mask |= ndimage.distance_transform_edt(~line) * cell_size_m <= radius
-    return mask if mask.any() else None
+        # PIL puts a line on the pixel its coordinate truncates to, up to a
+        # vertex west and north of the way (#722: a road's east edge was
+        # left to a pad, 0.87 m above it). The drawn line only finds the
+        # vertices near the way; each is kept by its true distance.
+        bound = radius + max(reach_m, 0.0)
+        near = ndimage.distance_transform_edt(~line) * cell_size_m <= bound + 2.0 * cell_size_m
+        rr, cc = np.nonzero(near)
+        del near, line
+        points = stations(members)
+        if not rr.size or not len(points):
+            continue
+        dist, _ = cKDTree(points).query(
+            np.column_stack([cc, rr]) * cell_size_m, distance_upper_bound=bound + 1e-6, workers=-1,
+        )
+        hit = np.isfinite(dist)
+        rr, cc, dist = rr[hit], cc[hit], dist[hit]
+        mask[rr[dist <= radius + 1e-6], cc[dist <= radius + 1e-6]] = True
+        if gap is not None:
+            np.minimum.at(gap, (rr, cc), np.maximum(dist - radius, 0.0).astype(np.float16))
+    if not mask.any():
+        return None, None
+    return mask, gap
 
 
 def _seat_buildings_step(
@@ -2954,12 +3150,15 @@ def _seat_buildings_step(
             # street). Not `road_mask`: that is the corridor the road step
             # smoothed, 10 m wide for every way down to a footpath, 30 % of a
             # town. Each way over its built width and half a metre more.
-            streets = None
+            streets = gap = None
             if road_mask is not None and road_mask.any():
                 pad_bbox = terrain_raster_bounds(metadata, transformer)
                 if pad_bbox:
-                    streets = _built_roads_mask(
+                    # #722: and how far each vertex near one is from it, for
+                    # the pads' withdrawal and bank.
+                    streets, gap = _built_roads_reach(
                         road_features, elevation.shape, pad_bbox, cell_size_m,
+                        reach_m=_PAD_ROAD_REACH_CELLS * cell_size_m,
                     )
             # And the bed a street was just given (#317), which reaches as
             # far as the street that will be built: a pad cut into it would
@@ -2972,6 +3171,7 @@ def _seat_buildings_step(
             seated, pad_stats = seat_buildings(
                 elevation, trial, transformer, cell_size_m,
                 protect_mask=banks, road_mask=streets, baseline=before_bed,
+                road_distance=gap,
             )
         except Exception:  # noqa: BLE001 - a failed step must not fail the job
             logger.warning("Levelling the ground under buildings failed", exc_info=True)
@@ -3505,6 +3705,13 @@ def generate_heightmap(
         sea_bed_mask, sloping_area_mask, stream_gap, job, dam_features=dam_features,
     )
 
+    # 5''+. #726: a building whose prefab's box stands on a built road gives
+    # way to it, before the road bed (which keeps off a building's ground)
+    # and the pads (which keep off the road).
+    on_road_stats = _skip_buildings_on_roads_step(
+        building_features, road_features if bed_roads else None, transformer, metadata, job,
+    )
+
     # 5'+. #646: the shore of every lake and flat river area holds its
     # water: a bank where the ground at the ring lies below the level (an
     # outlet over a fall, a channel cut through the shore). After the dams,
@@ -3585,6 +3792,20 @@ def generate_heightmap(
         )
         path_fords = field_out.get("fords") or []
         del open_mask
+        if path_fords and rim_result is not None and transformer is not None:
+            # #692: a ford's ramps never cut a lake's raised bank under the
+            # water's level.
+            try:
+                from services.lake_rims import hold_rim_under_fords
+
+                held = hold_rim_under_fords(
+                    rim_result, elevation, before_bed, path_fords,
+                    transformer.terrain_size_m,
+                )
+                if held["cells"]:
+                    rim_result["stats"]["ford_rim_cells_held"] = held["cells"]
+            except Exception:  # noqa: BLE001 - the ford is left as it was cut
+                logger.warning("The banks under the fords could not be held", exc_info=True)
         field_ditch_mask = field_out.get("mask")
         if field_plan is not None and bed_stats is not None:
             field_ditch_lines, field_ditch_crossings = _field_ditch_results(
@@ -3801,6 +4022,9 @@ def generate_heightmap(
         # #622: the counts of the buildings skipped for standing in water;
         # None when the test did not run.
         "_buildings_in_water": in_water_stats,
+        # #726: the counts of the buildings skipped for standing on a built
+        # road; None when the test did not run.
+        "_buildings_on_roads": on_road_stats,
         # #569: the level of each river area carved flat (NaN elsewhere), for
         # its Lake Generator; None when there is none.
         "_river_area_level": flat_area_level,
