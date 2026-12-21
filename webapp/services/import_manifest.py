@@ -98,6 +98,32 @@ def _coverage_percent(coverage_per_surface: dict, surface: str) -> Optional[floa
         return None
 
 
+def _forests_wst(map_name: str, forest_trees: dict) -> dict:
+    """``forests.wst`` (#740): how the importer builds the trees into
+    ``Worlds/<map>.wst``.
+
+    On a build copy of the project whose layers folder holds only
+    ``build_layers``, it runs Workbench ``-builddata PC <tmp> -metaFiles``
+    (no ``-exitAfterInit``), checks that the log's ``streamable <bytes>
+    <N>`` shows N == ``expected_streamable``, copies the ``.wst`` next to
+    ``Worlds/<map>.ent`` and puts ``replacement`` in place of
+    ``replace_layer``. ``build`` is false when no tree reached the layer.
+    """
+    wst = forest_trees.get("wst") or {}
+    build = bool(wst.get("build"))
+    layers = f"Worlds/{map_name}_Layers"
+    return {
+        "build": build,
+        "build_layers": ["default.layer", "vegetation.layer"],
+        "expected_streamable": int(wst.get("expected_streamable") or 0),
+        "wst_file": f"Worlds/{map_name}.wst",
+        "replace_layer": f"{layers}/vegetation.layer",
+        "replacement": wst.get("replacement") if build else None,
+        "streaming_block": wst.get("streaming_block"),
+        "world_bounds": wst.get("world_bounds"),
+    }
+
+
 def build_import_manifest(
     map_name: str,
     metadata: dict,
@@ -381,6 +407,7 @@ def build_import_manifest(
         "orchards": orchards,
         "edge_shrub_count": edge_shrubs,
         "edge_length_m": forest_trees.get("edge_length_m", 0.0),
+        "wst": _forests_wst(map_name, forest_trees),
     }
 
     # --- Workshop addons the project needs (#309) --------------------------

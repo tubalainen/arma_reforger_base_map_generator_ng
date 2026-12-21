@@ -2530,6 +2530,8 @@ with one of Bohemia's `PG_PowerLine_*` generators
 They are written under each generator in the form Workbench saves a built
 forest. There is nothing to build.{thinned}
 
+{self._tree_storage_text()}
+
 How they were placed:
 
 - **Species and density** follow what each generator planted when it was
@@ -2571,6 +2573,43 @@ A forest generator does not need to be rebuilt. What a rebuild in the
 editor does to trees that are already in the layer has not been measured:
 a scripted rebuild of three planted forests left their tree counts
 unchanged, and whether they were the same trees was not checked."""
+
+    def _treeless_file_row(self) -> str:
+        if not self.tree_count:
+            return ""
+        return (
+            "| `Reference/vegetation_without_trees.layer` | The vegetation layer"
+            " without its trees, for the Map Importer once the trees are in"
+            f" `Worlds/{self.map_name}.wst`. No world loads it |\n"
+        )
+
+    def _tree_storage_text(self) -> str:
+        """How the trees are loaded (#740): text for a manual import, a
+        ``.wst`` streaming file after the Map Importer."""
+        n = self.tree_count
+        # Measured on Workbench 1.9.0.42 (docs/plans/TREE_STORAGE_740.md):
+        # 0.86 KiB and about 15 microseconds per entity to open as text.
+        gib = n * 0.86 / 2**20
+        text = (
+            "**The Map Importer moves these trees into a streaming file**,\n"
+            f"`Worlds/{self.map_name}.wst`, the way the base game stores Everon's\n"
+            "vegetation: it builds the file with Workbench, checks the count\n"
+            "against `import_manifest.json` (`forests.wst`) and puts\n"
+            "`Reference/vegetation_without_trees.layer` in place of\n"
+            "`vegetation.layer`. The World Editor then draws the trees without\n"
+            "loading them as entities, so the world opens as fast as one\n"
+            "without trees. A dedicated server still loads every tree, about\n"
+            "0.6 KiB each."
+        )
+        if n >= 1_000_000:
+            minutes = max(1, round(n * 15e-6 / 60))
+            text += (
+                "\n\n**A manual import keeps them as text.** Following this guide\n"
+                f"without the Map Importer, the World Editor loads all {self._tree_count_text()}\n"
+                f"as entities: expect about {gib:.1f} GiB more memory and at least\n"
+                f"{minutes} minute(s) more each time the world opens."
+            )
+        return text
 
     def _forest_no_trees_section(self) -> str:
         why = ""
@@ -3322,7 +3361,7 @@ about 12 s. The number of insects did not change, only which kind appears where.
 | `Worlds/{self.map_name}_Layers/gamemode.layer` | Empty on purpose: the game mode is in the scenario |
 | `Worlds/{self.map_name}_Layers/roads.layer` | Pre-generated road entities |
 | `Worlds/{self.map_name}_Layers/vegetation.layer` | {self._vegetation_file_note()} |
-| `Worlds/{self.map_name}_Layers/water.layer` | Placeholder for water entities |
+{self._treeless_file_row()}| `Worlds/{self.map_name}_Layers/water.layer` | Placeholder for water entities |
 | `Worlds/{self.map_name}_Layers/buildings.layer` | OSM-detected building entities |
 | `Worlds/{self.map_name}_Layers/props.layer` | Road signs (Swedish maps with the SFP Objects pack), hay bales, and the graves, sheds, vegetables and play equipment of cemeteries, allotments and playgrounds |
 | `Worlds/{SCENARIO_WORLD_PREFIX}{self.map_name}.ent` | Game Master scenario: a sub-scene of the base world |
