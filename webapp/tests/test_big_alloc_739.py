@@ -461,3 +461,32 @@ def test_value_noise_in_strips_is_the_same_noise():
         gv._NOISE_STRIP_ROWS = saved
     assert strips.dtype == whole.dtype
     assert np.array_equal(strips, whole)
+
+
+def test_track_end_near_another_road_is_the_old_scan():
+    """#739: the index answers as the scan over every road did."""
+    import shapely
+    from shapely.geometry import LineString, Point
+
+    from config.forest_furniture import TIMBER_STACK_DEAD_END_GAP_M as GAP
+    from services.forest_furniture import _end_meets_another
+
+    rng = np.random.default_rng(11)
+    roads = [LineString(rng.uniform(0, 600, (4, 2))) for _ in range(60)]
+    tree = shapely.STRtree(roads)
+    seen = set()
+    for line in roads[:30]:
+        for x, z in (line.coords[0], line.coords[-1]):
+            for dx, dz in ((0, 0), (GAP * 0.5, 0), (GAP * 0.99, 0), (0, GAP * 1.5)):
+                px, pz = x + dx, z + dz
+                old = 0
+                for g in roads:
+                    if g.equals(line):
+                        continue
+                    if g.distance(Point(px, pz)) <= GAP:
+                        old = 1
+                        break
+                got = _end_meets_another(tree, roads, line, px, pz)
+                assert got == old
+                seen.add(old)
+    assert seen == {0, 1}

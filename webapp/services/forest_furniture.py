@@ -105,7 +105,20 @@ _TAKEN_BATCH = 128      # placements between rebuilds of the taken-footprint ind
 _FOREST_TYPES = frozenset({"coniferous", "deciduous", "mixed"})
 
 
+def _end_meets_another(tree, parts, line, x: float, z: float) -> int:
+    """1 when a road other than ``line`` comes within
+    TIMBER_STACK_DEAD_END_GAP_M of the end (x, z), else 0 (#739: from the
+    index ``tree`` over ``parts``)."""
+    from shapely.geometry import Point
+
+    if tree is None:
+        return 0
+    hits = tree.query(Point(x, z), predicate="dwithin", distance=TIMBER_STACK_DEAD_END_GAP_M)
+    return int(any(not parts[i].equals(line) for i in hits))
+
+
 @dataclass(frozen=True)
+
 class Road:
     """A written road: centre line in terrain metres, half its built width,
     its highway type and surface."""
@@ -690,6 +703,10 @@ class _Planner:
         from shapely.geometry import Point
 
         others = self.roads_all
+        # #739: the roads near an end from an index; testing every road on
+        # the map at every track end was tracks x roads.
+        other_parts = list(getattr(others, "geoms", [others])) if others is not None else []
+        other_tree = shapely.STRtree(other_parts) if other_parts else None
         dead, joints = [], []
         for line, half in self.tracks:
             coords = np.asarray(line.coords)
@@ -712,14 +729,7 @@ class _Planner:
                     continue
                 t /= nt
                 # Other roads near this end (its own line excluded).
-                near = 0
-                if others is not None:
-                    for g in getattr(others, "geoms", [others]):
-                        if g.equals(line):
-                            continue
-                        if g.distance(Point(x, z)) <= TIMBER_STACK_DEAD_END_GAP_M:
-                            near += 1
-                            break
+                near = _end_meets_another(other_tree, other_parts, line, x, z)
                 (joints if near else dead).append(("dead_end" if not near else "junction",
                                                    float(p[0]), float(p[1]), float(t[0]),
                                                    float(t[1]), float(half)))
