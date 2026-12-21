@@ -135,8 +135,11 @@ def yard_sites(buildings: Sequence[dict], transformer, roads: Sequence = ()) -> 
 
     lines = [line for line, _ in roads if line is not None and not line.is_empty]
     tree = shapely.STRtree(lines) if lines else None
-    boxes = shapely.union_all([s.box for s in sites]) if sites else None
-    taken = None
+    # #739: a ring is cut by the boxes and the earlier rings it meets, not
+    # by the union of every one on the map: that was quadratic.
+    box_list = [s.box for s in sites]
+    box_tree = shapely.STRtree(box_list) if box_list else None
+    rings = []
     for site in sites:
         centre = site.box.centroid
         if tree is not None:
@@ -152,10 +155,15 @@ def yard_sites(buildings: Sequence[dict], transformer, roads: Sequence = ()) -> 
             site.box.buffer(site.inner, join_style="mitre"))
         # No planting on another farm building or works (their own
         # clearance comes from the generator's clear ground).
-        ring = ring.difference(boxes)
+        hits = box_tree.query(ring, predicate="intersects")
+        ring = ring.difference(shapely.union_all([box_list[i] for i in sorted(hits)]))
         site.gross = ring
-        site.zone = ring if taken is None else ring.difference(taken)
-        taken = ring if taken is None else taken.union(ring)
+        rings.append(ring)
+    from services.gardens import _less_earlier
+
+    ring_tree = shapely.STRtree(rings) if rings else None
+    for n, site in enumerate(sites):
+        site.zone = _less_earlier(rings[n], n, rings, ring_tree)
     return sites
 
 

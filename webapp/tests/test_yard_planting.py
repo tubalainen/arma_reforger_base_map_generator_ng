@@ -344,3 +344,24 @@ class TestOnAMap:
         assert gen.yard_planting_counts == {}
         veg = tmp_path / "p" / "Worlds"
         assert not any("Planting round farm" in p.read_text(encoding="utf-8") for p in veg.rglob("*.layer"))
+
+
+def test_rings_match_the_whole_map_unions():
+    """#739: each ring is cut by the boxes and earlier rings it meets; it
+    keeps what the unions of every box and every earlier ring left it."""
+    at = [(1.10 + 0.0003 * i, 1.15 + 0.0003 * j) for i in range(5) for j in range(3)]
+    farm = _buildings(["barn"] * len(at), at=at)
+    ss = yard_sites(farm, T._Transformer(), [])
+    assert len(ss) == len(at)
+    boxes = shapely.union_all([s.box for s in ss])
+    taken = None
+    cut = 0
+    for s in ss:
+        ring = s.box.buffer(s.outer, quad_segs=4).difference(
+            s.box.buffer(s.inner, join_style="mitre")).difference(boxes)
+        zone = ring if taken is None else ring.difference(taken)
+        cut += zone.area < ring.area - 1e-6
+        assert ring.symmetric_difference(s.gross).area < 1e-6
+        assert zone.symmetric_difference(s.zone).area < 1e-6
+        taken = ring if taken is None else taken.union(ring)
+    assert cut >= 5
