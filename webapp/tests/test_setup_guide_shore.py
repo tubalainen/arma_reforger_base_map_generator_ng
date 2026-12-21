@@ -26,6 +26,9 @@ def test_shore_step_only_on_a_map_with_sea(coastal: bool, tmp_path: Path) -> Non
             "File > Save World",
             "Terrains/Common/Water/Ocean/ocean.emat",
             "Terrains/Common/Water/Ocean/Simulation/oceanSimIsland.emat",
+            "The shore simulation is required",
+            'ShoreSimulation "{FF44213235FE9E4C}',
+            "importer (v0.11.0 or later)",
         ):
             assert needed in section, needed
 

@@ -2997,22 +2997,34 @@ the plot it leads to."""
 #### Sea and shore (this map has sea)
 
 The package sets no ocean or shore material and has no shore map, so the
-sea shows **no waves against the shore** until you do these steps once,
-after the terrain is imported and the world saved:
+sea shows **no waves against the shore** until the shore map is built.
+**The map importer (v0.11.0 or later) does all of this for you** on a map with
+sea. Without it, do these steps once, after the terrain is imported and the
+world saved:
 
 1. Select `GenericWorldEntity world` and open its **Environment** section.
-2. Set **Shore simulation** to
-   `ArmaReforger/Terrains/Common/Water/Ocean/Simulation/ShoreSim_base.emat`.
-   Bohemia's own worlds (Arland, Eden) also set the ocean slots:
-   **Ocean material** `Terrains/Common/Water/Ocean/ocean.emat` and
-   **Ocean simulation** `Terrains/Common/Water/Ocean/Simulation/oceanSimIsland.emat`.
-3. In the **Terrain Tool**, click **Build Shore map**.
-4. **File > Save World**. Bohemia's worlds keep the result beside the world
-   file, as `<world>.smd` and `<world>_SMD.conf`.
+2. Set all three water slots:
+   - **Ocean material**: `Terrains/Common/Water/Ocean/ocean.emat`
+   - **Ocean simulation**: `Terrains/Common/Water/Ocean/Simulation/oceanSimIsland.emat`
+   - **Shore simulation**: `Terrains/Common/Water/Ocean/Simulation/ShoreSim_base.emat`
 
-> These labels are the ones reported in issue #721; check them against your
-> Workbench. Rebuild the shore map after you change the terrain along the
-> coast.
+   The shore simulation is required. Without it *Build Shore map* builds
+   nothing, and says so only in the log ("there is no shore simulation in
+   the world").
+3. In the **Terrain Tool**, click **Build Shore map**.
+4. **File > Save World**. The save writes `<world>.smd` and
+   `<world>_SMD.conf` beside the world file, and a `.Shore` folder.
+
+Saved, the world block in `default.layer` reads:
+
+```
+ OceanMaterial "{5BD82BC098CB7A2C}Terrains/Common/Water/Ocean/ocean.emat"
+ OceanSimulation "{824449EC2DE478DD}Terrains/Common/Water/Ocean/Simulation/oceanSimIsland.emat"
+ ShoreSimulation "{FF44213235FE9E4C}Terrains/Common/Water/Ocean/Simulation/ShoreSim_base.emat"
+```
+
+> The field labels are the ones reported in issue #721. Rebuild the shore map
+> after you change the terrain along the coast.
 """
 
     def _phase_testing(self) -> str:
