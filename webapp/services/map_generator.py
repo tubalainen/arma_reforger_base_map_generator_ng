@@ -3950,6 +3950,8 @@ async def _run_pipeline(job: MapGenerationJob):
             enfusion_gen.generate_all, output_dir, job=job
         )
 
+        # #658: the scenario's preview picture (import_manifest.json).
+        metadata["mission_preview"] = enfusion_gen.preview
         # #308: what was planted, from the count written to the layer.
         note_forest_trees(job, metadata, enfusion_gen.tree_summary())
         # #422: the stones scattered by land class.
