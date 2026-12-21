@@ -144,6 +144,6 @@ def test_the_pipeline_reserves_before_the_elevation_download():
     from services import map_generator
 
     src = inspect.getsource(map_generator._run_pipeline)
-    reserve = src.index("get_budget().reserve(target_size_x, target_size_z")
+    reserve = src.index("get_budget().reserve(\n                target_size_x, target_size_z")
     assert src.index("Terrain grid size") < reserve < src.index("step_fetch_elevation(")
     assert "await memory_hold.aclose()" in src[src.rindex("finally:"):]

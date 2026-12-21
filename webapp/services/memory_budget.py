@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
@@ -34,6 +35,14 @@ logger = logging.getLogger(__name__)
 # (#687; 490 before), and the earlier steps hold ~50 per pixel when it starts.
 # Kept well above that sum, so a job is not admitted on an estimate it overruns.
 BYTES_PER_PIXEL = 250
+# #739: a job whose large arrays live in files (services.big_alloc) holds only
+# what stays in anonymous memory: arrays under the file threshold, the
+# features and their geometries, Python objects. Its file pages are page cache
+# the kernel reclaims under the limit, so they are not reserved.
+IN_FILES_BYTES_PER_PIXEL = 24
+# ...but they need the disk: about what the arrays would have taken in
+# memory at their peak.
+IN_FILES_DISK_BYTES_PER_PIXEL = 250
 # The server's own footprint plus a job's fixed overhead (imports, OSM data,
 # GDAL caches) that does not scale with the terrain.
 BASE_BYTES = 1024 ** 3
@@ -53,9 +62,40 @@ class MapTooLargeForMemory(Exception):
     """The job's estimated peak memory exceeds what the server may use."""
 
 
-def estimate_peak_bytes(width_px: int, height_px: int) -> int:
+class NotEnoughDisk(MapTooLargeForMemory):
+    """A job that keeps its rasters in files would fill the disk."""
+
+
+def estimate_peak_bytes(width_px: int, height_px: int, in_files: bool = False) -> int:
     """Estimated peak memory of one job on a terrain of this many pixels."""
-    return BASE_BYTES + BYTES_PER_PIXEL * int(width_px) * int(height_px)
+    per_px = IN_FILES_BYTES_PER_PIXEL if in_files else BYTES_PER_PIXEL
+    return BASE_BYTES + per_px * int(width_px) * int(height_px)
+
+
+def estimate_disk_bytes(width_px: int, height_px: int) -> int:
+    """Disk a job that keeps its rasters in files needs at its peak (#739)."""
+    return IN_FILES_DISK_BYTES_PER_PIXEL * int(width_px) * int(height_px)
+
+
+def check_disk(width_px: int, height_px: int, directory) -> int:
+    """Raise NotEnoughDisk when the spill directory's disk is too small."""
+    need = estimate_disk_bytes(width_px, height_px)
+    probe = Path(directory)
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    try:
+        free = shutil.disk_usage(probe).free
+    except OSError:
+        return need
+    if free < need:
+        raise NotEnoughDisk(
+            f"This map is too large for this server's free disk space: a "
+            f"{width_px}x{height_px} px terrain keeps its rasters in files while "
+            f"it is generated and needs about {_gb(need)} free, and the disk under "
+            f"{probe} has {_gb(free)}. Draw a smaller area or free disk space "
+            f"on the generator's output volume."
+        )
+    return need
 
 
 def _read_cgroup_limit(files=_CGROUP_FILES) -> Optional[int]:
@@ -101,16 +141,17 @@ class MemoryBudget:
         self.holders = 0
         self._changed = asyncio.Condition()
 
-    def max_pixels(self) -> Optional[int]:
+    def max_pixels(self, in_files: bool = False) -> Optional[int]:
         if self.usable is None:
             return None
-        return max(0, (self.usable - BASE_BYTES) // BYTES_PER_PIXEL)
+        per_px = IN_FILES_BYTES_PER_PIXEL if in_files else BYTES_PER_PIXEL
+        return max(0, (self.usable - BASE_BYTES) // per_px)
 
-    def check_fits(self, width_px: int, height_px: int) -> int:
+    def check_fits(self, width_px: int, height_px: int, in_files: bool = False) -> int:
         """Return the estimate, or raise if this job can never be admitted."""
-        need = estimate_peak_bytes(width_px, height_px)
+        need = estimate_peak_bytes(width_px, height_px, in_files)
         if self.usable is not None and need > self.usable:
-            side = int(self.max_pixels() ** 0.5)
+            side = int(self.max_pixels(in_files) ** 0.5)
             raise MapTooLargeForMemory(
                 f"This map is too large for this server's memory: a "
                 f"{width_px}x{height_px} px terrain needs about {_gb(need)}, and the "
@@ -123,9 +164,21 @@ class MemoryBudget:
         return need
 
     @asynccontextmanager
-    async def reserve(self, width_px: int, height_px: int, job=None, poll_s: float = 2.0):
-        """Hold a reservation for the body; wait while it does not fit yet."""
-        need = self.check_fits(width_px, height_px)
+    async def reserve(self, width_px: int, height_px: int, job=None, poll_s: float = 2.0,
+                      in_files: bool = False, spill_dir=None):
+        """Hold a reservation for the body; wait while it does not fit yet.
+
+        ``in_files`` (#739): the job keeps its large arrays in files under
+        ``spill_dir``; it reserves far less memory, and needs the disk.
+        """
+        need = self.check_fits(width_px, height_px, in_files)
+        if in_files and spill_dir is not None:
+            disk = check_disk(width_px, height_px, spill_dir)
+            if job is not None:
+                job.add_log(
+                    f"Memory reserved: about {_gb(need)}; rasters on disk need "
+                    f"up to about {_gb(disk)}"
+                )
         if self.usable is None:
             yield need
             return
@@ -175,6 +228,13 @@ def get_budget() -> MemoryBudget:
     if _budget is None:
         limit = memory_limit_bytes()
         _budget = MemoryBudget(limit)
+        from services import big_alloc
+        logger.info(
+            "Large maps keep their rasters in files: "
+            + ("yes" if big_alloc.available() else "no (native module not built)")
+            + ("" if big_alloc.thread_inheritance_on() else
+               "; PYTHON_THREAD_INHERIT_CONTEXT is off, worker threads keep theirs in memory")
+        )
         if limit is None:
             logger.info("Memory admission: no container limit found, off")
         else:

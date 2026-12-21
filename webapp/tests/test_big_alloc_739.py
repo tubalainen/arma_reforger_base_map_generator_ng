@@ -1,0 +1,284 @@
+"""#739: a 32x32 km map (16385x16385 px) must fit a 16 GB container.
+
+Large maps keep their rasters in files through a NumPy memory handler
+(``native/_bigalloc.c``, ``services/big_alloc.py``); the admission gate
+reserves the small anonymous part and checks the disk; the time limit grows
+with the map; Pillow may open a full-size raster; each step records its peak.
+
+The handler itself is tested where it is built (the image, Linux); elsewhere
+those tests skip.
+"""
+
+import asyncio
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from services import big_alloc, memory_budget, memory_probe
+from services.memory_budget import MemoryBudget, MapTooLargeForMemory, NotEnoughDisk
+
+GB = 1024 ** 3
+MAX_PX = 16385  # a 16384-face terrain's heightmap side
+
+needs_module = pytest.mark.skipif(
+    not big_alloc.available(), reason="_bigalloc is built only in the image (Linux)"
+)
+
+
+# ---------------------------------------------------------------- admission
+
+def test_a_max_map_is_admitted_at_16_gb_when_its_rasters_are_in_files():
+    budget = MemoryBudget(16 * GB)
+    need = budget.check_fits(MAX_PX, MAX_PX, in_files=True)
+    assert need <= budget.usable
+
+
+def test_a_max_map_in_memory_is_still_refused_at_16_gb():
+    with pytest.raises(MapTooLargeForMemory):
+        MemoryBudget(16 * GB).check_fits(MAX_PX, MAX_PX)
+
+
+def test_the_disk_check_refuses_a_map_the_disk_cannot_hold(monkeypatch, tmp_path):
+    monkeypatch.setattr(memory_budget.shutil, "disk_usage",
+                        lambda p: SimpleNamespace(total=0, used=0, free=10 * GB))
+    with pytest.raises(NotEnoughDisk) as err:
+        memory_budget.check_disk(MAX_PX, MAX_PX, tmp_path / "not-yet" / ".bigalloc")
+    text = str(err.value)
+    assert "16385x16385" in text and "free disk" in text and "10.0 GB" in text
+
+
+def test_the_disk_check_passes_with_room(monkeypatch, tmp_path):
+    monkeypatch.setattr(memory_budget.shutil, "disk_usage",
+                        lambda p: SimpleNamespace(total=0, used=0, free=500 * GB))
+    need = memory_budget.check_disk(MAX_PX, MAX_PX, tmp_path)
+    assert need == memory_budget.estimate_disk_bytes(MAX_PX, MAX_PX)
+
+
+def test_reserve_in_files_reserves_the_small_estimate(monkeypatch, tmp_path):
+    monkeypatch.setattr(memory_budget.shutil, "disk_usage",
+                        lambda p: SimpleNamespace(total=0, used=0, free=500 * GB))
+    budget = MemoryBudget(16 * GB)
+
+    async def run():
+        async with budget.reserve(MAX_PX, MAX_PX, in_files=True, spill_dir=tmp_path) as need:
+            assert budget.reserved == need
+            assert need == memory_budget.estimate_peak_bytes(MAX_PX, MAX_PX, in_files=True)
+        assert budget.reserved == 0
+
+    asyncio.run(run())
+
+
+# ---------------------------------------------------------------- timeout
+
+def test_the_time_limit_grows_with_the_map(monkeypatch):
+    from services import map_generator as mg
+    monkeypatch.setattr(mg, "JOB_TIMEOUT_MINUTES", 60)
+    assert mg.job_timeout_minutes(2049 * 2049) == 60
+    assert mg.job_timeout_minutes(mg.TIMEOUT_BASE_PIXELS) == 60
+    assert mg.job_timeout_minutes(MAX_PX * MAX_PX) == pytest.approx(60 * MAX_PX ** 2 / 4096 ** 2)
+
+
+def test_lengthen_timeout_moves_the_running_deadline(monkeypatch):
+    from services import map_generator as mg
+    monkeypatch.setattr(mg, "JOB_TIMEOUT_MINUTES", 60)
+    job = mg.MapGenerationJob.__new__(mg.MapGenerationJob)
+    job.timeout_minutes = 60
+    job.logs = []
+    job.add_log = lambda msg, level="info": job.logs.append(msg)
+
+    async def run():
+        async with asyncio.timeout(3600) as deadline:
+            job._deadline = deadline
+            before = deadline.when()
+            mg._lengthen_timeout(job, 8192 * 8192)
+            return deadline.when() - before
+
+    moved = asyncio.run(run())
+    assert moved == pytest.approx(3 * 3600)
+    assert job.timeout_minutes == 240
+    assert job.logs and "4.0 h" in job.logs[0]
+
+
+def test_lengthen_timeout_leaves_a_small_map_alone(monkeypatch):
+    from services import map_generator as mg
+    monkeypatch.setattr(mg, "JOB_TIMEOUT_MINUTES", 60)
+    job = SimpleNamespace(timeout_minutes=60, _deadline=None, add_log=lambda *a, **k: None)
+    mg._lengthen_timeout(job, 2049 * 2049)
+    assert job.timeout_minutes == 60
+
+
+# ---------------------------------------------------------------- Pillow
+
+def test_pillow_opens_a_full_size_raster_of_the_largest_terrain():
+    import services  # noqa: F401 - sets the limit on import
+    from PIL import Image
+    assert Image.MAX_IMAGE_PIXELS >= MAX_PX * MAX_PX
+
+
+# ---------------------------------------------------------------- when on
+
+def test_wanted_follows_the_mode_and_the_size(monkeypatch):
+    monkeypatch.setattr(big_alloc, "available", lambda: True)
+    monkeypatch.delenv("SPILL_TO_DISK", raising=False)
+    assert not big_alloc.wanted(2049 * 2049)
+    assert big_alloc.wanted(big_alloc.MIN_PIXELS)
+    monkeypatch.setenv("SPILL_TO_DISK", "0")
+    assert not big_alloc.wanted(MAX_PX * MAX_PX)
+    monkeypatch.setenv("SPILL_TO_DISK", "1")
+    assert big_alloc.wanted(10)
+
+
+def test_without_the_module_nothing_changes(monkeypatch, tmp_path):
+    monkeypatch.setattr(big_alloc, "_bigalloc", None)
+    assert not big_alloc.available()
+    assert not big_alloc.wanted(MAX_PX * MAX_PX)
+    with big_alloc.arrays_in_files(tmp_path, MAX_PX * MAX_PX) as on:
+        assert on is False
+    assert not (tmp_path / big_alloc.SPILL_DIRNAME).exists()
+
+
+# ---------------------------------------------------------------- the handler
+
+def _files():
+    return big_alloc.stats()["total_count"]
+
+
+@needs_module
+def test_large_arrays_go_to_files_and_keep_their_values(tmp_path):
+    with big_alloc.arrays_in_files(tmp_path, MAX_PX * MAX_PX) as on:
+        assert on
+        before = _files()
+        a = np.arange(8 * 1024 * 1024, dtype=np.float32)          # 32 MB
+        z = np.zeros((4096, 2048), dtype=np.float32)               # calloc
+        small = np.ones(1000)
+        assert _files() == before + 2
+        assert float(a[-1]) == 8 * 1024 * 1024 - 1
+        assert not z.any()
+        b = a * 2                                                   # a temporary
+        assert _files() == before + 3 and float(b[10]) == 20.0
+        live = big_alloc.stats()["live_count"]
+        del b
+        assert big_alloc.stats()["live_count"] == live - 1
+        assert small.sum() == 1000
+    # Arrays made in the context outlive it.
+    assert float(a[5]) == 5.0
+
+
+@needs_module
+def test_scipy_outputs_go_to_files(tmp_path):
+    from scipy import ndimage
+    src = np.random.default_rng(1).random((2048, 2048)).astype(np.float32)
+    expected = ndimage.gaussian_filter(src, 2)
+    with big_alloc.arrays_in_files(tmp_path, MAX_PX * MAX_PX):
+        before = _files()
+        got = ndimage.gaussian_filter(src, 2)
+        assert _files() > before
+    np.testing.assert_array_equal(got, expected)
+
+
+@needs_module
+def test_resize_moves_a_buffer_into_and_out_of_a_file(tmp_path):
+    with big_alloc.arrays_in_files(tmp_path, MAX_PX * MAX_PX):
+        a = np.arange(1000, dtype=np.float64)
+        a.resize(4 * 1024 * 1024, refcheck=False)                  # into a file
+        assert float(a[999]) == 999.0 and float(a[-1]) == 0.0
+        a.resize(10, refcheck=False)                                # back out
+        assert a.tolist() == list(range(10))
+
+
+@needs_module
+def test_the_handler_acts_only_inside_the_context(tmp_path):
+    with big_alloc.arrays_in_files(tmp_path, MAX_PX * MAX_PX):
+        pass
+    before = _files()
+    np.empty(8 * 1024 * 1024, dtype=np.float32)
+    assert _files() == before
+    assert not (tmp_path / big_alloc.SPILL_DIRNAME).exists()
+
+
+@needs_module
+def test_a_small_map_keeps_its_arrays_in_memory(tmp_path, monkeypatch):
+    monkeypatch.delenv("SPILL_TO_DISK", raising=False)
+    with big_alloc.arrays_in_files(tmp_path, 2049 * 2049) as on:
+        assert on is False
+        before = _files()
+        np.empty(8 * 1024 * 1024, dtype=np.float32)
+        assert _files() == before
+
+
+@needs_module
+def test_to_thread_and_inheriting_threads_use_the_handler(tmp_path):
+    def make():
+        before = _files()
+        x = np.ones(8 * 1024 * 1024, dtype=np.float32)
+        return _files() - before, float(x.sum())
+
+    async def run():
+        with big_alloc.arrays_in_files(tmp_path, MAX_PX * MAX_PX):
+            return await asyncio.to_thread(make)
+
+    made, total = asyncio.run(run())
+    assert made == 1 and total == 8 * 1024 * 1024
+
+    if big_alloc.thread_inheritance_on():
+        out = []
+        with big_alloc.arrays_in_files(tmp_path, MAX_PX * MAX_PX):
+            t = threading.Thread(target=lambda: out.append(make()))
+            t.start()
+            t.join()
+        assert out[0][0] == 1
+
+
+@needs_module
+def test_a_failed_file_is_a_memory_error_not_a_crash(tmp_path):
+    import _bigalloc
+    with big_alloc.arrays_in_files(tmp_path, MAX_PX * MAX_PX):
+        _bigalloc.configure("/proc")  # a directory no file can be made in
+        try:
+            with pytest.raises(MemoryError):
+                np.empty(8 * 1024 * 1024, dtype=np.float32)
+        finally:
+            _bigalloc.configure(str(tmp_path / big_alloc.SPILL_DIRNAME), big_alloc.THRESHOLD_BYTES)
+
+
+# ---------------------------------------------------------------- probe
+
+@pytest.mark.skipif(not memory_probe._probe.enabled, reason="no way to read memory here")
+def test_probe_channels_keep_their_own_peaks():
+    memory_probe.take_peak_bytes("a")
+    memory_probe.take_peak_bytes("b")
+    big = np.ones(64 * 1024 * 1024 // 8)
+    memory_probe.current_bytes()
+    peak_a = memory_probe.take_peak_bytes("a")
+    del big
+    peak_b = memory_probe.take_peak_bytes("b")
+    assert peak_a is not None and peak_b is not None
+    assert peak_b >= peak_a - 16 * 1024 * 1024  # "a" taking its peak did not reset "b"
+
+
+@pytest.mark.skipif(not memory_probe._probe.enabled, reason="no way to read memory here")
+def test_each_step_records_its_memory_peak():
+    from services.map_generator import MapGenerationJob
+    job = MapGenerationJob("x" * 22, [[0, 0]], {}, "session")
+    job.status = "running"
+    job.current_step = "one"
+    job.current_step = "two"
+    job.close_timing()
+    assert [s["step"] for s in job.step_timings] == ["one", "two"]
+    assert all(isinstance(s.get("peak_mb"), int) for s in job.step_timings)
+    assert job.memory_summary()
+
+
+def test_the_pipeline_turns_files_on_between_the_reservation_and_the_elevation():
+    import inspect
+    from services import map_generator
+    src = inspect.getsource(map_generator._run_pipeline)
+    wanted = src.index("big_alloc.wanted(terrain_px)")
+    reserve = src.index("get_budget().reserve(")
+    files = src.index("big_alloc.arrays_in_files(")
+    assert wanted < reserve < files < src.index("step_fetch_elevation(")
+    assert "in_files=in_files" in src[reserve:files]
+    assert src.index("_lengthen_timeout(job, terrain_px)") < files

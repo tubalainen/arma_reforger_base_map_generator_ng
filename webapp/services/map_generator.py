@@ -31,6 +31,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 
+from services import memory_probe
+
 logger = logging.getLogger(__name__)
 
 # Job ID length in bytes (16 bytes = 128 bits of entropy, URL-safe base64 encoded)
@@ -493,6 +495,11 @@ class MapGenerationJob:
         self._phase_name: Optional[str] = None
         self._phase_start = time.perf_counter()
         self.step_timings: list[dict] = []
+        # #739: the job's wall-clock limit (run_generation's asyncio.timeout,
+        # lengthened by _lengthen_timeout on a large map).
+        self.timeout_minutes = JOB_TIMEOUT_MINUTES
+        # #739: memory peaks between progress moves (see _trace_memory).
+        self.memory_trace: list[dict] = []
         self.steps_completed = []
         self.logs = []  # Activity log messages for frontend display
         self.errors = []
@@ -537,7 +544,20 @@ class MapGenerationJob:
         # from its await. A stop request runs on the event loop, so it cannot
         # land between the pipeline's last check and its "completed".
         self.raise_if_cancelled()
+        if value != self._progress:
+            self._trace_memory(value)
         self._progress = value
+
+    def _trace_memory(self, progress: int) -> None:
+        """#739: the memory peak between two progress moves, kept for diagnosis."""
+        peak = memory_probe.take_peak_bytes("trace")
+        if peak is None:
+            return
+        last = self.logs[-1]["message"][:80] if self.logs else ""
+        self.memory_trace.append({
+            "progress": self._progress, "to": progress,
+            "peak_mb": round(peak / 1024 ** 2), "after": last,
+        })
 
     @property
     def current_step(self) -> str:
@@ -550,10 +570,9 @@ class MapGenerationJob:
         now = time.perf_counter()
         if value != self._phase_name:
             if self._phase_name:
-                self.step_timings.append({
-                    "step": self._phase_name,
-                    "seconds": round(now - self._phase_start, 2),
-                })
+                self.step_timings.append(self._timing_entry(now - self._phase_start))
+            else:
+                memory_probe.take_peak_bytes()
             self._phase_name = value
             self._phase_start = now
         self._current_step = value
@@ -597,11 +616,28 @@ class MapGenerationJob:
     def close_timing(self) -> None:
         """Close the phase that is still open, so the last step is measured."""
         if self._phase_name:
-            self.step_timings.append({
-                "step": self._phase_name,
-                "seconds": round(time.perf_counter() - self._phase_start, 2),
-            })
+            self.step_timings.append(
+                self._timing_entry(time.perf_counter() - self._phase_start))
             self._phase_name = None
+
+    def _timing_entry(self, seconds: float) -> dict:
+        """One closed phase: its time and (#739) the process's memory peak in it."""
+        entry = {"step": self._phase_name, "seconds": round(seconds, 2)}
+        peak = memory_probe.take_peak_bytes()
+        if peak is not None:
+            entry["peak_mb"] = round(peak / 1024 ** 2)
+        return entry
+
+    def memory_summary(self, top: int = 4) -> str:
+        """`step: 3.2 GB` for the phases with the highest memory peak (#739)."""
+        ranked = sorted(
+            (s for s in self.step_timings if "peak_mb" in s),
+            key=lambda s: s["peak_mb"], reverse=True,
+        )[:top]
+        return ", ".join(
+            f"{s['step'].rstrip('.!').rstrip()} {s['peak_mb'] / 1024:.1f} GB"
+            for s in ranked
+        )
 
     def timing_summary(self, top: int = 5) -> str:
         """`step: 12.3 s` for the slowest phases, longest first."""
@@ -653,6 +689,7 @@ class MapGenerationJob:
             "current_step": self.current_step,
             "steps_completed": self.steps_completed,
             "step_timings": self.step_timings,
+            "memory_trace": self.memory_trace,
             "logs": self.logs,
             "errors": self.errors,
             "result": self.result,
@@ -3039,6 +3076,33 @@ def derive_terrain_grid(
 
 _TERMINAL_STATES = ("completed", "failed", "cancelled")
 
+# #739: JOB_TIMEOUT_MINUTES is the limit for a map up to this many terrain
+# pixels (8 km at 2 m); a larger one gets that limit times its size over this,
+# up to about 16x for a 32 km map. Its steps take longer in proportion, and
+# longer again with the rasters on disk.
+TIMEOUT_BASE_PIXELS = 4096 * 4096
+
+
+def job_timeout_minutes(terrain_px: int) -> float:
+    """The wall-clock limit of a job on a terrain of this many pixels."""
+    return JOB_TIMEOUT_MINUTES * max(1.0, terrain_px / TIMEOUT_BASE_PIXELS)
+
+
+def _lengthen_timeout(job: "MapGenerationJob", terrain_px: int) -> None:
+    """Move the running job's deadline out to its size's limit (#739)."""
+    minutes = job_timeout_minutes(terrain_px)
+    extra_s = (minutes - job.timeout_minutes) * 60
+    if extra_s <= 0:
+        return
+    deadline = getattr(job, "_deadline", None)
+    if deadline is not None and deadline.when() is not None:
+        deadline.reschedule(deadline.when() + extra_s)
+    job.timeout_minutes = minutes
+    job.add_log(
+        f"Large map: the time limit is {minutes / 60:.1f} h "
+        f"(JOB_TIMEOUT_MINUTES={JOB_TIMEOUT_MINUTES:g} scaled to its size)"
+    )
+
 
 async def run_generation(job: MapGenerationJob):
     """
@@ -3061,7 +3125,8 @@ async def run_generation(job: MapGenerationJob):
         # job runs, so a long queue does not use up a job's time.
         async with get_job_queue().slot(job):
             async with asyncio.timeout(timeout_s) as deadline:
-                # A memory wait inside the pipeline (#687) pushes this back.
+                # A memory wait inside the pipeline (#687) pushes this back,
+                # and #739 lengthens it once the terrain size is known.
                 job._deadline = deadline
                 job.raise_if_cancelled()  # stopped while still pending
                 await _run_pipeline(job)
@@ -3070,7 +3135,7 @@ async def run_generation(job: MapGenerationJob):
     except TimeoutError:
         if job.status not in _TERMINAL_STATES:
             msg = (
-                f"Generation timed out after {JOB_TIMEOUT_MINUTES:g} minutes "
+                f"Generation timed out after {job.timeout_minutes:g} minutes "
                 f"(stuck at: {job.current_step})"
             )
             logger.error(f"[{job.job_id}] {msg}")
@@ -3246,9 +3311,23 @@ async def _run_pipeline(job: MapGenerationJob):
         # here instead, and one that does not fit beside the others waits.
         # The reservation is released in the finally below.
         from services.memory_budget import get_budget
+        from services import big_alloc
+        from config import OUTPUT_DIR
 
+        # #739: a large map keeps its rasters in files on disk (page cache the
+        # kernel can write back), so a 32 km map fits a 16 GB limit. Decided
+        # before the reservation, which is far smaller for such a job.
+        terrain_px = target_size_x * target_size_z
+        in_files = big_alloc.wanted(terrain_px)
+        _lengthen_timeout(job, terrain_px)
         await memory_hold.enter_async_context(
-            get_budget().reserve(target_size_x, target_size_z, job=job)
+            get_budget().reserve(
+                target_size_x, target_size_z, job=job, in_files=in_files,
+                spill_dir=big_alloc.spill_directory(OUTPUT_DIR),
+            )
+        )
+        memory_hold.enter_context(
+            big_alloc.arrays_in_files(OUTPUT_DIR, terrain_px if in_files else 0, job=job)
         )
         job.current_step = f"Downloading elevation data ({primary_country})..."
 
@@ -4406,6 +4485,10 @@ async def _run_pipeline(job: MapGenerationJob):
             f"[{job.job_id}] Generation complete in {total:.1f}s. "
             f"Slowest steps: {job.timing_summary()}. Output: {output_dir}"
         )
+        memory = job.memory_summary()
+        if memory:
+            logger.info(f"[{job.job_id}] Memory peaks: {memory}")
+            job.add_log(f"Highest memory peaks: {memory}", "info")
         job.add_log(
             f"Finished in {total / 60:.1f} min — slowest steps: "
             f"{job.timing_summary()}",
