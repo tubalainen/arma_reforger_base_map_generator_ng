@@ -6226,7 +6226,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         # #357: every Rail Enfusion Redux object written (pieces, portals,
         # masts, wires); the dependency hangs on this, not on pieces alone.
         block["rer_objects"] = int(getattr(self, "rer_entity_count", 0) or 0)
-        for key in ("line_km", "by_piece", "tunnels", "double_track_pieces_dropped", "gaps",
+        for key in ("line_km", "by_piece", "tunnels", "tunnels_straight", "tunnels_curved",
+                    "double_track_pieces_dropped", "gaps",
                     "error_m", "pieces_off_terrain", "pieces_too_steep", "pieces_off_ground",
                     "base_vs_ground_p95_m", "base_vs_ground_max_m", "portals", "catenary", "sidings"):
             if key in summary:

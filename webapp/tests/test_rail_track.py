@@ -257,15 +257,68 @@ class TestChain:
             mid = rt._local_to_world(p, e["yaw"], 0.0, e["coords"], (0.0, 0.0, (p.start[2] + p.end[2]) / 2))
             assert not 905.0 < mid[0] < 955.0
 
-    def test_a_tunnel_has_no_track(self, transformer):
+    def test_the_track_runs_through_a_tunnel(self, transformer):
+        """#680: until then the track stopped a few metres into each portal."""
+        hill = _ground(lambda x, z: 40.0 + np.clip(60.0 - np.abs(x - 1000.0) * 0.6, 0.0, None))
+        west = _straight(transformer, x0=100.0, x1=900.0)
+        tunnel = _straight(transformer, x0=900.0, x1=1100.0, tunnel="yes")
+        east = _straight(transformer, x0=1100.0, x1=1900.0)
+        out = _plan(transformer, west, tunnel, east, ground=hill)
+        assert out["summary"]["tunnels"] == 1 and "tunnel" not in out["summary"]["gaps"]
+        inside = [e for e in out["entities"] if 905.0 < e["coords"][0] < 1095.0]
+        assert inside and all(e.get("tunnel") for e in inside)
+        # The tunnel pieces cover the tunnel from mouth to mouth with no
+        # hole. Not a piece count: the chain may lay 40 m pieces or 25 m
+        # ones (numpy 2.5 lays 6 x 40 m where 2.4 lays 25 + 25 + 5 x 40 m,
+        # 5 vs 7 piece starts inside).
+        spans = sorted((min(e["start3"][0], e["end3"][0]), max(e["start3"][0], e["end3"][0]))
+                       for e in out["entities"] if e.get("tunnel"))
+        assert spans[0][0] <= 900.0 and spans[-1][1] >= 1100.0
+        assert all(b0 - a1 < 0.05 for (_, a1), (b0, _) in zip(spans, spans[1:]))
+        # One run of joined track from west to east.
+        runs = rt._line_runs(out["entities"], 0)
+        assert len(runs) == 1
+        assert runs[0][0]["start3"][0] < 200.0 and runs[0][-1]["end3"][0] > 1800.0
+
+    def test_a_tunnel_with_no_hill_keeps_only_the_portal_stubs(self, transformer):
+        """A tunnel the ground does not cover (cut-and-cover, or one the
+        elevation model misses): the track would lie on the surface through
+        whatever stands there, so past the portal stubs it is left out, a
+        "tunnel" gap, as before #680."""
         west = _straight(transformer, x0=100.0, x1=900.0)
         tunnel = _straight(transformer, x0=900.0, x1=1100.0, tunnel="yes")
         east = _straight(transformer, x0=1100.0, x1=1900.0)
         out = _plan(transformer, west, tunnel, east)
-        assert out["summary"]["tunnels"] == 1 and out["summary"]["gaps"].get("tunnel") == 1
-        for e in out["entities"]:
-            assert not 905.0 < e["coords"][0] < 1095.0
-        assert any(e["coords"][0] > 1100 for e in out["entities"])
+        assert out["summary"]["gaps"].get("tunnel", 0) > 0
+        mids = [(e["start3"][0] + e["end3"][0]) / 2.0 for e in out["entities"]]
+        assert not any(900.0 + rt._PORTAL_STUB_M + 13.0 < m < 1100.0 - rt._PORTAL_STUB_M - 13.0 for m in mids)
+        assert any(m > 1100.0 for m in mids) and len(out["portals"]) == 2
+
+    def test_under_a_hill_the_tunnel_track_keeps_the_grade(self, transformer):
+        """The hill over the tunnel is not the ground the track lies on: the
+        pieces inside take the straight grade between the mouths (both at
+        40 m here), none is dropped, and the track outside is untouched."""
+        hill = _ground(lambda x, z: 40.0 + np.clip(60.0 - np.abs(x - 1000.0) * 0.6, 0.0, None))
+        west = _straight(transformer, x0=100.0, x1=900.0)
+        tunnel = _straight(transformer, x0=900.0, x1=1100.0, tunnel="yes")
+        east = _straight(transformer, x0=1100.0, x1=1900.0)
+        out = _plan(transformer, west, tunnel, east, ground=hill)
+        # The same line with no tunnel, on flat ground: as many pieces.
+        plain = _plan(transformer, west, _straight(transformer, x0=900.0, x1=1100.0), east)
+        s = out["summary"]
+        assert s["pieces_off_ground"] == 0 and s["pieces_too_steep"] == 0
+        assert "tunnel" not in s["gaps"]
+        assert s["pieces"] == plain["summary"]["pieces"]
+        inside = [e for e in out["entities"] if e.get("tunnel")]
+        assert inside
+        for e in inside:
+            piece = RAIL_PIECES[e["key"]]
+            assert abs(e["start3"][1] - (40.0 + piece.start[1])) < 0.05
+            assert abs(e["end3"][1] - (40.0 + piece.end[1])) < 0.05
+        # Deep inside, the rail is far under the hill.
+        mid = min(inside, key=lambda e: abs(e["coords"][0] - 1000.0))
+        assert float(hill.at(np.array([mid["coords"][0]]), np.array([mid["coords"][2]]))[0]) - mid["coords"][1] > 40.0
+        assert len(rt._line_runs(out["entities"], 0)) == 1
 
     def test_double_track_lays_one(self, transformer):
         a = _straight(transformer, z=1000.0)
@@ -640,12 +693,69 @@ class TestPortals:
         west, east = portals
         # Into the tunnel: the west one faces east (+x, bearing 90), the east one west.
         assert abs(west["yaw"] - 90.0) < 3.0 and abs(east["yaw"] - 270.0) < 3.0
-        assert 885.0 <= west["coords"][0] <= 915.0 and 1085.0 <= east["coords"][0] <= 1115.0
-        # Its mouth is on the end of the track: a piece joint, at the bed.
-        ends = [e["end3"] for e in out["entities"]] + [e["start3"] for e in out["entities"]]
+        # At the mouth itself (#680: the track runs on through), on the
+        # track, at the bed.
+        assert abs(west["coords"][0] - 900.0) < 1.0 and abs(east["coords"][0] - 1100.0) < 1.0
         for p in portals:
-            assert min(math.dist((p["coords"][0], p["coords"][2]), (q[0], q[2])) for q in ends) < 0.01
+            assert abs(p["coords"][2] - 1000.0) < RAIL_CHAIN_MAX_ERROR_M
             assert abs(p["coords"][1] - 40.0) < 0.05 and p["ground"] == pytest.approx(40.0, abs=0.01)
+        assert out["summary"]["portals"]["on_line"] == 0
+
+    def test_a_curved_tunnel_is_bored_straight_mouth_to_mouth(self, transformer):
+        """Owner 2026-12-20 (#680): the track runs straight through the hill
+        between the two openings, and each portal faces along that line."""
+        hill = _ground(lambda x, z: 40.0 + np.clip(60.0 - np.abs(x - 1000.0) * 0.6, 0.0, None))
+        west = _straight(transformer, x0=100.0, x1=900.0)
+        # The OSM tunnel bows 60 m north between its mouths (900,1000) and (1100,1000).
+        bow = _rail(transformer, [(900.0 + 10.0 * k, 1000.0 + 60.0 * math.sin(math.pi * k / 20.0))
+                                  for k in range(21)], tunnel="yes")
+        east = _straight(transformer, x0=1100.0, x1=1900.0)
+        lines = rt.track_lines(_fc(west, bow, east), transformer)
+        rt.chain_line_bored(lines[0])
+        (t0, t1), = lines[0].tunnels
+        assert lines[0].straight and lines[0].curved_tunnels == 0
+        assert t1 - t0 == pytest.approx(200.0, abs=3.0)        # the chord, not the 239 m bow
+        out = _plan(transformer, west, bow, east, ground=hill)
+        inside = [e for e in out["entities"] if e.get("tunnel") and 930.0 < e["coords"][0] < 1070.0]
+        assert inside
+        for e in inside:
+            assert abs(e["start3"][2] - 1000.0) < RAIL_CHAIN_MAX_ERROR_M
+            assert abs(e["end3"][2] - 1000.0) < RAIL_CHAIN_MAX_ERROR_M
+        portals = sorted(out["portals"], key=lambda p: p["coords"][0])
+        assert len(portals) == 2
+        assert abs(portals[0]["yaw"] - 90.0) < 0.5 and abs(portals[1]["yaw"] - 270.0) < 0.5
+        assert "tunnel" not in out["summary"]["gaps"] and len(rt._line_runs(out["entities"], 0)) == 1
+
+    def test_straightening_moves_every_station_past_the_tunnel(self):
+        """A station keeps its place on the ground: past the tunnel it moves
+        back by what the chord saves over the bow."""
+        tl = rt.TrackLine(line=rt._Line([(0.0, 0.0), (100.0, 0.0), (150.0, 50.0), (200.0, 0.0), (400.0, 0.0)]))
+        bow = 2 * math.hypot(50.0, 50.0)
+        shift = bow - 100.0
+        tl.tunnels = [(100.0, 100.0 + bow)]
+        tl.bridges = [(300.0, 350.0)]                 # x 258.6 .. 308.6 on the ground
+        tl.crossings = [50.0, 380.0]
+        tl.electrified = [(0.0, tl.line.length)]
+        rt._straighten_tunnels(tl)
+        assert tl.line.length == pytest.approx(400.0)
+        assert tl.tunnels[0] == pytest.approx((100.0, 200.0))
+        assert tl.bridges[0] == pytest.approx((300.0 - shift, 350.0 - shift))
+        assert tl.line.at(tl.bridges[0][0]) == pytest.approx((300.0 - shift, 0.0))
+        assert tl.crossings == pytest.approx([50.0, 380.0 - shift])
+        assert tl.electrified[0] == pytest.approx((0.0, 400.0))
+
+    def test_the_portal_stands_on_the_track_not_on_the_osm_line(self, transformer):
+        """The mouth's point is read off the laid piece (its arc), so it
+        lies on the rail centre line wherever the chain runs."""
+        from shapely.geometry import LineString, Point
+
+        out = _plan(transformer, *_tunnel_line(transformer))
+        assert len(out["portals"]) == 2
+        for p in out["portals"]:
+            pt = (p["coords"][0], p["coords"][2])
+            dist = min(LineString(rt._centre(run)).distance(Point(*pt))
+                       for run in rt._line_runs(out["entities"], 0))
+            assert dist < 0.05
 
     def test_a_tunnel_of_several_ways_is_one_tunnel(self, transformer):
         west, _, east = _tunnel_line(transformer)
@@ -663,6 +773,59 @@ class TestPortals:
     def test_no_tunnel_no_portal(self, transformer):
         out = _plan(transformer, _straight(transformer))
         assert out["portals"] == [] and out["summary"]["portals"]["tunnel_ends"] == 0
+
+
+
+
+class TestTunnelMouths:
+    """#708, Workbench on Bergensbanen (2026-12-20): of eight portals, two
+    stood across the track (the bore's corner is rounded across the mouth),
+    three 1.7-3.2 m deep in the hill face, and two had no track in front
+    (the piece at the mouth dropped as too steep, or the approach as off
+    the ground)."""
+
+    def test_the_portal_faces_the_track_where_the_line_bends_at_the_mouth(self, transformer):
+        hill = _ground(lambda x, z: 40.0 + np.clip(60.0 - np.abs(x - 1000.0) * 0.6, 0.0, None))
+        c, s = math.cos(math.radians(20.0)), math.sin(math.radians(20.0))
+        # The line comes in 20 degrees off the bore and bends at the mouth.
+        west = _rail(transformer, [(900.0 - 20.0 * k * c, 1000.0 + 20.0 * k * s) for k in range(40, -1, -1)])
+        out = _plan(transformer, west, *_tunnel_line(transformer)[1:], ground=hill)
+        from shapely.geometry import LineString, Point
+
+        centre = [LineString(rt._centre(run)) for run in rt._line_runs(out["entities"], 0)]
+        assert len(out["portals"]) == 2
+        for p in out["portals"]:
+            h = math.radians(p["yaw"])
+            for t in (0.0, rt._PORTAL_AIM_M, rt._PORTAL_STUB_M):
+                q = Point(p["coords"][0] + math.sin(h) * t, p["coords"][2] + math.cos(h) * t)
+                # Before: 1.4 m off the portal's axis half way in, 2 m at its end.
+                assert min(c_.distance(q) for c_ in centre) < 1.0
+
+    def test_the_portal_stands_at_the_hill_face_not_in_it(self, transformer):
+        # A steep face 6 m out of each OSM mouth: 12 m of ground over the
+        # rail at the mouth itself.
+        hill = _ground(lambda x, z: 40.0 + np.clip((106.0 - np.abs(x - 1000.0)) * 2.0, 0.0, 60.0))
+        out = _plan(transformer, *_tunnel_line(transformer), ground=hill)
+        portals = sorted(out["portals"], key=lambda p: p["coords"][0])
+        assert len(portals) == 2 and out["summary"]["portals"]["on_line"] == 0
+        for p in portals:
+            assert p["ground"] - p["coords"][1] <= rt._PORTAL_FACE_M + 0.05
+        assert 900.0 - rt._PORTAL_SLIDE_M <= portals[0]["coords"][0] < 900.0
+        assert 1100.0 < portals[1]["coords"][0] <= 1100.0 + rt._PORTAL_SLIDE_M
+
+    def test_a_steep_grade_through_a_short_tunnel_is_eased_at_its_ends(self, transformer):
+        # The ground at the two mouths of an 80 m tunnel 7 m apart: the
+        # straight grade between the joints either side is over 3 degrees.
+        hill = _ground(lambda x, z: np.where(x < 1000.0, 47.0, 40.0)
+                     + np.clip(60.0 - np.abs(x - 1000.0) * 1.5, 0.0, None))
+        out = _plan(transformer, *_tunnel_line(transformer, a=960.0, b=1040.0), ground=hill)
+        s = out["summary"]
+        # Before: every piece in the tunnel left out as too steep.
+        assert s["pieces_too_steep"] == 0 and s["pieces_off_ground"] == 0
+        inside = [e for e in out["entities"] if e.get("tunnel")]
+        assert inside and all(abs(e["pitch"]) <= rt._TUNNEL_GRADE_DEG + 0.05 for e in inside)
+        assert len(rt._line_runs(out["entities"], 0)) == 1
+        assert s["portals"]["on_line"] == 0 and len(out["portals"]) == 2
 
 
 def _wire_points(w):
@@ -731,6 +894,17 @@ class TestCatenary:
         for m in out["masts"]:
             assert not p0 - 0.5 < m["coords"][0] < p1 + 0.5
         assert out["summary"]["catenary"]["longest_span_m"] <= 60.0 + 1e-6
+
+    def test_no_mast_or_wire_through_a_tunnel(self, transformer):
+        """#680: the track runs through, the catenary stops at the portals."""
+        out = _plan(transformer, *_tunnel_line(transformer, electrified="contact_line"))
+        xs = [m["coords"][0] for m in out["masts"]]
+        assert any(x < 900.0 for x in xs) and any(x > 1100.0 for x in xs)
+        assert not any(900.0 < x < 1100.0 for x in xs)
+        for w in out["wires"]:
+            for a, b in _wire_points(w):
+                lo, hi = sorted((a[0], b[0]))
+                assert hi <= 900.0 + 1.0 or lo >= 1100.0 - 1.0
 
     def test_only_the_electrified_part_is_wired(self, transformer):
         wired = _straight(transformer, x0=100.0, x1=1000.0, electrified="contact_line")
@@ -803,7 +977,7 @@ class TestPhase3Layer:
         assert f"{block['catenary']['masts']} catenary mast(s)" in line
         assert "without a portal" not in rail_track_gap_log(block)
         note = " ".join(SetupGuideGenerator._rail_track_note(None, block).split())
-        assert "tunnel portal(s) stand there" in note and "overhead catenary" in note
+        assert "tunnel portal(s) stand at the mouths" in note and "runs on through" in note and "overhead catenary" in note
 
         # Control: a plain line logs none of it.
         plain = _generator(transformer, _fc(_straight(transformer)))
@@ -1036,6 +1210,17 @@ class TestReferenceLines:
         tl = _fixture_line(name)
         track = rt.chain_line(tl)
         assert {r for _, _, r in track.gaps} <= {"tunnel"}
+        # Bored straight through its tunnels where it can be (#680), the line
+        # chains as well. Raundalen: four of its five tunnels; the first has
+        # a bridge and a tight curve at its exit and keeps its course.
+        tl = _fixture_line(name)
+        n_tunnels = len(tl.tunnels)
+        straight = rt.chain_line_bored(tl)
+        assert {r for _, _, r in straight.gaps} <= {"tunnel"}
+        assert all(p.error_m <= RAIL_CHAIN_MAX_ERROR_M for p in straight.pieces)
+        assert len(tl.straight) + tl.curved_tunnels == n_tunnels
+        if name == "rail_raundalen_line.json":
+            assert len(tl.straight) == 4 and tl.curved_tunnels == 1
         assert sum(p.s1 - p.s0 for p in track.pieces) / 1000.0 > km
         for p in track.pieces:
             assert p.error_m <= RAIL_CHAIN_MAX_ERROR_M
