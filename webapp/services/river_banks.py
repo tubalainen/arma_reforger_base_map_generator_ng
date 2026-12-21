@@ -64,9 +64,15 @@ def river_bank_paint(
     channel: np.ndarray,
     bounds: tuple[float, float, float, float],
     cell_size_m: float,
+    scale: np.ndarray | None = None,
 ) -> RiverBankPaint:
     """The bed, bank and crop-free masks round ``channel`` (bool, the wet
-    channel's mask cells). All zero where there is no channel."""
+    channel's mask cells). All zero where there is no channel.
+
+    ``scale`` (#677, 0..1 on the channel's cells, 1 where not given): the
+    gravel's fringe and fade past each cell are this share of
+    RIVER_BED_FRINGE_M and RIVER_BED_FADE_M, read at the nearest channel
+    cell. The bank's grass and the crop-free strip keep their widths."""
     channel = channel.astype(bool)
     h, w = channel.shape
     zeros = np.zeros((h, w), dtype=np.float32)
@@ -85,15 +91,22 @@ def river_bank_paint(
     distance = np.full((h, w), np.inf, dtype=np.float32)
     rows, cols = np.nonzero(near)
     r0, r1, c0, c1 = rows.min(), rows.max() + 1, cols.min(), cols.max() + 1
-    window = ndimage.distance_transform_edt(~channel[r0:r1, c0:c1]).astype(np.float32)
-    distance[r0:r1, c0:c1] = window * cell_size_m
+    window, (ir, ic) = ndimage.distance_transform_edt(
+        ~channel[r0:r1, c0:c1], return_indices=True,
+    )
+    distance[r0:r1, c0:c1] = window.astype(np.float32) * cell_size_m
     distance[~near] = np.inf
+    # #677: the nearest channel cell's share of the full fringe and fade.
+    share = np.ones((h, w), dtype=np.float32)
+    if scale is not None:
+        share[r0:r1, c0:c1] = np.clip(scale[r0:r1, c0:c1][ir, ic], 0.0, 1.0)
 
     noise = bank_noise(bounds, w, h, cell_size_m)
     # Gravel: full on the channel, then out to 0..RIVER_BED_FRINGE_M more
     # by the noise, fading over RIVER_BED_FADE_M.
-    reach = RIVER_BED_FRINGE_M * noise
-    bed = np.clip((reach + RIVER_BED_FADE_M - distance) / RIVER_BED_FADE_M, 0.0, 1.0)
+    reach = RIVER_BED_FRINGE_M * share * noise
+    fade = np.maximum(RIVER_BED_FADE_M * share, 1e-3)
+    bed = np.clip((reach + fade - distance) / fade, 0.0, 1.0)
     bed[channel] = 1.0
     bed = bed.astype(np.float32)
     # Tall grass beside it, out to RIVER_BANK_GRASS_M and 0..NOISE_M more,

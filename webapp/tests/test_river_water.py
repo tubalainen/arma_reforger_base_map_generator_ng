@@ -1078,14 +1078,33 @@ class TestTheWetBedIsGravel:
         cols = slice(int(320 / yards.CELL), int(680 / yards.CELL))
         assert (dry[row, cols] == 0).all()           # control: no gravel there
         assert (wet[row, cols] == 255).all()
-        # #600: past the water and its margin (3 m + 2 x 0.5 m on 2 m cells)
-        # the gravel thins out over an irregular fringe: part of the ground
-        # one and two cells out, varying along the bank, none three out.
+        # #677: a 3 m stream gets no fringe past its channel (water and its
+        # margin, 3 m + 2 x 0.5 m on 2 m cells): the fringe and fade scale
+        # with the water's width (RIVER_BED_FULL_WIDTH_M).
         for side in (-1, 1):
-            beside, second = wet[row + 2 * side, cols], wet[row + 3 * side, cols]
+            assert not wet[row + 2 * side, cols].any()
+
+    def test_wide_water_keeps_the_irregular_fringe(self, tmp_path):
+        from config.river_banks import RIVER_BED_FULL_WIDTH_M
+
+        z = 800.0
+        stretch = RiverStretch(
+            "river", "", RIVER_BED_FULL_WIDTH_M, [(300.0, 40.0, z), (700.0, 39.0, z)])
+        wet, yards = self._run(tmp_path, [stretch])
+        row = int(yards.N - z / yards.CELL)
+        cols = slice(int(320 / yards.CELL), int(680 / yards.CELL))
+        assert (wet[row, cols] == 255).all()
+        # #600: past the channel the gravel thins out over an irregular
+        # fringe: part of the ground one and two cells out, varying along
+        # the bank, none three out.
+        for side in (-1, 1):
+            k = 1
+            while (wet[row + k * side, cols] == 255).all():
+                k += 1
+            beside, second = wet[row + k * side, cols], wet[row + (k + 1) * side, cols]
             assert beside.max() > 0 and beside.min() < 255 and np.unique(beside).size > 5
             assert second.max() <= 128
-            assert not wet[row + 4 * side, cols].any()
+            assert not wet[row + (k + 2) * side, cols].any()
 
 
 class TestTheLevelHasNoSteps:
