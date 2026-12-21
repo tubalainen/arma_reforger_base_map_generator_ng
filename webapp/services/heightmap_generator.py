@@ -2993,6 +2993,38 @@ def _built_roads_mask(road_features, shape, bbox, cell_size_m: float):
     return _built_roads_reach(road_features, shape, bbox, cell_size_m)[0]
 
 
+_WITHIN_TILE = 2048
+
+
+def _within_of(line: np.ndarray, reach_m: float, cell_m: float) -> np.ndarray:
+    """The cells within ``reach_m`` of a True cell of ``line``: the same as
+    ``distance_transform_edt(~line) * cell_m <= reach_m``, worked out tile by tile.
+
+    #739: one transform over a whole 32 km map took a minute or two per road
+    width, and the building pads ask for it a few dozen times. A cell's
+    nearest line cell within the reach lies within the reach, so a tile with
+    a margin of the reach round it gives that cell the same distance; a tile
+    with no line cell in its margin has none near. Most tiles of a rare road
+    width have none and are skipped."""
+    rows, cols = line.shape
+    near = np.zeros(line.shape, dtype=bool)
+    halo = int(math.ceil(reach_m / cell_m)) + 1
+    for top in range(0, rows, _WITHIN_TILE):
+        bottom = min(top + _WITHIN_TILE, rows)
+        r0, r1 = max(top - halo, 0), min(bottom + halo, rows)
+        for left in range(0, cols, _WITHIN_TILE):
+            right = min(left + _WITHIN_TILE, cols)
+            c0, c1 = max(left - halo, 0), min(right + halo, cols)
+            window = line[r0:r1, c0:c1]
+            if not window.any():
+                continue
+            dist = ndimage.distance_transform_edt(~window)
+            near[top:bottom, left:right] = (
+                dist[top - r0:bottom - r0, left - c0:right - c0] * cell_m <= reach_m
+            )
+    return near
+
+
 def _built_roads_reach(road_features, shape, bbox, cell_size_m: float, reach_m: float = 0.0):
     """``(mask, distance)``. The mask: the roads a building pad never rewrites (#712, owner 2026-12-20):
     every way built as a road on the ground (not a bridge or a tunnel),
@@ -3097,7 +3129,7 @@ def _built_roads_reach(road_features, shape, bbox, cell_size_m: float, reach_m: 
         # left to a pad, 0.87 m above it). The drawn line only finds the
         # vertices near the way; each is kept by its true distance.
         bound = radius + max(reach_m, 0.0)
-        near = ndimage.distance_transform_edt(~line) * cell_size_m <= bound + 2.0 * cell_size_m
+        near = _within_of(line, bound + 2.0 * cell_size_m, cell_size_m)
         rr, cc = np.nonzero(near)
         del near, line
         points = stations(members)

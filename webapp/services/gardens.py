@@ -209,8 +209,18 @@ def garden_plots(buildings: Sequence[dict], transformer, roads: Sequence = ()) -
 
     lines = [line for line, _ in roads if line is not None and not line.is_empty]
     tree = shapely.STRtree(lines) if lines else None
-    taken_lawn = taken_edge = None
-    for plot in plots:
+    # #739: each plot gives up what the plots before it took. Only those
+    # that reach it can take any of it, so it is cut by their union alone:
+    # the union of every plot so far, grown one plot at a time and cut from
+    # each, made this quadratic (an hour for 8000 plots on a 16 km map).
+    lawns = [p.box.buffer(p.reach, quad_segs=4) for p in plots]
+    edges = [
+        p.box.buffer(max(p.reach - GARDEN_EDGE_INSET_M, 1.0), join_style="mitre")
+        for p in plots
+    ]
+    lawn_tree = shapely.STRtree(lawns) if lawns else None
+    edge_tree = shapely.STRtree(edges) if edges else None
+    for n, plot in enumerate(plots):
         centre = plot.box.centroid
         if tree is not None:
             i = tree.query_nearest(centre, max_distance=GARDEN_ROAD_REACH_M)
@@ -221,15 +231,54 @@ def garden_plots(buildings: Sequence[dict], transformer, roads: Sequence = ()) -
                 if np.hypot(*towards) > 0:
                     normals = _outward_normals(plot.box)
                     plot.front = int(np.argmax([np.dot(n, towards) for n in normals]))
-        lawn = plot.box.buffer(plot.reach, quad_segs=4)
-        edge = plot.box.buffer(max(plot.reach - GARDEN_EDGE_INSET_M, 1.0), join_style="mitre")
+        lawn, edge = lawns[n], edges[n]
         plot.whole_edge = edge
-        plot.lawn = lawn if taken_lawn is None else lawn.difference(taken_lawn)
-        plot.edge = edge if taken_edge is None else edge.difference(taken_edge)
+        plot.lawn = _less_earlier(lawn, n, lawns, lawn_tree)
+        plot.edge = _less_earlier(edge, n, edges, edge_tree)
         plot.way_in, plot.gate = _way_in(plot)
-        taken_lawn = lawn if taken_lawn is None else taken_lawn.union(lawn)
-        taken_edge = edge if taken_edge is None else taken_edge.union(edge)
     return plots
+
+
+def _less_earlier(shape, n: int, shapes, tree):
+    """``shape`` less the union of ``shapes[:n]`` that meet it (#739)."""
+    import shapely
+
+    if n == 0:
+        return shape
+    # Cut by an empty union too: the overlay still turns a ring into the
+    # line the whole-map cut gave, as it always did.
+    earlier = [i for i in tree.query(shape, predicate="intersects") if i < n]
+    return shape.difference(shapely.union_all([shapes[i] for i in sorted(earlier)]))
+
+
+def _parts_near(geometry):
+    """``(parts, STRtree)`` of a geometry's parts, or ``None`` (#739).
+
+    ``geometry`` may be a list of the pieces: a union of every road and
+    building on a map is one polygon as large as the map, and cutting each
+    outline by it was as slow as cutting by the whole map."""
+    import shapely
+
+    if geometry is None:
+        return None
+    if isinstance(geometry, (list, tuple)):
+        parts = [g for g in geometry if g is not None and not g.is_empty]
+    else:
+        parts = [] if geometry.is_empty else list(getattr(geometry, "geoms", [geometry]))
+    if not parts:
+        return None
+    return parts, shapely.STRtree(parts)
+
+
+def _less_near(line, near):
+    """``line`` less the parts of ``near`` (from ``_parts_near``) it meets."""
+    import shapely
+
+    if near is None:
+        return line
+    parts, tree = near
+    hits = tree.query(line, predicate="intersects")
+    return line.difference(shapely.union_all([parts[i] for i in sorted(hits)]))
 
 
 def edge_kind(key: str) -> tuple[str, Optional[str]]:
@@ -253,20 +302,23 @@ def plot_edges(plots: Sequence[Plot], cut=None, existing=None) -> list[Edge]:
     """
     import shapely
 
-    away = existing.buffer(GARDEN_EDGE_OSM_BARRIER_M) if existing is not None and not existing.is_empty else None
+    if isinstance(existing, (list, tuple)):
+        away = [g.buffer(GARDEN_EDGE_OSM_BARRIER_M) for g in existing if g is not None and not g.is_empty]
+    else:
+        away = existing.buffer(GARDEN_EDGE_OSM_BARRIER_M) if existing is not None and not existing.is_empty else None
     edges: list[Edge] = []
-    taken = None
-    for plot in plots:
+    # #739: each outline is cut by what it meets, not by the whole map's
+    # union, and by the plots before it that reach it (see garden_plots).
+    wholes = [plot.whole_edge for plot in plots]
+    whole_tree = shapely.STRtree(wholes) if wholes else None
+    cut_near, away_near = _parts_near(cut), _parts_near(away)
+    for n, plot in enumerate(plots):
         outline = plot.whole_edge.exterior
-        if taken is not None:
-            outline = outline.difference(taken)
+        outline = _less_earlier(outline, n, wholes, whole_tree)
         if plot.gate is not None:
             outline = outline.difference(plot.gate)
-        if cut is not None and not cut.is_empty:
-            outline = outline.difference(cut)
-        if away is not None:
-            outline = outline.difference(away)
-        taken = plot.whole_edge if taken is None else taken.union(plot.whole_edge)
+        outline = _less_near(outline, cut_near)
+        outline = _less_near(outline, away_near)
         if outline.is_empty:
             continue
         if outline.geom_type == "MultiLineString":

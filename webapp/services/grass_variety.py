@@ -32,6 +32,7 @@ from config.surfaces import (
 )
 
 _MASK64 = np.uint64(0xFFFFFFFFFFFFFFFF)
+_NOISE_STRIP_ROWS = 256
 
 
 def _seed_int(seed: str) -> np.uint64:
@@ -55,6 +56,15 @@ def value_noise(xs: np.ndarray, ys: np.ndarray, wavelength_m: float, seed: str) 
     """Smooth value noise in [0, 1] on the grid ``xs`` (columns) x ``ys``
     (rows), both in metres. One lattice point every ``wavelength_m``,
     smoothstep between them."""
+    # #739: in strips of rows. Every value is its own cell's, so a strip
+    # gives the same numbers; the whole map at once made some twenty
+    # temporaries of 2 GB each on a 32 km map.
+    if len(ys) > _NOISE_STRIP_ROWS and len(ys) * len(xs) > _NOISE_STRIP_ROWS * 4096:
+        out = np.empty((len(ys), len(xs)), dtype=np.float32)
+        for top in range(0, len(ys), _NOISE_STRIP_ROWS):
+            rows = slice(top, top + _NOISE_STRIP_ROWS)
+            out[rows] = value_noise(xs, ys[rows], wavelength_m, seed)
+        return out
     seed_i = _seed_int(seed)
     gx, gy = xs / wavelength_m, ys / wavelength_m
     x0, y0 = np.floor(gx), np.floor(gy)

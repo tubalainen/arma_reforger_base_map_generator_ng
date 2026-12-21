@@ -356,17 +356,37 @@ def _composite_polygon_with_holes(
         return accumulator
     from services.utils.pil_offload import draw_polygon
 
-    feature_img = Image.new("L", (width, height), 0)
-    for i, ring in enumerate(rings):
-        pixels = _coords_to_pixels(
+    rings_px = [
+        _coords_to_pixels(
             ring, west, north, lng_range, lat_range, width, height, vertices,
         )
+        for ring in rings
+    ]
+    exterior = rings_px[0]
+    if len(exterior) < 3:
+        return accumulator  # holes alone paint nothing
+    # #739: draw on a canvas the size of the polygon's own box, not of the
+    # whole map, and merge only that box. A full-size canvas and merge per
+    # polygon made the cost polygons x map pixels: about 20 000 crop fields on
+    # a 32 km map, each 268 MB twice, ran for hours. The pixels are integers,
+    # so the shifted drawing is the same drawing; the box has a pixel of slack.
+    xs = [p[0] for p in exterior]
+    ys = [p[1] for p in exterior]
+    x0, y0 = max(0, min(xs) - 1), max(0, min(ys) - 1)
+    x1, y1 = min(width, max(xs) + 2), min(height, max(ys) + 2)
+    if x0 >= x1 or y0 >= y1:
+        return accumulator  # wholly off the map
+    feature_img = Image.new("L", (x1 - x0, y1 - y0), 0)
+    for i, pixels in enumerate(rings_px):
         if len(pixels) >= 3:
             fill = 255 if i == 0 else 0
             # A huge ring (a whole Vänern, #318) is drawn in a child process,
             # or it holds the GIL for seconds (#418).
-            feature_img = draw_polygon(feature_img, pixels, fill)
-    return ImageChops.lighter(accumulator, feature_img)
+            shifted = [(px - x0, py - y0) for px, py in pixels]
+            feature_img = draw_polygon(feature_img, shifted, fill)
+    box = (x0, y0, x1, y1)
+    accumulator.paste(ImageChops.lighter(accumulator.crop(box), feature_img), box)
+    return accumulator
 
 
 def _coords_to_pixels_unclamped(

@@ -35,7 +35,8 @@
 
 FROM python:3.14-slim-bookworm AS builder
 
-# No build dependencies, and no apt layer at all.
+# No build dependencies for the requirements (the one compiled module, #739,
+# is below).
 #
 # Every line in requirements.txt resolves to a manylinux wheel for this image's
 # platform, so nothing is compiled here: the GIS wheels (rasterio, pyproj,
@@ -53,6 +54,24 @@ WORKDIR /app
 # Install Python dependencies
 COPY webapp/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
+
+# The one compiled piece (#739): a NumPy memory handler that keeps a large
+# map's rasters in files, so a 32 km map fits the container's memory limit
+# (webapp/native/_bigalloc.c, services/big_alloc.py). It is ~300 lines of C
+# against the Python and NumPy headers the stage already has, so the
+# compiler is installed here, in the builder only, and the runtime stage
+# gets just the .so through the site-packages COPY below. The import check
+# makes a broken build fail here, not at the first large map.
+COPY webapp/native/_bigalloc.c /tmp/_bigalloc.c
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc libc6-dev \
+    && SITE_PACKAGES="$(python -c 'import sysconfig; print(sysconfig.get_paths()["platlib"])')" \
+    && gcc -O2 -Wall -Werror -shared -fPIC \
+        $(python3-config --includes) \
+        -I"$(python -c 'import numpy; print(numpy.get_include())')" \
+        /tmp/_bigalloc.c -o "$SITE_PACKAGES/_bigalloc$(python3-config --extension-suffix)" \
+    && python -c "import _bigalloc; print('bigalloc', _bigalloc.stats())" \
+    && rm -rf /var/lib/apt/lists/* /tmp/_bigalloc.c
 
 # ============================================
 # Production image
@@ -148,7 +167,7 @@ RUN SITE_PACKAGES="$(python -c 'import sysconfig; print(sysconfig.get_paths()["p
     && rm -f /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.* \
              /usr/local/bin/wheel /usr/local/bin/wheel3 \
     && python -c "import importlib.util as u; left = [m for m in ('pip', 'setuptools', 'pkg_resources', 'wheel') if u.find_spec(m) is not None]; assert not left, 'packaging tooling still importable: %s' % left" \
-    && python -c "import PIL, edt, fastapi, numpy, pyproj, rasterio, scipy, shapely, starlette, uvicorn; print('runtime stack imports with no packaging tooling present')"
+    && python -c "import _bigalloc, PIL, edt, fastapi, numpy, pyproj, rasterio, scipy, shapely, starlette, uvicorn; print('runtime stack imports with no packaging tooling present')"
 
 # Enable multi-threaded processing for CPU-bound operations:
 # - GDAL_NUM_THREADS: rasterio.warp.reproject uses GDAL's internal thread pool
@@ -160,6 +179,10 @@ RUN SITE_PACKAGES="$(python -c 'import sysconfig; print(sysconfig.get_paths()["p
 ENV GDAL_NUM_THREADS=ALL_CPUS
 ENV OMP_NUM_THREADS=4
 ENV OPENBLAS_NUM_THREADS=4
+# #739: a thread starts with a copy of its creator's context, so the worker
+# threads a pipeline step starts keep the job's NumPy handler, and a large
+# map's rasters made in them go to files too (services/big_alloc.py).
+ENV PYTHON_THREAD_INHERIT_CONTEXT=1
 
 # Copy application code
 COPY --chown=appuser:appgroup webapp/ .

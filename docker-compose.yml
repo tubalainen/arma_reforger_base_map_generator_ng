@@ -51,13 +51,15 @@ services:
     # Large maps (20+ km) with high-res elevation (1m LiDAR) need extra resources.
     # The pipeline uses ProcessPoolExecutor for CPU-bound heightmap/surface work
     # and concurrent tile downloads — more CPUs = faster generation.
-    # Peak memory scales with the terrain's pixel count: about 250 bytes per
-    # pixel plus 1 GB, the surface-mask step the heaviest (#687; it parks its
-    # rasters in files under the job's folder). With 16G a job may be up to about
-    # 7600x7600 px (15 km at 2 m); a larger one is refused at the start rather
-    # than letting the kernel kill the server, and every running job with it.
+    # Peak memory scales with the terrain's pixel count. A map up to 8 km keeps
+    # its rasters in memory (about 250 bytes per pixel plus 1 GB). From 8 km up
+    # they live in files on the map_output volume (#739, SPILL_TO_DISK), so the
+    # job holds only about 24 bytes per pixel: with 16G a full 32x32 km map
+    # fits. It needs about 250 bytes per pixel of free disk instead (~67 GB at
+    # 32 km). A map that does not fit is refused at the start rather than
+    # letting the kernel kill the server, and every running job with it.
     # This is a ceiling, not a reservation: memory is only used while a large
-    # map runs. On a smaller host lower it (6G takes about 4300x4300 px, 8.7 km).
+    # map runs. On a smaller host lower it; large maps then run slower, on disk.
     deploy:
       resources:
         limits:

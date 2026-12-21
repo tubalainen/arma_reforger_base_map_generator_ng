@@ -1272,7 +1272,12 @@ def plan_river_water(
         # #628: nor at a fall, where the ground drops away beside the lip.
         if dry_spill.any() and fall.any():
             reach = max(1, int(round(RIVER_FALL_REACH_M / max(float(np.mean(step)), 1e-6))))
-            near_fall = np.convolve(fall.astype(np.int8), np.ones(2 * reach + 1, np.int8), "same") > 0
+            # "full", then the centred n samples: "same" gives max(n, kernel)
+            # samples, so a stretch shorter than the reach raised a
+            # broadcasting error and the whole water plan fell back (#739).
+            near_fall = np.convolve(
+                fall.astype(np.int8), np.ones(2 * reach + 1, np.int8), "full",
+            )[reach:reach + n] > 0
             dry_spill &= ~near_fall
         # #626: at a mouth the bank opens onto the other water's carved
         # floor. That is no bank too low: the water runs into it.

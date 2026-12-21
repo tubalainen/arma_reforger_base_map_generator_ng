@@ -518,7 +518,7 @@ function clearSelection() {
 let authoritativeTerrain = null;
 
 // Show the large-map warning under the Generate button for a selection whose
-// terrain is big enough to be slow and memory-heavy.
+// terrain is big enough to take a long time (hours at the 32 km maximum).
 function updateLargeMapWarning() {
     const el = document.getElementById('large-map-warning');
     if (!currentPolygonCoords) {

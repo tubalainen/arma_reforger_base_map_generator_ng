@@ -291,9 +291,19 @@ def plan_field_ditches(
     crossings: list[dict] = []
     if roads:
         tree = STRtree([r[3] for r in roads])
-        zones = unary_union([r[3].buffer(r[2], cap_style="flat") for r in roads])
+        # #739: each line is cut by the road zones it meets, not by the union
+        # of every zone on the map: that union is one huge geometry, and
+        # cutting each of thousands of lines by it was hours on a 32 km map.
+        # The zones a line does not meet change nothing of the cut.
+        zone_polys = [r[3].buffer(r[2], cap_style="flat") for r in roads]
+        zone_tree = STRtree(zone_polys)
         kept = []
         for line in lines:
+            near = zone_tree.query(line, predicate="intersects")
+            if len(near) == 0:
+                kept.extend(_lines_of(line))
+                continue
+            zones = unary_union([zone_polys[i] for i in near])
             outside = _lines_of(line.difference(zones))
             inside = _lines_of(line.intersection(zones))
             for part in inside:
