@@ -349,3 +349,87 @@ def test_within_of_matches_one_transform_over_the_map():
             hg._WITHIN_TILE = saved
         assert old.any() and not old.all()
         assert np.array_equal(old, new)
+
+
+def _garden_plots_for_test(n=160, seed=3):
+    from shapely import affinity
+    from shapely.geometry import box
+
+    from config.gardens import GARDEN_EDGE_INSET_M
+    from services.gardens import Plot
+
+    rng = np.random.default_rng(seed)
+    plots = []
+    for i in range(n):
+        x, z = rng.uniform(0, 400, 2)
+        house = affinity.rotate(box(x, z, x + rng.uniform(6, 14), z + rng.uniform(6, 10)),
+                                rng.uniform(0, 90))
+        p = Plot(f"p{i:04d}", house, float(rng.uniform(4, 15)))
+        p.whole_edge = house.buffer(max(p.reach - GARDEN_EDGE_INSET_M, 1.0), join_style="mitre")
+        p.gate = house.centroid.buffer(1.5) if i % 3 == 0 else None
+        plots.append(p)
+    return plots
+
+
+def test_garden_shares_match_the_union_of_every_earlier_plot():
+    """#739: a plot cut by the earlier plots it meets keeps what it kept when
+    cut by the union of every earlier plot."""
+    import shapely
+
+    from services.gardens import _less_earlier
+
+    plots = _garden_plots_for_test()
+    lawns = [p.box.buffer(p.reach, quad_segs=4) for p in plots]
+    tree = shapely.STRtree(lawns)
+    taken = None
+    overlapped = 0
+    for n, lawn in enumerate(lawns):
+        old = lawn if taken is None else lawn.difference(taken)
+        new = _less_earlier(lawn, n, lawns, tree)
+        overlapped += old.area < lawn.area - 1e-6
+        assert old.symmetric_difference(new).area < 1e-6
+        taken = lawn if taken is None else taken.union(lawn)
+    assert overlapped > 20
+
+
+def test_garden_edges_match_the_whole_map_cut():
+    """#739: plot_edges cut by what each outline meets draws the edges it
+    drew when cut by the whole map's union."""
+    import shapely
+    from shapely.geometry import LineString
+
+    from services.gardens import edge_kind, plot_edges
+    from config.gardens import GARDEN_EDGE_OSM_BARRIER_M, GARDEN_HEDGE_MIN_M
+
+    plots = _garden_plots_for_test()
+    rng = np.random.default_rng(5)
+    roads = [LineString([(0, z), (400, z + 30)]).buffer(3.0) for z in rng.uniform(0, 400, 6)]
+    cut = shapely.union_all(roads + [p.box.buffer(1.5) for p in plots[::4]])
+    existing = shapely.union_all([LineString([(x, 0), (x + 20, 400)]) for x in rng.uniform(0, 400, 5)])
+
+    away = existing.buffer(GARDEN_EDGE_OSM_BARRIER_M)
+    old_edges = []
+    taken = None
+    for plot in plots:
+        outline = plot.whole_edge.exterior
+        if taken is not None:
+            outline = outline.difference(taken)
+        if plot.gate is not None:
+            outline = outline.difference(plot.gate)
+        outline = outline.difference(cut).difference(away)
+        taken = plot.whole_edge if taken is None else taken.union(plot.whole_edge)
+        if outline.is_empty:
+            continue
+        if outline.geom_type == "MultiLineString":
+            outline = shapely.line_merge(outline)
+        kind, _ = edge_kind(plot.key)
+        for part in getattr(outline, "geoms", [outline]):
+            if part.geom_type != "LineString" or part.is_empty:
+                continue
+            if kind == "hedge" and part.length < GARDEN_HEDGE_MIN_M:
+                continue
+            old_edges.append((plot.key, round(part.length, 6)))
+
+    new_edges = [(e.key, round(e.line.length, 6)) for e in plot_edges(plots, cut, existing)]
+    assert len(old_edges) > 50
+    assert sorted(old_edges) == sorted(new_edges)
