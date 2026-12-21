@@ -70,12 +70,14 @@ FROM python:3.14-slim-bookworm
 # curl is load-bearing: entrypoint.sh fetches the Leaflet icons with it and the
 # HEALTHCHECK calls it.
 #
-# osmium-tool and pbzip2 are for the Overpass sidecar's init step, not the web
+# osmium-tool and lbzip2 are for the Overpass sidecar's init step, not the web
 # app. The importer needs bzip2 XML and the mirrors publish PBF, so something
 # has to convert; doing it in this image rather than in the Overpass one is
 # what lets it use every core. The Overpass image has bzip2 but no parallel
 # implementation, so converting there burns an hour on a single thread while
-# the rest of the machine idles.
+# the rest of the machine idles. lbzip2, not pbzip2: pbzip2 writes many
+# concatenated streams, and the Overpass entrypoint's `osmium fileinfo` stops
+# part way through those, which failed every import (v2.2.0).
 #
 # apt-get upgrade first, because the base image lags the Debian security
 # archive. python:3.14-slim-bookworm is rebuilt on Docker's schedule, not
@@ -99,7 +101,7 @@ RUN echo "apt refresh key: ${APT_REFRESH}" \
     && apt-get install -y --no-install-recommends \
         curl \
         osmium-tool \
-        pbzip2 \
+        lbzip2 \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get clean
 

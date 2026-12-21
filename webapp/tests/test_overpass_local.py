@@ -849,7 +849,7 @@ class TestConversionPlacement:
 
     In the sidecar it is single-threaded, because the Overpass image ships
     bzip2 but no parallel implementation — an hour on one core for Sweden while
-    the other nineteen idle. Our own image has pbzip2, so it converts there
+    the other nineteen idle. Our own image has lbzip2, so it converts there
     when it can, and keeps the result so a failed import never pays twice.
     """
 
@@ -887,7 +887,7 @@ class TestConversionPlacement:
     def test_converted_here_the_sidecar_only_guards(self, tmp_path, monkeypatch):
         rc, script, pre = self._init(tmp_path, monkeypatch)
         assert rc == 0
-        assert "planet-europe_sweden.osm.bz2" in script
+        assert "planet-europe_sweden.single.osm.bz2" in script
         assert "osmium cat" not in pre
         assert "importing directly" in pre
 
@@ -896,7 +896,7 @@ class TestConversionPlacement:
         self._init(tmp_path, monkeypatch)
         d = tmp_path / "extract"
         assert not (d / "planet-europe_sweden.osm.pbf").exists()
-        assert (d / "planet-europe_sweden.osm.bz2").is_file()
+        assert (d / "planet-europe_sweden.single.osm.bz2").is_file()
 
     def test_an_existing_archive_skips_the_download_entirely(
         self, tmp_path, monkeypatch
@@ -908,7 +908,7 @@ class TestConversionPlacement:
 
         d = tmp_path / "extract"
         d.mkdir(parents=True)
-        (d / "planet-europe_sweden.osm.bz2").write_bytes(b"BZh9" + b"z" * 4096)
+        (d / "planet-europe_sweden.single.osm.bz2").write_bytes(b"BZh9" + b"z" * 4096)
 
         def _must_not_fetch(*args, **kwargs):
             raise AssertionError("re-downloaded an extract that was already converted")
@@ -916,7 +916,7 @@ class TestConversionPlacement:
         monkeypatch.setattr(init, "fetch_extract", _must_not_fetch)
         rc, script, pre = self._init(tmp_path, monkeypatch)
         assert rc == 0
-        assert "planet-europe_sweden.osm.bz2" in script
+        assert "planet-europe_sweden.single.osm.bz2" in script
         assert "importing directly" in pre
 
     def test_without_the_tools_the_sidecar_converts_as_before(
@@ -937,7 +937,54 @@ class TestConversionPlacement:
         assert "osmium cat" in pre
 
 
+    def test_an_old_multi_stream_archive_is_recompressed_not_refetched(
+        self, tmp_path, monkeypatch
+    ):
+        # Pre-v2.2.0 conversions were pbzip2 output, which the importer cannot
+        # read. Their PBF is long gone, so dropping them would cost a download.
+        import scripts.overpass_local_init as init
+
+        d = tmp_path / "extract"
+        d.mkdir(parents=True)
+        legacy = d / "planet-europe_sweden.osm.bz2"
+        legacy.write_bytes(b"BZh9" + b"old" * 2000)
+        calls = []
+
+        def _fake_recompress(src, dst, threads=None):
+            calls.append((src.name, dst.name))
+            dst.write_bytes(b"BZh9" + b"new" * 2000)
+            return conv.ConversionOutcome(ok=True, reason="recompressed", path=dst)
+
+        def _must_not_fetch(*args, **kwargs):
+            raise AssertionError("re-downloaded instead of re-compressing")
+
+        monkeypatch.setattr(conv, "recompress", _fake_recompress)
+        monkeypatch.setattr(init, "fetch_extract", _must_not_fetch)
+        rc, script, pre = self._init(tmp_path, monkeypatch)
+        assert rc == 0
+        assert calls == [("planet-europe_sweden.osm.bz2", "planet-europe_sweden.single.osm.bz2")]
+        assert not legacy.exists()
+        assert "planet-europe_sweden.single.osm.bz2" in script
+        assert "importing directly" in pre
+
+    def test_an_old_archive_is_never_handed_to_the_importer(self, tmp_path, monkeypatch):
+        # Without lbzip2 to fix it, the old file must not be reused as-is.
+        d = tmp_path / "extract"
+        d.mkdir(parents=True)
+        (d / "planet-europe_sweden.osm.bz2").write_bytes(b"BZh9" + b"old" * 2000)
+        rc, script, _ = self._init(tmp_path, monkeypatch, converts=False)
+        assert rc == 0
+        assert "planet-europe_sweden.osm.bz2'" not in script
+        assert not (d / "planet-europe_sweden.osm.bz2").exists()
+
+
 class TestConverter:
+    def test_pbzip2_is_never_used(self):
+        # Its multi-stream output stops osmium part way, and the Overpass
+        # entrypoint runs `osmium fileinfo` before importing: every import of
+        # a pbzip2-converted extract failed. Single-stream lbzip2 only.
+        assert conv.PARALLEL_COMPRESSORS == ("lbzip2",)
+
     def test_threads_default_to_half_the_machine(self, monkeypatch):
         # The init container usually shares a box with whatever else the
         # operator runs; pinning every core for ten minutes is its own rudeness.
@@ -1002,8 +1049,8 @@ class TestConverter:
         reader, writer = seen
         assert reader[:2] == ["osmium", "cat"]
         assert "-o" in reader and "-" in reader
-        assert writer[0] == "pbzip2"
-        assert "-p12" in writer
+        assert writer[0] == "lbzip2"
+        assert writer[-2:] == ["-n", "12"]
 
     def test_a_truncated_conversion_is_not_left_looking_finished(
         self, tmp_path, monkeypatch

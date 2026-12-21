@@ -46,6 +46,7 @@ from config.overpass_local import (  # noqa: E402
     cache_filename,
     converted_filename,
     diff_url,
+    legacy_converted_filename,
     is_merged,
     local_countries,
     local_extract_size_gb,
@@ -282,6 +283,37 @@ def _seed_replication(diffs: str, extract_file, extracts: Path) -> None:
         )
 
 
+def _migrate_legacy_conversion(region: str, extracts: Path) -> None:
+    """Re-compress a pre-v2.2.0 conversion instead of discarding it.
+
+    Those were pbzip2 output, which the Overpass entrypoint cannot read (see
+    services/overpass_extract_converter.py), so the import failed. The PBF
+    they came from was deleted after converting, so throwing the archive away
+    would cost a full download; re-compressing it is local.
+    """
+    if _import_succeeded():
+        return
+    legacy = extracts / legacy_converted_filename(region)
+    current = extracts / converted_filename(region)
+    if not converter.looks_like_bzip2(legacy) or converter.looks_like_bzip2(current):
+        return
+    if not converter.available():
+        log(
+            f"WARNING: found {legacy.name} from an older version, which the "
+            f"importer cannot read, and this image has no lbzip2 to fix it. "
+            f"It will be dropped and the extract fetched again."
+        )
+        return
+    log(
+        f"Found {legacy.name} from an older version (pbzip2, which the importer "
+        f"cannot read). Re-compressing it locally rather than downloading again."
+    )
+    result = converter.recompress(legacy, current)
+    log(f"  {result.reason}")
+    if result.ok:
+        legacy.unlink(missing_ok=True)
+
+
 def _sidecar_answering() -> bool:
     """Is the Overpass container up and serving queries right now?
 
@@ -432,6 +464,7 @@ def _main_merged(region: str, extracts: Path, size_gb: float) -> int:
                 f"kept until they are ready."
             )
 
+    _migrate_legacy_conversion(region, extracts)
     _prune_stale_extracts(region, extracts, _pending_merged_files(region, regions))
 
     if not _import_succeeded() or rebuilding:
@@ -587,6 +620,7 @@ def main() -> int:
         return _main_merged(region, extracts, size_gb)
     (META_DIR / MERGED_BUILT_AT_NAME).unlink(missing_ok=True)
 
+    _migrate_legacy_conversion(region, extracts)
     _prune_stale_extracts(region, extracts)
 
     extract_file = extracts / cache_filename(region)

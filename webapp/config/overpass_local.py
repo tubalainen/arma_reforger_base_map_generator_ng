@@ -206,6 +206,21 @@ def converted_filename(region: str) -> str:
     Kept beside the PBF so a failed import reuses it. Converting is the single
     most expensive step in bringing a sidecar up, and before v1.13.0 every
     retry paid for it again.
+
+    ".single" marks a single bzip2 stream (lbzip2). Before v2.2.0 the file was
+    pbzip2 output — hundreds of concatenated streams — under the plain name,
+    and the Overpass entrypoint's `osmium fileinfo` stops reading those part
+    way through, so every such import failed. A new name means an old file is
+    never mistaken for a usable one; see legacy_converted_filename().
+    """
+    return "planet-" + region.replace("/", "_") + ".single.osm.bz2"
+
+
+def legacy_converted_filename(region: str) -> str:
+    """Name a pre-v2.2.0 init step gave its (pbzip2, multi-stream) conversion.
+
+    Still worth finding: re-compressing it locally costs minutes, while the PBF
+    it came from was deleted after converting and would mean a full download.
     """
     return "planet-" + region.replace("/", "_") + ".osm.bz2"
 
