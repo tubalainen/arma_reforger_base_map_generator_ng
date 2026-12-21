@@ -433,3 +433,22 @@ def test_garden_edges_match_the_whole_map_cut():
     new_edges = [(e.key, round(e.line.length, 6)) for e in plot_edges(plots, cut, existing)]
     assert len(old_edges) > 50
     assert sorted(old_edges) == sorted(new_edges)
+
+
+def test_value_noise_in_strips_is_the_same_noise():
+    """#739: value noise worked out in strips of rows is bit for bit the
+    noise of the whole raster at once."""
+    from services import grass_variety as gv
+
+    xs = np.arange(5000, dtype=np.float64) * 2.0 + 13.7
+    ys = np.arange(700, dtype=np.float64)[::-1] * 2.0 - 5.1
+    saved = gv._NOISE_STRIP_ROWS
+    try:
+        gv._NOISE_STRIP_ROWS = 10**9
+        whole = gv.value_noise(xs, ys, 37.0, "seed")
+        gv._NOISE_STRIP_ROWS = 64
+        strips = gv.value_noise(xs, ys, 37.0, "seed")
+    finally:
+        gv._NOISE_STRIP_ROWS = saved
+    assert strips.dtype == whole.dtype
+    assert np.array_equal(strips, whole)
