@@ -266,7 +266,15 @@ class TestChain:
         out = _plan(transformer, west, tunnel, east, ground=hill)
         assert out["summary"]["tunnels"] == 1 and "tunnel" not in out["summary"]["gaps"]
         inside = [e for e in out["entities"] if 905.0 < e["coords"][0] < 1095.0]
-        assert len(inside) >= 6 and all(e.get("tunnel") for e in inside)
+        assert inside and all(e.get("tunnel") for e in inside)
+        # The tunnel pieces cover the tunnel from mouth to mouth with no
+        # hole. Not a piece count: the chain may lay 40 m pieces or 25 m
+        # ones (numpy 2.5 lays 6 x 40 m where 2.4 lays 25 + 25 + 5 x 40 m,
+        # 5 vs 7 piece starts inside).
+        spans = sorted((min(e["start3"][0], e["end3"][0]), max(e["start3"][0], e["end3"][0]))
+                       for e in out["entities"] if e.get("tunnel"))
+        assert spans[0][0] <= 900.0 and spans[-1][1] >= 1100.0
+        assert all(b0 - a1 < 0.05 for (_, a1), (b0, _) in zip(spans, spans[1:]))
         # One run of joined track from west to east.
         runs = rt._line_runs(out["entities"], 0)
         assert len(runs) == 1
