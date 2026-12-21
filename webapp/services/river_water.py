@@ -1340,6 +1340,7 @@ def plan_river_water(
         # #620: a stream's stretch that ends on dry ground narrows and sinks
         # into the bed; one that starts from nothing grows out of it.
         y = surface.copy()
+        tapered = np.zeros(n, dtype=bool)
         if water_type in STREAM_WIDTH_TYPES:
             hard_water = dry_standing | dry_crossing | dry_joins
             own = line_no[id(prof)]
@@ -1382,7 +1383,13 @@ def plan_river_water(
                     sel = np.flatnonzero(from_end < taper)
                     share = from_end[sel] / taper
                     sel = sel + a
-                    widths[sel] = np.maximum(STREAM_END_WIDTH_M, widths[sel] * share)
+                    # #690: a round head, not a wedge: the width follows a
+                    # quarter ellipse (most of it within the first metres),
+                    # so the few points the simplifier keeps no longer draw
+                    # a triangle with straight edges. The sink stays linear.
+                    round_share = np.sqrt(1.0 - (1.0 - share) ** 2)
+                    widths[sel] = np.maximum(STREAM_END_WIDTH_M, widths[sel] * round_share)
+                    tapered[sel] = True
                     drop = max(0.0, float(surface[end] - bed[end])) + STREAM_END_SINK_M
                     y[sel] -= drop * (1.0 - share)
                     stats["tapered_ends"] = stats.get("tapered_ends", 0) + 1
@@ -1405,6 +1412,9 @@ def plan_river_water(
                 in_chan[a:b], STREAM_MIN_WIDTH_M,
                 np.where(in_area[a:b], widths[a:b], widths[a:b] * RIVER_CORNER_MIN_WIDTH_SHARE),
             )
+            # #690: a tapered end keeps its round shape: the width ramp
+            # (RIVER_WIDTH_RAMP_SHARE) would draw it as a straight wedge again.
+            floor = np.where(tapered[a:b], widths[a:b], floor)
             idx = simplify_indices(
                 xyz, widths[a:b] if varying else None, narrow_to=floor,
             )

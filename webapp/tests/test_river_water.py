@@ -1308,6 +1308,23 @@ class TestAStreamIsAsWideAsItsChannel:
         bed = sample_surface_local(carved, pts[[mid], 0], pts[[mid], 2], SIZE)[0]
         assert pts[mid, 1] > bed + 0.5
 
+    def test_a_tapered_head_is_round_not_a_wedge(self):
+        """#690: the head grew linearly from STREAM_END_WIDTH_M over the
+        taper: with points 4-7 m apart, a triangle with straight edges. It
+        follows a quarter ellipse: wide within the first metres, so the
+        widths of the kept points lie above the straight line from the tip
+        to the full width."""
+        _, st, stats = self._plan()
+        assert stats["tapered_ends"] == 2                     # presence: a head to shape
+        pts = np.array(st.points)
+        widths = np.array(st.widths)
+        along = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(pts[:, 0]), np.diff(pts[:, 2])))))
+        head = (along > 0.0) & (along < 0.8 * STREAM_SOURCE_TAPER_M)
+        assert head.sum() >= 1                                # presence: a point inside it
+        full = float(np.median(widths[along > STREAM_SOURCE_TAPER_M + 1.0]))
+        straight = STREAM_END_WIDTH_M + (full - STREAM_END_WIDTH_M) * along[head] / STREAM_SOURCE_TAPER_M
+        assert (widths[head] > straight + 0.5).all(), (widths[head], straight)
+
     def test_an_end_at_a_lake_keeps_its_width_and_level(self):
         carved, profiles = _carve(_fc(STREAM_UP))
         rows = np.arange(H)[:, None] + np.zeros((1, W), dtype=int)
