@@ -442,3 +442,46 @@ class TestPolygonsLeavingTheMapDoNotPaintTheBorder:
             f"bottom row were painted as lake: the outside arm was folded onto "
             f"the border"
         )
+
+
+def _line_feature(coords: list[list[float]]) -> dict:
+    return {
+        "type": "FeatureCollection",
+        "features": [{
+            "type": "Feature",
+            "geometry": {"type": "LineString", "coordinates": coords},
+            "properties": {},
+        }],
+    }
+
+
+class TestFaceGridLinesOnTheirPolygons:
+    """#684 follow-up: on a face grid (the surface masks) a line is painted on
+    the faces it runs through, as a polygon there is filled, and a line in the
+    last face column is still painted."""
+
+    @pytest.mark.parametrize("x", [0.107, 0.104, 0.505, 0.996])
+    def test_a_line_and_a_thin_polygon_around_it_share_their_column(self, x):
+        line = rasterize_lines_per_feature_width(
+            _line_feature([[x, 0.2], [x, 0.8]]), W, H, BBOX, lambda f: 0,
+        )
+        poly = rasterize_features_to_mask(_polygon_feature([[
+            [x - 0.0001, 0.2], [x + 0.0001, 0.2], [x + 0.0001, 0.8],
+            [x - 0.0001, 0.8], [x - 0.0001, 0.2],
+        ]]), W, H, BBOX)
+        line_cols = set(np.nonzero(line.any(axis=0))[0].tolist())
+        poly_cols = set(np.nonzero(poly.any(axis=0))[0].tolist())
+        assert poly_cols == {int(x * W)}
+        assert line_cols == poly_cols, (line_cols, poly_cols)
+
+    def test_a_line_in_the_last_column_is_painted(self):
+        line = rasterize_lines_per_feature_width(
+            _line_feature([[0.996, 0.2], [0.996, 0.8]]), W, H, BBOX, lambda f: 0,
+        )
+        assert line[:, W - 1].sum() > 50
+
+    def test_a_line_on_the_far_edge_stays_on_the_raster(self):
+        line = rasterize_lines_per_feature_width(
+            _line_feature([[0.5, 0.0], [0.5, 1.0]]), W, H, BBOX, lambda f: 0,
+        )
+        assert line[:, 50].sum() == H
