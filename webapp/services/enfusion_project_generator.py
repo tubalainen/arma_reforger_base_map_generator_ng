@@ -2946,7 +2946,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         extra_count += len(corridors)
         # #466: gardens round houses, planted with the extras (never
         # thinned) and written after the forests, off their trees.
-        gardens = self._plant_gardens(heights, clear, index, water_beds)
+        gardens = self._plant_gardens(heights, terrain, clear, index, water_beds)
         garden_planned = sum(len(p) for _, p, _ in gardens["plants"]) + gardens["hedge_count"]
         extra_count += garden_planned
         # #479: round farm buildings and works, the same way as the gardens.
@@ -3344,9 +3344,13 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             self._industrial_plan = None
         return self._industrial_plan
 
-    def _plant_gardens(self, heights, clear, index, water_beds) -> dict:
+    def _plant_gardens(self, heights, terrain, clear, index, water_beds) -> dict:
         """Plant every house garden (#466): the hedges along the plot edges
-        and what grows in each plot. Written by ``_write_gardens``."""
+        and what grows in each plot. Written by ``_write_gardens``.
+
+        A hedge is clipped to ``terrain`` like a tree row: a plot that reaches
+        past the terrain's edge has no ground there, and its points would be
+        written with a NaN height (#745)."""
         out = {"plants": [], "hedge_blocks": [], "hedge_count": 0}
         plan = self._garden_plan_for_map() if self.plant_trees else None
         if plan is None or not plan.plots:
@@ -3366,20 +3370,28 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             recipe = TREE_LINE_RECIPES.get(path or "")
             guid = TREE_LINE_PREFAB_GUIDS.get(path or "")
             for n, hedge in enumerate(plan.hedges if recipe and guid else []):
-                start = hedge.line.coords[0]
-                name = self._namer.make_name(
-                    "GardenHedge", properties={}, x_local=start[0], z_local=start[1],
-                ) if self._namer is not None else f"GardenHedge_{n}"
-                row = plant_line(
-                    hedge.line, recipe, heights, forest_seed(f"garden hedge {hedge.key} {n}", self.map_name),
-                    blocked=near(hedge.line.buffer(recipe.offset_m + 1.0), self._garden_hedge_ids),
-                    keep_off=water_beds,
-                )
-                if len(row):
-                    out["hedge_blocks"].append(self._tree_line_block(
-                        name, hedge.line, heights, path, guid, row, recipe, render_trees,
-                    ))
-                    out["hedge_count"] += len(row)
+                clipped = hedge.line.intersection(terrain) if terrain is not None else hedge.line
+                parts = [
+                    g for g in getattr(clipped, "geoms", [clipped])
+                    if not g.is_empty and g.geom_type == "LineString" and g.length >= 1.0
+                ]
+                for k, line in enumerate(parts):
+                    start = line.coords[0]
+                    name = self._namer.make_name(
+                        "GardenHedge", properties={}, x_local=start[0], z_local=start[1],
+                    ) if self._namer is not None else f"GardenHedge_{n}"
+                    # The first part keeps the seed it always had.
+                    seed_key = f"garden hedge {hedge.key} {n}" + (f" {k}" if k else "")
+                    row = plant_line(
+                        line, recipe, heights, forest_seed(seed_key, self.map_name),
+                        blocked=near(line.buffer(recipe.offset_m + 1.0), self._garden_hedge_ids),
+                        keep_off=water_beds,
+                    )
+                    if len(row):
+                        out["hedge_blocks"].append(self._tree_line_block(
+                            name, line, heights, path, guid, row, recipe, render_trees,
+                        ))
+                        out["hedge_count"] += len(row)
             # The lawns are clear ground for the forests (#428), not for the
             # garden in them. Every other building (a shed, a barn) keeps its
             # own clear ring round its walls; the house's own walls are kept
@@ -3719,6 +3731,14 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         """One tree row or hedge as layer text."""
         pts = list(line.coords)
         ys = heights.at([p[0] for p in pts], [p[1] for p in pts])
+        if not np.all(np.isfinite(ys)):
+            # A point off the terrain has no ground (#745). The callers clip
+            # to the terrain; a point a rounding error outside takes the
+            # height at the nearest edge, so no NaN ever reaches the layer.
+            ys = heights.at(
+                np.clip([p[0] for p in pts], 0.0, heights.width_m),
+                np.clip([p[1] for p in pts], 0.0, heights.depth_m),
+            )
         x0, z0 = pts[0]
         y0 = float(ys[0])
         origin = tuple(float(f"{v:.3f}") for v in (x0, y0, z0))
