@@ -466,6 +466,16 @@ BUILDING_WATER_MAX_SHARE = 0.05
 # road. Below this a box's corner only clips a centre line, which the pads'
 # withdrawal from the road (#720) already settles.
 BUILDING_ROAD_GIVE_WAY_M = 3.0
+# Which buildings give way (owner/coordinator, 2026-12-21): farm, outbuilding
+# and industrial categories only, the ones the large stock (barn, cowshed,
+# factory hall) or a garage stands in for. A town's houses, apartments, shops
+# and civic buildings stand at the street's edge, and their prefabs, a little
+# larger than a narrow old-town footprint, reach over it: dropping them
+# emptied a third of Gamla stan (66 of 246), worse than a road edge on a bank.
+BUILDING_ROAD_GIVE_WAY_CATEGORIES: frozenset[str] = frozenset({
+    "Building_Outbuilding", "Building_Barn", "Building_Shed",
+    "Building_Garage", "Building_Industrial",
+})
 # A lake's level also counts just outside its ring (owner, 2026-12-19): for a
 # building whose box is within this distance of a lake's ring, ground under
 # the box below that lake's level is wet, inside the ring or not. On

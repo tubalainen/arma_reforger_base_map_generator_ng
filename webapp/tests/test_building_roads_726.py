@@ -193,3 +193,24 @@ def test_roads_in_the_terrain_crs_are_read_as_generate_heightmap_holds_them():
     # The same features read as WGS84 are nowhere near the barn.
     buildings = [_barn()]
     assert skip_buildings_on_roads(buildings, projected, tr)["dropped"] == 0
+
+
+@pytest.mark.parametrize("building_type", ["apartments", "commercial", "house", "public", "school"])
+def test_a_town_building_at_the_street_edge_is_kept(building_type):
+    """Gamla stan: houses and shops stand at the street's edge and their
+    prefabs reach over it (66 of 246 dropped there before). They do not give
+    way; only the farm, outbuilding and industrial categories do."""
+    from config.buildings import BUILDING_ROAD_GIVE_WAY_CATEGORIES
+
+    tr = _transformer()
+    street = _roads(_road(WALL_W - 0.3, 280.0, WALL_W - 0.3, 350.0, highway="residential"))
+    town = _barn(w=9.0, d=24.0, building_type=building_type)
+    assert town["prefab_category"] not in BUILDING_ROAD_GIVE_WAY_CATEGORIES
+    # Guard: the same building in any category would give way here.
+    probe = [dict(town)]
+    stats = skip_buildings_on_roads(probe, street, tr,
+                                    categories=frozenset({town["prefab_category"]}))
+    assert stats["dropped"] == 1
+    buildings = [town]
+    assert skip_buildings_on_roads(buildings, street, tr)["dropped"] == 0
+    assert len(buildings) == 1

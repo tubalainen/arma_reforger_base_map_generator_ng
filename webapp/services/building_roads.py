@@ -16,7 +16,10 @@ than ``BUILDING_ROAD_GIVE_WAY_M``, is skipped, as a building standing in
 water is (#622), before the road bed and the pads. Only what the prefab adds
 counts: where the mapped footprint itself crosses the line (a passage under
 a house, a footprint drawn over a track, a corner clipped by the way beside
-it), the map says that much of the building is there.
+it), the map says that much of the building is there. And only a farm,
+outbuilding or industrial building gives way
+(``BUILDING_ROAD_GIVE_WAY_CATEGORIES``): a town's houses and shops stand at
+the street's edge and are kept.
 """
 from __future__ import annotations
 
@@ -105,23 +108,27 @@ def skip_buildings_on_roads(
     transformer,
     projected: bool = False,
     give_way_m: Optional[float] = None,
+    categories: Optional[frozenset] = None,
 ) -> dict:
     """Remove from ``buildings`` (in place) every building whose placed box
     (``building_overlap.placed_box``) covers more of the centre line of a
     road built on the ground than its mapped footprint does, by more than
-    ``give_way_m`` (default ``BUILDING_ROAD_GIVE_WAY_M``). Returns the
-    counts.
+    ``give_way_m`` (default ``BUILDING_ROAD_GIVE_WAY_M``), when its
+    ``prefab_category`` is one of ``categories`` (default
+    ``BUILDING_ROAD_GIVE_WAY_CATEGORIES``). Returns the counts.
 
     A building without a measured prefab, a usable centre or a footprint is
     kept: there is nothing to tell its prefab from its footprint by.
     ``projected``: ``road_features`` are in the terrain's CRS, not WGS84."""
     from shapely.strtree import STRtree
 
-    from config.buildings import BUILDING_ROAD_GIVE_WAY_M
+    from config.buildings import BUILDING_ROAD_GIVE_WAY_CATEGORIES, BUILDING_ROAD_GIVE_WAY_M
     from services.building_overlap import placed_box
 
     if give_way_m is None:
         give_way_m = BUILDING_ROAD_GIVE_WAY_M
+    if categories is None:
+        categories = BUILDING_ROAD_GIVE_WAY_CATEGORIES
 
     stats = {
         "considered": len(buildings or ()),
@@ -139,6 +146,8 @@ def skip_buildings_on_roads(
 
     dropped: list[int] = []
     for i, building in enumerate(buildings):
+        if building.get("prefab_category") not in categories:
+            continue
         box = placed_box(building, transformer)
         if box is None:
             continue
