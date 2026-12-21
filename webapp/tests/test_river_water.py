@@ -863,6 +863,17 @@ class TestWaterRunsOverAFall:
         assert len(stretches) == 2
         assert plan["dry_km"]["shallow"] + plan["dry_km"]["spill"] > 0.004
 
+    def test_a_line_shorter_than_the_fall_reach_is_planned(self, monkeypatch):
+        """#739: on a line with fewer samples than the reach's window,
+        np.convolve's "same" gave the window's length, the mask did not
+        broadcast, and the whole water plan was skipped ("Buildings not
+        checked against water" on a 32 km map)."""
+        import services.river_water as rw
+
+        monkeypatch.setattr(rw, "RIVER_FALL_REACH_M", 10_000.0)
+        stretches, plan = self._plan()
+        assert len(stretches) == 1
+
     def test_a_low_bank_away_from_a_fall_is_still_dry(self):
         """The rule reaches RIVER_FALL_REACH_M from a fall, no further."""
         rows = np.arange(H)[:, None]
