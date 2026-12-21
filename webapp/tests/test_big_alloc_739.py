@@ -282,3 +282,45 @@ def test_the_pipeline_turns_files_on_between_the_reservation_and_the_elevation()
     assert wanted < reserve < files < src.index("step_fetch_elevation(")
     assert "in_files=in_files" in src[reserve:files]
     assert src.index("_lengthen_timeout(job, terrain_px)") < files
+
+
+def test_polygons_are_drawn_in_their_own_box_and_give_the_same_mask():
+    """#739: each polygon is drawn on a canvas of its own box, not of the whole
+    map. The mask must be what drawing every polygon on a full-size canvas
+    gives (the code before), holes, multipolygons and map edges included."""
+    import math
+    import random
+    from PIL import Image, ImageChops, ImageDraw
+    from services.utils import rasterize
+
+    rng = random.Random(3)
+
+    def ring(cx, cy, r, n):
+        return [[cx + r * rng.uniform(0.3, 1) * math.cos(2 * math.pi * k / n),
+                 cy + r * rng.uniform(0.3, 1) * math.sin(2 * math.pi * k / n)] for k in range(n)]
+
+    feats = []
+    for _ in range(200):
+        cx, cy = rng.uniform(-0.1, 1.1), rng.uniform(-0.1, 1.1)
+        r = rng.choice([0.002, 0.01, 0.05, 0.2])
+        rings = [ring(cx, cy, r, rng.randint(3, 30))]
+        if rng.random() < 0.4:
+            rings.append(ring(cx, cy, r * 0.3, rng.randint(3, 10)))
+        feats.append({"type": "Feature", "properties": {},
+                      "geometry": {"type": "Polygon", "coordinates": rings}})
+    w, h = 701, 503
+
+    reference = Image.new("L", (w, h), 0)
+    for f in feats:
+        img = Image.new("L", (w, h), 0)
+        for i, rg in enumerate(f["geometry"]["coordinates"]):
+            px = rasterize._coords_to_pixels(rg, 0, 1, 1, 1, w, h)
+            if len(px) >= 3:
+                ImageDraw.Draw(img).polygon(px, fill=255 if i == 0 else 0)
+        reference = ImageChops.lighter(reference, img)
+    expected = (np.array(reference) > 0).astype(np.uint8)
+
+    got = rasterize.rasterize_features_to_mask(
+        {"type": "FeatureCollection", "features": feats}, w, h, (0, 0, 1, 1))
+    assert expected.any() and not expected.all()
+    np.testing.assert_array_equal(got, expected)
