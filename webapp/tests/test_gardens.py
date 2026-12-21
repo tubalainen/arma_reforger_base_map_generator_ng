@@ -439,3 +439,51 @@ class TestOnAMap:
         assert n == 1 and gen.garden_counts["bushes"] == 1
         assert " coords 200.000 0.000 200.000" in gen._extras_text
         assert " coords 100.000" not in gen._extras_text
+
+
+class TestAtTheTerrainEdge:
+    """#745: a house plot that reaches past the terrain's edge. Its hedge
+    points had no ground there and were written with a NaN height, which
+    Workbench reads as ``Unknown keyword 'an'``."""
+
+    # Houses 4 m from the west edge and 4 m from the south edge: their
+    # plots reach well past both.
+    EDGE_AT = [(0.004, 1.15), (0.004, 1.18), (1.10, 0.004)]
+
+    @pytest.fixture(scope="class")
+    def generated(self, tmp_path_factory):
+        mp = pytest.MonkeyPatch()
+        mp.setattr(T, "BUILDINGS_AT", self.EDGE_AT)
+        mp.setattr(gd, "GARDEN_HEDGE_SHARE", 1.0)   # every plot edge a hedge
+        try:
+            yield T._generate(tmp_path_factory.mktemp("edge"), forest=[], gardens=True)
+        finally:
+            mp.undo()
+
+    def test_the_edge_houses_get_hedges(self, generated):
+        gen, layers = generated
+        assert gen.garden_counts["hedged_plots"] >= 2
+        assert "GardenHedge" in layers["vegetation"]
+
+    def test_no_layer_holds_a_nan_or_an_infinity(self, generated):
+        import re
+
+        _gen, layers = generated
+        assert layers, "no layers written"
+        bad = re.compile(r"(?<![\w.])-?(nan|inf)(?![\w])", re.IGNORECASE)
+        for name, text in layers.items():
+            hits = [ln for ln in text.splitlines() if bad.search(ln) and not ln.lstrip().startswith("//")]
+            assert not hits, f"{name}: {hits[:3]}"
+
+    def test_every_hedge_point_stays_on_the_terrain(self, generated):
+        import re
+
+        _gen, layers = generated
+        text = layers["vegetation"]
+        blocks = re.findall(r"PolylineShapeEntity GardenHedge\w* \{\n coords (\S+) (\S+) (\S+)\n Points \{\n(.*?)\n \}",
+                            text, re.S)
+        assert blocks
+        for ox, _oy, oz, points in blocks:
+            for px, _py, pz in re.findall(r"Position (\S+) (\S+) (\S+)", points):
+                x, z = float(ox) + float(px), float(oz) + float(pz)
+                assert x >= 0.0 and z >= 0.0, (x, z)
