@@ -3255,10 +3255,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             plots = garden_plots(buildings, self.transformer, roads)
             edges = []
             if GARDEN_EDGES_ENABLED and plots:
-                edges = plot_edges(
-                    plots, shapely.union_all(cut_parts + yards) if cut_parts or yards else None,
-                    shapely.union_all(existing) if existing else None,
-                )
+                # #739: the pieces, not their union: each outline is cut by
+                # the pieces it meets (services.gardens._parts_near).
+                edges = plot_edges(plots, cut_parts + yards or None, existing or None)
             plan = GardenPlan(plots, edges)
             for hedge in plan.hedges:
                 ground = hedge.line.buffer(BARRIER_TREE_CLEARANCE_M)

@@ -404,8 +404,10 @@ def test_garden_edges_match_the_whole_map_cut():
     plots = _garden_plots_for_test()
     rng = np.random.default_rng(5)
     roads = [LineString([(0, z), (400, z + 30)]).buffer(3.0) for z in rng.uniform(0, 400, 6)]
-    cut = shapely.union_all(roads + [p.box.buffer(1.5) for p in plots[::4]])
-    existing = shapely.union_all([LineString([(x, 0), (x + 20, 400)]) for x in rng.uniform(0, 400, 5)])
+    cut_pieces = roads + [p.box.buffer(1.5) for p in plots[::4]]
+    cut = shapely.union_all(cut_pieces)
+    existing_lines = [LineString([(x, 0), (x + 20, 400)]) for x in rng.uniform(0, 400, 5)]
+    existing = shapely.union_all(existing_lines)
 
     away = existing.buffer(GARDEN_EDGE_OSM_BARRIER_M)
     old_edges = []
@@ -430,9 +432,16 @@ def test_garden_edges_match_the_whole_map_cut():
                 continue
             old_edges.append((plot.key, round(part.length, 6)))
 
-    new_edges = [(e.key, round(e.line.length, 6)) for e in plot_edges(plots, cut, existing)]
     assert len(old_edges) > 50
+    new_edges = [(e.key, round(e.line.length, 6)) for e in plot_edges(plots, cut, existing)]
     assert sorted(old_edges) == sorted(new_edges)
+    # The pieces before their union, as the generator passes them: the same
+    # edges, to within float noise where pieces overlap.
+    pieces = plot_edges(plots, cut_pieces, existing_lines)
+    got = sorted((e.key, e.line.length) for e in pieces)
+    want = sorted((k, length) for k, length in old_edges)
+    assert [k for k, _ in got] == [k for k, _ in want]
+    assert max(abs(a[1] - b[1]) for a, b in zip(got, want)) < 1e-6
 
 
 def test_value_noise_in_strips_is_the_same_noise():

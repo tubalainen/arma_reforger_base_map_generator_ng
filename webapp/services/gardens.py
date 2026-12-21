@@ -252,12 +252,21 @@ def _less_earlier(shape, n: int, shapes, tree):
 
 
 def _parts_near(geometry):
-    """``(parts, STRtree)`` of a geometry's parts, or ``None`` (#739)."""
+    """``(parts, STRtree)`` of a geometry's parts, or ``None`` (#739).
+
+    ``geometry`` may be a list of the pieces: a union of every road and
+    building on a map is one polygon as large as the map, and cutting each
+    outline by it was as slow as cutting by the whole map."""
     import shapely
 
-    if geometry is None or geometry.is_empty:
+    if geometry is None:
         return None
-    parts = list(getattr(geometry, "geoms", [geometry]))
+    if isinstance(geometry, (list, tuple)):
+        parts = [g for g in geometry if g is not None and not g.is_empty]
+    else:
+        parts = [] if geometry.is_empty else list(getattr(geometry, "geoms", [geometry]))
+    if not parts:
+        return None
     return parts, shapely.STRtree(parts)
 
 
@@ -293,7 +302,10 @@ def plot_edges(plots: Sequence[Plot], cut=None, existing=None) -> list[Edge]:
     """
     import shapely
 
-    away = existing.buffer(GARDEN_EDGE_OSM_BARRIER_M) if existing is not None and not existing.is_empty else None
+    if isinstance(existing, (list, tuple)):
+        away = [g.buffer(GARDEN_EDGE_OSM_BARRIER_M) for g in existing if g is not None and not g.is_empty]
+    else:
+        away = existing.buffer(GARDEN_EDGE_OSM_BARRIER_M) if existing is not None and not existing.is_empty else None
     edges: list[Edge] = []
     # #739: each outline is cut by what it meets, not by the whole map's
     # union, and by the plots before it that reach it (see garden_plots).
