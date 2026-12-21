@@ -324,3 +324,28 @@ def test_polygons_are_drawn_in_their_own_box_and_give_the_same_mask():
         {"type": "FeatureCollection", "features": feats}, w, h, (0, 0, 1, 1))
     assert expected.any() and not expected.all()
     np.testing.assert_array_equal(got, expected)
+
+
+def test_within_of_matches_one_transform_over_the_map():
+    """#739: the tiled reach is the whole-map transform's, cell for cell,
+    across tile seams and edges and with a tile that has no line."""
+    from scipy import ndimage
+
+    from services import heightmap_generator as hg
+
+    rng = np.random.default_rng(7)
+    for shape, cell, reach in [((301, 257), 2.0, 9.5), ((130, 520), 2.0, 14.0), ((64, 64), 1.0, 3.0)]:
+        line = np.zeros(shape, dtype=bool)
+        for _ in range(6):
+            r, c = rng.integers(0, shape[0]), rng.integers(0, shape[1])
+            line[r, max(c - 20, 0):c + 20] = True
+        line[:, : shape[1] // 3] = False  # some tiles with nothing near
+        old = ndimage.distance_transform_edt(~line) * cell <= reach
+        saved = hg._WITHIN_TILE
+        try:
+            hg._WITHIN_TILE = 50
+            new = hg._within_of(line, reach, cell)
+        finally:
+            hg._WITHIN_TILE = saved
+        assert old.any() and not old.all()
+        assert np.array_equal(old, new)
