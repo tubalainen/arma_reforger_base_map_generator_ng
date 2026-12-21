@@ -11,12 +11,18 @@ output stream serially. On a twenty-core server that is nineteen cores watching.
 So the conversion runs here, in the init container, where we control the image
 and can install a parallel compressor:
 
-    osmium cat -f osm -o - extract.pbf | pbzip2 -c -p N > extract.osm.bz2
+    osmium cat -f osm -o - extract.pbf | lbzip2 -c -n N > extract.osm.bz2
 
-pbzip2 emits a concatenation of standard bzip2 streams, which plain `bunzip2`
-decompresses without knowing the difference. osmium's XML *generation* stays
-serial but is far cheaper than the compression it was feeding, so the speedup
-tracks the thread count closely.
+lbzip2, not pbzip2. pbzip2 emits a concatenation of hundreds of bzip2 streams;
+plain `bunzip2` reads that fine, but the Overpass entrypoint first runs
+`osmium fileinfo -e` on the file to find its timestamp, and osmium stops part
+way through a multi-stream file with "XML parsing error ... unclosed token".
+The entrypoint chains the import on that command, so every import of a
+pbzip2-converted extract failed (found on a Czech/Slovak test in v2.2.0;
+Slovakia alone failed identically). lbzip2 writes one standard stream with
+many blocks, which every decoder reads. osmium's XML *generation* stays serial
+but is far cheaper than the compression it was feeding, so the speedup tracks
+the thread count closely.
 
 The second benefit is bigger than the first: the converted file lands on the
 extract volume, so a failed import no longer reconverts. Before this, retrying
@@ -42,9 +48,10 @@ logger = logging.getLogger(__name__)
 # bzip2's file magic. Enough to tell a real archive from a truncated pipe.
 BZIP2_MAGIC = b"BZh"
 
-# Preferred first. Both produce output that standard bunzip2 accepts; pbzip2 is
-# the more widely packaged, lbzip2 usually the faster.
-PARALLEL_COMPRESSORS = ("pbzip2", "lbzip2")
+# Only lbzip2: its output is a single stream. pbzip2's multi-stream output is
+# unreadable to osmium, which the Overpass entrypoint runs before importing —
+# see the module docstring. Never add pbzip2 back as a fallback.
+PARALLEL_COMPRESSORS = ("lbzip2",)
 
 
 @dataclass
@@ -116,7 +123,7 @@ def convert(
         return ConversionOutcome(
             ok=False,
             reason=(
-                "No parallel bzip2 (pbzip2/lbzip2) or osmium in this image — "
+                "No lbzip2 or osmium in this image — "
                 "leaving the conversion to the sidecar, single-threaded."
             ),
         )
@@ -133,7 +140,7 @@ def convert(
     # so it gets the threads. Both stderr streams are captured and only shown
     # when something fails — osmium is chatty about perfectly fine input.
     reader = ["osmium", "cat", "-f", "osm", "-o", "-", str(pbf)]
-    writer = [tool, "-c", "-p" + str(n)] if tool == "pbzip2" else [tool, "-c", "-n", str(n)]
+    writer = [tool, "-c", "-n", str(n)]
 
     try:
         with part.open("wb") as out:
@@ -173,6 +180,135 @@ def convert(
     return ConversionOutcome(
         ok=True,
         reason=f"Converted to {size / 1e9:.2f} GB of bzip2 XML using {n} {tool} threads.",
+        path=destination,
+        threads=n,
+    )
+
+
+def merge(pbfs: list[Path], destination: Path) -> ConversionOutcome:
+    """Merge several country extracts into one PBF at `destination`.
+
+    One Overpass database imports one file, so a sidecar covering several
+    countries needs them combined first:
+
+        osmium merge -o - a.pbf b.pbf | osmium time-filter -o merged.pbf -
+
+    `osmium merge` interleaves the sorted inputs in one streaming pass and
+    writes an object present in both extracts — a road crossing a border — once
+    when the copies are the same version. They often are not: the extracts are
+    cut at different moments (OpenStreetMap France's differ by minutes, which
+    on the Czech/Slovak border left 28 objects in two versions), and merge then
+    writes both, which is a history file rather than a snapshot. `time-filter`
+    with no time keeps the version valid now, so every object appears once.
+
+    Writes through a `.part` file, like `convert`, so an interrupted merge
+    never leaves something that looks finished.
+    """
+    if not shutil.which("osmium"):
+        return ConversionOutcome(
+            ok=False, reason="osmium is not installed in this image; cannot merge."
+        )
+    missing = [p.name for p in pbfs if not p.is_file()]
+    if missing:
+        return ConversionOutcome(
+            ok=False, reason=f"Missing extracts to merge: {', '.join(missing)}."
+        )
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    part = destination.with_suffix(destination.suffix + ".part")
+    # -f pbf everywhere: stdin, stdout and the .part suffix all hide the format
+    # from osmium's name sniffing.
+    merger = ["osmium", "merge", "-f", "pbf", "-o", "-"] + [str(p) for p in pbfs]
+    snapshot = [
+        "osmium", "time-filter", "--overwrite", "-F", "pbf", "-f", "pbf",
+        "-o", str(part), "-",
+    ]
+    try:
+        first = subprocess.Popen(merger, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        assert first.stdout is not None
+        second = subprocess.Popen(
+            snapshot, stdin=first.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+        )
+        first.stdout.close()
+        _, snapshot_err = second.communicate()
+        _, merge_err = first.communicate()
+    except OSError as e:
+        part.unlink(missing_ok=True)
+        return ConversionOutcome(ok=False, reason=f"Could not run osmium: {e}")
+
+    if first.returncode != 0 or second.returncode != 0 or not part.is_file():
+        part.unlink(missing_ok=True)
+        detail = (merge_err or b"").decode(errors="replace").strip()
+        detail = detail or (snapshot_err or b"").decode(errors="replace").strip()
+        return ConversionOutcome(
+            ok=False,
+            reason=(
+                f"Merging failed (osmium merge exit {first.returncode}, "
+                f"time-filter exit {second.returncode}): {detail[:500]}"
+            ),
+        )
+
+    part.replace(destination)
+    size = destination.stat().st_size
+    return ConversionOutcome(
+        ok=True,
+        reason=f"Merged {len(pbfs)} extracts into {size / 1e9:.2f} GB.",
+        path=destination,
+    )
+
+
+def recompress(
+    legacy: Path, destination: Path, threads: Optional[int] = None
+) -> ConversionOutcome:
+    """Turn a pre-v2.2.0 multi-stream archive into a single-stream one.
+
+    `lbzip2 -d` reads multi-stream input; `lbzip2 -c` writes one stream. Purely
+    local, so a deployment whose import failed on the old format recovers
+    without downloading the extract again.
+    """
+    tool = compressor()
+    if tool is None:
+        return ConversionOutcome(ok=False, reason="No lbzip2 in this image.")
+    n = threads or default_threads()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    part = destination.with_suffix(destination.suffix + ".part")
+    try:
+        with part.open("wb") as out:
+            first = subprocess.Popen(
+                [tool, "-dc", "-n", str(n), str(legacy)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            assert first.stdout is not None
+            second = subprocess.Popen(
+                [tool, "-c", "-n", str(n)],
+                stdin=first.stdout, stdout=out, stderr=subprocess.PIPE,
+            )
+            first.stdout.close()
+            _, writer_err = second.communicate()
+            _, reader_err = first.communicate()
+    except OSError as e:
+        part.unlink(missing_ok=True)
+        return ConversionOutcome(ok=False, reason=f"Could not re-compress: {e}")
+
+    if first.returncode != 0 or second.returncode != 0 or not looks_like_bzip2(part):
+        part.unlink(missing_ok=True)
+        detail = (reader_err or b"").decode(errors="replace").strip()
+        detail = detail or (writer_err or b"").decode(errors="replace").strip()
+        return ConversionOutcome(
+            ok=False,
+            reason=(
+                f"Re-compressing failed (exit {first.returncode}/"
+                f"{second.returncode}): {detail[:500]}"
+            ),
+        )
+
+    part.replace(destination)
+    return ConversionOutcome(
+        ok=True,
+        reason=(
+            f"Re-compressed the old multi-stream archive into one stream "
+            f"({destination.stat().st_size / 1e9:.2f} GB, {n} threads)."
+        ),
         path=destination,
         threads=n,
     )

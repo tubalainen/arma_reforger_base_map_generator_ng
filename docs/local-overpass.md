@@ -3,18 +3,22 @@
 By default the app fetches OpenStreetMap features from a pool of public Overpass
 mirrors. Those are volunteer-run, rate-limited, and occasionally down. If that
 becomes a problem you can run your own Overpass instance alongside the app,
-holding a single country's data.
+holding the data for one country or a handful of them.
 
 This is **entirely optional**. Leave `OVERPASS_LOCAL_COUNTRIES` unset and nothing
 changes.
 
 ## Enable it
 
-Pick one country by ISO code in `.env`:
+Pick the countries by ISO code in `.env`, one or several:
 
 ```bash
 OVERPASS_LOCAL_COUNTRIES=SE
+OVERPASS_LOCAL_COUNTRIES=SE,NO,DK,FI
 ```
+
+One country and several work differently — see
+[Several countries](#several-countries) below.
 
 Then start the extra services with the `local-osm` profile:
 
@@ -80,6 +84,42 @@ coastline geometry does not move fast enough for a terrain generator to care,
 and both mirrors are volunteer-run. Set `OVERPASS_UPDATE_SLEEP` lower if you
 want fresher data; values under an hour are clamped.
 
+## Several countries
+
+One Overpass database can follow exactly one diff stream, and every country
+extract has its own. So when you list more than one country the sidecar:
+
+1. downloads each country's extract (one download budget for the whole set),
+2. merges them into one file with `osmium merge` — a road crossing a border is
+   in both extracts and ends up in the merged file once,
+3. imports that, **with no diff loop**, and
+4. rebuilds from fresh extracts every `OVERPASS_LOCAL_REFRESH_DAYS` days
+   (default 30, minimum 7, `0` turns it off).
+
+Order does not matter: `SE,NO` and `NO,SE` are the same database. Adding or
+removing a country is a region change and re-imports, exactly like changing a
+single country. Disk use is the sum of the countries.
+
+A rebuild happens when the init step runs — that is, when the sidecar is
+started — and the database is older than the interval. It downloads and
+prepares the new extract **before** touching the database, so a failed download
+leaves the sidecar serving slightly older data rather than none. It never wipes
+a database the sidecar is currently serving from; if the sidecar is up, it logs
+what to do and leaves it alone. To rebuild:
+
+```bash
+docker compose --profile local-osm stop overpass-local
+docker compose --profile local-osm up -d
+```
+
+The status endpoint reports `stale` once the data is a little past the
+interval, with the same instruction. Roads and coastlines move slowly, so a
+month-old copy is fine for terrain generation, and every rebuild downloads
+every listed country again — be gentle with the mirror.
+
+Prefer this to `OVERPASS_LOCAL_REGION=europe` unless you really need most of a
+continent: Europe is ~32 GB to download and over 300 GB on disk.
+
 ## If the mirror stops answering
 
 Geofabrik firewalls IP addresses that re-download large extracts repeatedly, and
@@ -114,7 +154,7 @@ OVERPASS_DIFF_URL=https://download.openstreetmap.fr/replication/europe/sweden/mi
 Both override `OVERPASS_LOCAL_MIRROR` entirely. The diff directory must use the
 standard osmosis layout (`state.txt` plus `NNN/NNN/NNN.osc.gz`).
 
-## Changing country
+## Changing countries
 
 Edit `OVERPASS_LOCAL_COUNTRIES` in `.env`, then recreate the sidecar:
 
@@ -127,18 +167,18 @@ the web UI flags that the running container no longer matches your `.env`.
 
 ## How it gets used
 
-You do not choose per generation. The sidecar holds one country, so the app uses
-it automatically for areas inside that country and the public mirror pool
-everywhere else — there is no way to accidentally ask a Sweden database about
-France. Which source served a generation is recorded in the Activity Log and in
+You do not choose per generation. The app uses the sidecar automatically for
+areas inside the listed countries and the public mirror pool everywhere else —
+there is no way to accidentally ask a Sweden database about France. Which source served a generation is recorded in the Activity Log and in
 the SETUP_GUIDE's Data Sources appendix.
 
 ## Settings
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `OVERPASS_LOCAL_COUNTRIES` | *(unset)* | One ISO country code. Unset disables the sidecar entirely. |
-| `OVERPASS_LOCAL_REGION` | *(derived)* | Override with a raw extract path, e.g. `europe`, for more than one country. Much larger. |
+| `OVERPASS_LOCAL_COUNTRIES` | *(unset)* | One or more ISO country codes, comma-separated. Unset disables the sidecar entirely. |
+| `OVERPASS_LOCAL_REFRESH_DAYS` | `30` | Several countries only: days between rebuilds from fresh extracts. Minimum 7, `0` = never. |
+| `OVERPASS_LOCAL_REGION` | *(derived)* | Override with a raw extract path, e.g. `europe`. Much larger; keeps a diff stream. |
 | `OVERPASS_LOCAL_MIRROR` | `geofabrik` | Where the extract comes from: `geofabrik` (all countries, daily diffs) or `osmfr` (fewer countries, minutely diffs). |
 | `OVERPASS_PLANET_URL` | *(derived)* | Full escape hatch — a private mirror, or `file:///…` for a hand-downloaded extract. Overrides the mirror. |
 | `OVERPASS_DIFF_URL` | *(derived)* | Replication directory, osmosis layout. Empty imports once and never updates. |
@@ -157,9 +197,9 @@ curl -s localhost:8080/api/osm/local-status
 | `disabled` | No sidecar configured — the normal setup |
 | `importing` | Configured, not answering yet; public mirrors in use |
 | `ready` | Serving, data fresh |
-| `stale` | Serving, but no diff applied recently — check the logs |
+| `stale` | Serving, but no diff applied recently — check the logs. For several countries: past the rebuild interval |
 | `restart_required` | `.env` asks for a different country than the running container built |
-| `misconfigured` | Configuration cannot resolve to a single extract |
+| `misconfigured` | Configuration cannot be resolved (unknown country, or a mirror that lacks one) |
 
 ---
 

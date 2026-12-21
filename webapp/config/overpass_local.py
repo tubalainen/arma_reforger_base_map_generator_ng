@@ -5,7 +5,7 @@ no rate limits, no 504s, no volunteer-run mirror going down mid-generation.
 It is entirely optional — with `OVERPASS_LOCAL_COUNTRIES` unset the app
 behaves exactly as it does without a sidecar.
 
-The instance holds a **country extract, not the planet**, so it is wired into
+The instance holds **country extracts, not the planet**, so it is wired into
 the pool through the same country gate as any other regional mirror (see
 `OVERPASS_REGIONAL_ENDPOINTS` in endpoints.py). Outside its coverage the
 public planet mirrors take over automatically.
@@ -69,10 +69,10 @@ GEOFABRIK_EXTRACTS: dict[str, tuple[str, float]] = {
     "IS": ("europe/iceland", 0.06),
 }
 
-# Whole-continent extracts, for operators who want more than one country.
-# Only reachable by setting OVERPASS_LOCAL_REGION explicitly — resolving a
-# multi-country list to one of these automatically would mean silently
-# downloading 32 GB because someone typed "SE,NO".
+# Whole-continent extracts. Only reachable by setting OVERPASS_LOCAL_REGION
+# explicitly — resolving a multi-country list to one of these automatically
+# would mean silently downloading 32 GB because someone typed "SE,NO". A list
+# of countries is merged from their own extracts instead.
 PARENT_EXTRACTS: dict[str, float] = {
     "europe": 32.45,
 }
@@ -148,6 +148,26 @@ MIN_UPDATE_SLEEP_SECONDS = 3600
 STALE_GRACE_HOURS = 48
 
 # ---------------------------------------------------------------------------
+# Several countries
+# ---------------------------------------------------------------------------
+# One Overpass database follows one diff stream, and every country extract has
+# its own. So a sidecar covering several countries downloads each extract,
+# merges them with osmium into one file, and imports that — with no diff loop.
+# It is kept current by rebuilding from fresh extracts instead.
+#
+# Monthly by default: roads and coastlines barely move in a month, and each
+# rebuild downloads every listed country again, so more often is mostly load on
+# the mirror. The floor keeps a typo from turning into a weekly 10 GB pull.
+MERGED_SEPARATOR = "+"
+DEFAULT_REFRESH_DAYS = 30
+MIN_REFRESH_DAYS = 7
+NEVER_STALE_HOURS = 100 * 365 * 24
+
+# Where the init step records when a merged database's extracts were fetched,
+# on the meta volume so the web app can show it too.
+MERGED_BUILT_AT_NAME = "merged_built_at.txt"
+
+# ---------------------------------------------------------------------------
 # Download preparation
 # ---------------------------------------------------------------------------
 # Both mirrors publish .osm.pbf, but the Overpass importer runs
@@ -175,12 +195,32 @@ def cache_filename(region: str) -> str:
     return "planet-" + region.replace("/", "_") + ".osm.pbf"
 
 
+def merged_filename(region: str) -> str:
+    """Name of the merged PBF built from several country extracts."""
+    return "merged-" + region.replace("/", "_") + ".osm.pbf"
+
+
 def converted_filename(region: str) -> str:
     """Name of the bzip2-XML conversion of that extract.
 
     Kept beside the PBF so a failed import reuses it. Converting is the single
     most expensive step in bringing a sidecar up, and before v1.13.0 every
     retry paid for it again.
+
+    ".single" marks a single bzip2 stream (lbzip2). Before v2.2.0 the file was
+    pbzip2 output — hundreds of concatenated streams — under the plain name,
+    and the Overpass entrypoint's `osmium fileinfo` stops reading those part
+    way through, so every such import failed. A new name means an old file is
+    never mistaken for a usable one; see legacy_converted_filename().
+    """
+    return "planet-" + region.replace("/", "_") + ".single.osm.bz2"
+
+
+def legacy_converted_filename(region: str) -> str:
+    """Name a pre-v2.2.0 init step gave its (pbzip2, multi-stream) conversion.
+
+    Still worth finding: re-compressing it locally costs minutes, while the PBF
+    it came from was deleted after converting and would mean a full download.
     """
     return "planet-" + region.replace("/", "_") + ".osm.bz2"
 
@@ -344,37 +384,7 @@ def local_countries() -> list[str]:
     return [c.strip().upper() for c in raw.split(",") if c.strip()]
 
 
-def local_region() -> str:
-    """Geofabrik extract path for the sidecar, or "" when it is disabled.
-
-    `OVERPASS_LOCAL_REGION` wins when set, which is the escape hatch for
-    continent-sized or custom extracts. Otherwise the region is derived from
-    a single country code.
-
-    Raises:
-        LocalOverpassConfigError: more than one country was listed without an
-            explicit region, or the country has no known extract. Both are
-            configuration mistakes that would otherwise surface as a silently
-            wrong or enormous download.
-    """
-    explicit = _env("OVERPASS_LOCAL_REGION")
-    if explicit:
-        return explicit
-
-    countries = local_countries()
-    if not countries:
-        return ""
-
-    if len(countries) > 1:
-        raise LocalOverpassConfigError(
-            f"OVERPASS_LOCAL_COUNTRIES lists {len(countries)} countries "
-            f"({', '.join(countries)}), but one Overpass sidecar holds one "
-            f"extract. Either list a single country, or set "
-            f"OVERPASS_LOCAL_REGION=europe explicitly "
-            f"(~{PARENT_EXTRACTS['europe']} GB compressed, 300 GB+ on disk)."
-        )
-
-    country = countries[0]
+def _country_region(country: str) -> str:
     if country not in GEOFABRIK_EXTRACTS:
         raise LocalOverpassConfigError(
             f"No Geofabrik extract is mapped for country '{country}'. "
@@ -383,17 +393,73 @@ def local_region() -> str:
     return GEOFABRIK_EXTRACTS[country][0]
 
 
-def local_extract_size_gb() -> float:
-    """Published PBF size for the configured extract, 0.0 if unknown."""
-    region = local_region()
-    if not region:
-        return 0.0
+def local_regions() -> list[str]:
+    """Every extract the sidecar is built from, canonical spelling, sorted.
+
+    One entry for a single country or an explicit `OVERPASS_LOCAL_REGION`;
+    several when `OVERPASS_LOCAL_COUNTRIES` lists more than one country. Sorted
+    and de-duplicated, so the order the operator typed them in never matters:
+    "SE,NO" and "NO,SE" are the same database and must not trigger a re-import.
+
+    Raises:
+        LocalOverpassConfigError: a country has no known extract.
+    """
+    explicit = _env("OVERPASS_LOCAL_REGION")
+    if explicit:
+        return [explicit]
+    return sorted({_country_region(c) for c in local_countries()})
+
+
+def local_region() -> str:
+    """Identity of the sidecar's extract, or "" when it is disabled.
+
+    `OVERPASS_LOCAL_REGION` wins when set, which is the escape hatch for
+    continent-sized or custom extracts. Otherwise it is the country's extract
+    path, or for several countries their sorted paths joined with "+"
+    ("europe/norway+europe/sweden"). This string is what the region marker
+    records, so a change to it re-imports and nothing else does.
+
+    Several countries are never resolved to a continent extract: that would
+    mean silently downloading 32 GB because someone typed "SE,NO". They are
+    downloaded one by one and merged instead (see `is_merged`).
+
+    Raises:
+        LocalOverpassConfigError: a country has no known extract. That would
+            otherwise surface as a silently wrong download.
+    """
+    return MERGED_SEPARATOR.join(local_regions())
+
+
+def is_merged() -> bool:
+    """Is the sidecar built from several country extracts merged into one?
+
+    A merged database cannot follow a diff stream — each country publishes its
+    own, and Overpass tracks exactly one sequence — so it is rebuilt from fresh
+    extracts every `refresh_days()` instead. An explicit OVERPASS_PLANET_URL is
+    a single file by definition and never merged.
+    """
+    if _env("OVERPASS_PLANET_URL"):
+        return False
+    return len(local_regions()) > 1
+
+
+def region_size_gb(region: str) -> float:
+    """Published PBF size of one canonical region, 0.0 if unknown."""
     if region in PARENT_EXTRACTS:
         return PARENT_EXTRACTS[region]
     for path, size in GEOFABRIK_EXTRACTS.values():
         if path == region:
             return size
     return 0.0
+
+
+def local_extract_size_gb() -> float:
+    """Published PBF size for the configured extract(s), 0.0 if unknown.
+
+    Summed across countries for a merged sidecar. Border areas appear in both
+    neighbours' extracts, so the merged file comes out a little smaller.
+    """
+    return round(sum(region_size_gb(r) for r in local_regions()), 2)
 
 
 def mirror() -> str:
@@ -413,27 +479,10 @@ def mirror() -> str:
     return name
 
 
-def mirror_region() -> str:
-    """The configured region as the selected mirror spells it.
-
-    `local_region()` stays canonical (Geofabrik spelling) because it is the
-    extract's identity; this is the same extract translated into whatever the
-    chosen mirror calls it.
-
-    An explicit `OVERPASS_LOCAL_REGION` is passed through untranslated — it is
-    the escape hatch for custom extracts, so the operator owns the spelling.
-
-    Raises:
-        LocalOverpassConfigError: the mirror does not publish this region.
-    """
-    region = local_region()
-    if not region:
-        return ""
-
-    name = mirror()
-    if name == "geofabrik" or _env("OVERPASS_LOCAL_REGION"):
+def _translate(region: str) -> str:
+    """One canonical region as the selected mirror spells it."""
+    if mirror() == "geofabrik" or _env("OVERPASS_LOCAL_REGION"):
         return region
-
     translated = OSMFR_REGIONS.get(region)
     if not translated:
         raise LocalOverpassConfigError(
@@ -444,22 +493,50 @@ def mirror_region() -> str:
     return translated
 
 
+def mirror_region() -> str:
+    """The configured region as the selected mirror spells it.
+
+    `local_region()` stays canonical (Geofabrik spelling) because it is the
+    extract's identity; this is the same extract translated into whatever the
+    chosen mirror calls it. A merged sidecar's paths are joined the same way
+    its identity is.
+
+    An explicit `OVERPASS_LOCAL_REGION` is passed through untranslated — it is
+    the escape hatch for custom extracts, so the operator owns the spelling.
+
+    Raises:
+        LocalOverpassConfigError: the mirror does not publish this region.
+    """
+    return MERGED_SEPARATOR.join(_translate(r) for r in local_regions())
+
+
+def _extract_url(mirror_path: str) -> str:
+    if mirror() == "osmfr":
+        return f"{OSMFR_BASE}/extracts/{mirror_path}-latest.osm.pbf"
+    return f"{GEOFABRIK_BASE}/{mirror_path}-latest.osm.pbf"
+
+
+def planet_urls() -> list[tuple[str, str]]:
+    """(canonical region, download URL) for every extract to fetch.
+
+    One pair for a single extract, one per country for a merged sidecar.
+    `OVERPASS_PLANET_URL` wins outright and is always a single file.
+    """
+    explicit = _env("OVERPASS_PLANET_URL")
+    if explicit:
+        return [(local_region(), explicit)]
+    return [(r, _extract_url(_translate(r))) for r in local_regions()]
+
+
 def planet_url() -> str:
     """URL the sidecar downloads its extract from, "" when disabled.
 
     `OVERPASS_PLANET_URL` wins outright, which is how an operator points at a
     private mirror or at a `file:///` path holding a hand-downloaded extract.
+    For a merged sidecar the URLs are joined with spaces: a display value
+    only, since the init step downloads from `planet_urls()`.
     """
-    explicit = _env("OVERPASS_PLANET_URL")
-    if explicit:
-        return explicit
-
-    region = mirror_region()
-    if not region:
-        return ""
-    if mirror() == "osmfr":
-        return f"{OSMFR_BASE}/extracts/{region}-latest.osm.pbf"
-    return f"{GEOFABRIK_BASE}/{region}-latest.osm.pbf"
+    return " ".join(url for _, url in planet_urls())
 
 
 def diff_url() -> str:
@@ -468,10 +545,18 @@ def diff_url() -> str:
     Both mirrors use the standard osmosis layout (`state.txt` plus
     `NNN/NNN/NNN.osc.gz`), so they are interchangeable to the importer — they
     differ only in cadence, which update_sleep_seconds() accounts for.
+
+    A merged sidecar has none: each country publishes its own stream and
+    Overpass follows exactly one, so it is rebuilt every `refresh_days()`
+    instead. An explicit OVERPASS_DIFF_URL still wins — the operator then
+    owns the consequences.
     """
     explicit = _env("OVERPASS_DIFF_URL")
     if explicit:
         return explicit
+
+    if is_merged():
+        return ""
 
     region = mirror_region()
     if not region:
@@ -501,6 +586,10 @@ def local_stale_after_hours() -> int:
     Derived from the sweep interval rather than fixed, so raising the interval
     cannot leave the UI permanently complaining about a healthy sidecar. An
     explicit OVERPASS_LOCAL_STALE_AFTER_HOURS still wins.
+
+    A merged sidecar never receives diffs, so its data ages until the next
+    rebuild: the threshold is the refresh interval plus the grace period, and
+    with refreshing turned off it is never called stale.
     """
     explicit = _env("OVERPASS_LOCAL_STALE_AFTER_HOURS")
     if explicit:
@@ -508,7 +597,34 @@ def local_stale_after_hours() -> int:
             return int(explicit)
         except ValueError:
             pass
+    try:
+        merged = is_merged()
+    except LocalOverpassConfigError:
+        merged = False
+    if merged:
+        days = refresh_days()
+        if days <= 0:
+            return NEVER_STALE_HOURS
+        # Data is already up to a day old when the mirror cuts the extract.
+        return days * 24 + 24 + STALE_GRACE_HOURS
     return update_sleep_seconds() // 3600 + STALE_GRACE_HOURS
+
+
+def refresh_days() -> int:
+    """Days between rebuilds of a merged sidecar; 0 turns rebuilding off.
+
+    Clamped from below for the same reason the diff sweep is: every rebuild
+    downloads each country's whole extract again, and the mirrors are
+    volunteer-run.
+    """
+    raw = _env("OVERPASS_LOCAL_REFRESH_DAYS")
+    try:
+        requested = int(raw) if raw else DEFAULT_REFRESH_DAYS
+    except ValueError:
+        requested = DEFAULT_REFRESH_DAYS
+    if requested <= 0:
+        return 0
+    return max(requested, MIN_REFRESH_DAYS)
 
 
 def local_url() -> str:

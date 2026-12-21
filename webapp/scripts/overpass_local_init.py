@@ -27,8 +27,10 @@ import os
 import shutil
 import stat
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+import httpx
 
 sys.path.insert(0, "/app")
 
@@ -39,21 +41,29 @@ from config.overpass_local import (  # noqa: E402
     EXTRACT_MOUNT,
     GUARD_ONLY_SCRIPT,
     LEDGER_NAME,
+    MERGED_BUILT_AT_NAME,
     LocalOverpassConfigError,
     cache_filename,
     converted_filename,
     diff_url,
+    legacy_converted_filename,
+    is_merged,
     local_countries,
     local_extract_size_gb,
     local_region,
+    local_url,
+    merged_filename,
     mirror,
     planet_url,
+    planet_urls,
+    refresh_days,
     update_sleep_seconds,
 )
 from services import overpass_extract_converter as converter  # noqa: E402
 from services import overpass_replication as replication  # noqa: E402
 from services.overpass_extract_fetcher import (  # noqa: E402
     fetch_extract,
+    looks_like_pbf,
     last_successful_download,
 )
 
@@ -84,8 +94,16 @@ def _import_succeeded() -> bool:
 
 
 def _wipe_db() -> None:
-    """Clear the database volume so the Overpass image re-imports on start."""
+    """Clear the database volume so the Overpass image re-imports on start.
+
+    A cached extract is left alone: on compose files without the extract
+    volume it lives in here, and a merged rebuild wipes the database only once
+    the fresh extract is ready — deleting it at that point would throw the
+    whole download away. `_prune_stale_extracts` drops what is not needed.
+    """
     for child in DB_DIR.iterdir():
+        if child.name == CACHE_DIR_NAME:
+            continue
         try:
             if child.is_dir() and not child.is_symlink():
                 shutil.rmtree(child)
@@ -117,7 +135,9 @@ def extract_dir() -> Path:
     return DB_DIR / CACHE_DIR_NAME
 
 
-def _prune_stale_extracts(region: str, keep_dir: Path) -> None:
+def _prune_stale_extracts(
+    region: str, keep_dir: Path, pending: frozenset = frozenset()
+) -> None:
     """Drop extracts this run cannot use.
 
     Two cases: one for a different region, and one whose import has since
@@ -129,7 +149,7 @@ def _prune_stale_extracts(region: str, keep_dir: Path) -> None:
 
     keep = set()
     if not _import_succeeded():
-        keep = {cache_filename(region), converted_filename(region)}
+        keep = {cache_filename(region), converted_filename(region)} | set(pending)
         keep |= {name + ".part" for name in keep}
     protected = keep | {LEDGER_NAME, ".download.lock"}
 
@@ -263,12 +283,273 @@ def _seed_replication(diffs: str, extract_file, extracts: Path) -> None:
         )
 
 
+def _migrate_legacy_conversion(region: str, extracts: Path) -> None:
+    """Re-compress a pre-v2.2.0 conversion instead of discarding it.
+
+    Those were pbzip2 output, which the Overpass entrypoint cannot read (see
+    services/overpass_extract_converter.py), so the import failed. The PBF
+    they came from was deleted after converting, so throwing the archive away
+    would cost a full download; re-compressing it is local.
+    """
+    if _import_succeeded():
+        return
+    legacy = extracts / legacy_converted_filename(region)
+    current = extracts / converted_filename(region)
+    if not converter.looks_like_bzip2(legacy) or converter.looks_like_bzip2(current):
+        return
+    if not converter.available():
+        log(
+            f"WARNING: found {legacy.name} from an older version, which the "
+            f"importer cannot read, and this image has no lbzip2 to fix it. "
+            f"It will be dropped and the extract fetched again."
+        )
+        return
+    log(
+        f"Found {legacy.name} from an older version (pbzip2, which the importer "
+        f"cannot read). Re-compressing it locally rather than downloading again."
+    )
+    result = converter.recompress(legacy, current)
+    log(f"  {result.reason}")
+    if result.ok:
+        legacy.unlink(missing_ok=True)
+
+
+def _sidecar_answering() -> bool:
+    """Is the Overpass container up and serving queries right now?
+
+    A merged rebuild wipes the database. Doing that under a running dispatcher
+    would leave it serving from files that no longer exist, so the rebuild
+    waits until the sidecar has been stopped.
+    """
+    try:
+        resp = httpx.post(
+            local_url(),
+            data={"data": "[out:json][timeout:5];node(1);out ids;"},
+            timeout=3.0,
+        )
+        return resp.status_code == 200
+    except Exception:
+        return False
+
+
+def _merged_age_days(built_at_file: Path) -> float | None:
+    """Days since the merged database's extracts were fetched, if known."""
+    stamp = None
+    try:
+        if built_at_file.is_file():
+            stamp = datetime.fromisoformat(built_at_file.read_text(encoding="utf-8").strip())
+        elif (DB_DIR / "init_done").is_file():
+            stamp = datetime.fromtimestamp(
+                (DB_DIR / "init_done").stat().st_mtime, tz=timezone.utc
+            )
+    except (OSError, ValueError):
+        return None
+    if stamp is None:
+        return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - stamp).total_seconds() / 86400
+
+
+def _pending_merged_files(region: str, regions: list[str]) -> frozenset:
+    """Files a merged import in progress must keep between runs."""
+    names = {cache_filename(r) for r in regions}
+    names.add(merged_filename(region))
+    return frozenset(names)
+
+
+def _build_merged(
+    region: str, pairs: list[tuple[str, str]], extracts: Path, budget_gb: float
+) -> tuple[bool, bool, Path | None]:
+    """Fetch every country's extract, merge them, convert the result.
+
+    Returns (ok, convert_in_sidecar, file_for_sidecar). Each step's output is
+    kept on the extract volume until the next one has succeeded, so an
+    interrupted run resumes where it stopped and never downloads twice.
+
+    The byte budget is the sum of every listed extract, shared across them:
+    the ledger is per volume, and giving each country its own budget would
+    let a broken mirror pull several times more than the operator signed up for.
+    """
+    converted_file = extracts / converted_filename(region)
+    merged_file = extracts / merged_filename(region)
+
+    if converter.looks_like_bzip2(converted_file):
+        log("The merged, converted extract is already on the volume; reusing it.")
+        return True, False, converted_file
+
+    if looks_like_pbf(merged_file):
+        log("The merged extract is already on the volume; skipping the downloads.")
+    else:
+        country_files = []
+        for index, (r, url) in enumerate(pairs, start=1):
+            destination = extracts / cache_filename(r)
+            log(f"Fetching extract {index}/{len(pairs)}: {url}")
+            _log_progress.last = 0
+            outcome = fetch_extract(
+                url, destination, expected_gb=budget_gb, on_progress=_log_progress
+            )
+            log(f"  {outcome.reason}")
+            if not outcome.ok:
+                return False, False, None
+            country_files.append(destination)
+
+        log(f"Merging {len(country_files)} extracts with osmium.")
+        result = converter.merge(country_files, merged_file)
+        log(f"  {result.reason}")
+        if not result.ok:
+            return False, False, None
+        for f in country_files:
+            f.unlink(missing_ok=True)
+        log("  Dropped the country extracts; the merged file supersedes them.")
+
+    if not converter.available():
+        log(
+            "NOTE: no parallel bzip2 in this image, so the sidecar will convert "
+            "the merged extract itself, single-threaded. Expect an hour or more."
+        )
+        return True, True, merged_file
+
+    log(
+        f"Converting the merged extract to bzip2 XML with "
+        f"{converter.default_threads()} threads "
+        f"(set OVERPASS_CONVERT_THREADS to change)."
+    )
+    result = converter.convert(merged_file, converted_file)
+    log(f"  {result.reason}")
+    if not result.ok:
+        log("  Falling back to converting inside the sidecar.")
+        return True, True, merged_file
+    merged_file.unlink(missing_ok=True)
+    log("  Dropped the merged PBF; the converted archive supersedes it.")
+    return True, False, converted_file
+
+
+def _main_merged(region: str, extracts: Path, size_gb: float) -> int:
+    """The init step for a sidecar built from several countries.
+
+    No diff stream: each country publishes its own and Overpass follows one.
+    The database is rebuilt from fresh extracts every `refresh_days()`, and the
+    old one is kept until the new extract is fully prepared — a failed refresh
+    leaves the sidecar serving slightly older data, never no data.
+    """
+    pairs = planet_urls()
+    regions = [r for r, _ in pairs]
+    built_at_file = META_DIR / MERGED_BUILT_AT_NAME
+    days = refresh_days()
+
+    rebuilding = False
+    if _import_succeeded():
+        age = _merged_age_days(built_at_file)
+        age_text = f"{age:.0f} days old" if age is not None else "of unknown age"
+        if days <= 0:
+            log(f"Merged database is {age_text}; rebuilding is turned off.")
+        elif age is not None and age < days:
+            log(
+                f"Merged database is {age_text}; next rebuild after {days} days."
+            )
+        elif _sidecar_answering():
+            log(
+                f"Merged database is {age_text}, past the {days}-day rebuild "
+                f"interval, but the sidecar is running and its database cannot "
+                f"be replaced under it. To rebuild: docker compose --profile "
+                f"local-osm stop overpass-local, then docker compose --profile "
+                f"local-osm up -d. It keeps serving the current data meanwhile."
+            )
+        else:
+            rebuilding = True
+            log(
+                f"Merged database is {age_text}, past the {days}-day rebuild "
+                f"interval. Fetching fresh extracts; the current database is "
+                f"kept until they are ready."
+            )
+
+    _migrate_legacy_conversion(region, extracts)
+    _prune_stale_extracts(region, extracts, _pending_merged_files(region, regions))
+
+    if not _import_succeeded() or rebuilding:
+        ok, convert_in_sidecar, sidecar_file = _build_merged(
+            region, pairs, extracts, size_gb
+        )
+        if not ok:
+            if rebuilding:
+                log(
+                    "WARNING: the rebuild could not prepare a fresh extract. "
+                    "Keeping the current database; the next start tries again "
+                    "(the download budget still applies)."
+                )
+                ok, convert_in_sidecar, sidecar_file = True, False, None
+            else:
+                log(
+                    "ERROR: no extract available, so the sidecar will not be "
+                    "started. Nothing is retried automatically — see the "
+                    "message above and TROUBLESHOOTING.md."
+                )
+                return 1
+        elif rebuilding:
+            log("Fresh extract ready. Clearing the old database so it re-imports.")
+            _wipe_db()
+        if sidecar_file is not None:
+            built_at_file.write_text(
+                datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                encoding="utf-8",
+            )
+    else:
+        log("The database is already built — no extract needed.")
+        convert_in_sidecar, sidecar_file = False, None
+
+    if sidecar_file is None:
+        # Only reached when the database is built and stays: the entrypoint
+        # skips its import branch on /db/init_done and never reads this.
+        sidecar_file = extracts / converted_filename(region)
+
+    _write_launcher(
+        diffs="",
+        planet_for_sidecar=f"file://{sidecar_file.as_posix()}",
+        convert_in_sidecar=convert_in_sidecar,
+    )
+    return 0
+
+
+def _write_launcher(diffs: str, planet_for_sidecar: str, convert_in_sidecar: bool) -> None:
+    (META_DIR / "preprocess.sh").write_text(
+        CONVERT_AND_GUARD_SCRIPT if convert_in_sidecar else GUARD_ONLY_SCRIPT,
+        encoding="utf-8",
+    )
+
+    # Launcher for the sidecar. Writing the resolved URL into a script keeps
+    # every "$" out of docker-compose.yml, where escaping them is easy to get
+    # subtly wrong and hard to test without running the stack.
+    #
+    # It is always a local path: the Overpass container has no reason to talk
+    # to a download mirror, and not giving it one means no restart of it can
+    # ever cost a download.
+    launcher = [
+        "#!/bin/sh",
+        "set -e",
+        f"export OVERPASS_DIFF_URL='{diffs}'",
+        f"export OVERPASS_PLANET_URL='{planet_for_sidecar}'",
+        # ":=" assigns only when unset or empty, so an OVERPASS_PLANET_PREPROCESS
+        # or OVERPASS_UPDATE_SLEEP passed in through docker-compose still wins
+        # over these defaults.
+        f': "${{OVERPASS_PLANET_PREPROCESS:={DEFAULT_PLANET_PREPROCESS}}}"',
+        "export OVERPASS_PLANET_PREPROCESS",
+        f': "${{OVERPASS_UPDATE_SLEEP:={update_sleep_seconds()}}}"',
+        "export OVERPASS_UPDATE_SLEEP",
+        "exec /app/docker-entrypoint.sh",
+        "",
+    ]
+    (META_DIR / "start.sh").write_text("\n".join(launcher), encoding="utf-8")
+    log(f"Launcher:  {(META_DIR / 'start.sh').as_posix()}")
+
+
 def main() -> int:
     try:
         region = local_region()
         mirror_name = mirror()
         planet = planet_url()
         diffs = diff_url()
+        merged = is_merged()
     except LocalOverpassConfigError as e:
         log(f"ERROR: {e}")
         return 1
@@ -308,7 +589,16 @@ def main() -> int:
     log(f"Region:    {region}  (countries: {', '.join(countries) or 'n/a'})")
     log(f"Mirror:    {mirror_name}")
     log(f"Extract:   {planet}  ({approx}{size_gb} GB compressed)")
-    log(f"Diffs:     {diffs}  ({cadence}, swept every {update_sleep_seconds()}s)")
+    if merged:
+        days = refresh_days()
+        log(
+            f"Diffs:     none — {len(countries)} countries are merged into one "
+            f"database, and each publishes its own diff stream. Rebuilt from "
+            f"fresh extracts "
+            + (f"every {days} days." if days else "never (rebuilding is off).")
+        )
+    else:
+        log(f"Diffs:     {diffs}  ({cadence}, swept every {update_sleep_seconds()}s)")
     if not _db_is_populated():
         log(
             f"NOTE: first import of a {size_gb} GB extract (Geofabrik's figure; "
@@ -321,11 +611,17 @@ def main() -> int:
         )
 
     extracts = extract_dir()
-    _prune_stale_extracts(region, extracts)
 
     (META_DIR / "planet_url.txt").write_text(planet, encoding="utf-8")
     (META_DIR / "diff_url.txt").write_text(diffs, encoding="utf-8")
     marker.write_text(region, encoding="utf-8")
+
+    if merged:
+        return _main_merged(region, extracts, size_gb)
+    (META_DIR / MERGED_BUILT_AT_NAME).unlink(missing_ok=True)
+
+    _migrate_legacy_conversion(region, extracts)
+    _prune_stale_extracts(region, extracts)
 
     extract_file = extracts / cache_filename(region)
     converted_file = extracts / converted_filename(region)
@@ -409,36 +705,7 @@ def main() -> int:
     else:
         planet_for_sidecar = f"file://{extract_file.as_posix()}"
 
-    (META_DIR / "preprocess.sh").write_text(
-        CONVERT_AND_GUARD_SCRIPT if convert_in_sidecar else GUARD_ONLY_SCRIPT,
-        encoding="utf-8",
-    )
-
-    # Launcher for the sidecar. Writing the resolved URL into a script keeps
-    # every "$" out of docker-compose.yml, where escaping them is easy to get
-    # subtly wrong and hard to test without running the stack.
-    #
-    # It is always a local path: the Overpass container has no reason to talk
-    # to a download mirror, and not giving it one means no restart of it can
-    # ever cost a download.
-    launcher = [
-        "#!/bin/sh",
-        "set -e",
-        f"export OVERPASS_DIFF_URL='{diffs}'",
-        f"export OVERPASS_PLANET_URL='{planet_for_sidecar}'",
-        # ":=" assigns only when unset or empty, so an OVERPASS_PLANET_PREPROCESS
-        # or OVERPASS_UPDATE_SLEEP passed in through docker-compose still wins
-        # over these defaults.
-        f': "${{OVERPASS_PLANET_PREPROCESS:={DEFAULT_PLANET_PREPROCESS}}}"',
-        "export OVERPASS_PLANET_PREPROCESS",
-        f': "${{OVERPASS_UPDATE_SLEEP:={update_sleep_seconds()}}}"',
-        "export OVERPASS_UPDATE_SLEEP",
-        "exec /app/docker-entrypoint.sh",
-        "",
-    ]
-    (META_DIR / "start.sh").write_text("\n".join(launcher), encoding="utf-8")
-
-    log(f"Launcher:  {(META_DIR / 'start.sh').as_posix()}")
+    _write_launcher(diffs, planet_for_sidecar, convert_in_sidecar)
     return 0
 
 

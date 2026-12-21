@@ -84,7 +84,7 @@ services:
   # Without the profile these services do not exist and the app behaves
   # exactly as before, querying the public mirror pool.
   #
-  # Set OVERPASS_LOCAL_COUNTRIES in .env (e.g. SE) to choose the extract.
+  # Set OVERPASS_LOCAL_COUNTRIES in .env (e.g. SE, or SE,NO,DK) to choose the extracts.
   # Changing it and restarting triggers an automatic re-import.
   # OVERPASS_LOCAL_MIRROR picks where the extract comes from; there is nothing
   # to change in this file if Geofabrik blocks you.
