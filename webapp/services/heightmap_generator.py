@@ -2361,15 +2361,19 @@ def _lay_road_bed(
     kept_buildings = 0
     if stats is not None and buildings:
         from services.building_pads import (
-            building_ground_masks, buildings_needing_their_ground,
+            NaturalSeats, building_ground_masks, buildings_needing_their_ground,
         )
 
         theirs: list = []
         seen: set[int] = set()
+        # The natural terrain is the same every round, and a building that
+        # keeps its ground is not asked about again.
+        seats = NaturalSeats(elevation)
         for _ in range(_ROAD_BED_BUILDING_ROUNDS):
             more = [
                 building for building in buildings_needing_their_ground(
                     elevation, bedded, buildings, transformer, cell_size_m,
+                    seats=seats, skip=seen,
                 )
                 if id(building) not in seen
             ]

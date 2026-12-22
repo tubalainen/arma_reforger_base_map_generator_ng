@@ -300,12 +300,28 @@ def building_ground_masks(
     return (under_all, apron_all) if found else None
 
 
+class NaturalSeats:
+    """Each building's seat on one natural terrain, for a caller that asks
+    ``buildings_needing_their_ground`` about the same buildings on that
+    terrain more than once (the road bed, laid again round the buildings it
+    harms): ``_gap`` and ``_rise`` on ``natural`` read only the building and
+    the natural terrain, so they are the same every time. By the building's
+    identity; the caller's, for as long as it holds ``natural`` unchanged."""
+
+    def __init__(self, natural: np.ndarray):
+        self.natural = natural
+        self.gap: dict[int, float] = {}
+        self.rise: dict[int, float] = {}
+
+
 def buildings_needing_their_ground(
     natural: np.ndarray,
     shaped: np.ndarray,
     buildings: Optional[list[dict]],
     transformer,
     cell_size_m: float,
+    seats: Optional[NaturalSeats] = None,
+    skip: Optional[set] = None,
 ) -> list[dict]:
     """The buildings that must keep the ground they stand on when something
     reshapes the terrain before the plots are levelled (the road bed, #317).
@@ -323,14 +339,28 @@ def buildings_needing_their_ground(
 
     A building with foundation to spare on both terrains is not returned:
     the road beside it can be level right up to its wall.
+
+    ``seats``: a ``NaturalSeats`` of ``natural``, read and filled.
+    ``skip``: the identities (``id``) of buildings the caller has its answer
+    for already; they are not looked at and not returned.
+
+    The ground inside the box is read (``_rise``, a point every half metre)
+    only where ``shaped`` differs from ``natural`` in the building's window
+    or under the point its height is read at: where they are the same, to
+    the bit, so are both rises, and the last rule cannot hold.
     """
     if not buildings or transformer is None or cell_size_m <= 0:
         return []
     if natural.shape != shaped.shape:
-        return list(buildings)
+        return [b for b in buildings if not skip or id(b) not in skip]
+    if seats is not None and seats.natural is not natural:
+        seats = None
+    same_type = natural.dtype == shaped.dtype
     height, width = natural.shape
     out = []
     for building in buildings:
+        if skip and id(building) in skip:
+            continue
         placed = place_building(building, transformer)
         if placed is None or not placed.prefab:
             continue
@@ -352,17 +382,34 @@ def buildings_needing_their_ground(
             rows=rows, cols=cols, under=under, stand=under, free=under,
             ref=(ref_x / cell_size_m, (height - 1) - ref_z / cell_size_m),
             foundation=foundation, gap_before=0.0, floor=floor,
-            inside=_inside(placed, half, rows, cols, cell_size_m, height),
         )
-        before, after = _gap(natural, plan), _gap(shaped, plan)
-        rise_before, rise_after = _rise(natural, plan), _rise(shaped, plan)
+        key = id(building)
+        before = seats.gap.get(key) if seats is not None else None
+        if before is None:
+            before = _gap(natural, plan)
+            if seats is not None:
+                seats.gap[key] = before
+        after = _gap(shaped, plan)
+        risen = False
+        if not (
+            same_type
+            and np.array_equal(natural[rows, cols], shaped[rows, cols])
+            and _bilinear(natural, *plan.ref) == _bilinear(shaped, *plan.ref)
+        ):
+            plan.inside = _inside(placed, half, rows, cols, cell_size_m, height)
+            rise_before = seats.rise.get(key) if seats is not None else None
+            if rise_before is None:
+                rise_before = _rise(natural, plan)
+                if seats is not None:
+                    seats.rise[key] = rise_before
+            # #540: ground pushed into the floor. Ground that was there
+            # already is the pads' to level, on whichever terrain.
+            risen = _rise(shaped, plan) > max(rise_before, 0.0) + _RISE_EPS_M
         if (
             after > max(before, 0.0) + 1e-6
             or before > -BUILDING_PAD_CLEARANCE_M
             or after > -BUILDING_PAD_CLEARANCE_M
-            # #540: ground pushed into the floor. Ground that was there
-            # already is the pads' to level, on whichever terrain.
-            or rise_after > max(rise_before, 0.0) + _RISE_EPS_M
+            or risen
         ):
             out.append(building)
     return out

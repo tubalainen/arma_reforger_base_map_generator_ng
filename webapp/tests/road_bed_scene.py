@@ -178,6 +178,13 @@ def build_scene(blocks: int = 2, seed: int = 7, houses_per_leg: int = 4):
             # A track east from the north-south road, north of the railway.
             way([(ox + 128.0 + 16.0 * i, oz + 400.0 + 6.0 * np.sin(i / 3.0)) for i in range(20)],
                 highway="track", surface="gravel")
+            # A farm out in the field, where no bed and no ditch comes.
+            for b_x, b_z, b_prefab in ((ox + 50.0, oz + 220.0, PACK_HOUSE), (ox + 62.0, oz + 236.0, DEEP_HOUSE)):
+                lon, lat = transformer.local_to_wgs84(b_x, b_z)
+                buildings.append({
+                    "center": [lon, lat], "enfusion_prefab": b_prefab, "rotation_deg": 30.0,
+                    "building_type": "house", "name": "", "osm_id": len(buildings) + 1,
+                })
             if (j + k) % 2 == 0:
                 # A garage whose ground the bed moves as one until the house
                 # beside it keeps its own: only the second lay harms it.

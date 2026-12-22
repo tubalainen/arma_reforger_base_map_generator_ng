@@ -242,3 +242,140 @@ class TestTheRelay:
         before = own[0][0].copy()
         pieces[0].profile[:] = 0.0
         assert np.array_equal(own[0][0], before)
+
+
+def _needing_their_ground_as_it_was(natural, shaped, buildings, transformer, cell_size_m):
+    """``building_pads.buildings_needing_their_ground`` before it kept the
+    natural seats and left the unchanged windows' rises unread."""
+    import math
+
+    from services import building_pads as bp
+
+    height, width = natural.shape
+    out = []
+    for building in buildings:
+        placed = bp.place_building(building, transformer)
+        if placed is None or not placed.prefab:
+            continue
+        half = placed.half_size
+        foundation, floor = bp._seat(placed.prefab)
+        relative = bp.BUILDING_PREFAB_RELATIVE_Y.get(placed.prefab)
+        if half is None or foundation is None or relative is None:
+            continue
+        reach = math.hypot(half[0], half[1]) + max(bp.BUILDING_PAD_GROW_M, 2.0 * cell_size_m)
+        window = bp._window(placed, reach, cell_size_m, width, height)
+        if window is None:
+            continue
+        rows, cols, _, under = bp._box_fields(placed, half, window, cell_size_m, height)
+        if not under.any():
+            continue
+        ref_x, ref_z = placed.origin if relative else (placed.centre_x, placed.centre_z)
+        plan = bp._Plan(
+            building=building, placed=placed, half=half, reach=reach,
+            rows=rows, cols=cols, under=under, stand=under, free=under,
+            ref=(ref_x / cell_size_m, (height - 1) - ref_z / cell_size_m),
+            foundation=foundation, gap_before=0.0, floor=floor,
+            inside=bp._inside(placed, half, rows, cols, cell_size_m, height),
+        )
+        before, after = bp._gap(natural, plan), bp._gap(shaped, plan)
+        rise_before, rise_after = bp._rise(natural, plan), bp._rise(shaped, plan)
+        if (
+            after > max(before, 0.0) + 1e-6
+            or before > -bp.BUILDING_PAD_CLEARANCE_M
+            or after > -bp.BUILDING_PAD_CLEARANCE_M
+            or rise_after > max(rise_before, 0.0) + bp._RISE_EPS_M
+        ):
+            out.append(building)
+    return out
+
+
+class TestWhichBuildingsNeedTheirGround:
+    """``buildings_needing_their_ground`` asked round after round: the
+    natural seats kept, the kept buildings skipped, and the ground inside a
+    box read only where the bed changed it."""
+
+    @pytest.fixture(scope="class")
+    def beds(self, scene):
+        """The bed with no regard for buildings, and the bed round the
+        buildings that one harms."""
+        from services.building_pads import building_ground_masks
+
+        def bed(masks=None):
+            return road_bed.build_road_bed(
+                scene.terrain, scene.roads, scene.transformer, CELL,
+                protect_mask=scene.water, building_masks=masks,
+            )[0]
+
+        first = bed()
+        harmed = _needing_their_ground_as_it_was(
+            scene.terrain, first, scene.buildings, scene.transformer, CELL)
+        second = bed(building_ground_masks(harmed, scene.transformer, scene.shape, CELL))
+        return first, harmed, second
+
+    def test_the_scene_has_every_kind_of_building(self, scene, beds):
+        from services import building_pads as bp
+
+        first, harmed, second = beds
+        assert 20 < len(harmed) < len(scene.buildings) - 10
+        # Some stand where the bed never comes, some where it does.
+        untouched = touched = 0
+        for building in scene.buildings:
+            placed = bp.place_building(building, scene.transformer)
+            window = bp._window(placed, 12.0, CELL, scene.shape[1], scene.shape[0])
+            same = np.array_equal(scene.terrain[window[0], window[1]], first[window[0], window[1]])
+            untouched += same
+            touched += not same
+        assert untouched > 10 and touched > 10
+        # The second bed harms a building the first did not.
+        again = _needing_their_ground_as_it_was(
+            scene.terrain, second, scene.buildings, scene.transformer, CELL)
+        assert [b for b in again if all(b is not h for h in harmed)]
+
+    def test_the_same_buildings_in_the_same_order(self, scene, beds):
+        from services.building_pads import buildings_needing_their_ground
+
+        first, harmed, second = beds
+        for shaped in (first, second):
+            reference = _needing_their_ground_as_it_was(
+                scene.terrain, shaped, scene.buildings, scene.transformer, CELL)
+            got = buildings_needing_their_ground(
+                scene.terrain, shaped, scene.buildings, scene.transformer, CELL)
+            assert len(got) == len(reference) and all(a is b for a, b in zip(got, reference))
+
+    def test_round_after_round_with_the_seats_kept_and_the_kept_skipped(self, scene, beds):
+        from services.building_pads import NaturalSeats, buildings_needing_their_ground
+
+        first, harmed, second = beds
+        seats = NaturalSeats(scene.terrain)
+        seen: set[int] = set()
+        for shaped in (first, second, second):
+            reference = [
+                b for b in _needing_their_ground_as_it_was(
+                    scene.terrain, shaped, scene.buildings, scene.transformer, CELL)
+                if id(b) not in seen
+            ]
+            got = buildings_needing_their_ground(
+                scene.terrain, shaped, scene.buildings, scene.transformer, CELL,
+                seats=seats, skip=seen,
+            )
+            assert len(got) == len(reference) and all(a is b for a, b in zip(got, reference))
+            seen.update(id(b) for b in got)
+        assert len(seats.gap) > 50 and len(seats.rise) > 10
+        assert len(seats.rise) < len(seats.gap)            # the untouched were not read
+
+    def test_seats_of_another_terrain_are_not_read(self, scene, beds):
+        from services.building_pads import NaturalSeats, buildings_needing_their_ground
+
+        first, harmed, _ = beds
+        seats = NaturalSeats(scene.terrain)
+        buildings_needing_their_ground(
+            scene.terrain, first, scene.buildings, scene.transformer, CELL, seats=seats)
+        # On level ground no house needs a pad: the seats of the first
+        # terrain would say most of them do.
+        level = np.full_like(scene.terrain, 50.0)
+        reference = _needing_their_ground_as_it_was(
+            level, level, scene.buildings, scene.transformer, CELL)
+        got = buildings_needing_their_ground(
+            level, level, scene.buildings, scene.transformer, CELL, seats=seats)
+        assert harmed and reference == []                                     # the control
+        assert got == []
