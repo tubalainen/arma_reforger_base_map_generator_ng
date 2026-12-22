@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import logging
 import math
-import os
 import tempfile
 from pathlib import Path
 from typing import Optional
@@ -27,6 +26,7 @@ from scipy import ndimage
 # Rasterization utilities live in the shared utils module.
 # Re-exported here for backward compatibility (surface_mask_generator imports from here).
 from services.utils.rasterize import rasterize_features_to_mask  # noqa: F401
+from services.utils.cpu_budget import cpu_budget
 from services.utils.parallel import (
     parallel_edt,
     parallel_gaussian_filter,
@@ -615,7 +615,7 @@ def warp_dem_to_terrain(
         dst_transform=dst_transform,
         dst_crs=CRS.from_string(dst_crs),
         resampling=Resampling.cubic,
-        num_threads=min(8, os.cpu_count() or 2),
+        num_threads=cpu_budget(),
     )
 
     # The terrain can extend past the DEM (snap-up margin, or a DEM that only

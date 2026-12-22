@@ -103,7 +103,8 @@ from services.road_bed import half_width_px
 from services.road_processor import (
     classify_road_features, feature_built_width_m, is_road_tunnel,
 )
-from services.utils.parallel import parallel_gaussian_filter, parallel_edt
+from services.utils.cpu_budget import cpu_budget
+from services.utils.parallel import parallel_gaussian_filter, parallel_edt, share_of_cpus
 from services.airfield_paint import airfield_zone
 from services.sites import site_features_by_surface
 from services.utils.rasterize import (
@@ -2324,18 +2325,28 @@ def _generate_surface_masks(
     sea_distance = spill(_distance_to(sea_binary))
 
     # Run all 9 mask computations in parallel threads
+    # The pool's width is the CPU budget, and each task's distance transform
+    # gets its share of it: three tasks of eight threads each ran on four CPUs.
     workers = SOFT_EDGE_WORKERS_SPILLING if spill.enabled else SOFT_EDGE_WORKERS
+    workers = max(1, min(workers, cpu_budget()))
+
+    def _in_share(compute):
+        def task():
+            with share_of_cpus(workers):
+                return spill(compute())
+        return task
+
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        future_rock = pool.submit(lambda f=_compute_rock: spill(f()))
-        future_forest = pool.submit(lambda f=_compute_forest_floor: spill(f()))
-        future_pine = pool.submit(lambda f=_compute_pine_floor: spill(f()))
-        future_asphalt = pool.submit(lambda f=_compute_asphalt: spill(f()))
-        future_gravel = pool.submit(lambda f=_compute_gravel: spill(f()))
-        future_crop = pool.submit(lambda f=_compute_crop: spill(f()))
-        future_row_crop = pool.submit(lambda f=_compute_row_crop: spill(f()))
-        future_dirt = pool.submit(lambda f=_compute_dirt: spill(f()))
-        future_sand = pool.submit(lambda f=_compute_sand: spill(f()))
-        future_water_edge = pool.submit(lambda f=_compute_water_edge: spill(f()))
+        future_rock = pool.submit(_in_share(_compute_rock))
+        future_forest = pool.submit(_in_share(_compute_forest_floor))
+        future_pine = pool.submit(_in_share(_compute_pine_floor))
+        future_asphalt = pool.submit(_in_share(_compute_asphalt))
+        future_gravel = pool.submit(_in_share(_compute_gravel))
+        future_crop = pool.submit(_in_share(_compute_crop))
+        future_row_crop = pool.submit(_in_share(_compute_row_crop))
+        future_dirt = pool.submit(_in_share(_compute_dirt))
+        future_sand = pool.submit(_in_share(_compute_sand))
+        future_water_edge = pool.submit(_in_share(_compute_water_edge))
 
         rock_float = future_rock.result()
         forest_float = future_forest.result()

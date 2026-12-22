@@ -75,6 +75,7 @@ import numpy as np
 # reloaded - would never be seen here. See config/lantmateriet.py.
 from config import lantmateriet as lm_config
 from services.lantmateriet.auth import get_basic_auth_header
+from services.utils.cpu_budget import cpu_budget
 
 logger = logging.getLogger(__name__)
 
@@ -472,7 +473,7 @@ def _merge_tiles_to_geotiff(
                     resampling=Resampling.bilinear,
                     src_nodata=nodata_val,
                     dst_nodata=nodata_val,
-                    num_threads=os.cpu_count() or 2,
+                    num_threads=cpu_budget(),
                 )
     finally:
         for ds in pieces:
