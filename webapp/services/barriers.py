@@ -358,7 +358,7 @@ def _lay_parts(parts, kind: str, family: WallFamily, osm_id, heights, road_lines
 
 
 def plan_barriers(features, transformer, heights, bounds, roads=(), keep_out=(),
-                  salt: str = "", extra=()) -> dict:
+                  salt: str = "", extra=(), joined_keep_out=None) -> dict:
     """Plan every barrier run.
 
     ``extra``: more lines to lay, already in terrain metres, as
@@ -368,7 +368,10 @@ def plan_barriers(features, transformer, heights, bounds, roads=(), keep_out=(),
     ``roads``: ``(shapely LineString, half built width)`` per road as built,
     in terrain metres; every one opens a gap where it crosses. ``keep_out``:
     shapely geometries nothing stands on (buildings, water, rail beds, bridge
-    decks), already grown by their margins. ``heights``: ``TerrainHeights``.
+    decks), already grown by their margins. ``joined_keep_out``:
+    ``shapely.union_all(list(keep_out))`` where the caller has it already
+    (the whole map's keep-out is 8 s to join on a 16 km map, and the
+    carriageway rails need the same one). ``heights``: ``TerrainHeights``.
     Returns ``{"runs": [BarrierRun], "stats": {...}}``.
     """
     import shapely
@@ -399,7 +402,9 @@ def plan_barriers(features, transformer, heights, bounds, roads=(), keep_out=(),
     rail_road_area = shapely.union_all(
         [line.buffer(half + GUARD_RAIL_EDGE_M - 0.1) for line, half in road_lines]
     ) if road_lines else None
-    blocked = shapely.union_all(list(keep_out)) if keep_out else None
+    blocked = None
+    if keep_out:
+        blocked = joined_keep_out if joined_keep_out is not None else shapely.union_all(list(keep_out))
     road_tree = shapely.STRtree([line for line, _ in road_lines]) if road_lines else None
     # Every way asks each of these whether it reaches it. Unprepared, that
     # walked the whole map's joined outline per way (52 s of a 16 km export
@@ -587,7 +592,8 @@ def _offset_line(line, s0: float, s1: float, side: int, reach: float):
 
 
 def plan_carriageway_rails(roads: Sequence[CarriagewayRoad], heights, bounds, all_roads=(),
-                           keep_out=(), decks=(), osm_rails=(), salt: str = "") -> dict:
+                           keep_out=(), decks=(), osm_rails=(), salt: str = "",
+                           joined_keep_out=None) -> dict:
     """Guard rails along the outer edges of every dual carriageway (#467),
     laid as the #389 guard rails are (CrashBarrier_01, GUARD_RAIL_EDGE_M
     outside the built edge). Gaps where another road meets or crosses it
@@ -598,6 +604,8 @@ def plan_carriageway_rails(roads: Sequence[CarriagewayRoad], heights, bounds, al
     ``keep_out``: what no rail stands on (buildings, water, rail beds),
     grown by its margin. ``decks``: the bridge decks' footprints.
     ``osm_rails``: the lines of the guard rails already laid from OSM.
+    ``joined_keep_out``: ``shapely.union_all(list(keep_out))`` where the
+    caller has it already (``plan_barriers`` joins the same one).
     Returns ``{"runs": [BarrierRun], "stats": {...}}``."""
     import shapely
     from shapely.geometry import box
@@ -624,7 +632,9 @@ def plan_carriageway_rails(roads: Sequence[CarriagewayRoad], heights, bounds, al
     others = [(r[0], float(r[1])) for r in all_roads if r[0] is not None and not r[0].is_empty]
     other_class = [r[2] if len(r) > 2 else "" for r in all_roads if r[0] is not None and not r[0].is_empty]
     other_tree = shapely.STRtree([line for line, _ in others]) if others else None
-    blocked = shapely.union_all(list(keep_out)) if keep_out else None
+    blocked = None
+    if keep_out:
+        blocked = joined_keep_out if joined_keep_out is not None else shapely.union_all(list(keep_out))
     deck_area = shapely.union_all([d.buffer(CARRIAGEWAY_DECK_GAP_M) for d in decks]) if decks else None
     osm_area = shapely.union_all([r.buffer(CARRIAGEWAY_OSM_RAIL_M) for r in osm_rails]) if osm_rails else None
     for area in (blocked, deck_area, osm_area):      # asked per stretch, as in plan_barriers
