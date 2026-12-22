@@ -1,5 +1,5 @@
 # Web framework
-fastapi==0.167.0
+fastapi==0.168.1
 uvicorn[standard]==0.56.0
 python-multipart==0.0.34
 
