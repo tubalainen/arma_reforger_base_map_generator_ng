@@ -943,8 +943,8 @@ def _apply(
     than its distance to the nearest street over that. A track or a drive
     the pad lifts with its plot (only streets are kept) otherwise rose a
     metre in the two metres before the street it ends at. The ground a
-    building stands on keeps its pad. ``banks`` keeps each band's bank
-    between calls: the streets never change. ``road_distance``: as for
+    building stands on keeps its pad. ``banks`` keeps the bank between
+    calls, a tile at a time: the streets never change. ``road_distance``: as for
     ``level_building_pads``, the distance the bank is measured over (#722).
 
     The work is confined to that rectangle, the one that holds all pads and
@@ -1003,15 +1003,8 @@ def _apply(
         change = np.zeros(natural.shape, dtype=natural.dtype)
         change[moved] = asked[moved] / weights[moved]
         if streets is not None and moved.any():
-            key = (top, bottom, span.start, span.stop)
-            if banks is not None and key in banks:
-                cap = banks[key]
-            else:
-                cap = _street_bank(streets, top, bottom, span, cell, road_distance)
-                if banks is not None:
-                    banks[key] = cap
-            if cap is not None:
-                np.clip(change, -cap, cap, out=change)
+            _cap_to_street_bank(change, moved, streets, top, bottom, span, cell,
+                                road_distance, {} if banks is None else banks)
         out[moved] += change[moved]
         del asked, weights, moved, change
 
@@ -1040,6 +1033,70 @@ def _apply(
         if kept is not None:
             np.copyto(out, natural, where=kept[top:bottom, span])
     return slice(row0, row1), span
+
+
+# The street bank is worked out a tile of this many vertices at a time.
+_BANK_TILE = 256
+
+
+def _cap_to_street_bank(
+    change: np.ndarray, moved: np.ndarray, streets: np.ndarray, top: int, bottom: int,
+    span: slice, cell: float, road_distance: Optional[np.ndarray], banks: dict,
+) -> None:
+    """Clip ``change`` (rows ``top:bottom``, columns ``span``) to the street
+    bank, in place, where a pad asks for a change (``moved``).
+
+    The bank (``_street_bank``) is a distance transform. It was worked out
+    for every band of rows over the whole width between the first pad and
+    the last, 18 s of a 16 km map, and read on the few vertices round the
+    pads. Here it is worked out for the tiles of a fixed grid that hold such
+    a vertex, each once (``banks``, by its place in the grid), side by side.
+
+    What comes out is the same change, to the bit. A tile's window reaches
+    ``BUILDING_PAD_MAX_CHANGE_M * BUILDING_PAD_RING_PER_M`` and a cell more
+    past it, as a band's did, so a street nearer than that is found by both
+    and gives the same bank. With none that near, each of them has a bank of
+    more than ``BUILDING_PAD_MAX_CHANGE_M`` (or none), and no pad asks for
+    more than that: the clip leaves the change as it is, whichever of the
+    two it is given. Where ``road_distance`` is the nearer it is the same
+    number in both. And outside ``moved`` the change is not read.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    from services.utils.parallel import default_workers
+
+    height, width = streets.shape
+    tile = _BANK_TILE
+    wanted = []
+    for tr in range(top // tile, (bottom - 1) // tile + 1):
+        r0, r1 = max(tr * tile, top), min((tr + 1) * tile, bottom)
+        for tc in range(span.start // tile, (span.stop - 1) // tile + 1):
+            c0, c1 = max(tc * tile, span.start), min((tc + 1) * tile, span.stop)
+            part = (slice(r0 - top, r1 - top), slice(c0 - span.start, c1 - span.start))
+            if moved[part].any():
+                own = (slice(r0 - tr * tile, r1 - tr * tile), slice(c0 - tc * tile, c1 - tc * tile))
+                wanted.append(((tr, tc), part, own))
+
+    def bank(key):
+        tr, tc = key
+        return _street_bank(
+            streets, tr * tile, min((tr + 1) * tile, height),
+            slice(tc * tile, min((tc + 1) * tile, width)), cell, road_distance,
+        )
+
+    missing = [key for key, _, _ in wanted if key not in banks]
+    count = max(1, min(default_workers(), len(missing)))
+    if count == 1:
+        made = [bank(key) for key in missing]
+    else:
+        with ThreadPoolExecutor(max_workers=count, thread_name_prefix="street-bank") as pool:
+            made = list(pool.map(bank, missing))
+    banks.update(zip(missing, made))
+    for key, part, own in wanted:
+        cap = banks[key]
+        if cap is not None:
+            cap = cap[own]
+            np.clip(change[part], -cap, cap, out=change[part])
 
 
 def _street_bank(
