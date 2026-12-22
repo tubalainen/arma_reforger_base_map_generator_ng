@@ -29,6 +29,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
 
+import numpy as np
+
 logger = logging.getLogger(__name__)
 
 try:  # Built in the image's builder stage (Dockerfile); absent elsewhere.
@@ -44,6 +46,8 @@ THRESHOLD_BYTES = 16 * 1024 * 1024
 # peak passes 4 GB.
 MIN_PIXELS = 4096 * 4096
 SPILL_DIRNAME = ".bigalloc"
+# The handler's name in native/_bigalloc.c, as NumPy reports it for an array.
+HANDLER_NAME = "bigalloc_file_backed"
 
 _lock = threading.Lock()
 _users = 0
@@ -77,6 +81,49 @@ def wanted(pixels: int) -> bool:
 def thread_inheritance_on() -> bool:
     """Threads a job starts inherit its context (and so the handler)."""
     return bool(getattr(sys.flags, "thread_inherit_context", 0))
+
+
+def in_a_file(array) -> bool:
+    """Whether ``array``'s own buffer is one of the handler's files: an
+    array of at least ``THRESHOLD_BYTES`` made while a job keeps its rasters
+    in files. False for a view, a small array, and everywhere without the
+    module."""
+    if _bigalloc is None:
+        return False
+    try:
+        from numpy._core.multiarray import get_handler_name
+    except ImportError:  # pragma: no cover - a NumPy without the handler API
+        return False
+    return (
+        getattr(array, "nbytes", 0) >= THRESHOLD_BYTES
+        and get_handler_name(array) == HANDLER_NAME
+    )
+
+
+def warm(*arrays) -> int:
+    """Read these arrays' files back in, front to back, before a step that
+    reads them at scattered places. Returns how many were read.
+
+    A raster in a file is dropped from memory when a later step fills the
+    job's limit with its own (the mask step does). A step that then samples
+    it at scattered points (a height per road vertex, per tree) pages it back
+    in four kilobytes at a time, wherever the point falls: on a spinning disk
+    that is a seek per point, and the road step of a 16 km map stood at 6 %
+    of one core for minutes. One page out of each, in order, is a sequential
+    read the kernel's read-ahead keeps up with: seconds for a gigabyte, and
+    next to nothing when the pages are still there.
+    """
+    done = 0
+    for array in arrays:
+        if not in_a_file(array):
+            continue
+        try:
+            # One byte of every 4 KiB page of its own buffer, in order.
+            array.view(np.uint8).reshape(-1)[::4096].max()
+            done += 1
+        except Exception as exc:  # noqa: BLE001 - a courtesy, never a failure
+            logger.debug("warm: %s", exc)
+    return done
 
 
 def spill_directory(output_root: Path) -> Path:

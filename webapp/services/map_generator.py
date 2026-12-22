@@ -3877,6 +3877,11 @@ async def _run_pipeline(job: MapGenerationJob):
         logger.info(f"[{job.job_id}] Step 8: Road processing")
         job.add_log("Processing road network and classifying road types...")
 
+        # A large map's heightmap is a file, and the mask step has pushed it
+        # out of memory: read it back in one sweep before the steps that read
+        # a height per vertex (big_alloc.warm). No-op on a map held in memory.
+        await asyncio.to_thread(big_alloc.warm, heightmap_result.get("_elevation_array"))
+
         # Pure CPU + file IO (classify, clip, four exports): in a thread,
         # or /status stops answering for ~20 s on a large map (#418).
         road_result = await asyncio.to_thread(
@@ -4110,6 +4115,7 @@ async def _run_pipeline(job: MapGenerationJob):
         # answering, the browser Activity Log stalled, and the job looked hung
         # (#170). asyncio.to_thread copies the contextvars, so the job log tee
         # in job_log_handler still routes records to the right job.
+        await asyncio.to_thread(big_alloc.warm, heightmap_result.get("_elevation_array"))
         enfusion_files = await asyncio.to_thread(
             enfusion_gen.generate_all, output_dir, job=job
         )

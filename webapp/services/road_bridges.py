@@ -1138,6 +1138,32 @@ def _piece_line(piece) -> np.ndarray:
     return np.column_stack([piece.x, piece.z])
 
 
+def _piece_boxes(pieces: list) -> np.ndarray:
+    """``(west, south, east, north)`` of each piece's line, one row per
+    piece. A deck asks every road of the map whether it crosses or passes
+    it (one LineString built per road and deck); a road whose box is clear
+    of the deck cannot, so the boxes sort out all but a few first."""
+    boxes = np.empty((len(pieces), 4), dtype=np.float64)
+    for index, piece in enumerate(pieces):
+        x, z = np.asarray(piece.x, dtype=np.float64), np.asarray(piece.z, dtype=np.float64)
+        if x.size and np.isfinite(x).all() and np.isfinite(z).all():
+            boxes[index] = (x.min(), z.min(), x.max(), z.max())
+        else:
+            # Nothing to say about it: never sorted out.
+            boxes[index] = (-np.inf, -np.inf, np.inf, np.inf)
+    return boxes
+
+
+def _boxes_near(boxes: np.ndarray, west, south, east, north, reach: float = 0.0) -> np.ndarray:
+    """Rows of ``boxes`` within ``reach`` of the box given, in order. A
+    hair's width is added, so a line touching the box is never lost."""
+    reach = float(reach) + 1e-6
+    return np.flatnonzero(
+        (boxes[:, 0] <= east + reach) & (boxes[:, 2] >= west - reach)
+        & (boxes[:, 1] <= north + reach) & (boxes[:, 3] >= south - reach)
+    )
+
+
 def _end_height(piece, at_start: bool, read_gap: bool = True) -> Optional[float]:
     """The bed's height where ``piece`` ends at the bridge: at its nearest
     station with a height. Near water the bed has none on the bank, and the
@@ -1467,6 +1493,7 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
              "slope_capped": 0, "carriageway_pairs": 0, "ends_to_junction": 0}
     if not plans:
         return stats
+    boxes = _piece_boxes(pieces)
     ends: dict[tuple, list] = {}
     for piece in pieces:
         if piece.rail:
@@ -1555,7 +1582,7 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
             # The network snaps a side road's end onto the middle of the road
             # it meets: a road passing through the end seats the deck there,
             # and keeps its own profile (it is not an approach).
-            through = _passing_height(pieces, end)
+            through = _passing_height(pieces, end, boxes)
             if through is not None:
                 heights.append((through[0], [], "through", through[1:]))
             else:
@@ -1590,7 +1617,11 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
         own = {id(a[2]) for a in heights[0][1]} | {id(a[2]) for a in heights[1][1]}
         plan.under = []
         run_len = _deck_run(plan)
-        for piece in pieces:
+        # Only a road whose box meets the deck's can cross it.
+        run = np.asarray(plan.joints, dtype=np.float64)
+        for index in _boxes_near(boxes, run[:, 0].min(), run[:, 1].min(),
+                                 run[:, 0].max(), run[:, 1].max()):
+            piece = pieces[index]
             if id(piece) in own:
                 continue
             props = piece.feature.get("properties") or {}
@@ -1870,7 +1901,8 @@ def mark_ends_on_water(plans: list[BridgePlan], protect_mask, size) -> None:
 
 
 def cut_under_decks(ground: np.ndarray, plans: list[BridgePlan], beds: np.ndarray, size,
-                    natural: Optional[np.ndarray] = None) -> dict:
+                    natural: Optional[np.ndarray] = None,
+                    geometry: Optional[dict] = None) -> dict:
     """Lower ``ground`` (in place) so none stands up through a deck (owner,
     2026-12-11): under each seated deck (:func:`deck_footprints`) at most
     ``BRIDGE_GROUND_UNDER_DECK_M`` under its drive surface; round it, a
@@ -1886,8 +1918,12 @@ def cut_under_decks(ground: np.ndarray, plans: list[BridgePlan], beds: np.ndarra
     it is never more than ``BRIDGE_GROUND_UNDER_DECK_M`` below the road it
     runs on to.
 
+    ``geometry``: a dict of the caller's, for a ground cut again under the
+    same decks (the road bed laid again, ``road_bed.BedRelay.decks``): see
+    :func:`_cut_for_what_passes_under`.
+
     Returns ``{"cut_cells", "max_cut_m"}``."""
-    from scipy import ndimage
+    from services.utils.tiles import grey_dilation_at
 
     limit = np.full(ground.shape, np.inf, dtype=np.float32)
     foot = np.zeros(ground.shape, dtype=bool)
@@ -1899,37 +1935,46 @@ def cut_under_decks(ground: np.ndarray, plans: list[BridgePlan], beds: np.ndarra
         part[apply] = np.minimum(part[apply], cap[apply])
         foot[window] |= d <= 0.0
         _cut_for_what_passes_under(part, plan, window, d <= 0.0, s, ground.shape, size,
-                                   None if natural is None else natural[window])
-    over = ground > limit
-    if over.any():
+                                   None if natural is None else natural[window], geometry)
+    # Only the cells where ground stands over a limit are read from here on:
+    # a few round each deck, out of the whole map.
+    at = np.flatnonzero(ground > limit)
+    if not at.size:
+        return {"cut_cells": 0, "max_cut_m": 0.0}
+    rr, cc = np.divmod(at, ground.shape[1])
+    lim = limit[rr, cc]
+    outside = ~foot[rr, cc]
+    if outside.any():
         # Outside the decks a bed or a plot keeps its height, and is not
         # left standing on a ridge: the cut stays above a 1 in
-        # BRIDGE_CUT_SIDE_SLOPE embankment down from its edge.
+        # BRIDGE_CUT_SIDE_SLOPE embankment down from its edge. The floor
+        # that gives is read at those cells alone (the whole box of every
+        # bridge of the map was 20 s of an 8 km map's heightmap, the whole
+        # tiles round them 12 s of a 16 km map's).
         cell = size[0] / (ground.shape[1] - 1)
         r = int(math.ceil(BRIDGE_CUT_REACH_M / cell))
-        rows, cols = np.nonzero(over)
-        r0, r1 = max(rows.min() - r, 0), min(rows.max() + r + 1, ground.shape[0])
-        c0, c1 = max(cols.min() - r, 0), min(cols.max() + r + 1, ground.shape[1])
-        box = (slice(r0, r1), slice(c0, c1))
-        src = np.where(beds[box], ground[box], -np.inf).astype(np.float32)
         yy, xx = np.mgrid[-r:r + 1, -r:r + 1]
         drop = (np.hypot(yy, xx) * cell / BRIDGE_CUT_SIDE_SLOPE).astype(np.float32)
         drop[np.hypot(yy, xx) > r] = np.inf
-        floor = ndimage.grey_dilation(src, structure=-drop, mode="constant", cval=-np.inf)
-        sub = limit[box]
-        keep = ~foot[box]
-        sub[keep] = np.maximum(sub[keep], floor[keep])
-        over = ground > limit
+
+        def kept(rs, cs):
+            return np.where(beds[rs, cs], ground[rs, cs], -np.inf).astype(np.float32)
+
+        floor = grey_dilation_at(kept, ground.shape, -drop, rr[outside], cc[outside])
+        lim[outside] = np.maximum(lim[outside], floor)
+    was = ground[rr, cc]
+    over = was > lim
     if not over.any():
         return {"cut_cells": 0, "max_cut_m": 0.0}
-    cut = float(np.max(ground[over] - limit[over]))
-    ground[over] = limit[over].astype(ground.dtype)
+    cut = float(np.max(was[over] - lim[over]))
+    ground[rr[over], cc[over]] = lim[over].astype(ground.dtype)
     return {"cut_cells": int(over.sum()), "max_cut_m": cut}
 
 
 def _cut_for_what_passes_under(part: np.ndarray, plan: BridgePlan, window, under_deck: np.ndarray,
                                s_way: np.ndarray, shape, size,
-                               natural: Optional[np.ndarray] = None) -> None:
+                               natural: Optional[np.ndarray] = None,
+                               geometry: Optional[dict] = None) -> None:
     """#427: under a deck, the road or railway passing under it keeps its
     whole bed: the ground is at most its height out to its built half width
     plus ``ROAD_BED_MARGIN_M`` (the bed's level part). Beyond that it may
@@ -1943,7 +1988,16 @@ def _cut_for_what_passes_under(part: np.ndarray, plan: BridgePlan, window, under
     as an underpass has). Without it the approaches' beds, laid over the lesser
     road under them up to the deck's height, left it a notch narrower than
     itself. ``part`` is the window's limit, lowered in place on the cells
-    under the deck; ``s_way`` the cells' length coordinate on the way."""
+    under the deck; ``s_way`` the cells' length coordinate on the way.
+
+    ``geometry`` (a dict of the caller's, read and filled): where each cell
+    under the deck lies against what passes under it (its distance from
+    that line, its place along it, and the bridge way's end on its side).
+    That is the cells and the two lines and nothing else, and it is kept
+    under exactly those: the cells' rows and columns, the line's
+    coordinates and the bridge way's two ends, as bytes. A deck that is
+    laid otherwise the next time, or a line that is another, is another
+    key. The heights are read every time."""
     import shapely
     from shapely.geometry import LineString
 
@@ -1957,7 +2011,6 @@ def _cut_for_what_passes_under(part: np.ndarray, plan: BridgePlan, window, under
     sub_r, sub_c = np.nonzero(under_deck)
     rr = sub_r + window[0].start
     cc = sub_c + window[1].start
-    points = shapely.points(cc * (width_m / (cols - 1)), ((rows - 1) - rr) * (depth_m / (rows - 1)))
     s = s_way[sub_r, sub_c]
     # Inside the deck's overhang the approaches are held on it, so the
     # abutment is level with its underside out to the way's own ends.
@@ -1970,21 +2023,45 @@ def _cut_for_what_passes_under(part: np.ndarray, plan: BridgePlan, window, under
     abutment = plan.deck_y(s) - BRIDGE_GROUND_UNDER_DECK_M
     if natural is not None:
         abutment = np.maximum(abutment, natural[sub_r, sub_c])
-    px, pz = shapely.get_x(points), shapely.get_y(points)
+    cells = None
+    if geometry is not None:
+        ends = np.ascontiguousarray(np.asarray(plan.line)[[0, -1]])
+        cells = (
+            tuple(shape), tuple(float(v) for v in size), window[0].start, window[1].start,
+            sub_r.tobytes(), sub_c.tobytes(), ends.dtype.str, ends.tobytes(),
+        )
+    points = None
     for u in roads:
-        line = LineString(u["line"])
-        dist = shapely.distance(line, points)
-        along = shapely.line_locate_point(line, points)
+        key = held = None
+        if cells is not None:
+            coords = np.ascontiguousarray(u["line"])
+            key = (cells, coords.dtype.str, coords.shape, coords.tobytes())
+            held = geometry.get(key)
+        if held is None:
+            if points is None:
+                points = shapely.points(
+                    cc * (width_m / (cols - 1)), ((rows - 1) - rr) * (depth_m / (rows - 1)))
+                px, pz = shapely.get_x(points), shapely.get_y(points)
+            line = LineString(u["line"])
+            dist = shapely.distance(line, points)
+            along = shapely.line_locate_point(line, points)
+            # #638: what passes under is cleared no further out than the
+            # bridge way's own end on that side, measured from its line: the
+            # opening's wall stands where the bridge ends, parallel to what
+            # passes under. A path crossing at 45 degrees under a 9 m bridge
+            # (E18 at Lanna) had its 3.75 m strip reach past the way's ends,
+            # 2.9-4.7 m from its line, and the approaches' last metres lay in
+            # the trench. Never narrower than the road that is built there.
+            reach = _reach_to_way_ends(plan, line, px, pz)
+            if key is not None:
+                for array in (dist, along, reach):
+                    if array is not None:
+                        array.setflags(write=False)
+                geometry[key] = (dist, along, reach)
+        else:
+            dist, along, reach = held
         height = np.interp(along, u["line_s"], u["profile"])
         level = np.full(len(dist), u["half_m"] + ROAD_BED_MARGIN_M)
-        # #638: what passes under is cleared no further out than the bridge
-        # way's own end on that side, measured from its line: the opening's
-        # wall stands where the bridge ends, parallel to what passes under.
-        # A path crossing at 45 degrees under a 9 m bridge (E18 at Lanna)
-        # had its 3.75 m strip reach past the way's ends, 2.9-4.7 m from its
-        # line, and the approaches' last metres lay in the trench. Never
-        # narrower than the road that is built there.
-        reach = _reach_to_way_ends(plan, line, px, pz)
         if reach is not None:
             level = np.minimum(level, np.maximum(reach, u["half_m"]))
         bank = dist > level
@@ -2056,12 +2133,16 @@ def _layer_meeting_decks(plans: list[BridgePlan]) -> int:
     return moved
 
 
-def _passing_height(pieces: list, point) -> Optional[tuple]:
+def _passing_height(pieces: list, point, boxes: Optional[np.ndarray] = None) -> Optional[tuple]:
     """``(height, piece, station)`` where a road (not a railway) passes
-    within ``_JUNCTION_M`` of ``point``; the highest-ranked one."""
+    within ``_JUNCTION_M`` of ``point``; the highest-ranked one.
+    ``boxes``: ``_piece_boxes(pieces)``, to ask only the roads near it."""
     from shapely.geometry import LineString, Point
 
     best = None
+    if boxes is not None:
+        px, pz = float(point[0]), float(point[1])
+        pieces = [pieces[i] for i in _boxes_near(boxes, px, pz, px, pz, _JUNCTION_M)]
     for piece in pieces:
         if piece.rail:
             continue

@@ -332,23 +332,28 @@ def test_within_of_matches_one_transform_over_the_map():
     from scipy import ndimage
 
     from services import heightmap_generator as hg
+    from services.utils import tiles
 
     rng = np.random.default_rng(7)
-    for shape, cell, reach in [((301, 257), 2.0, 9.5), ((130, 520), 2.0, 14.0), ((64, 64), 1.0, 3.0)]:
+    # 10.0 at 2 m and 3.0 at 1 m: a whole number of cells, so cells exactly
+    # at the reach exist and must count as within.
+    for shape, cell, reach in [((301, 257), 2.0, 9.5), ((130, 520), 2.0, 14.0), ((64, 64), 1.0, 3.0),
+                               ((200, 200), 2.0, 10.0)]:
         line = np.zeros(shape, dtype=bool)
         for _ in range(6):
             r, c = rng.integers(0, shape[0]), rng.integers(0, shape[1])
             line[r, max(c - 20, 0):c + 20] = True
         line[:, : shape[1] // 3] = False  # some tiles with nothing near
         old = ndimage.distance_transform_edt(~line) * cell <= reach
-        saved = hg._WITHIN_TILE
+        saved = tiles.EDT_TILE
         try:
-            hg._WITHIN_TILE = 50
+            tiles.EDT_TILE = 50
             new = hg._within_of(line, reach, cell)
         finally:
-            hg._WITHIN_TILE = saved
+            tiles.EDT_TILE = saved
         assert old.any() and not old.all()
         assert np.array_equal(old, new)
+    assert not hg._within_of(np.zeros((40, 40), dtype=bool), 6.0, 2.0).any()
 
 
 def _garden_plots_for_test(n=160, seed=3):
@@ -490,3 +495,64 @@ def test_track_end_near_another_road_is_the_old_scan():
                 assert got == old
                 seen.add(old)
     assert seen == {0, 1}
+
+
+# ------------------------------------------------- no second file for a raster
+
+def test_without_the_handler_nothing_is_in_a_file():
+    assert not big_alloc.in_a_file(np.zeros((8, 8), dtype=np.float32))
+    assert not big_alloc.in_a_file(np.zeros((3000, 3000), dtype=np.float32))   # 36 MB, in memory
+    assert not big_alloc.in_a_file(None)
+
+
+def test_the_mask_spill_still_parks_an_in_memory_raster(tmp_path):
+    """Outside a large job (no handler) the spill works as before."""
+    from services.surface_mask_generator import RasterSpill
+
+    spill = RasterSpill(tmp_path / ".spill", True)
+    raster = np.arange(600 * 500, dtype=np.float32).reshape(600, 500)
+    parked = spill(raster)
+    assert isinstance(parked, np.memmap) and parked is not raster
+    np.testing.assert_array_equal(parked, raster)
+    assert spill(parked) is parked
+    spill.close()
+
+
+@needs_module
+def test_a_raster_already_in_a_file_is_not_parked_in_a_second(tmp_path):
+    """#739 + #687: with the job's rasters in files, the mask step's spill
+    copied each of them whole into another file."""
+    from services.surface_mask_generator import RasterSpill
+
+    spill = RasterSpill(tmp_path / ".spill", True)
+    with big_alloc.arrays_in_files(tmp_path, MAX_PX * MAX_PX) as on:
+        assert on
+        big = np.ones((4096, 2048), dtype=np.float32)              # 32 MB: a file
+        small = np.ones((512, 512), dtype=np.float32)              # 1 MB: memory
+        assert big_alloc.in_a_file(big) and not big_alloc.in_a_file(small)
+        assert not big_alloc.in_a_file(big[10:])                   # a view owns nothing
+        before = _files()
+        assert spill(big) is big
+        assert _files() == before and spill.count == 0
+        parked = spill(small)
+        assert isinstance(parked, np.memmap) and spill.count == 1
+        np.testing.assert_array_equal(parked, small)
+    spill.close()
+
+
+# ------------------------------------------------------- reading a raster back
+
+def test_warm_leaves_in_memory_arrays_alone():
+    assert big_alloc.warm(np.zeros((3000, 3000), dtype=np.float32), None, "x") == 0
+
+
+@needs_module
+def test_warm_reads_a_raster_in_a_file_and_changes_nothing(tmp_path):
+    with big_alloc.arrays_in_files(tmp_path, MAX_PX * MAX_PX) as on:
+        assert on
+        for dtype in (np.float32, np.float64, bool, np.uint16):
+            raster = np.ones((4200, 4100), dtype=dtype)             # 17 MB and up: a file
+            raster[7, 9] = 0
+            before = raster.copy()
+            assert big_alloc.warm(raster, raster[5:], np.ones(10)) == 1   # the view and the small one: not
+            np.testing.assert_array_equal(raster, before)

@@ -1051,3 +1051,60 @@ class TestTheGuide:
         assert guide._buildings_in_water_note() == ""
         guide.features = {}
         assert guide._buildings_in_water_note() == ""
+
+
+class TestTheLevelFieldInTiles:
+    """``WrittenWater.level`` (the nearest levelled vertex's level, no
+    further off than a ring lies outside its water) is looked for tile by
+    tile. It is the field of one distance transform over the whole map."""
+
+    @staticmethod
+    def _whole(lake_level, river_area_level, cell):
+        """The field as ``WrittenWater`` worked it out before."""
+        from scipy import ndimage
+
+        from config.rivers import RIVER_AREA_RING_BUFFER_M
+
+        shape = np.shape(lake_level)
+        finite = np.zeros(shape, dtype=bool)
+        levels = np.full(shape, np.nan)
+        for raster in (river_area_level, lake_level):
+            here = np.isfinite(raster)
+            levels[here] = np.asarray(raster, dtype=np.float64)[here]
+            finite |= here
+        reach = max(lake_ring_buffer_m(cell) + LAKE_RING_CLOSE_M, RIVER_AREA_RING_BUFFER_M + cell) + cell
+        dist, (ir, ic) = ndimage.distance_transform_edt(~finite, return_indices=True)
+        field = levels[ir, ic]
+        field[dist * cell > reach] = np.nan
+        return field
+
+    @pytest.mark.parametrize("tile", [24, 100, 512])
+    def test_the_whole_maps_field(self, monkeypatch, tile):
+        from services.utils import tiles
+
+        rng = np.random.default_rng(3)
+        lakes, lake_level = [], np.full((N, N), np.nan)
+        for k in range(14):
+            x, z = rng.uniform(80.0, 940.0, 2)
+            lake = Point(x, z).buffer(float(rng.uniform(8.0, 60.0)), quad_segs=3)
+            lakes.append(lake)
+            here = np.isfinite(_level_raster(lake))
+            lake_level[here] = LEVEL + k * 0.5
+        # Level steps on a whole-number grid: vertices with two nearest.
+        lake_level[100:140:4, 300:340:4] = LEVEL + 20.0
+        lake_level[101:140:4, 301:340:4] = LEVEL + 21.0
+        river = rect(0.0, 500.0, 1024.0, 520.0)
+        river_level = _level_raster(river, LEVEL - 3.0)
+        features = _fc(*[_lake(lake) for lake in lakes], _lake(river, "river"))
+
+        monkeypatch.setattr(tiles, "EDT_TILE", tile)
+        water = WrittenWater(_flat(LEVEL), TR, CELL, water_features=features,
+                             lake_level=lake_level, river_area_level=river_level)
+        want = self._whole(lake_level, river_level, CELL)
+        known = np.isfinite(want)
+        assert known.sum() > 5000 and (~known).sum() > 50000                    # near and far
+        assert (known & ~np.isfinite(lake_level) & ~np.isfinite(river_level)).sum() > 1000   # round the water
+        assert len(np.unique(want[known])) >= 14
+        assert water.level.dtype == want.dtype and water.level.shape == want.shape
+        np.testing.assert_array_equal(np.isfinite(water.level), known)
+        assert water.level.tobytes() == want.tobytes()

@@ -170,7 +170,10 @@ RUN SITE_PACKAGES="$(python -c 'import sysconfig; print(sysconfig.get_paths()["p
     && python -c "import _bigalloc, PIL, edt, fastapi, numpy, pyproj, rasterio, scipy, shapely, starlette, uvicorn; print('runtime stack imports with no packaging tooling present')"
 
 # Enable multi-threaded processing for CPU-bound operations:
-# - GDAL_NUM_THREADS: rasterio.warp.reproject uses GDAL's internal thread pool
+# - GDAL_NUM_THREADS: rasterio.warp.reproject uses GDAL's internal thread pool.
+#   ALL_CPUS is replaced at startup by the container's CPU limit
+#   (services/utils/cpu_budget.py): the host's CPU count is the wrong number
+#   under a `cpus:` limit.
 # - OMP_NUM_THREADS: OpenBLAS linear algebra (numpy matrix ops)
 # - OPENBLAS_NUM_THREADS: Same, OpenBLAS-specific override
 # Note: scipy.ndimage operations (gaussian_filter, zoom, etc.) do NOT use

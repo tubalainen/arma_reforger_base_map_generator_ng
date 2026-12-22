@@ -13,7 +13,7 @@ import re
 import numpy as np
 import pytest
 from scipy.spatial import cKDTree
-from shapely.geometry import LineString, Point, box
+from shapely.geometry import LineString, MultiLineString, Point, box
 
 import services.forest_decor as fd
 from config.forest_decor import (
@@ -316,6 +316,25 @@ class TestFallenTrees:
         _, done = _decorate(heights=_ground(kind="flat"), roads=LineString([(100, 400), (700, 400)]))
         lying = _of(done, "fallen")
         assert (np.abs(done.trees.z[lying] - 400) < FALLEN_TREE_ROAD_M).sum() == 0
+
+    def test_the_road_zone_made_once_gives_the_same_forest(self, monkeypatch):
+        """The generator grows the map's roads once and hands the zone to
+        every forest; a forest decorated with it is the one decorated from
+        the lines, and the lines are not grown again."""
+        monkeypatch.setattr(fd, "FALLEN_TREES_PER_HA", 3.0)
+        roads = MultiLineString([[(100, 400), (700, 400)], [(300, 100), (420, 700)]])
+        _, from_lines = _decorate(roads=roads, heights=_ground(kind="flat"))
+        zone = fd.fallen_tree_road_zone(roads)
+        grown = []
+        real = fd.fallen_tree_road_zone
+        monkeypatch.setattr(fd, "fallen_tree_road_zone", lambda r: (grown.append(1), real(r))[1])
+        _, from_zone = _decorate(roads=roads, road_zone=zone, heights=_ground(kind="flat"))
+        assert not grown
+        assert _of(from_lines, "fallen").sum() >= 5        # presence first
+        for name in ("x", "z", "kind"):
+            np.testing.assert_array_equal(getattr(from_zone.trees, name), getattr(from_lines.trees, name))
+        assert from_zone.counts == from_lines.counts and from_zone.by_prefab == from_lines.by_prefab
+        assert fd.fallen_tree_road_zone(None) is None
 
     @pytest.mark.parametrize("generator", [CONIFEROUS, MIXED])
     def test_the_spruce_lies_only_where_it_is_level(self, monkeypatch, generator):
@@ -651,3 +670,19 @@ def test_the_debris_layer_failing_costs_the_map_nothing(tmp_path, monkeypatch):
     assert s["debris_count"] == 0 and s["tree_objects"] > 0
     assert not any(k.startswith(("T_trunk", "BranchTrash")) for k in s["by_prefab"])
     assert "logs" not in s["placed"]
+
+
+def test_the_roads_are_grown_once_for_all_the_forests(tmp_path, monkeypatch):
+    """Per forest, growing the map's whole road network for the fallen
+    trees was 158 s of a 16 km export. Once for the map."""
+    from tests.test_forest_planter import FOREST as RING, _generate, _poly, _ring
+
+    grown = []
+    real = fd.fallen_tree_road_zone
+    monkeypatch.setattr(fd, "fallen_tree_road_zone", lambda roads: (grown.append(roads), real(roads))[1])
+    forests = [_poly(RING, leaf_type="needleleaved"),
+               _poly(_ring(0.3, 0.3, 0.6, 0.6), leaf_type="needleleaved"),
+               _poly(_ring(1.4, 1.4, 1.7, 1.7), leaf_type="needleleaved")]
+    gen, _ = _generate(tmp_path, forest=forests, forest_decor=True)
+    assert gen.forest_decor_forests == 3
+    assert len(grown) == 1 and grown[0] is not None and not grown[0].is_empty

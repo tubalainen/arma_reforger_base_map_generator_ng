@@ -118,6 +118,7 @@ from config.railways import (
 from services.road_topology import road_rank
 from services.utils.rasterize import _clip_polyline
 from services.utils.terrain_surface import sample_surface_local
+from services.utils.tiles import map_tiles, true_cells
 
 logger = logging.getLogger(__name__)
 
@@ -247,6 +248,106 @@ def _draw(shape: tuple[int, int], lines, width_of, level_of=None) -> np.ndarray:
                     )
     raster = np.asarray(image)
     return raster > 0 if level_of is None else raster.copy()
+
+
+def _whole_cells(runs) -> list:
+    """``runs`` with every coordinate cut to a whole number toward zero,
+    which is what ImageDraw does with a line's and an ellipse's coordinates
+    before it draws. ``(points, top row, bottom row)`` per run."""
+    out = []
+    for run in runs:
+        pts = [(math.trunc(x), math.trunc(y)) for x, y in run]
+        if pts:
+            ys = [y for _, y in pts]
+            out.append((pts, min(ys), max(ys)))
+    return out
+
+
+def _disc_boxes(runs, width: int) -> list:
+    """The vertex discs ``_draw`` closes a wide line's bends with, as whole
+    cells: ``(x0, y0, x1, y1)`` per vertex of each run of ``runs`` (their
+    coordinates as given, not cut)."""
+    radius = (width - 1) / 2.0
+    return [
+        [(math.trunc(x - radius), math.trunc(y - radius), math.trunc(x + radius), math.trunc(y + radius))
+         for x, y in run]
+        for run in runs
+    ]
+
+
+class _BandDrawing:
+    """``_draw(shape, lines, width)`` a band of rows at a time.
+
+    One road class's lines were drawn into an image of the whole map, which
+    was then compared, combined and searched whole, once per class and once
+    more for every time the bed is laid again round buildings: on a 32 km
+    map each of those is a 268 MB pass, and from 8 km up each temporary is a
+    file (#739). A band's image holds the band's rows only.
+
+    The pixels are the whole image's: ImageDraw cuts a coordinate to a whole
+    number before it draws, so cutting it the same way first and then moving
+    it up by the band's top row (a whole number) draws the same cells
+    (tests/test_road_bed_bands.py compares the two).
+
+    Only the columns the band's lines can reach are handed out
+    (``window``): a class of a few roads crosses a band in a few places, and
+    every pass over the band after the drawing (the water's fade, the
+    search for the cells) is then over those columns only. The image itself
+    is still drawn full width, at the lines' own columns: ImageDraw fills a
+    wide line's edges in single precision from the column itself, so a line
+    moved sideways is not sure to colour the same cells, as one moved up or
+    down is.
+    """
+
+    def __init__(self, cols: int, lines, width: int):
+        self.cols = int(cols)
+        self.width = int(width)
+        self._runs = []
+        reach = self.width + 2
+        for _, runs in lines:
+            runs = list(runs)
+            boxes = _disc_boxes(runs, self.width) if self.width > 2 else [None] * len(runs)
+            for (pts, top, bottom), discs in zip(_whole_cells(runs), boxes):
+                xs = [x for x, _ in pts]
+                self._runs.append(
+                    (pts, discs, top - reach, bottom + reach, min(xs) - reach, max(xs) + reach)
+                )
+
+    def window(self, top: int, bottom: int):
+        """The cells of rows ``top``..``bottom`` on a line, as ``(cells,
+        left)``: a boolean array of those rows and of the columns from
+        ``left`` on that a line of the band can reach (every cell on a line
+        is in it). None when no line comes near the rows."""
+        hit = [run for run in self._runs if run[3] >= top and run[2] < bottom]
+        if not hit:
+            return None
+        left = max(0, min(run[4] for run in hit))
+        right = min(self.cols, max(run[5] for run in hit) + 1)
+        if right <= left:
+            return None
+        image = Image.new("L", (self.cols, bottom - top), 0)
+        draw = ImageDraw.Draw(image)
+        for pts, discs, _, _, _, _ in hit:
+            draw.line([(x, y - top) for x, y in pts], fill=255, width=self.width)
+            if discs is not None:
+                for x0, y0, x1, y1 in discs:
+                    draw.ellipse((x0, y0 - top, x1, y1 - top), fill=255)
+        if left > 0 or right < self.cols:
+            image = image.crop((left, 0, right, bottom - top))
+        return np.asarray(image) > 0, left
+
+
+def _cells(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """``np.nonzero(mask)`` of a boolean raster, found along the flat array
+    (``services.utils.tiles.true_cells``)."""
+    return true_cells(mask)
+
+
+def _band_rows(cols: int) -> int:
+    """Rows of the raster handled at a time: ``_BAND_ROWS``, fewer on a wide
+    map so that a band's arrays stay under the size from which a large map
+    keeps an array in a file (services.big_alloc, 16 MiB)."""
+    return max(64, min(_BAND_ROWS, (12 << 20) // max(1, int(cols))))
 
 
 def _level(feature: dict) -> int:
@@ -1004,14 +1105,22 @@ def _ditch_allowance(
     of one cell). ``None`` where nothing is excluded."""
     if no_ditch_mask is None or no_ditch_mask.shape != shape or not no_ditch_mask.any():
         return None
-    grown = no_ditch_mask.astype(bool)
-    allowed = np.where(grown, np.float32(0.0), np.float32(1.0))
     steps = max(1, math.ceil(ROAD_DITCH_FADE_M / cell_size_m))
-    for step in range(1, steps):
-        wider = ndimage.binary_dilation(grown)
-        allowed[wider & ~grown] = step / float(steps)
-        grown = wider
-    return allowed
+
+    def fade(mask):
+        grown = mask.astype(bool)
+        allowed = np.where(grown, np.float32(0.0), np.float32(1.0))
+        if not grown.any():
+            return allowed
+        for step in range(1, steps):
+            wider = ndimage.binary_dilation(grown)
+            allowed[wider & ~grown] = step / float(steps)
+            grown = wider
+        return allowed
+
+    # A cell's share depends on the mask within ``steps`` cells of it: tile
+    # by tile, side by side (services.utils.tiles).
+    return map_tiles(fade, steps, no_ditch_mask, dtype=np.float32)
 
 
 def _path_strips(pieces) -> list:
@@ -1404,7 +1513,7 @@ def _cut_ditches(work, pieces, lines_of, keep, apron, allowed, size, cell_size_m
 
     for top in range(0, rows, _BAND_ROWS):
         band = slice(top, min(top + _BAND_ROWS, rows))
-        rr, cc = np.nonzero(near[band])
+        rr, cc = _cells(near[band])
         if not rr.size:
             continue
         rr += top
@@ -1485,7 +1594,8 @@ def _cut_ditches(work, pieces, lines_of, keep, apron, allowed, size, cell_size_m
     return owner, cut, crossing, len(members)
 
 
-def _cut_field_ditches(work, lines, keep, apron, allowed, size, cell_size_m, touched):
+def _cut_field_ditches(work, lines, keep, apron, allowed, size, cell_size_m, touched,
+                       stations: Optional[dict] = None, smoothed: Optional[dict] = None):
     """Cut a ditch along each of ``lines`` (#488, ``field_ditches``: shapely
     LineStrings in local terrain metres) into ``work``, after the road ditches
     and before any bed, so a bed laid afterwards fills it where a road
@@ -1500,6 +1610,17 @@ def _cut_field_ditches(work, lines, keep, apron, allowed, size, cell_size_m, tou
     ``ROAD_DITCH_FADE_M``) take the depth away, in proportion, as they do
     from a road ditch.
 
+    ``stations`` (``BedRelay.field_points``): the points along each line,
+    by its place in ``lines``, kept for the next lay of the same lines; they
+    are the line's own, whatever the ground is.
+
+    ``smoothed`` (``BedRelay.field_low``): per line, the ground read at its
+    points, as bytes, and the ditch's bottom smoothed from it. The bottom is
+    that ground's and the line's length and nothing else, so the next lay
+    takes it over where it reads the very same ground (the road ditches
+    stop at other aprons, most lines are nowhere near one), and smooths
+    again where it does not.
+
     Returns the cells cut at least ``ROAD_DITCH_MIN_CUT_M`` (``None``
     without a line).
     """
@@ -1510,24 +1631,50 @@ def _cut_field_ditches(work, lines, keep, apron, allowed, size, cell_size_m, tou
     shape = work.shape
     rows, cols = shape
     width_m, depth_m = size
-    sx, sz, low = [], [], []
-    for line in lines or []:
+    along_lines = []
+    for index, line in enumerate(lines or []):
         length = float(line.length)
         if length <= 0.0:
             continue
         n = max(2, int(math.ceil(length / FIELD_DITCH_STATION_M)) + 1)
-        along = np.linspace(0.0, length, n)
-        pts = np.array([line.interpolate(a).coords[0] for a in along], dtype=np.float64)
-        ground = sample_surface_local(work, pts[:, 0], pts[:, 1], size)
-        ok = np.isfinite(ground)
-        if not ok.any():
+        pts = stations.get(index) if stations is not None else None
+        if pts is None:
+            along = np.linspace(0.0, length, n)
+            pts = np.array([line.interpolate(a).coords[0] for a in along], dtype=np.float64)
+            if stations is not None:
+                pts.setflags(write=False)
+                stations[index] = pts
+        along_lines.append((index, length, n, pts))
+    # The ground at every line's points in one reading: each point's height
+    # is its own cell's, whichever points are read with it.
+    every = np.concatenate([pts for _, _, _, pts in along_lines]) if along_lines else np.zeros((0, 2))
+    read = sample_surface_local(work, every[:, 0], every[:, 1], size)
+    sx, sz, low = [], [], []
+    start = 0
+    for index, length, n, pts in along_lines:
+        ground = read[start:start + len(pts)]
+        start += len(pts)
+        raw = ground.tobytes() if smoothed is not None else None
+        held = smoothed.get(index) if smoothed is not None else None
+        if held is not None and held[0] == raw:
+            bottom = held[1]
+        else:
+            ok = np.isfinite(ground)
+            bottom = None
+            if ok.any():
+                ground = np.where(ok, ground, np.nanmean(ground[ok]))
+                step = length / (n - 1)
+                ground = ndimage.gaussian_filter1d(ground, FIELD_DITCH_SMOOTH_M / step, mode="nearest")
+                bottom = ground - FIELD_DITCH_DEPTH_M
+            if smoothed is not None:
+                if bottom is not None:
+                    bottom.setflags(write=False)
+                smoothed[index] = (raw, bottom)
+        if bottom is None:
             continue
-        ground = np.where(ok, ground, np.nanmean(ground[ok]))
-        step = length / (n - 1)
-        ground = ndimage.gaussian_filter1d(ground, FIELD_DITCH_SMOOTH_M / step, mode="nearest")
         sx.append(pts[:, 0])
         sz.append(pts[:, 1])
-        low.append(ground - FIELD_DITCH_DEPTH_M)
+        low.append(bottom)
     if not sx:
         return None
     sx, sz, low = np.concatenate(sx), np.concatenate(sz), np.concatenate(low)
@@ -1552,7 +1699,7 @@ def _cut_field_ditches(work, lines, keep, apron, allowed, size, cell_size_m, tou
     tree = cKDTree(np.column_stack([sx, sz]))
     for top in range(0, rows, _BAND_ROWS):
         band = slice(top, min(top + _BAND_ROWS, rows))
-        rr, cc = np.nonzero(near[band])
+        rr, cc = _cells(near[band])
         if not rr.size:
             continue
         rr += top
@@ -1590,21 +1737,42 @@ def _keep_off(protect_mask, cell_size_m) -> Optional[np.ndarray]:
     if protect_mask is None or not protect_mask.any():
         return None
     feather_px = max(1, math.ceil(ROAD_BED_WATER_FEATHER_M / cell_size_m))
-    grown = ndimage.binary_dilation(protect_mask.astype(bool), iterations=feather_px)
-    keep = np.where(grown, np.float32(0.0), np.float32(1.0))
     fade = 2
-    for step in range(1, fade + 1):
-        wider = ndimage.binary_dilation(grown)
-        keep[wider & ~grown] = step / (fade + 1.0)
-        grown = wider
-    return keep
+
+    def feather(mask):
+        water = mask.astype(bool)
+        if not water.any():
+            return np.ones(water.shape, dtype=np.float32)
+        grown = ndimage.binary_dilation(water, iterations=feather_px)
+        keep = np.where(grown, np.float32(0.0), np.float32(1.0))
+        for step in range(1, fade + 1):
+            wider = ndimage.binary_dilation(grown)
+            keep[wider & ~grown] = step / (fade + 1.0)
+            grown = wider
+        return keep
+
+    # A cell's share depends on the water within ``feather_px + fade`` cells
+    # of it: tile by tile, side by side (services.utils.tiles).
+    return map_tiles(feather, feather_px + fade, protect_mask, dtype=np.float32)
+
+
+# The held stations are taken a block of this many cells at a time.
+_ABUTMENT_BLOCK = 128
 
 
 def _open_abutments(lay, protect_mask, pieces, shape, size, cell_size_m):
     """``lay`` with the bed at full strength round the stations a bridge's
     approach is held on (#375): a bridge's end is on the bank, where the bed
     otherwise fades out, and the road would dip to the water's edge just
-    short of the deck. The water itself stays as it is."""
+    short of the deck. The water itself stays as it is.
+
+    Round a station means within ``r_px`` steps of it (a binary dilation of
+    that many iterations). The stations are a few cells at each bridge, so
+    each block of them is grown in its own window, ``r_px`` cells wider than
+    the block's stations: nothing grows further than that, and what grows
+    from several cells is what grows from each of them, put together. The
+    whole map was grown before, ten times over, for those few cells (2 s a
+    lay on a 16 km map)."""
     if lay is None:
         return lay
     held = [p for p in pieces if p.abutment is not None and p.abutment.any()]
@@ -1612,22 +1780,33 @@ def _open_abutments(lay, protect_mask, pieces, shape, size, cell_size_m):
         return lay
     rows, cols = shape
     width_m, depth_m = size
-    seeds: dict[int, np.ndarray] = {}
+    seeds: dict[int, list] = {}
     for piece in held:
         reach = piece.width / 2.0 + ROAD_BED_MARGIN_M + ROAD_BED_SHOULDER_M
         r_px = int(math.ceil(reach / cell_size_m))
         col = np.rint(piece.x[piece.abutment] / width_m * (cols - 1)).astype(np.intp)
         row = np.rint((rows - 1) - piece.z[piece.abutment] / depth_m * (rows - 1)).astype(np.intp)
         ok = (col >= 0) & (col < cols) & (row >= 0) & (row < rows)
-        seed = seeds.setdefault(r_px, np.zeros(shape, dtype=bool))
-        seed[row[ok], col[ok]] = True
-    mark = np.zeros(shape, dtype=bool)
-    for r_px, seed in seeds.items():
-        mark |= ndimage.binary_dilation(seed, iterations=r_px) if r_px else seed
-    if protect_mask is not None:
-        mark &= ~protect_mask.astype(bool)
+        seeds.setdefault(r_px, []).append((row[ok], col[ok]))
     opened = lay.copy()
-    opened[mark] = 1.0
+    for r_px, cells in seeds.items():
+        row = np.concatenate([r for r, _ in cells])
+        col = np.concatenate([c for _, c in cells])
+        if not row.size:
+            continue
+        block = (row // _ABUTMENT_BLOCK) * (cols // _ABUTMENT_BLOCK + 1) + col // _ABUTMENT_BLOCK
+        order = np.argsort(block, kind="stable")
+        for group in np.split(order, np.flatnonzero(np.diff(block[order])) + 1):
+            r, c = row[group], col[group]
+            r0, r1 = max(int(r.min()) - r_px, 0), min(int(r.max()) + r_px + 1, rows)
+            c0, c1 = max(int(c.min()) - r_px, 0), min(int(c.max()) + r_px + 1, cols)
+            mark = np.zeros((r1 - r0, c1 - c0), dtype=bool)
+            mark[r - r0, c - c0] = True
+            if r_px:
+                mark = ndimage.binary_dilation(mark, iterations=r_px)
+            if protect_mask is not None:
+                mark &= ~protect_mask[r0:r1, c0:c1].astype(bool)
+            opened[r0:r1, c0:c1][mark] = 1.0
     return opened
 
 
@@ -1666,7 +1845,7 @@ def _lay_rail_tier(
     tree = cKDTree(np.column_stack([sx, sz]))
     for top in range(0, rows, _BAND_ROWS):
         band = slice(top, min(top + _BAND_ROWS, rows))
-        rr, cc = np.nonzero(near[band])
+        rr, cc = _cells(near[band])
         if not rr.size:
             continue
         rr += top
@@ -1773,6 +1952,97 @@ def reshaped_ground(before: np.ndarray, after: np.ndarray) -> np.ndarray:
     return np.abs(np.asarray(after) - np.asarray(before)) > ROAD_BED_RESHAPED_MIN_M
 
 
+class BedRelay:
+    """What one lay of the bed hands to the next.
+
+    ``heightmap_generator._lay_road_bed`` lays the bed, asks which buildings
+    it harms, and lays it again round them, up to four times. Between those
+    lays only ``building_masks`` differs: the terrain, the roads, the water,
+    the masks and the lists are the same objects. Most of a lay never reads
+    the buildings, and was worked out again from the same inputs each time
+    (on a 16 km map 50 s a lay, five lays).
+
+    Carried, and from which inputs (none of them the buildings):
+
+    * ``keep``, ``lay`` before the abutments, ``water``, ``dry``: from
+      ``protect_mask``, ``open_mask`` and the cell size.
+    * the pieces as ``_pieces``, ``_pin_rails_at_crossings`` and
+      ``_join_at_junctions`` leave them, with ``counts`` and the number of
+      junctions: from the roads, the transformer, the terrain, ``keep``,
+      ``lay``, ``water``, and of the bridge plans only which ways ride on a
+      deck (``path_fords.on_the_ground``: their OSM ids, which planning
+      sets and nothing after it changes; ``_deck_ids`` is compared).
+    * ``lines_of``, the ditch allowance and the path strips: from the
+      pieces' lines, widths and kinds, ``no_ditch_mask`` and whether there
+      are field ditches.
+    * the entrances and way crossings: from the pieces' lines and widths.
+    * the stations along each field ditch (``_cut_field_ditches``): from
+      the lines.
+    * each field ditch's smoothed bottom (``field_low``): from the ground
+      read at its stations, and kept with that ground's bytes: a later lay
+      takes it over only where it reads the same ground to the bit.
+    * where the cells under a deck lie against the road or railway passing
+      under it (``decks``, ``road_bridges._cut_for_what_passes_under``):
+      from those cells and the two lines, and kept under their very bytes,
+      so a deck seated otherwise by a later lay is worked out afresh.
+
+    Not carried, because it reads what a lay changes: ``seat_bridges``
+    writes the plans and the approaches' profiles and reads the plans as the
+    lay before left them (the spans' order, the deck beside it), so every
+    lay seats them again; with it ``_open_abutments`` and ``shape_fords``,
+    the ditches (they stop at an apron), the beds and the cut under the
+    decks.
+
+    ``seat_bridges`` and ``shape_fords`` write a piece's ``profile``,
+    ``valid`` and ``abutment``. Each lay gets its own copies of the first
+    two as the junctions left them, and no abutment; every other array of a
+    piece, and the rasters here, are read-only, so a write that slipped in
+    would fail rather than reach the next lay.
+
+    Made and thrown away by the caller, one per series of lays: nothing
+    here outlives ``_lay_road_bed``.
+    """
+
+    def __init__(self):
+        self.inputs = None
+        self.base = None
+        self.ground = None
+        self.entrances = None
+        self.field_points: dict[int, np.ndarray] = {}
+        self.field_low: dict[int, tuple] = {}
+        self.decks: dict = {}
+        # How many lays read the base from here (for the tests).
+        self.reused = 0
+
+    def same(self, inputs: tuple) -> bool:
+        """Whether ``inputs`` are the objects this relay was filled from."""
+        mine = self.inputs
+        return mine is not None and len(mine) == len(inputs) and all(
+            (a is b) if not isinstance(a, (int, float, tuple)) else (a == b)
+            for a, b in zip(mine, inputs)
+        )
+
+    def start(self, inputs: tuple) -> None:
+        self.inputs = inputs
+        self.base = self.ground = self.entrances = None
+        self.field_points = {}
+        self.field_low = {}
+        self.decks = {}
+
+
+def _deck_ids(bridges) -> tuple:
+    """What ``path_fords.on_the_ground`` reads of the bridge plans."""
+    return tuple(
+        (tuple(plan.osm_ids), tuple(plan.shared_ids)) for plan in bridges or ()
+    )
+
+
+def _read_only(*arrays) -> None:
+    for array in arrays:
+        if isinstance(array, np.ndarray):
+            array.setflags(write=False)
+
+
 def build_road_bed(
     elevation: np.ndarray,
     road_features: Optional[dict],
@@ -1785,6 +2055,7 @@ def build_road_bed(
     bridges: Optional[list] = None,
     field_ditches: Optional[list] = None,
     fords: Optional[list] = None,
+    relay: Optional[BedRelay] = None,
 ) -> tuple[np.ndarray, Optional[dict]]:
     """Level the ground under the roads of ``road_features``.
 
@@ -1838,6 +2109,10 @@ def build_road_bed(
             the water at the carved bed's height, down ramps from the banks.
             ``stats["fords"]`` holds the numbers, and ``records`` to pop.
             ``None``: as before #668.
+        relay: a ``BedRelay`` of the caller's, when it lays the bed more
+            than once with only ``building_masks`` changed: what does not
+            read the buildings is worked out on the first lay and read from
+            the relay after that. The result is the one without it.
 
     Returns ``(elevation, stats)``. ``stats`` is ``None`` when there was
     nothing to do, and then ``elevation`` is the array that was passed in.
@@ -1864,18 +2139,14 @@ def build_road_bed(
         return elevation, None
     width_m, depth_m = size
 
-    # Water and its banks: the bed has no strength there, takes no height
-    # from there, and fades in over the next cells.
-    keep = _keep_off(protect_mask, cell_size_m)
-    # Where the bed is laid: the same, less the stream crossings (#336).
-    lay = keep
-    if keep is not None and open_mask is not None and open_mask.any():
-        lay = _keep_off(protect_mask.astype(bool) & ~open_mask.astype(bool), cell_size_m)
-        # #627 (D4): a narrow way's own bed over a stream, whole, and no
-        # shoulder over the channel beside it (stream_crossings: 2).
-        strip = np.asarray(open_mask) == 2
-        if strip.any():
-            lay = np.maximum(lay, strip.astype(lay.dtype))
+    if relay is not None:
+        inputs = (
+            elevation, road_features, transformer, float(cell_size_m), protect_mask,
+            no_ditch_mask, open_mask, bridges, field_ditches, fords, _deck_ids(bridges),
+        )
+        if not relay.same(inputs):
+            relay.start(inputs)
+    carried = relay.base if relay is not None else None
 
     under = apron = None
     if building_masks is not None:
@@ -1883,25 +2154,57 @@ def build_road_bed(
         if under.shape != shape or apron.shape != shape or not apron.any():
             under = apron = None
 
-    # --- 1. each road's height along itself ------------------------------
-    counts: dict[str, int] = {}
-    on_ground = None
-    if fords is not None:
-        from services.path_fords import on_the_ground
+    if carried is not None:
+        keep, lay, water, dry, pieces, own, counts, junctions = carried
+        for piece, (profile, valid) in zip(pieces, own):
+            piece.profile = profile.copy()
+            piece.valid = valid.copy()
+            piece.abutment = None
+        relay.reused += 1
+    else:
+        # Water and its banks: the bed has no strength there, takes no height
+        # from there, and fades in over the next cells.
+        keep = _keep_off(protect_mask, cell_size_m)
+        # Where the bed is laid: the same, less the stream crossings (#336).
+        lay = keep
+        if keep is not None and open_mask is not None and open_mask.any():
+            lay = _keep_off(protect_mask.astype(bool) & ~open_mask.astype(bool), cell_size_m)
+            # #627 (D4): a narrow way's own bed over a stream, whole, and no
+            # shoulder over the channel beside it (stream_crossings: 2).
+            strip = np.asarray(open_mask) == 2
+            if strip.any():
+                lay = np.maximum(lay, strip.astype(lay.dtype))
 
-        def on_ground(props):
-            return on_the_ground(props, bridges)
-    water = None if protect_mask is None else np.asarray(protect_mask) > 0
-    dry = None if keep is None else ~water
-    pieces = _pieces(
-        road_features, transformer, elevation, keep, cell_size_m, counts, lay, on_ground,
-        water=water,
-    )
-    if not pieces:
-        return elevation, None
-    if any(piece.rail for piece in pieces):
-        _pin_rails_at_crossings(pieces)
-    junctions = _join_at_junctions(pieces)
+        # --- 1. each road's height along itself --------------------------
+        counts: dict[str, int] = {}
+        on_ground = None
+        if fords is not None:
+            from services.path_fords import on_the_ground
+
+            def on_ground(props):
+                return on_the_ground(props, bridges)
+        water = None if protect_mask is None else np.asarray(protect_mask) > 0
+        dry = None if keep is None else ~water
+        pieces = _pieces(
+            road_features, transformer, elevation, keep, cell_size_m, counts, lay, on_ground,
+            water=water,
+        )
+        if not pieces:
+            return elevation, None
+        if any(piece.rail for piece in pieces):
+            _pin_rails_at_crossings(pieces)
+        junctions = _join_at_junctions(pieces)
+        if relay is not None:
+            # The pieces as the junctions left them; see BedRelay for what
+            # is written after this and what is not.
+            own = [(piece.profile.copy(), piece.valid.copy()) for piece in pieces]
+            for piece in pieces:
+                _read_only(
+                    piece.s, piece.x, piece.z, piece.natural, piece.weight, piece.vertex_s,
+                    piece.beside,
+                )
+            _read_only(keep, lay, water, dry)
+            relay.base = (keep, lay, water, dry, pieces, own, counts, junctions)
     bridge_stats = None
     if bridges:
         from services.road_bridges import seat_bridges
@@ -1929,25 +2232,31 @@ def build_road_bed(
     # deck keeps off a road where the bed fades out by the water too).
     core = np.zeros(shape, dtype=bool) if bridges else None
     touched = np.zeros(shape, dtype=bool)
-    lines_of = {
-        id(feature): runs
-        for feature, runs in road_pixel_lines(
-            {"features": [piece.feature for piece in pieces]}, transformer, shape,
-        )
-    }
     index_of = {id(piece): index for index, piece in enumerate(pieces)}
 
     # --- 2a. ditches, before any bed, so that every bed fills them ---------
     owner = cut = crossing = None
     ditch_roads = 0
-    allowed = (
-        _ditch_allowance(no_ditch_mask, shape, cell_size_m)
-        if field_ditches or any(piece.ditch for piece in pieces) else None
-    )
-    # #637: no ditch between a road and a foot or cycle path beside it.
-    path_strips = _path_strips(pieces) if any(piece.ditch for piece in pieces) else []
-    if path_strips:
-        allowed = _strip_allowance(allowed, path_strips, shape, size, cell_size_m)
+    if relay is not None and relay.ground is not None:
+        lines_of, allowed, path_strips = relay.ground
+    else:
+        lines_of = {
+            id(feature): runs
+            for feature, runs in road_pixel_lines(
+                {"features": [piece.feature for piece in pieces]}, transformer, shape,
+            )
+        }
+        allowed = (
+            _ditch_allowance(no_ditch_mask, shape, cell_size_m)
+            if field_ditches or any(piece.ditch for piece in pieces) else None
+        )
+        # #637: no ditch between a road and a foot or cycle path beside it.
+        path_strips = _path_strips(pieces) if any(piece.ditch for piece in pieces) else []
+        if path_strips:
+            allowed = _strip_allowance(allowed, path_strips, shape, size, cell_size_m)
+        if relay is not None:
+            _read_only(allowed)
+            relay.ground = (lines_of, allowed, path_strips)
     if any(piece.ditch for piece in pieces):
         owner, cut, crossing, ditch_roads = _cut_ditches(
             work, pieces, lines_of, keep, apron, allowed,
@@ -1959,6 +2268,8 @@ def build_road_bed(
         field_cut = _cut_field_ditches(
             work, field_ditches, keep, apron, allowed,
             size, cell_size_m, touched,
+            stations=relay.field_points if relay is not None else None,
+            smoothed=relay.field_low if relay is not None else None,
         )
     tiers: dict[tuple[int, bool, float], list[_Piece]] = {}
     for piece in pieces:
@@ -1969,6 +2280,7 @@ def build_road_bed(
             "flat": np.zeros(shape, dtype=bool),
             "touched": np.zeros(shape, dtype=bool),
         }
+    band_rows = _band_rows(cols)
     for (_, _, built), members in sorted(tiers.items()):
         flat_half = built / 2.0 + margin
         lines = [(m.feature, lines_of[id(m.feature)]) for m in members if id(m.feature) in lines_of]
@@ -1982,14 +2294,27 @@ def build_road_bed(
             )
             continue
         # A little wider than the bed can reach; the distance below decides.
+        # Drawn, opened and searched a band of rows at a time (_BandDrawing).
         draw_px = 2 * (half_width_px(built, cell_size_m, margin + shoulder) + 1) + 1
-        near = _draw(shape, lines, lambda f, w=draw_px: w)
+        drawing = _BandDrawing(cols, lines, draw_px)
         fording = ford_strip is not None and any(ford_piece[index_of[id(m)]] for m in members)
         along = dry is not None and any(m.beside is not None for m in members)
-        if lay is not None:
-            open_here = ((lay > 0) | ford_strip) if fording else (lay > 0)
-            near &= (open_here | dry) if along else open_here
-        if not near.any():
+        cells_by_band = []
+        for top in range(0, rows, band_rows):
+            bottom = min(top + band_rows, rows)
+            drawn = drawing.window(top, bottom)
+            if drawn is None:
+                continue
+            near, left = drawn
+            if lay is not None:
+                band = (slice(top, bottom), slice(left, left + near.shape[1]))
+                open_here = ((lay[band] > 0) | ford_strip[band]) if fording else (lay[band] > 0)
+                near &= (open_here | dry[band]) if along else open_here
+            rr, cc = _cells(near)
+            if rr.size:
+                cells_by_band.append((rr + top, cc + left))
+        del drawing
+        if not cells_by_band:
             continue
         valid = [m.valid for m in members]
         sx = np.concatenate([m.x[v] for m, v in zip(members, valid)])
@@ -2012,12 +2337,7 @@ def build_road_bed(
             (m.beside[v] if m.beside is not None else np.zeros(int(v.sum()), dtype=bool))
             for m, v in zip(members, valid)
         ]) if along else None
-        for top in range(0, rows, _BAND_ROWS):
-            band = slice(top, min(top + _BAND_ROWS, rows))
-            rr, cc = np.nonzero(near[band])
-            if not rr.size:
-                continue
-            rr += top
+        for rr, cc in cells_by_band:
             points = np.column_stack([
                 cc * (width_m / (cols - 1)),
                 ((rows - 1) - rr) * (depth_m / (rows - 1)),
@@ -2074,7 +2394,7 @@ def build_road_bed(
             flat[rr[level], cc[level]] = True
             streets = level & is_street[station]
             street_flat[rr[streets], cc[streets]] = True
-        del near, tree
+        del cells_by_band, tree
 
     if rail_cells is not None:
         touched |= rail_cells["touched"]
@@ -2097,7 +2417,10 @@ def build_road_bed(
         beds = flat | core | (rail_cells["flat"] if rail_cells is not None else False)
         if apron is not None:
             beds = beds | apron
-        bridge_stats.update(cut_under_decks(result, bridges, beds, size, natural=elevation))
+        bridge_stats.update(cut_under_decks(
+            result, bridges, beds, size, natural=elevation,
+            geometry=relay.decks if relay is not None else None,
+        ))
         mark_ends_on_water(bridges, protect_mask, size)
 
     # How far the road itself was moved, as opposed to the ground beside it:
@@ -2159,7 +2482,13 @@ def build_road_bed(
         stats["ditch"] = ditch | (crossing & ~flat)
         # Where a culvert may go (#334); the caller decides on the finished
         # ground.
-        stats["entrances"] = [
-            entrance for piece in pieces if piece.ditch for entrance in _entrances(piece)
-        ] + _way_crossings(pieces)
+        if relay is not None and relay.entrances is not None:
+            stats["entrances"] = [dict(entrance) for entrance in relay.entrances]
+        else:
+            stats["entrances"] = [
+                entrance for piece in pieces if piece.ditch for entrance in _entrances(piece)
+            ] + _way_crossings(pieces)
+            if relay is not None:
+                # The caller's list is its own: a later lay hands out copies.
+                relay.entrances = [dict(entrance) for entrance in stats["entrances"]]
     return result, stats

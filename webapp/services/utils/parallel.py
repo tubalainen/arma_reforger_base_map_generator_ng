@@ -24,17 +24,49 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
-from typing import Optional
+from typing import Iterator, Optional
 
 import numpy as np
 
+from services.utils.cpu_budget import cpu_budget
+
 logger = logging.getLogger(__name__)
 
-# Default thread count: use all available CPUs (capped at 8 to be reasonable)
-_DEFAULT_WORKERS = min(8, os.cpu_count() or 2)
+# A task that is itself one of several running side by side gets a share of
+# the CPUs, not all of them: three mask tasks that each started eight distance
+# threads were 24 threads on a 4-CPU container.
+_share: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar(
+    "parallel_cpu_share", default=None
+)
+
+
+def default_workers() -> int:
+    """Threads a parallel helper starts when the caller names no count.
+
+    The process's CPU budget (the container's quota, not the host's CPU count;
+    see ``cpu_budget``), or the caller's share of it inside ``share_of_cpus``.
+    """
+    return _share.get() or cpu_budget()
+
+
+@contextlib.contextmanager
+def share_of_cpus(tasks_side_by_side: int) -> Iterator[int]:
+    """Inside the block the helpers here use ``budget // tasks`` threads.
+
+    Enter it in the thread that does the work: a pool's worker thread does not
+    see a value its submitter set.
+    """
+    share = max(1, cpu_budget() // max(1, int(tasks_side_by_side)))
+    token = _share.set(share)
+    try:
+        yield share
+    finally:
+        _share.reset(token)
 
 
 # ---------------------------------------------------------------------------
@@ -56,7 +88,7 @@ def parallel_gaussian_filter(
     Args:
         image: 2D input array (float32 or float64).
         sigma: Gaussian sigma in pixels.
-        workers: Number of threads (default: CPU count, capped at 8).
+        workers: Number of threads (default: the CPU budget).
 
     Returns:
         Filtered array, same shape and dtype as input.
@@ -64,7 +96,7 @@ def parallel_gaussian_filter(
     from scipy.ndimage import gaussian_filter
 
     if workers is None:
-        workers = _DEFAULT_WORKERS
+        workers = default_workers()
 
     rows = image.shape[0]
 
@@ -135,7 +167,7 @@ def parallel_zoom(
     from scipy.ndimage import zoom
 
     if workers is None:
-        workers = _DEFAULT_WORKERS
+        workers = default_workers()
 
     if isinstance(zoom_factors, (int, float)):
         zoom_y = zoom_x = float(zoom_factors)
@@ -241,7 +273,7 @@ def parallel_edt(
         Float array with Euclidean distances.
     """
     if workers is None:
-        workers = _DEFAULT_WORKERS
+        workers = default_workers()
 
     try:
         import edt as edt_pkg
@@ -281,6 +313,7 @@ def configure_gdal_threading():
     Call this once at application startup. Sets GDAL_NUM_THREADS which
     enables multi-threaded warping in rasterio.warp.reproject().
     """
-    num_threads = os.cpu_count() or 2
-    os.environ.setdefault("GDAL_NUM_THREADS", str(num_threads))
+    # ALL_CPUS is the host's count, not the container's quota: replace it.
+    if os.environ.get("GDAL_NUM_THREADS", "ALL_CPUS").strip().upper() == "ALL_CPUS":
+        os.environ["GDAL_NUM_THREADS"] = str(cpu_budget())
     logger.info(f"GDAL threading: GDAL_NUM_THREADS={os.environ['GDAL_NUM_THREADS']}")

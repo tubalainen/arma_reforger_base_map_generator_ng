@@ -83,6 +83,16 @@ def _norm(v: np.ndarray) -> np.ndarray:
     return v / n if n > 1e-9 else v
 
 
+def _right_of(direction: np.ndarray) -> np.ndarray:
+    """``np.cross(direction, (0, 1, 0))``, term for term as numpy works it
+    out for two 3-vectors (a product less a product per component, signed
+    zeros and all), without its thirty microseconds of axis bookkeeping per
+    call: a densified fence asks once per two metres."""
+    a0, a1, a2 = direction.tolist()
+    b0, b1, b2 = 0.0, 1.0, 0.0
+    return np.array([a1 * b2 - a2 * b1, a2 * b0 - a0 * b2, a0 * b1 - a1 * b0])
+
+
 def _yaw_deg(direction: np.ndarray, use_x_forward: bool, rotate180: bool) -> float:
     """Enfusion yaw for a piece facing ``direction``: VectorToAngles gives
     atan2(dx, dz) (0 along +Z, 90 along +X); a piece modelled along +X is
@@ -109,9 +119,11 @@ def lay_wall(points: Sequence[Sequence[float]], family: WallFamily, seed: int) -
     smallest = family.groups[0].length
     if smallest <= 0:
         return []
-    up = np.array([0.0, 1.0, 0.0])
     placed: list[PlacedPiece] = []
     last_len = family.last.length if family.last is not None else 0.0
+    # ``family.group_under``, with each group's length (the longest of its
+    # pieces) found once per run, not once per piece laid.
+    groups = [(group.length, group) for group in reversed(family.groups)]
 
     def place(piece: Optional[WallPiece], pos: np.ndarray, d: np.ndarray, pre: float,
               post: float, length: float, offset_right: np.ndarray, offset_up: float) -> np.ndarray:
@@ -135,9 +147,11 @@ def lay_wall(points: Sequence[Sequence[float]], family: WallFamily, seed: int) -
         if last_point:
             break  # the last anchor places nothing without point data
         to = anchors[i + 1]
-        direction = _norm(to - start)
-        remaining = float(np.linalg.norm(to - start)) + family.overshoot
-        right = np.cross(direction, up)
+        span = to - start
+        reach = float(np.linalg.norm(span))        # once: it is ``_norm``'s own
+        direction = span / reach if reach > 1e-9 else span
+        remaining = reach + family.overshoot
+        right = _right_of(direction)
         first_pass = True
         exhausted = False
         while not exhausted:
@@ -153,7 +167,7 @@ def lay_wall(points: Sequence[Sequence[float]], family: WallFamily, seed: int) -
                 offset_right = right * family.first_offset_right
                 offset_up = family.first_offset_up
             else:
-                group = family.group_under(remaining)
+                group = next((g for length, g in groups if length < remaining), None)
                 if group is not None:
                     pick = group.pick(rng.random())
                     best = pick
@@ -358,7 +372,7 @@ def _lay_parts(parts, kind: str, family: WallFamily, osm_id, heights, road_lines
 
 
 def plan_barriers(features, transformer, heights, bounds, roads=(), keep_out=(),
-                  salt: str = "", extra=()) -> dict:
+                  salt: str = "", extra=(), joined_keep_out=None) -> dict:
     """Plan every barrier run.
 
     ``extra``: more lines to lay, already in terrain metres, as
@@ -368,7 +382,10 @@ def plan_barriers(features, transformer, heights, bounds, roads=(), keep_out=(),
     ``roads``: ``(shapely LineString, half built width)`` per road as built,
     in terrain metres; every one opens a gap where it crosses. ``keep_out``:
     shapely geometries nothing stands on (buildings, water, rail beds, bridge
-    decks), already grown by their margins. ``heights``: ``TerrainHeights``.
+    decks), already grown by their margins. ``joined_keep_out``:
+    ``shapely.union_all(list(keep_out))`` where the caller has it already
+    (the whole map's keep-out is 8 s to join on a 16 km map, and the
+    carriageway rails need the same one). ``heights``: ``TerrainHeights``.
     Returns ``{"runs": [BarrierRun], "stats": {...}}``.
     """
     import shapely
@@ -395,12 +412,23 @@ def plan_barriers(features, transformer, heights, bounds, roads=(), keep_out=(),
         [line.buffer(half + BARRIER_ROAD_CLEARANCE_M) for line, half in road_lines]
     ) if road_lines else None
     # A guard rail stands GUARD_RAIL_EDGE_M off the edge it was pushed to;
-    # its own cut must leave that line whole.
-    rail_road_area = shapely.union_all(
-        [line.buffer(half + GUARD_RAIL_EDGE_M - 0.1) for line, half in road_lines]
-    ) if road_lines else None
-    blocked = shapely.union_all(list(keep_out)) if keep_out else None
+    # its own cut must leave that line whole. Joined when the first guard
+    # rail asks: only a guard rail is cut by it, and a map with none mapped
+    # joined every road of the map for nothing (8 s of a 16 km export).
+    rail_road_area = None
+    rail_roads_joined = not road_lines
+    blocked = None
+    if keep_out:
+        blocked = joined_keep_out if joined_keep_out is not None else shapely.union_all(list(keep_out))
     road_tree = shapely.STRtree([line for line, _ in road_lines]) if road_lines else None
+    # Every way asks each of these whether it reaches it. Unprepared, that
+    # walked the whole map's joined outline per way (52 s of a 16 km export
+    # on the keep-out alone); prepared, the answer is the same and indexed.
+    # The prepared area is the one asked (``area.intersects(way)``): asked
+    # the other way round its index is not used.
+    for area in (road_area, opening_area, blocked):
+        if area is not None:
+            shapely.prepare(area)
 
     def ways():
         for f in feats:
@@ -432,14 +460,19 @@ def plan_barriers(features, transformer, heights, bounds, roads=(), keep_out=(),
         if geom.is_empty:
             stats["outside"] += 1
             continue
+        if kind == "guard_rail" and not rail_roads_joined:
+            rail_roads_joined = True
+            rail_road_area = shapely.union_all(
+                [line.buffer(half + GUARD_RAIL_EDGE_M - 0.1) for line, half in road_lines])
+            shapely.prepare(rail_road_area)
         cut = rail_road_area if kind == "guard_rail" else road_area
-        if cut is not None and geom.intersects(cut):
+        if cut is not None and cut.intersects(geom):
             stats["cut_by_roads"] += 1
             geom = geom.difference(cut)
-        if opening_area is not None and geom.intersects(opening_area):
+        if opening_area is not None and opening_area.intersects(geom):
             stats["cut_by_openings"] += 1
             geom = geom.difference(opening_area)
-        if blocked is not None and geom.intersects(blocked):
+        if blocked is not None and blocked.intersects(geom):
             geom = geom.difference(blocked)
         parts = [geom] if geom.geom_type == "LineString" else list(getattr(geom, "geoms", []))
         if geom.geom_type == "MultiLineString":
@@ -579,7 +612,8 @@ def _offset_line(line, s0: float, s1: float, side: int, reach: float):
 
 
 def plan_carriageway_rails(roads: Sequence[CarriagewayRoad], heights, bounds, all_roads=(),
-                           keep_out=(), decks=(), osm_rails=(), salt: str = "") -> dict:
+                           keep_out=(), decks=(), osm_rails=(), salt: str = "",
+                           joined_keep_out=None) -> dict:
     """Guard rails along the outer edges of every dual carriageway (#467),
     laid as the #389 guard rails are (CrashBarrier_01, GUARD_RAIL_EDGE_M
     outside the built edge). Gaps where another road meets or crosses it
@@ -590,6 +624,8 @@ def plan_carriageway_rails(roads: Sequence[CarriagewayRoad], heights, bounds, al
     ``keep_out``: what no rail stands on (buildings, water, rail beds),
     grown by its margin. ``decks``: the bridge decks' footprints.
     ``osm_rails``: the lines of the guard rails already laid from OSM.
+    ``joined_keep_out``: ``shapely.union_all(list(keep_out))`` where the
+    caller has it already (``plan_barriers`` joins the same one).
     Returns ``{"runs": [BarrierRun], "stats": {...}}``."""
     import shapely
     from shapely.geometry import box
@@ -616,9 +652,14 @@ def plan_carriageway_rails(roads: Sequence[CarriagewayRoad], heights, bounds, al
     others = [(r[0], float(r[1])) for r in all_roads if r[0] is not None and not r[0].is_empty]
     other_class = [r[2] if len(r) > 2 else "" for r in all_roads if r[0] is not None and not r[0].is_empty]
     other_tree = shapely.STRtree([line for line, _ in others]) if others else None
-    blocked = shapely.union_all(list(keep_out)) if keep_out else None
+    blocked = None
+    if keep_out:
+        blocked = joined_keep_out if joined_keep_out is not None else shapely.union_all(list(keep_out))
     deck_area = shapely.union_all([d.buffer(CARRIAGEWAY_DECK_GAP_M) for d in decks]) if decks else None
     osm_area = shapely.union_all([r.buffer(CARRIAGEWAY_OSM_RAIL_M) for r in osm_rails]) if osm_rails else None
+    for area in (blocked, deck_area, osm_area):      # asked per stretch, as in plan_barriers
+        if area is not None:
+            shapely.prepare(area)
     cos_par = math.cos(math.radians(30.0))
     for n_st, st in enumerate(stretches):
         road, line = st["road"], st["line"]
@@ -643,13 +684,13 @@ def plan_carriageway_rails(roads: Sequence[CarriagewayRoad], heights, bounds, al
             if geom.intersects(cut):
                 stats["cut_by_junctions"] += 1
                 geom = geom.difference(cut)
-        if deck_area is not None and geom.intersects(deck_area):
+        if deck_area is not None and deck_area.intersects(geom):
             stats["cut_by_decks"] += 1
             geom = geom.difference(deck_area)
-        if osm_area is not None and geom.intersects(osm_area):
+        if osm_area is not None and osm_area.intersects(geom):
             stats["cut_by_osm_rails"] += 1
             geom = geom.difference(osm_area)
-        if blocked is not None and geom.intersects(blocked):
+        if blocked is not None and blocked.intersects(geom):
             geom = geom.difference(blocked)
         if geom.geom_type == "MultiLineString":
             geom = shapely.line_merge(geom)

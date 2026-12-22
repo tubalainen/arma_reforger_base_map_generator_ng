@@ -50,6 +50,7 @@ class ForestDecorPlanting:
         self.forest_decor_debris_count = 0
         self.forest_decor_debris_factor = 1.0
         self._decor_roads = None
+        self._decor_road_zone = None
 
     def _forest_decor_on(self) -> bool:
         return bool(FOREST_DECOR and getattr(self, "forest_decor", True))
@@ -83,6 +84,7 @@ class ForestDecorPlanting:
         except Exception:  # noqa: BLE001 - without roads the fallen trees keep to the edge rule only
             logger.warning("Road lines for the forest decoration could not be read", exc_info=True)
             self._decor_roads = None
+        self._decor_road_zone = None
 
     def _decorate(self, forest: dict, trees, heights, water_beds, density_factor: float):
         """``(trees, recipe)`` for one forest, with its decoration. The
@@ -94,8 +96,11 @@ class ForestDecorPlanting:
         try:
             from shapely.geometry import Polygon
 
-            from services.forest_decor import decorate_forest
+            from services.forest_decor import decorate_forest, fallen_tree_road_zone
             from services.forest_planter import forest_seed
+
+            if self._decor_road_zone is None and self._decor_roads is not None:
+                self._decor_road_zone = fallen_tree_road_zone(self._decor_roads)
 
             polygon = Polygon(forest["ring"], [h for h in forest["holes"] if len(h) >= 4])
             if not polygon.is_valid:
@@ -107,6 +112,7 @@ class ForestDecorPlanting:
                 debris_factor=self.forest_decor_debris_factor,
                 keep_off=water_beds,
                 roads=self._decor_roads,
+                road_zone=self._decor_road_zone,
             )
             planted, debris, by_prefab, counts = self._decor_off_stones(done)
         except Exception:  # noqa: BLE001 - one forest's decoration must not cost its trees
@@ -166,21 +172,14 @@ class ForestDecorPlanting:
         object is on a stone when any point of its long axis is."""
         if self.stones is None or not len(self.stones):
             return set(), None
-        from config.stones import STONE_TREE_KEEP_OFF_RADIUS_M
-        from scipy.spatial import cKDTree
-
         from services.forest_decor import _segment_points, lying_axes
-        from services.stones import large_stones
 
-        if not hasattr(self, "_large_stones_cache"):
-            self._large_stones_cache = large_stones(self.stones, STONE_TREE_KEEP_OFF_RADIUS_M)
-        xz, radius = self._large_stones_cache
+        xz, radius, stone_tree = self._large_stone_index()
         if not len(xz):
             return set(), None
         tree_rows, debris_rows, ends = lying_axes(trees, species, debris)
         if not ends:
             return set(), None
-        stone_tree = cKDTree(xz)
         reach = float(np.max(radius)) + 0.5
         hit = []
         for a, b in ends:

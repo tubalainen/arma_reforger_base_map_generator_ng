@@ -43,6 +43,7 @@ from config.mml import (
     MML_WATCHDOG_S,
     MML_WHITE_MIN,
 )
+from services.utils.cpu_budget import cpu_budget
 
 logger = logging.getLogger(__name__)
 
@@ -202,7 +203,7 @@ def warp_to_wgs84(rgb: np.ndarray, valid: np.ndarray, rng: tuple, level: int,
     src_t = from_origin(MML_TILE_ORIGIN[0] + c0 * span, MML_TILE_ORIGIN[1] - r0 * span, res, res)
     dst_t = from_bounds(*bbox_wgs84, width, height)
     src_crs, dst_crs = CRS.from_string(MML_ORTHO_CRS), CRS.from_epsg(4326)
-    threads = min(8, os.cpu_count() or 2)
+    threads = cpu_budget()
     out = np.zeros((3, height, width), dtype=np.uint8)
     reproject(rgb.transpose(2, 0, 1), out, src_transform=src_t, src_crs=src_crs,
               dst_transform=dst_t, dst_crs=dst_crs, resampling=Resampling.lanczos,
