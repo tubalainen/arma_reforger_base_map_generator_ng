@@ -73,14 +73,19 @@ def test_the_tiles_are_really_used(monkeypatch):
     calls = []
     real = tiles.edt_tiles
 
-    def spy(mask, reach, consume, tile=tiles.EDT_TILE, workers=None):
-        calls.append(tile)
-        return real(mask, reach, consume, tile=64, workers=workers)
+    def spy(mask, reach, consume, tile=None, workers=None):
+        def counted(rows, cols, dist):
+            calls.append((rows.start, cols.start))
+            return consume(rows, cols, dist)
 
+        return real(mask, reach, counted, tile=tile, workers=workers)
+
+    monkeypatch.setattr(tiles, "EDT_TILE", 64)
     monkeypatch.setattr(gv, "edt_tiles", spy)
     open_grass, eligible, _room, bounds = _scene(1)
     gv.grass_patch_weight(open_grass, eligible, bounds, 2.0)
-    assert len(calls) == 2
+    # Two cuts, each over every 64-cell tile of the 300 x 420 raster.
+    assert len(calls) == 2 * 5 * 7
 
 
 def test_nothing_usable_is_all_zero():

@@ -143,3 +143,66 @@ class TestEdtTiles:
         from services.utils.tiles import edt_tiles
 
         assert edt_tiles(np.zeros((0, 4), dtype=bool), 3.0, lambda *a: 1) == []
+
+
+class TestMapTiles:
+    @staticmethod
+    def _grow(steps):
+        def fn(mask):
+            return ndimage.binary_dilation(mask, iterations=steps).astype(np.float32)
+        return fn
+
+    @pytest.mark.parametrize("seed", range(5))
+    @pytest.mark.parametrize("tile", [16, 50, 512])
+    @pytest.mark.parametrize("steps", [1, 3, 6])
+    def test_a_morphology_of_that_many_steps_is_the_whole_rasters(self, seed, tile, steps):
+        from services.utils.tiles import map_tiles
+
+        rng = np.random.default_rng(seed)
+        shape = (int(rng.integers(40, 170)), int(rng.integers(40, 170)))
+        mask = rng.random(shape) < 0.01
+        mask[0, :7] = True                      # at the raster's edge too
+        mask[-1, -3:] = True
+        want = self._grow(steps)(mask)
+        got = map_tiles(self._grow(steps), steps, mask, dtype=np.float32, tile=tile)
+        assert got.dtype == np.float32 and 0 < want.mean() < 1
+        np.testing.assert_array_equal(got, want)
+
+    def test_too_small_a_halo_is_caught_by_this_test(self):
+        """The control for the test above: with less halo than steps the
+        seams show, so the equality above is not a tautology."""
+        from services.utils.tiles import map_tiles
+
+        rng = np.random.default_rng(1)
+        mask = rng.random((120, 120)) < 0.01
+        want = self._grow(6)(mask)
+        short = map_tiles(self._grow(6), 2, mask, dtype=np.float32, tile=16)
+        assert not np.array_equal(short, want)
+
+    def test_several_arrays_and_one_thread(self):
+        from services.utils.tiles import map_tiles
+
+        rng = np.random.default_rng(4)
+        a = rng.random((90, 70)).astype(np.float32)
+        b = rng.random((90, 70)) < 0.5
+
+        def fn(x, keep):
+            return np.where(keep, ndimage.maximum_filter(x, size=5), x)
+
+        want = fn(a, b)
+        for workers in (1, 5):
+            got = map_tiles(fn, 2, a, b, dtype=np.float32, tile=32, workers=workers)
+            np.testing.assert_array_equal(got, want)
+
+    def test_the_tile_size_is_read_when_called(self, monkeypatch):
+        from services.utils import tiles
+
+        seen = []
+
+        def fn(x):
+            seen.append(x.shape)
+            return x
+
+        monkeypatch.setattr(tiles, "EDT_TILE", 10)
+        tiles.map_tiles(fn, 0, np.zeros((25, 20), dtype=np.float32), dtype=np.float32, workers=1)
+        assert len(seen) == 6 and max(seen) == (10, 10)

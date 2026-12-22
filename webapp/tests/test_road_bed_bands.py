@@ -137,3 +137,65 @@ class TestTheBedDoesNotDependOnTheBands:
         assert len(drawn) >= 3 and min(drawn) > 0, "one drawing per road class"
         np.testing.assert_array_equal(banded, whole)
         np.testing.assert_array_equal(banded_stats["flat"], whole_stats["flat"])
+
+
+class TestTheFadeMasksInTiles:
+    """The ditch allowance and the bed's fade at water, worked out tile by
+    tile, are the whole-map morphology's."""
+
+    @staticmethod
+    def _mask(seed, shape=(260, 310)):
+        from scipy import ndimage
+
+        rng = np.random.default_rng(seed)
+        mask = ndimage.gaussian_filter(rng.random(shape), 5) > 0.53
+        mask[:3, :40] = True
+        return mask
+
+    @pytest.mark.parametrize("seed", range(4))
+    @pytest.mark.parametrize("cell", [2.0, 1.0])
+    def test_the_ditch_allowance(self, seed, cell, monkeypatch):
+        import math
+
+        from scipy import ndimage
+
+        from config.roads import ROAD_DITCH_FADE_M
+        from services.utils import tiles
+
+        mask = self._mask(seed)
+        grown = mask.copy()
+        want = np.where(grown, np.float32(0.0), np.float32(1.0))
+        steps = max(1, math.ceil(ROAD_DITCH_FADE_M / cell))
+        for step in range(1, steps):
+            wider = ndimage.binary_dilation(grown)
+            want[wider & ~grown] = step / float(steps)
+            grown = wider
+        monkeypatch.setattr(tiles, "EDT_TILE", 48)
+        got = rb._ditch_allowance(mask, mask.shape, cell)
+        assert got.dtype == np.float32 and len(np.unique(want)) >= min(steps, 2) + 1
+        np.testing.assert_array_equal(got, want)
+        assert rb._ditch_allowance(np.zeros_like(mask), mask.shape, cell) is None
+
+    @pytest.mark.parametrize("seed", range(4))
+    @pytest.mark.parametrize("cell", [2.0, 1.0])
+    def test_the_fade_at_water(self, seed, cell, monkeypatch):
+        import math
+
+        from scipy import ndimage
+
+        from config.roads import ROAD_BED_WATER_FEATHER_M
+        from services.utils import tiles
+
+        mask = self._mask(seed + 10)
+        feather_px = max(1, math.ceil(ROAD_BED_WATER_FEATHER_M / cell))
+        grown = ndimage.binary_dilation(mask, iterations=feather_px)
+        want = np.where(grown, np.float32(0.0), np.float32(1.0))
+        for step in (1, 2):
+            wider = ndimage.binary_dilation(grown)
+            want[wider & ~grown] = step / 3.0
+            grown = wider
+        monkeypatch.setattr(tiles, "EDT_TILE", 48)
+        got = rb._keep_off(mask.astype(np.uint8), cell)
+        assert got.dtype == np.float32 and len(np.unique(want)) == 4
+        np.testing.assert_array_equal(got, want)
+        assert rb._keep_off(np.zeros_like(mask), cell) is None

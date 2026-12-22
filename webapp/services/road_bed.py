@@ -118,6 +118,7 @@ from config.railways import (
 from services.road_topology import road_rank
 from services.utils.rasterize import _clip_polyline
 from services.utils.terrain_surface import sample_surface_local
+from services.utils.tiles import map_tiles
 
 logger = logging.getLogger(__name__)
 
@@ -1078,14 +1079,22 @@ def _ditch_allowance(
     of one cell). ``None`` where nothing is excluded."""
     if no_ditch_mask is None or no_ditch_mask.shape != shape or not no_ditch_mask.any():
         return None
-    grown = no_ditch_mask.astype(bool)
-    allowed = np.where(grown, np.float32(0.0), np.float32(1.0))
     steps = max(1, math.ceil(ROAD_DITCH_FADE_M / cell_size_m))
-    for step in range(1, steps):
-        wider = ndimage.binary_dilation(grown)
-        allowed[wider & ~grown] = step / float(steps)
-        grown = wider
-    return allowed
+
+    def fade(mask):
+        grown = mask.astype(bool)
+        allowed = np.where(grown, np.float32(0.0), np.float32(1.0))
+        if not grown.any():
+            return allowed
+        for step in range(1, steps):
+            wider = ndimage.binary_dilation(grown)
+            allowed[wider & ~grown] = step / float(steps)
+            grown = wider
+        return allowed
+
+    # A cell's share depends on the mask within ``steps`` cells of it: tile
+    # by tile, side by side (services.utils.tiles).
+    return map_tiles(fade, steps, no_ditch_mask, dtype=np.float32)
 
 
 def _path_strips(pieces) -> list:
@@ -1664,14 +1673,23 @@ def _keep_off(protect_mask, cell_size_m) -> Optional[np.ndarray]:
     if protect_mask is None or not protect_mask.any():
         return None
     feather_px = max(1, math.ceil(ROAD_BED_WATER_FEATHER_M / cell_size_m))
-    grown = ndimage.binary_dilation(protect_mask.astype(bool), iterations=feather_px)
-    keep = np.where(grown, np.float32(0.0), np.float32(1.0))
     fade = 2
-    for step in range(1, fade + 1):
-        wider = ndimage.binary_dilation(grown)
-        keep[wider & ~grown] = step / (fade + 1.0)
-        grown = wider
-    return keep
+
+    def feather(mask):
+        water = mask.astype(bool)
+        if not water.any():
+            return np.ones(water.shape, dtype=np.float32)
+        grown = ndimage.binary_dilation(water, iterations=feather_px)
+        keep = np.where(grown, np.float32(0.0), np.float32(1.0))
+        for step in range(1, fade + 1):
+            wider = ndimage.binary_dilation(grown)
+            keep[wider & ~grown] = step / (fade + 1.0)
+            grown = wider
+        return keep
+
+    # A cell's share depends on the water within ``feather_px + fade`` cells
+    # of it: tile by tile, side by side (services.utils.tiles).
+    return map_tiles(feather, feather_px + fade, protect_mask, dtype=np.float32)
 
 
 def _open_abutments(lay, protect_mask, pieces, shape, size, cell_size_m):

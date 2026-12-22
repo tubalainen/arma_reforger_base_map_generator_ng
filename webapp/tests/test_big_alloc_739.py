@@ -345,12 +345,12 @@ def test_within_of_matches_one_transform_over_the_map():
             line[r, max(c - 20, 0):c + 20] = True
         line[:, : shape[1] // 3] = False  # some tiles with nothing near
         old = ndimage.distance_transform_edt(~line) * cell <= reach
-        saved = tiles.edt_tiles.__defaults__
+        saved = tiles.EDT_TILE
         try:
-            tiles.edt_tiles.__defaults__ = (50, None)       # tile, workers
+            tiles.EDT_TILE = 50
             new = hg._within_of(line, reach, cell)
         finally:
-            tiles.edt_tiles.__defaults__ = saved
+            tiles.EDT_TILE = saved
         assert old.any() and not old.all()
         assert np.array_equal(old, new)
     assert not hg._within_of(np.zeros((40, 40), dtype=bool), 6.0, 2.0).any()

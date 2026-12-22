@@ -72,7 +72,7 @@ def grey_dilation_where(src: np.ndarray, structure: np.ndarray, need: np.ndarray
 EDT_TILE = 512
 
 
-def edt_tiles(mask: np.ndarray, reach_px: float, consume, tile: int = EDT_TILE,
+def edt_tiles(mask: np.ndarray, reach_px: float, consume, tile: int | None = None,
               workers: int | None = None) -> list:
     """``ndimage.distance_transform_edt(mask)`` handed out tile by tile.
 
@@ -100,6 +100,7 @@ def edt_tiles(mask: np.ndarray, reach_px: float, consume, tile: int = EDT_TILE,
     rows, cols = mask.shape
     if not rows or not cols:
         return []
+    tile = int(tile or EDT_TILE)
     halo = int(np.ceil(reach_px)) + 1
 
     def one(box):
@@ -131,3 +132,47 @@ def edt_tiles(mask: np.ndarray, reach_px: float, consume, tile: int = EDT_TILE,
         return [one(box) for box in boxes]
     with ThreadPoolExecutor(max_workers=count, thread_name_prefix="edt-tile") as pool:
         return list(pool.map(one, boxes))
+
+
+def map_tiles(fn, halo: int, *arrays: np.ndarray, dtype, tile: int | None = None,
+              workers: int | None = None) -> np.ndarray:
+    """``fn(*arrays)`` worked out tile by tile, for a ``fn`` whose answer at
+    a cell depends only on the cells within ``halo`` of it (a morphology of
+    that many steps, a filter of that half-size).
+
+    ``fn`` is given each array's window (the tile and ``halo`` cells round
+    it, cut at the raster's edge) and returns that window's result; the
+    tile's own cells of it are kept. The result is ``fn`` of the whole
+    rasters, cell for cell, as long as ``fn`` treats what lies beyond a
+    window as it treats what lies beyond the raster only at the raster's
+    edge, which a window that is cut there shares with it. The tiles run
+    side by side, and no temporary is larger than a window.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    from services.utils.parallel import default_workers
+
+    rows, cols = arrays[0].shape
+    out = np.empty((rows, cols), dtype=dtype)
+    halo = max(0, int(halo))
+    tile = int(tile or EDT_TILE)
+
+    def one(box):
+        rs, cs = box
+        r0, r1 = max(rs.start - halo, 0), min(rs.stop + halo, rows)
+        c0, c1 = max(cs.start - halo, 0), min(cs.stop + halo, cols)
+        part = fn(*(a[r0:r1, c0:c1] for a in arrays))
+        out[rs, cs] = part[rs.start - r0:rs.stop - r0, cs.start - c0:cs.stop - c0]
+
+    boxes = [
+        (slice(top, min(top + tile, rows)), slice(left, min(left + tile, cols)))
+        for top in range(0, rows, tile) for left in range(0, cols, tile)
+    ]
+    count = max(1, min(workers or default_workers(), len(boxes)))
+    if count == 1:
+        for box in boxes:
+            one(box)
+    else:
+        with ThreadPoolExecutor(max_workers=count, thread_name_prefix="map-tile") as pool:
+            list(pool.map(one, boxes))
+    return out
