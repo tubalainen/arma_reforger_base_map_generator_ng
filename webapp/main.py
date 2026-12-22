@@ -86,6 +86,11 @@ async def lifespan(_app: FastAPI):
     cleared_count = clear_all_sessions()
     logger.info(f"Startup cleanup: cleared {cleared_count} hanging sessions")
 
+    # #687: jobs the previous process was still running when it died.
+    from services.job_markers import collect_interrupted
+
+    collect_interrupted(OUTPUT_DIR)
+
     # Job output whose cleanup timer died with the previous process (#282).
     from services.output_cleanup import startup_sweep, periodic_sweep
 
@@ -556,6 +561,23 @@ async def get_job_status_public(job_id: str, since: int = 0):
 
     job = get_job(job_id)
     if not job:
+        # #687: a job the previous server process was running when it died.
+        from services.job_markers import interrupted_job, interrupted_message
+
+        lost = interrupted_job(job_id)
+        if lost is not None:
+            return JSONResponse(
+                status_code=410,
+                content={
+                    "detail": interrupted_message(lost),
+                    "interrupted": {
+                        "step": lost.get("step"),
+                        "progress": lost.get("progress"),
+                        "size_km": lost.get("size_km"),
+                    },
+                },
+                headers={"Cache-Control": "no-store"},
+            )
         raise HTTPException(status_code=404, detail="Job not found")
 
     job.touch()  # #731: a queued job nobody asks about leaves the queue
