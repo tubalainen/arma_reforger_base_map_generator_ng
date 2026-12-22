@@ -750,8 +750,19 @@ def slope_cells(elevation: np.ndarray, terrain_cell_m: float, shape: tuple[int, 
     rows, cols = shape
     r = np.clip((np.arange(rows) + 0.5) * raster_cell_m / step_m, 0, slope.shape[0] - 1)
     c = np.clip((np.arange(cols) + 0.5) * raster_cell_m / step_m, 0, slope.shape[1] - 1)
-    rr, cc = np.meshgrid(r, c, indexing="ij")
-    return ndimage.map_coordinates(slope, [rr, cc], order=1, mode="nearest")
+    # A cell's slope is read at its own centre, whatever is asked beside it:
+    # strips of rows give the whole raster's answer, side by side (scipy
+    # lets go of the GIL), without two whole-map rasters of coordinates.
+    from services.utils.tiles import for_row_strips, strip_rows
+
+    out = np.empty((rows, cols), dtype=np.float64)
+
+    def strip(r0: int, r1: int) -> None:
+        rr, cc = np.meshgrid(r[r0:r1], c, indexing="ij")
+        out[r0:r1] = ndimage.map_coordinates(slope, [rr, cc], order=1, mode="nearest")
+
+    for_row_strips(rows, strip_rows(cols, 24), strip)
+    return out
 
 
 def rule_group_rates(raster: ClassRaster, slope_deg: Optional[np.ndarray]

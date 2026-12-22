@@ -329,6 +329,70 @@ class TestRuleRates:
 
 # --------------------------------------------------------------------------- generator
 
+class TestSlopeInStrips:
+    """``slope_cells`` reads each cell's slope at its centre in strips of
+    rows on threads; the whole raster asked at once (as it was, kept here)
+    has to give the same numbers."""
+
+    @staticmethod
+    def _old(elevation, terrain_cell_m, shape, raster_cell_m, smooth_m, sample_m=0.0):
+        """``slope_cells`` as it was (commit 9277ca2), word for word."""
+        from scipy import ndimage
+
+        grid = np.asarray(elevation, dtype=np.float64)
+        finite = np.isfinite(grid)
+        if not finite.any():
+            return np.zeros(shape)
+        if not finite.all():
+            grid = np.where(finite, grid, np.nanmean(grid))
+        k = max(1, int(round(sample_m / terrain_cell_m))) if sample_m > 0 else 1
+        grid = grid[::k, ::k]
+        step_m = terrain_cell_m * k
+        sigma = max(0.0, smooth_m / step_m)
+        if sigma > 0:
+            grid = ndimage.gaussian_filter(grid, sigma, mode="nearest")
+        if min(grid.shape) < 2:
+            return np.zeros(shape)
+        gz, gx = np.gradient(grid, step_m)
+        slope = np.degrees(np.arctan(np.hypot(gx, gz)))
+        rows, cols = shape
+        r = np.clip((np.arange(rows) + 0.5) * raster_cell_m / step_m, 0, slope.shape[0] - 1)
+        c = np.clip((np.arange(cols) + 0.5) * raster_cell_m / step_m, 0, slope.shape[1] - 1)
+        rr, cc = np.meshgrid(r, c, indexing="ij")
+        return ndimage.map_coordinates(slope, [rr, cc], order=1, mode="nearest")
+
+    @pytest.mark.parametrize("terrain_cell, raster_cell, smooth, sample", [
+        (2.0, 2.0, 0.0, 0.0), (2.0, 4.0, 12.0, 10.0), (1.0, 6.0, 8.0, 0.0), (2.0, 2.0, 20.0, 6.0),
+    ])
+    def test_the_same_slopes_as_the_whole_raster_at_once(self, terrain_cell, raster_cell, smooth,
+                                                         sample, monkeypatch):
+        from services.utils import tiles
+
+        strips = []
+        real = tiles.for_row_strips
+        monkeypatch.setattr(tiles, "STRIP_TEMP_BYTES", 40_000)      # a few rows a strip
+        monkeypatch.setattr(tiles, "for_row_strips",
+                            lambda rows, per, fn, workers=None: (strips.append((rows, per)), real(rows, per, fn, 4))[1])
+        rng = np.random.default_rng(int(terrain_cell * 10 + raster_cell))
+        yy, xx = np.mgrid[0:601, 0:801]
+        ground = 30 + 12 * np.sin(xx / 37.0) + 9 * np.cos(yy / 23.0) + rng.normal(0, 0.4, xx.shape)
+        ground[100:104, 200:230] = np.nan                          # a hole in the heights
+        shape = (int(600 * terrain_cell / raster_cell), int(800 * terrain_cell / raster_cell))
+        want = self._old(ground.astype(np.float32), terrain_cell, shape, raster_cell, smooth, sample)
+        got = st.slope_cells(ground.astype(np.float32), terrain_cell, shape, raster_cell, smooth, sample)
+        assert got.dtype == want.dtype and got.shape == want.shape
+        assert got.tobytes() == want.tobytes()
+        # The control: slopes of every size, and more strips than one.
+        assert want.max() > 10 and want.min() < 2 and len(np.unique(want)) > 1000
+        assert strips and strips[0][0] > 3 * strips[0][1]
+
+    def test_no_heights_and_a_grid_too_small(self):
+        for ground in (np.full((40, 50), np.nan), np.full((1, 50), 3.0)):
+            want = self._old(ground, 2.0, (20, 25), 4.0, 0.0)
+            got = st.slope_cells(ground, 2.0, (20, 25), 4.0, 0.0)
+            assert got.dtype == want.dtype and got.tobytes() == want.tobytes()
+
+
 class TestRuleRatesByTheDistanceWithinReach:
     """``rule_group_rates`` asks only "nearer than a band" of the distance
     from exposed rock, so it takes the distance within the widest band, in
