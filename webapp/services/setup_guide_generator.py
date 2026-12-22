@@ -2515,9 +2515,20 @@ with one of Bohemia's `PG_PowerLine_*` generators
             return self._forest_no_trees_section()
 
         planted = int(self.forest_trees.get("forests_planted") or 0)
-        factor = float(self.forest_trees.get("density_factor") or 1.0)
+        factor = self.forest_trees.get("density_factor")
+        factor = 1.0 if factor is None else float(factor)      # #754: 0.0 is thinned
         thinned = ""
-        if factor < 1.0:
+        if factor <= 0.0 and int(self.forest_trees.get("forests_with_generator") or 0):
+            limit = f"{int(self.forest_trees.get('max_objects') or 0):,}".replace(",", " ")
+            thinned = (
+                "\n\n**The forests have no trees.** This map's hedges, gardens, "
+                "farm yards, forest edges and shrub lines, which are never "
+                f"thinned, take all of the {limit} trees and bushes a generated "
+                "project is given, so the forests keep their outlines and "
+                "generators but nothing is planted in them. A smaller area "
+                "plants its forests."
+            )
+        elif factor < 1.0:
             limit = f"{int(self.forest_trees.get('max_objects') or 0):,}".replace(",", " ")
             thinned = (
                 f"\n\n**Thinned to {factor:.0%}.** At full density this map's "

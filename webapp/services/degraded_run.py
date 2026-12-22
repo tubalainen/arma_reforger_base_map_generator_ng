@@ -206,6 +206,15 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "was planted at {share} of its usual density. Regenerating gives "
         "the same result; a smaller area is planted at full density.",
     ),
+    "trees_budget_spent": (
+        "Forests have no trees: the map is over its tree budget",
+        "The hedges, tree rows, single trees, gardens, farm yards, forest "
+        "edges and shrub lines of this map, which are never thinned, take "
+        "all of the {limit} trees and bushes a generated project is given, "
+        "so the forests keep their outlines and generators but no trees. "
+        "Regenerating gives the same result; a smaller area plants its "
+        "forests.",
+    ),
     "stones_not_placed": (
         "No stones were scattered: the step failed — regenerate",
         "The step that scatters stones over forest, fell, bare rock, grass "
