@@ -1673,6 +1673,32 @@ def _source_starts(prepared: list, water_features: dict, area_mask, bbox) -> lis
     return flags
 
 
+def _ground_under_runs(source: np.ndarray, runs: list) -> list:
+    """The ground under each run of a flowing line: the lowest across its
+    width (a square of ``2 * half width + 1`` cells) at each of its points,
+    ``ndimage.minimum_filter(source, size)[rows, cols]``. Read at the points
+    of the runs only, all runs of one width together
+    (``tiles.minimum_filter_at``): the filter was run over the whole map
+    once per width for them, 8 s of a 16 km map. One array per run, in the
+    runs' order."""
+    from services.utils.tiles import minimum_filter_at
+
+    cells = [np.rint(run[2][:, ::-1]).astype(np.intp) for run in runs]
+    ground_of: list = [None] * len(runs)
+    for radius in sorted({run[0] for run in runs}):
+        members = [i for i, run in enumerate(runs) if run[0] == radius]
+        lowest = minimum_filter_at(
+            source, 2 * radius + 1,
+            np.concatenate([cells[i][:, 0] for i in members]),
+            np.concatenate([cells[i][:, 1] for i in members]),
+        )
+        start = 0
+        for i in members:
+            ground_of[i] = lowest[start:start + len(cells[i])].copy()
+            start += len(cells[i])
+    return ground_of
+
+
 def carve_flowing_water(
     elevation: np.ndarray,
     water_features: dict,
@@ -1759,7 +1785,6 @@ def carve_flowing_water(
 
     source = np.asarray(elevation, dtype=np.float64)
     result = source.copy()
-    ground_by_radius: dict[int, np.ndarray] = {}
 
     # 1. Every line in vertex coordinates, cut to the raster.
     runs = []   # (half_width_px, depth_m, samples Nx2 (col,row), water_type, info)
@@ -1793,13 +1818,9 @@ def carve_flowing_water(
         return result, stats
 
     # 2. Ground and orientation per run.
+    ground_of = _ground_under_runs(source, runs)
     prepared = []
-    for hw_px, depth_m, pts, water_type, info in runs:
-        if hw_px not in ground_by_radius:
-            ground_by_radius[hw_px] = ndimage.minimum_filter(source, size=2 * hw_px + 1)
-        ground_img = ground_by_radius[hw_px]
-        rc = np.rint(pts[:, ::-1]).astype(np.intp)
-        ground = ground_img[rc[:, 0], rc[:, 1]]
+    for (hw_px, depth_m, pts, water_type, info), ground in zip(runs, ground_of):
         down, _ = bounded_downhill_levels(ground, max_cut_m)
         up, _ = bounded_downhill_levels(ground[::-1], max_cut_m)
         if np.sum(ground - down) > np.sum(ground[::-1] - up):

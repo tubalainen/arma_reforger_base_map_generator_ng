@@ -300,3 +300,49 @@ def true_cells(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     mask = np.ascontiguousarray(mask)
     at = np.flatnonzero(mask)
     return np.divmod(at, mask.shape[1]) if at.size else (at, at.copy())
+
+
+def minimum_filter_at(src: np.ndarray, size: int, rows: np.ndarray, cols: np.ndarray,
+                      tile: int = 64) -> np.ndarray:
+    """``ndimage.minimum_filter(src, size=size)[rows, cols]`` (scipy's
+    default edge, ``reflect``), worked out round the wanted cells only.
+
+    ``size`` is odd. The cells are taken a ``tile`` x ``tile`` block at a
+    time; a block's window is the box of its own wanted cells and half the
+    filter round it, cut at the raster's edge. A wanted cell's whole
+    neighbourhood is in it, and where the neighbourhood reaches past the
+    raster the window ends there too, so scipy mirrors the same cells as for
+    the whole raster. A minimum has no arithmetic in it: the answer is the
+    whole raster's value, bit for bit. For a filter read at the points along
+    a few lines, of a map it would otherwise be run over whole.
+
+    Not-a-number has no order: what scipy's running minimum gives near one
+    depends on the cells it passed before, further back than the filter is
+    wide. A raster holding any is therefore filtered whole, as before.
+    """
+    from scipy import ndimage
+
+    size = int(size)
+    if size < 1 or size % 2 != 1:
+        raise ValueError(f"size must be odd, got {size}")
+    rows = np.asarray(rows, dtype=np.int64)
+    cols = np.asarray(cols, dtype=np.int64)
+    if rows.shape != cols.shape or rows.ndim != 1:
+        raise ValueError(f"rows {rows.shape} and cols {cols.shape} must be two lists of one length")
+    out = np.empty(rows.size, dtype=src.dtype)
+    if not rows.size:
+        return out
+    if np.isnan(src.min()):
+        return ndimage.minimum_filter(src, size=size)[rows, cols]
+    n_rows, n_cols = src.shape
+    halo = size // 2
+    tile = max(1, int(tile))
+    block = (rows // tile) * (n_cols // tile + 1) + cols // tile
+    order = np.argsort(block, kind="stable")
+    for group in np.split(order, np.flatnonzero(np.diff(block[order])) + 1):
+        r, c = rows[group], cols[group]
+        r0, r1 = max(int(r.min()) - halo, 0), min(int(r.max()) + halo + 1, n_rows)
+        c0, c1 = max(int(c.min()) - halo, 0), min(int(c.max()) + halo + 1, n_cols)
+        window = ndimage.minimum_filter(src[r0:r1, c0:c1], size=size)
+        out[group] = window[r - r0, c - c0]
+    return out

@@ -344,3 +344,76 @@ class TestTrueCells:
             np.testing.assert_array_equal(rr, want_r)
             np.testing.assert_array_equal(cc, want_c)
             assert rr.flags.writeable and cc.flags.writeable
+
+
+class TestMinimumFilterAt:
+    """The minimum filter at a list of cells is the whole raster's there."""
+
+    @pytest.mark.parametrize("seed", range(6))
+    @pytest.mark.parametrize("tile", [1, 16, 64, 1000])
+    def test_same_as_the_whole_raster_at_the_cells(self, seed, tile):
+        from services.utils.tiles import minimum_filter_at
+
+        rng = np.random.default_rng(seed)
+        shape = (int(rng.integers(40, 160)), int(rng.integers(40, 160)))
+        src = rng.normal(50.0, 8.0, shape).astype([np.float64, np.float32][seed % 2])
+        size = 2 * int(rng.integers(0, 9)) + 1
+        whole = ndimage.minimum_filter(src, size=size)
+        # Points along lines, the corners and the edges, some twice.
+        n = 300
+        rows = np.clip(np.rint(np.linspace(0, shape[0] - 1, n) + rng.normal(0, 2, n)), 0, shape[0] - 1).astype(np.intp)
+        cols = np.clip(np.rint(rng.uniform(0, shape[1] - 1, n)), 0, shape[1] - 1).astype(np.intp)
+        rows = np.concatenate([rows, [0, 0, shape[0] - 1, shape[0] - 1, 5, 5], np.zeros(20, int), rows[:10]])
+        cols = np.concatenate([cols, [0, shape[1] - 1, 0, shape[1] - 1, 0, 0], np.arange(20), cols[:10]])
+        got = minimum_filter_at(src, size, rows, cols, tile=tile)
+        assert got.dtype == whole.dtype
+        if size > 1:
+            assert (whole[rows, cols] < src[rows, cols]).sum() > 100          # the filter does something
+        np.testing.assert_array_equal(got, whole[rows, cols])
+
+    def test_a_raster_smaller_than_the_filter(self):
+        from services.utils.tiles import minimum_filter_at
+
+        src = np.arange(12, dtype=np.float64).reshape(3, 4)[::-1].copy()
+        rows, cols = np.array([0, 1, 2, 2]), np.array([0, 3, 1, 3])
+        np.testing.assert_array_equal(
+            minimum_filter_at(src, 11, rows, cols), ndimage.minimum_filter(src, size=11)[rows, cols])
+
+    @pytest.mark.parametrize("seed", range(4))
+    def test_a_raster_with_holes_is_filtered_whole(self, seed):
+        """Near a not-a-number scipy's answer depends on cells further back
+        than the filter is wide: only the whole raster gives the same."""
+        from services.utils.tiles import minimum_filter_at
+
+        rng = np.random.default_rng(seed)
+        src = rng.normal(50.0, 8.0, (90, 120))
+        src[rng.random(src.shape) < 0.02] = np.nan
+        src[40, 60] = np.nan
+        whole = ndimage.minimum_filter(src, size=7)
+        rows, cols = np.nonzero(rng.random(src.shape) < 0.3)
+        assert np.isfinite(whole[rows, cols]).sum() > 500
+        # The control: a window of its own, with the filter's reach round the
+        # cells read, does not give the whole raster's values here.
+        assert any(
+            ndimage.minimum_filter(src[a:a + 50, b:b + 70], size=7)[3:-3, 3:-3].tobytes()
+            != whole[a + 3:a + 47, b + 3:b + 67].tobytes()
+            for a in range(0, 40, 5) for b in range(0, 50, 5)
+        )
+        got = minimum_filter_at(src, 7, rows, cols, tile=16)
+        assert got.tobytes() == whole[rows, cols].tobytes()
+        # And infinities are ordered: those stay with the tiles.
+        src = np.where(np.isnan(src), -np.inf, src)
+        src[10:14, 10:14] = np.inf
+        np.testing.assert_array_equal(
+            minimum_filter_at(src, 7, rows, cols, tile=16), ndimage.minimum_filter(src, size=7)[rows, cols])
+
+    def test_no_cells_and_bad_sizes(self):
+        from services.utils.tiles import minimum_filter_at
+
+        src = np.ones((20, 20), dtype=np.float32)
+        got = minimum_filter_at(src, 5, np.zeros(0, int), np.zeros(0, int))
+        assert got.shape == (0,) and got.dtype == np.float32
+        with pytest.raises(ValueError):
+            minimum_filter_at(src, 4, np.array([1]), np.array([1]))
+        with pytest.raises(ValueError):
+            minimum_filter_at(src, 5, np.array([1, 2]), np.array([1]))
