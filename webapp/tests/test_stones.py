@@ -961,3 +961,59 @@ class TestTheGeneratorLaysClustersOnTheGround:
         land_use = _collection(_poly(_ring(1.4, 1.4, 1.8, 1.8), type="bare_rock"))
         gen, _layers = _generate(tmp_path, obstacles=False, land_use=land_use)
         assert gen.stone_summary()["clusters_ground_follow_failed"] == 0
+
+
+class TestTreesOffStonesWithAnIndex:
+    """The stone index only skips stones that cannot matter: same answer."""
+
+    @staticmethod
+    def _scene(seed, n_stones=4000, size=4000.0):
+        rng = np.random.default_rng(seed)
+        xz = rng.uniform(0, size, (n_stones, 2))
+        radius = rng.uniform(0.4, 3.5, n_stones)
+        return rng, xz, radius
+
+    @pytest.mark.parametrize("seed", range(6))
+    def test_same_answer_for_a_small_plot(self, seed):
+        rng, xz, radius = self._scene(seed)
+        index = st.stone_index(xz)
+        for _ in range(40):
+            cx, cz = rng.uniform(0, 4000, 2)
+            n = int(rng.integers(1, 60))
+            x = cx + rng.uniform(-25, 25, n)
+            z = cz + rng.uniform(-25, 25, n)
+            # Some trees right on a stone, so the answer is not all True.
+            k = int(rng.integers(0, len(xz)))
+            x[0], z[0] = xz[k] + radius[k] * 0.5
+            plain = st.trees_clear_of_stones(x, z, xz, radius, 0.5)
+            fast = st.trees_clear_of_stones(x, z, xz, radius, 0.5, index=index)
+            assert np.array_equal(plain, fast)
+
+    def test_same_answer_for_trees_all_over_the_map(self):
+        rng, xz, radius = self._scene(11)
+        x, z = rng.uniform(0, 4000, (2, 60000))
+        plain = st.trees_clear_of_stones(x, z, xz, radius, 0.5)
+        fast = st.trees_clear_of_stones(x, z, xz, radius, 0.5, index=st.stone_index(xz))
+        assert np.array_equal(plain, fast)
+        assert 0 < (~plain).sum() < plain.size
+
+    def test_a_tree_exactly_on_the_rim_is_found_both_ways(self):
+        xz = np.array([[100.0, 100.0], [5000.0, 5000.0]])
+        radius = np.array([1.5, 1.5])
+        x, z = np.array([102.0, 102.0001]), np.array([100.0, 100.0])
+        plain = st.trees_clear_of_stones(x, z, xz, radius, 0.5)
+        fast = st.trees_clear_of_stones(x, z, xz, radius, 0.5, index=st.stone_index(xz))
+        assert list(plain) == list(fast) == [False, True]
+
+    def test_far_stones_are_not_looked_at(self):
+        """The point of the index: a plot's check does not grow with the map."""
+        rng, xz, radius = self._scene(3, n_stones=20000, size=30000.0)
+        index = st.stone_index(xz)
+        x = 15000 + rng.uniform(-20, 20, 30)
+        z = 15000 + rng.uniform(-20, 20, 30)
+        rows = st._stones_in_reach(x, z, xz, float(radius.max()) + 0.5, index)
+        assert rows.size < 20
+        assert list(rows) == sorted(rows)
+
+    def test_no_stones_no_index(self):
+        assert st.stone_index(np.zeros((0, 2))) is None

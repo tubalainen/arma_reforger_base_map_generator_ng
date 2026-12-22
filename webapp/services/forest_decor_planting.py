@@ -166,21 +166,14 @@ class ForestDecorPlanting:
         object is on a stone when any point of its long axis is."""
         if self.stones is None or not len(self.stones):
             return set(), None
-        from config.stones import STONE_TREE_KEEP_OFF_RADIUS_M
-        from scipy.spatial import cKDTree
-
         from services.forest_decor import _segment_points, lying_axes
-        from services.stones import large_stones
 
-        if not hasattr(self, "_large_stones_cache"):
-            self._large_stones_cache = large_stones(self.stones, STONE_TREE_KEEP_OFF_RADIUS_M)
-        xz, radius = self._large_stones_cache
+        xz, radius, stone_tree = self._large_stone_index()
         if not len(xz):
             return set(), None
         tree_rows, debris_rows, ends = lying_axes(trees, species, debris)
         if not ends:
             return set(), None
-        stone_tree = cKDTree(xz)
         reach = float(np.max(radius)) + 0.5
         hit = []
         for a, b in ends:

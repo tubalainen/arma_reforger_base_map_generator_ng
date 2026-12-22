@@ -1887,7 +1887,7 @@ def cut_under_decks(ground: np.ndarray, plans: list[BridgePlan], beds: np.ndarra
     runs on to.
 
     Returns ``{"cut_cells", "max_cut_m"}``."""
-    from scipy import ndimage
+    from services.utils.tiles import grey_dilation_where
 
     limit = np.full(ground.shape, np.inf, dtype=np.float32)
     foot = np.zeros(ground.shape, dtype=bool)
@@ -1915,7 +1915,10 @@ def cut_under_decks(ground: np.ndarray, plans: list[BridgePlan], beds: np.ndarra
         yy, xx = np.mgrid[-r:r + 1, -r:r + 1]
         drop = (np.hypot(yy, xx) * cell / BRIDGE_CUT_SIDE_SLOPE).astype(np.float32)
         drop[np.hypot(yy, xx) > r] = np.inf
-        floor = ndimage.grey_dilation(src, structure=-drop, mode="constant", cval=-np.inf)
+        # Only where ground stands over a limit is the floor read: the cut
+        # reaches a few tens of metres from a deck, the box is every bridge
+        # of the map (20 s of an 8 km map's heightmap for the whole box).
+        floor = grey_dilation_where(src, -drop, over[box])
         sub = limit[box]
         keep = ~foot[box]
         sub[keep] = np.maximum(sub[keep], floor[keep])

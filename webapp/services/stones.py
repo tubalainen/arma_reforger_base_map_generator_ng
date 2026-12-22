@@ -647,17 +647,57 @@ def large_stones(stones: Stones, min_radius_m: float) -> tuple[np.ndarray, np.nd
     return np.column_stack([stones.x[big], stones.z[big]]), r[big]
 
 
+def stone_index(xz: np.ndarray):
+    """A KD-tree of the stone centres ``xz`` for ``trees_clear_of_stones``,
+    or None when there are no stones. Build it once per set of stones."""
+    if not len(xz):
+        return None
+    from scipy.spatial import cKDTree
+
+    return cKDTree(xz)
+
+
+def _stones_in_reach(x: np.ndarray, z: np.ndarray, xz: np.ndarray, reach: float,
+                     index) -> np.ndarray:
+    """Rows of ``xz`` that lie within ``reach`` of the trees' bounding box,
+    in ascending order. A stone outside it cannot touch any of the trees."""
+    slack = 1e-6
+    lo_x, hi_x = float(x.min()), float(x.max())
+    lo_z, hi_z = float(z.min()), float(z.max())
+    centre = [(lo_x + hi_x) / 2.0, (lo_z + hi_z) / 2.0]
+    around = np.hypot(hi_x - lo_x, hi_z - lo_z) / 2.0 + reach + slack
+    rows = np.asarray(index.query_ball_point(centre, around), dtype=np.intp)
+    if not rows.size:
+        return rows
+    sx, sz = xz[rows, 0], xz[rows, 1]
+    inside = ((sx >= lo_x - reach - slack) & (sx <= hi_x + reach + slack)
+              & (sz >= lo_z - reach - slack) & (sz <= hi_z + reach + slack))
+    return np.sort(rows[inside])
+
+
 def trees_clear_of_stones(x: np.ndarray, z: np.ndarray, xz: np.ndarray, radius: np.ndarray,
-                          margin_m: float) -> np.ndarray:
+                          margin_m: float, index=None) -> np.ndarray:
     """True for each tree at ``(x, z)`` that stands outside every large
-    stone's radius plus ``margin_m``."""
+    stone's radius plus ``margin_m``.
+
+    ``index`` is ``stone_index(xz)``. With it only the stones near these trees
+    are looked at: one garden's trees were checked against every large stone
+    on the map, once per garden, yard and forest, which grew with the square
+    of the map (140 s of an 8 km export). The answer is the same either way.
+    """
     if not xz.size or not x.size:
         return np.ones(x.size, dtype=bool)
     from scipy.spatial import cKDTree
 
+    reach = radius + margin_m
+    if index is not None:
+        rows = _stones_in_reach(x, z, xz, float(np.max(reach)), index)
+        if not rows.size:
+            return np.ones(x.size, dtype=bool)
+        xz, reach = xz[rows], reach[rows]
     trees = cKDTree(np.column_stack([x, z]))
     ok = np.ones(x.size, dtype=bool)
-    for near in trees.query_ball_point(xz, radius + margin_m):
+    for near in trees.query_ball_point(xz, reach):
         if near:
             ok[near] = False
     return ok

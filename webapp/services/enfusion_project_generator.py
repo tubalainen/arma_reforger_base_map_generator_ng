@@ -1029,16 +1029,27 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         """The ground the planter keeps off, as it reads it: the heightmap's
         sea and standing-water beds (#308) and the ditches beside roads
         (#332). None when there is none (or it is not this terrain's)."""
+        key = (id(self.water_bed_mask), id(self.ditch_mask),
+               self.vertex_count_x, self.vertex_count_z, self.cell_size)
+        cached = self.__dict__.get("_water_beds_cache")
+        if cached is not None and cached[0] == key:
+            self.water_bed_used = cached[1]
+            return cached[2]
         beds = self._terrain_mask(self.water_bed_mask, "Water-bed")
         self.water_bed_used = beds is not None
         ditches = self._terrain_mask(self.ditch_mask, "Ditch")
         if ditches is not None and not ditches.any():
             ditches = None
         if beds is None and ditches is None:
-            return None
-        mask = beds if ditches is None else (ditches if beds is None else (beds | ditches))
-        from services.forest_planter import GroundMask
-        return GroundMask(mask, self.cell_size)
+            answer = None
+        else:
+            mask = beds if ditches is None else (ditches if beds is None else (beds | ditches))
+            from services.forest_planter import GroundMask
+            answer = GroundMask(mask, self.cell_size)
+        # Kept for the export: four layers ask, and each answer copied two
+        # whole-map masks.
+        self._water_beds_cache = (key, self.water_bed_used, answer)
+        return answer
 
     def _record_surface(self, entity_name: str, surface: Optional[str]) -> None:
         if surface:
@@ -2800,7 +2811,23 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
 
     def _built_ground(self):
         """``(TerrainHeights, None)``: the ground as Enfusion will build it
-        from the heightmap; ``(None, reason)`` when it cannot be known."""
+        from the heightmap; ``(None, reason)`` when it cannot be known.
+
+        Worked out once per elevation raster: some twenty layers ask for it,
+        and each answer encodes the whole raster again (a 32 km map: 268 M
+        cells, several whole-map temporaries, every time).
+        """
+        grid = self.elevation_array
+        key = (id(grid), None if grid is None else tuple(grid.shape),
+               self.vertex_count_x, self.vertex_count_z, self.cell_size)
+        cached = self.__dict__.get("_built_ground_cache")
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        answer = self._encode_built_ground()
+        self._built_ground_cache = (key, answer)
+        return answer
+
+    def _encode_built_ground(self):
         from services.forest_planter import TerrainHeights
 
         grid = self.elevation_array
@@ -4935,6 +4962,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         self.rock_group_stats = {}
         self.ditch_bank_stats = {}
         self.__dict__.pop("_large_stones_cache", None)
+        self.__dict__.pop("_stone_core_cache", None)
+        self.__dict__.pop("_stone_index_cache", None)
 
     def _rock_groups(self, raster):
         """Forest decoration phase 3: rock groups (services.stones.build_groups)
@@ -5058,22 +5087,34 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             "clusters_ground_follow_failed": int(self.clusters_ground_follow_failed),
         }
 
+    def _large_stone_index(self):
+        """``(xz, radius, KD-tree of xz)`` of the stones a tree keeps off,
+        built once per export: the checks that use it run once per garden,
+        yard, forest and decor pass. The tree is None without such stones."""
+        from config.stones import STONE_TREE_KEEP_OFF_RADIUS_M
+        from services.stones import large_stones, stone_index
+
+        if not hasattr(self, "_large_stones_cache"):
+            self._large_stones_cache = large_stones(self.stones, STONE_TREE_KEEP_OFF_RADIUS_M)
+        xz, radius = self._large_stones_cache
+        if not hasattr(self, "_stone_index_cache"):
+            self._stone_index_cache = stone_index(xz)
+        return xz, radius, self._stone_index_cache
+
     def _keep_trees_off_stones(self, trees):
         """``trees`` (a PlantedForest) without the trees that stand on a
         large stone (#422)."""
         if self.stones is None or not len(self.stones) or not len(trees):
             return trees
-        from config.stones import (
-            STONE_TREE_CLEARANCE_M, STONE_TREE_CORE_SHARE, STONE_TREE_KEEP_OFF_RADIUS_M,
-        )
+        from config.stones import STONE_TREE_CLEARANCE_M, STONE_TREE_CORE_SHARE
         from services.forest_planter import PlantedForest
-        from services.stones import large_stones, trees_clear_of_stones
+        from services.stones import trees_clear_of_stones
 
-        if not hasattr(self, "_large_stones_cache"):
-            self._large_stones_cache = large_stones(self.stones, STONE_TREE_KEEP_OFF_RADIUS_M)
-        xz, radius = self._large_stones_cache
-        ok = trees_clear_of_stones(trees.x, trees.z, xz, radius * STONE_TREE_CORE_SHARE,
-                                   STONE_TREE_CLEARANCE_M)
+        xz, radius, index = self._large_stone_index()
+        if not hasattr(self, "_stone_core_cache"):
+            self._stone_core_cache = radius * STONE_TREE_CORE_SHARE
+        ok = trees_clear_of_stones(trees.x, trees.z, xz, self._stone_core_cache,
+                                   STONE_TREE_CLEARANCE_M, index=index)
         if ok.all():
             return trees
         self.trees_kept_off_stones += int((~ok).sum())

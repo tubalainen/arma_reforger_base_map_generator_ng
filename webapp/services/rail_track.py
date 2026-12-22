@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import logging
 import math
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -196,12 +197,27 @@ class _Line:
         seg = np.hypot(*np.diff(self.p, axis=0).T)
         self.cum = np.concatenate([[0.0], np.cumsum(seg)])
         self.length = float(self.cum[-1])
+        # ``at`` is asked millions of times while the pieces are chained
+        # (23 s of an 8 km export in two np.interp calls per point): plain
+        # lists and a bisection give np.interp's answer without its call cost.
+        self._cum = self.cum.tolist()
+        self._x = self.p[:, 0].tolist()
+        self._z = self.p[:, 1].tolist()
 
     def at(self, s: float) -> tuple[float, float]:
-        import numpy as np
-
+        """The point at station ``s``: np.interp over the stations, to the
+        last bit (the same slope-times-offset arithmetic, in the same order)."""
         s = min(max(s, 0.0), self.length)
-        return (float(np.interp(s, self.cum, self.p[:, 0])), float(np.interp(s, self.cum, self.p[:, 1])))
+        cum, xs, zs = self._cum, self._x, self._z
+        j = bisect_right(cum, s) - 1
+        if j >= len(cum) - 1:
+            return xs[-1], zs[-1]
+        c0 = cum[j]
+        if c0 == s:
+            return xs[j], zs[j]
+        span, off = cum[j + 1] - c0, s - c0
+        x0, z0 = xs[j], zs[j]
+        return ((xs[j + 1] - x0) / span) * off + x0, ((zs[j + 1] - z0) / span) * off + z0
 
     def heading(self, s: float, span: float = 10.0) -> float:
         a, b = self.at(s - span), self.at(s + span)

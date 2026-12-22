@@ -883,6 +883,42 @@ class TestSeating:
         assert float(cut.at(np.array([side[0]]), np.array([side[1]]))[0]) < \
             float(kept.at(np.array([side[0]]), np.array([side[1]]))[0]) - 0.3
 
+    def test_the_tiled_floor_gives_the_whole_box_cut(self, transformer, monkeypatch):
+        """The embankment floor under kept beds is worked out on the tiles
+        round the cut only (services.utils.tiles). The ground that comes out
+        is the whole-box filter's, cell for cell."""
+        from scipy import ndimage
+
+        import services.utils.tiles as tiles
+        from services.road_bridges import cut_under_decks
+
+        roads, plans, plan = self._cut_plan(transformer)
+        build_road_bed(_ground("river"), roads, transformer, CELL, protect_mask=_water_mask("river"), bridges=plans)
+        top = float(np.max(plan.joint_heights()))
+        rng = np.random.default_rng(7)
+        ground = (top + 30.0 + rng.normal(0.0, 3.0, (N, N))).astype(np.float32)
+        x, z = _grid()
+        d = shapely.distance(shapely.LineString(plan.joints),
+                             shapely.points(x.ravel(), z.ravel())).reshape(x.shape) - plan.half_width_m
+        beds = ((d > 5.0) & (d < 9.0)) | (rng.random((N, N)) > 0.995)
+
+        tiled = ground.copy()
+        got = cut_under_decks(tiled, [plan], beds, SIZE)
+        assert got["cut_cells"] > 0                                            # presence
+
+        asked = []
+
+        def whole(src, structure, need, cval=-np.inf, tile=None):
+            asked.append(int(need.sum()))
+            return ndimage.grey_dilation(src, structure=structure, mode="constant", cval=cval)
+
+        monkeypatch.setattr(tiles, "grey_dilation_where", whole)
+        boxed = ground.copy()
+        want = cut_under_decks(boxed, [plan], beds, SIZE)
+        assert asked and asked[0] > 0, "the floor under the beds was not worked out"
+        assert got == want
+        np.testing.assert_array_equal(tiled, boxed)
+
     def test_the_cut_slopes_out_and_leaves_beds_and_far_ground(self, transformer):
         """The cut itself: 0.1 m under the drive surface under the deck, a
         1:1.5 slope up round it, nothing past the reach, no bed touched."""
