@@ -26,6 +26,7 @@ from config import (
     OPENTOPOGRAPHY_API_KEY,
 )
 from services.utils.geo import transform_bbox_to_crs, estimate_bbox_dimensions_m
+from services.utils.cpu_budget import cpu_budget
 from services.utils.redact import sanitize_url as _sanitize_url
 
 logger = logging.getLogger(__name__)
@@ -409,7 +410,7 @@ def _merge_chunk_tiles(
                 dst_transform=target_transform,
                 dst_crs=crs,
                 resampling=Resampling.bilinear,
-                num_threads=os.cpu_count() or 2,
+                num_threads=cpu_budget(),
             )
             merged_array = resampled
             merged_transform = target_transform

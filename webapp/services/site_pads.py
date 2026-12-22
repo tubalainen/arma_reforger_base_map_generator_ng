@@ -25,7 +25,6 @@ import math
 from typing import Optional
 
 import numpy as np
-from scipy import ndimage
 
 from config.buildings import BUILDING_PAD_RING_PER_M, BUILDING_PAD_ROAD_STEP_M
 from config.sites import (
@@ -203,8 +202,21 @@ def level_site_pads(
             continue
         if roads is not None:
             if road_reach is None:
-                road_reach = (ndimage.distance_transform_edt(~roads)
-                              * cell_size_m).astype(np.float32)
+                # Read only against a change of at most
+                # SITE_PAD_MAX_CHANGE_M (a pad that would change more was
+                # passed over above, and no ring asks for more than its
+                # pad): a road further off than that change's bank neither
+                # withdraws a pad nor holds a ring back. So the distance is
+                # worked out that far and a cell more, tile by tile
+                # (services.utils.tiles), as the building pads do, and not
+                # over the whole map (10 s of a 16 km map).
+                from services.utils.tiles import edt_within
+
+                road_reach = edt_within(
+                    roads,
+                    math.ceil(SITE_PAD_MAX_CHANGE_M * BUILDING_PAD_RING_PER_M / cell_size_m) + 1,
+                    scale=cell_size_m, invert=True,
+                )
             allowed = road_reach[rows, cols] / BUILDING_PAD_RING_PER_M + BUILDING_PAD_ROAD_STEP_M
             if (np.abs(natural - pad) > allowed)[free].any():
                 stats["near_road"] += 1

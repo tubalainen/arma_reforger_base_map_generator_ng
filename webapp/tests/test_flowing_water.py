@@ -1047,3 +1047,73 @@ class TestAnOutletOverAWeirKeepsItsCrest:
         without, _ = self._carve(terrain, standing=False)
         assert "outlet_crests" not in stats
         np.testing.assert_array_equal(with_rule, without)
+
+
+class TestTheGroundUnderTheLinesIsReadAtTheirPoints:
+    """``carve_flowing_water`` reads the lowest ground across each line's
+    width at the line's own points (``tiles.minimum_filter_at``). The carve
+    is the one of filtering the whole map once per width."""
+
+    @staticmethod
+    def _whole(src, size, rows, cols, tile=64):
+        return ndimage.minimum_filter(src, size=size)[rows, cols]
+
+    def test_the_same_carve(self, monkeypatch):
+        from services.utils import tiles
+
+        rng = np.random.default_rng(2)
+        terrain = _valley_side() + ndimage.gaussian_filter(rng.normal(0.0, 12.0, (N, N)), 4)
+        features = _features(
+            RIVER, STREAM,
+            _line("stream", [[40.0, 390.0], [90.0, 250.0], [60.0, 120.0], [150.0, RIVER_Y]]),
+            _line("river", [[SPAN, 300.0], [300.0, 260.0], [330.0, 100.0], [398.0, 2.0]]),
+            _line("stream", [[0.0, 200.0], [120.0, 180.0]]),          # in over the edge
+        )
+        got, stats = carve_flowing_water(terrain, features, BBOX, CELL)
+        asked = []
+
+        def whole(src, size, rows, cols, tile=64):
+            asked.append((size, len(rows)))
+            return self._whole(src, size, rows, cols)
+
+        monkeypatch.setattr(tiles, "minimum_filter_at", whole)
+        want, want_stats = carve_flowing_water(terrain, features, BBOX, CELL)
+        assert stats["lines"] >= 5 and stats["max_cut_m"] > 1.0
+        assert (np.abs(want - terrain) > 0.2).sum() > 1500                    # presence
+        assert len({size for size, _ in asked}) >= 2 and min(size for size, _ in asked) > 1
+        assert stats == want_stats
+        assert got.dtype == want.dtype and got.tobytes() == want.tobytes()
+        # The filter matters: read at the centre line alone the carve is another.
+        monkeypatch.setattr(tiles, "minimum_filter_at", lambda src, size, rows, cols, tile=64: src[rows, cols])
+        bare, _ = carve_flowing_water(terrain, features, BBOX, CELL)
+        assert bare.tobytes() != want.tobytes()
+
+    @pytest.mark.parametrize("dtype", [np.float64, np.float32])
+    def test_each_run_gets_its_own_ground(self, dtype):
+        """Against the loop it replaces: one filter of the whole map per
+        width, read at each run's points."""
+        from services.heightmap_generator import _ground_under_runs
+
+        rng = np.random.default_rng(4)
+        source = (_valley_side() + ndimage.gaussian_filter(rng.normal(0.0, 12.0, (N, N)), 3)).astype(dtype)
+        runs = []
+        for k, radius in enumerate([2, 1, 2, 0, 3, 1, 2]):
+            n = 40 + 25 * k
+            x = np.clip(np.linspace(rng.uniform(0, N - 1), rng.uniform(0, N - 1), n) + rng.normal(0, 0.6, n), 0, N - 1)
+            y = np.clip(np.linspace(rng.uniform(0, N - 1), rng.uniform(0, N - 1), n), 0, N - 1)
+            runs.append((radius, 1.0, np.column_stack([x, y]), "stream", None))
+        want, by_radius = [], {}
+        for radius, _, pts, _, _ in runs:
+            if radius not in by_radius:
+                by_radius[radius] = ndimage.minimum_filter(source, size=2 * radius + 1)
+            rc = np.rint(pts[:, ::-1]).astype(np.intp)
+            want.append(by_radius[radius][rc[:, 0], rc[:, 1]])
+        got = _ground_under_runs(source, runs)
+        assert len(got) == len(runs) == 7
+        assert len({w.tobytes() for w in want}) == 7                           # no two runs alike
+        assert sum(int((w < source[np.rint(r[2][:, 1]).astype(int), np.rint(r[2][:, 0]).astype(int)]).sum())
+                   for w, r in zip(want, runs)) > 300                          # the filter does something
+        for g, w in zip(got, want):
+            assert g.dtype == w.dtype and g.tobytes() == w.tobytes()
+            assert g.flags.writeable
+        assert _ground_under_runs(source, []) == []

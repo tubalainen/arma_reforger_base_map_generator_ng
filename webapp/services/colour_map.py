@@ -19,6 +19,7 @@ import numpy as np
 from PIL import Image
 
 from config.enfusion import SURFACE_MATERIAL_MAP, surface_colour
+from services.utils.tiles import for_row_strips, strip_rows
 
 logger = logging.getLogger(__name__)
 
@@ -92,13 +93,17 @@ def paint_colour_map(masks: Mapping[str, np.ndarray], default_surface: str,
     # #687: in row strips. Every step is per pixel, and the variation's float64
     # rasters for a whole 10 km map came to ~4 GB.
     out = np.empty(shape + (3,), dtype=np.uint8)
-    chunk_rows = max(1, chunk_pixels // max(1, shape[1]))
-    for r0 in range(0, shape[0], chunk_rows):
-        r1 = min(shape[0], r0 + chunk_rows)
+    # Strips whose largest raster (the variation's three float64 factors) is
+    # never a file of its own on a large map (#739), side by side.
+    chunk_rows = strip_rows(shape[1], 3 * 8, chunk_pixels)
+
+    def paint(r0, r1):
         out[r0:r1] = _paint_rows(
             masks, default_surface, cell_size_m, overlay, overlay_noise_scale,
             shape, r0, r1,
         )
+
+    for_row_strips(shape[0], chunk_rows, paint)
     return out
 
 

@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import logging
 import math
-import os
 import tempfile
 from pathlib import Path
 from typing import Optional
@@ -27,6 +26,7 @@ from scipy import ndimage
 # Rasterization utilities live in the shared utils module.
 # Re-exported here for backward compatibility (surface_mask_generator imports from here).
 from services.utils.rasterize import rasterize_features_to_mask  # noqa: F401
+from services.utils.cpu_budget import cpu_budget
 from services.utils.parallel import (
     parallel_edt,
     parallel_gaussian_filter,
@@ -615,7 +615,7 @@ def warp_dem_to_terrain(
         dst_transform=dst_transform,
         dst_crs=CRS.from_string(dst_crs),
         resampling=Resampling.cubic,
-        num_threads=min(8, os.cpu_count() or 2),
+        num_threads=cpu_budget(),
     )
 
     # The terrain can extend past the DEM (snap-up margin, or a DEM that only
@@ -1673,6 +1673,32 @@ def _source_starts(prepared: list, water_features: dict, area_mask, bbox) -> lis
     return flags
 
 
+def _ground_under_runs(source: np.ndarray, runs: list) -> list:
+    """The ground under each run of a flowing line: the lowest across its
+    width (a square of ``2 * half width + 1`` cells) at each of its points,
+    ``ndimage.minimum_filter(source, size)[rows, cols]``. Read at the points
+    of the runs only, all runs of one width together
+    (``tiles.minimum_filter_at``): the filter was run over the whole map
+    once per width for them, 8 s of a 16 km map. One array per run, in the
+    runs' order."""
+    from services.utils.tiles import minimum_filter_at
+
+    cells = [np.rint(run[2][:, ::-1]).astype(np.intp) for run in runs]
+    ground_of: list = [None] * len(runs)
+    for radius in sorted({run[0] for run in runs}):
+        members = [i for i, run in enumerate(runs) if run[0] == radius]
+        lowest = minimum_filter_at(
+            source, 2 * radius + 1,
+            np.concatenate([cells[i][:, 0] for i in members]),
+            np.concatenate([cells[i][:, 1] for i in members]),
+        )
+        start = 0
+        for i in members:
+            ground_of[i] = lowest[start:start + len(cells[i])].copy()
+            start += len(cells[i])
+    return ground_of
+
+
 def carve_flowing_water(
     elevation: np.ndarray,
     water_features: dict,
@@ -1759,7 +1785,6 @@ def carve_flowing_water(
 
     source = np.asarray(elevation, dtype=np.float64)
     result = source.copy()
-    ground_by_radius: dict[int, np.ndarray] = {}
 
     # 1. Every line in vertex coordinates, cut to the raster.
     runs = []   # (half_width_px, depth_m, samples Nx2 (col,row), water_type, info)
@@ -1793,13 +1818,9 @@ def carve_flowing_water(
         return result, stats
 
     # 2. Ground and orientation per run.
+    ground_of = _ground_under_runs(source, runs)
     prepared = []
-    for hw_px, depth_m, pts, water_type, info in runs:
-        if hw_px not in ground_by_radius:
-            ground_by_radius[hw_px] = ndimage.minimum_filter(source, size=2 * hw_px + 1)
-        ground_img = ground_by_radius[hw_px]
-        rc = np.rint(pts[:, ::-1]).astype(np.intp)
-        ground = ground_img[rc[:, 0], rc[:, 1]]
+    for (hw_px, depth_m, pts, water_type, info), ground in zip(runs, ground_of):
         down, _ = bounded_downhill_levels(ground, max_cut_m)
         up, _ = bounded_downhill_levels(ground[::-1], max_cut_m)
         if np.sum(ground - down) > np.sum(ground[::-1] - up):
@@ -1887,7 +1908,20 @@ def carve_flowing_water(
 
     # 4. Raster: the channel and its banks, window by window.
     line_level = np.full(source.shape, np.inf) if area_mask.any() else None
-    area_dist = ndimage.distance_transform_edt(~area_mask) if line_level is not None else None
+    # The distance out from a river area is only asked "within this line's
+    # half width?": worked out in tiles to one cell past the widest line, it
+    # answers that as the whole-map transform does (services.utils.tiles).
+    area_dist = None
+    if line_level is not None:
+        from services.utils.tiles import edt_tiles
+
+        area_dist = np.empty(source.shape, dtype=np.float64)
+
+        def _keep_area_dist(rows, cols, dist):
+            area_dist[rows, cols] = dist
+
+        widest = max((float(run[0]) for run in prepared), default=0.0)
+        edt_tiles(area_mask, widest + 1.0, _keep_area_dist, invert=True)
     parts_px_by_type: dict[str, list] = {}
     for (hw_px, depth_m, pts, ground, water_type, info, levels, surface_levels), is_source in zip(
         prepared, sources,
@@ -2327,12 +2361,16 @@ def _lay_road_bed(
     ``(bedded, stats)`` as ``build_road_bed`` does. ``open_mask``: the water
     the bed is laid over all the same (the stream crossings, #336).
     ``field_ditches``: the lines of the ditches between fields (#488)."""
-    from services.road_bed import build_road_bed
+    from services.road_bed import BedRelay, build_road_bed
 
+    # Only ``building_masks`` differs between the lays below: what a lay
+    # works out without reading the buildings is handed on (BedRelay).
+    relay = BedRelay()
     bedded, stats = build_road_bed(
         elevation, roads, transformer, cell_size_m,
         protect_mask=water_mask_union, no_ditch_mask=no_ditch,
         open_mask=open_mask, bridges=bridges, field_ditches=field_ditches, fords=fords,
+        relay=relay,
     )
     # A building keeps the ground it stands on (#309's promise). Most have
     # foundation to spare and are left to the bed; the ones it would
@@ -2344,15 +2382,19 @@ def _lay_road_bed(
     kept_buildings = 0
     if stats is not None and buildings:
         from services.building_pads import (
-            building_ground_masks, buildings_needing_their_ground,
+            NaturalSeats, building_ground_masks, buildings_needing_their_ground,
         )
 
         theirs: list = []
         seen: set[int] = set()
+        # The natural terrain is the same every round, and a building that
+        # keeps its ground is not asked about again.
+        seats = NaturalSeats(elevation)
         for _ in range(_ROAD_BED_BUILDING_ROUNDS):
             more = [
                 building for building in buildings_needing_their_ground(
                     elevation, bedded, buildings, transformer, cell_size_m,
+                    seats=seats, skip=seen,
                 )
                 if id(building) not in seen
             ]
@@ -2370,7 +2412,7 @@ def _lay_road_bed(
                 elevation, roads, transformer, cell_size_m,
                 protect_mask=water_mask_union, building_masks=masks,
                 no_ditch_mask=no_ditch, open_mask=open_mask, bridges=bridges,
-                field_ditches=field_ditches, fords=fords,
+                field_ditches=field_ditches, fords=fords, relay=relay,
             )
             kept_buildings = len(theirs)
             if stats is None:
@@ -2993,9 +3035,6 @@ def _built_roads_mask(road_features, shape, bbox, cell_size_m: float):
     return _built_roads_reach(road_features, shape, bbox, cell_size_m)[0]
 
 
-_WITHIN_TILE = 2048
-
-
 def _within_of(line: np.ndarray, reach_m: float, cell_m: float) -> np.ndarray:
     """The cells within ``reach_m`` of a True cell of ``line``: the same as
     ``distance_transform_edt(~line) * cell_m <= reach_m``, worked out tile by tile.
@@ -3004,24 +3043,20 @@ def _within_of(line: np.ndarray, reach_m: float, cell_m: float) -> np.ndarray:
     width, and the building pads ask for it a few dozen times. A cell's
     nearest line cell within the reach lies within the reach, so a tile with
     a margin of the reach round it gives that cell the same distance; a tile
-    with no line cell in its margin has none near. Most tiles of a rare road
-    width have none and are skipped."""
-    rows, cols = line.shape
+    with no line cell in its margin has none near and costs nothing. The
+    tiles run side by side (services.utils.tiles.edt_tiles)."""
+    from services.utils.tiles import edt_tiles
+
     near = np.zeros(line.shape, dtype=bool)
-    halo = int(math.ceil(reach_m / cell_m)) + 1
-    for top in range(0, rows, _WITHIN_TILE):
-        bottom = min(top + _WITHIN_TILE, rows)
-        r0, r1 = max(top - halo, 0), min(bottom + halo, rows)
-        for left in range(0, cols, _WITHIN_TILE):
-            right = min(left + _WITHIN_TILE, cols)
-            c0, c1 = max(left - halo, 0), min(right + halo, cols)
-            window = line[r0:r1, c0:c1]
-            if not window.any():
-                continue
-            dist = ndimage.distance_transform_edt(~window)
-            near[top:bottom, left:right] = (
-                dist[top - r0:bottom - r0, left - c0:right - c0] * cell_m <= reach_m
-            )
+    if not line.any():
+        return near
+
+    def mark(rows, cols, dist):
+        near[rows, cols] = dist * cell_m <= reach_m
+
+    # One cell past the reach: "within" includes the reach itself, and the
+    # tiles are exact below what they are asked for.
+    edt_tiles(line, reach_m / cell_m + 1.0, mark, invert=True)
     return near
 
 
@@ -3117,6 +3152,8 @@ def _built_roads_reach(road_features, shape, bbox, cell_size_m: float, reach_m: 
 
     from scipy.spatial import cKDTree
 
+    from services.utils.tiles import true_cells
+
     mask = np.zeros(shape, dtype=bool)
     # Half precision: within a few cm out to 8 m, at 2 bytes a vertex.
     gap = np.full(shape, np.inf, dtype=np.float16) if reach_m > 0.0 else None
@@ -3130,7 +3167,7 @@ def _built_roads_reach(road_features, shape, bbox, cell_size_m: float, reach_m: 
         # vertices near the way; each is kept by its true distance.
         bound = radius + max(reach_m, 0.0)
         near = _within_of(line, bound + 2.0 * cell_size_m, cell_size_m)
-        rr, cc = np.nonzero(near)
+        rr, cc = true_cells(near)
         del near, line
         points = stations(members)
         if not rr.size or not len(points):

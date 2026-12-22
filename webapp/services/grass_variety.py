@@ -18,6 +18,8 @@ import hashlib
 import numpy as np
 from scipy import ndimage
 
+from services.utils.tiles import edt_tiles
+
 from config.surfaces import (
     DRY_SLOPE_DEG,
     DRY_SLOPE_FACING_COS,
@@ -52,33 +54,55 @@ def _lattice_values(ix: np.ndarray, iy: np.ndarray, seed: np.uint64) -> np.ndarr
     return (z >> np.uint64(11)).astype(np.float64) / float(1 << 53)
 
 
+def _strip_rows(width: int) -> int:
+    """Rows per strip of ``value_noise``: a strip's float64 temporaries stay
+    under 8 MiB. From 16 MiB up a large map keeps an array in a file (#739,
+    services.big_alloc), and a 256-row strip of a 32 km map was 32 MiB: every
+    temporary of every strip went through the disk."""
+    return max(8, min(_NOISE_STRIP_ROWS, (8 << 20) // (8 * max(1, int(width)))))
+
+
 def value_noise(xs: np.ndarray, ys: np.ndarray, wavelength_m: float, seed: str) -> np.ndarray:
     """Smooth value noise in [0, 1] on the grid ``xs`` (columns) x ``ys``
     (rows), both in metres. One lattice point every ``wavelength_m``,
-    smoothstep between them."""
-    # #739: in strips of rows. Every value is its own cell's, so a strip
-    # gives the same numbers; the whole map at once made some twenty
-    # temporaries of 2 GB each on a 32 km map.
-    if len(ys) > _NOISE_STRIP_ROWS and len(ys) * len(xs) > _NOISE_STRIP_ROWS * 4096:
-        out = np.empty((len(ys), len(xs)), dtype=np.float32)
-        for top in range(0, len(ys), _NOISE_STRIP_ROWS):
-            rows = slice(top, top + _NOISE_STRIP_ROWS)
-            out[rows] = value_noise(xs, ys[rows], wavelength_m, seed)
+    smoothstep between them.
+
+    The lattice is far coarser than the raster (one point per
+    ``wavelength_m``, a cell every 2 m), so its values are hashed once per
+    lattice point and each lattice row is interpolated along x once; a raster
+    row then blends the two lattice rows it lies between. The arithmetic per
+    cell is the one a cell-by-cell evaluation does, in the same order, so the
+    numbers are the same to the last bit; it is some twenty passes over the
+    raster fewer (70 minutes of a 32 km map's mask step).
+    """
+    xs = np.asarray(xs, dtype=np.float64)
+    ys = np.asarray(ys, dtype=np.float64)
+    out = np.empty((len(ys), len(xs)), dtype=np.float32)
+    if not out.size:
         return out
     seed_i = _seed_int(seed)
     gx, gy = xs / wavelength_m, ys / wavelength_m
     x0, y0 = np.floor(gx), np.floor(gy)
     tx, ty = gx - x0, gy - y0
     tx, ty = tx * tx * (3 - 2 * tx), ty * ty * (3 - 2 * ty)
-    X0, Y0 = np.meshgrid(x0, y0)
-    TX, TY = np.meshgrid(tx, ty)
-    v00 = _lattice_values(X0, Y0, seed_i)
-    v10 = _lattice_values(X0 + 1, Y0, seed_i)
-    v01 = _lattice_values(X0, Y0 + 1, seed_i)
-    v11 = _lattice_values(X0 + 1, Y0 + 1, seed_i)
-    top = v00 + (v10 - v00) * TX
-    bottom = v01 + (v11 - v01) * TX
-    return (top + (bottom - top) * TY).astype(np.float32)
+    ix, iy = x0.astype(np.int64), y0.astype(np.int64)
+    ix_lo = int(ix.min())
+    lattice_x = np.arange(ix_lo, int(ix.max()) + 2, dtype=np.int64)
+    col = ix - ix_lo
+    step = _strip_rows(len(xs))
+    for top in range(0, len(ys), step):
+        rows = slice(top, top + step)
+        iy_rows = iy[rows]
+        iy_lo = int(iy_rows.min())
+        lattice_y = np.arange(iy_lo, int(iy_rows.max()) + 2, dtype=np.int64)
+        LX, LY = np.meshgrid(lattice_x, lattice_y)
+        values = _lattice_values(LX, LY, seed_i)
+        left, right = values[:, col], values[:, col + 1]
+        along = left + (right - left) * tx              # each lattice row, along x
+        row = iy_rows - iy_lo
+        upper, lower = along[row], along[row + 1]
+        out[rows] = upper + (lower - upper) * ty[rows, None]
+    return out
 
 
 def raster_axes_m(
@@ -126,15 +150,28 @@ def grass_patch_weight(
     target = min(0.9, share * sample.sum() / usable.sum())
     edge_px = max(1.0, GRASS_PATCH_EDGE_M / cell_size_m)
 
-    def cut_at(s: float) -> np.ndarray:
-        inside = noise > float(np.quantile(values, 1.0 - min(0.95, s)))
-        return np.clip(ndimage.distance_transform_edt(inside) / edge_px, 0.0, 1.0)
+    usable_count = int(usable.sum())
 
-    weight = cut_at(target)
-    got = float((weight[usable] >= 0.5).mean())
+    def cut_at(s: float) -> tuple[np.ndarray, float]:
+        """``(the patch weight, the share of usable cells at least half
+        tall grass)``. The fade is the distance in from a patch's edge, cut
+        off at ``edge_px``: only cells that near an edge need a distance, so
+        it is worked out tile by tile (services.utils.tiles), not by one
+        transform of the whole map."""
+        inside = noise > float(np.quantile(values, 1.0 - min(0.95, s)))
+        weight = np.empty((h, w), dtype=np.float32)
+
+        def fade(rows, cols, dist):
+            part = np.clip(dist / edge_px, 0.0, 1.0)
+            weight[rows, cols] = part
+            return int((part[usable[rows, cols]] >= 0.5).sum())
+
+        half = sum(edt_tiles(inside, edge_px, fade))
+        return weight, half / usable_count
+
+    weight, got = cut_at(target)
     if got > 0:
-        weight = cut_at(target * target / got)
-    weight = weight.astype(np.float32)
+        weight, _ = cut_at(target * target / got)
     weight[~eligible] = 0.0
     if room is not None:
         weight[~room] = 0.0

@@ -647,17 +647,57 @@ def large_stones(stones: Stones, min_radius_m: float) -> tuple[np.ndarray, np.nd
     return np.column_stack([stones.x[big], stones.z[big]]), r[big]
 
 
+def stone_index(xz: np.ndarray):
+    """A KD-tree of the stone centres ``xz`` for ``trees_clear_of_stones``,
+    or None when there are no stones. Build it once per set of stones."""
+    if not len(xz):
+        return None
+    from scipy.spatial import cKDTree
+
+    return cKDTree(xz)
+
+
+def _stones_in_reach(x: np.ndarray, z: np.ndarray, xz: np.ndarray, reach: float,
+                     index) -> np.ndarray:
+    """Rows of ``xz`` that lie within ``reach`` of the trees' bounding box,
+    in ascending order. A stone outside it cannot touch any of the trees."""
+    slack = 1e-6
+    lo_x, hi_x = float(x.min()), float(x.max())
+    lo_z, hi_z = float(z.min()), float(z.max())
+    centre = [(lo_x + hi_x) / 2.0, (lo_z + hi_z) / 2.0]
+    around = np.hypot(hi_x - lo_x, hi_z - lo_z) / 2.0 + reach + slack
+    rows = np.asarray(index.query_ball_point(centre, around), dtype=np.intp)
+    if not rows.size:
+        return rows
+    sx, sz = xz[rows, 0], xz[rows, 1]
+    inside = ((sx >= lo_x - reach - slack) & (sx <= hi_x + reach + slack)
+              & (sz >= lo_z - reach - slack) & (sz <= hi_z + reach + slack))
+    return np.sort(rows[inside])
+
+
 def trees_clear_of_stones(x: np.ndarray, z: np.ndarray, xz: np.ndarray, radius: np.ndarray,
-                          margin_m: float) -> np.ndarray:
+                          margin_m: float, index=None) -> np.ndarray:
     """True for each tree at ``(x, z)`` that stands outside every large
-    stone's radius plus ``margin_m``."""
+    stone's radius plus ``margin_m``.
+
+    ``index`` is ``stone_index(xz)``. With it only the stones near these trees
+    are looked at: one garden's trees were checked against every large stone
+    on the map, once per garden, yard and forest, which grew with the square
+    of the map (140 s of an 8 km export). The answer is the same either way.
+    """
     if not xz.size or not x.size:
         return np.ones(x.size, dtype=bool)
     from scipy.spatial import cKDTree
 
+    reach = radius + margin_m
+    if index is not None:
+        rows = _stones_in_reach(x, z, xz, float(np.max(reach)), index)
+        if not rows.size:
+            return np.ones(x.size, dtype=bool)
+        xz, reach = xz[rows], reach[rows]
     trees = cKDTree(np.column_stack([x, z]))
     ok = np.ones(x.size, dtype=bool)
-    for near in trees.query_ball_point(xz, radius + margin_m):
+    for near in trees.query_ball_point(xz, reach):
         if near:
             ok[near] = False
     return ok
@@ -710,8 +750,19 @@ def slope_cells(elevation: np.ndarray, terrain_cell_m: float, shape: tuple[int, 
     rows, cols = shape
     r = np.clip((np.arange(rows) + 0.5) * raster_cell_m / step_m, 0, slope.shape[0] - 1)
     c = np.clip((np.arange(cols) + 0.5) * raster_cell_m / step_m, 0, slope.shape[1] - 1)
-    rr, cc = np.meshgrid(r, c, indexing="ij")
-    return ndimage.map_coordinates(slope, [rr, cc], order=1, mode="nearest")
+    # A cell's slope is read at its own centre, whatever is asked beside it:
+    # strips of rows give the whole raster's answer, side by side (scipy
+    # lets go of the GIL), without two whole-map rasters of coordinates.
+    from services.utils.tiles import for_row_strips, strip_rows
+
+    out = np.empty((rows, cols), dtype=np.float64)
+
+    def strip(r0: int, r1: int) -> None:
+        rr, cc = np.meshgrid(r[r0:r1], c, indexing="ij")
+        out[r0:r1] = ndimage.map_coordinates(slope, [rr, cc], order=1, mode="nearest")
+
+    for_row_strips(rows, strip_rows(cols, 24), strip)
+    return out
 
 
 def rule_group_rates(raster: ClassRaster, slope_deg: Optional[np.ndarray]
@@ -738,11 +789,19 @@ def rule_group_rates(raster: ClassRaster, slope_deg: Optional[np.ndarray]
     label = np.full(codes.shape, GROUP_FAR, dtype=np.uint8)
     if not land.any():
         return rate, label, outcrop
+    near, band, outer = ROCK_GROUP_DISTANCE_BANDS_M
     if outcrop.any():
-        dist = ndimage.distance_transform_edt(~outcrop) * raster.cell_m
+        # Only "nearer than" is asked, up to the widest band: the distance
+        # within that reach, tile by tile on threads, is the whole-map
+        # transform's to the bit, and beyond it is beyond every band. The
+        # whole-map transform was one thread and several whole-map float64
+        # rasters of its own (10 s of a 16 km export).
+        from services.utils.tiles import edt_within
+
+        dist = edt_within(outcrop, max(near, band, outer) / raster.cell_m + 1.0,
+                          scale=raster.cell_m, dtype=np.float64, invert=True)
     else:
         dist = np.full(codes.shape, np.inf, dtype=np.float32)
-    near, band, outer = ROCK_GROUP_DISTANCE_BANDS_M
     rate[:] = ROCK_GROUP_FAR_BOULDERS_PER_HA
     m = dist < outer
     rate[m] = ROCK_GROUP_BAND_BOULDERS_PER_HA[1]

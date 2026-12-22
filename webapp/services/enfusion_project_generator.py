@@ -137,6 +137,7 @@ from config.lakes import (
 from services.closed_spline import untangle_closed_ring
 from services.entity_naming import EntityNamer, expected_surface, terrain_entity_name
 from services.forest_decor_planting import ForestDecorPlanting
+from services.forest_stand_planting import ForestStandPlanting
 from services.military_layer import MilitaryLayer
 from services.power_corridor_planting import PowerCorridorPlanting
 from services.shrub_line_planting import ShrubLinePlanting
@@ -240,11 +241,16 @@ def _is_needleleaved(props: dict) -> bool:
     return any(g in named for g in NEEDLELEAVED_GENERA)
 
 
+def _is_wetland(feature: dict) -> bool:
+    props = feature.get("properties", {}) or {}
+    return props.get("natural") == "wetland" or props.get("water_type") == "wetland"
+
+
 def _is_open_wetland(feature: dict) -> bool:
     """A mapped wetland whose ``wetland=*`` subtag is one that
     ``WETLAND_KEPT_OPEN`` keeps free of trees (#316)."""
     props = feature.get("properties", {}) or {}
-    if props.get("natural") != "wetland" and props.get("water_type") != "wetland":
+    if not _is_wetland(feature):
         return False
     return (props.get("wetland") or "") in WETLAND_KEPT_OPEN
 
@@ -280,7 +286,7 @@ from services.stream_crossings import FORD_HIGHWAYS as _FORD_HIGHWAYS  # noqa: E
 
 
 class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestDecorPlanting,
-                               MilitaryLayer):
+                               ForestStandPlanting, MilitaryLayer):
     """
     Generates all Enfusion Workbench project files from map generation metadata.
 
@@ -469,6 +475,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         # Forest decoration, phase 1: dead wood and understory in the forests.
         self.forest_decor = bool(forest_decor)
         self._reset_forest_decor()
+        self._reset_forest_stands()
         self.power_result: Optional[dict] = None
         # Everything railways.layer holds from RER: pieces, portals, masts
         # and wires (#357). The dependency follows this, not the pieces.
@@ -962,6 +969,24 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             # #361: the water alone, for the power lines' gap count.
             self._water_ground = self._clear_ground[before:]
 
+    def _keep_wooded_wetland(self, kind: str, coords, local) -> None:
+        """Remember a wooded wetland's outline in terrain metres: the forest
+        on it is planted as a swamp stand (config.forest_stands)."""
+        from shapely.geometry import Polygon
+
+        for rings in ([coords] if kind == "Polygon" else coords):
+            if not rings:
+                continue
+            outer = [(p["x"], p["z"]) for p in local(rings[0])]
+            if len(outer) < 4:
+                continue
+            holes = [[(p["x"], p["z"]) for p in local(hole)] for hole in rings[1:]]
+            shape = Polygon(outer, [h for h in holes if len(h) >= 4])
+            if not shape.is_valid:
+                shape = shape.buffer(0)
+            if not shape.is_empty:
+                self._wooded_wetland.append(shape)
+
     def _keep_clear_source_water(self) -> None:
         from services.heightmap_generator import STANDING_WATER_TAGS
         from services.utils.rasterize import feature_matches_tags
@@ -997,6 +1022,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                         # #316: an open mire grows no forest; a wooded
                         # wetland (swamp, or no subtag) stays planted.
                         margin = 0.0
+                    elif _is_wetland(feature):
+                        # ... as a swamp stand, where it lies in a forest.
+                        self._keep_wooded_wetland(kind, coords, local)
+                        continue
                     elif not feature_matches_tags(feature, STANDING_WATER_TAGS):
                         continue
                     first = len(self._clear_ground)
@@ -1036,16 +1065,27 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         """The ground the planter keeps off, as it reads it: the heightmap's
         sea and standing-water beds (#308) and the ditches beside roads
         (#332). None when there is none (or it is not this terrain's)."""
+        key = (id(self.water_bed_mask), id(self.ditch_mask),
+               self.vertex_count_x, self.vertex_count_z, self.cell_size)
+        cached = self.__dict__.get("_water_beds_cache")
+        if cached is not None and cached[0] == key:
+            self.water_bed_used = cached[1]
+            return cached[2]
         beds = self._terrain_mask(self.water_bed_mask, "Water-bed")
         self.water_bed_used = beds is not None
         ditches = self._terrain_mask(self.ditch_mask, "Ditch")
         if ditches is not None and not ditches.any():
             ditches = None
         if beds is None and ditches is None:
-            return None
-        mask = beds if ditches is None else (ditches if beds is None else (beds | ditches))
-        from services.forest_planter import GroundMask
-        return GroundMask(mask, self.cell_size)
+            answer = None
+        else:
+            mask = beds if ditches is None else (ditches if beds is None else (beds | ditches))
+            from services.forest_planter import GroundMask
+            answer = GroundMask(mask, self.cell_size)
+        # Kept for the export: four layers ask, and each answer copied two
+        # whole-map masks.
+        self._water_beds_cache = (key, self.water_bed_used, answer)
+        return answer
 
     def _record_surface(self, entity_name: str, surface: Optional[str]) -> None:
         if surface:
@@ -1521,6 +1561,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             ),
             "density_factor": round(float(self.tree_density_factor), 4),
             "max_objects": TREE_MAX_OBJECTS,
+            # Forests planted in stands (config.forest_stands).
+            "forests_in_stands": int(self.forest_stands_used),
             "not_planted_reason": self.trees_not_planted_reason if failed else None,
             # Whether the heightmap's sea and lake beds were kept clear
             # too (a map with no carved water has none to keep clear).
@@ -2813,7 +2855,23 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
 
     def _built_ground(self):
         """``(TerrainHeights, None)``: the ground as Enfusion will build it
-        from the heightmap; ``(None, reason)`` when it cannot be known."""
+        from the heightmap; ``(None, reason)`` when it cannot be known.
+
+        Worked out once per elevation raster: some twenty layers ask for it,
+        and each answer encodes the whole raster again (a 32 km map: 268 M
+        cells, several whole-map temporaries, every time).
+        """
+        grid = self.elevation_array
+        key = (id(grid), None if grid is None else tuple(grid.shape),
+               self.vertex_count_x, self.vertex_count_z, self.cell_size)
+        cached = self.__dict__.get("_built_ground_cache")
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        answer = self._encode_built_ground()
+        self._built_ground_cache = (key, answer)
+        return answer
+
+    def _encode_built_ground(self):
         from services.forest_planter import TerrainHeights
 
         grid = self.elevation_array
@@ -2868,6 +2926,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             self.tree_count = 0
             self.tree_density_factor = 1.0
             self._reset_forest_decor()
+            self._reset_forest_stands()
             self.power_corridor_stats = {}
             for forest in pending:
                 if forest.get("record") is not None:
@@ -2980,8 +3039,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                     if index is not None and not polygon.is_empty else []
                 )
                 forest["area"] = plantable_area(polygon, near)
-                wanted += ((forest["recipe"].objects_per_ha + self._decor_trees_per_ha(forest))
-                           * forest["area"].area / 1e4)
+                forest["stands"] = self._stands_for(forest)
+                wanted += self._forest_objects_per_ha(forest) * forest["area"].area / 1e4
             except Exception:  # noqa: BLE001 - one bad forest must not cost the map
                 forest["area"] = None
                 self._forest_failed(forest, "area")
@@ -3006,6 +3065,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                     forest_seed(forest.get("name") or forest["token"], self.map_name),
                     self.tree_density_factor,
                     keep_off=water_beds,
+                    stands=forest.get("stands"),
                 )
                 trees = self._keep_trees_off_stones(trees)
                 trees, recipe = self._decorate(forest, trees, heights, water_beds,
@@ -4562,7 +4622,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             keep_out = self._barrier_keep_out()
             plans, stats = plan_sites(
                 areas, self._barrier_roads(), boxes,
-                shapely.union_all(keep_out) if keep_out else None,
+                self._barrier_keep_out_joined(keep_out),
                 shapely.union_all(existing) if existing else None,
                 **self._pack_playground(),
             )
@@ -4981,6 +5041,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         self.rock_group_stats = {}
         self.ditch_bank_stats = {}
         self.__dict__.pop("_large_stones_cache", None)
+        self.__dict__.pop("_stone_core_cache", None)
+        self.__dict__.pop("_stone_index_cache", None)
 
     def _rock_groups(self, raster):
         """Forest decoration phase 3: rock groups (services.stones.build_groups)
@@ -5104,22 +5166,34 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             "clusters_ground_follow_failed": int(self.clusters_ground_follow_failed),
         }
 
+    def _large_stone_index(self):
+        """``(xz, radius, KD-tree of xz)`` of the stones a tree keeps off,
+        built once per export: the checks that use it run once per garden,
+        yard, forest and decor pass. The tree is None without such stones."""
+        from config.stones import STONE_TREE_KEEP_OFF_RADIUS_M
+        from services.stones import large_stones, stone_index
+
+        if not hasattr(self, "_large_stones_cache"):
+            self._large_stones_cache = large_stones(self.stones, STONE_TREE_KEEP_OFF_RADIUS_M)
+        xz, radius = self._large_stones_cache
+        if not hasattr(self, "_stone_index_cache"):
+            self._stone_index_cache = stone_index(xz)
+        return xz, radius, self._stone_index_cache
+
     def _keep_trees_off_stones(self, trees):
         """``trees`` (a PlantedForest) without the trees that stand on a
         large stone (#422)."""
         if self.stones is None or not len(self.stones) or not len(trees):
             return trees
-        from config.stones import (
-            STONE_TREE_CLEARANCE_M, STONE_TREE_CORE_SHARE, STONE_TREE_KEEP_OFF_RADIUS_M,
-        )
+        from config.stones import STONE_TREE_CLEARANCE_M, STONE_TREE_CORE_SHARE
         from services.forest_planter import PlantedForest
-        from services.stones import large_stones, trees_clear_of_stones
+        from services.stones import trees_clear_of_stones
 
-        if not hasattr(self, "_large_stones_cache"):
-            self._large_stones_cache = large_stones(self.stones, STONE_TREE_KEEP_OFF_RADIUS_M)
-        xz, radius = self._large_stones_cache
-        ok = trees_clear_of_stones(trees.x, trees.z, xz, radius * STONE_TREE_CORE_SHARE,
-                                   STONE_TREE_CLEARANCE_M)
+        xz, radius, index = self._large_stone_index()
+        if not hasattr(self, "_stone_core_cache"):
+            self._stone_core_cache = radius * STONE_TREE_CORE_SHARE
+        ok = trees_clear_of_stones(trees.x, trees.z, xz, self._stone_core_cache,
+                                   STONE_TREE_CLEARANCE_M, index=index)
         if ok.all():
             return trees
         self.trees_kept_off_stones += int((~ok).sum())
@@ -5596,28 +5670,125 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                 out.append((LineString(coords), half(road)))
         return out
 
+    def _kept_shapes(self) -> dict:
+        """What the barrier, lamp and delineator layers keep of the shapes
+        they each worked out again, for this transformer: a building's
+        footprint in terrain metres by its lon/lat outline (``local``), and
+        what ``_barrier_keep_out`` grows (``grown``, ``ring``, ``shape``).
+        The same coordinates give the same shape, so the kept one is it."""
+        kept = self.__dict__.get("_barrier_shapes_kept")
+        if kept is None or kept[0] is not self.transformer:
+            kept = self._barrier_shapes_kept = (
+                self.transformer, {"local": {}, "grown": {}, "ring": {}, "shape": {}})
+        return kept[1]
+
+    def _forget_kept_shapes(self) -> None:
+        """Let go of ``_kept_shapes`` and the joined keep-out once the last
+        layer that asks is written (the delineators): the trees are planted
+        after it, and a large map has no memory to spare for a footprint per
+        building that nobody asks again. Asked again all the same, they are
+        worked out again."""
+        self.__dict__.pop("_barrier_shapes_kept", None)
+        self.__dict__.pop("_barrier_keep_out_join", None)
+
+    @staticmethod
+    def _outline_key(geometry):
+        """A GeoJSON outline's type and coordinates as a dictionary key, or
+        None where they cannot be one (the shape is then worked out as
+        before, every time)."""
+        def frozen(value):
+            return tuple(map(frozen, value)) if isinstance(value, (list, tuple)) else value
+
+        if type(geometry) is not dict or set(geometry) != {"type", "coordinates"}:
+            return None
+        try:
+            key = (geometry["type"], frozen(geometry["coordinates"]))
+            hash(key)
+        except TypeError:
+            return None
+        return key
+
+    def _local_footprint(self, geometry):
+        """``self._local_polygon(shape(geometry))`` for a building's outline
+        (None where that fails), projected once per outline: the barriers'
+        keep-out, the lamps and the delineators each projected every
+        building of the map."""
+        from shapely.geometry import shape
+
+        by_outline = self._kept_shapes()["local"]
+        key = self._outline_key(geometry)
+        if key is not None and key in by_outline:
+            return by_outline[key]
+        try:
+            local = self._local_polygon(shape(geometry))
+        except Exception:  # noqa: BLE001 - one bad footprint costs nothing
+            local = None
+        if key is not None:
+            by_outline[key] = local
+        return local
+
     def _barrier_keep_out(self) -> list:
         """What a barrier never stands on (#389): the placed buildings'
         footprints, standing water (not wetland), the railway beds and the
         bridge decks, each grown by ``BARRIER_KEEP_OFF_M``."""
-        from shapely.geometry import Polygon, shape
+        from shapely.geometry import Polygon
 
         from config.barriers import BARRIER_KEEP_OFF_M
+
+        # Six layers ask (the gardens, the industrial fences, the sites, the
+        # barriers, the lamps, the delineators), and each time every building
+        # was projected and grown again: 6 s a time on a 16 km map. A
+        # footprint grown once is kept by the outline it was made from, a
+        # box by its ring: the same coordinates give the same shape.
+        kept = self._kept_shapes()
+        by_outline, by_ring, by_shape = kept["grown"], kept["ring"], kept["shape"]
+
+        def frozen(value):
+            return tuple(map(frozen, value)) if isinstance(value, (list, tuple)) else value
+
+        def grown_footprint(geometry):
+            local = self._local_footprint(geometry)
+            if local is not None and not local.is_empty:
+                return local.buffer(BARRIER_KEEP_OFF_M)
+            return None
+
+        def grown_shape(geometry, reach):
+            """A rail bed or a deck grown by its reach: the same shape (to
+            the bit) is the same object every time, so a keep-out with
+            nothing new in it is the same list of objects."""
+            key = (geometry.wkb, reach)
+            grown = by_shape.get(key)
+            if grown is None:
+                grown = by_shape[key] = geometry.buffer(reach)
+            return grown
 
         out = []
         for building in (self.building_data or {}).get("buildings") or []:
             if not building.get("enfusion_prefab") or not building.get("geometry"):
                 continue
-            try:
-                local = self._local_polygon(shape(building["geometry"]))
-            except Exception:  # noqa: BLE001 - one bad footprint costs nothing
-                local = None
-            if local is not None and not local.is_empty:
-                out.append(local.buffer(BARRIER_KEEP_OFF_M))
+            geometry = building["geometry"]
+            key = self._outline_key(geometry)
+            if key is None:
+                grown = grown_footprint(geometry)
+            elif (key, BARRIER_KEEP_OFF_M) in by_outline:
+                grown = by_outline[key, BARRIER_KEEP_OFF_M]
+            else:
+                grown = by_outline[key, BARRIER_KEEP_OFF_M] = grown_footprint(geometry)
+            if grown is not None:
+                out.append(grown)
         # The prefab as placed is not the OSM footprint: its measured box,
         # turned as written (Hamar: a stone wall ran into a barn's base).
         for ring in self._building_boxes:
-            out.append(Polygon(ring).buffer(BARRIER_KEEP_OFF_M))
+            try:
+                key = (frozen(ring), BARRIER_KEEP_OFF_M)
+                grown = by_ring.get(key)
+            except TypeError:
+                key = grown = None
+            if grown is None:
+                grown = Polygon(ring).buffer(BARRIER_KEEP_OFF_M)
+                if key is not None:
+                    by_ring[key] = grown
+            out.append(grown)
         self._keep_clear_mapped_water()
         out.extend(g for g in self._water_ground if id(g) not in self._wetland_ids)
         if (self.rail_features or {}).get("features"):
@@ -5625,17 +5796,37 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                 from services.railways import keep_clear_lines
 
                 for line, reach in keep_clear_lines(self.rail_features, self.transformer):
-                    out.append(line.buffer(reach))
+                    out.append(grown_shape(line, reach))
             except Exception:  # noqa: BLE001
                 logger.warning("Could not keep the barriers off the railways", exc_info=True)
         if self.road_bridges:
             from services.road_bridges import _footprint
 
             out.extend(
-                _footprint(p).buffer(BARRIER_KEEP_OFF_M)
+                grown_shape(_footprint(p), BARRIER_KEEP_OFF_M)
                 for p in self.road_bridges if p.height_a is not None
             )
         return out
+
+    def _barrier_keep_out_joined(self, keep_out: list):
+        """``shapely.union_all(keep_out)``, or None for an empty list.
+
+        The sites, the barriers and the carriageway rails each joined the
+        whole map's keep-out (8 s a time on a 16 km map), and while no
+        building, water or deck came in between it is the same shapes in the
+        same order: ``_barrier_keep_out`` hands out the very same objects.
+        Joined once for them; any other list is joined afresh."""
+        import shapely
+
+        if not keep_out:
+            return None
+        key = tuple(map(id, keep_out))
+        held = self.__dict__.get("_barrier_keep_out_join")
+        if held is None or held[0] != key:
+            # The list is held with its union: an id stays a shape's own
+            # for as long as the shape lives.
+            held = self._barrier_keep_out_join = (key, list(keep_out), shapely.union_all(list(keep_out)))
+        return held[2]
 
     def _generate_barriers_layer(self) -> Optional[str]:
         """Fences, walls, retaining walls and guard rails along the OSM
@@ -5684,6 +5875,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                     (self.terrain_width, self.terrain_depth),
                     roads=self._barrier_roads(), keep_out=keep_out,
                     salt=self.map_name, extra=fences,
+                    joined_keep_out=self._barrier_keep_out_joined(keep_out),
                 )
             except Exception:  # noqa: BLE001 - barriers must never cost the map
                 logger.warning("Planning the barriers failed", exc_info=True)
@@ -5697,6 +5889,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             except Exception:  # noqa: BLE001 - nor must the rails
                 logger.warning("Planning the carriageway guard rails failed", exc_info=True)
                 result["carriageway"] = {"failed": True}
+        # The sites, the barriers and the rails were the join's readers: it is
+        # the whole map's keep-out once more, and its index, to carry no further.
+        self.__dict__.pop("_barrier_keep_out_join", None)
         self.barrier_result = result
         runs = result["runs"]
         if not runs:
@@ -5943,7 +6138,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         return plan_carriageway_rails(
             carriageways, heights, (self.terrain_width, self.terrain_depth),
             all_roads=all_roads, keep_out=keep_out, decks=decks, osm_rails=osm_rails,
-            salt=self.map_name,
+            salt=self.map_name, joined_keep_out=self._barrier_keep_out_joined(keep_out),
         )
 
     def _light_inputs(self) -> tuple[list, list, list, list]:
@@ -5966,10 +6161,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         for b in (self.building_data or {}).get("buildings") or []:
             if not b.get("enfusion_prefab") or not b.get("geometry"):
                 continue
-            try:
-                local = self._local_polygon(shape(b["geometry"]))
-            except Exception:  # noqa: BLE001 - one bad footprint costs nothing
-                local = None
+            local = self._local_footprint(b["geometry"])
             if local is None or local.is_empty:
                 continue
             if local.geom_type != "Polygon":
@@ -6100,12 +6292,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         for b in (self.building_data or {}).get("buildings") or []:
             if not b.get("enfusion_prefab") or not b.get("geometry"):
                 continue
-            try:
-                from shapely.geometry import shape
-
-                local = self._local_polygon(shape(b["geometry"]))
-            except Exception:  # noqa: BLE001 - one bad footprint costs nothing
-                local = None
+            local = self._local_footprint(b["geometry"])
             if local is not None and not local.is_empty:
                 keep_out.append(local.buffer(DELINEATOR_BUILDING_CLEAR_M))
         keep_out += [Polygon(ring).buffer(DELINEATOR_BUILDING_CLEAR_M) for ring in self._building_boxes]
@@ -6134,6 +6321,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         # keep off them; the bus sheds, signs and other roadside landmarks.
         keep_out += self._barrier_keep_out()
         keep_out += [g.buffer(DELINEATOR_BUILDING_CLEAR_M) for g in self._landmark_roadside]
+        self._forget_kept_shapes()          # the last layer to ask
         return roads, keep_out
 
     def _generate_delineators_layer(self) -> Optional[str]:
@@ -6143,6 +6331,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         (the built ground's height), turned with ``angleY``."""
         self.delineator_result = None
         if self.transformer is None or not self._road_lines_written:
+            self._forget_kept_shapes()
             return None
         from config.road_delineators import (
             DELINEATOR_NUMBERED_COUNTRIES, DELINEATOR_PREFAB, DELINEATOR_TREE_CLEARANCE_M,
@@ -6161,6 +6350,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         except Exception:  # noqa: BLE001 - edge posts must never cost the map
             logger.warning("Planning the edge posts failed", exc_info=True)
             self.delineator_result = {"failed": True, "posts": [], "stats": {}}
+            self._forget_kept_shapes()
             return None
         posts = result["posts"]
         heights = None

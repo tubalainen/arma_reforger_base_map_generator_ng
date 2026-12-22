@@ -20,6 +20,7 @@ import math
 import httpx
 
 from config import SENTINEL2_WMS_ENDPOINT
+from services.utils.cpu_budget import cpu_budget
 
 logger = logging.getLogger(__name__)
 
@@ -702,7 +703,7 @@ def reproject_satellite_to_terrain_crs(
         else:
             target_w, target_h = int(target_size[0]), int(target_size[1])
 
-        warp_threads = min(8, os.cpu_count() or 2)
+        warp_threads = cpu_budget()
 
         satellite_path = Path(satellite_path)
         if job:

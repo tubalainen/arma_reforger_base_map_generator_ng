@@ -883,6 +883,98 @@ class TestSeating:
         assert float(cut.at(np.array([side[0]]), np.array([side[1]]))[0]) < \
             float(kept.at(np.array([side[0]]), np.array([side[1]]))[0]) - 0.3
 
+    @staticmethod
+    def _cut_over_the_whole_box(ground, plans, beds, size, natural=None):
+        """``cut_under_decks`` as it was: the floor under the kept beds from
+        one grey dilation of the whole box round every cut, and every cell
+        of that box raised to it."""
+        import math
+
+        from scipy import ndimage
+
+        import services.road_bridges as rb
+        from config.bridges import (
+            BRIDGE_CUT_END_RISE, BRIDGE_CUT_REACH_M, BRIDGE_CUT_SIDE_SLOPE, BRIDGE_GROUND_UNDER_DECK_M,
+        )
+
+        limit = np.full(ground.shape, np.inf, dtype=np.float32)
+        foot = np.zeros(ground.shape, dtype=bool)
+        for plan, window, s, d, past in rb._deck_cells(plans, ground.shape, size, BRIDGE_CUT_REACH_M):
+            cap = (plan.deck_y(s) - BRIDGE_GROUND_UNDER_DECK_M + d / BRIDGE_CUT_SIDE_SLOPE
+                   + past * BRIDGE_CUT_END_RISE)
+            apply = d <= BRIDGE_CUT_REACH_M
+            part = limit[window]
+            part[apply] = np.minimum(part[apply], cap[apply])
+            foot[window] |= d <= 0.0
+            rb._cut_for_what_passes_under(part, plan, window, d <= 0.0, s, ground.shape, size,
+                                          None if natural is None else natural[window])
+        over = ground > limit
+        if over.any():
+            cell = size[0] / (ground.shape[1] - 1)
+            r = int(math.ceil(BRIDGE_CUT_REACH_M / cell))
+            rows, cols = np.nonzero(over)
+            r0, r1 = max(rows.min() - r, 0), min(rows.max() + r + 1, ground.shape[0])
+            c0, c1 = max(cols.min() - r, 0), min(cols.max() + r + 1, ground.shape[1])
+            box = (slice(r0, r1), slice(c0, c1))
+            src = np.where(beds[box], ground[box], -np.inf).astype(np.float32)
+            yy, xx = np.mgrid[-r:r + 1, -r:r + 1]
+            drop = (np.hypot(yy, xx) * cell / BRIDGE_CUT_SIDE_SLOPE).astype(np.float32)
+            drop[np.hypot(yy, xx) > r] = np.inf
+            floor = ndimage.grey_dilation(src, structure=-drop, mode="constant", cval=-np.inf)
+            sub = limit[box]
+            keep = ~foot[box]
+            sub[keep] = np.maximum(sub[keep], floor[keep])
+            over = ground > limit
+        if not over.any():
+            return {"cut_cells": 0, "max_cut_m": 0.0}
+        cut = float(np.max(ground[over] - limit[over]))
+        ground[over] = limit[over].astype(ground.dtype)
+        return {"cut_cells": int(over.sum()), "max_cut_m": cut}
+
+    @pytest.mark.parametrize("dtype", [np.float32, np.float64])
+    def test_the_floor_at_the_cut_cells_gives_the_whole_box_cut(self, transformer, dtype):
+        """The embankment floor under kept beds is read at the cells the cut
+        reaches only (services.utils.tiles.grey_dilation_at). The ground
+        that comes out is the whole-box filter's, cell for cell."""
+        from services.road_bridges import cut_under_decks
+
+        roads, plans, plan = self._cut_plan(transformer)
+        build_road_bed(_ground("river"), roads, transformer, CELL, protect_mask=_water_mask("river"), bridges=plans)
+        top = float(np.max(plan.joint_heights()))
+        rng = np.random.default_rng(7)
+        ground = (top + 30.0 + rng.normal(0.0, 3.0, (N, N))).astype(dtype)
+        x, z = _grid()
+        d = shapely.distance(shapely.LineString(plan.joints),
+                             shapely.points(x.ravel(), z.ravel())).reshape(x.shape) - plan.half_width_m
+        # Beds beside the deck, under it and scattered: some hold the cut
+        # up, some are cut themselves (and are still read as they were).
+        beds = ((d > 5.0) & (d < 9.0)) | (rng.random((N, N)) > 0.995) | ((d < -1.0) & (rng.random((N, N)) > 0.7))
+        natural = (ground - rng.uniform(0.0, 40.0, (N, N))).astype(dtype)
+
+        for nat in (None, natural):
+            got_ground, want_ground = ground.copy(), ground.copy()
+            got = cut_under_decks(got_ground, [plan], beds, SIZE, natural=nat)
+            want = self._cut_over_the_whole_box(want_ground, [plan], beds, SIZE, natural=nat)
+            assert want["cut_cells"] > 1000 and want["max_cut_m"] > 10.0          # presence
+            cut = want_ground != ground
+            assert (cut & beds).any() and (cut & ~beds).any()
+            # The floor under the beds holds some of it up.
+            bare = ground.copy()
+            assert self._cut_over_the_whole_box(bare, [plan], np.zeros_like(beds), SIZE, natural=nat) != want
+            assert got == want and type(got["max_cut_m"]) is type(want["max_cut_m"])
+            assert got_ground.dtype == want_ground.dtype
+            np.testing.assert_array_equal(got_ground, want_ground)
+
+    def test_nothing_over_a_limit_nothing_cut(self, transformer):
+        from services.road_bridges import cut_under_decks
+
+        roads, plans, plan = self._cut_plan(transformer)
+        build_road_bed(_ground("river"), roads, transformer, CELL, protect_mask=_water_mask("river"), bridges=plans)
+        low = np.full((N, N), float(np.min(plan.joint_heights())) - 50.0, dtype=np.float32)
+        ground = low.copy()
+        assert cut_under_decks(ground, [plan], np.zeros((N, N), dtype=bool), SIZE) == {"cut_cells": 0, "max_cut_m": 0.0}
+        np.testing.assert_array_equal(ground, low)
+
     def test_the_cut_slopes_out_and_leaves_beds_and_far_ground(self, transformer):
         """The cut itself: 0.1 m under the drive surface under the deck, a
         1:1.5 slope up round it, nothing past the reach, no bed touched."""
@@ -2366,3 +2458,147 @@ class TestPairsInStep:
         # Already in step: left as it is.
         b.joint_s = stepped.joint_s
         assert _in_step_relay(b, [a, b], keys, 8.0) is None
+
+
+class TestOnlyTheRoadsNearADeckAreAsked:
+    """A deck asked every road of the map whether it crosses or passes it.
+    The roads' boxes sort out those that cannot; what is seated is the same."""
+
+    @staticmethod
+    def _told(plans):
+        return [
+            (plan.height_a, plan.height_b, plan.seated_a, plan.seated_b, plan.lift_m,
+             tuple(plan.spans), np.asarray(plan.joints).tolist(),
+             [(u["s"], u["half_m"], u["kind"], u.get("below_m"), u.get("lifts")) for u in plan.under])
+            for plan in plans
+        ]
+
+    @pytest.mark.parametrize("window", ["rail", "stream", "river"])
+    def test_the_boxes_change_nothing(self, transformer, window, monkeypatch):
+        from services import road_bridges as rb
+
+        plans, _, bedded, stats = _seated(transformer, window)
+        asked = []
+        real = rb._boxes_near
+
+        def spy(boxes, *box, **kw):
+            hit = real(boxes, *box, **kw)
+            asked.append((len(hit), len(boxes)))
+            return hit
+
+        monkeypatch.setattr(rb, "_boxes_near", spy)
+        again, _, bedded_again, _ = _seated(transformer, window)
+        # Populated control: the boxes are asked, and (the stream window has
+        # three roads, all at its one bridge) they sort roads out.
+        assert asked
+        if window != "stream":
+            assert sum(n for n, _ in asked) < 0.5 * sum(m for _, m in asked)
+        # Every road asked, as before.
+        monkeypatch.setattr(rb, "_boxes_near", lambda boxes, *box, **kw: np.arange(len(boxes)))
+        plain, _, bedded_plain, plain_stats = _seated(transformer, window)
+        assert self._told(plans) == self._told(again) == self._told(plain)
+        np.testing.assert_array_equal(bedded, bedded_plain)
+        assert stats["bridges"] == plain_stats["bridges"]
+
+    def test_a_touching_box_is_kept_and_a_far_one_dropped(self):
+        from services import road_bridges as rb
+
+        class Piece:
+            def __init__(self, x, z):
+                self.x, self.z = np.array(x, float), np.array(z, float)
+
+        pieces = [Piece([0, 10], [0, 0]), Piece([10, 20], [5, 5]), Piece([40, 50], [0, 9]),
+                  Piece([np.nan, 1], [0, 1]), Piece([], [])]
+        boxes = rb._piece_boxes(pieces)
+        assert rb._boxes_near(boxes, 10.0, 0.0, 12.0, 5.0).tolist() == [0, 1, 3, 4]
+        assert rb._boxes_near(boxes, 30.0, 0.0, 31.0, 1.0).tolist() == [3, 4]
+        assert rb._boxes_near(boxes, 30.0, 0.0, 31.0, 1.0, reach=9.0).tolist() == [2, 3, 4]
+        assert rb._boxes_near(boxes, 30.0, 0.0, 31.0, 1.0, reach=8.9).tolist() == [3, 4]
+
+
+class TestTheGeometryUnderADeckIsKept:
+    """A ground cut again under the same decks (the road bed laid again
+    round the buildings) is handed where the cells under each deck lie
+    against what passes under it. The cut is the one worked out afresh."""
+
+    N, CELL = 101, 2.0
+
+    def _site(self, angle_deg=30.0, shift=0.0, way_m=9.0, path_y=44.0, deck_y=50.0):
+        site = TestTheUnderpassWallStandsUnderTheDeck()
+        plan, path = site._site(angle_deg=angle_deg, way_m=way_m)
+        plan.joints = plan.joints + shift
+        plan.height_a = plan.height_b = deck_y
+        plan.under[0]["profile"] = np.array([path_y, path_y + 1.5])
+        return plan
+
+    def _cut(self, plan, geometry=None):
+        from services.road_bridges import cut_under_decks
+
+        size = ((self.N - 1) * self.CELL,) * 2
+        rng = np.random.default_rng(3)
+        ground = (50.0 + rng.normal(0.0, 0.5, (self.N, self.N))).astype(np.float32)
+        natural = (ground - 3.0).astype(np.float32)
+        stats = cut_under_decks(ground, [plan], np.zeros(ground.shape, dtype=bool), size,
+                                natural=natural, geometry=geometry)
+        return ground, stats
+
+    def test_the_same_cut_with_the_geometry_kept(self, monkeypatch):
+        from services import road_bridges
+
+        fresh, stats = self._cut(self._site())
+        assert stats["cut_cells"] > 20 and stats["max_cut_m"] > 4.0              # the path's trench
+        kept: dict = {}
+        first, first_stats = self._cut(self._site(), kept)
+        assert len(kept) == 1
+        dist, along, reach = next(iter(kept.values()))
+        assert reach is not None and len(dist) > 10 and not dist.flags.writeable
+
+        def never(*args, **kwargs):
+            raise AssertionError("worked out again")
+
+        monkeypatch.setattr(road_bridges, "_reach_to_way_ends", never)
+        again, again_stats = self._cut(self._site(), kept)
+        assert len(kept) == 1
+        for ground, got in ((first, first_stats), (again, again_stats)):
+            assert got == stats
+            np.testing.assert_array_equal(ground, fresh)
+
+    def test_the_heights_are_read_every_time(self):
+        kept: dict = {}
+        self._cut(self._site(), kept)
+        lower = self._site(path_y=41.0, deck_y=49.0)
+        got, _ = self._cut(lower, kept)
+        want, _ = self._cut(self._site(path_y=41.0, deck_y=49.0))
+        assert len(kept) == 1
+        np.testing.assert_array_equal(got, want)
+        assert not np.array_equal(want, self._cut(self._site())[0])              # the control
+
+    @pytest.mark.parametrize("other", [
+        {"shift": 2.0},                    # the deck laid two metres on: other cells
+        {"angle_deg": 55.0},               # another line under it
+        {"way_m": 7.0},                    # the bridge way's ends elsewhere
+    ])
+    def test_another_deck_line_or_way_is_worked_out_afresh(self, other):
+        kept: dict = {}
+        before, _ = self._cut(self._site(), kept)
+        got, _ = self._cut(self._site(**other), kept)
+        want, _ = self._cut(self._site(**other))
+        assert len(kept) == 2
+        np.testing.assert_array_equal(got, want)
+        assert not np.array_equal(want, before)                                  # the control
+
+    def test_only_the_way_s_ends_moved(self):
+        """The same cells and the same line under them, the bridge way's
+        ends alone elsewhere: the wall of the opening stands elsewhere."""
+        kept: dict = {}
+        plan = self._site()
+        before, _ = self._cut(plan, kept)
+        moved = self._site()
+        moved.line = moved.line + np.array([[1.5, 0.0], [-1.5, 0.0]])
+        got, _ = self._cut(moved, kept)
+        fresh = self._site()
+        fresh.line = fresh.line + np.array([[1.5, 0.0], [-1.5, 0.0]])
+        want, _ = self._cut(fresh)
+        assert len(kept) == 2
+        np.testing.assert_array_equal(got, want)
+        assert not np.array_equal(want, before)                                  # the control

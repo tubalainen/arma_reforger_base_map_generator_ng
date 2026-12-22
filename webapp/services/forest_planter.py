@@ -180,6 +180,7 @@ def plant_forest(
     seed: int,
     density_factor: float = 1.0,
     keep_off: Optional[GroundMask] = None,
+    stands=None,
 ) -> PlantedForest:
     """Plant ``area`` (a shapely polygonal geometry, already without the
     clear ground) according to ``recipe``.
@@ -188,12 +189,21 @@ def plant_forest(
     map would otherwise exceed its object budget. No tree is planted in a
     terrain cell that touches ``keep_off``; the rest of the forest keeps
     its density.
+
+    ``stands`` (a ``services.forest_stands.ForestStands``) plants the forest
+    in stands: at its level instead of the recipe's density, denser and
+    thinner by the ground, each stand with its own mix of the recipe's
+    growth stages. Without it the forest is uniform at the recipe's density.
     """
     import shapely
 
     if area is None or area.is_empty or not recipe.species:
         return _EMPTY
-    wanted = int(round(recipe.objects_per_ha * density_factor * area.area / 1e4))
+    per_ha = recipe.objects_per_ha if stands is None else stands.objects_per_ha
+    # With stands the candidates are drawn at the densest stand's density and
+    # each is kept with its own stand's share of that.
+    peak = 1.0 if stands is None else stands.peak
+    wanted = int(round(per_ha * peak * density_factor * area.area / 1e4))
     if wanted <= 0:
         return _EMPTY
 
@@ -224,6 +234,17 @@ def plant_forest(
     if x.size == 0:
         return _EMPTY
 
+    cls = None
+    if stands is not None:
+        relative, cls = stands.at(x, z)
+        # What the forest holds: the level times the mean of its stands'
+        # densities, read off the same uniform candidates.
+        wanted = int(round(per_ha * density_factor * area.area / 1e4 * float(relative.mean())))
+        kept = rng.uniform(0.0, peak, x.size) < relative
+        x, z, cls = x[kept], z[kept], cls[kept]
+        if wanted <= 0 or x.size == 0:
+            return _EMPTY
+
     # Spacing: of two candidates too close together, the later one goes.
     # (A point can lose to a neighbour that itself goes; that only makes the
     # forest a little thinner, never closer.)
@@ -237,30 +258,38 @@ def plant_forest(
             keep = np.ones(x.size, dtype=bool)
             keep[np.max(pairs, axis=1)] = False
             x, z = x[keep], z[keep]
+            cls = cls[keep] if cls is not None else None
     x, z = x[:wanted], z[:wanted]
+    cls = cls[:wanted] if cls is not None else None
 
     if keep_off is not None:
         dry = ~keep_off.touches(x, z)
         x, z = x[dry], z[dry]
+        cls = cls[dry] if cls is not None else None
 
-    return _stand(x, z, recipe.species, heights, rng)
+    return _stand(x, z, recipe.species, heights, rng, stands, cls)
 
 
-def _stand(x, z, species, heights, rng) -> PlantedForest:
+def _stand(x, z, species, heights, rng, stands=None, cls=None) -> PlantedForest:
     """Give the objects at ``(x, z)`` their ground height, prefab, tilt,
-    heading and scale. A point with no ground is dropped."""
+    heading and scale. A point with no ground is dropped. With ``stands``
+    and each point's stand class ``cls`` the prefab is picked by the class."""
     if heights is not None:
         y = heights.at(x, z)
         ok = np.isfinite(y)
         x, z, y = x[ok], z[ok], y[ok]
+        cls = cls[ok] if cls is not None else None
     else:
         y = np.zeros_like(x)
     n = x.size
     if n == 0 or not species:
         return _EMPTY
 
-    weights = np.array([k.weight for k in species], dtype=np.float64)
-    kind = rng.choice(len(species), size=n, p=weights / weights.sum())
+    if stands is not None and cls is not None:
+        kind = stands.pick_kinds(species, cls, rng)
+    else:
+        weights = np.array([k.weight for k in species], dtype=np.float64)
+        kind = rng.choice(len(species), size=n, p=weights / weights.sum())
     lo = np.array([k.scale_min for k in species])[kind]
     hi = np.array([k.scale_max for k in species])[kind]
     return PlantedForest(

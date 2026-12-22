@@ -192,7 +192,6 @@ class WrittenWater:
         lake_level=None, river_area_level=None,
         stretches: Optional[Iterable] = None,
     ):
-        from scipy import ndimage
         from shapely.strtree import STRtree
 
         from config.lakes import LAKE_RING_CLOSE_M, lake_ring_buffer_m
@@ -231,9 +230,24 @@ class WrittenWater:
                 lake_ring_buffer_m(cell) + LAKE_RING_CLOSE_M,
                 RIVER_AREA_RING_BUFFER_M + cell,
             ) + cell
-            dist, (ir, ic) = ndimage.distance_transform_edt(~finite, return_indices=True)
-            field = levels[ir, ic]
-            field[dist * cell > reach] = np.nan
+            # The nearest levelled vertex is read no further off than
+            # ``reach``, so it is looked for that far and a cell more, tile
+            # by tile (services.utils.tiles.edt_tiles: the distance and the
+            # nearest vertex are the whole map's wherever they are nearer
+            # than that, ties included) and not in one transform of the
+            # whole map with four rasters of its own (10 s of a 16 km map).
+            from services.utils.tiles import edt_tiles
+
+            field = np.full(self.elevation.shape, np.nan)
+
+            def nearest_level(rows, cols, dist, ir, ic):
+                if ir is None:
+                    return
+                part = levels[ir, ic]
+                part[dist * cell > reach] = np.nan
+                field[rows, cols] = part
+
+            edt_tiles(finite, reach / cell + 1.0, nearest_level, invert=True, indices=True)
             self.level = field
         else:
             self.rings, self.ring_kinds = [], []

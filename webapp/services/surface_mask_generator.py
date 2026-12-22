@@ -75,6 +75,7 @@ from config.sites import (
     GOLF_SURFACES,
     SITE_TYPES,
 )
+from services import big_alloc
 from services.crop_stage import staged
 from services.grass_variety import dry_slope_weight, grass_patch_weight
 from services.river_banks import river_bank_paint
@@ -103,7 +104,11 @@ from services.road_bed import half_width_px
 from services.road_processor import (
     classify_road_features, feature_built_width_m, is_road_tunnel,
 )
-from services.utils.parallel import parallel_gaussian_filter, parallel_edt
+from services.utils.cpu_budget import cpu_budget
+from services.utils.parallel import (
+    default_workers, parallel_gaussian_filter, parallel_edt, share_of_cpus,
+)
+from services.utils.tiles import for_row_strips, strip_rows
 from services.airfield_paint import airfield_zone
 from services.sites import site_features_by_surface
 from services.utils.rasterize import (
@@ -246,8 +251,18 @@ def soft_edge_mask(binary_mask: np.ndarray, transition_px: int = 8) -> np.ndarra
     # Uses multi-threaded EDT via `edt` package when available
     inner_dist = parallel_edt(padded)[pad:-pad, pad:-pad]
 
-    # Normalize: ramp from 0 at boundary to 1.0 at transition_px depth
-    soft = np.clip(inner_dist / transition_px, 0.0, 1.0)
+    # Normalize: ramp from 0 at boundary to 1.0 at transition_px depth. A
+    # strip of rows at a time: over the whole map the quotient was a raster
+    # of its own beside the result.
+    def ramp(distance):
+        return np.clip(distance / transition_px, 0.0, 1.0)
+
+    soft = np.empty(inner_dist.shape, dtype=ramp(inner_dist[:1]).dtype)
+
+    def strip(r0, r1):
+        soft[r0:r1] = ramp(inner_dist[r0:r1])
+
+    for_row_strips(soft.shape[0], strip_rows(soft.shape[1], 2 * soft.itemsize), strip)
     return soft
 
 
@@ -310,10 +325,12 @@ def quantize_masks_to_uint8(
     h, w = weights[0].shape
     n = len(weights)
     out = [np.empty((h, w), dtype=np.uint8) for _ in range(n)]
-    chunk_rows = max(1, chunk_pixels // max(1, w))
+    # Strips small enough that none of their float64 stacks is a file of its
+    # own on a large map (#739), side by side: every strip is its own rows.
+    chunk_rows = strip_rows(w, n * 8, chunk_pixels)
     channel = np.arange(n)
-    for r0 in range(0, h, chunk_rows):
-        r1 = min(h, r0 + chunk_rows)
+
+    def strip(r0, r1):
         scaled = np.stack(
             [np.clip(np.asarray(wt[r0:r1], dtype=np.float64), 0.0, 1.0) for wt in weights],
             axis=-1,
@@ -335,6 +352,8 @@ def quantize_masks_to_uint8(
         counts = counts.reshape(r1 - r0, w, n)
         for i in range(n):
             out[i][r0:r1] = counts[..., i]
+
+    for_row_strips(h, chunk_rows, strip)
     return out
 
 
@@ -383,13 +402,30 @@ class RasterSpill:
 
     def __call__(self, array):
         if (not self.enabled or not isinstance(array, np.ndarray) or array.ndim < 2
-                or getattr(array, "_mmap", None) is not None):  # already a file's
+                or getattr(array, "_mmap", None) is not None  # already a file's
+                # #739: on a large map every raster is made in a file. Parking
+                # it copied the whole raster into a second one, a write of its
+                # full size for nothing (a fifth of the mask step at 16 km).
+                or big_alloc.in_a_file(array)):
             return array
+        parked = self._file(array.shape, array.dtype)
+        parked[...] = array
+        return parked
+
+    def empty(self, shape, dtype) -> np.ndarray:
+        """A raster to fill, where ``self(np.empty(shape, dtype))`` would
+        park it, without the copy: a raster that is written tile by tile
+        (``in_tiles``) is made in its file at once."""
+        array = np.empty(shape, dtype=dtype)
+        if not self.enabled or array.ndim < 2 or big_alloc.in_a_file(array):
+            return array
+        return self._file(array.shape, array.dtype)
+
+    def _file(self, shape, dtype) -> np.ndarray:
         with self._lock:
             self.count += 1
             path = self.directory / f"raster_{self.count}.bin"
-        parked = np.memmap(path, dtype=array.dtype, mode="w+", shape=array.shape)
-        parked[...] = array
+        parked = np.memmap(path, dtype=dtype, mode="w+", shape=shape)
         if os.name == "posix":
             path.unlink(missing_ok=True)
         return parked
@@ -424,30 +460,65 @@ def normalize_with_grass(
         seen.add(id(cover))
         out.append(cover)
     grass = np.empty((h, w), dtype=dtype)
-    chunk_rows = max(1, chunk_pixels // max(1, w))
-    for r0 in range(0, h, chunk_rows):
-        r1 = min(h, r0 + chunk_rows)
-        stack = np.stack([c[r0:r1] for c in out], axis=-1)
-        total = stack.sum(axis=-1)
-        over = total > 1.0
-        if np.any(over):
-            # np.maximum keeps the division off the pixels that are not
-            # over (np.where evaluates both branches).
-            safe_total = np.maximum(total, 1e-10)
-            scale = np.where(over, 1.0 / safe_total, 1.0)
-            stack *= scale[..., np.newaxis]
-            total = stack.sum(axis=-1)
-        strip = np.clip(1.0 - total, 0.0, 1.0)
-        strip[water[r0:r1]] = 0
-        grass[r0:r1] = strip
+    # Strips small enough that their stack is never a file of its own on a
+    # large map (#739), side by side: every strip is its own rows.
+    chunk_rows = strip_rows(w, len(out) * np.dtype(dtype).itemsize, chunk_pixels)
+
+    def strip(r0, r1):
+        stack, grass[r0:r1] = _normalise_part([c[r0:r1] for c in out], water[r0:r1])
         for i, cover in enumerate(out):
             cover[r0:r1] = stack[..., i]
+
+    for_row_strips(h, chunk_rows, strip)
     return out, grass
+
+
+def _normalise_part(covers: list[np.ndarray], water: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """``normalize_with_grass`` for one part of the map (a row strip, a
+    tile): the covers there, scaled, stacked on a last axis, and the grass.
+    Every pixel is its own sum, so the part's shape does not matter."""
+    stack = np.stack(covers, axis=-1)
+    total = stack.sum(axis=-1)
+    over = total > 1.0
+    if np.any(over):
+        # np.maximum keeps the division off the pixels that are not
+        # over (np.where evaluates both branches).
+        safe_total = np.maximum(total, 1e-10)
+        scale = np.where(over, 1.0 / safe_total, 1.0)
+        stack *= scale[..., np.newaxis]
+        total = stack.sum(axis=-1)
+    left = np.clip(1.0 - total, 0.0, 1.0)
+    left[water] = 0
+    return stack, left
 
 
 # ---------------------------------------------------------------------------
 # Block saturation analysis
 # ---------------------------------------------------------------------------
+
+def _count_pixels(test, *rasters: np.ndarray) -> int:
+    """How many pixels ``test(*rasters)`` holds on, a strip of rows at a
+    time: the count of ``test`` over the whole rasters, without its boolean
+    rasters as large as the map."""
+    h, w = rasters[0].shape
+
+    def strip(r0, r1):
+        return int(test(*(raster[r0:r1] for raster in rasters)).sum())
+
+    return sum(for_row_strips(h, strip_rows(w, 4), strip))
+
+
+def _side_by_side(fn, items) -> list:
+    """``fn(item)`` for every item, on the threads of the CPU budget (or of
+    the caller's share of it); the results in the items' order. For work
+    that numpy, GDAL or Pillow does outside the GIL."""
+    items = list(items)
+    workers = max(1, min(default_workers(), len(items)))
+    if workers == 1:
+        return [fn(item) for item in items]
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="side-by-side") as pool:
+        return list(pool.map(fn, items))
+
 
 def _block_max(mask: np.ndarray, block_size: int) -> np.ndarray:
     """
@@ -499,6 +570,168 @@ def _room_in_blocks(
     return allowed_px
 
 
+# ---------------------------------------------------------------------------
+# Whole-map statements, a tile at a time
+# ---------------------------------------------------------------------------
+#
+# The masks are composed by dozens of whole-map statements one after another
+# (``cover *= under_road``, ``gravel = np.maximum(gravel, bed)``...). On a
+# large map every raster is a file (#739), each statement reads and dirties
+# all of one or two of them, and each intermediate (``1.0 - np.maximum(a,
+# b)``) is a file of its own: at 16 km the step wrote 12 GiB that way and
+# waited for the disk most of the time. Run tile by tile instead, a group of
+# statements reads each raster once and writes it once, and the intermediates
+# are a tile's size, in memory.
+#
+# That is the same arithmetic, to the last bit, for statements that are
+# pixel by pixel (ufuncs, comparisons, masked assignments) and for the block
+# rules (``_room_in_blocks``), which read one 32 px block each: the tiles
+# are whole blocks. It is not for anything that reads a pixel's
+# neighbourhood (a filter, a distance transform) or adds floats over the map
+# (``.sum()`` of a float raster: the order of the additions is part of the
+# result); those stay whole-map statements between the passes.
+
+# Pixels in a tile: its intermediates fit a CPU's cache (65 536 float32 are
+# 256 KiB), and there are enough tiles for every thread.
+TILE_PIXELS = 1 << 16
+TILE_ROWS = 32
+
+
+def _tile_shape(block: int, bytes_per_pixel: int) -> tuple[int, int]:
+    """``(rows, cols)`` of a tile: whole blocks of ``block`` px, and no
+    more pixels than keep an intermediate of ``bytes_per_pixel`` under the
+    size from which a large map makes it a file (``strip_rows``)."""
+    pixels = strip_rows(1, bytes_per_pixel, TILE_PIXELS)
+    rows = block * max(1, min(TILE_ROWS // block, pixels // (block * block)))
+    cols = block * max(1, pixels // rows // block)
+    return rows, cols
+
+
+class _Tile:
+    """One tile of a set of whole-map rasters, each under its name.
+
+    A step reads and writes it as the whole-map statement did its rasters.
+    ``tile.rock *= tile.under_road`` and ``tile.rock[tile.water] = 0``
+    change the raster's own pixels. Binding a raster's name
+    (``tile.gravel = np.maximum(tile.gravel, tile.bed)``) writes the value
+    into the raster there and then, so nothing of a tile's size outlives its
+    statement; any other name is the tile's own (an intermediate handed to a
+    later step, a count)."""
+
+    def __init__(self, owner: "_TilePass", box: tuple[slice, slice], flags: dict):
+        fields = self.__dict__
+        fields.update(flags)
+        fields["_owner"], fields["_box"], fields["_bound"] = owner, box, {}
+        for name, raster in owner.rasters.items():
+            fields[name] = raster[box]
+
+    def __setattr__(self, name, value):
+        fields = self.__dict__
+        owner = fields["_owner"]
+        if name in owner.names and value is not fields.get(name):
+            raster = owner.raster_for(name, value.dtype)
+            part = raster[fields["_box"]]
+            if value.shape != part.shape:
+                raise ValueError(f"{name}: {value.shape} is not the tile's {part.shape}")
+            part[...] = value
+            fields["_bound"][name] = raster
+            value = part
+        fields[name] = value
+
+
+class _TilePass:
+    """The rasters of one ``in_tiles`` pass, and the new ones it makes."""
+
+    def __init__(self, rasters: dict, new, spill, fresh: bool):
+        self.rasters = rasters
+        self.names = frozenset(rasters) | frozenset(new)
+        self.shape = next(iter(rasters.values())).shape
+        self.spill = spill
+        self.fresh = fresh
+        self._made: dict = {}
+        self._lock = threading.Lock()
+
+    def raster_for(self, name: str, dtype) -> np.ndarray:
+        """Where a value bound to ``name`` is written: the raster of that
+        name when it holds the dtype, else a new one."""
+        raster = self.rasters.get(name)
+        if raster is not None and raster.dtype == dtype and not self.fresh:
+            return raster
+        key = (name, np.dtype(dtype))
+        with self._lock:
+            if key not in self._made:
+                # A float raster is parked as the whole-map statement
+                # parked its result (``spill(...)``).
+                parks = self.spill is not None and key[1].kind == "f"
+                self._made[key] = (
+                    self.spill.empty(self.shape, key[1]) if parks
+                    else np.empty(self.shape, dtype=key[1])
+                )
+            return self._made[key]
+
+
+def in_tiles(
+    rasters: dict[str, np.ndarray],
+    steps,
+    new: tuple[str, ...] = (),
+    tally: tuple[str, ...] = (),
+    flags: dict | None = None,
+    spill: "RasterSpill | None" = None,
+    block: int = 1,
+    bytes_per_pixel: int = 8,
+) -> tuple[dict[str, np.ndarray], dict[str, int]]:
+    """Run ``steps`` over ``rasters`` a tile at a time, side by side.
+
+    ``rasters`` are whole-map arrays of one shape, by name. Each step is
+    called with a ``_Tile`` and is the whole-map statements it replaces,
+    written for the tile. ``new`` names the rasters the steps make,
+    ``tally`` the whole numbers they count per tile (added up over the
+    map), ``flags`` the values every tile is given as they are (what was
+    decided on the whole map: ``.any()`` of a raster). ``block``: the
+    side of the blocks a step reads (``_room_in_blocks``); a tile is whole
+    blocks. ``bytes_per_pixel``: of the largest intermediate.
+
+    Returns the rasters by name after the steps, the new ones included, and
+    the tallies. **A raster whose name a step binds is overwritten** where
+    the bound value has its dtype (the whole-map statement made a new array
+    and dropped the old one); the caller must not read the old values
+    after. A value of another dtype, or under a new name, goes to a new
+    raster.
+
+    Rasters that share memory are worked as one tile, the whole map, and
+    every bound name is then a new raster: what the whole-map statements
+    did, at their cost.
+    """
+    flags = flags or {}
+    arrays = list(rasters.values())
+    h, w = arrays[0].shape
+    shared = any(
+        np.may_share_memory(a, b) for i, a in enumerate(arrays) for b in arrays[:i]
+    )
+    owner = _TilePass(rasters, new, spill, fresh=shared)
+    rows, cols = (h, w) if shared else _tile_shape(block, bytes_per_pixel)
+
+    def band(r0, r1):
+        counts = dict.fromkeys(tally, 0)
+        bound: dict = {}
+        for c0 in range(0, w, cols):
+            tile = _Tile(owner, (slice(r0, r1), slice(c0, min(w, c0 + cols))), flags)
+            for step in steps:
+                step(tile)
+            for name in tally:
+                counts[name] += int(getattr(tile, name, 0))
+            bound = tile._bound
+        return counts, bound
+
+    after = dict(rasters)
+    totals = dict.fromkeys(tally, 0)
+    for counts, bound in for_row_strips(h, rows, band):
+        after.update(bound)
+        for name in tally:
+            totals[name] += counts[name]
+    return after, totals
+
+
 def check_block_saturation(
     masks: dict[str, np.ndarray],
     block_size: int = BLOCK_FACE_SIZE,
@@ -534,7 +767,7 @@ def check_block_saturation(
     # nested loop made ~250,000 tiny numpy calls per pass — and
     # generate_surface_masks runs this up to eleven times (issue #185).
     names = list(masks.keys())
-    block_max = np.stack([_block_max(masks[n], block_size) for n in names])
+    block_max = np.stack(_side_by_side(lambda n: _block_max(masks[n], block_size), names))
     over = block_max > threshold
     counts = over.sum(axis=0)
 
@@ -812,9 +1045,9 @@ MEANINGFUL_INTENSITY = 64
 def _mask_ships(array: np.ndarray, total_pixels: int) -> bool:
     """Whether step 7 writes this mask (grass is always written)."""
     min_meaningful = max(1, total_pixels // 1000)
-    if int((array >= MEANINGFUL_INTENSITY).sum()) >= min_meaningful:
+    if _count_pixels(lambda m: m >= MEANINGFUL_INTENSITY, array) >= min_meaningful:
         return True
-    return int((array > STRONG_SURFACE_INTENSITY).sum()) >= MIN_STRONG_SURFACE_PIXELS
+    return _count_pixels(lambda m: m > STRONG_SURFACE_INTENSITY, array) >= MIN_STRONG_SURFACE_PIXELS
 
 
 def fill_unpainted(
@@ -842,7 +1075,7 @@ def fill_unpainted(
     rows, cols = np.nonzero(short)
     deficit = (255 - total[rows, cols]).astype(np.int32)
     vals = np.stack([masks[n][rows, cols] for n in names]).astype(np.int32)
-    block_max = np.stack([_block_max(masks[n], block_size) for n in names])
+    block_max = np.stack(_side_by_side(lambda n: _block_max(masks[n], block_size), names))
     br, bc = rows // block_size, cols // block_size
     counted = block_max[:, br, bc] > threshold
     at_pixel = np.where(counted, vals, -1)
@@ -886,8 +1119,8 @@ def compute_coverage_stats(
 
     coverage = {}
     for name, mask in masks.items():
-        dominant_pixels = int((mask > 128).sum())
-        any_pixels = int((mask > 0).sum())
+        dominant_pixels = _count_pixels(lambda m: m > 128, mask)
+        any_pixels = _count_pixels(lambda m: m > 0, mask)
         mean_val = float(mask.mean())
 
         coverage[name] = {
@@ -902,7 +1135,10 @@ def compute_coverage_stats(
     # The default should be the surface with the highest coverage. #695:
     # on ``land`` when given: the bed under a lake is not the map's ground.
     if land is not None:
-        on_land = {name: int(((mask > 128) & land).sum()) for name, mask in masks.items()}
+        on_land = {
+            name: _count_pixels(lambda m, on: (m > 128) & on, mask, land)
+            for name, mask in masks.items()
+        }
         recommended_default = max(on_land, key=on_land.get)
     else:
         recommended_default = max(coverage, key=lambda k: coverage[k]["percentage"])
@@ -934,10 +1170,28 @@ def generate_slope_mask(elevation: np.ndarray, cell_size_m: float = 2.0) -> np.n
     Generate slope angle mask from DEM.
 
     Returns array of slope angles in degrees.
+
+    A strip of rows at a time: over the whole map the two gradients, their
+    squares, the sum, the root and the angle were nine rasters beside the
+    result.
     """
-    dy, dx = np.gradient(elevation, cell_size_m)
-    slope_rad = np.arctan(np.sqrt(dx**2 + dy**2))
-    slope_deg = np.degrees(slope_rad)
+    h, w = elevation.shape
+
+    def slope_of(r0, r1):
+        # The gradient reads the row above and the row below; the map's own
+        # first and last row get its one-sided difference, as they did.
+        top, bottom = max(0, r0 - 1), min(h, r1 + 1)
+        dy, dx = np.gradient(elevation[top:bottom], cell_size_m)
+        dy, dx = dy[r0 - top:r1 - top], dx[r0 - top:r1 - top]
+        slope_rad = np.arctan(np.sqrt(dx**2 + dy**2))
+        return np.degrees(slope_rad)
+
+    slope_deg = np.empty((h, w), dtype=slope_of(0, 1).dtype)
+
+    def strip(r0, r1):
+        slope_deg[r0:r1] = slope_of(r0, r1)
+
+    for_row_strips(h, strip_rows(w, 48), strip)
     return slope_deg
 
 
@@ -1019,15 +1273,19 @@ def river_bed_scale(
     # The bed's own raster (one polygon per stretch) can take a cell more at
     # an edge than these segments: such a cell takes its nearest segment's
     # share, not the full fringe.
-    rows, cols = np.nonzero(narrow)
-    pad = 3
-    r0, r1 = max(rows.min() - pad, 0), min(rows.max() + pad + 1, height)
-    c0, c1 = max(cols.min() - pad, 0), min(cols.max() + pad + 1, width)
-    window = narrow[r0:r1, c0:c1]
-    dist, (ir, ic) = ndimage.distance_transform_edt(~window, return_indices=True)
-    fill = (dist > 0) & (dist <= 2.0)
-    sub = scale[r0:r1, c0:c1]
-    sub[fill] = sub[ir[fill], ic[fill]]
+    # Only cells within two cells of a segment are read: tile by tile, not
+    # one transform of the rivers' whole box (services.utils.tiles). A cell
+    # filled is never a segment's own, so no tile reads what another writes.
+    from services.utils.tiles import edt_tiles
+
+    def fill_edge(rows, cols, dist, ir, ic):
+        if ir is None:
+            return
+        fill = (dist > 0) & (dist <= 2.0)
+        if fill.any():
+            scale[rows, cols][fill] = scale[ir[fill], ic[fill]]
+
+    edt_tiles(narrow, 3.0, fill_edge, invert=True, indices=True)
     return scale
 
 
@@ -1377,6 +1635,508 @@ def carved_water_banks(
         return carved
     bank_px = max(LAKE_SHORE_BLEND_PX, FLOW_BANK_PX) + 1
     return ndimage.binary_dilation(carved, iterations=bank_px)
+
+
+# ---------------------------------------------------------------------------
+# Step 3 of generate_surface_masks: its pixel-by-pixel rules, a tile at a time
+# ---------------------------------------------------------------------------
+#
+# The distance transforms and the blur of step 3 work on the whole map; the
+# statements between them are run through ``in_tiles``.
+
+def _above_the_treeline(tile: _Tile) -> None:
+    # Bare ground from the treeline (``treeline_m``) up, all of it 200 m above.
+    tile.treeline = np.clip((tile.elevation - tile.treeline_m) / 200.0, 0.0, 1.0)
+
+
+def _covers_yield_to_the_wetland(tile: _Tile) -> None:
+    # A bog mapped inside a heath, a fell or a meadow is the more specific
+    # polygon (on a Danish heath map wetland came out 39% against heath 58%).
+    for cover in (tile.heath, tile.fell, tile.meadow):
+        cover *= 1.0 - tile.wetland
+
+
+def _rock_before_the_blur(tile: _Tile) -> None:
+    # Steep slopes are rock, but not the banks the water levelling and the
+    # road bed carved (#411, #434, #605): taken out before the blur, so a
+    # carved wall does not bleed rock onto the land beside it either. Above
+    # the treeline the ground is rock where no land cover polygon says what
+    # it is (#391).
+    cover_claim = np.maximum.reduce([tile.heath, tile.fell, tile.meadow, tile.wetland])
+    rock = slope_ramp_mask(tile.slope, start_deg=25.0, full_deg=40.0)
+    rock[tile.carved_banks] = 0.0
+    tile.rock = np.maximum(rock, tile.treeline * (1.0 - cover_claim))
+
+
+def _sand_by_the_sea(tile: _Tile) -> None:
+    if tile.has_sea:
+        # #391: the sea's shore, full sand to SEA_SAND_WIDTH_M and fading
+        # over SEA_SAND_FADE_M beyond.
+        sea_sand = np.clip(
+            (tile.sea_sand_px + tile.sea_fade_px - tile.sea_distance) / tile.sea_fade_px, 0.0, 1.0,
+        )
+        tile.ring = np.maximum(tile.ring, sea_sand)
+    # A shore that is mapped as rock is a rocky shore.
+    tile.ring *= tile.not_rock_cover
+
+
+def _water_edge_by_the_sea(tile: _Tile) -> None:
+    if tile.has_sea:
+        # #391: the ring beyond the sea's sand, at most 0.7 like a lake's.
+        centre = tile.sea_sand_px + tile.sea_fade_px
+        sea_edge = 0.7 * np.clip(
+            1.0 - np.abs(tile.sea_distance - centre) / tile.sea_fade_px, 0.0, 1.0,
+        )
+        tile.ring = np.maximum(tile.ring, sea_edge)
+    tile.ring = tile.ring * tile.not_rock_cover
+
+
+def _floor_below_the_treeline(tile: _Tile) -> None:
+    # A forest floor thins out over the treeline's 200 m, and beside the
+    # roads it keeps ``road_verge_keep``'s share (#453).
+    tile.floor *= (1.0 - tile.treeline)
+    tile.floor *= tile.verge_keep
+
+
+# ---------------------------------------------------------------------------
+# Step 4 of generate_surface_masks: who gets the ground, a tile at a time
+# ---------------------------------------------------------------------------
+#
+# Each function below is one rule of step 4, the whole-map statements it was
+# in ``_generate_surface_masks`` written for a tile (``in_tiles``): in the
+# same order, with the same operations, so the masks are the same to the last
+# bit. ``share_the_ground`` runs them as one pass over the rasters.
+
+# The masks that share a pixel's ground, in the order they are normalised
+# (the order of the additions in a pixel's total) and counted in a block.
+_SHARING = (
+    "rock", "forest", "pine", "asphalt", "gravel", "crop", "dirt", "sand", "water_edge",
+    "heath", "fell", "meadow", "wetland", "row_crop", "lawn",
+)
+# Nothing but the bed is painted on water.
+_OFF_WATER = (
+    "rock", "forest", "pine", "asphalt", "gravel", "crop", "dirt", "sand", "water_edge",
+    "heath", "fell", "meadow", "wetland", "row_crop", "lawn", "yard_asphalt", "yard_dirt",
+    "bed", "site_gravel", "site_sand",
+)
+# The land cover a road clears under itself, a lawn, and a bunker.
+_UNDER_ROAD = (
+    "rock", "forest", "pine", "crop", "sand", "water_edge",
+    "heath", "fell", "meadow", "wetland", "row_crop", "lawn",
+)
+_UNDER_LAWN = (
+    "rock", "forest", "pine", "crop", "sand", "water_edge",
+    "heath", "fell", "meadow", "wetland", "row_crop",
+)
+_UNDER_SITE_SAND = (
+    "rock", "forest", "pine", "crop", "water_edge",
+    "heath", "fell", "meadow", "wetland", "row_crop", "lawn",
+)
+
+
+def _present_in_blocks(tile: _Tile) -> list[np.ndarray]:
+    """What ``_room_in_blocks`` counts in a block: the sharing masks, and
+    the grass, which is everywhere."""
+    return [getattr(tile, name) for name in _SHARING] + [
+        np.ones(tile.water.shape, dtype=np.float32)
+    ]
+
+
+def _optional_paints(tile: _Tile) -> None:
+    """Whether the map has a gravel site, a sand site and a river bank's
+    grass at all: what ``.any()`` of each said on the whole map, the sites
+    after the water was cleared off them."""
+    land = ~tile.water
+    tile.site_gravel_tiles = int(np.any(tile.site_gravel, where=land))
+    tile.site_sand_tiles = int(np.any(tile.site_sand, where=land))
+    tile.river_bank_tiles = int(tile.river_bank.any())
+
+
+def _clear_the_water(tile: _Tile) -> None:
+    # Zero all surface masks on water pixels, then paint the bed below.
+    # #391: the sea too. It was painted before (grass, or rock on the
+    # carved shelf's slope) because only lake polygons were "water" here.
+    # #695/#688: the water does not hide what grows under it. Left at 0, a
+    # pixel took the import's default layer, the map's most common surface:
+    # Crop_Field_01 on a farmland map, so wheat stood in the lakes. The bed
+    # under standing water, river areas and the sea is the clutter-free
+    # gravel of the stream beds (Pebbles_01, #569), and vanilla's own river
+    # beds are stony (config.river_banks).
+    if not tile.water.any():
+        return
+    for name in _OFF_WATER:
+        getattr(tile, name)[tile.water] = 0
+    tile.bed[tile.water] = 1.0
+
+
+def _yards_and_beds_join_the_roads(tile: _Tile) -> None:
+    # #428: a yard is the building's, but a road keeps its own surface
+    # through it: an asphalt yard does not repaint a gravel or a dirt road,
+    # nor a dirt yard an asphalt or gravel one. What is left of the yard is
+    # added to the road surface of its kind, so it wins its ground over the
+    # land cover below just as a road does (#271), and over a lawn.
+    tile.yard_asphalt *= 1.0 - np.maximum(tile.gravel, tile.dirt)
+    tile.yard_dirt *= 1.0 - np.maximum(tile.asphalt, tile.gravel)
+    tile.asphalt = np.maximum(tile.asphalt, tile.yard_asphalt)
+    tile.dirt = np.maximum(tile.dirt, tile.yard_dirt)
+    # #549: the gravel bed joins the gravel the same way. An asphalt or dirt
+    # road, or a neighbour's paved or dirt yard, keeps its own ground through
+    # it; over everything else (the lawn, the land cover) it wins as a road
+    # does, below.
+    tile.bed *= 1.0 - np.maximum(tile.asphalt, tile.dirt)
+    tile.gravel = np.maximum(tile.gravel, tile.bed)
+    # For the block merge: a building's bed (ROAD_SURFACES), and the wet bed
+    # under water and in the channel, whose gravel stays (#688).
+    tile.bed_cells = (tile.bed > 0.0) & tile.merge_bed & ~tile.water
+    tile.wet_bed_cells = tile.river_bed | tile.water
+    # #565: a gravel car park or court the same way, but it is not a bed.
+    if tile.has_site_gravel:
+        tile.site_gravel *= 1.0 - np.maximum(tile.asphalt, tile.dirt)
+        tile.gravel = np.maximum(tile.gravel, tile.site_gravel)
+    # #605: the dam's top, gravel over the land cover as a road is.
+    if tile.has_crest:
+        tile.gravel = np.maximum(tile.gravel, tile.crest.astype(np.float32))
+
+
+def _river_bank_grass(tile: _Tile) -> None:
+    # #600: the tall wild grass along a river's bank (Grass_03, the meadow
+    # surface), sharing the ground with the land cover there. Optional, like
+    # the #449 grass: only in a block that holds the surface already or has
+    # room for one more. Added before the roads take their footprint, so a
+    # road, a yard or a lawn keeps its own ground.
+    if not tile.has_river_bank:
+        return
+    tile.river_bank[tile.water] = 0.0
+    bank_room = _room_in_blocks(
+        _present_in_blocks(tile),
+        [(tile.river_bank, np.maximum(tile.meadow, tile.wetland))],
+    )[0]
+    tile.river_bank = tile.river_bank * bank_room
+    tile.meadow = np.maximum(tile.meadow, tile.river_bank)
+
+
+def _power_corridor_floor(tile: _Tile) -> None:
+    # #636: the floor of a power line's corridor through forest. Tall wild
+    # grass (the meadow surface) instead of forest floor, with heather in
+    # patches where the forest is coniferous; only inside the forest
+    # outlines, so open ground under a line keeps what it had. Optional like
+    # the bank's grass: where a block has no room for the surface the forest
+    # floor stays. Before the roads take their footprint, so a road through
+    # the corridor keeps its own ground.
+    if not tile.has_corridor:
+        return
+    floor = np.clip(tile.forest + tile.pine, 0.0, 1.0)
+    wants = [tile.corridor * ~tile.heather, tile.corridor * tile.heather]
+    room = _room_in_blocks(
+        _present_in_blocks(tile),
+        [(wants[0] * floor, tile.meadow), (wants[1] * floor, tile.heath)],
+    )
+    # A heather patch with no room for heath is tall grass where that
+    # has room. Only the forest floor's own share of a cell is repainted:
+    # a yard, a verge or a clearing that lies inside a forest outline is
+    # not forest floor and stays what it is, and the masks keep their sum.
+    share_meadow = wants[0] * room[0] + wants[1] * ~room[1] * room[0]
+    share_heath = wants[1] * room[1]
+    painted = share_meadow + share_heath
+    # Kept as rasters: their sums are the corridor's figures, and a float
+    # sum is the whole map's, in its order.
+    tile.to_meadow = share_meadow * floor
+    tile.to_heath = share_heath * floor
+    tile.forest *= 1.0 - painted
+    tile.pine *= 1.0 - painted
+    tile.meadow = np.clip(tile.meadow + tile.to_meadow, 0.0, 1.0)
+    tile.heath = np.clip(tile.heath + tile.to_heath, 0.0, 1.0)
+    tile.corridor_kept = (tile.corridor - painted).clip(min=0.0) * floor
+
+
+def _roads_win_their_footprint(tile: _Tile) -> None:
+    # Roads win their own footprint (#271). Land cover is cleared under a road
+    # in proportion to the road's weight there, before the normalisation
+    # below. Without this a gravel road through a forest kept pine floor at
+    # 1.0 on its centreline and normalisation split the pixel 0.44 gravel /
+    # 0.56 pine floor — the road was a minority surface on its own line. Every
+    # land-cover mask competes, not just forest: crop, rock, sand and the water
+    # edge all did the same. Roads still share a pixel with each other at
+    # junctions, proportionally, as before.
+    road_cover = np.maximum(np.maximum(tile.asphalt, tile.gravel), tile.dirt)
+    tile.under_road = 1.0 - road_cover
+    for name in _UNDER_ROAD:
+        cover = getattr(tile, name)
+        cover *= tile.under_road
+
+
+def _lawns_win_the_land_cover(tile: _Tile) -> None:
+    # #428: the lawn wins its ground over the land cover (a forest, a field
+    # or a meadow mapped up to the house) as a road does; the road and the
+    # yards have already taken theirs from it.
+    # Where there is no lawn the factor is 1.0 and ``cover * 1.0`` is
+    # ``cover``: a tile without lawn is left alone, as a map without was.
+    if not tile.lawn.any():
+        return
+    under_lawn = 1.0 - tile.lawn
+    for name in _UNDER_LAWN:
+        cover = getattr(tile, name)
+        cover *= under_lawn
+
+
+def _site_sand_wins(tile: _Tile) -> None:
+    # #565: a bunker, or a beach-volleyball court, is sand over everything but
+    # a road: over the fairway round it as much as over the land cover.
+    if not tile.has_site_sand:
+        return
+    tile.site_sand *= tile.under_road
+    under_sand = 1.0 - tile.site_sand
+    for name in _UNDER_SITE_SAND:
+        cover = getattr(tile, name)
+        cover *= under_sand
+    tile.sand = np.maximum(tile.sand, tile.site_sand)
+
+
+def _normalise_and_leave_the_grass(tile: _Tile) -> None:
+    # Normalise the non-grass masks where they sum to more than 1, and take
+    # the grass as the complement (``normalize_with_grass``).
+    stack, tile.grass = _normalise_part([getattr(tile, name) for name in _SHARING], tile.water)
+    for i, name in enumerate(_SHARING):
+        setattr(tile, name, stack[..., i])
+
+
+def _count_river_paint(tile: _Tile) -> None:
+    # #600: cells where the bed's fringe or the bank's tall grass took at
+    # least half the ground.
+    if tile.has_river_paint:
+        tile.fringe_cells = int(((tile.bed >= 0.5) & ~tile.bed_binary).sum())
+    if tile.has_river_bank:
+        tile.grass_cells = int((tile.river_bank >= 0.5).sum())
+
+
+def share_the_ground(
+    rasters: dict[str, np.ndarray],
+    has_river_paint: bool,
+    spill: "RasterSpill | None" = None,
+) -> tuple[dict[str, np.ndarray], dict[str, int]]:
+    """Step 4 of the surface masks, from the soft-edged masks to the masks
+    that share every land pixel (they sum to 1 with the grass), in one pass
+    over the map.
+
+    ``rasters``, by name: the float masks ``_SHARING``, ``yard_asphalt``,
+    ``yard_dirt``, ``bed``, ``site_gravel``, ``site_sand``, ``river_bank``;
+    the boolean ``water``, ``merge_bed``, ``river_bed``, ``bed_binary``,
+    ``crest``; and, on a map with a power line's corridor through forest,
+    the float ``corridor`` and the boolean ``heather``. They are changed in
+    place (``in_tiles``).
+
+    Returns the rasters after, with ``grass``, ``bed_cells`` and
+    ``wet_bed_cells`` (and ``to_meadow``, ``to_heath``, ``corridor_kept``
+    with a corridor), and the counts ``fringe_cells`` and ``grass_cells``.
+    """
+    # What was asked of a whole raster stays asked of the whole raster.
+    _, found = in_tiles(
+        {name: rasters[name] for name in ("water", "site_gravel", "site_sand", "river_bank")},
+        [_optional_paints],
+        tally=("site_gravel_tiles", "site_sand_tiles", "river_bank_tiles"),
+    )
+    has_corridor = "corridor" in rasters
+    return in_tiles(
+        rasters,
+        [
+            _clear_the_water,
+            _yards_and_beds_join_the_roads,
+            _river_bank_grass,
+            _power_corridor_floor,
+            _roads_win_their_footprint,
+            _lawns_win_the_land_cover,
+            _site_sand_wins,
+            _normalise_and_leave_the_grass,
+            _count_river_paint,
+        ],
+        new=("grass", "bed_cells", "wet_bed_cells") + (
+            ("to_meadow", "to_heath", "corridor_kept") if has_corridor else ()
+        ),
+        tally=("fringe_cells", "grass_cells"),
+        flags={
+            "has_site_gravel": found["site_gravel_tiles"] > 0,
+            "has_site_sand": found["site_sand_tiles"] > 0,
+            "has_river_bank": found["river_bank_tiles"] > 0,
+            "has_crest": bool(rasters["crest"].any()),
+            "has_corridor": has_corridor,
+            "has_river_paint": bool(has_river_paint),
+        },
+        spill=spill,
+        block=BLOCK_FACE_SIZE,
+        # The normalisation's stack, in float64 at worst.
+        bytes_per_pixel=len(_SHARING) * 8,
+    )
+
+
+def _where_the_grass_varies(tile: _Tile) -> None:
+    # The road zone (#453's verge: the road, its bed and ditch and the grass
+    # strip) stays the mown base grass, as a crop field stops short of it (#430).
+    tile.varied = ~tile.kept_short & ~tile.water & ~tile.verge_zone
+    if not tile.grass_variety:
+        tile.varied[:] = False
+    tile.dry[~tile.varied | tile.carved_banks] = 0.0
+    tile.tall_field[tile.water | tile.verge_zone] = 0.0
+    tile.dry_tiles = int(tile.dry.any())
+    tile.tall_field_tiles = int(tile.tall_field.any())
+
+
+def _varieties_take_their_room(tile: _Tile) -> None:
+    # Optional, so they give way: a dry slope or a patch adds its surface only
+    # to a block that holds it already or has room for it. A block already at
+    # five surfaces keeps its road, rock and crop rather than the merge taking
+    # one of them out for a grass. Grass counts as present throughout.
+    present = [getattr(tile, name) for name in _SHARING] + [np.ones_like(tile.grass)]
+    dry_room, field_room, patch_room = _room_in_blocks(present, [
+        (tile.grass * tile.dry, tile.fell),
+        (tile.grass * (1.0 - tile.dry) * tile.tall_field, tile.fell),
+        (tile.grass * (1.0 - tile.dry) * tile.patches, tile.meadow),
+    ])
+    tile.dry *= dry_room
+    tile.tall_field *= field_room
+    # What the patches are cut over again: the blocks with room, and the
+    # open grass the dry slopes leave.
+    tile.patch_room = patch_room
+    tile.open_grass = tile.grass * (1.0 - tile.dry)
+
+
+def _grass_gives_way(tile: _Tile) -> None:
+    # Each is a share of the base grass handed to another grass surface, so
+    # the masks still sum to one: dry hillsides, then ley and meadow parcels,
+    # to the fell surface; then the patches to the meadow surface.
+    take = tile.grass * tile.dry
+    tile.fell = tile.fell + take
+    tile.grass = tile.grass - take
+    tile.dry_slope_px = int((take >= 0.5).sum())
+    take = tile.grass * tile.tall_field
+    tile.fell = tile.fell + take
+    tile.grass = tile.grass - take
+    tile.tall_field_px = int((take >= 0.5).sum())
+    take = tile.grass * tile.patches
+    tile.meadow = tile.meadow + take
+    tile.grass = tile.grass - take
+    tile.patch_px = int((take >= 0.5).sum())
+
+
+def vary_the_grass(
+    rasters: dict[str, np.ndarray],
+    grass_variety: bool,
+    patch_weight,
+    spill: "RasterSpill | None" = None,
+) -> tuple[dict[str, np.ndarray], dict[str, int]]:
+    """#449: the open grass varied by place, in three passes over the map
+    round the two cuts of the tall-grass patches.
+
+    ``rasters``, by name: the float masks ``_SHARING`` and ``grass`` as
+    ``share_the_ground`` left them, the weights ``dry`` (the dry hillsides)
+    and ``tall_field`` (ley and meadow parcels), and the boolean
+    ``kept_short``, ``water``, ``verge_zone`` and ``carved_banks``.
+    ``patch_weight(open_grass, eligible, room=None)`` is
+    ``grass_variety.grass_patch_weight`` on this map: it cuts its noise
+    over the whole map, so it is called between the passes.
+
+    Returns the rasters after (``fell``, ``meadow`` and ``grass`` changed in
+    place) and the pixels each variety took at least half of.
+    """
+    park = spill if spill is not None else (lambda array: array)
+    names = ("kept_short", "water", "verge_zone", "carved_banks", "dry", "tall_field")
+    zoned, found = in_tiles(
+        {name: rasters[name] for name in names},
+        [_where_the_grass_varies],
+        new=("varied",),
+        tally=("dry_tiles", "tall_field_tiles"),
+        flags={"grass_variety": bool(grass_variety)},
+    )
+    varied = zoned["varied"]
+    patches = park(patch_weight(rasters["grass"], varied))
+    if found["dry_tiles"] or patches.any() or found["tall_field_tiles"]:
+        names = _SHARING + ("grass", "dry", "tall_field")
+        roomed, _ = in_tiles(
+            {**{name: rasters[name] for name in names}, "patches": patches},
+            [_varieties_take_their_room],
+            new=("patch_room", "open_grass"),
+            spill=spill,
+            block=BLOCK_FACE_SIZE,
+        )
+        # Cut again over the blocks with room, so the patches still take
+        # their share of the open grass as a whole.
+        patches = park(patch_weight(roomed["open_grass"], varied, room=roomed["patch_room"]))
+        del roomed
+    names = ("fell", "meadow", "grass", "dry", "tall_field")
+    taken, counts = in_tiles(
+        {**{name: rasters[name] for name in names}, "patches": patches},
+        [_grass_gives_way],
+        tally=("dry_slope_px", "tall_field_px", "patch_px"),
+        spill=spill,
+    )
+    after = dict(rasters)
+    after.update({name: taken[name] for name in ("fell", "meadow", "grass")})
+    return after, counts
+
+
+# The masks the preview is drawn from.
+PREVIEW_MASKS = (
+    "grass", "forest_floor", "pine_floor", "meadow", "wetland", "fell", "heath",
+    "rock", "dirt", "gravel", "asphalt", "water_edge", "sand",
+)
+
+
+def _preview_part(masks: dict[str, np.ndarray], water: np.ndarray) -> np.ndarray:
+    """The preview's colours for a piece of the map: every pixel is its own."""
+    preview = np.zeros(water.shape + (3,), dtype=np.uint8)
+    # Green channel = grass + forest blend
+    preview[:, :, 1] = np.clip(
+        masks["grass"].astype(np.int16)
+        + masks["forest_floor"].astype(np.int16) * 0.3
+        + masks["pine_floor"].astype(np.int16) * 0.2
+        + masks["meadow"].astype(np.int16) * 0.8
+        + masks["wetland"].astype(np.int16) * 0.5
+        + masks["fell"].astype(np.int16) * 0.6
+        + masks["heath"].astype(np.int16) * 0.3,
+        0, 255,
+    ).astype(np.uint8)
+    # Red channel = rock + dirt + gravel blend
+    preview[:, :, 0] = np.clip(
+        masks["rock"].astype(np.int16) * 0.5
+        + masks["heath"].astype(np.int16) * 0.5
+        + masks["dirt"].astype(np.int16) * 0.4
+        + masks["gravel"].astype(np.int16) * 0.3,
+        0, 255,
+    ).astype(np.uint8)
+    # Blue channel = asphalt + water_edge blend
+    preview[:, :, 2] = np.clip(
+        masks["asphalt"].astype(np.int16)
+        + masks["water_edge"].astype(np.int16) * 0.5
+        + masks["wetland"].astype(np.int16) * 0.4
+        + masks["heath"].astype(np.int16) * 0.4,
+        0, 255,
+    ).astype(np.uint8)
+    # Sand/seabed overlay (warm yellow-brown)
+    sand_mask = masks["sand"] > 30
+    preview[sand_mask] = np.clip(
+        preview[sand_mask].astype(np.int16) * 0.3
+        + np.array([180, 160, 80], dtype=np.int16) * 0.7,
+        0, 255,
+    ).astype(np.uint8)
+    # Deep water overlay
+    preview[water] = [30, 30, 200]
+    return preview
+
+
+def surface_preview(mask_arrays: dict[str, np.ndarray], water: np.ndarray) -> np.ndarray:
+    """The combined preview picture (H, W, 3), a strip of rows at a time: the
+    blends are float64 sums of seven masks, a few whole maps each when they
+    were taken over the map at once."""
+    h, w = water.shape
+    preview = np.empty((h, w, 3), dtype=np.uint8)
+
+    def strip(r0, r1):
+        preview[r0:r1] = _preview_part(
+            {name: mask_arrays[name][r0:r1] for name in PREVIEW_MASKS}, water[r0:r1],
+        )
+
+    # Float64 blends and their int16 terms, a handful alive at once.
+    for_row_strips(h, strip_rows(w, 64), strip)
+    return preview
 
 
 # ---------------------------------------------------------------------------
@@ -2162,9 +2922,6 @@ def _generate_surface_masks(
 
     logger.info("Computing soft-edge masks (parallel)...")
 
-    # Precompute treeline mask (needed by rock and forest)
-    treeline_mask = spill(np.clip((elevation - treeline) / 200.0, 0.0, 1.0))
-
     # #391: land cover painted from its polygons. Computed before the rock
     # below: where a polygon says what is above the treeline (a fell, a
     # heath), the treeline rule does not turn it to rock. Steep slopes are
@@ -2179,11 +2936,18 @@ def _generate_surface_masks(
         ))
     meadow_float = spill(soft_edge_mask(meadow_binary, transition_px=cover_transition_px))
     wetland_float = spill(soft_edge_mask(wetland_binary, transition_px=cover_transition_px))
-    # A bog mapped inside a heath, a fell or a meadow is the more specific
-    # polygon (on a Danish heath map wetland came out 39% against heath 58%).
-    for cover in (heath_float, fell_float, meadow_float):
-        cover *= 1.0 - wetland_float
-    cover_claim = spill(np.maximum.reduce([heath_float, fell_float, meadow_float, wetland_float]))
+    # One pass over the map: the treeline's share (needed by rock and
+    # forest), and the land cover gives way to a bog mapped inside it.
+    treeline_mask = in_tiles(
+        {
+            "elevation": elevation, "heath": heath_float, "fell": fell_float,
+            "meadow": meadow_float, "wetland": wetland_float,
+        },
+        [_above_the_treeline, _covers_yield_to_the_wetland],
+        new=("treeline",),
+        flags={"treeline_m": treeline},
+        spill=spill,
+    )[0]["treeline"]
     # Mapped bare rock, scree or a quarry. A shore that is mapped as rock is a
     # rocky shore: the sand and water-edge rings yield to it (on Lofoten the
     # sea ring painted the skerries 41% sand).
@@ -2213,9 +2977,15 @@ def _generate_surface_masks(
         carved_banks = carved_banks | ndimage.binary_dilation(dam_faces, iterations=1)
 
     def _compute_rock():
-        rock = slope_ramp_mask(slope, start_deg=25.0, full_deg=40.0)
-        rock[carved_banks] = 0.0
-        rock = np.maximum(rock, treeline_mask * (1.0 - cover_claim))
+        rock = in_tiles(
+            {
+                "slope": slope, "carved_banks": carved_banks, "treeline": treeline_mask,
+                "heath": heath_float, "fell": fell_float, "meadow": meadow_float,
+                "wetland": wetland_float,
+            },
+            [_rock_before_the_blur],
+            new=("rock",),
+        )[0]["rock"]
         rock = ndimage.gaussian_filter(rock, sigma=sigma)
         # Bare rock, scree and quarries (#391), at full weight.
         return np.maximum(rock, rock_cover_float)
@@ -2223,15 +2993,19 @@ def _generate_surface_masks(
     def _compute_forest_floor():
         """Deciduous forest floor."""
         forest = soft_edge_mask(deciduous_binary, transition_px=forest_transition_px)
-        forest *= (1.0 - treeline_mask)
-        forest *= verge_keep
+        in_tiles(
+            {"floor": forest, "treeline": treeline_mask, "verge_keep": verge_keep},
+            [_floor_below_the_treeline],
+        )
         return forest
 
     def _compute_pine_floor():
         """Coniferous (needleleaved) forest floor."""
         pine = soft_edge_mask(coniferous_binary, transition_px=forest_transition_px)
-        pine *= (1.0 - treeline_mask)
-        pine *= verge_keep
+        in_tiles(
+            {"floor": pine, "treeline": treeline_mask, "verge_keep": verge_keep},
+            [_floor_below_the_treeline],
+        )
         return pine
 
     def _compute_asphalt():
@@ -2287,14 +3061,12 @@ def _generate_surface_masks(
             water_dilated = ndimage.binary_dilation(water_binary, iterations=sand_transition_px)
             shore_zone = water_dilated & ~water_binary
             sand = soft_edge_mask(shore_zone, transition_px=sand_transition_px)
-        if sea_distance is not None:
-            # #391: the sea's shore, full sand to SEA_SAND_WIDTH_M and fading
-            # over SEA_SAND_FADE_M beyond.
-            sea_sand = np.clip(
-                (sea_sand_px + sea_fade_px - sea_distance) / sea_fade_px, 0.0, 1.0,
-            )
-            sand = np.maximum(sand, sea_sand)
-        sand *= not_rock_cover
+        # The sea's shore joins the lakes', and mapped rock takes both.
+        sand = in_tiles(
+            {"ring": sand, "not_rock_cover": not_rock_cover, **by_the_sea},
+            [_sand_by_the_sea],
+            flags=sea_rings,
+        )[0]["ring"]
         if sand_cover_binary.any():
             # Beaches and sand mapped as areas (#391).
             sand = np.maximum(
@@ -2310,32 +3082,44 @@ def _generate_surface_masks(
             inner_dilated = ndimage.binary_dilation(water_binary, iterations=sand_transition_px)
             edge_only = outer_dilated & ~inner_dilated
             edge = soft_edge_mask(edge_only, transition_px=sand_transition_px) * 0.7
-        if sea_distance is not None:
-            # #391: the ring beyond the sea's sand, at most 0.7 like a lake's.
-            centre = sea_sand_px + sea_fade_px
-            sea_edge = 0.7 * np.clip(
-                1.0 - np.abs(sea_distance - centre) / sea_fade_px, 0.0, 1.0,
-            )
-            edge = np.maximum(edge, sea_edge)
-        return edge * not_rock_cover
+        return in_tiles(
+            {"ring": edge, "not_rock_cover": not_rock_cover, **by_the_sea},
+            [_water_edge_by_the_sea],
+            flags=sea_rings,
+        )[0]["ring"]
 
     # #391: distance from the sea, in pixels; one transform feeds both rings.
     # A map with no sea skips it.
     sea_distance = spill(_distance_to(sea_binary))
+    by_the_sea = {} if sea_distance is None else {"sea_distance": sea_distance}
+    sea_rings = {
+        "has_sea": sea_distance is not None,
+        "sea_sand_px": sea_sand_px, "sea_fade_px": sea_fade_px,
+    }
 
     # Run all 9 mask computations in parallel threads
+    # The pool's width is the CPU budget, and each task's distance transform
+    # gets its share of it: three tasks of eight threads each ran on four CPUs.
     workers = SOFT_EDGE_WORKERS_SPILLING if spill.enabled else SOFT_EDGE_WORKERS
+    workers = max(1, min(workers, cpu_budget()))
+
+    def _in_share(compute):
+        def task():
+            with share_of_cpus(workers):
+                return spill(compute())
+        return task
+
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        future_rock = pool.submit(lambda f=_compute_rock: spill(f()))
-        future_forest = pool.submit(lambda f=_compute_forest_floor: spill(f()))
-        future_pine = pool.submit(lambda f=_compute_pine_floor: spill(f()))
-        future_asphalt = pool.submit(lambda f=_compute_asphalt: spill(f()))
-        future_gravel = pool.submit(lambda f=_compute_gravel: spill(f()))
-        future_crop = pool.submit(lambda f=_compute_crop: spill(f()))
-        future_row_crop = pool.submit(lambda f=_compute_row_crop: spill(f()))
-        future_dirt = pool.submit(lambda f=_compute_dirt: spill(f()))
-        future_sand = pool.submit(lambda f=_compute_sand: spill(f()))
-        future_water_edge = pool.submit(lambda f=_compute_water_edge: spill(f()))
+        future_rock = pool.submit(_in_share(_compute_rock))
+        future_forest = pool.submit(_in_share(_compute_forest_floor))
+        future_pine = pool.submit(_in_share(_compute_pine_floor))
+        future_asphalt = pool.submit(_in_share(_compute_asphalt))
+        future_gravel = pool.submit(_in_share(_compute_gravel))
+        future_crop = pool.submit(_in_share(_compute_crop))
+        future_row_crop = pool.submit(_in_share(_compute_row_crop))
+        future_dirt = pool.submit(_in_share(_compute_dirt))
+        future_sand = pool.submit(_in_share(_compute_sand))
+        future_water_edge = pool.submit(_in_share(_compute_water_edge))
 
         rock_float = future_rock.result()
         forest_float = future_forest.result()
@@ -2357,81 +3141,17 @@ def _generate_surface_masks(
 
     logger.info("Normalizing surface masks...")
 
-    # Zero all surface masks on water pixels, then paint the bed below.
-    # #391: the sea too. It was painted before (grass, or rock on the
-    # carved shelf's slope) because only lake polygons were "water" here.
-    # #695/#688: the water does not hide what grows under it. Left at 0, a
-    # pixel took the import's default layer, the map's most common surface:
-    # Crop_Field_01 on a farmland map, so wheat stood in the lakes. The bed
-    # under standing water, river areas and the sea is the clutter-free
-    # gravel of the stream beds (Pebbles_01, #569), and vanilla's own river
-    # beds are stony (config.river_banks).
+    # The water nothing but its bed is painted on (``_clear_the_water``):
+    # the lakes and river areas, and since #391 the sea.
     water_mask_bool = water_binary.astype(bool) | sea_binary
     # #605: a dam crossing a water polygon is land: its embankment is
     # painted, its top gravel.
     if dam_faces.any():
         water_mask_bool &= ~dam_faces
 
-    for cover in (
-        rock_float, forest_float, pine_float, asphalt_float, gravel_float,
-        crop_float, dirt_float, sand_float, water_edge_float,
-        heath_float, fell_float, meadow_float, wetland_float, row_crop_float,
-        lawn_float, yard_asphalt_float, yard_dirt_float, bed_float,
-        site_gravel_float, site_sand_float,
-    ):
-        cover[water_mask_bool] = 0
-    bed_float[water_mask_bool] = 1.0
-
-    # #428: a yard is the building's, but a road keeps its own surface
-    # through it: an asphalt yard does not repaint a gravel or a dirt road,
-    # nor a dirt yard an asphalt or gravel one. What is left of the yard is
-    # added to the road surface of its kind, so it wins its ground over the
-    # land cover below just as a road does (#271), and over a lawn.
-    yard_asphalt_float *= 1.0 - np.maximum(gravel_float, dirt_float)
-    yard_dirt_float *= 1.0 - np.maximum(asphalt_float, gravel_float)
-    asphalt_float = spill(np.maximum(asphalt_float, yard_asphalt_float))
-    dirt_float = spill(np.maximum(dirt_float, yard_dirt_float))
-    # #549: the gravel bed joins the gravel the same way. An asphalt or dirt
-    # road, or a neighbour's paved or dirt yard, keeps its own ground through
-    # it; over everything else (the lawn, the land cover) it wins as a road
-    # does, below.
-    bed_float *= 1.0 - np.maximum(asphalt_float, dirt_float)
-    gravel_float = spill(np.maximum(gravel_float, bed_float))
-    # For the block merge: a building's bed (ROAD_SURFACES), and the wet bed
-    # under water and in the channel, whose gravel stays (#688).
-    bed_cells = (bed_float > 0.0) & merge_bed_binary & ~water_mask_bool
-    wet_bed_cells = river_bed_binary | water_mask_bool
-    # #565: a gravel car park or court the same way, but it is not a bed.
-    if site_gravel_float.any():
-        site_gravel_float *= 1.0 - np.maximum(asphalt_float, dirt_float)
-        gravel_float = spill(np.maximum(gravel_float, site_gravel_float))
-    # #605: the dam's top, gravel over the land cover as a road is.
-    if crest_faces.any():
-        gravel_float = spill(np.maximum(gravel_float, crest_faces.astype(np.float32)))
-
-    # #600: the tall wild grass along a river's bank (Grass_03, the meadow
-    # surface), sharing the ground with the land cover there. Optional, like
-    # the #449 grass: only in a block that holds the surface already or has
-    # room for one more. Added before the roads take their footprint, so a
-    # road, a yard or a lawn keeps its own ground.
-    if river_bank_float.any():
-        river_bank_float[water_mask_bool] = 0.0
-        bank_room = _room_in_blocks([
-            rock_float, forest_float, pine_float, asphalt_float, gravel_float, crop_float,
-            dirt_float, sand_float, water_edge_float, heath_float, fell_float, meadow_float,
-            wetland_float, row_crop_float, lawn_float, np.ones((h, w), dtype=np.float32),
-        ], [(river_bank_float, np.maximum(meadow_float, wetland_float))])[0]
-        river_bank_float = river_bank_float * bank_room
-        meadow_float = spill(np.maximum(meadow_float, river_bank_float))
-        del bank_room
-
-    # #636: the floor of a power line's corridor through forest. Tall wild
-    # grass (the meadow surface) instead of forest floor, with heather in
-    # patches where the forest is coniferous; only inside the forest
-    # outlines, so open ground under a line keeps what it had. Optional like
-    # the bank's grass: where a block has no room for the surface the forest
-    # floor stays. Before the roads take their footprint, so a road through
-    # the corridor keeps its own ground.
+    # #636: the floor of a power line's corridor through forest
+    # (``_power_corridor_floor``): its soft-edged outline, and where its
+    # heather grows.
     power_corridor_stats = {"corridor_m2": 0.0, "meadow_m2": 0.0, "heath_m2": 0.0,
                             "kept_forest_floor_m2": 0.0}
     corridor_binary = np.zeros((h, w), dtype=bool)
@@ -2440,109 +3160,58 @@ def _generate_surface_masks(
             _rasterize_polygons(osm_data.get("power_corridors"), bounds, w, h)
             & forest_binary.astype(bool) & ~water_mask_bool
         )
+    ground = {
+        "rock": rock_float, "forest": forest_float, "pine": pine_float,
+        "asphalt": asphalt_float, "gravel": gravel_float, "crop": crop_float,
+        "dirt": dirt_float, "sand": sand_float, "water_edge": water_edge_float,
+        "heath": heath_float, "fell": fell_float, "meadow": meadow_float,
+        "wetland": wetland_float, "row_crop": row_crop_float, "lawn": lawn_float,
+        "yard_asphalt": yard_asphalt_float, "yard_dirt": yard_dirt_float,
+        "bed": bed_float, "site_gravel": site_gravel_float, "site_sand": site_sand_float,
+        "river_bank": river_bank_float,
+        "water": water_mask_bool, "merge_bed": merge_bed_binary,
+        "river_bed": river_bed_binary, "bed_binary": bed_binary, "crest": crest_faces,
+    }
     if corridor_binary.any():
-        corridor_float = spill(soft_edge_mask(
+        ground["corridor"] = spill(soft_edge_mask(
             corridor_binary,
             transition_px=max(1, int(round(CORRIDOR_SURFACE_EDGE_M / cell_size_m))),
         ))
-        heather = corridor_heath_patches(corridor_binary & coniferous_binary.astype(bool), cell_size_m)
-        floor = spill(np.clip(forest_float + pine_float, 0.0, 1.0))
-        wants = [spill(corridor_float * ~heather), spill(corridor_float * heather)]
-        room = _room_in_blocks([
-            rock_float, forest_float, pine_float, asphalt_float, gravel_float, crop_float,
-            dirt_float, sand_float, water_edge_float, heath_float, fell_float, meadow_float,
-            wetland_float, row_crop_float, lawn_float, np.ones((h, w), dtype=np.float32),
-        ], [(wants[0] * floor, meadow_float), (wants[1] * floor, heath_float)])
-        # A heather patch with no room for heath is tall grass where that
-        # has room. Only the forest floor's own share of a cell is repainted:
-        # a yard, a verge or a clearing that lies inside a forest outline is
-        # not forest floor and stays what it is, and the masks keep their sum.
-        share_meadow = spill(wants[0] * room[0] + wants[1] * ~room[1] * room[0])
-        share_heath = spill(wants[1] * room[1])
-        painted = spill(share_meadow + share_heath)
-        to_meadow = spill(share_meadow * floor)
-        to_heath = spill(share_heath * floor)
-        forest_float *= 1.0 - painted
-        pine_float *= 1.0 - painted
-        meadow_float = spill(np.clip(meadow_float + to_meadow, 0.0, 1.0))
-        heath_float = spill(np.clip(heath_float + to_heath, 0.0, 1.0))
+        ground["heather"] = corridor_heath_patches(
+            corridor_binary & coniferous_binary.astype(bool), cell_size_m,
+        )
+
+    # The rules of step 4, one pass over the map (``share_the_ground``): the
+    # water is cleared, the yards and beds join the roads, the river banks
+    # and the power corridors get their grass, the roads, the lawns and the
+    # bunkers win their ground, and the masks are normalised, the grass the
+    # complement.
+    ground, ground_counts = share_the_ground(ground, has_river_paint, spill)
+    (
+        rock_float, forest_float, pine_float, asphalt_float,
+        gravel_float, crop_float, dirt_float, sand_float, water_edge_float,
+        heath_float, fell_float, meadow_float, wetland_float, row_crop_float,
+        lawn_float,
+    ) = (ground[name] for name in _SHARING)
+    grass_float = ground["grass"]
+    # For the block merge: a building's bed (ROAD_SURFACES), and the wet bed
+    # under water and in the channel, whose gravel stays (#688).
+    bed_cells, wet_bed_cells = ground["bed_cells"], ground["wet_bed_cells"]
+    if "corridor" in ground:
         cell_m2 = cell_size_m * cell_size_m
         power_corridor_stats = {
             "corridor_m2": round(float(corridor_binary.sum()) * cell_m2, 1),
-            "meadow_m2": round(float(to_meadow.sum()) * cell_m2, 1),
-            "heath_m2": round(float(to_heath.sum()) * cell_m2, 1),
-            "kept_forest_floor_m2": round(
-                float(((corridor_float - painted).clip(min=0.0) * floor).sum()) * cell_m2, 1),
+            "meadow_m2": round(float(ground["to_meadow"].sum()) * cell_m2, 1),
+            "heath_m2": round(float(ground["to_heath"].sum()) * cell_m2, 1),
+            "kept_forest_floor_m2": round(float(ground["corridor_kept"].sum()) * cell_m2, 1),
         }
         logger.info(
             f"Power-line corridors: {power_corridor_stats['corridor_m2'] / 1e4:.1f} ha through "
             f"forest, {power_corridor_stats['meadow_m2'] / 1e4:.1f} ha tall grass and "
             f"{power_corridor_stats['heath_m2'] / 1e4:.1f} ha heather"
         )
-        # #687: ten whole-map rasters that nothing below reads.
-        del (corridor_float, heather, floor, wants, room, share_meadow, share_heath,
-             painted, to_meadow, to_heath)
-
-    # Roads win their own footprint (#271). Land cover is cleared under a road
-    # in proportion to the road's weight there, before the normalisation
-    # below. Without this a gravel road through a forest kept pine floor at
-    # 1.0 on its centreline and normalisation split the pixel 0.44 gravel /
-    # 0.56 pine floor — the road was a minority surface on its own line. Every
-    # land-cover mask competes, not just forest: crop, rock, sand and the water
-    # edge all did the same. Roads still share a pixel with each other at
-    # junctions, proportionally, as before.
-    road_cover = np.maximum(np.maximum(asphalt_float, gravel_float), dirt_float)
-    under_road = spill(1.0 - road_cover)
-    road_cover = None
-    for cover in (
-        rock_float, forest_float, pine_float, crop_float, sand_float, water_edge_float,
-        heath_float, fell_float, meadow_float, wetland_float, row_crop_float,
-        lawn_float,
-    ):
-        cover *= under_road
-
-    # #428: the lawn wins its ground over the land cover (a forest, a field
-    # or a meadow mapped up to the house) as a road does; the road and the
-    # yards have already taken theirs from it.
-    if lawn_float.any():
-        under_lawn = 1.0 - lawn_float
-        for cover in (
-            rock_float, forest_float, pine_float, crop_float, sand_float, water_edge_float,
-            heath_float, fell_float, meadow_float, wetland_float, row_crop_float,
-        ):
-            cover *= under_lawn
-        del under_lawn
-
-    # #565: a bunker, or a beach-volleyball court, is sand over everything but
-    # a road: over the fairway round it as much as over the land cover.
-    if site_sand_float.any():
-        site_sand_float *= under_road
-        under_sand = 1.0 - site_sand_float
-        for cover in (
-            rock_float, forest_float, pine_float, crop_float, water_edge_float,
-            heath_float, fell_float, meadow_float, wetland_float, row_crop_float,
-            lawn_float,
-        ):
-            cover *= under_sand
-        del under_sand
-        sand_float = spill(np.maximum(sand_float, site_sand_float))
-
-    # Normalise the non-grass masks where they sum to more than 1, and take
-    # the grass as the complement. In row strips, written back into the masks
-    # themselves (#687): the whole-map stack this used to build was a second
-    # copy of all fifteen masks, and its scale and total two more rasters.
-    (
-        rock_float, forest_float, pine_float, asphalt_float,
-        gravel_float, crop_float, dirt_float, sand_float, water_edge_float,
-        heath_float, fell_float, meadow_float, wetland_float, row_crop_float,
-        lawn_float,
-    ), grass_float = normalize_with_grass([
-        rock_float, forest_float, pine_float, asphalt_float,
-        gravel_float, crop_float, dirt_float, sand_float, water_edge_float,
-        heath_float, fell_float, meadow_float, wetland_float, row_crop_float,
-        lawn_float,
-    ], water_mask_bool)
-    grass_float = spill(grass_float)
+    # #687: the corridor's rasters, which nothing below reads.
+    del ground
 
     # #449: the open grass varied by place (services.grass_variety). Each is a
     # share of the base grass handed to another grass surface, so the masks
@@ -2551,7 +3220,6 @@ def _generate_surface_masks(
     # the fell surface too (#543: MountainGrass_01, the tallest base-game
     # grass; it was the meadow surface, Grass_03). None reaches the grass that
     # is grass on purpose (built-up land, parks, pasture...) nor an airfield.
-    variety = {"dry_slope_px": 0, "tall_field_px": 0, "patch_px": 0}
     kept_short = _rasterize_polygons(
         land_use, bounds, w, h, filter_tags={"type": sorted(GRASS_VARIETY_EXCLUDED)},
     ) | _rasterize_polygons(
@@ -2560,50 +3228,32 @@ def _generate_surface_masks(
     ) | _rasterize_polygons(
         osm_data.get("aeroways"), bounds, w, h, filter_tags={"aeroway": ["aerodrome"]},
     )
-    # The road zone (#453's verge: the road, its bed and ditch and the grass
-    # strip) stays the mown base grass, as a crop field stops short of it (#430).
-    varied = ~kept_short & ~water_mask_bool & ~verge_zone
-    if not grass_variety:
-        varied[:] = False
     dry = spill(dry_slope_weight(elevation, cell_size_m))
-    dry[~varied | carved_banks] = 0.0
     tall_field = spill(soft_edge_mask(tall_field_binary, transition_px=cover_transition_px))
-    tall_field[water_mask_bool | verge_zone] = 0.0
-    patches = spill(grass_patch_weight(grass_float, varied, bounds, cell_size_m))
-    # Optional, so they give way: a dry slope or a patch adds its surface only
-    # to a block that holds it already or has room for it. A block already at
-    # five surfaces keeps its road, rock and crop rather than the merge taking
-    # one of them out for a grass. Grass counts as present throughout.
-    present = [
-        rock_float, forest_float, pine_float, asphalt_float, gravel_float, crop_float,
-        dirt_float, sand_float, water_edge_float, heath_float, fell_float, meadow_float,
-        wetland_float, row_crop_float, lawn_float, np.ones_like(grass_float),
-    ]
-    if dry.any() or patches.any() or tall_field.any():
-        dry_room, field_room, patch_room = _room_in_blocks(present, [
-            (grass_float * dry, fell_float),
-            (grass_float * (1.0 - dry) * tall_field, fell_float),
-            (grass_float * (1.0 - dry) * patches, meadow_float),
-        ])
-        dry *= dry_room
-        tall_field *= field_room
-        # Cut again over the blocks with room, so the patches still take
-        # their share of the open grass as a whole.
-        patches = spill(grass_patch_weight(
-            grass_float * (1.0 - dry), varied, bounds, cell_size_m, room=patch_room,
-        ))
-    take = grass_float * dry
-    fell_float = spill(fell_float + take)
-    grass_float = spill(grass_float - take)
-    variety["dry_slope_px"] = int((take >= 0.5).sum())
-    take = grass_float * tall_field
-    fell_float = spill(fell_float + take)
-    grass_float = spill(grass_float - take)
-    variety["tall_field_px"] = int((take >= 0.5).sum())
-    take = grass_float * patches
-    meadow_float = spill(meadow_float + take)
-    grass_float = spill(grass_float - take)
-    variety["patch_px"] = int((take >= 0.5).sum())
+    # The varieties are optional, so they give way: each adds its surface
+    # only to a block that holds it already or has room for it, and the
+    # patches are cut again over the blocks with room (``vary_the_grass``).
+    varied_ground, variety = vary_the_grass(
+        {
+            "rock": rock_float, "forest": forest_float, "pine": pine_float,
+            "asphalt": asphalt_float, "gravel": gravel_float, "crop": crop_float,
+            "dirt": dirt_float, "sand": sand_float, "water_edge": water_edge_float,
+            "heath": heath_float, "fell": fell_float, "meadow": meadow_float,
+            "wetland": wetland_float, "row_crop": row_crop_float, "lawn": lawn_float,
+            "grass": grass_float, "dry": dry, "tall_field": tall_field,
+            "kept_short": kept_short, "water": water_mask_bool,
+            "verge_zone": verge_zone, "carved_banks": carved_banks,
+        },
+        grass_variety,
+        lambda open_grass, eligible, room=None: grass_patch_weight(
+            open_grass, eligible, bounds, cell_size_m, room=room,
+        ),
+        spill,
+    )
+    fell_float, meadow_float, grass_float = (
+        varied_ground["fell"], varied_ground["meadow"], varied_ground["grass"],
+    )
+    del varied_ground
     logger.info(
         f"Grass variety: {variety['dry_slope_px']} px dry hillside, "
         f"{variety['patch_px']} px tall-grass patches"
@@ -2665,19 +3315,19 @@ def _generate_surface_masks(
     # colour map, which on a 10 km map otherwise ran over ~11 GB of floats
     # still held here. The river-bank figures are the last to read them.
     river_bank_stats = {
-        "fringe_cells": int(((bed_float >= 0.5) & ~bed_binary).sum()) if has_river_paint else 0,
-        "grass_cells": int((river_bank_float >= 0.5).sum()),
+        "fringe_cells": ground_counts["fringe_cells"],
+        "grass_cells": ground_counts["grass_cells"],
     }
     del (
-        rounded, mask_floats, present, take, dry, tall_field, patches,
+        rounded, mask_floats, dry, tall_field,
         grass_float, rock_float, forest_float, pine_float, asphalt_float, gravel_float,
         crop_float, row_crop_float, dirt_float, sand_float, water_edge_float,
         wetland_float, heath_float, fell_float, meadow_float, lawn_float,
         yard_asphalt_float, yard_dirt_float, bed_float, site_gravel_float,
         site_sand_float, river_bank_float, river_paint, asphalt_cover, median_cover,
-        gravel_cover, dirt_cover, road_cover, under_road, treeline_mask, slope,
-        cover_claim, rock_cover_float, not_rock_cover, sea_distance, verge_keep,
-        elevation, cover,
+        gravel_cover, dirt_cover, treeline_mask, slope,
+        rock_cover_float, not_rock_cover, sea_distance, verge_keep,
+        elevation,
     )
 
     # =========================================================================
@@ -2694,7 +3344,7 @@ def _generate_surface_masks(
     # the surface every merge falls back to.
     land_px = ~water_mask_bool
     coverage_quick = {
-        name: int(((mask > 128) & land_px).sum())
+        name: _count_pixels(lambda m, on: (m > 128) & on, mask, land_px)
         for name, mask in mask_arrays.items()
     }
     default_surface = max(coverage_quick, key=coverage_quick.get)
@@ -2762,12 +3412,22 @@ def _generate_surface_masks(
     # =========================================================================
     masks = {}
     skipped_surfaces = []
+    # The files are written side by side once the loop below has decided
+    # which: Pillow's encoder works outside the GIL, and one PNG after
+    # another was 14 s of a 16 km map on one core. What the loop has to say
+    # about each mask is logged after they are written, in the same order.
+    to_write: list[tuple[Path, np.ndarray]] = []
+    mask_notes: list[str] = []
 
     def _save_mask(name: str, data: np.ndarray):
         path = output_dir / f"surface_{name}.png"
+        to_write.append((path, data))
+        masks[name] = str(path)
+
+    def _write_png(item):
+        path, data = item
         img = Image.fromarray(data)  # uint8 -> "L", no `mode=` (Pillow 13)
         img.save(str(path))
-        masks[name] = str(path)
 
     # A mask is "meaningful" only if it has more than a trivial amount of
     # actual coverage. Anti-aliased polygon edges produce a few thousand
@@ -2798,20 +3458,20 @@ def _generate_surface_masks(
         # Grass is always saved (it's the complement/default surface).
         if name == "grass":
             _save_mask(name, array)
-            logger.info(
+            mask_notes.append(
                 f"Wrote surface_{name}.png — {array.shape[1]}x{array.shape[0]} px, "
                 f"{float((array >= meaningful_intensity_threshold).mean()) * 100:.1f}% "
                 f"coverage (always written as the base surface)"
             )
             continue
-        meaningful_pixels = int((array >= meaningful_intensity_threshold).sum())
-        strong_pixels = int((array > STRONG_SURFACE_INTENSITY).sum())
+        meaningful_pixels = _count_pixels(lambda m: m >= meaningful_intensity_threshold, array)
+        strong_pixels = _count_pixels(lambda m: m > STRONG_SURFACE_INTENSITY, array)
         covers_enough_area = meaningful_pixels >= min_meaningful_pixels
         strongly_painted = strong_pixels >= MIN_STRONG_SURFACE_PIXELS
         if covers_enough_area or strongly_painted:
             _save_mask(name, array)
             why = "area" if covers_enough_area else "strongly painted (linear)"
-            logger.info(
+            mask_notes.append(
                 f"Wrote surface_{name}.png — {array.shape[1]}x{array.shape[0]} px, "
                 f"{meaningful_pixels} painted px "
                 f"({meaningful_pixels / total_pixels * 100:.1f}% coverage), "
@@ -2819,12 +3479,17 @@ def _generate_surface_masks(
             )
         else:
             skipped_surfaces.append(name)
-            logger.info(
+            mask_notes.append(
                 f"Skipping surface_{name}.png — only {meaningful_pixels} "
                 f"meaningful pixels (<{min_meaningful_pixels} threshold) and "
                 f"{strong_pixels} px above {STRONG_SURFACE_INTENSITY} "
                 f"(<{MIN_STRONG_SURFACE_PIXELS})"
             )
+
+    Image.preinit()   # the PNG plugin, loaded before the threads ask for it
+    _side_by_side(_write_png, to_write)
+    for note in mask_notes:
+        logger.info(note)
 
     if skipped_surfaces:
         logger.info(f"Omitted {len(skipped_surfaces)} empty surface masks: {', '.join(skipped_surfaces)}")
@@ -2925,43 +3590,7 @@ def _generate_surface_masks(
     # Step 9: Generate combined preview
     # =========================================================================
     try:
-        preview = np.zeros((h, w, 3), dtype=np.uint8)
-        # Green channel = grass + forest blend
-        preview[:, :, 1] = np.clip(
-            mask_arrays["grass"].astype(np.int16)
-            + mask_arrays["forest_floor"].astype(np.int16) * 0.3
-            + mask_arrays["pine_floor"].astype(np.int16) * 0.2
-            + mask_arrays["meadow"].astype(np.int16) * 0.8
-            + mask_arrays["wetland"].astype(np.int16) * 0.5
-            + mask_arrays["fell"].astype(np.int16) * 0.6
-            + mask_arrays["heath"].astype(np.int16) * 0.3,
-            0, 255,
-        ).astype(np.uint8)
-        # Red channel = rock + dirt + gravel blend
-        preview[:, :, 0] = np.clip(
-            mask_arrays["rock"].astype(np.int16) * 0.5
-            + mask_arrays["heath"].astype(np.int16) * 0.5
-            + mask_arrays["dirt"].astype(np.int16) * 0.4
-            + mask_arrays["gravel"].astype(np.int16) * 0.3,
-            0, 255,
-        ).astype(np.uint8)
-        # Blue channel = asphalt + water_edge blend
-        preview[:, :, 2] = np.clip(
-            mask_arrays["asphalt"].astype(np.int16)
-            + mask_arrays["water_edge"].astype(np.int16) * 0.5
-            + mask_arrays["wetland"].astype(np.int16) * 0.4
-            + mask_arrays["heath"].astype(np.int16) * 0.4,
-            0, 255,
-        ).astype(np.uint8)
-        # Sand/seabed overlay (warm yellow-brown)
-        sand_mask = mask_arrays["sand"] > 30
-        preview[sand_mask] = np.clip(
-            preview[sand_mask].astype(np.int16) * 0.3
-            + np.array([180, 160, 80], dtype=np.int16) * 0.7,
-            0, 255,
-        ).astype(np.uint8)
-        # Deep water overlay
-        preview[water_mask_bool] = [30, 30, 200]
+        preview = surface_preview(mask_arrays, water_mask_bool)
 
         preview_path = output_dir / "surface_preview.png"
         # uint8 (H, W, 3) -> "RGB", no `mode=` (removed in Pillow 13).

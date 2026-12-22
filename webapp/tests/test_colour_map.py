@@ -165,3 +165,39 @@ def test_the_field_is_browner_and_the_forest_darker_than_the_grass(painted):
     grass, field, forest = rgb[175, 20], rgb[95, 80], rgb[95, 190]
     assert field[0] > grass[0] + 10, (field, grass)
     assert forest.sum() < grass.sum() - 20, (forest, grass)
+
+
+class TestPaintedInStripsSideBySide:
+    """The colour map is painted in small strips, in threads; every pixel is
+    what one pass over the whole raster paints."""
+
+    @staticmethod
+    def _masks(seed, shape=(190, 260)):
+        from config.enfusion import SURFACE_MATERIAL_MAP
+
+        rng = np.random.default_rng(seed)
+        names = list(SURFACE_MATERIAL_MAP)[:6]
+        weights = rng.random((len(names),) + shape)
+        weights[rng.random(weights.shape) < 0.5] = 0
+        weights /= np.maximum(weights.sum(axis=0), 1e-9)
+        weights *= rng.random(shape)[None] * 0.4 + 0.6        # leaves some to the default
+        masks = {n: np.floor(weights[i] * 255).astype(np.uint8) for i, n in enumerate(names)}
+        overlay = (rng.random(shape + (4,)) * 255).astype(np.uint8)
+        overlay[rng.random(shape) < 0.7, 3] = 0
+        return masks, names[0], overlay
+
+    @pytest.mark.parametrize("seed", range(3))
+    @pytest.mark.parametrize("with_overlay", [False, True])
+    def test_any_strip_gives_the_same_picture(self, seed, with_overlay, monkeypatch):
+        from services import colour_map
+        from services.utils import tiles
+
+        masks, default, overlay = self._masks(seed)
+        overlay = overlay if with_overlay else None
+        shape = next(iter(masks.values())).shape
+        whole = colour_map._paint_rows(masks, default, 2.0, overlay, 0.5, shape, 0, shape[0])
+        assert len(np.unique(whole.reshape(-1, 3), axis=0)) > 500      # a real picture
+        for temp_bytes in (20_000, 300_000, 12 * 1024 * 1024):
+            monkeypatch.setattr(tiles, "STRIP_TEMP_BYTES", temp_bytes)
+            got = colour_map.paint_colour_map(masks, default, 2.0, overlay, 0.5)
+            np.testing.assert_array_equal(got, whole)

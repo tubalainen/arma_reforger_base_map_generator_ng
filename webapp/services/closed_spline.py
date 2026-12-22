@@ -84,18 +84,23 @@ def curve_crossings(curve: np.ndarray) -> list[tuple[int, int]]:
 
     a = curve
     b = np.roll(curve, -1, axis=0)
+    m = len(curve)
+    if m < 4:
+        return []
+    # A curve that never meets itself has no crossing: one test of the whole
+    # line, which is what most rings are.
+    if shapely.is_simple(shapely.linestrings(np.concatenate([a, a[:1]]))):
+        return []
     segs = shapely.linestrings(np.stack([a, b], axis=1))
     tree = shapely.STRtree(segs)
-    left, right = tree.query(segs, predicate="crosses")
-    m = len(curve)
-    pairs = set()
-    for i, j in zip(left.tolist(), right.tolist()):
-        if i >= j:
-            continue
-        if j - i == 1 or (i == 0 and j == m - 1):
-            continue
-        pairs.add((i, j))
-    return sorted(pairs)
+    # The pairs whose boxes meet, then the crossing test on those alone. Asked
+    # with the predicate, the index prepared every segment first: 44 s of a
+    # 16 km export, nine tenths of it that.
+    left, right = tree.query(segs)
+    keep = (left < right) & (right - left != 1) & ~((left == 0) & (right == m - 1))
+    left, right = left[keep], right[keep]
+    hit = shapely.crosses(segs[left], segs[right])
+    return sorted(set(zip(left[hit].tolist(), right[hit].tolist())))
 
 
 def ring_crossings(ring, samples: int = DRAWN_SAMPLES) -> list[tuple[float, float]]:

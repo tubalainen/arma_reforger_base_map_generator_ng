@@ -32,6 +32,12 @@ from typing import Optional, Sequence
 
 import numpy as np
 
+from config.forest_stands import (
+    BUSH_DEPTH_WEIGHTS,
+    CLEARCUT,
+    CLEARCUT_RASPBERRIES_PER_HA,
+    CLEARCUT_STUMPS_PER_HA,
+)
 from config.forest_decor import (
     BRANCH_GROUND_TOLERANCE_M,
     BRANCH_PILE_KINDS,
@@ -300,6 +306,29 @@ def _uniform_in(area, n: int, rng) -> tuple[np.ndarray, np.ndarray]:
     return np.concatenate(xs)[:n], np.concatenate(zs)[:n]
 
 
+def _uniform_in_class(area, mean: float, rng, stands, cls: int) -> tuple[np.ndarray, np.ndarray]:
+    """The points of a uniform scatter over ``area`` (``mean`` of them on
+    average) that fall in stands of class ``cls``. The stand is asked
+    before the area: it is the cheaper question, and most points fail it."""
+    import shapely
+
+    if mean <= 0 or area is None or area.is_empty:
+        return np.zeros(0), np.zeros(0)
+    minx, minz, maxx, maxz = area.bounds
+    fill = area.area / max((maxx - minx) * (maxz - minz), 1e-9)
+    if fill < 0.02:
+        # A few scraps in a wide box: scatter in the area itself.
+        x, z = _uniform_in(area, _poisson(rng, mean), rng)
+        here = stands.classes(x, z) == cls
+        return x[here], z[here]
+    n = _poisson(rng, mean / fill)
+    x, z = rng.uniform(minx, maxx, n), rng.uniform(minz, maxz, n)
+    here = stands.classes(x, z) == cls
+    x, z = x[here], z[here]
+    inside = shapely.contains_xy(area, x, z)
+    return x[inside], z[inside]
+
+
 def _poisson(rng, mean: float) -> int:
     return int(rng.poisson(mean)) if mean > 0 else 0
 
@@ -520,6 +549,14 @@ def _near_segment(p: np.ndarray, a: np.ndarray, b: np.ndarray, r: float) -> np.n
 # --- The pass -----------------------------------------------------------------
 
 
+def fallen_tree_road_zone(roads):
+    """The ground too near a road for a fallen tree: ``roads`` (the map's
+    road centre lines) grown by the distance, or None without roads."""
+    if roads is None or roads.is_empty:
+        return None
+    return roads.buffer(FALLEN_TREE_ROAD_M)
+
+
 def decorate_forest(
     trees: PlantedForest,
     recipe: ForestRecipe,
@@ -533,6 +570,8 @@ def decorate_forest(
     debris_factor: float = 1.0,
     keep_off=None,
     roads=None,
+    road_zone=None,
+    stands=None,
 ) -> DecoratedForest:
     """Decorate one planted forest.
 
@@ -542,7 +581,11 @@ def decorate_forest(
     with ``recipe``. ``density_factor`` thins the ``Tree`` objects with the
     forests (the object budget); ``debris_factor`` the logs and branch
     piles (their own cap). ``keep_off`` is the planter's ground mask (the
-    carved water beds), ``roads`` a geometry of road centre lines.
+    carved water beds), ``roads`` a geometry of road centre lines,
+    ``road_zone`` what :func:`fallen_tree_road_zone` gives for them (made
+    once by a caller with many forests; made here when left out).
+    ``stands`` is the forest's ``ForestStands`` when it was planted in
+    stands: its clear-felled stands get their stumps and raspberry.
     """
     import shapely
 
@@ -623,6 +666,25 @@ def decorate_forest(
             b.add(species, x[ok], z[ok], what)
             n -= int(ok.sum())
 
+    def scatter_by(species, per_ha, what, weight, heaviest):
+        """As ``scatter`` over the whole forest, the same number of objects,
+        but each candidate kept by its ``weight(x, z)`` out of ``heaviest``:
+        more of them where the weight is high."""
+        if per_ha <= 0 or not species:
+            return
+        n = _poisson(rng, per_ha * ha * density_factor)
+        share = 0.4                     # of the candidates kept; learnt as it goes
+        for _ in range(4):
+            if n <= 0:
+                break
+            x, z = _uniform_in(area, int(n / share * 1.15) + 32, rng)
+            likely = rng.uniform(0.0, heaviest, x.size) < weight(x, z)
+            share = max(float(likely.mean()), 0.05) if x.size else share
+            x, z = x[likely][:n], z[likely][:n]
+            ok = b.clear_of(x, z, TREE_MIN_SPACING_M) & _off(keep_off, x, z)
+            b.add(species, x[ok], z[ok], what)
+            n -= int(ok.sum())
+
     missing = max(STUMPS_PER_HA - _per_ha(recipe, _is_stump), 0.0)
     scatter(stumps, missing * (1 - STUMP_PATCH_SHARE), "scattered_stumps")
     scatter(DEAD_SPECIES.get(generator, ()), DEAD_PER_HA.get(generator, 0.0), "standing_dead")
@@ -631,17 +693,36 @@ def decorate_forest(
         inner = forest.buffer(-RASPBERRY_EDGE_M)
         edge = area.difference(inner) if not inner.is_empty else area
         edge_share = edge.area / max(area.area, 1e-9)
-        # Raspberry in the edge strip, hazel over the whole forest.
+        # Raspberry in the edge strip. Hazel over the whole forest, as many
+        # as before but most of them towards the edge, as on Arland and
+        # Everon (config.forest_stands.BUSH_DEPTH_WEIGHTS).
         if edge_share > 0:
             scatter(RASPBERRY_SPECIES, bushes * RASPBERRY_SHARE / edge_share, "edge_raspberry", zone=edge)
-        scatter(HAZEL_SPECIES, bushes * (1 - RASPBERRY_SHARE), "hazel")
+        depth_weight = _bush_depth_weight(forest)
+        scatter_by(HAZEL_SPECIES, bushes * (1 - RASPBERRY_SHARE), "hazel", depth_weight,
+                   max(w for _, w in BUSH_DEPTH_WEIGHTS))
+
+    # 3b. A clear-felled stand: the stumps of what was felled, and raspberry,
+    #     at their density per hectare of such stand.
+    if stands is not None and not stands.small:
+        for species, per_ha, what in (
+            (stumps, CLEARCUT_STUMPS_PER_HA, "clearcut_stumps"),
+            (RASPBERRY_SPECIES, CLEARCUT_RASPBERRIES_PER_HA, "clearcut_raspberry"),
+        ):
+            x, z = _uniform_in_class(area, per_ha * ha * density_factor, rng, stands, CLEARCUT)
+            ok = b.clear_of(x, z, TREE_MIN_SPACING_M) & _off(keep_off, x, z)
+            b.add(species, x[ok], z[ok], what)
 
     # 4. Fallen whole trees, deep in the stand and away from the roads.
     lying = FALLEN_TREE_KINDS.get(generator, ())
     if lying:
         deep = area.intersection(forest.buffer(-FALLEN_TREE_EDGE_M))
         if roads is not None and not roads.is_empty and not deep.is_empty:
-            deep = deep.difference(roads.buffer(FALLEN_TREE_ROAD_M))
+            # ``road_zone``: the same buffer made once for the map. Made here
+            # per forest it was the whole road network grown again each time
+            # (158 s of a 16 km export).
+            deep = deep.difference(
+                road_zone if road_zone is not None else fallen_tree_road_zone(roads))
         shapely.prepare(deep)
         wanted = _poisson(rng, FALLEN_TREES_PER_HA * ha * density_factor)
         placed = 0
@@ -710,6 +791,36 @@ def decorate_forest(
         name = DEBRIS_KINDS[int(k)].path.rsplit("/", 1)[-1]
         out.by_prefab[name] = out.by_prefab.get(name, 0) + 1
     return out
+
+
+def _bush_depth_weight(forest):
+    """``weight(x, z)``: a bush's weight by how deep in the forest it stands
+    (BUSH_DEPTH_WEIGHTS), from the forest's outline shrunk to each depth."""
+    import shapely
+
+    inner = []
+    for depth, _ in BUSH_DEPTH_WEIGHTS[:-1]:
+        shrunk = forest.buffer(-depth, quad_segs=2)
+        if shrunk.is_empty:
+            break
+        shapely.prepare(shrunk)
+        inner.append(shrunk)
+    weights = np.array([w for _, w in BUSH_DEPTH_WEIGHTS], dtype=np.float64)
+
+    def weight(x, z) -> np.ndarray:
+        # The deepest outline first: a point inside it is inside the others,
+        # and in a large forest that is most points.
+        band = np.zeros(np.size(x), dtype=np.int64)
+        left = np.arange(np.size(x))
+        for depth in range(len(inner), 0, -1):
+            if not left.size:
+                break
+            inside = shapely.contains_xy(inner[depth - 1], x[left], z[left])
+            band[left[inside]] = depth
+            left = left[~inside]
+        return weights[band]
+
+    return weight
 
 
 def _off(keep_off, x, z) -> np.ndarray:

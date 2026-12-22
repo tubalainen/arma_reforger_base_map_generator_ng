@@ -49,8 +49,10 @@ services:
     restart: unless-stopped
     # Resource limits
     # Large maps (20+ km) with high-res elevation (1m LiDAR) need extra resources.
-    # The pipeline uses ProcessPoolExecutor for CPU-bound heightmap/surface work
-    # and concurrent tile downloads — more CPUs = faster generation.
+    # GENERATION_CPUS in .env is how many CPUs the container may use (default
+    # 4). It cannot be more than the host has: Docker then refuses to start
+    # the container. The app sizes its thread pools from this limit, not from
+    # the host's CPU count.
     # Peak memory scales with the terrain's pixel count. A map up to 8 km keeps
     # its rasters in memory (about 250 bytes per pixel plus 1 GB). From 8 km up
     # they live in files on the map_output volume (#739, SPILL_TO_DISK), so the
@@ -63,7 +65,7 @@ services:
     deploy:
       resources:
         limits:
-          cpus: '4'
+          cpus: '${GENERATION_CPUS:-4}'
           memory: 16G
         reservations:
           cpus: '1'

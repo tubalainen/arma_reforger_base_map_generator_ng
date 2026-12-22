@@ -1297,3 +1297,165 @@ def test_the_trench_control_without_the_withdrawal_712(monkeypatch):
     monkeypatch.setattr(bp, "BUILDING_PAD_ROAD_STEP_M", 1e9)
     excess, stats, _ = _trench(3.0)
     assert stats["levelled"] == 1 and excess > 0.0
+
+
+@pytest.mark.parametrize("street_col", [154, 155, 156, 157, 158, 160, 170, 240])
+@pytest.mark.parametrize("fall", [-0.12, -0.05, 0.2])
+def test_the_road_distance_in_tiles_withdraws_the_same_pads(monkeypatch, street_col, fall):
+    """The distance to the nearest kept road is worked out only as far as a
+    pad's largest change can reach, tile by tile. Every pad is levelled or
+    withdrawn as with the distance over the whole map."""
+    from scipy import ndimage
+
+    from services.utils import tiles
+
+    ground = _slope(fall)
+    buildings = [_building(VILLA, 300, 300), _building(VILLA, 120, 420), _building(VILLA, 330, 110)]
+    street = np.zeros(ground.shape, dtype=bool)
+    street[:, street_col:street_col + 2] = True
+    street[40:42, :100] = True
+
+    monkeypatch.setattr(tiles, "EDT_TILE", 32)
+    out, stats = level_building_pads(ground, buildings, _Transformer(), CELL, road_mask=street)
+
+    def whole(mask, reach_px, scale=1.0, dtype=np.float32, invert=False):
+        assert invert
+        return (ndimage.distance_transform_edt(~mask) * scale).astype(dtype)
+
+    monkeypatch.setattr(tiles, "edt_within", whole)
+    want, want_stats = level_building_pads(ground, buildings, _Transformer(), CELL, road_mask=street)
+    assert stats == want_stats
+    np.testing.assert_array_equal(out, want)
+
+
+def test_the_road_distance_cases_cover_both_outcomes():
+    """The control for the test above: its streets withdraw a pad in some
+    cases and let every pad through in others."""
+    seen = set()
+    for street_col in (155, 170):
+        ground = _slope(-0.12)
+        street = np.zeros(ground.shape, dtype=bool)
+        street[:, street_col:street_col + 2] = True
+        _, stats = level_building_pads(ground, [_building(VILLA, 300, 300)], _Transformer(), CELL,
+                                       road_mask=street)
+        seen.add((stats["near_road"], stats["levelled"]))
+    assert seen == {(1, 0), (0, 1)}
+
+
+# ---------------------------------------------------------------------------
+# The street bank, a tile at a time where a pad moves the ground
+# ---------------------------------------------------------------------------
+
+def _bank_over_the_band(change, moved, streets, top, bottom, span, cell, road_distance, banks):
+    """The street bank as ``_apply`` took it before: one distance transform
+    over the whole band of rows, between the first pad and the last."""
+    key = ("band", top, bottom, span.start, span.stop)
+    if key in banks:
+        cap = banks[key]
+    else:
+        cap = banks[key] = building_pads._street_bank(streets, top, bottom, span, cell, road_distance)
+    if cap is not None:
+        np.clip(change, -cap, cap, out=change)
+
+
+def _town_by_streets(dtype, with_distance):
+    """Villas and sheds on rolling ground between streets a few metres from
+    their walls, some of them near no street at all."""
+    from scipy import ndimage
+
+    rng = np.random.default_rng(11)
+    cols = np.arange(SIZE) * CELL
+    north = ((SIZE - 1) - np.arange(SIZE)) * CELL
+    ground = (50.0 + 0.07 * cols[None, :] - 0.05 * north[:, None]
+              + ndimage.gaussian_filter(rng.normal(0.0, 6.0, (SIZE, SIZE)), 8)).astype(dtype)
+    streets = np.zeros(ground.shape, dtype=bool)
+    for col in (60, 150, 151, 262):
+        streets[:, col] = True
+    for row in (70, 200, 201, 330):
+        streets[row, :300] = True
+    buildings = []
+    for k in range(70):
+        x, z = rng.uniform(40.0, 720.0, 2)
+        buildings.append(_building(VILLA if k % 3 else SHED, float(x), float(z),
+                                   rotation=float(rng.uniform(0.0, 360.0)), osm_id=k + 1))
+    # Rows along the streets, a wall 2 to 9 m from each, on either side.
+    for street_x, side in ((120.0, 1), (300.0, -1), (302.0, 1), (524.0, -1), (524.0, 1)):
+        for k, z in enumerate(np.arange(50.0, 720.0, 34.0)):
+            gap = 2.0 + (k * 1.7) % 7.0
+            buildings.append(_building(SHED if k % 4 == 0 else VILLA, street_x + side * (gap + 6.0), float(z),
+                                       rotation=float(k % 3) * 7.0, osm_id=len(buildings) + 1))
+    distance = None
+    if with_distance:
+        # As the heightmap step gives it: half precision, inf where far.
+        metres = ndimage.distance_transform_edt(~streets) * CELL - 0.7
+        distance = np.where(metres < 8.0, np.maximum(metres, 0.0), np.inf).astype(np.float16)
+    return ground, streets, buildings, distance
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("with_distance", [False, True])
+@pytest.mark.parametrize("withdraw", [True, False])
+def test_the_street_bank_in_tiles_gives_the_bands_terrain(monkeypatch, dtype, with_distance, withdraw):
+    """``withdraw`` off: no pad is withdrawn for standing too near a street,
+    so every pad by one leans on the bank."""
+    ground, streets, buildings, distance = _town_by_streets(dtype, with_distance)
+    if not withdraw:
+        monkeypatch.setattr(building_pads, "BUILDING_PAD_ROAD_STEP_M", 1e9)
+
+    def level():
+        return level_building_pads(ground, [dict(b) for b in buildings], _Transformer(), CELL,
+                                   road_mask=streets, road_distance=distance)
+
+    monkeypatch.setattr(building_pads, "_BAND_ROWS", 96)
+    with monkeypatch.context() as patch:
+        patch.setattr(building_pads, "_cap_to_street_bank", _bank_over_the_band)
+        want, want_stats = level()
+        # The controls: pads are cut, some are withdrawn at a street, and
+        # the bank holds some of the others back.
+        patch.setattr(building_pads, "_street_bank", lambda *a, **k: None)
+        free, _ = level()
+    assert want_stats["levelled"] > 25 and (want_stats["near_road"] > 3) == withdraw
+    held = np.abs(free - ground) > np.abs(want - ground) + 0.05
+    assert held.sum() > 120 and (free != want).sum() > 200, (int(held.sum()), int((free != want).sum()))
+    assert (np.abs(want - ground) > 0.05).sum() > 3000
+
+    asked = []
+    bank = building_pads._street_bank
+
+    def counted(streets, top, bottom, span, cell, road_distance=None):
+        asked.append((bottom - top) * (span.stop - span.start))
+        return bank(streets, top, bottom, span, cell, road_distance)
+
+    for tile in (16, 50, 256):
+        monkeypatch.setattr(building_pads, "_BANK_TILE", tile)
+        monkeypatch.setattr(building_pads, "_street_bank", counted)
+        del asked[:]
+        got, stats = level()
+        assert stats == want_stats
+        assert got.dtype == want.dtype and got.tobytes() == want.tobytes(), tile
+        assert asked
+        if tile == 16:
+            # Only the tiles round the pads, each once however many rounds.
+            assert len(asked) == len(set(asked)) or sum(asked) < SIZE * SIZE
+            assert sum(asked) < 0.6 * SIZE * SIZE
+
+
+def test_seat_buildings_is_the_same_with_the_bank_in_tiles(monkeypatch):
+    """Through ``seat_buildings`` and its rounds, with the object pack's
+    houses falling back where their plot cannot be levelled."""
+    ground, streets, buildings, distance = _town_by_streets(np.float32, True)
+
+    def seat():
+        trial = [dict(b) for b in buildings]
+        out, stats = seat_buildings(ground, trial, _Transformer(), CELL,
+                                    road_mask=streets, road_distance=distance)
+        return out, stats, [(b["enfusion_prefab"], b["rotation_deg"]) for b in trial]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(building_pads, "_cap_to_street_bank", _bank_over_the_band)
+        want, want_stats, want_prefabs = seat()
+    assert want_stats["fell_back"] > 0 and want_stats["levelled"] > 10              # presence
+    monkeypatch.setattr(building_pads, "_BANK_TILE", 32)
+    got, stats, prefabs = seat()
+    assert stats == want_stats and prefabs == want_prefabs
+    assert got.tobytes() == want.tobytes()

@@ -451,6 +451,21 @@ def _place_on_road(road: LightRoad, s: float, side: int, step: float, ground: _G
 # Farm yard lights
 # ---------------------------------------------------------------------------
 
+def _reach_box(geom, reach_m: float):
+    """The box an index is asked for what lies within ``reach_m`` of ``geom``.
+
+    An index answers a query by the boxes alone, so the group's rounded
+    outline grown by the reach (a buffer per farm, 50 s of a 16 km export)
+    asked nothing more than its box does. A hair wider than the buffer's own
+    box, so nothing at the reach is lost; the caller measures the distance.
+    """
+    import shapely
+
+    w, s, e, n = geom.bounds
+    r = reach_m + 1e-6
+    return shapely.box(w - r, s - r, e + r, n + r)
+
+
 def _farms(buildings: Sequence[LightBuilding], land_use: Sequence) -> list[list[int]]:
     """Index lists of the buildings of each farm's yard."""
     import shapely
@@ -468,7 +483,7 @@ def _farms(buildings: Sequence[LightBuilding], land_use: Sequence) -> list[list[
         return i
 
     for i, p in enumerate(polys):
-        for j in tree.query(p.buffer(FARM_CLUSTER_GAP_M)):
+        for j in tree.query(_reach_box(p, FARM_CLUSTER_GAP_M)):
             if j > i and polys[j].distance(p) <= FARM_CLUSTER_GAP_M:
                 parent[find(i)] = find(int(j))
     groups: dict[int, list[int]] = {}
@@ -494,12 +509,12 @@ def _farms(buildings: Sequence[LightBuilding], land_use: Sequence) -> list[list[
                 continue
             if field_tree is None or not any(
                     fields[k].distance(hull) <= FARM_FIELD_REACH_M
-                    for k in field_tree.query(hull.buffer(FARM_FIELD_REACH_M))):
+                    for k in field_tree.query(_reach_box(hull, FARM_FIELD_REACH_M))):
                 continue
             if dwelling_tree is not None:
                 own = sum(1 for i in members if buildings[i].dwelling)
                 around = sum(
-                    1 for k in dwelling_tree.query(hull.buffer(FARM_NEIGHBOUR_REACH_M))
+                    1 for k in dwelling_tree.query(_reach_box(hull, FARM_NEIGHBOUR_REACH_M))
                     if dwellings[k].distance(hull) <= FARM_NEIGHBOUR_REACH_M) - own
                 if around >= FARM_MAX_NEIGHBOUR_DWELLINGS:
                     continue

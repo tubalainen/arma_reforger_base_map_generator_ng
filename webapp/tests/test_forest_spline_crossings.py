@@ -218,3 +218,46 @@ def test_written_forest_outlines_do_not_cross_themselves():
     for name, written in outlines.items():
         assert written[0] == pytest.approx(written[-1], abs=0.01), name
         assert _drawn_crossings(written) == [], name
+
+
+def _crossings_asked_of_the_index(curve):
+    """The check as it was: every segment asked of the index with the
+    predicate. Slow (the index prepares each segment), kept as the reference."""
+    import numpy as np
+    import shapely
+
+    segs = shapely.linestrings(np.stack([curve, np.roll(curve, -1, axis=0)], axis=1))
+    left, right = shapely.STRtree(segs).query(segs, predicate="crosses")
+    m = len(curve)
+    return sorted({(i, j) for i, j in zip(left.tolist(), right.tolist())
+                   if i < j and j - i != 1 and not (i == 0 and j == m - 1)})
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_the_box_first_check_finds_the_same_crossings(seed):
+    """Same pairs as the index asked with the predicate, on smooth rings
+    (none), tangled ones (many) and rings with the closing point written twice."""
+    import numpy as np
+
+    from services.closed_spline import curve_crossings, drawn_curve
+
+    rng = np.random.default_rng(seed)
+    clean = tangled = pairs = 0
+    for k in range(24):
+        n = int(rng.integers(6, 90))
+        if k % 3 == 0:                      # a smooth ring: no crossing
+            ang = np.linspace(0, 2 * np.pi, n, endpoint=False)
+            r = 200 + 10 * np.sin(3 * ang + rng.uniform(0, 6))
+        else:
+            ang = np.sort(rng.uniform(0, 2 * np.pi, n))
+            r = 200 + rng.normal(0, (4.0, 14.0)[k % 2], n)
+        pts = np.c_[np.cos(ang) * r, np.sin(ang) * r]
+        if k % 4 == 0:
+            pts = np.vstack([pts, pts[:1]])
+        curve = drawn_curve(pts, 16)
+        want = _crossings_asked_of_the_index(curve)
+        assert curve_crossings(curve) == want
+        clean += not want
+        tangled += bool(want)
+        pairs += len(want)
+    assert clean >= 3 and tangled >= 3 and pairs > 20, "populated: both kinds of ring"

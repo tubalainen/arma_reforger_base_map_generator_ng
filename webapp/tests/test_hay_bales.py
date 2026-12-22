@@ -218,3 +218,54 @@ def test_an_absolute_y_bale_sits_on_the_heightmap_at_its_spot():
         assert math.isclose(y, min(lowest, here) + p.origin_above_bottom, abs_tol=1e-6)
         # Within the box's half-diagonal drop of the ground at the bale's own spot.
         assert here - 0.4 <= y - p.origin_above_bottom <= here
+
+
+def test_only_what_reaches_into_a_field_is_joined_and_the_bales_are_the_same(monkeypatch):
+    """A long road's box covers fields the road never touches. Joining its
+    outline into each of them was most of the props layer on a large map;
+    leaving it out gives the same bales (the field's own outline comes back
+    from a different overlay, so a position may differ in its last bits)."""
+    import numpy as np
+    from shapely.strtree import STRtree
+
+    from services import hay_bales
+
+    rng = np.random.default_rng(3)
+    fields, k = [], 0
+    while len(fields) < 25:
+        cx, cz = rng.uniform(200, 1800, 2)
+        key = f"way/{k}"
+        k += 1
+        if hay_bales.has_bales(key):
+            fields.append((key, box(cx, cz, cx + rng.uniform(80, 160), cz + rng.uniform(80, 160))))
+    keep = []
+    for _ in range(40):                     # diagonals: a box far larger than the road
+        a, b = rng.uniform(0, 2000, 2), rng.uniform(0, 2000, 2)
+        keep.append(LineString([a, (a + b) / 2 + rng.normal(0, 30, 2), b]).buffer(6.0))
+    keep += [box(x, z, x + 12, z + 9).buffer(3.0) for x, z in rng.uniform(0, 2000, (300, 2))]
+
+    asked = {"boxes": 0, "reaching": 0}
+    real = STRtree.query
+
+    def counting(self, geom, predicate=None, **kw):
+        asked["boxes"] += len(real(self, geom))
+        hit = real(self, geom, predicate=predicate, **kw)
+        asked["reaching"] += len(hit)
+        return hit
+
+    monkeypatch.setattr(STRtree, "query", counting)
+    new_stats: dict = {}
+    new = plan_bales(fields, keep, new_stats)
+    assert asked["reaching"] < 0.7 * asked["boxes"], "populated control: boxes that do not reach"
+
+    monkeypatch.setattr(STRtree, "query", lambda self, geom, predicate=None, **kw: real(self, geom))
+    old_stats: dict = {}
+    old = plan_bales(fields, keep, old_stats)
+    assert len(new) > 50 and new_stats == old_stats
+    assert [(s.prefab, s.field, s.yaw) for s in new] == [(s.prefab, s.field, s.yaw) for s in old]
+    for a, b in zip(new, old):
+        assert abs(a.x - b.x) < 1e-9 and abs(a.z - b.z) < 1e-9
+        assert f"{a.x:.4f} {a.z:.4f}" == f"{b.x:.4f} {b.z:.4f}"
+    # And some field does lose ground to what reaches into it.
+    free = plan_bales(fields, None, {})
+    assert len(free) > len(new)
