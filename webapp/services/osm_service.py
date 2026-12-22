@@ -2586,6 +2586,80 @@ SIGN_ROAD_VALUES = (
 )
 
 
+# What a map with Arma Scandinavian Objects places beside its buildings and
+# has no use for otherwise (#766), so it is its own query, asked with the pack
+# only: tag -> the kind of config.scandi_landmarks.STREET_OBJECTS.
+_STREET_OBJECT_KINDS: tuple[tuple[str, str, str], ...] = (
+    ("amenity", "fuel", "fuel"),
+    ("amenity", "recycling", "recycling"),
+    ("amenity", "post_box", "post_box"),
+    ("amenity", "telephone", "telephone"),
+    ("information", "board", "notice_board"),
+    ("man_made", "flagpole", "flagpole"),
+    ("leisure", "playground", "playground_point"),
+)
+
+
+def street_object_kind(elem_type: str, tags: dict) -> Optional[str]:
+    """The street object an element is, or None. A recycling centre is no
+    row of containers, and a playground drawn as an area is the land use's
+    (services.playgrounds)."""
+    for key, value, kind in _STREET_OBJECT_KINDS:
+        if tags.get(key) != value:
+            continue
+        if kind == "recycling" and tags.get("recycling_type") != "container":
+            return None
+        if elem_type != "node" and kind not in ("fuel", "recycling"):
+            return None
+        return kind
+    return None
+
+
+def build_street_object_query(bbox: dict, timeout: int = None) -> str:
+    """The Overpass query for ``fetch_street_objects``."""
+    budget = timeout if timeout is not None else OVERPASS_TIMEOUT
+    nodes = "\n".join(f'      node["{key}"="{value}"];' for key, value, _ in _STREET_OBJECT_KINDS)
+    return f"""
+    [out:json][timeout:{budget}][bbox:{_bbox_to_overpass(bbox)}];
+    (
+{nodes}
+      way["amenity"~"^(fuel|recycling)$"];
+    );
+    out body geom;
+    """
+
+
+async def fetch_street_objects(bbox: dict, job=None, endpoints=None) -> list[dict]:
+    """The street objects of the area as point features, a way at the middle
+    of its outline with a petrol station's outline kept (``outline``). Empty
+    when every mirror failed: like the road signs, they are optional."""
+    result = await _run_overpass_query(
+        build_street_object_query(bbox), job=job, endpoints=endpoints, query_type="street objects",
+    )
+    out = []
+    for elem in (result or {}).get("elements") or []:
+        tags = elem.get("tags") or {}
+        kind = street_object_kind(elem.get("type"), tags)
+        if kind is None:
+            continue
+        props = {"osm_id": elem["id"], "osm_type": elem["type"], "name": tags.get("name", ""),
+                 "street_object": kind, "kind": kind}
+        if elem["type"] == "node" and "lat" in elem and "lon" in elem:
+            lon, lat = float(elem["lon"]), float(elem["lat"])
+        else:
+            coords = extract_coords_from_geometry(elem.get("geometry") or [])
+            if len(coords) < 3:
+                continue
+            ring = coords[:-1] if coords[0] == coords[-1] else coords
+            lon = sum(c[0] for c in ring) / len(ring)
+            lat = sum(c[1] for c in ring) / len(ring)
+            if kind == "fuel" and len(coords) >= 4:
+                props["outline"] = coords
+        out.append({"type": "Feature", "properties": props,
+                    "geometry": {"type": "Point", "coordinates": [lon, lat]}})
+    return out
+
+
 def build_sign_query(bbox: dict, timeout: int = None) -> str:
     """The Overpass query for ``fetch_road_sign_points``."""
     budget = timeout if timeout is not None else OVERPASS_TIMEOUT

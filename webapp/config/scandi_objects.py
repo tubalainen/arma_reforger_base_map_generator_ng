@@ -70,8 +70,17 @@ STATION = _STATION + "SO_Station_01.et"
 STATION_RED = _STATION + "SO_Station_01_Rod.et"
 KIOSK = _COMMERCIAL + "SO_Korvkiosk_01.et"
 OUTHOUSE = _HOUSES + "Dass/SO_Dass_01.et"
+_QUAY = "Prefabs/Structures/Infrastructure/Nordic/Sjobod/"
+BOATHOUSE_RED = _QUAY + "SO_Sjobod_01.et"
+BOATHOUSE_YELLOW = _QUAY + "SO_Sjobod_01_Gul.et"
+BOATHOUSE_GREY = _QUAY + "SO_Sjobod_01_Gra.et"
+BOATHOUSE_WHITE = _QUAY + "SO_Sjobod_01_Vit.et"
+# SO_Bathus_01 (red, grey) is not here: its origin is the water's surface and
+# it stands half in the lake, where the owner's rule of #622 allows no
+# building.
+FUEL_SHOP = _COMMERCIAL + "SO_Bensinstation_Butik.et"
 
-BUILDING_CLASS = "SCR_DestructibleBuildingEntity"      # all 25
+BUILDING_CLASS = "SCR_DestructibleBuildingEntity"      # all 30
 
 # path: (GUID, (width X, depth Z), (box centre x, z), foundation, floor); metres.
 ROWS: dict[str, tuple[str, tuple[float, float], tuple[float, float], float, float]] = {
@@ -100,6 +109,11 @@ ROWS: dict[str, tuple[str, tuple[float, float], tuple[float, float], float, floa
     STATION_RED: ("F3F8D8EBC0E694D8", (40.0, 16.6), (0.00, 1.21), 0.80, 0.53),
     KIOSK: ("CDE788908E08EECF", (6.0, 4.2), (0.55, -0.58), 0.50, 0.15),
     OUTHOUSE: ("A24C427DE1FF027F", (2.0, 2.4), (0.00, -0.11), 0.40, 0.22),
+    BOATHOUSE_RED: ("27C6B551D1388454", (5.7, 10.2), (0.00, -0.80), 3.20, 0.16),
+    BOATHOUSE_YELLOW: ("715375215A044190", (5.7, 10.2), (0.00, -0.80), 3.20, 0.16),
+    BOATHOUSE_GREY: ("830B751A70973D59", (5.7, 10.2), (0.00, -0.80), 3.20, 0.16),
+    BOATHOUSE_WHITE: ("49F3C7564C3634A6", (5.7, 10.2), (0.00, -0.80), 3.20, 0.16),
+    FUEL_SHOP: ("DF53ECD63C6C54A6", (16.1, 14.3), (0.16, -0.15), 0.50, 0.15),
 }
 
 # The one prefab here placed at an altitude rather than above the ground,
@@ -136,7 +150,22 @@ FRONTS: dict[str, tuple[float, bool | None]] = {
     STATION_RED: (180.0, None),
     KIOSK: (180.0, None),
     OUTHOUSE: (180.0, None),
+    # The side towards the water.
+    BOATHOUSE_RED: (180.0, None),
+    BOATHOUSE_YELLOW: (180.0, None),
+    BOATHOUSE_GREY: (180.0, None),
+    BOATHOUSE_WHITE: (180.0, None),
+    FUEL_SHOP: (180.0, None),
 }
+
+# Whose front turns to something else than the road, when it is within reach
+# (services.building_fronts): a boathouse's to the water, and a station's away
+# from the track, which runs behind it.
+FRONT_TO_WATER: frozenset[str] = frozenset({
+    BOATHOUSE_RED, BOATHOUSE_YELLOW, BOATHOUSE_GREY, BOATHOUSE_WHITE})
+FRONT_FROM_TRACK: frozenset[str] = frozenset({STATION, STATION_RED})
+FRONT_WATER_REACH_M = 60.0
+FRONT_TRACK_REACH_M = 100.0
 
 # The church's tower end, as config.buildings.CHURCH_TOWER_LOCAL_BEARING.
 CHURCH_TOWER_BEARING = {CHURCH: 0.0}

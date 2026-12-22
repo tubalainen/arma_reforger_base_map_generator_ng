@@ -71,7 +71,9 @@ Full walkthrough, upgrades and image tags: **[docs/setup.md](docs/setup.md)**.
   and the results panel says so.
 - **Scandinavian buildings** — maps of Sweden, Norway and Denmark use two Workshop addons by
   default: **Arma Scandinavian Objects** (`4011137F1A614505`: houses, flats, terraces, garages,
-  sheds, churches, schools, farm and industrial buildings) first, then **SFP Objects**
+  sheds, boathouses, churches, schools, farm and industrial buildings, and beside them petrol
+  stations, water towers, bus shelters, playgrounds, recycling stations, post boxes, telephone
+  boxes, notice boards and flagpoles) first, then **SFP Objects**
   (`5D54C511D0AF8D9B`: cottages and villas, and Sweden's road signs) where the first has nothing
   of the size, then the base game. The project depends on each addon something was placed from and
   **does not open without it**; the setup guide says so first. Each has its own switch: untick
@@ -112,7 +114,8 @@ environment variables and the Sweden-specific extras are in
 The ZIP is a pre-configured Enfusion project. The high-level workflow:
 
 1. Copy the addon folder into your Workbench addons directory (for a Scandinavian map, get the
-   **SFP Objects** addon from the Workshop first, unless you turned regional buildings off)
+   **Arma Scandinavian Objects** and **SFP Objects** addons from the Workshop first; the setup
+   guide names those the map uses)
 2. Open the `.gproj` — the terrain entity and world layers are already configured
 3. Import `heightmap.asc` via Terrain Tools → Import Heightmap
 4. Batch-import the `surface_*.png` masks via Terrain Tools → Import Surface Mask

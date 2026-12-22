@@ -21,6 +21,7 @@ from services.land_use_sites import (
     PLAYGROUND,
     SiteObject,
     SitePlan,
+    long_side_bearing,
     rng_for,
     road_cut,
     union,
@@ -41,9 +42,29 @@ def play_ground(area, roads=(), boxes=(), blocked=None):
     return zone.difference(cut) if cut is not None else zone
 
 
-def plan_playground(key: str, area, roads=(), boxes=(), blocked=None) -> SitePlan:
+def _whole_playground(key: str, whole, zone, middle, level):
+    """The pack's whole playground (#766) at ``middle`` or, where it does not
+    fit there, a few metres off, along the area or across it; or None."""
+    from shapely.prepared import prep
+
+    inside = prep(zone)
+    bearing = long_side_bearing(zone)
+    spots = [(0.0, 0.0)] + [(d * math.sin(a), d * math.cos(a)) for d in (1.5, 3.0, 5.0)
+                            for a in (math.radians(b) for b in range(0, 360, 45))]
+    for dx, dz in spots:
+        for yaw in (bearing - 90.0, bearing):        # its long side is local X
+            obj = SiteObject(whole, middle.x + dx, middle.y + dz, yaw, key, "play")
+            if inside.contains(obj.footprint()) and (level is None or level(obj)):
+                return obj
+    return None
+
+
+def plan_playground(key: str, area, roads=(), boxes=(), blocked=None,
+                    whole=None, level=None) -> SitePlan:
     """The pieces of one playground: the first as near the area's middle as
-    it fits, each next a step of ``PLAY_STEP_M`` from one already placed."""
+    it fits, each next a step of ``PLAY_STEP_M`` from one already placed. ``whole``: a
+    pack's playground in one prefab, which takes the place of the pieces
+    where it has room and ``level(object)`` ground."""
     from shapely.ops import polylabel
     from shapely.prepared import prep
 
@@ -66,6 +87,12 @@ def plan_playground(key: str, area, roads=(), boxes=(), blocked=None) -> SitePla
         start = polylabel(biggest, tolerance=0.5)
     except Exception:  # noqa: BLE001 - a degenerate outline: its point on surface
         start = biggest.representative_point()
+    if whole is not None:
+        placed = _whole_playground(key, whole, biggest, start, level)
+        if placed is not None:
+            plan.objects.append(placed)
+            plan.stats = {"wanted": 1, "pieces": 1}
+            return plan
     x0, z0, x1, z1 = zone.bounds
     taken = []        # grown footprints
     for name in names:

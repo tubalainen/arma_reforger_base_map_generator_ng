@@ -228,8 +228,9 @@ def test_the_pack_changes_houses_and_barns_and_nothing_else():
     # the technical building (transformer kiosk) and the police villa; plan
     # 5 C (#572) the military buildings and the bunkers; #578 the shop house,
     # the pub, the restaurant, the hotel and the kiosk; #766 the carport, the
-    # hut, the outhouse and the station, which only the other pack asks for.
-    assert len(same - changed) == 26
+    # hut, the outhouse, the station and the boathouse, which only the other
+    # pack asks for.
+    assert len(same - changed) == 27
 
 
 def test_the_generic_ladder_runs_shed_cottage_house_villa_barn():

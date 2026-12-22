@@ -39,9 +39,12 @@ SHOP_PLACED_CATEGORIES = (
 def building_shop_group(props: dict) -> Optional[str]:
     """A building's own shop group: from its type and tags, or from the
     building type of the OSM outline it replaced (``osm_building_type``,
-    a kiosk or hotel that Lantmäteriet registers as a business)."""
+    a kiosk or hotel that Lantmäteriet registers as a business). The shop of
+    a petrol station is that first (``services.fuel_stations``, #766)."""
     from config.buildings import SHOP_GROUP_FROM_BUILDING, shop_group_of
 
+    if props.get("fuel_shop"):
+        return "fuel"
     return shop_group_of(props) or SHOP_GROUP_FROM_BUILDING.get(
         str(props.get("osm_building_type") or ""))
 

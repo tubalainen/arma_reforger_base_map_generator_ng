@@ -478,7 +478,7 @@ BUILDING_ROAD_GIVE_WAY_CATEGORIES: frozenset[str] = frozenset({
     "Building_Outbuilding", "Building_Barn", "Building_Shed",
     "Building_Garage", "Building_Industrial",
     # #766: the same small buildings under an object pack's own categories.
-    "Building_Carport", "Building_Hut", "Building_Toilet",
+    "Building_Carport", "Building_Hut", "Building_Toilet", "Building_Boathouse",
 })
 # A lake's level also counts just outside its ring (owner, 2026-12-19): for a
 # building whose box is within this distance of a lake's ring, ground under
@@ -2088,6 +2088,7 @@ CHURCH_TOWER_LOCAL_BEARING.update(_so.CHURCH_TOWER_BEARING)
 KNOWN_BUILDING_PREFABS["Building_Carport"] = _GARAGE
 KNOWN_BUILDING_PREFABS["Building_Hut"] = _VILLAGE_HOUSE
 KNOWN_BUILDING_PREFABS["Building_Toilet"] = _SHED
+KNOWN_BUILDING_PREFABS["Building_Boathouse"] = _SHED
 KNOWN_BUILDING_PREFABS["Building_Station"] = _MUNICIPAL.format("")
 # A small station is sized like any other small public building (#388).
 BUILDING_SMALL_PUBLIC_CATEGORIES = BUILDING_SMALL_PUBLIC_CATEGORIES | {"Building_Station"}
@@ -2098,6 +2099,7 @@ PACK_BUILDING_TYPE_CATEGORY: dict[str, dict[str, str]] = {
         "carport": "Building_Carport",
         "hut": "Building_Hut",
         "toilets": "Building_Toilet",
+        "boathouse": "Building_Boathouse",
         "train_station": "Building_Station",
         "manufacture": "Building_Industrial",
         "factory": "Building_Industrial",
@@ -2147,6 +2149,7 @@ PACK_BUILDING_PREFABS[_so.SCANDI_PACK_KEY] = {
     "Building_Shed": _so.SHED,
     "Building_Hut": _so.CABIN,
     "Building_Toilet": _so.OUTHOUSE,
+    "Building_Boathouse": _so.BOATHOUSE_RED,
     "Building_Outbuilding": _so.GARAGE_WHITE,
     "Building_Barn": _so.COWSHED,
     "Building_Industrial": KNOWN_BUILDING_PREFABS["Building_Industrial"],
@@ -2164,6 +2167,7 @@ PACK_BUILDING_SIZE_CLASSES[_so.SCANDI_PACK_KEY] = {
     "Building_Apartments": (_so.VILLA_BRICK, _so.FLATS),
     "Building_Shed": (_so.SHED, _so.CABIN, _so.WOOD_SHED),
     "Building_Hut": (_so.CABIN, _so.COTTAGE),
+    "Building_Boathouse": (_so.CABIN, _so.BOATHOUSE_RED, _BARN),
     "Building_Outbuilding": (_so.SHED, _so.CABIN, _so.WOOD_SHED, _so.GARAGE_WHITE, _BARN),
     "Building_Barn": (_BARN, _so.COWSHED, _so.HALL_RED),
     "Building_Industrial": (KNOWN_BUILDING_PREFABS["Building_Industrial"],),
@@ -2182,6 +2186,8 @@ BUILDING_PREFAB_VARIANTS.update({
     _so.VILLA_BRICK: (_so.VILLA_BRICK, _so.VILLA_BRICK, _so.VILLA_BROWN, _so.VILLA_YELLOW),
     _so.GARAGE_WHITE: (_so.GARAGE_WHITE, _so.GARAGE_YELLOW),
     _so.SHED: (_so.SHED, _so.SHED_SMALL),
+    _so.BOATHOUSE_RED: (_so.BOATHOUSE_RED, _so.BOATHOUSE_RED, _so.BOATHOUSE_YELLOW,
+                        _so.BOATHOUSE_GREY, _so.BOATHOUSE_WHITE),
     _so.STATION: (_so.STATION, _so.STATION_RED),
 })
 
@@ -2203,6 +2209,8 @@ PACK_SHOP_PREFABS: dict[str, dict[str, tuple[str, str, tuple[float, float]]]] = 
         "supermarket": ("Building_Commercial", _so.GROCERY, _GROCERY_BAND_M2),
         "kiosk": ("Building_Kiosk", _so.KIOSK, _band(_so.KIOSK)),
         "snack": ("Building_Kiosk", _so.KIOSK, _band(_so.KIOSK)),
+        # Given by services.fuel_stations to the shop of an amenity=fuel.
+        "fuel": ("Building_Commercial", _so.FUEL_SHOP, _band(_so.FUEL_SHOP)),
     },
 }
 
