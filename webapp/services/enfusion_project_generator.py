@@ -5591,11 +5591,59 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                 out.append((LineString(coords), half(road)))
         return out
 
+    def _kept_shapes(self) -> dict:
+        """What the barrier, lamp and delineator layers keep of the shapes
+        they each worked out again, for this transformer: a building's
+        footprint in terrain metres by its lon/lat outline (``local``), and
+        what ``_barrier_keep_out`` grows (``grown``, ``ring``, ``shape``).
+        The same coordinates give the same shape, so the kept one is it."""
+        kept = self.__dict__.get("_barrier_shapes_kept")
+        if kept is None or kept[0] is not self.transformer:
+            kept = self._barrier_shapes_kept = (
+                self.transformer, {"local": {}, "grown": {}, "ring": {}, "shape": {}})
+        return kept[1]
+
+    @staticmethod
+    def _outline_key(geometry):
+        """A GeoJSON outline's type and coordinates as a dictionary key, or
+        None where they cannot be one (the shape is then worked out as
+        before, every time)."""
+        def frozen(value):
+            return tuple(map(frozen, value)) if isinstance(value, (list, tuple)) else value
+
+        if type(geometry) is not dict or set(geometry) != {"type", "coordinates"}:
+            return None
+        try:
+            key = (geometry["type"], frozen(geometry["coordinates"]))
+            hash(key)
+        except TypeError:
+            return None
+        return key
+
+    def _local_footprint(self, geometry):
+        """``self._local_polygon(shape(geometry))`` for a building's outline
+        (None where that fails), projected once per outline: the barriers'
+        keep-out, the lamps and the delineators each projected every
+        building of the map."""
+        from shapely.geometry import shape
+
+        by_outline = self._kept_shapes()["local"]
+        key = self._outline_key(geometry)
+        if key is not None and key in by_outline:
+            return by_outline[key]
+        try:
+            local = self._local_polygon(shape(geometry))
+        except Exception:  # noqa: BLE001 - one bad footprint costs nothing
+            local = None
+        if key is not None:
+            by_outline[key] = local
+        return local
+
     def _barrier_keep_out(self) -> list:
         """What a barrier never stands on (#389): the placed buildings'
         footprints, standing water (not wetland), the railway beds and the
         bridge decks, each grown by ``BARRIER_KEEP_OFF_M``."""
-        from shapely.geometry import Polygon, shape
+        from shapely.geometry import Polygon
 
         from config.barriers import BARRIER_KEEP_OFF_M
 
@@ -5604,19 +5652,14 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         # was projected and grown again: 6 s a time on a 16 km map. A
         # footprint grown once is kept by the outline it was made from, a
         # box by its ring: the same coordinates give the same shape.
-        kept = self.__dict__.get("_barrier_keep_off_kept")
-        if kept is None or kept[0] is not self.transformer or kept[1] != BARRIER_KEEP_OFF_M:
-            kept = self._barrier_keep_off_kept = (self.transformer, BARRIER_KEEP_OFF_M, {}, {}, {})
-        by_outline, by_ring, by_shape = kept[2], kept[3], kept[4]
+        kept = self._kept_shapes()
+        by_outline, by_ring, by_shape = kept["grown"], kept["ring"], kept["shape"]
 
         def frozen(value):
             return tuple(map(frozen, value)) if isinstance(value, (list, tuple)) else value
 
         def grown_footprint(geometry):
-            try:
-                local = self._local_polygon(shape(geometry))
-            except Exception:  # noqa: BLE001 - one bad footprint costs nothing
-                local = None
+            local = self._local_footprint(geometry)
             if local is not None and not local.is_empty:
                 return local.buffer(BARRIER_KEEP_OFF_M)
             return None
@@ -5636,26 +5679,20 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             if not building.get("enfusion_prefab") or not building.get("geometry"):
                 continue
             geometry = building["geometry"]
-            key = None
-            if type(geometry) is dict and set(geometry) == {"type", "coordinates"}:
-                try:
-                    key = (geometry["type"], frozen(geometry["coordinates"]))
-                    hash(key)
-                except TypeError:
-                    key = None
+            key = self._outline_key(geometry)
             if key is None:
                 grown = grown_footprint(geometry)
-            elif key in by_outline:
-                grown = by_outline[key]
+            elif (key, BARRIER_KEEP_OFF_M) in by_outline:
+                grown = by_outline[key, BARRIER_KEEP_OFF_M]
             else:
-                grown = by_outline[key] = grown_footprint(geometry)
+                grown = by_outline[key, BARRIER_KEEP_OFF_M] = grown_footprint(geometry)
             if grown is not None:
                 out.append(grown)
         # The prefab as placed is not the OSM footprint: its measured box,
         # turned as written (Hamar: a stone wall ran into a barn's base).
         for ring in self._building_boxes:
             try:
-                key = frozen(ring)
+                key = (frozen(ring), BARRIER_KEEP_OFF_M)
                 grown = by_ring.get(key)
             except TypeError:
                 key = grown = None
@@ -6033,10 +6070,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         for b in (self.building_data or {}).get("buildings") or []:
             if not b.get("enfusion_prefab") or not b.get("geometry"):
                 continue
-            try:
-                local = self._local_polygon(shape(b["geometry"]))
-            except Exception:  # noqa: BLE001 - one bad footprint costs nothing
-                local = None
+            local = self._local_footprint(b["geometry"])
             if local is None or local.is_empty:
                 continue
             if local.geom_type != "Polygon":
@@ -6167,12 +6201,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         for b in (self.building_data or {}).get("buildings") or []:
             if not b.get("enfusion_prefab") or not b.get("geometry"):
                 continue
-            try:
-                from shapely.geometry import shape
-
-                local = self._local_polygon(shape(b["geometry"]))
-            except Exception:  # noqa: BLE001 - one bad footprint costs nothing
-                local = None
+            local = self._local_footprint(b["geometry"])
             if local is not None and not local.is_empty:
                 keep_out.append(local.buffer(DELINEATOR_BUILDING_CLEAR_M))
         keep_out += [Polygon(ring).buffer(DELINEATOR_BUILDING_CLEAR_M) for ring in self._building_boxes]

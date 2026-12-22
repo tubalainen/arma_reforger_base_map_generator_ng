@@ -182,6 +182,51 @@ class TestKeepOut:
         assert _wkb(gen._barrier_keep_out()) == _wkb(_old_keep_out(gen))
 
 
+def _old_local_footprint(self, geometry):
+    """How the lamps and the delineators projected a building (9277ca2)."""
+    try:
+        return self._local_polygon(shape(geometry))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+class TestLocalFootprint:
+    """The lamps and the delineators projected every building again; they
+    take the footprint the keep-out projected."""
+
+    def test_the_footprint_is_the_projected_outline(self, transformer):
+        gen = _scene(transformer, 7)
+        buildings = [b for b in gen.building_data["buildings"] if b.get("geometry")]
+        kinds = set()
+        for _ in range(2):
+            for b in buildings:
+                want = _old_local_footprint(gen, b["geometry"])
+                got = gen._local_footprint(b["geometry"])
+                assert (got is None) == (want is None)
+                if want is not None:
+                    assert got.wkb == want.wkb
+                kinds.add(None if want is None else want.geom_type)
+        # The control: single and split footprints, and one with no outline.
+        assert {"Polygon", "MultiPolygon", None} <= kinds
+        assert gen._local_footprint(buildings[0]["geometry"]) is gen._local_footprint(buildings[0]["geometry"])
+
+    def test_the_lamps_and_the_delineators_get_what_they_got(self, transformer, monkeypatch):
+        gen = _scene(transformer, 8)
+        gen._barrier_keep_out()                    # the footprints are kept already
+        lamps = gen._light_inputs()
+        posts = gen._delineator_inputs()
+        monkeypatch.setattr(type(gen), "_local_footprint", _old_local_footprint)
+        monkeypatch.setattr(type(gen), "_barrier_keep_out", _old_keep_out)
+        old_lamps = gen._light_inputs()
+        old_posts = gen._delineator_inputs()
+        # roads, buildings, land use, keep-out
+        assert [(b.poly.wkb, b.building_type, b.lm_purpose, b.area_m2) for b in lamps[1]] == \
+               [(b.poly.wkb, b.building_type, b.lm_purpose, b.area_m2) for b in old_lamps[1]]
+        assert _wkb(lamps[3]) == _wkb(old_lamps[3])
+        assert _wkb(posts[1]) == _wkb(old_posts[1])
+        assert len(old_lamps[1]) == 100 and len(old_lamps[3]) > 280 and len(old_posts[1]) > 280
+
+
 class TestJoined:
     def test_the_same_list_is_joined_once_and_is_the_union(self, transformer, monkeypatch):
         gen = _scene(transformer, 4)
