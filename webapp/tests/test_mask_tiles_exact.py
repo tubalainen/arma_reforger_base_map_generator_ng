@@ -398,6 +398,16 @@ def _variety_scene(seed, shape=(210, 333), float64=(), bare=False):
     r["kept_short"] = _blocky(rng, shape, 0.15, 30, (1, 1))
     r["verge_zone"] = _blocky(rng, shape, 0.1, 6, (0, 3))
     r["carved_banks"] = _blocky(rng, shape, 0.05, 8, (3, 0))
+    # Blocks with room for one surface more and no fell in them: the dry
+    # slope takes the room, and the ley parcel in the same block gets none.
+    for block in ((64, 64), (128, 32), (160, 288)):
+        here = (slice(block[0], block[0] + 32), slice(block[1], block[1] + 32))
+        for name in SHARING:
+            r[name][here] = 0.1 if name in ("rock", "forest", "asphalt") else 0.0
+        r["grass"][here] = 0.7
+        r["dry"][here], r["tall_field"][here] = 0.5, 0.8
+        for name in ("water", "kept_short", "verge_zone", "carved_banks"):
+            r[name][here] = False
     if bare:
         r["dry"][:] = 0.0
         r["tall_field"][:] = 0.0
@@ -431,6 +441,9 @@ def test_the_grass_varied_in_tiles_is_the_whole_maps(seed, budget, float64, monk
     assert want["roomed"]
     for room in want["rooms"]:
         assert room.any() and not room.all()
+    dry_room, field_room, patch_room = want["rooms"]
+    assert (dry_room & ~field_room & (scene["tall_field"] > 0)).any(), "the dry slope took the last room"
+    assert (field_room & ~patch_room).any() and (field_room & patch_room).any()
     assert all(px > 0 for px in want["variety"].values()), want["variety"]
 
     monkeypatch.setattr(tiles, "STRIP_TEMP_BYTES", budget)
@@ -564,3 +577,76 @@ def test_a_new_float_raster_is_parked_like_a_spilled_one(tmp_path):
         del got, again
     finally:
         spill.close()
+
+
+# --- the preview picture -----------------------------------------------------
+
+def _whole_map_preview(mask_arrays, water_mask_bool):
+    """Step 9 of ``_generate_surface_masks`` as it was before
+    ``surface_preview``: every blend over the whole map at once."""
+    h, w = water_mask_bool.shape
+    preview = np.zeros((h, w, 3), dtype=np.uint8)
+    # Green channel = grass + forest blend
+    preview[:, :, 1] = np.clip(
+        mask_arrays["grass"].astype(np.int16)
+        + mask_arrays["forest_floor"].astype(np.int16) * 0.3
+        + mask_arrays["pine_floor"].astype(np.int16) * 0.2
+        + mask_arrays["meadow"].astype(np.int16) * 0.8
+        + mask_arrays["wetland"].astype(np.int16) * 0.5
+        + mask_arrays["fell"].astype(np.int16) * 0.6
+        + mask_arrays["heath"].astype(np.int16) * 0.3,
+        0, 255,
+    ).astype(np.uint8)
+    # Red channel = rock + dirt + gravel blend
+    preview[:, :, 0] = np.clip(
+        mask_arrays["rock"].astype(np.int16) * 0.5
+        + mask_arrays["heath"].astype(np.int16) * 0.5
+        + mask_arrays["dirt"].astype(np.int16) * 0.4
+        + mask_arrays["gravel"].astype(np.int16) * 0.3,
+        0, 255,
+    ).astype(np.uint8)
+    # Blue channel = asphalt + water_edge blend
+    preview[:, :, 2] = np.clip(
+        mask_arrays["asphalt"].astype(np.int16)
+        + mask_arrays["water_edge"].astype(np.int16) * 0.5
+        + mask_arrays["wetland"].astype(np.int16) * 0.4
+        + mask_arrays["heath"].astype(np.int16) * 0.4,
+        0, 255,
+    ).astype(np.uint8)
+    # Sand/seabed overlay (warm yellow-brown)
+    sand_mask = mask_arrays["sand"] > 30
+    preview[sand_mask] = np.clip(
+        preview[sand_mask].astype(np.int16) * 0.3
+        + np.array([180, 160, 80], dtype=np.int16) * 0.7,
+        0, 255,
+    ).astype(np.uint8)
+    # Deep water overlay
+    preview[water_mask_bool] = [30, 30, 200]
+    return preview
+
+
+@pytest.mark.parametrize("budget", [600, 40_000, 12 * 1024 * 1024])
+def test_the_preview_in_strips_is_the_whole_maps(budget, monkeypatch):
+    rng = np.random.default_rng(7)
+    shape = (157, 203)
+    masks = {}
+    for name in smg.PREVIEW_MASKS + ("crop", "lawn", "concrete"):
+        there = _blocky(rng, shape, 0.4, 23, (int(rng.integers(0, 23)), 5))
+        masks[name] = np.where(there, rng.integers(0, 256, shape), 0).astype(np.uint8)
+    water = _blocky(rng, shape, 0.15, 40, (9, 9))
+    want = _whole_map_preview(masks, water)
+
+    # Populated control: a blend that runs over 255 and is cut there, sand on
+    # land and under water, and every channel with something in it.
+    green = (masks["grass"].astype(np.int16) + masks["meadow"].astype(np.int16) * 0.8)
+    assert (green > 255).any()
+    sand = masks["sand"] > 30
+    assert (sand & ~water).any() and (sand & water).any() and (~sand & ~water).any()
+    assert all(want[..., c].any() for c in range(3))
+    assert len({tuple(p) for p in want[sand & ~water][:200]}) > 20
+
+    monkeypatch.setattr(tiles, "STRIP_TEMP_BYTES", budget)
+    rows = tiles.strip_rows(shape[1], 64)
+    assert (rows < shape[0]) == (budget < 12 * 1024 * 1024), "more strips than one"
+    got = smg.surface_preview(masks, water)
+    _same_bits(got, want, "preview")

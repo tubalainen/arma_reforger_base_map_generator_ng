@@ -1955,6 +1955,72 @@ def vary_the_grass(
     return after, counts
 
 
+# The masks the preview is drawn from.
+PREVIEW_MASKS = (
+    "grass", "forest_floor", "pine_floor", "meadow", "wetland", "fell", "heath",
+    "rock", "dirt", "gravel", "asphalt", "water_edge", "sand",
+)
+
+
+def _preview_part(masks: dict[str, np.ndarray], water: np.ndarray) -> np.ndarray:
+    """The preview's colours for a piece of the map: every pixel is its own."""
+    preview = np.zeros(water.shape + (3,), dtype=np.uint8)
+    # Green channel = grass + forest blend
+    preview[:, :, 1] = np.clip(
+        masks["grass"].astype(np.int16)
+        + masks["forest_floor"].astype(np.int16) * 0.3
+        + masks["pine_floor"].astype(np.int16) * 0.2
+        + masks["meadow"].astype(np.int16) * 0.8
+        + masks["wetland"].astype(np.int16) * 0.5
+        + masks["fell"].astype(np.int16) * 0.6
+        + masks["heath"].astype(np.int16) * 0.3,
+        0, 255,
+    ).astype(np.uint8)
+    # Red channel = rock + dirt + gravel blend
+    preview[:, :, 0] = np.clip(
+        masks["rock"].astype(np.int16) * 0.5
+        + masks["heath"].astype(np.int16) * 0.5
+        + masks["dirt"].astype(np.int16) * 0.4
+        + masks["gravel"].astype(np.int16) * 0.3,
+        0, 255,
+    ).astype(np.uint8)
+    # Blue channel = asphalt + water_edge blend
+    preview[:, :, 2] = np.clip(
+        masks["asphalt"].astype(np.int16)
+        + masks["water_edge"].astype(np.int16) * 0.5
+        + masks["wetland"].astype(np.int16) * 0.4
+        + masks["heath"].astype(np.int16) * 0.4,
+        0, 255,
+    ).astype(np.uint8)
+    # Sand/seabed overlay (warm yellow-brown)
+    sand_mask = masks["sand"] > 30
+    preview[sand_mask] = np.clip(
+        preview[sand_mask].astype(np.int16) * 0.3
+        + np.array([180, 160, 80], dtype=np.int16) * 0.7,
+        0, 255,
+    ).astype(np.uint8)
+    # Deep water overlay
+    preview[water] = [30, 30, 200]
+    return preview
+
+
+def surface_preview(mask_arrays: dict[str, np.ndarray], water: np.ndarray) -> np.ndarray:
+    """The combined preview picture (H, W, 3), a strip of rows at a time: the
+    blends are float64 sums of seven masks, a few whole maps each when they
+    were taken over the map at once."""
+    h, w = water.shape
+    preview = np.empty((h, w, 3), dtype=np.uint8)
+
+    def strip(r0, r1):
+        preview[r0:r1] = _preview_part(
+            {name: mask_arrays[name][r0:r1] for name in PREVIEW_MASKS}, water[r0:r1],
+        )
+
+    # Float64 blends and their int16 terms, a handful alive at once.
+    for_row_strips(h, strip_rows(w, 64), strip)
+    return preview
+
+
 # ---------------------------------------------------------------------------
 # Main generation function
 # ---------------------------------------------------------------------------
@@ -3377,43 +3443,7 @@ def _generate_surface_masks(
     # Step 9: Generate combined preview
     # =========================================================================
     try:
-        preview = np.zeros((h, w, 3), dtype=np.uint8)
-        # Green channel = grass + forest blend
-        preview[:, :, 1] = np.clip(
-            mask_arrays["grass"].astype(np.int16)
-            + mask_arrays["forest_floor"].astype(np.int16) * 0.3
-            + mask_arrays["pine_floor"].astype(np.int16) * 0.2
-            + mask_arrays["meadow"].astype(np.int16) * 0.8
-            + mask_arrays["wetland"].astype(np.int16) * 0.5
-            + mask_arrays["fell"].astype(np.int16) * 0.6
-            + mask_arrays["heath"].astype(np.int16) * 0.3,
-            0, 255,
-        ).astype(np.uint8)
-        # Red channel = rock + dirt + gravel blend
-        preview[:, :, 0] = np.clip(
-            mask_arrays["rock"].astype(np.int16) * 0.5
-            + mask_arrays["heath"].astype(np.int16) * 0.5
-            + mask_arrays["dirt"].astype(np.int16) * 0.4
-            + mask_arrays["gravel"].astype(np.int16) * 0.3,
-            0, 255,
-        ).astype(np.uint8)
-        # Blue channel = asphalt + water_edge blend
-        preview[:, :, 2] = np.clip(
-            mask_arrays["asphalt"].astype(np.int16)
-            + mask_arrays["water_edge"].astype(np.int16) * 0.5
-            + mask_arrays["wetland"].astype(np.int16) * 0.4
-            + mask_arrays["heath"].astype(np.int16) * 0.4,
-            0, 255,
-        ).astype(np.uint8)
-        # Sand/seabed overlay (warm yellow-brown)
-        sand_mask = mask_arrays["sand"] > 30
-        preview[sand_mask] = np.clip(
-            preview[sand_mask].astype(np.int16) * 0.3
-            + np.array([180, 160, 80], dtype=np.int16) * 0.7,
-            0, 255,
-        ).astype(np.uint8)
-        # Deep water overlay
-        preview[water_mask_bool] = [30, 30, 200]
+        preview = surface_preview(mask_arrays, water_mask_bool)
 
         preview_path = output_dir / "surface_preview.png"
         # uint8 (H, W, 3) -> "RGB", no `mode=` (removed in Pillow 13).
