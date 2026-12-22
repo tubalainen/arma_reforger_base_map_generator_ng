@@ -1573,14 +1573,42 @@ generated maps (2 494 and 280 roads):
         )
 
     @staticmethod
-    def _recipe_densities() -> str:
-        """'coniferous 495, deciduous 437, mixed 404' from config."""
+    def _recipe_densities(level: bool = False) -> str:
+        """'coniferous 495, deciduous 437, mixed 404' from config; with
+        ``level`` what a forest in stands is planted at instead."""
+        from services.forest_stands import level_objects_per_ha
+
         parts = []
         for forest_type, path in KNOWN_FOREST_PREFABS.items():
             recipe = FOREST_RECIPES.get(path)
-            if recipe:
+            if recipe and not level:
                 parts.append(f"{forest_type} {recipe.objects_per_ha:g}")
+            elif recipe and level_objects_per_ha(recipe) < recipe.objects_per_ha:
+                parts.append(f"{forest_type} {level_objects_per_ha(recipe):.0f}")
         return ", ".join(parts)
+
+    def _forest_stands_text(self) -> str:
+        """How the forests in stands differ from the generators' own build;
+        empty when no forest was planted in stands."""
+        from config.forest_stands import FOREST_LIVE_TREES_PER_HA
+
+        if not int(self.forest_trees.get("forests_in_stands") or 0):
+            return ""
+        return f"""
+- **Stands.** A forest is not one even carpet. The spruce, pine and birch
+  forests are planted at the density of the forests on Arland and Everon
+  (about {FOREST_LIVE_TREES_PER_HA:g} live trees per hectare; with bushes and stumps:
+  {self._recipe_densities(level=True)}), which is thinner than
+  the generators' own build above, and in stands of a few hectares that
+  differ: grown forest, thinning forest, young forest and now and then a
+  clear-felled stand with stumps, raspberry and a few seed trees. Each stand
+  keeps the generator's species and takes more of its small or its grown
+  trees. Mapped bare rock in a forest carries sparse pine, a wooded wetland a
+  thin stand of birch and pine. A wood under 3 ha has no young or
+  clear-felled stand. Bushes stand thickest in the outer 20 m of a forest.
+  The stands are made up, not read from data: they follow the ground's
+  coordinates, so the same place gets the same stand on every map.
+"""
 
     def _unlisted_bridge_note(self) -> str:
         """#570: the bridges OpenStreetMap has on ways the road query does
@@ -2221,6 +2249,11 @@ with one of Bohemia's `PG_PowerLine_*` generators
             f"of the stand was cut), {int(placed.get('standing_dead', 0))} standing dead trees, "
             f"{int(placed.get('fallen_trees', 0))} fallen trees and hazel and raspberry bushes.",
         ]
+        felled = int(placed.get("clearcut_stumps", 0))
+        if felled:
+            lines.append(
+                f"* The clear-felled stands carry another {felled} stumps and "
+                f"{int(placed.get('clearcut_raspberry', 0))} raspberry bushes.")
         if debris:
             lines.append(
                 f"* `forest_decor.layer` holds **{debris}** fallen logs and branch piles (base game), "
@@ -2548,7 +2581,7 @@ How they were placed:
 - **Species and density** follow what each generator planted when it was
   built in Workbench 1.9 on a test map (the table above). Per hectare of
   ground that can be planted: {self._recipe_densities()}. The stones and
-  fallen trunks the engine adds are left out.
+  fallen trunks the engine adds are left out.{self._forest_stands_text().rstrip()}
 - **Clear ground.** No tree stands on a road, in a building, in water, in
   a clearing mapped inside the forest, or outside the terrain. Water is
   every lake, pond and river area in the map data (also those this

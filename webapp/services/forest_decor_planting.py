@@ -113,6 +113,7 @@ class ForestDecorPlanting:
                 keep_off=water_beds,
                 roads=self._decor_roads,
                 road_zone=self._decor_road_zone,
+                stands=forest.get("stands"),
             )
             planted, debris, by_prefab, counts = self._decor_off_stones(done)
         except Exception:  # noqa: BLE001 - one forest's decoration must not cost its trees

@@ -137,6 +137,7 @@ from config.lakes import (
 from services.closed_spline import untangle_closed_ring
 from services.entity_naming import EntityNamer, expected_surface, terrain_entity_name
 from services.forest_decor_planting import ForestDecorPlanting
+from services.forest_stand_planting import ForestStandPlanting
 from services.military_layer import MilitaryLayer
 from services.power_corridor_planting import PowerCorridorPlanting
 from services.shrub_line_planting import ShrubLinePlanting
@@ -240,11 +241,16 @@ def _is_needleleaved(props: dict) -> bool:
     return any(g in named for g in NEEDLELEAVED_GENERA)
 
 
+def _is_wetland(feature: dict) -> bool:
+    props = feature.get("properties", {}) or {}
+    return props.get("natural") == "wetland" or props.get("water_type") == "wetland"
+
+
 def _is_open_wetland(feature: dict) -> bool:
     """A mapped wetland whose ``wetland=*`` subtag is one that
     ``WETLAND_KEPT_OPEN`` keeps free of trees (#316)."""
     props = feature.get("properties", {}) or {}
-    if props.get("natural") != "wetland" and props.get("water_type") != "wetland":
+    if not _is_wetland(feature):
         return False
     return (props.get("wetland") or "") in WETLAND_KEPT_OPEN
 
@@ -280,7 +286,7 @@ from services.stream_crossings import FORD_HIGHWAYS as _FORD_HIGHWAYS  # noqa: E
 
 
 class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestDecorPlanting,
-                               MilitaryLayer):
+                               ForestStandPlanting, MilitaryLayer):
     """
     Generates all Enfusion Workbench project files from map generation metadata.
 
@@ -467,6 +473,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         # Forest decoration, phase 1: dead wood and understory in the forests.
         self.forest_decor = bool(forest_decor)
         self._reset_forest_decor()
+        self._reset_forest_stands()
         self.power_result: Optional[dict] = None
         # Everything railways.layer holds from RER: pieces, portals, masts
         # and wires (#357). The dependency follows this, not the pieces.
@@ -955,6 +962,24 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             # #361: the water alone, for the power lines' gap count.
             self._water_ground = self._clear_ground[before:]
 
+    def _keep_wooded_wetland(self, kind: str, coords, local) -> None:
+        """Remember a wooded wetland's outline in terrain metres: the forest
+        on it is planted as a swamp stand (config.forest_stands)."""
+        from shapely.geometry import Polygon
+
+        for rings in ([coords] if kind == "Polygon" else coords):
+            if not rings:
+                continue
+            outer = [(p["x"], p["z"]) for p in local(rings[0])]
+            if len(outer) < 4:
+                continue
+            holes = [[(p["x"], p["z"]) for p in local(hole)] for hole in rings[1:]]
+            shape = Polygon(outer, [h for h in holes if len(h) >= 4])
+            if not shape.is_valid:
+                shape = shape.buffer(0)
+            if not shape.is_empty:
+                self._wooded_wetland.append(shape)
+
     def _keep_clear_source_water(self) -> None:
         from services.heightmap_generator import STANDING_WATER_TAGS
         from services.utils.rasterize import feature_matches_tags
@@ -990,6 +1015,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                         # #316: an open mire grows no forest; a wooded
                         # wetland (swamp, or no subtag) stays planted.
                         margin = 0.0
+                    elif _is_wetland(feature):
+                        # ... as a swamp stand, where it lies in a forest.
+                        self._keep_wooded_wetland(kind, coords, local)
+                        continue
                     elif not feature_matches_tags(feature, STANDING_WATER_TAGS):
                         continue
                     first = len(self._clear_ground)
@@ -1525,6 +1554,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             ),
             "density_factor": round(float(self.tree_density_factor), 4),
             "max_objects": TREE_MAX_OBJECTS,
+            # Forests planted in stands (config.forest_stands).
+            "forests_in_stands": int(self.forest_stands_used),
             "not_planted_reason": self.trees_not_planted_reason if failed else None,
             # Whether the heightmap's sea and lake beds were kept clear
             # too (a map with no carved water has none to keep clear).
@@ -2882,6 +2913,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             self.tree_count = 0
             self.tree_density_factor = 1.0
             self._reset_forest_decor()
+            self._reset_forest_stands()
             self.power_corridor_stats = {}
             for forest in pending:
                 if forest.get("record") is not None:
@@ -2994,8 +3026,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                     if index is not None and not polygon.is_empty else []
                 )
                 forest["area"] = plantable_area(polygon, near)
-                wanted += ((forest["recipe"].objects_per_ha + self._decor_trees_per_ha(forest))
-                           * forest["area"].area / 1e4)
+                forest["stands"] = self._stands_for(forest)
+                wanted += self._forest_objects_per_ha(forest) * forest["area"].area / 1e4
             except Exception:  # noqa: BLE001 - one bad forest must not cost the map
                 forest["area"] = None
                 self._forest_failed(forest, "area")
@@ -3020,6 +3052,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                     forest_seed(forest.get("name") or forest["token"], self.map_name),
                     self.tree_density_factor,
                     keep_off=water_beds,
+                    stands=forest.get("stands"),
                 )
                 trees = self._keep_trees_off_stones(trees)
                 trees, recipe = self._decorate(forest, trees, heights, water_beds,

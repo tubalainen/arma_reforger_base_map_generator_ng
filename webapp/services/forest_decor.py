@@ -32,6 +32,12 @@ from typing import Optional, Sequence
 
 import numpy as np
 
+from config.forest_stands import (
+    BUSH_DEPTH_WEIGHTS,
+    CLEARCUT,
+    CLEARCUT_RASPBERRIES_PER_HA,
+    CLEARCUT_STUMPS_PER_HA,
+)
 from config.forest_decor import (
     BRANCH_GROUND_TOLERANCE_M,
     BRANCH_PILE_KINDS,
@@ -542,6 +548,7 @@ def decorate_forest(
     keep_off=None,
     roads=None,
     road_zone=None,
+    stands=None,
 ) -> DecoratedForest:
     """Decorate one planted forest.
 
@@ -554,6 +561,8 @@ def decorate_forest(
     carved water beds), ``roads`` a geometry of road centre lines,
     ``road_zone`` what :func:`fallen_tree_road_zone` gives for them (made
     once by a caller with many forests; made here when left out).
+    ``stands`` is the forest's ``ForestStands`` when it was planted in
+    stands: its clear-felled stands get their stumps and raspberry.
     """
     import shapely
 
@@ -634,6 +643,23 @@ def decorate_forest(
             b.add(species, x[ok], z[ok], what)
             n -= int(ok.sum())
 
+    def scatter_by(species, per_ha, what, weight, heaviest):
+        """As ``scatter`` over the whole forest, the same number of objects,
+        but each candidate kept by its ``weight(x, z)`` out of ``heaviest``:
+        more of them where the weight is high."""
+        if per_ha <= 0 or not species:
+            return
+        n = _poisson(rng, per_ha * ha * density_factor)
+        for _ in range(3):
+            if n <= 0:
+                break
+            x, z = _uniform_in(area, 6 * n + 32, rng)
+            likely = rng.uniform(0.0, heaviest, x.size) < weight(x, z)
+            x, z = x[likely][:n], z[likely][:n]
+            ok = b.clear_of(x, z, TREE_MIN_SPACING_M) & _off(keep_off, x, z)
+            b.add(species, x[ok], z[ok], what)
+            n -= int(ok.sum())
+
     missing = max(STUMPS_PER_HA - _per_ha(recipe, _is_stump), 0.0)
     scatter(stumps, missing * (1 - STUMP_PATCH_SHARE), "scattered_stumps")
     scatter(DEAD_SPECIES.get(generator, ()), DEAD_PER_HA.get(generator, 0.0), "standing_dead")
@@ -642,10 +668,27 @@ def decorate_forest(
         inner = forest.buffer(-RASPBERRY_EDGE_M)
         edge = area.difference(inner) if not inner.is_empty else area
         edge_share = edge.area / max(area.area, 1e-9)
-        # Raspberry in the edge strip, hazel over the whole forest.
+        # Raspberry in the edge strip. Hazel over the whole forest, as many
+        # as before but most of them towards the edge, as on Arland and
+        # Everon (config.forest_stands.BUSH_DEPTH_WEIGHTS).
         if edge_share > 0:
             scatter(RASPBERRY_SPECIES, bushes * RASPBERRY_SHARE / edge_share, "edge_raspberry", zone=edge)
-        scatter(HAZEL_SPECIES, bushes * (1 - RASPBERRY_SHARE), "hazel")
+        depth_weight = _bush_depth_weight(forest)
+        scatter_by(HAZEL_SPECIES, bushes * (1 - RASPBERRY_SHARE), "hazel", depth_weight,
+                   max(w for _, w in BUSH_DEPTH_WEIGHTS))
+
+    # 3b. A clear-felled stand: the stumps of what was felled, and raspberry,
+    #     at their density per hectare of such stand.
+    if stands is not None and not stands.small:
+        for species, per_ha, what in (
+            (stumps, CLEARCUT_STUMPS_PER_HA, "clearcut_stumps"),
+            (RASPBERRY_SPECIES, CLEARCUT_RASPBERRIES_PER_HA, "clearcut_raspberry"),
+        ):
+            x, z = _uniform_in(area, _poisson(rng, per_ha * ha * density_factor), rng)
+            felled = stands.classes(x, z) == CLEARCUT
+            x, z = x[felled], z[felled]
+            ok = b.clear_of(x, z, TREE_MIN_SPACING_M) & _off(keep_off, x, z)
+            b.add(species, x[ok], z[ok], what)
 
     # 4. Fallen whole trees, deep in the stand and away from the roads.
     lying = FALLEN_TREE_KINDS.get(generator, ())
@@ -725,6 +768,29 @@ def decorate_forest(
         name = DEBRIS_KINDS[int(k)].path.rsplit("/", 1)[-1]
         out.by_prefab[name] = out.by_prefab.get(name, 0) + 1
     return out
+
+
+def _bush_depth_weight(forest):
+    """``weight(x, z)``: a bush's weight by how deep in the forest it stands
+    (BUSH_DEPTH_WEIGHTS), from the forest's outline shrunk to each depth."""
+    import shapely
+
+    inner = []
+    for depth, _ in BUSH_DEPTH_WEIGHTS[:-1]:
+        shrunk = forest.buffer(-depth, quad_segs=2)
+        if shrunk.is_empty:
+            break
+        shapely.prepare(shrunk)
+        inner.append(shrunk)
+    weights = np.array([w for _, w in BUSH_DEPTH_WEIGHTS], dtype=np.float64)
+
+    def weight(x, z) -> np.ndarray:
+        band = np.zeros(np.size(x), dtype=np.int64)
+        for shrunk in inner:
+            band += shapely.contains_xy(shrunk, x, z)
+        return weights[band]
+
+    return weight
 
 
 def _off(keep_off, x, z) -> np.ndarray:
