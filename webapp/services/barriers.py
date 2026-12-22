@@ -401,6 +401,12 @@ def plan_barriers(features, transformer, heights, bounds, roads=(), keep_out=(),
     ) if road_lines else None
     blocked = shapely.union_all(list(keep_out)) if keep_out else None
     road_tree = shapely.STRtree([line for line, _ in road_lines]) if road_lines else None
+    # Every way asks each of these whether it reaches it. Unprepared, that
+    # walked the whole map's joined outline per way (52 s of a 16 km export
+    # on the keep-out alone); prepared, the answer is the same and indexed.
+    for area in (road_area, rail_road_area, opening_area, blocked):
+        if area is not None:
+            shapely.prepare(area)
 
     def ways():
         for f in feats:

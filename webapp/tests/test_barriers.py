@@ -528,3 +528,49 @@ class TestBlockLogGuide:
             manifest = build_import_manifest("T", metadata, [], [])
             assert manifest["barriers"] == (block or {"detected": False})
             assert _validate(json.loads(json.dumps(manifest)), schema) == []
+
+
+class TestTheCutAreasAreAskedPrepared:
+    """Each way asks the roads', the openings' and the keep-out's joined
+    outline whether it reaches it. Prepared outlines answer the same."""
+
+    def test_the_same_runs_with_and_without(self, transformer, flat, test_family, monkeypatch):
+        from shapely.geometry import LineString, box
+
+        rng = np.random.default_rng(11)
+        size = float(SIZE if not isinstance(SIZE, tuple) else SIZE[0])
+        ways, gates = [], []
+        for k in range(60):
+            x, z = rng.uniform(60, size - 160, 2)
+            pts = [(x, z)]
+            for _ in range(int(rng.integers(1, 5))):
+                pts.append((pts[-1][0] + rng.uniform(-40, 60), pts[-1][1] + rng.uniform(-40, 60)))
+            ways.append(_feature(transformer, pts, osm_id=k + 1))
+            if k % 4 == 0:
+                gates.append(_gate(transformer, (pts[0][0] + pts[1][0]) / 2,
+                                   (pts[0][1] + pts[1][1]) / 2, osm_id=500 + k))
+        roads = [(LineString([(rng.uniform(0, size), 0.0), (rng.uniform(0, size), size)]), 3.0)
+                 for _ in range(8)]
+        keep_out = [box(x, z, x + 14, z + 10) for x, z in rng.uniform(40, size - 60, (150, 2))]
+
+        def plan():
+            got = _plan(transformer, flat, *ways, *gates, roads=roads, keep_out=keep_out)
+            runs = [(r.osm_id, r.kind, r.points, [(p.piece.path, p.x, p.z, p.yaw) for p in r.pieces])
+                    for r in got["runs"]]
+            return runs, got["stats"]
+
+        import shapely
+
+        prepared = []
+        real = shapely.prepare
+        monkeypatch.setattr(shapely, "prepare", lambda g, **kw: (prepared.append(g), real(g, **kw))[1])
+        with_runs, with_stats = plan()
+        assert len(prepared) >= 4, "roads, rail roads, openings and keep-out"
+        monkeypatch.setattr(shapely, "prepare", lambda g, **kw: None)
+        without_runs, without_stats = plan()
+        assert with_runs == without_runs and with_stats == without_stats
+        # Populated: every kind of cut happens in this scene.
+        assert with_stats["cut_by_roads"] > 0 and with_stats["cut_by_openings"] > 0
+        assert len(with_runs) > 40
+        free = _plan(transformer, flat, *ways, *gates, roads=roads)
+        assert free["stats"]["length_m"] > with_stats["length_m"], "the keep-out cuts some"

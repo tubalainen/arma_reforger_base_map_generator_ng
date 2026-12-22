@@ -670,3 +670,32 @@ class TestGenerateAll:
         # (Mutation-checked: without the barrier keep-out a lamp stands on the fence.)
         for x, z in lamps:
             assert rail.distance(Point(x, z)) >= cfg.LAMP_BARRIER_CLEAR_M - 0.05
+
+
+class TestFarmsAreFoundByBoxNotBuffer:
+    """What lies within reach of a farm is asked of an index, which answers
+    by boxes: the group's box grown by the reach finds the same farms as its
+    rounded outline did."""
+
+    def test_the_same_farms(self, monkeypatch):
+        import numpy as np
+
+        from services import street_lights as sl
+
+        rng = np.random.default_rng(7)
+        buildings, land_use = [], []
+        for _ in range(140):
+            x, z = rng.uniform(100, 1900, 2)
+            buildings.append(_house(x, z))
+            for k in range(int(rng.integers(0, 3))):
+                buildings.append(_house(x + 22 * (k + 1) + rng.uniform(-3, 3), z + rng.uniform(-6, 6),
+                                        "outbuilding" if rng.random() < 0.8 else "detached", 12.0))
+        for _ in range(60):
+            x, z = rng.uniform(0, 1800, 2)
+            land_use.append((box(x, z, x + rng.uniform(40, 200), z + rng.uniform(40, 200)),
+                             "farmland" if rng.random() < 0.8 else "farmyard"))
+        new = sl._farms(buildings, land_use)
+        monkeypatch.setattr(sl, "_reach_box", lambda geom, reach: geom.buffer(reach))
+        old = sl._farms(buildings, land_use)
+        assert new == old
+        assert 10 < len(new) < 140, "populated: some groups are farms and some are not"
