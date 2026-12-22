@@ -390,3 +390,188 @@ class TestWhichBuildingsNeedTheirGround:
             level, level, scene.buildings, scene.transformer, CELL, seats=seats)
         assert harmed and reference == []                                     # the control
         assert got == []
+
+
+def _field_ditches_as_they_were(work, lines, keep, apron, allowed, size, cell_size_m, touched):
+    """``road_bed._cut_field_ditches`` before it read every line's ground in
+    one go and kept the smoothed bottoms: line by line, smoothed every time."""
+    import math
+
+    from scipy import ndimage
+    from scipy.spatial import cKDTree
+
+    from config.field_ditches import (
+        FIELD_DITCH_DEPTH_M, FIELD_DITCH_SMOOTH_M, FIELD_DITCH_STATION_M,
+    )
+    from config.roads import ROAD_DITCH_BOTTOM_M, ROAD_DITCH_MIN_CUT_M, ROAD_DITCH_OUTER_M
+    from services.utils.terrain_surface import sample_surface_local
+
+    shape = work.shape
+    rows, cols = shape
+    width_m, depth_m = size
+    sx, sz, low = [], [], []
+    for line in lines or []:
+        length = float(line.length)
+        if length <= 0.0:
+            continue
+        n = max(2, int(math.ceil(length / FIELD_DITCH_STATION_M)) + 1)
+        along = np.linspace(0.0, length, n)
+        pts = np.array([line.interpolate(a).coords[0] for a in along], dtype=np.float64)
+        ground = sample_surface_local(work, pts[:, 0], pts[:, 1], size)
+        ok = np.isfinite(ground)
+        if not ok.any():
+            continue
+        ground = np.where(ok, ground, np.nanmean(ground[ok]))
+        step = length / (n - 1)
+        ground = ndimage.gaussian_filter1d(ground, FIELD_DITCH_SMOOTH_M / step, mode="nearest")
+        sx.append(pts[:, 0])
+        sz.append(pts[:, 1])
+        low.append(ground - FIELD_DITCH_DEPTH_M)
+    if not sx:
+        return None
+    sx, sz, low = np.concatenate(sx), np.concatenate(sz), np.concatenate(low)
+    floor, wall = ROAD_DITCH_BOTTOM_M / 2.0, ROAD_DITCH_OUTER_M
+    reach = floor + wall
+    near = np.zeros(shape, dtype=bool)
+    col = np.rint(sx / width_m * (cols - 1)).astype(np.int64)
+    row = np.rint((rows - 1) - sz / depth_m * (rows - 1)).astype(np.int64)
+    inside = (col >= 0) & (col < cols) & (row >= 0) & (row < rows)
+    near[row[inside], col[inside]] = True
+    near = ndimage.binary_dilation(near, iterations=int(math.ceil(reach / cell_size_m)) + 1)
+    if keep is not None:
+        near &= keep > 0
+    if allowed is not None:
+        near &= allowed > 0
+    if apron is not None:
+        near &= ~apron
+    cut = np.zeros(shape, dtype=bool)
+    if not near.any():
+        return cut
+    tree = cKDTree(np.column_stack([sx, sz]))
+    rr, cc = np.nonzero(near)
+    points = np.column_stack([
+        cc * (width_m / (cols - 1)),
+        ((rows - 1) - rr) * (depth_m / (rows - 1)),
+    ])
+    dist, station = tree.query(points, distance_upper_bound=reach)
+    hit = np.isfinite(dist)
+    rr, cc, station, dist = rr[hit], cc[hit], station[hit], dist[hit]
+    ground = work[rr, cc].astype(np.float64)
+    bottom = low[station]
+    target = np.where(dist <= floor, bottom, bottom + (ground - bottom) * ((dist - floor) / wall))
+    target = np.minimum(target, ground)
+    depth = np.ones(len(rr))
+    if keep is not None:
+        depth *= keep[rr, cc]
+    if allowed is not None:
+        depth *= allowed[rr, cc]
+    final = ground + (target - ground) * depth
+    dug = final < ground
+    rr, cc, final, ground = rr[dug], cc[dug], final[dug], ground[dug]
+    work[rr, cc] = final.astype(np.float32)
+    touched[rr, cc] = True
+    cut[rr, cc] = (ground - final) >= ROAD_DITCH_MIN_CUT_M
+    return cut
+
+
+class TestTheFieldDitchesBottoms:
+    """``_cut_field_ditches`` reads the ground along every line at once and
+    takes a line's smoothed bottom over from the lay before where the ground
+    it reads is the same. The cut is the one of smoothing every line."""
+
+    SHAPE, CELL_M = (260, 300), 2.0
+
+    def _site(self, seed=1):
+        from scipy import ndimage
+        from shapely.geometry import LineString
+
+        rng = np.random.default_rng(seed)
+        rows, cols = self.SHAPE
+        size = ((cols - 1) * self.CELL_M, (rows - 1) * self.CELL_M)
+        work = (40.0 + ndimage.gaussian_filter(rng.normal(0.0, 30.0, self.SHAPE), 6)).astype(np.float32)
+        work[200:230, 240:280] = np.nan                  # a hole in the elevation model
+        lines = []
+        for _ in range(14):
+            start = rng.uniform(20.0, [size[0] - 20.0, size[1] - 20.0], 2)
+            pts = start + np.cumsum(rng.normal(0.0, 45.0, (int(rng.integers(2, 6)), 2)), axis=0)
+            lines.append(LineString(np.vstack([start, pts])))
+        lines.append(LineString([(30.0, 30.0), (30.0, 30.0)]))             # no length
+        lines.append(LineString([(492.0, 70.0), (540.0, 100.0)]))          # all of it in the hole
+        lines.append(LineString([(430.0, 90.0), (560.0, 90.0)]))           # part of it
+        lines.append(LineString([(-80.0, 200.0), (60.0, 260.0)]))          # in over the edge
+        keep = np.ones(self.SHAPE, dtype=np.float32)
+        keep[:, 100:112] = 0.0
+        keep[:, 112:114] = 0.5
+        allowed = np.ones(self.SHAPE, dtype=np.float32)
+        allowed[120:150, :] = 0.25
+        apron = np.zeros(self.SHAPE, dtype=bool)
+        apron[60:75, 30:60] = True
+        return work, lines, keep, apron, allowed, size
+
+    def _cut(self, fn, site, **kwargs):
+        work, lines, keep, apron, allowed, size = site
+        work = work.copy()
+        touched = np.zeros(work.shape, dtype=bool)
+        cut = fn(work, lines, keep, apron, allowed, size, self.CELL_M, touched, **kwargs)
+        return work, touched, cut
+
+    @staticmethod
+    def _same(got, want):
+        for a, b in zip(got, want):
+            assert a.dtype == b.dtype and a.tobytes() == b.tobytes()
+
+    def test_the_site_is_cut(self):
+        site = self._site()
+        work, touched, cut = self._cut(_field_ditches_as_they_were, site)
+        assert cut.sum() > 3000 and touched.sum() > cut.sum()
+        lowered = site[0] - work
+        assert np.nanmax(lowered) > 0.6
+        assert 0.0 < lowered[130:140][touched[130:140]].max() < 0.5       # where it is allowed a quarter
+        assert not touched[:, 100:112].any() and not touched[60:75, 30:60].any()
+        assert touched[210:218, 216:238].any()                            # beside the hole, on the line into it
+
+    @pytest.mark.parametrize("masks", [True, False])
+    def test_the_same_cut(self, masks):
+        site = self._site()
+        if not masks:
+            site = (site[0], site[1], None, None, None, site[5])
+        want = self._cut(_field_ditches_as_they_were, site)
+        self._same(self._cut(road_bed._cut_field_ditches, site), want)
+        stations, smoothed = {}, {}
+        self._same(self._cut(road_bed._cut_field_ditches, site, stations=stations, smoothed=smoothed), want)
+        assert len(stations) == len(site[1]) - 1 and len(smoothed) == len(stations)
+        assert sum(low is None for _, low in smoothed.values()) == 1      # the line in the hole
+
+    def test_a_later_lay_takes_over_the_bottoms_of_unchanged_ground(self, monkeypatch):
+        from scipy import ndimage
+
+        site = self._site()
+        stations, smoothed = {}, {}
+        self._cut(road_bed._cut_field_ditches, site, stations=stations, smoothed=smoothed)
+        calls = []
+        real = ndimage.gaussian_filter1d
+
+        def counted(*args, **kwargs):
+            calls.append(1)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(road_bed.ndimage, "gaussian_filter1d", counted)
+        want = self._cut(_field_ditches_as_they_were, site)
+        smoothed_all = len(calls)
+        assert smoothed_all == len(site[1]) - 2
+        # The same ground: nothing is smoothed again.
+        del calls[:]
+        self._same(self._cut(road_bed._cut_field_ditches, site, stations=stations, smoothed=smoothed), want)
+        assert calls == []
+        # A lay that moved the ground under some of the lines: those are
+        # smoothed again, the others taken over, and the cut is the one of
+        # smoothing them all on that ground.
+        moved = site[0].copy()
+        moved[80:130, 150:220] -= np.float32(1.25)
+        other = (moved,) + site[1:]
+        want = self._cut(_field_ditches_as_they_were, other)
+        del calls[:]
+        got = self._cut(road_bed._cut_field_ditches, other, stations=stations, smoothed=smoothed)
+        assert 0 < len(calls) < smoothed_all
+        self._same(got, want)
+        assert got[0].tobytes() != self._cut(_field_ditches_as_they_were, site)[0].tobytes()   # the control

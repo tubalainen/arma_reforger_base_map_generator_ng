@@ -254,3 +254,95 @@ class TestTheFadeMasksInTiles:
         assert got.dtype == np.float32 and len(np.unique(want)) == 4
         np.testing.assert_array_equal(got, want)
         assert rb._keep_off(np.zeros_like(mask), cell) is None
+
+
+class TestTheAbutmentsOpenedBlockByBlock:
+    """``_open_abutments`` grows the held stations in windows of their own.
+    The raster that comes out is the one of growing the whole map."""
+
+    @staticmethod
+    def _whole_map(lay, protect_mask, pieces, shape, size, cell_size_m):
+        """``_open_abutments`` as it was."""
+        import math
+
+        from scipy import ndimage
+
+        from config.roads import ROAD_BED_MARGIN_M, ROAD_BED_SHOULDER_M
+
+        if lay is None:
+            return lay
+        held = [p for p in pieces if p.abutment is not None and p.abutment.any()]
+        if not held:
+            return lay
+        rows, cols = shape
+        width_m, depth_m = size
+        seeds = {}
+        for piece in held:
+            reach = piece.width / 2.0 + ROAD_BED_MARGIN_M + ROAD_BED_SHOULDER_M
+            r_px = int(math.ceil(reach / cell_size_m))
+            col = np.rint(piece.x[piece.abutment] / width_m * (cols - 1)).astype(np.intp)
+            row = np.rint((rows - 1) - piece.z[piece.abutment] / depth_m * (rows - 1)).astype(np.intp)
+            ok = (col >= 0) & (col < cols) & (row >= 0) & (row < rows)
+            seed = seeds.setdefault(r_px, np.zeros(shape, dtype=bool))
+            seed[row[ok], col[ok]] = True
+        mark = np.zeros(shape, dtype=bool)
+        for r_px, seed in seeds.items():
+            mark |= ndimage.binary_dilation(seed, iterations=r_px) if r_px else seed
+        if protect_mask is not None:
+            mark &= ~protect_mask.astype(bool)
+        opened = lay.copy()
+        opened[mark] = 1.0
+        return opened
+
+    @staticmethod
+    def _pieces(rng, size, count):
+        from types import SimpleNamespace
+
+        pieces = []
+        for k in range(count):
+            n = int(rng.integers(5, 60))
+            # Some start off the terrain, some run along its edge.
+            start = rng.uniform(-20.0, [size[0] + 20.0, size[1] + 20.0], 2)
+            if k % 5 == 0:
+                start[k % 2] = (0.0, size[k % 2])[k % 3 == 0]
+            heading = rng.uniform(0.0, 2.0 * np.pi)
+            along = np.arange(n) * 1.0
+            x, z = start[0] + np.cos(heading) * along, start[1] + np.sin(heading) * along
+            abutment = np.zeros(n, dtype=bool)
+            if k % 4 != 3:
+                abutment[:int(rng.integers(1, 9))] = True
+            elif k % 8 == 3:
+                abutment = None
+            pieces.append(SimpleNamespace(
+                x=x, z=z, width=float(rng.choice([2.0, 4.0, 6.5, 11.0, 30.0])), abutment=abutment,
+            ))
+        return pieces
+
+    @pytest.mark.parametrize("seed", range(6))
+    @pytest.mark.parametrize("cell", [2.0, 1.0])
+    def test_the_whole_maps_raster(self, seed, cell, monkeypatch):
+        rng = np.random.default_rng(seed)
+        shape = (int(rng.integers(300, 420)), int(rng.integers(300, 420)))
+        size = ((shape[1] - 1) * cell, (shape[0] - 1) * cell)
+        pieces = self._pieces(rng, size, 40)
+        lay = rng.choice(np.array([0.0, 1 / 3, 2 / 3, 1.0], dtype=np.float32), size=shape, p=[0.6, 0.1, 0.1, 0.2])
+        water = (rng.random(shape) < 0.3).astype(np.uint8)
+        monkeypatch.setattr(rb, "_ABUTMENT_BLOCK", int(rng.choice([8, 32, 128])))
+        for protect in (water, None):
+            want = self._whole_map(lay, protect, pieces, shape, size, cell)
+            got = rb._open_abutments(lay, protect, pieces, shape, size, cell)
+            opened = want != lay
+            assert opened.sum() > 500                                          # presence
+            assert opened[0].any() or opened[-1].any() or opened[:, 0].any() or opened[:, -1].any()
+            if protect is not None:
+                assert (want[water > 0] == lay[water > 0]).all() and (lay[water > 0] < 1.0).any()
+            assert got.dtype == want.dtype and got is not lay
+            np.testing.assert_array_equal(got, want)
+
+    def test_no_held_station_no_new_raster(self):
+        from types import SimpleNamespace
+
+        lay = np.zeros((10, 10), dtype=np.float32)
+        free = SimpleNamespace(x=np.arange(3.0), z=np.arange(3.0), width=4.0, abutment=np.zeros(3, dtype=bool))
+        assert rb._open_abutments(lay, None, [free], lay.shape, (18.0, 18.0), 2.0) is lay
+        assert rb._open_abutments(None, None, [free], lay.shape, (18.0, 18.0), 2.0) is None

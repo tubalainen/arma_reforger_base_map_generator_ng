@@ -1600,7 +1600,7 @@ def _cut_ditches(work, pieces, lines_of, keep, apron, allowed, size, cell_size_m
 
 
 def _cut_field_ditches(work, lines, keep, apron, allowed, size, cell_size_m, touched,
-                       stations: Optional[dict] = None):
+                       stations: Optional[dict] = None, smoothed: Optional[dict] = None):
     """Cut a ditch along each of ``lines`` (#488, ``field_ditches``: shapely
     LineStrings in local terrain metres) into ``work``, after the road ditches
     and before any bed, so a bed laid afterwards fills it where a road
@@ -1619,6 +1619,13 @@ def _cut_field_ditches(work, lines, keep, apron, allowed, size, cell_size_m, tou
     by its place in ``lines``, kept for the next lay of the same lines; they
     are the line's own, whatever the ground is.
 
+    ``smoothed`` (``BedRelay.field_low``): per line, the ground read at its
+    points, as bytes, and the ditch's bottom smoothed from it. The bottom is
+    that ground's and the line's length and nothing else, so the next lay
+    takes it over where it reads the very same ground (the road ditches
+    stop at other aprons, most lines are nowhere near one), and smooths
+    again where it does not.
+
     Returns the cells cut at least ``ROAD_DITCH_MIN_CUT_M`` (``None``
     without a line).
     """
@@ -1629,7 +1636,7 @@ def _cut_field_ditches(work, lines, keep, apron, allowed, size, cell_size_m, tou
     shape = work.shape
     rows, cols = shape
     width_m, depth_m = size
-    sx, sz, low = [], [], []
+    along_lines = []
     for index, line in enumerate(lines or []):
         length = float(line.length)
         if length <= 0.0:
@@ -1642,16 +1649,37 @@ def _cut_field_ditches(work, lines, keep, apron, allowed, size, cell_size_m, tou
             if stations is not None:
                 pts.setflags(write=False)
                 stations[index] = pts
-        ground = sample_surface_local(work, pts[:, 0], pts[:, 1], size)
-        ok = np.isfinite(ground)
-        if not ok.any():
+        along_lines.append((index, length, n, pts))
+    # The ground at every line's points in one reading: each point's height
+    # is its own cell's, whichever points are read with it.
+    every = np.concatenate([pts for _, _, _, pts in along_lines]) if along_lines else np.zeros((0, 2))
+    read = sample_surface_local(work, every[:, 0], every[:, 1], size)
+    sx, sz, low = [], [], []
+    start = 0
+    for index, length, n, pts in along_lines:
+        ground = read[start:start + len(pts)]
+        start += len(pts)
+        raw = ground.tobytes() if smoothed is not None else None
+        held = smoothed.get(index) if smoothed is not None else None
+        if held is not None and held[0] == raw:
+            bottom = held[1]
+        else:
+            ok = np.isfinite(ground)
+            bottom = None
+            if ok.any():
+                ground = np.where(ok, ground, np.nanmean(ground[ok]))
+                step = length / (n - 1)
+                ground = ndimage.gaussian_filter1d(ground, FIELD_DITCH_SMOOTH_M / step, mode="nearest")
+                bottom = ground - FIELD_DITCH_DEPTH_M
+            if smoothed is not None:
+                if bottom is not None:
+                    bottom.setflags(write=False)
+                smoothed[index] = (raw, bottom)
+        if bottom is None:
             continue
-        ground = np.where(ok, ground, np.nanmean(ground[ok]))
-        step = length / (n - 1)
-        ground = ndimage.gaussian_filter1d(ground, FIELD_DITCH_SMOOTH_M / step, mode="nearest")
         sx.append(pts[:, 0])
         sz.append(pts[:, 1])
-        low.append(ground - FIELD_DITCH_DEPTH_M)
+        low.append(bottom)
     if not sx:
         return None
     sx, sz, low = np.concatenate(sx), np.concatenate(sz), np.concatenate(low)
@@ -1733,11 +1761,23 @@ def _keep_off(protect_mask, cell_size_m) -> Optional[np.ndarray]:
     return map_tiles(feather, feather_px + fade, protect_mask, dtype=np.float32)
 
 
+# The held stations are taken a block of this many cells at a time.
+_ABUTMENT_BLOCK = 128
+
+
 def _open_abutments(lay, protect_mask, pieces, shape, size, cell_size_m):
     """``lay`` with the bed at full strength round the stations a bridge's
     approach is held on (#375): a bridge's end is on the bank, where the bed
     otherwise fades out, and the road would dip to the water's edge just
-    short of the deck. The water itself stays as it is."""
+    short of the deck. The water itself stays as it is.
+
+    Round a station means within ``r_px`` steps of it (a binary dilation of
+    that many iterations). The stations are a few cells at each bridge, so
+    each block of them is grown in its own window, ``r_px`` cells wider than
+    the block's stations: nothing grows further than that, and what grows
+    from several cells is what grows from each of them, put together. The
+    whole map was grown before, ten times over, for those few cells (2 s a
+    lay on a 16 km map)."""
     if lay is None:
         return lay
     held = [p for p in pieces if p.abutment is not None and p.abutment.any()]
@@ -1745,22 +1785,33 @@ def _open_abutments(lay, protect_mask, pieces, shape, size, cell_size_m):
         return lay
     rows, cols = shape
     width_m, depth_m = size
-    seeds: dict[int, np.ndarray] = {}
+    seeds: dict[int, list] = {}
     for piece in held:
         reach = piece.width / 2.0 + ROAD_BED_MARGIN_M + ROAD_BED_SHOULDER_M
         r_px = int(math.ceil(reach / cell_size_m))
         col = np.rint(piece.x[piece.abutment] / width_m * (cols - 1)).astype(np.intp)
         row = np.rint((rows - 1) - piece.z[piece.abutment] / depth_m * (rows - 1)).astype(np.intp)
         ok = (col >= 0) & (col < cols) & (row >= 0) & (row < rows)
-        seed = seeds.setdefault(r_px, np.zeros(shape, dtype=bool))
-        seed[row[ok], col[ok]] = True
-    mark = np.zeros(shape, dtype=bool)
-    for r_px, seed in seeds.items():
-        mark |= ndimage.binary_dilation(seed, iterations=r_px) if r_px else seed
-    if protect_mask is not None:
-        mark &= ~protect_mask.astype(bool)
+        seeds.setdefault(r_px, []).append((row[ok], col[ok]))
     opened = lay.copy()
-    opened[mark] = 1.0
+    for r_px, cells in seeds.items():
+        row = np.concatenate([r for r, _ in cells])
+        col = np.concatenate([c for _, c in cells])
+        if not row.size:
+            continue
+        block = (row // _ABUTMENT_BLOCK) * (cols // _ABUTMENT_BLOCK + 1) + col // _ABUTMENT_BLOCK
+        order = np.argsort(block, kind="stable")
+        for group in np.split(order, np.flatnonzero(np.diff(block[order])) + 1):
+            r, c = row[group], col[group]
+            r0, r1 = max(int(r.min()) - r_px, 0), min(int(r.max()) + r_px + 1, rows)
+            c0, c1 = max(int(c.min()) - r_px, 0), min(int(c.max()) + r_px + 1, cols)
+            mark = np.zeros((r1 - r0, c1 - c0), dtype=bool)
+            mark[r - r0, c - c0] = True
+            if r_px:
+                mark = ndimage.binary_dilation(mark, iterations=r_px)
+            if protect_mask is not None:
+                mark &= ~protect_mask[r0:r1, c0:c1].astype(bool)
+            opened[r0:r1, c0:c1][mark] = 1.0
     return opened
 
 
@@ -1932,6 +1983,9 @@ class BedRelay:
     * the entrances and way crossings: from the pieces' lines and widths.
     * the stations along each field ditch (``_cut_field_ditches``): from
       the lines.
+    * each field ditch's smoothed bottom (``field_low``): from the ground
+      read at its stations, and kept with that ground's bytes: a later lay
+      takes it over only where it reads the same ground to the bit.
     * where the cells under a deck lie against the road or railway passing
       under it (``decks``, ``road_bridges._cut_for_what_passes_under``):
       from those cells and the two lines, and kept under their very bytes,
@@ -1960,6 +2014,7 @@ class BedRelay:
         self.ground = None
         self.entrances = None
         self.field_points: dict[int, np.ndarray] = {}
+        self.field_low: dict[int, tuple] = {}
         self.decks: dict = {}
         # How many lays read the base from here (for the tests).
         self.reused = 0
@@ -1976,6 +2031,7 @@ class BedRelay:
         self.inputs = inputs
         self.base = self.ground = self.entrances = None
         self.field_points = {}
+        self.field_low = {}
         self.decks = {}
 
 
@@ -2218,6 +2274,7 @@ def build_road_bed(
             work, field_ditches, keep, apron, allowed,
             size, cell_size_m, touched,
             stations=relay.field_points if relay is not None else None,
+            smoothed=relay.field_low if relay is not None else None,
         )
     tiers: dict[tuple[int, bool, float], list[_Piece]] = {}
     for piece in pieces:
