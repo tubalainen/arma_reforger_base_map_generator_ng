@@ -249,6 +249,80 @@ def _draw(shape: tuple[int, int], lines, width_of, level_of=None) -> np.ndarray:
     return raster > 0 if level_of is None else raster.copy()
 
 
+def _whole_cells(runs) -> list:
+    """``runs`` with every coordinate cut to a whole number toward zero,
+    which is what ImageDraw does with a line's and an ellipse's coordinates
+    before it draws. ``(points, top row, bottom row)`` per run."""
+    out = []
+    for run in runs:
+        pts = [(math.trunc(x), math.trunc(y)) for x, y in run]
+        if pts:
+            ys = [y for _, y in pts]
+            out.append((pts, min(ys), max(ys)))
+    return out
+
+
+def _disc_boxes(runs, width: int) -> list:
+    """The vertex discs ``_draw`` closes a wide line's bends with, as whole
+    cells: ``(x0, y0, x1, y1)`` per vertex of each run of ``runs`` (their
+    coordinates as given, not cut)."""
+    radius = (width - 1) / 2.0
+    return [
+        [(math.trunc(x - radius), math.trunc(y - radius), math.trunc(x + radius), math.trunc(y + radius))
+         for x, y in run]
+        for run in runs
+    ]
+
+
+class _BandDrawing:
+    """``_draw(shape, lines, width)`` a band of rows at a time.
+
+    One road class's lines were drawn into an image of the whole map, which
+    was then compared, combined and searched whole, once per class and once
+    more for every time the bed is laid again round buildings: on a 32 km
+    map each of those is a 268 MB pass, and from 8 km up each temporary is a
+    file (#739). A band's image holds the band's rows only.
+
+    The pixels are the whole image's: ImageDraw cuts a coordinate to a whole
+    number before it draws, so cutting it the same way first and then moving
+    it up by the band's top row (a whole number) draws the same cells
+    (tests/test_road_bed_bands.py compares the two).
+    """
+
+    def __init__(self, cols: int, lines, width: int):
+        self.cols = int(cols)
+        self.width = int(width)
+        self._runs = []
+        reach = self.width + 2
+        for _, runs in lines:
+            runs = list(runs)
+            boxes = _disc_boxes(runs, self.width) if self.width > 2 else [None] * len(runs)
+            for (pts, top, bottom), discs in zip(_whole_cells(runs), boxes):
+                self._runs.append((pts, discs, top - reach, bottom + reach))
+
+    def rows(self, top: int, bottom: int):
+        """The cells of rows ``top``..``bottom`` on a line: a boolean array
+        of those rows, or None when no line comes near them."""
+        hit = [run for run in self._runs if run[3] >= top and run[2] < bottom]
+        if not hit:
+            return None
+        image = Image.new("L", (self.cols, bottom - top), 0)
+        draw = ImageDraw.Draw(image)
+        for pts, discs, _, _ in hit:
+            draw.line([(x, y - top) for x, y in pts], fill=255, width=self.width)
+            if discs is not None:
+                for x0, y0, x1, y1 in discs:
+                    draw.ellipse((x0, y0 - top, x1, y1 - top), fill=255)
+        return np.asarray(image) > 0
+
+
+def _band_rows(cols: int) -> int:
+    """Rows of the raster handled at a time: ``_BAND_ROWS``, fewer on a wide
+    map so that a band's arrays stay under the size from which a large map
+    keeps an array in a file (services.big_alloc, 16 MiB)."""
+    return max(64, min(_BAND_ROWS, (12 << 20) // max(1, int(cols))))
+
+
 def _level(feature: dict) -> int:
     """1 for the least important road class, rising with importance."""
     highway = (feature.get("properties") or {}).get("highway")
@@ -1969,6 +2043,7 @@ def build_road_bed(
             "flat": np.zeros(shape, dtype=bool),
             "touched": np.zeros(shape, dtype=bool),
         }
+    band_rows = _band_rows(cols)
     for (_, _, built), members in sorted(tiers.items()):
         flat_half = built / 2.0 + margin
         lines = [(m.feature, lines_of[id(m.feature)]) for m in members if id(m.feature) in lines_of]
@@ -1982,14 +2057,26 @@ def build_road_bed(
             )
             continue
         # A little wider than the bed can reach; the distance below decides.
+        # Drawn, opened and searched a band of rows at a time (_BandDrawing).
         draw_px = 2 * (half_width_px(built, cell_size_m, margin + shoulder) + 1) + 1
-        near = _draw(shape, lines, lambda f, w=draw_px: w)
+        drawing = _BandDrawing(cols, lines, draw_px)
         fording = ford_strip is not None and any(ford_piece[index_of[id(m)]] for m in members)
         along = dry is not None and any(m.beside is not None for m in members)
-        if lay is not None:
-            open_here = ((lay > 0) | ford_strip) if fording else (lay > 0)
-            near &= (open_here | dry) if along else open_here
-        if not near.any():
+        cells_by_band = []
+        for top in range(0, rows, band_rows):
+            bottom = min(top + band_rows, rows)
+            near = drawing.rows(top, bottom)
+            if near is None:
+                continue
+            if lay is not None:
+                band = slice(top, bottom)
+                open_here = ((lay[band] > 0) | ford_strip[band]) if fording else (lay[band] > 0)
+                near &= (open_here | dry[band]) if along else open_here
+            rr, cc = np.nonzero(near)
+            if rr.size:
+                cells_by_band.append((rr + top, cc))
+        del drawing
+        if not cells_by_band:
             continue
         valid = [m.valid for m in members]
         sx = np.concatenate([m.x[v] for m, v in zip(members, valid)])
@@ -2012,12 +2099,7 @@ def build_road_bed(
             (m.beside[v] if m.beside is not None else np.zeros(int(v.sum()), dtype=bool))
             for m, v in zip(members, valid)
         ]) if along else None
-        for top in range(0, rows, _BAND_ROWS):
-            band = slice(top, min(top + _BAND_ROWS, rows))
-            rr, cc = np.nonzero(near[band])
-            if not rr.size:
-                continue
-            rr += top
+        for rr, cc in cells_by_band:
             points = np.column_stack([
                 cc * (width_m / (cols - 1)),
                 ((rows - 1) - rr) * (depth_m / (rows - 1)),
@@ -2074,7 +2156,7 @@ def build_road_bed(
             flat[rr[level], cc[level]] = True
             streets = level & is_street[station]
             street_flat[rr[streets], cc[streets]] = True
-        del near, tree
+        del cells_by_band, tree
 
     if rail_cells is not None:
         touched |= rail_cells["touched"]

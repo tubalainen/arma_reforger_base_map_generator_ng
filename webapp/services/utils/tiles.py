@@ -67,3 +67,67 @@ def grey_dilation_where(src: np.ndarray, structure: np.ndarray, need: np.ndarray
         )
         out[rs, cs] = window[rs.start - r0:rs.stop - r0, cs.start - c0:cs.stop - c0]
     return out
+
+
+EDT_TILE = 512
+
+
+def edt_tiles(mask: np.ndarray, reach_px: float, consume, tile: int = EDT_TILE,
+              workers: int | None = None) -> list:
+    """``ndimage.distance_transform_edt(mask)`` handed out tile by tile.
+
+    ``consume(rows, cols, dist)`` is called once per tile, in worker threads,
+    with that tile's distances (float64); its return values come back as a
+    list in row-major order. ``dist`` is the whole-raster transform's value,
+    to the last bit, wherever that value is below ``reach_px``; elsewhere it
+    is at least ``reach_px`` (``inf`` when the tile's window holds no
+    background at all). So a caller that clips at ``reach_px`` or below, or
+    asks only "nearer than", gets the whole-raster answer.
+
+    Why: a cell's nearest background within the reach lies within the reach,
+    so a window of the tile plus that margin holds it, and scipy's transform
+    is exact (the root of a whole number of cells). The whole-raster call is
+    one thread and four whole-map float64 rasters of its own; the tiles run
+    side by side (scipy releases the GIL) and no temporary is larger than a
+    tile, which matters on a large map whose big arrays are files (#739).
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    from scipy import ndimage
+
+    from services.utils.parallel import default_workers
+
+    rows, cols = mask.shape
+    if not rows or not cols:
+        return []
+    halo = int(np.ceil(reach_px)) + 1
+
+    def one(box):
+        rs, cs = box
+        r0, r1 = max(rs.start - halo, 0), min(rs.stop + halo, rows)
+        c0, c1 = max(cs.start - halo, 0), min(cs.stop + halo, cols)
+        window = mask[r0:r1, c0:c1]
+        shape = (rs.stop - rs.start, cs.stop - cs.start)
+        if not window.any():
+            dist = np.zeros(shape, dtype=np.float64)
+        elif window.all():
+            dist = np.full(shape, np.inf, dtype=np.float64)
+        else:
+            dist = ndimage.distance_transform_edt(window)[
+                rs.start - r0:rs.stop - r0, cs.start - c0:cs.stop - c0]
+        return consume(rs, cs, dist)
+
+    if mask.all():
+        # No background anywhere: scipy's answer for that is its own (the
+        # distance to a point off the raster's corner). Keep it.
+        whole = (slice(0, rows), slice(0, cols))
+        return [consume(*whole, ndimage.distance_transform_edt(mask))]
+    boxes = [
+        (slice(top, min(top + tile, rows)), slice(left, min(left + tile, cols)))
+        for top in range(0, rows, tile) for left in range(0, cols, tile)
+    ]
+    count = max(1, min(workers or default_workers(), len(boxes)))
+    if count == 1:
+        return [one(box) for box in boxes]
+    with ThreadPoolExecutor(max_workers=count, thread_name_prefix="edt-tile") as pool:
+        return list(pool.map(one, boxes))

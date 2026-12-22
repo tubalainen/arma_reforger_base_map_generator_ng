@@ -1138,6 +1138,32 @@ def _piece_line(piece) -> np.ndarray:
     return np.column_stack([piece.x, piece.z])
 
 
+def _piece_boxes(pieces: list) -> np.ndarray:
+    """``(west, south, east, north)`` of each piece's line, one row per
+    piece. A deck asks every road of the map whether it crosses or passes
+    it (one LineString built per road and deck); a road whose box is clear
+    of the deck cannot, so the boxes sort out all but a few first."""
+    boxes = np.empty((len(pieces), 4), dtype=np.float64)
+    for index, piece in enumerate(pieces):
+        x, z = np.asarray(piece.x, dtype=np.float64), np.asarray(piece.z, dtype=np.float64)
+        if x.size and np.isfinite(x).all() and np.isfinite(z).all():
+            boxes[index] = (x.min(), z.min(), x.max(), z.max())
+        else:
+            # Nothing to say about it: never sorted out.
+            boxes[index] = (-np.inf, -np.inf, np.inf, np.inf)
+    return boxes
+
+
+def _boxes_near(boxes: np.ndarray, west, south, east, north, reach: float = 0.0) -> np.ndarray:
+    """Rows of ``boxes`` within ``reach`` of the box given, in order. A
+    hair's width is added, so a line touching the box is never lost."""
+    reach = float(reach) + 1e-6
+    return np.flatnonzero(
+        (boxes[:, 0] <= east + reach) & (boxes[:, 2] >= west - reach)
+        & (boxes[:, 1] <= north + reach) & (boxes[:, 3] >= south - reach)
+    )
+
+
 def _end_height(piece, at_start: bool, read_gap: bool = True) -> Optional[float]:
     """The bed's height where ``piece`` ends at the bridge: at its nearest
     station with a height. Near water the bed has none on the bank, and the
@@ -1467,6 +1493,7 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
              "slope_capped": 0, "carriageway_pairs": 0, "ends_to_junction": 0}
     if not plans:
         return stats
+    boxes = _piece_boxes(pieces)
     ends: dict[tuple, list] = {}
     for piece in pieces:
         if piece.rail:
@@ -1555,7 +1582,7 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
             # The network snaps a side road's end onto the middle of the road
             # it meets: a road passing through the end seats the deck there,
             # and keeps its own profile (it is not an approach).
-            through = _passing_height(pieces, end)
+            through = _passing_height(pieces, end, boxes)
             if through is not None:
                 heights.append((through[0], [], "through", through[1:]))
             else:
@@ -1590,7 +1617,11 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
         own = {id(a[2]) for a in heights[0][1]} | {id(a[2]) for a in heights[1][1]}
         plan.under = []
         run_len = _deck_run(plan)
-        for piece in pieces:
+        # Only a road whose box meets the deck's can cross it.
+        run = np.asarray(plan.joints, dtype=np.float64)
+        for index in _boxes_near(boxes, run[:, 0].min(), run[:, 1].min(),
+                                 run[:, 0].max(), run[:, 1].max()):
+            piece = pieces[index]
             if id(piece) in own:
                 continue
             props = piece.feature.get("properties") or {}
@@ -2059,12 +2090,16 @@ def _layer_meeting_decks(plans: list[BridgePlan]) -> int:
     return moved
 
 
-def _passing_height(pieces: list, point) -> Optional[tuple]:
+def _passing_height(pieces: list, point, boxes: Optional[np.ndarray] = None) -> Optional[tuple]:
     """``(height, piece, station)`` where a road (not a railway) passes
-    within ``_JUNCTION_M`` of ``point``; the highest-ranked one."""
+    within ``_JUNCTION_M`` of ``point``; the highest-ranked one.
+    ``boxes``: ``_piece_boxes(pieces)``, to ask only the roads near it."""
     from shapely.geometry import LineString, Point
 
     best = None
+    if boxes is not None:
+        px, pz = float(point[0]), float(point[1])
+        pieces = [pieces[i] for i in _boxes_near(boxes, px, pz, px, pz, _JUNCTION_M)]
     for piece in pieces:
         if piece.rail:
             continue

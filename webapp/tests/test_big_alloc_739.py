@@ -332,23 +332,28 @@ def test_within_of_matches_one_transform_over_the_map():
     from scipy import ndimage
 
     from services import heightmap_generator as hg
+    from services.utils import tiles
 
     rng = np.random.default_rng(7)
-    for shape, cell, reach in [((301, 257), 2.0, 9.5), ((130, 520), 2.0, 14.0), ((64, 64), 1.0, 3.0)]:
+    # 10.0 at 2 m and 3.0 at 1 m: a whole number of cells, so cells exactly
+    # at the reach exist and must count as within.
+    for shape, cell, reach in [((301, 257), 2.0, 9.5), ((130, 520), 2.0, 14.0), ((64, 64), 1.0, 3.0),
+                               ((200, 200), 2.0, 10.0)]:
         line = np.zeros(shape, dtype=bool)
         for _ in range(6):
             r, c = rng.integers(0, shape[0]), rng.integers(0, shape[1])
             line[r, max(c - 20, 0):c + 20] = True
         line[:, : shape[1] // 3] = False  # some tiles with nothing near
         old = ndimage.distance_transform_edt(~line) * cell <= reach
-        saved = hg._WITHIN_TILE
+        saved = tiles.edt_tiles.__defaults__
         try:
-            hg._WITHIN_TILE = 50
+            tiles.edt_tiles.__defaults__ = (50, None)       # tile, workers
             new = hg._within_of(line, reach, cell)
         finally:
-            hg._WITHIN_TILE = saved
+            tiles.edt_tiles.__defaults__ = saved
         assert old.any() and not old.all()
         assert np.array_equal(old, new)
+    assert not hg._within_of(np.zeros((40, 40), dtype=bool), 6.0, 2.0).any()
 
 
 def _garden_plots_for_test(n=160, seed=3):

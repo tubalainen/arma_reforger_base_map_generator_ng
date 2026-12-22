@@ -2402,3 +2402,59 @@ class TestPairsInStep:
         # Already in step: left as it is.
         b.joint_s = stepped.joint_s
         assert _in_step_relay(b, [a, b], keys, 8.0) is None
+
+
+class TestOnlyTheRoadsNearADeckAreAsked:
+    """A deck asked every road of the map whether it crosses or passes it.
+    The roads' boxes sort out those that cannot; what is seated is the same."""
+
+    @staticmethod
+    def _told(plans):
+        return [
+            (plan.height_a, plan.height_b, plan.seated_a, plan.seated_b, plan.lift_m,
+             tuple(plan.spans), np.asarray(plan.joints).tolist(),
+             [(u["s"], u["half_m"], u["kind"], u.get("below_m"), u.get("lifts")) for u in plan.under])
+            for plan in plans
+        ]
+
+    @pytest.mark.parametrize("window", ["rail", "stream", "river"])
+    def test_the_boxes_change_nothing(self, transformer, window, monkeypatch):
+        from services import road_bridges as rb
+
+        plans, _, bedded, stats = _seated(transformer, window)
+        asked = []
+        real = rb._boxes_near
+
+        def spy(boxes, *box, **kw):
+            hit = real(boxes, *box, **kw)
+            asked.append((len(hit), len(boxes)))
+            return hit
+
+        monkeypatch.setattr(rb, "_boxes_near", spy)
+        again, _, bedded_again, _ = _seated(transformer, window)
+        # Populated control: the boxes are asked, and (the stream window has
+        # three roads, all at its one bridge) they sort roads out.
+        assert asked
+        if window != "stream":
+            assert sum(n for n, _ in asked) < 0.5 * sum(m for _, m in asked)
+        # Every road asked, as before.
+        monkeypatch.setattr(rb, "_boxes_near", lambda boxes, *box, **kw: np.arange(len(boxes)))
+        plain, _, bedded_plain, plain_stats = _seated(transformer, window)
+        assert self._told(plans) == self._told(again) == self._told(plain)
+        np.testing.assert_array_equal(bedded, bedded_plain)
+        assert stats["bridges"] == plain_stats["bridges"]
+
+    def test_a_touching_box_is_kept_and_a_far_one_dropped(self):
+        from services import road_bridges as rb
+
+        class Piece:
+            def __init__(self, x, z):
+                self.x, self.z = np.array(x, float), np.array(z, float)
+
+        pieces = [Piece([0, 10], [0, 0]), Piece([10, 20], [5, 5]), Piece([40, 50], [0, 9]),
+                  Piece([np.nan, 1], [0, 1]), Piece([], [])]
+        boxes = rb._piece_boxes(pieces)
+        assert rb._boxes_near(boxes, 10.0, 0.0, 12.0, 5.0).tolist() == [0, 1, 3, 4]
+        assert rb._boxes_near(boxes, 30.0, 0.0, 31.0, 1.0).tolist() == [3, 4]
+        assert rb._boxes_near(boxes, 30.0, 0.0, 31.0, 1.0, reach=9.0).tolist() == [2, 3, 4]
+        assert rb._boxes_near(boxes, 30.0, 0.0, 31.0, 1.0, reach=8.9).tolist() == [3, 4]

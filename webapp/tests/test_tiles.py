@@ -76,3 +76,70 @@ class TestGreyDilationWhere:
             grey_dilation_where(src, _cone(2), np.zeros((20, 21), dtype=bool))
         with pytest.raises(ValueError):
             grey_dilation_where(src, np.zeros((4, 5), dtype=np.float32), np.zeros((20, 20), dtype=bool))
+
+
+class TestEdtTiles:
+    @staticmethod
+    def _whole(mask, reach):
+        return ndimage.distance_transform_edt(mask)
+
+    @staticmethod
+    def _tiled(mask, reach, tile, workers=None):
+        from services.utils.tiles import edt_tiles
+
+        out = np.full(mask.shape, np.nan)
+
+        def keep(rows, cols, dist):
+            assert dist.shape == (rows.stop - rows.start, cols.stop - cols.start)
+            out[rows, cols] = dist
+            return rows.start, cols.start
+
+        order = edt_tiles(mask, reach, keep, tile=tile, workers=workers)
+        return out, order
+
+    @pytest.mark.parametrize("seed", range(6))
+    @pytest.mark.parametrize("tile", [16, 50, 512])
+    @pytest.mark.parametrize("reach", [1.0, 3.0, 7.5])
+    def test_exact_below_the_reach_and_never_under_it_beyond(self, seed, tile, reach):
+        rng = np.random.default_rng(seed)
+        shape = (int(rng.integers(40, 160)), int(rng.integers(40, 160)))
+        # Blobs: wide insides, so some cells lie far from any background.
+        mask = ndimage.gaussian_filter(rng.random(shape), 4) > 0.5
+        whole = self._whole(mask, reach)
+        tiled, _ = self._tiled(mask, reach, tile)
+        near = whole < reach
+        assert near.any() and (~near).any()
+        np.testing.assert_array_equal(tiled[near], whole[near])
+        assert (tiled[~near] >= reach).all()
+        # What a caller that clips at the reach reads: the same raster.
+        np.testing.assert_array_equal(np.clip(tiled / reach, 0, 1), np.clip(whole / reach, 0, 1))
+
+    def test_one_thread_and_many_give_the_same(self):
+        rng = np.random.default_rng(9)
+        mask = ndimage.gaussian_filter(rng.random((200, 230)), 5) > 0.5
+        one, order_one = self._tiled(mask, 4.0, 32, workers=1)
+        many, order_many = self._tiled(mask, 4.0, 32, workers=6)
+        np.testing.assert_array_equal(one, many)
+        assert order_one == order_many == sorted(order_one)
+
+    def test_all_background_is_zero_everywhere(self):
+        tiled, _ = self._tiled(np.zeros((70, 90), dtype=bool), 3.0, 32)
+        assert (tiled == 0.0).all()
+
+    def test_no_background_keeps_scipys_own_answer(self):
+        mask = np.ones((40, 60), dtype=bool)
+        tiled, order = self._tiled(mask, 3.0, 16)
+        np.testing.assert_array_equal(tiled, ndimage.distance_transform_edt(mask))
+        assert order == [(0, 0)]
+
+    def test_a_tile_with_no_background_in_reach_is_far(self):
+        mask = np.ones((100, 100), dtype=bool)
+        mask[0, 0] = False
+        tiled, _ = self._tiled(mask, 3.0, 20)
+        assert np.isinf(tiled[60:, 60:]).all()
+        assert tiled[0, 1] == 1.0 and tiled[0, 0] == 0.0
+
+    def test_an_empty_raster(self):
+        from services.utils.tiles import edt_tiles
+
+        assert edt_tiles(np.zeros((0, 4), dtype=bool), 3.0, lambda *a: 1) == []

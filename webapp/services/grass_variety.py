@@ -18,6 +18,8 @@ import hashlib
 import numpy as np
 from scipy import ndimage
 
+from services.utils.tiles import edt_tiles
+
 from config.surfaces import (
     DRY_SLOPE_DEG,
     DRY_SLOPE_FACING_COS,
@@ -148,15 +150,28 @@ def grass_patch_weight(
     target = min(0.9, share * sample.sum() / usable.sum())
     edge_px = max(1.0, GRASS_PATCH_EDGE_M / cell_size_m)
 
-    def cut_at(s: float) -> np.ndarray:
-        inside = noise > float(np.quantile(values, 1.0 - min(0.95, s)))
-        return np.clip(ndimage.distance_transform_edt(inside) / edge_px, 0.0, 1.0)
+    usable_count = int(usable.sum())
 
-    weight = cut_at(target)
-    got = float((weight[usable] >= 0.5).mean())
+    def cut_at(s: float) -> tuple[np.ndarray, float]:
+        """``(the patch weight, the share of usable cells at least half
+        tall grass)``. The fade is the distance in from a patch's edge, cut
+        off at ``edge_px``: only cells that near an edge need a distance, so
+        it is worked out tile by tile (services.utils.tiles), not by one
+        transform of the whole map."""
+        inside = noise > float(np.quantile(values, 1.0 - min(0.95, s)))
+        weight = np.empty((h, w), dtype=np.float32)
+
+        def fade(rows, cols, dist):
+            part = np.clip(dist / edge_px, 0.0, 1.0)
+            weight[rows, cols] = part
+            return int((part[usable[rows, cols]] >= 0.5).sum())
+
+        half = sum(edt_tiles(inside, edge_px, fade))
+        return weight, half / usable_count
+
+    weight, got = cut_at(target)
     if got > 0:
-        weight = cut_at(target * target / got)
-    weight = weight.astype(np.float32)
+        weight, _ = cut_at(target * target / got)
     weight[~eligible] = 0.0
     if room is not None:
         weight[~room] = 0.0

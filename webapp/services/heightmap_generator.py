@@ -1887,7 +1887,20 @@ def carve_flowing_water(
 
     # 4. Raster: the channel and its banks, window by window.
     line_level = np.full(source.shape, np.inf) if area_mask.any() else None
-    area_dist = ndimage.distance_transform_edt(~area_mask) if line_level is not None else None
+    # The distance out from a river area is only asked "within this line's
+    # half width?": worked out in tiles to one cell past the widest line, it
+    # answers that as the whole-map transform does (services.utils.tiles).
+    area_dist = None
+    if line_level is not None:
+        from services.utils.tiles import edt_tiles
+
+        area_dist = np.empty(source.shape, dtype=np.float64)
+
+        def _keep_area_dist(rows, cols, dist):
+            area_dist[rows, cols] = dist
+
+        widest = max((float(run[0]) for run in prepared), default=0.0)
+        edt_tiles(~area_mask, widest + 1.0, _keep_area_dist)
     parts_px_by_type: dict[str, list] = {}
     for (hw_px, depth_m, pts, ground, water_type, info, levels, surface_levels), is_source in zip(
         prepared, sources,
@@ -2993,9 +3006,6 @@ def _built_roads_mask(road_features, shape, bbox, cell_size_m: float):
     return _built_roads_reach(road_features, shape, bbox, cell_size_m)[0]
 
 
-_WITHIN_TILE = 2048
-
-
 def _within_of(line: np.ndarray, reach_m: float, cell_m: float) -> np.ndarray:
     """The cells within ``reach_m`` of a True cell of ``line``: the same as
     ``distance_transform_edt(~line) * cell_m <= reach_m``, worked out tile by tile.
@@ -3004,24 +3014,20 @@ def _within_of(line: np.ndarray, reach_m: float, cell_m: float) -> np.ndarray:
     width, and the building pads ask for it a few dozen times. A cell's
     nearest line cell within the reach lies within the reach, so a tile with
     a margin of the reach round it gives that cell the same distance; a tile
-    with no line cell in its margin has none near. Most tiles of a rare road
-    width have none and are skipped."""
-    rows, cols = line.shape
+    with no line cell in its margin has none near and costs nothing. The
+    tiles run side by side (services.utils.tiles.edt_tiles)."""
+    from services.utils.tiles import edt_tiles
+
     near = np.zeros(line.shape, dtype=bool)
-    halo = int(math.ceil(reach_m / cell_m)) + 1
-    for top in range(0, rows, _WITHIN_TILE):
-        bottom = min(top + _WITHIN_TILE, rows)
-        r0, r1 = max(top - halo, 0), min(bottom + halo, rows)
-        for left in range(0, cols, _WITHIN_TILE):
-            right = min(left + _WITHIN_TILE, cols)
-            c0, c1 = max(left - halo, 0), min(right + halo, cols)
-            window = line[r0:r1, c0:c1]
-            if not window.any():
-                continue
-            dist = ndimage.distance_transform_edt(~window)
-            near[top:bottom, left:right] = (
-                dist[top - r0:bottom - r0, left - c0:right - c0] * cell_m <= reach_m
-            )
+    if not line.any():
+        return near
+
+    def mark(rows, cols, dist):
+        near[rows, cols] = dist * cell_m <= reach_m
+
+    # One cell past the reach: "within" includes the reach itself, and the
+    # tiles are exact below what they are asked for.
+    edt_tiles(~line, reach_m / cell_m + 1.0, mark)
     return near
 
 
