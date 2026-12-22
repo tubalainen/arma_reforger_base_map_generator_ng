@@ -279,8 +279,10 @@ class TestLogs:
     def test_bumpy_ground_drops_some_never_floats_them(self):
         _, done = _decorate(heights=_ground(kind="bumpy"))
         _, flat = _decorate(heights=_ground(kind="flat"))
-        assert flat.dropped_off_ground == 0                # control
-        assert done.dropped_off_ground > 0
+        # Control: on flat ground the only log not laid is one whose end
+        # leaves the forest (the same count holds both), a handful at most.
+        assert flat.dropped_off_ground <= 3
+        assert done.dropped_off_ground > 10 * max(flat.dropped_off_ground, 1)
 
     def test_no_live_trunk_through_a_log(self, conifer):
         _, done = conifer

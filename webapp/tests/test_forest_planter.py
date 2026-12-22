@@ -525,6 +525,19 @@ def _all_trees(vegetation: str) -> np.ndarray:
     return np.vstack(groups) if groups else np.zeros((0, 3))
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _uniform_forests():
+    """The tests of this file are about where a tree may stand and how the
+    trees are counted, and their controls are sized for the generator's raw
+    density: the forest stands (tests/test_forest_stands.py) are off here."""
+    import services.forest_stand_planting as stand_planting
+
+    before = stand_planting.FOREST_STANDS
+    stand_planting.FOREST_STANDS = False
+    yield
+    stand_planting.FOREST_STANDS = before
+
+
 @pytest.fixture(scope="module")
 def planted(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("planted")
