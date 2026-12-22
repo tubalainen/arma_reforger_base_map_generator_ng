@@ -133,6 +133,20 @@ def mean_relative_density(small: bool) -> float:
     return float((shares * rel[cls]).sum())
 
 
+def mosaic_classes(x, y, small: bool = False, seed: int = STAND_SEED) -> np.ndarray:
+    """The stand class the mosaic deals each point, ``(x, y)`` in the
+    country's projected metres, before any mapped rock or wetland. ``small``:
+    as in a forest under STAND_SMALL_FOREST_HA, which has no young and no
+    clear-felled stand."""
+    shares, _ = _mosaic()
+    remap = np.arange(len(STAND_CLASSES))
+    if small:
+        for a, b in STAND_SMALL_FOREST_AS.items():
+            remap[a] = b
+    draw = stand_draw(x, y, STAND_GRAIN_M, seed)
+    return remap[np.searchsorted(np.cumsum(shares)[:-1], draw, side="right")].astype(np.int64)
+
+
 def class_weights(species: Sequence[TreeKind]) -> np.ndarray:
     """One row per stand class: the probability of each of ``species`` there.
     The live trees keep their share of the stand; the class moves it between
@@ -180,8 +194,6 @@ class ForestStands:
         self._origin = (float(origin[0]), float(origin[1]))
         self._seed = int(seed)
         self._rel = _relative_density()
-        shares, _ = _mosaic()
-        self._edges = np.cumsum(shares)[:-1]
         remap = np.arange(len(STAND_CLASSES))
         if self.small:
             for a, b in STAND_SMALL_FOREST_AS.items():
@@ -204,8 +216,7 @@ class ForestStands:
 
         x = np.asarray(x, dtype=np.float64)
         z = np.asarray(z, dtype=np.float64)
-        draw = stand_draw(x + self._origin[0], z + self._origin[1], STAND_GRAIN_M, self._seed)
-        cls = self._remap[np.searchsorted(self._edges, draw, side="right")]
+        cls = mosaic_classes(x + self._origin[0], z + self._origin[1], self.small, self._seed)
         if self._swamp is not None and x.size:
             cls = np.where(shapely.contains_xy(self._swamp, x, z), SWAMP, cls)
         if self._rock is not None and x.size:

@@ -1626,7 +1626,9 @@ generated maps (2 494 and 280 roads):
   keeps the generator's species and takes more of its small or its grown
   trees. Mapped bare rock in a forest carries sparse pine, a wooded wetland a
   thin stand of birch and pine. A wood under 3 ha has no young or
-  clear-felled stand. Bushes stand thickest in the outer 20 m of a forest.
+  clear-felled stand. The young and the clear-felled stands stand on grass
+  (the grass surface, with its patches of tall grass), the others on the
+  forest floor. Bushes stand thickest in the outer 20 m of a forest.
   The stands are made up, not read from data: they follow the ground's
   coordinates, so the same place gets the same stand on every map.
 """

@@ -424,6 +424,8 @@ class TestTheGuide:
         assert "coniferous 495" in guide
         assert f"coniferous {level_objects_per_ha(RECIPE):.0f}" in guide
         assert "clear-felled" in guide and "made up, not read from data" in guide
+        # #769: and what ground they stand on.
+        assert "clear-felled stands stand on grass" in guide
 
     def test_and_says_nothing_of_stands_when_none_was_planted(self, tmp_path):
         guide = _guide(_guide_metadata(forest_trees=dict(self.SUMMARY)), tmp_path)
