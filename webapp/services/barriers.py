@@ -404,6 +404,8 @@ def plan_barriers(features, transformer, heights, bounds, roads=(), keep_out=(),
     # Every way asks each of these whether it reaches it. Unprepared, that
     # walked the whole map's joined outline per way (52 s of a 16 km export
     # on the keep-out alone); prepared, the answer is the same and indexed.
+    # The prepared area is the one asked (``area.intersects(way)``): asked
+    # the other way round its index is not used.
     for area in (road_area, rail_road_area, opening_area, blocked):
         if area is not None:
             shapely.prepare(area)
@@ -439,13 +441,13 @@ def plan_barriers(features, transformer, heights, bounds, roads=(), keep_out=(),
             stats["outside"] += 1
             continue
         cut = rail_road_area if kind == "guard_rail" else road_area
-        if cut is not None and geom.intersects(cut):
+        if cut is not None and cut.intersects(geom):
             stats["cut_by_roads"] += 1
             geom = geom.difference(cut)
-        if opening_area is not None and geom.intersects(opening_area):
+        if opening_area is not None and opening_area.intersects(geom):
             stats["cut_by_openings"] += 1
             geom = geom.difference(opening_area)
-        if blocked is not None and geom.intersects(blocked):
+        if blocked is not None and blocked.intersects(geom):
             geom = geom.difference(blocked)
         parts = [geom] if geom.geom_type == "LineString" else list(getattr(geom, "geoms", []))
         if geom.geom_type == "MultiLineString":
@@ -625,6 +627,9 @@ def plan_carriageway_rails(roads: Sequence[CarriagewayRoad], heights, bounds, al
     blocked = shapely.union_all(list(keep_out)) if keep_out else None
     deck_area = shapely.union_all([d.buffer(CARRIAGEWAY_DECK_GAP_M) for d in decks]) if decks else None
     osm_area = shapely.union_all([r.buffer(CARRIAGEWAY_OSM_RAIL_M) for r in osm_rails]) if osm_rails else None
+    for area in (blocked, deck_area, osm_area):      # asked per stretch, as in plan_barriers
+        if area is not None:
+            shapely.prepare(area)
     cos_par = math.cos(math.radians(30.0))
     for n_st, st in enumerate(stretches):
         road, line = st["road"], st["line"]
@@ -649,13 +654,13 @@ def plan_carriageway_rails(roads: Sequence[CarriagewayRoad], heights, bounds, al
             if geom.intersects(cut):
                 stats["cut_by_junctions"] += 1
                 geom = geom.difference(cut)
-        if deck_area is not None and geom.intersects(deck_area):
+        if deck_area is not None and deck_area.intersects(geom):
             stats["cut_by_decks"] += 1
             geom = geom.difference(deck_area)
-        if osm_area is not None and geom.intersects(osm_area):
+        if osm_area is not None and osm_area.intersects(geom):
             stats["cut_by_osm_rails"] += 1
             geom = geom.difference(osm_area)
-        if blocked is not None and geom.intersects(blocked):
+        if blocked is not None and blocked.intersects(geom):
             geom = geom.difference(blocked)
         if geom.geom_type == "MultiLineString":
             geom = shapely.line_merge(geom)

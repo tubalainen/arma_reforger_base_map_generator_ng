@@ -566,6 +566,14 @@ class TestTheCutAreasAreAskedPrepared:
         monkeypatch.setattr(shapely, "prepare", lambda g, **kw: (prepared.append(g), real(g, **kw))[1])
         with_runs, with_stats = plan()
         assert len(prepared) >= 4, "roads, rail roads, openings and keep-out"
+        # It is the prepared area that is asked: a way asking the area does
+        # not use the area's index (measured 200 times slower).
+        import inspect
+        import re
+
+        source = inspect.getsource(br.plan_barriers) + inspect.getsource(br.plan_carriageway_rails)
+        assert not re.search(r"\bgeom\.intersects\((?!cut\b)", source)
+        assert len(re.findall(r"\b(?:cut|opening_area|blocked|deck_area|osm_area)\.intersects\(geom\)", source)) == 6
         monkeypatch.setattr(shapely, "prepare", lambda g, **kw: None)
         without_runs, without_stats = plan()
         assert with_runs == without_runs and with_stats == without_stats
