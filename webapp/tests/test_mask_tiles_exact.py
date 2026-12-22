@@ -745,3 +745,47 @@ def test_step_3_in_tiles_is_the_whole_maps(seed, budget, elevation_dtype, monkey
         _same_bits(r[name], want[name], name)
     for name in ("elevation", "slope", "wetland", "carved_banks", "verge_keep"):
         _same_bits(r[name], before[name], name)
+
+
+# --- the soft edge's ramp ----------------------------------------------------
+
+def _whole_map_soft_edge(binary_mask, transition_px):
+    """``soft_edge_mask`` as it was: the ramp over the whole map at once."""
+    from services.utils.parallel import parallel_edt
+
+    if transition_px <= 0:
+        return binary_mask.astype(np.float32)
+    bool_mask = binary_mask.astype(bool)
+    if not np.any(bool_mask):
+        return np.zeros_like(binary_mask, dtype=np.float32)
+    if np.all(bool_mask):
+        return np.ones_like(binary_mask, dtype=np.float32)
+    pad = int(np.ceil(transition_px)) + 1
+    padded = np.pad(bool_mask, pad, mode="edge")
+    inner_dist = parallel_edt(padded)[pad:-pad, pad:-pad]
+    soft = np.clip(inner_dist / transition_px, 0.0, 1.0)
+    return soft
+
+
+@pytest.mark.parametrize("budget", [300, 30_000, 12 * 1024 * 1024])
+@pytest.mark.parametrize("transition_px", [1, 5, 10, 2.5, np.float64(4.0), np.float32(3.0)])
+def test_the_soft_edge_in_strips_is_the_whole_maps(budget, transition_px, monkeypatch):
+    rng = np.random.default_rng(11)
+    shape = (97, 131)
+    mask = _blocky(rng, shape, 0.5, 29, (4, 13))
+    mask[:, :3] = True          # an area that runs off the map's side
+    want = _whole_map_soft_edge(mask, transition_px)
+    # Populated control: outside, on the ramp, and deep inside.
+    assert (want == 0).any() and (want == 1).any()
+    assert ((want > 0) & (want < 1)).any() == (transition_px > 1), "a ramp wider than a cell has steps"
+    assert want[:, 0].all(), "no ramp from the map's edge (#202)"
+    assert want.dtype == (np.float64 if isinstance(transition_px, np.float64) else np.float32)
+
+    monkeypatch.setattr(tiles, "STRIP_TEMP_BYTES", budget)
+    assert (tiles.strip_rows(shape[1], 8) < shape[0]) == (budget < 12 * 1024 * 1024)
+    _same_bits(smg.soft_edge_mask(mask, transition_px), want, "soft edge")
+    # uint8 in, as the callers that rasterise to 0/255 give it.
+    _same_bits(
+        smg.soft_edge_mask(mask.astype(np.uint8) * 255, transition_px),
+        _whole_map_soft_edge(mask.astype(np.uint8) * 255, transition_px), "uint8",
+    )

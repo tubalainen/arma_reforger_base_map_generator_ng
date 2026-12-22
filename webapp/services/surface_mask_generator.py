@@ -249,8 +249,18 @@ def soft_edge_mask(binary_mask: np.ndarray, transition_px: int = 8) -> np.ndarra
     # Uses multi-threaded EDT via `edt` package when available
     inner_dist = parallel_edt(padded)[pad:-pad, pad:-pad]
 
-    # Normalize: ramp from 0 at boundary to 1.0 at transition_px depth
-    soft = np.clip(inner_dist / transition_px, 0.0, 1.0)
+    # Normalize: ramp from 0 at boundary to 1.0 at transition_px depth. A
+    # strip of rows at a time: over the whole map the quotient was a raster
+    # of its own beside the result.
+    def ramp(distance):
+        return np.clip(distance / transition_px, 0.0, 1.0)
+
+    soft = np.empty(inner_dist.shape, dtype=ramp(inner_dist[:1]).dtype)
+
+    def strip(r0, r1):
+        soft[r0:r1] = ramp(inner_dist[r0:r1])
+
+    for_row_strips(soft.shape[0], strip_rows(soft.shape[1], 2 * soft.itemsize), strip)
     return soft
 
 
