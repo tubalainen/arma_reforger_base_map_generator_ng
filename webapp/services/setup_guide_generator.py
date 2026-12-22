@@ -1595,13 +1595,14 @@ generated maps (2 494 and 280 roads):
         if not int(self.forest_trees.get("forests_in_stands") or 0):
             return ""
         return f"""
-- **Stands.** A forest is not one even carpet. The spruce, pine and birch
-  forests are planted at the density of the forests on Arland and Everon
-  (about {FOREST_LIVE_TREES_PER_HA:g} live trees per hectare; with bushes and stumps:
-  {self._recipe_densities(level=True)}), which is thinner than
-  the generators' own build above, and in stands of a few hectares that
-  differ: grown forest, thinning forest, young forest and now and then a
-  clear-felled stand with stumps, raspberry and a few seed trees. Each stand
+- **Stands.** A forest is not one even carpet. The spruce and pine forests
+  keep the canopy of the generators' own build, which is that of a stand of
+  grown trees on Everon, with fewer saplings under it (about
+  {FOREST_LIVE_TREES_PER_HA:g} live trees per hectare on average; with bushes and stumps:
+  {self._recipe_densities(level=True)}), and stand in stands of a few
+  hectares that differ: grown forest, thinning forest, a thicket of young
+  forest and now and then a clear-felled stand with stumps, raspberry and a
+  few seed trees. Each stand
   keeps the generator's species and takes more of its small or its grown
   trees. Mapped bare rock in a forest carries sparse pine, a wooded wetland a
   thin stand of birch and pine. A wood under 3 ha has no young or

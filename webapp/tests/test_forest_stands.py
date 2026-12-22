@@ -19,7 +19,7 @@ from shapely.geometry import Polygon, box
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from config.forest_decor import CONIFEROUS, DECIDUOUS, MIXED  # noqa: E402
+from config.forest_decor import CONIFEROUS, MIXED  # noqa: E402
 from config.forest_stands import (  # noqa: E402
     BUSH_DEPTH_WEIGHTS,
     CLEARCUT,
@@ -84,7 +84,7 @@ class TestTheLevel:
         assert stages["b_corylus_avellana_1.et"] is None
         assert stages["t_picea_abies_stump_01_forest.et"] is None
 
-    @pytest.mark.parametrize("generator", [CONIFEROUS, DECIDUOUS, MIXED])
+    @pytest.mark.parametrize("generator", [CONIFEROUS, MIXED])
     def test_a_forest_generator_is_brought_to_the_level_as_a_whole(self, generator):
         recipe = FOREST_RECIPES[generator]
         assert live_trees_per_ha(recipe) > FOREST_LIVE_TREES_PER_HA, "control: it plants more"
@@ -94,19 +94,17 @@ class TestTheLevel:
         assert level * share == pytest.approx(FOREST_LIVE_TREES_PER_HA)
 
     def test_a_recipe_under_the_level_is_left_alone(self):
-        for name in ("FG_Brushland_Sparse.et", "FG_Brushland_JuniperusPinusWeathered_2.et"):
+        # The birch forest too: 276 live trees per hectare as the generator builds it.
+        for name in ("FG_Brushland_Sparse.et", "FG_Brushland_JuniperusPinusWeathered_2.et",
+                     "FG_Forest_Birch.et"):
             recipe = next(r for path, r in FOREST_RECIPES.items() if path.endswith(name))
             assert live_trees_per_ha(recipe) < FOREST_LIVE_TREES_PER_HA
             assert level_objects_per_ha(recipe) == recipe.objects_per_ha
 
-    def test_the_coniferous_forest_holds_what_arland_and_everon_hold(self):
-        # Every object per hectare: about 345 on Arland, 290 on Everon.
-        from services.forest_decor import decor_objects_per_ha
-        from config.forest_trees import ForestRecipe
-
-        level = level_objects_per_ha(RECIPE)
-        decor = decor_objects_per_ha(CONIFEROUS, ForestRecipe(level, RECIPE.species))
-        assert 290 <= level + decor <= 345
+    def test_the_coniferous_forest_is_thinner_than_the_generators_build(self):
+        # About a quarter fewer objects: the saplings under the canopy. The
+        # canopy itself is held by TestThePlantedForest.
+        assert 0.65 <= level_objects_per_ha(RECIPE) / RECIPE.objects_per_ha <= 0.80
 
 
 class TestTheMosaic:
@@ -156,9 +154,9 @@ class TestThePlantedForest:
         per_ha, _, _ = np.histogram2d(big["trees"].x[live], big["trees"].z[live], bins=[60, 40],
                                       range=[[0, 6000], [0, 4000]])
         cv = per_ha.std() / per_ha.mean()
-        assert 0.20 <= cv <= 0.30, cv
-        assert 160 <= np.percentile(per_ha, 10) <= 215
-        assert 290 <= np.percentile(per_ha, 90) <= 350
+        assert 0.18 <= cv <= 0.28, cv
+        assert 240 <= np.percentile(per_ha, 10) <= 295
+        assert 410 <= np.percentile(per_ha, 90) <= 470
         # The uniform forest it replaces: no variation to speak of.
         plain = plant_forest(box(0, 0, 2000, 2000), RECIPE, None, 7)
         flat, _, _ = np.histogram2d(plain.x, plain.z, bins=[20, 20])
@@ -185,11 +183,16 @@ class TestThePlantedForest:
             stage3[index] = (trees == 3).mean()
             small[index] = (trees <= 1).mean()
         # A young thicket the densest, a clear-felled stand next to empty.
-        assert per_ha[YOUNG] > 1.3 * per_ha[THINNING] > 1.3 * per_ha[MATURE] > 4 * per_ha[CLEARCUT]
+        assert per_ha[YOUNG] > 1.2 * per_ha[THINNING] > 1.2 * per_ha[MATURE] > 4 * per_ha[CLEARCUT]
         assert per_ha[CLEARCUT] < 0.2 * per_ha[MATURE]
+        # The canopy of a grown stand on Everon: about 200 medium and grown
+        # trees per hectare in the mature and the thinning stand (#763).
+        for index in (MATURE, THINNING):
+            here = (big["cls"] == index) & (big["stage"] >= 2)
+            assert 180 <= here.sum() / ((ground == index).mean() * BIG_HA) <= 270, STAND_CLASSES[index].name
         # A mature stand is grown trees, a young one has none.
-        assert stage3[MATURE] > 0.55 and stage3[YOUNG] == 0.0
-        assert small[YOUNG] > 0.8 and small[MATURE] < 0.35
+        assert stage3[MATURE] > 0.5 and stage3[YOUNG] == 0.0
+        assert small[YOUNG] > 0.4 and small[MATURE] < 0.4
         # What stands on a clear-felled stand: seed trees and what came up.
         assert stage3[CLEARCUT] > 0.3 and small[CLEARCUT] > 0.4
 
@@ -293,9 +296,16 @@ class TestTheDecoration:
     def test_the_hazel_keeps_its_number_and_stands_towards_the_edge(self, decorated):
         from config.forest_decor import BUSHES_PER_HA, RASPBERRY_SHARE
 
+        from config.forest_trees import ForestRecipe
+        from services.forest_decor import _is_bush, _per_ha
+
+        # The decoration brings the forest's bushes up to BUSHES_PER_HA: what
+        # the recipe does not plant itself, at the density it is planted at.
+        recipe = ForestRecipe(decorated["stands"].objects_per_ha, RECIPE.species)
+        missing = BUSHES_PER_HA[CONIFEROUS] - _per_ha(recipe, _is_bush)
+        assert missing > 20, "control: the decoration has hazel to add"
         hazel = decorated["what"] == "hazel"
-        assert hazel.sum() == pytest.approx(BUSHES_PER_HA[CONIFEROUS] * (1 - RASPBERRY_SHARE) * 225.0,
-                                            rel=0.12)
+        assert hazel.sum() == pytest.approx(missing * (1 - RASPBERRY_SHARE) * 225.0, rel=0.08)
         x, z = decorated["x"][hazel], decorated["z"][hazel]
         depth = np.minimum.reduce([x, z, 1500 - x, 1500 - z])
         per_ha = []
@@ -409,7 +419,7 @@ class TestTheGuide:
 
     def test_it_says_how_the_forests_were_planted(self, tmp_path):
         guide = _guide(_guide_metadata(forest_trees={**self.SUMMARY, "forests_in_stands": 2}), tmp_path)
-        assert "**Stands.**" in guide and "Arland and Everon" in guide
+        assert "**Stands.**" in guide and "on Everon" in guide
         # The generators' own build, and what the stands are planted at.
         assert "coniferous 495" in guide
         assert f"coniferous {level_objects_per_ha(RECIPE):.0f}" in guide
