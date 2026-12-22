@@ -83,6 +83,16 @@ def _norm(v: np.ndarray) -> np.ndarray:
     return v / n if n > 1e-9 else v
 
 
+def _right_of(direction: np.ndarray) -> np.ndarray:
+    """``np.cross(direction, (0, 1, 0))``, term for term as numpy works it
+    out for two 3-vectors (a product less a product per component, signed
+    zeros and all), without its thirty microseconds of axis bookkeeping per
+    call: a densified fence asks once per two metres."""
+    a0, a1, a2 = direction.tolist()
+    b0, b1, b2 = 0.0, 1.0, 0.0
+    return np.array([a1 * b2 - a2 * b1, a2 * b0 - a0 * b2, a0 * b1 - a1 * b0])
+
+
 def _yaw_deg(direction: np.ndarray, use_x_forward: bool, rotate180: bool) -> float:
     """Enfusion yaw for a piece facing ``direction``: VectorToAngles gives
     atan2(dx, dz) (0 along +Z, 90 along +X); a piece modelled along +X is
@@ -109,9 +119,11 @@ def lay_wall(points: Sequence[Sequence[float]], family: WallFamily, seed: int) -
     smallest = family.groups[0].length
     if smallest <= 0:
         return []
-    up = np.array([0.0, 1.0, 0.0])
     placed: list[PlacedPiece] = []
     last_len = family.last.length if family.last is not None else 0.0
+    # ``family.group_under``, with each group's length (the longest of its
+    # pieces) found once per run, not once per piece laid.
+    groups = [(group.length, group) for group in reversed(family.groups)]
 
     def place(piece: Optional[WallPiece], pos: np.ndarray, d: np.ndarray, pre: float,
               post: float, length: float, offset_right: np.ndarray, offset_up: float) -> np.ndarray:
@@ -135,9 +147,11 @@ def lay_wall(points: Sequence[Sequence[float]], family: WallFamily, seed: int) -
         if last_point:
             break  # the last anchor places nothing without point data
         to = anchors[i + 1]
-        direction = _norm(to - start)
-        remaining = float(np.linalg.norm(to - start)) + family.overshoot
-        right = np.cross(direction, up)
+        span = to - start
+        reach = float(np.linalg.norm(span))        # once: it is ``_norm``'s own
+        direction = span / reach if reach > 1e-9 else span
+        remaining = reach + family.overshoot
+        right = _right_of(direction)
         first_pass = True
         exhausted = False
         while not exhausted:
@@ -153,7 +167,7 @@ def lay_wall(points: Sequence[Sequence[float]], family: WallFamily, seed: int) -
                 offset_right = right * family.first_offset_right
                 offset_up = family.first_offset_up
             else:
-                group = family.group_under(remaining)
+                group = next((g for length, g in groups if length < remaining), None)
                 if group is not None:
                     pick = group.pick(rng.random())
                     best = pick
