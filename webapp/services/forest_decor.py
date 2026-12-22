@@ -520,6 +520,14 @@ def _near_segment(p: np.ndarray, a: np.ndarray, b: np.ndarray, r: float) -> np.n
 # --- The pass -----------------------------------------------------------------
 
 
+def fallen_tree_road_zone(roads):
+    """The ground too near a road for a fallen tree: ``roads`` (the map's
+    road centre lines) grown by the distance, or None without roads."""
+    if roads is None or roads.is_empty:
+        return None
+    return roads.buffer(FALLEN_TREE_ROAD_M)
+
+
 def decorate_forest(
     trees: PlantedForest,
     recipe: ForestRecipe,
@@ -533,6 +541,7 @@ def decorate_forest(
     debris_factor: float = 1.0,
     keep_off=None,
     roads=None,
+    road_zone=None,
 ) -> DecoratedForest:
     """Decorate one planted forest.
 
@@ -542,7 +551,9 @@ def decorate_forest(
     with ``recipe``. ``density_factor`` thins the ``Tree`` objects with the
     forests (the object budget); ``debris_factor`` the logs and branch
     piles (their own cap). ``keep_off`` is the planter's ground mask (the
-    carved water beds), ``roads`` a geometry of road centre lines.
+    carved water beds), ``roads`` a geometry of road centre lines,
+    ``road_zone`` what :func:`fallen_tree_road_zone` gives for them (made
+    once by a caller with many forests; made here when left out).
     """
     import shapely
 
@@ -641,7 +652,11 @@ def decorate_forest(
     if lying:
         deep = area.intersection(forest.buffer(-FALLEN_TREE_EDGE_M))
         if roads is not None and not roads.is_empty and not deep.is_empty:
-            deep = deep.difference(roads.buffer(FALLEN_TREE_ROAD_M))
+            # ``road_zone``: the same buffer made once for the map. Made here
+            # per forest it was the whole road network grown again each time
+            # (158 s of a 16 km export).
+            deep = deep.difference(
+                road_zone if road_zone is not None else fallen_tree_road_zone(roads))
         shapely.prepare(deep)
         wanted = _poisson(rng, FALLEN_TREES_PER_HA * ha * density_factor)
         placed = 0
