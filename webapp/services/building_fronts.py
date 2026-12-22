@@ -67,24 +67,27 @@ def _access_lines(road_features: Optional[dict]):
 
 
 def road_bearings(points, road_features: Optional[dict]) -> list[Optional[float]]:
+    """``bearings_to`` the access roads in ``road_features`` within
+    ``BUILDING_FRONT_ROAD_REACH_M``. One definition of a building's road, for
+    the #542 turn and the #588 shop-house choice."""
+    from config.buildings import BUILDING_FRONT_ROAD_REACH_M
+
+    return bearings_to(points, _access_lines(road_features), BUILDING_FRONT_ROAD_REACH_M)
+
+
+def bearings_to(points, lines: list, reach_m: float) -> list[Optional[float]]:
     """For each ``(lon, lat)`` in ``points``, the compass bearing in degrees
-    (clockwise from north) to the nearest point of the nearest access road
-    in ``road_features`` within ``BUILDING_FRONT_ROAD_REACH_M``, or None
-    when there is none or the point is on the road. One definition of a
-    building's road, for the #542 turn and the #588 shop-house choice."""
+    (clockwise from north) to the nearest point of the nearest of ``lines``
+    (WGS84) within ``reach_m``, or None when there is none or the point is
+    on it."""
     import numpy as np
     import shapely
     from shapely.geometry import Point
     from shapely.ops import nearest_points
 
-    from config.buildings import BUILDING_FRONT_ROAD_REACH_M
-
     points = [(float(lon), float(lat)) for lon, lat in points]
     out: list[Optional[float]] = [None] * len(points)
-    if not points:
-        return out
-    lines = _access_lines(road_features)
-    if not lines:
+    if not points or not lines:
         return out
 
     # Local metres about the points' mean latitude: a bearing over 150 m.
@@ -98,24 +101,68 @@ def road_bearings(points, road_features: Optional[dict]) -> list[Optional[float]
     tree = shapely.STRtree(lines_m)
     for i, (lon, lat) in enumerate(points):
         centre = Point(lon * scale[0], lat * scale[1])
-        hits = tree.query_nearest(centre, max_distance=BUILDING_FRONT_ROAD_REACH_M)
+        hits = tree.query_nearest(centre, max_distance=reach_m)
         if not len(hits):
             continue
         near = nearest_points(centre, lines_m[int(hits[0])])[1]
         dx, dy = near.x - centre.x, near.y - centre.y
         if math.hypot(dx, dy) < 1e-6:
-            continue  # on the road itself: no side to face
+            continue  # on it: no side to face
         out[i] = round(math.degrees(math.atan2(dx, dy)) % 360.0, 2)
     return out
 
 
+def _shapes(collection: Optional[dict], kinds: Optional[frozenset] = None) -> list:
+    """The geometries of a collection, those of ``railway`` type ``kinds``
+    only when given."""
+    from shapely.geometry import shape
+
+    out = []
+    for feature in (collection or {}).get("features") or []:
+        props = feature.get("properties") or {}
+        if kinds is not None and str(props.get("railway") or props.get("type") or "") not in kinds:
+            continue
+        try:
+            geom = shape(feature["geometry"])
+        except Exception:  # noqa: BLE001 - one bad outline costs only itself
+            continue
+        if not geom.is_empty:
+            out.append(geom)
+    return out
+
+
+def _other_bearings(houses: list[dict], bearings: list, water: Optional[dict],
+                    railways: Optional[dict]) -> list:
+    """``bearings`` with a pack's boathouse given the way to the water, and
+    its station the way from the track (#766). One with neither in reach
+    keeps its road's."""
+    from config.scandi_objects import (
+        FRONT_FROM_TRACK, FRONT_TO_WATER, FRONT_TRACK_REACH_M, FRONT_WATER_REACH_M,
+    )
+
+    out = list(bearings)
+    for prefabs, collection, kinds, reach, turn in (
+            (FRONT_TO_WATER, water, None, FRONT_WATER_REACH_M, 0.0),
+            (FRONT_FROM_TRACK, railways, frozenset({"rail"}), FRONT_TRACK_REACH_M, 180.0)):
+        mine = [i for i, h in enumerate(houses) if h["enfusion_prefab"] in prefabs]
+        lines = _shapes(collection, kinds) if mine else []
+        found = bearings_to([houses[i]["center"][:2] for i in mine], lines, reach)
+        for i, bearing in zip(mine, found):
+            if bearing is not None:
+                out[i] = (bearing + turn) % 360.0
+    return out
+
+
 def face_buildings_to_roads(buildings: Optional[list[dict]],
-                            road_features: Optional[dict]) -> dict:
+                            road_features: Optional[dict],
+                            water: Optional[dict] = None,
+                            railways: Optional[dict] = None) -> dict:
     """Turn every house with a measured entrance in ``buildings``
     (``extract_building_features`` entries) towards its access road in
     ``road_features``. Sets ``road_bearing_deg`` on each house that has a
     road within ``BUILDING_FRONT_ROAD_REACH_M``, and ``rotation_deg`` when
-    the other yaw faces it better. Returns the counts."""
+    the other yaw faces it better. ``water`` and ``railways`` are what a
+    pack's boathouses and stations turn by instead. Returns the counts."""
     from config.buildings import (
         BUILDING_FRONT_ROAD_REACH_M,
         BUILDING_PREFAB_ENTRANCE,
@@ -134,6 +181,7 @@ def face_buildings_to_roads(buildings: Optional[list[dict]],
         [(b["center"][0], b["center"][1]) for b in houses], road_features,
     )
     bearings = _one_bearing_per_row(houses, bearings)
+    bearings = _other_bearings(houses, bearings, water, railways)
     for house, bearing in zip(houses, bearings):
         if bearing is None:
             continue
