@@ -386,3 +386,77 @@ class TestTheGuide:
         summary = dict(gen.tree_summary(), edge_shrub_count=0)
         (tmp_path / "b").mkdir()
         assert "shrubs (hazel" not in _guide(_guide_metadata(summary), tmp_path / "b")
+
+
+# --- Only the corridor of each shape is joined (#755) ----------------------------
+
+class TestCutToTheCorridor:
+    """#755: before the band is planted, every shape that can cut it is cut
+    to the forest's corridor. On a 32 km map, joining whole shapes over each
+    forest's box took hours. The cut must not move a single shrub."""
+
+    def test_clip_keeps_inside_drops_outside_and_cuts_across(self):
+        from services.enfusion_project_generator import _clip_to_zone
+
+        zone = box(0, 0, 100, 100)
+        inside, outside, across = box(10, 10, 20, 20), box(200, 200, 210, 210), box(90, 40, 150, 60)
+        grazing = box(100, 10, 120, 20)                  # shares only an edge with the zone
+        line = LineString([(500, 500), (600, 600)])
+        out = _clip_to_zone([inside, outside, across, grazing, line, None], zone)
+        assert out[0] is inside                          # kept as it is
+        assert out[1].equals(box(90, 40, 100, 60))       # cut to the zone
+        assert out[2] is line                            # not a polygon: kept whole
+        assert len(out) == 3
+        assert _clip_to_zone([], zone) == []
+
+    def test_a_rival_counts_up_to_twice_the_width_away(self):
+        """A rival is cut at twice the width, not at the band's reach: a
+        rival 1.5 widths off still takes the far half of the gap."""
+        import shapely
+        from services.enfusion_project_generator import _clip_to_zone
+
+        w = EDGE_BAND_WIDTH_M
+        forest = box(0, 0, 1000, 200)
+        rival = box(0, 200 + 1.5 * w, 1000, 400)
+        whole = _xz(_band(forest=forest, seed=8, rivals=rival))
+        far = _xz(_band(forest=forest, seed=8, rivals=shapely.union_all(
+            _clip_to_zone([rival], forest.buffer(2 * w + 1)))))
+        near = _clip_to_zone([rival], forest.buffer(w + 1))
+        assert np.array_equal(whole, far)
+        assert near == []                                # the band's reach would lose it ...
+        assert not np.array_equal(whole, _xz(_band(forest=forest, seed=8)))   # ... and it matters
+
+    def test_the_map_plants_the_same_shrubs_as_joining_whole_shapes(self, tmp_path, monkeypatch):
+        import services.enfusion_project_generator as epg
+
+        # An L-shaped forest with a rival in its notch, 12 m off two of its
+        # edges: inside the box the forest searches, past the band's reach
+        # (9 m) but within twice its width. Only the rival cut keeps it.
+        ell = [[0.8, 0.8], [1.2, 0.8], [1.2, 1.0], [1.0, 1.0], [1.0, 1.2], [0.8, 1.2], [0.8, 0.8]]
+        rival = _ring(1.012, 1.012, 1.2, 1.2)
+        big = _ring(0.1, 0.1, 0.6, 1.9)
+        forests = [_poly(ell, leaf_type="needleleaved"), _poly(rival, leaf_type="broadleaved"),
+                   _poly(big, leaf_type="needleleaved")]
+        land_use = _collection(_poly(_ring(0.7, 0.9, 0.81, 1.0), type="residential"))
+        fields = _collection(_poly(_ring(0.5, 1.19, 1.1, 1.5), type="sjv_parcel_crop"))
+        kw = dict(forest=forests, land_use=land_use, fields=fields)
+
+        real = epg._clip_to_zone
+        cut = []
+
+        def counting(shapes, zone):
+            out = real(shapes, zone)
+            cut.append(sum(1 for a, b in zip(shapes, out) if a is not b) + len(shapes) - len(out))
+            return out
+
+        monkeypatch.setattr(epg, "_clip_to_zone", counting)
+        gen, layers = _generate(tmp_path / "cut", **kw)
+        monkeypatch.setattr(epg, "_clip_to_zone", lambda shapes, zone: list(shapes))
+        gen_whole, layers_whole = _generate(tmp_path / "whole", **kw)
+
+        shrubs = _edge_shrubs(layers["vegetation"])
+        assert len(shrubs) > 50 and gen.edge_forests >= 2
+        assert sum(cut) > 0                              # shapes really were cut or dropped
+        assert np.array_equal(shrubs, _edge_shrubs(layers_whole["vegetation"]))
+        assert gen.edge_length_m == pytest.approx(gen_whole.edge_length_m, abs=1e-9)
+        assert layers["vegetation"] == layers_whole["vegetation"]
