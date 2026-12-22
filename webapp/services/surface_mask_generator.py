@@ -1850,6 +1850,111 @@ def share_the_ground(
     )
 
 
+def _where_the_grass_varies(tile: _Tile) -> None:
+    # The road zone (#453's verge: the road, its bed and ditch and the grass
+    # strip) stays the mown base grass, as a crop field stops short of it (#430).
+    tile.varied = ~tile.kept_short & ~tile.water & ~tile.verge_zone
+    if not tile.grass_variety:
+        tile.varied[:] = False
+    tile.dry[~tile.varied | tile.carved_banks] = 0.0
+    tile.tall_field[tile.water | tile.verge_zone] = 0.0
+    tile.dry_tiles = int(tile.dry.any())
+    tile.tall_field_tiles = int(tile.tall_field.any())
+
+
+def _varieties_take_their_room(tile: _Tile) -> None:
+    # Optional, so they give way: a dry slope or a patch adds its surface only
+    # to a block that holds it already or has room for it. A block already at
+    # five surfaces keeps its road, rock and crop rather than the merge taking
+    # one of them out for a grass. Grass counts as present throughout.
+    present = [getattr(tile, name) for name in _SHARING] + [np.ones_like(tile.grass)]
+    dry_room, field_room, patch_room = _room_in_blocks(present, [
+        (tile.grass * tile.dry, tile.fell),
+        (tile.grass * (1.0 - tile.dry) * tile.tall_field, tile.fell),
+        (tile.grass * (1.0 - tile.dry) * tile.patches, tile.meadow),
+    ])
+    tile.dry *= dry_room
+    tile.tall_field *= field_room
+    # What the patches are cut over again: the blocks with room, and the
+    # open grass the dry slopes leave.
+    tile.patch_room = patch_room
+    tile.open_grass = tile.grass * (1.0 - tile.dry)
+
+
+def _grass_gives_way(tile: _Tile) -> None:
+    # Each is a share of the base grass handed to another grass surface, so
+    # the masks still sum to one: dry hillsides, then ley and meadow parcels,
+    # to the fell surface; then the patches to the meadow surface.
+    take = tile.grass * tile.dry
+    tile.fell = tile.fell + take
+    tile.grass = tile.grass - take
+    tile.dry_slope_px = int((take >= 0.5).sum())
+    take = tile.grass * tile.tall_field
+    tile.fell = tile.fell + take
+    tile.grass = tile.grass - take
+    tile.tall_field_px = int((take >= 0.5).sum())
+    take = tile.grass * tile.patches
+    tile.meadow = tile.meadow + take
+    tile.grass = tile.grass - take
+    tile.patch_px = int((take >= 0.5).sum())
+
+
+def vary_the_grass(
+    rasters: dict[str, np.ndarray],
+    grass_variety: bool,
+    patch_weight,
+    spill: "RasterSpill | None" = None,
+) -> tuple[dict[str, np.ndarray], dict[str, int]]:
+    """#449: the open grass varied by place, in three passes over the map
+    round the two cuts of the tall-grass patches.
+
+    ``rasters``, by name: the float masks ``_SHARING`` and ``grass`` as
+    ``share_the_ground`` left them, the weights ``dry`` (the dry hillsides)
+    and ``tall_field`` (ley and meadow parcels), and the boolean
+    ``kept_short``, ``water``, ``verge_zone`` and ``carved_banks``.
+    ``patch_weight(open_grass, eligible, room=None)`` is
+    ``grass_variety.grass_patch_weight`` on this map: it cuts its noise
+    over the whole map, so it is called between the passes.
+
+    Returns the rasters after (``fell``, ``meadow`` and ``grass`` changed in
+    place) and the pixels each variety took at least half of.
+    """
+    park = spill if spill is not None else (lambda array: array)
+    names = ("kept_short", "water", "verge_zone", "carved_banks", "dry", "tall_field")
+    zoned, found = in_tiles(
+        {name: rasters[name] for name in names},
+        [_where_the_grass_varies],
+        new=("varied",),
+        tally=("dry_tiles", "tall_field_tiles"),
+        flags={"grass_variety": bool(grass_variety)},
+    )
+    varied = zoned["varied"]
+    patches = park(patch_weight(rasters["grass"], varied))
+    if found["dry_tiles"] or patches.any() or found["tall_field_tiles"]:
+        names = _SHARING + ("grass", "dry", "tall_field")
+        roomed, _ = in_tiles(
+            {**{name: rasters[name] for name in names}, "patches": patches},
+            [_varieties_take_their_room],
+            new=("patch_room", "open_grass"),
+            spill=spill,
+            block=BLOCK_FACE_SIZE,
+        )
+        # Cut again over the blocks with room, so the patches still take
+        # their share of the open grass as a whole.
+        patches = park(patch_weight(roomed["open_grass"], varied, room=roomed["patch_room"]))
+        del roomed
+    names = ("fell", "meadow", "grass", "dry", "tall_field")
+    taken, counts = in_tiles(
+        {**{name: rasters[name] for name in names}, "patches": patches},
+        [_grass_gives_way],
+        tally=("dry_slope_px", "tall_field_px", "patch_px"),
+        spill=spill,
+    )
+    after = dict(rasters)
+    after.update({name: taken[name] for name in ("fell", "meadow", "grass")})
+    return after, counts
+
+
 # ---------------------------------------------------------------------------
 # Main generation function
 # ---------------------------------------------------------------------------
@@ -2917,7 +3022,6 @@ def _generate_surface_masks(
     # the fell surface too (#543: MountainGrass_01, the tallest base-game
     # grass; it was the meadow surface, Grass_03). None reaches the grass that
     # is grass on purpose (built-up land, parks, pasture...) nor an airfield.
-    variety = {"dry_slope_px": 0, "tall_field_px": 0, "patch_px": 0}
     kept_short = _rasterize_polygons(
         land_use, bounds, w, h, filter_tags={"type": sorted(GRASS_VARIETY_EXCLUDED)},
     ) | _rasterize_polygons(
@@ -2926,50 +3030,32 @@ def _generate_surface_masks(
     ) | _rasterize_polygons(
         osm_data.get("aeroways"), bounds, w, h, filter_tags={"aeroway": ["aerodrome"]},
     )
-    # The road zone (#453's verge: the road, its bed and ditch and the grass
-    # strip) stays the mown base grass, as a crop field stops short of it (#430).
-    varied = ~kept_short & ~water_mask_bool & ~verge_zone
-    if not grass_variety:
-        varied[:] = False
     dry = spill(dry_slope_weight(elevation, cell_size_m))
-    dry[~varied | carved_banks] = 0.0
     tall_field = spill(soft_edge_mask(tall_field_binary, transition_px=cover_transition_px))
-    tall_field[water_mask_bool | verge_zone] = 0.0
-    patches = spill(grass_patch_weight(grass_float, varied, bounds, cell_size_m))
-    # Optional, so they give way: a dry slope or a patch adds its surface only
-    # to a block that holds it already or has room for it. A block already at
-    # five surfaces keeps its road, rock and crop rather than the merge taking
-    # one of them out for a grass. Grass counts as present throughout.
-    present = [
-        rock_float, forest_float, pine_float, asphalt_float, gravel_float, crop_float,
-        dirt_float, sand_float, water_edge_float, heath_float, fell_float, meadow_float,
-        wetland_float, row_crop_float, lawn_float, np.ones_like(grass_float),
-    ]
-    if dry.any() or patches.any() or tall_field.any():
-        dry_room, field_room, patch_room = _room_in_blocks(present, [
-            (grass_float * dry, fell_float),
-            (grass_float * (1.0 - dry) * tall_field, fell_float),
-            (grass_float * (1.0 - dry) * patches, meadow_float),
-        ])
-        dry *= dry_room
-        tall_field *= field_room
-        # Cut again over the blocks with room, so the patches still take
-        # their share of the open grass as a whole.
-        patches = spill(grass_patch_weight(
-            grass_float * (1.0 - dry), varied, bounds, cell_size_m, room=patch_room,
-        ))
-    take = grass_float * dry
-    fell_float = spill(fell_float + take)
-    grass_float = spill(grass_float - take)
-    variety["dry_slope_px"] = int((take >= 0.5).sum())
-    take = grass_float * tall_field
-    fell_float = spill(fell_float + take)
-    grass_float = spill(grass_float - take)
-    variety["tall_field_px"] = int((take >= 0.5).sum())
-    take = grass_float * patches
-    meadow_float = spill(meadow_float + take)
-    grass_float = spill(grass_float - take)
-    variety["patch_px"] = int((take >= 0.5).sum())
+    # The varieties are optional, so they give way: each adds its surface
+    # only to a block that holds it already or has room for it, and the
+    # patches are cut again over the blocks with room (``vary_the_grass``).
+    varied_ground, variety = vary_the_grass(
+        {
+            "rock": rock_float, "forest": forest_float, "pine": pine_float,
+            "asphalt": asphalt_float, "gravel": gravel_float, "crop": crop_float,
+            "dirt": dirt_float, "sand": sand_float, "water_edge": water_edge_float,
+            "heath": heath_float, "fell": fell_float, "meadow": meadow_float,
+            "wetland": wetland_float, "row_crop": row_crop_float, "lawn": lawn_float,
+            "grass": grass_float, "dry": dry, "tall_field": tall_field,
+            "kept_short": kept_short, "water": water_mask_bool,
+            "verge_zone": verge_zone, "carved_banks": carved_banks,
+        },
+        grass_variety,
+        lambda open_grass, eligible, room=None: grass_patch_weight(
+            open_grass, eligible, bounds, cell_size_m, room=room,
+        ),
+        spill,
+    )
+    fell_float, meadow_float, grass_float = (
+        varied_ground["fell"], varied_ground["meadow"], varied_ground["grass"],
+    )
+    del varied_ground
     logger.info(
         f"Grass variety: {variety['dry_slope_px']} px dry hillside, "
         f"{variety['patch_px']} px tall-grass patches"
@@ -3035,7 +3121,7 @@ def _generate_surface_masks(
         "grass_cells": ground_counts["grass_cells"],
     }
     del (
-        rounded, mask_floats, present, take, dry, tall_field, patches,
+        rounded, mask_floats, dry, tall_field,
         grass_float, rock_float, forest_float, pine_float, asphalt_float, gravel_float,
         crop_float, row_crop_float, dirt_float, sand_float, water_edge_float,
         wetland_float, heath_float, fell_float, meadow_float, lawn_float,

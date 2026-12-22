@@ -324,6 +324,149 @@ def test_a_site_only_on_water_is_no_site():
     assert found["site_sand_tiles"] > 0 and found["river_bank_tiles"] > 0
 
 
+# --- step 4, the grass varied by place ---------------------------------------
+
+def _whole_map_variety(r, grass_variety, patch_weight):
+    """The #449 statements of ``_generate_surface_masks`` as they were
+    before ``vary_the_grass``."""
+    def spill(array):
+        return array
+
+    (rock_float, forest_float, pine_float, asphalt_float, gravel_float, crop_float,
+     dirt_float, sand_float, water_edge_float, heath_float, fell_float, meadow_float,
+     wetland_float, row_crop_float, lawn_float) = (r[name] for name in SHARING)
+    grass_float, dry, tall_field = r["grass"], r["dry"], r["tall_field"]
+    kept_short, water_mask_bool = r["kept_short"], r["water"]
+    verge_zone, carved_banks = r["verge_zone"], r["carved_banks"]
+    variety = {"dry_slope_px": 0, "tall_field_px": 0, "patch_px": 0}
+    out = {}
+
+    varied = ~kept_short & ~water_mask_bool & ~verge_zone
+    if not grass_variety:
+        varied[:] = False
+    dry[~varied | carved_banks] = 0.0
+    tall_field[water_mask_bool | verge_zone] = 0.0
+    patches = spill(patch_weight(grass_float, varied))
+    present = [
+        rock_float, forest_float, pine_float, asphalt_float, gravel_float, crop_float,
+        dirt_float, sand_float, water_edge_float, heath_float, fell_float, meadow_float,
+        wetland_float, row_crop_float, lawn_float, np.ones_like(grass_float),
+    ]
+    out["roomed"] = bool(dry.any() or patches.any() or tall_field.any())
+    if dry.any() or patches.any() or tall_field.any():
+        dry_room, field_room, patch_room = smg._room_in_blocks(present, [
+            (grass_float * dry, fell_float),
+            (grass_float * (1.0 - dry) * tall_field, fell_float),
+            (grass_float * (1.0 - dry) * patches, meadow_float),
+        ])
+        out["rooms"] = (dry_room, field_room, patch_room)
+        dry *= dry_room
+        tall_field *= field_room
+        patches = spill(patch_weight(grass_float * (1.0 - dry), varied, room=patch_room))
+    take = grass_float * dry
+    fell_float = spill(fell_float + take)
+    grass_float = spill(grass_float - take)
+    variety["dry_slope_px"] = int((take >= 0.5).sum())
+    take = grass_float * tall_field
+    fell_float = spill(fell_float + take)
+    grass_float = spill(grass_float - take)
+    variety["tall_field_px"] = int((take >= 0.5).sum())
+    take = grass_float * patches
+    meadow_float = spill(meadow_float + take)
+    grass_float = spill(grass_float - take)
+    variety["patch_px"] = int((take >= 0.5).sum())
+
+    out["rasters"] = dict(fell=fell_float, meadow=meadow_float, grass=grass_float)
+    out["variety"] = variety
+    return out
+
+
+def _variety_scene(seed, shape=(210, 333), float64=(), bare=False):
+    """Step 4's masks after ``share_the_ground``, and what the grass
+    variety reads besides."""
+    rng = np.random.default_rng(seed + 100)
+    scene = _scene(seed, shape=shape, without=("corridor",), float64=float64)
+    # Open country: the grass must be most of many blocks for a patch.
+    for name in ("crop", "row_crop", "heath", "wetland", "sand", "water_edge", "rock"):
+        scene[name] *= _blocky(rng, shape, 0.35, 64, (5, 9))
+    ground, _ = smg.share_the_ground(scene, True)
+    r = {name: ground[name] for name in SHARING + ("grass", "water")}
+    slope = _blocky(rng, shape, 0.3, 21, (2, 5))
+    r["dry"] = np.where(slope, rng.random(shape), 0.0).astype(np.float32)
+    parcels = _blocky(rng, shape, 0.2, 27, (8, 3))
+    r["tall_field"] = np.where(parcels, np.clip(rng.random(shape) * 2, 0, 1), 0.0).astype(np.float32)
+    r["kept_short"] = _blocky(rng, shape, 0.15, 30, (1, 1))
+    r["verge_zone"] = _blocky(rng, shape, 0.1, 6, (0, 3))
+    r["carved_banks"] = _blocky(rng, shape, 0.05, 8, (3, 0))
+    if bare:
+        r["dry"][:] = 0.0
+        r["tall_field"][:] = 0.0
+    return r
+
+
+def _patch_weight(shape):
+    from services.grass_variety import grass_patch_weight
+
+    h, w = shape
+    bounds = (500_000.0, 6_500_000.0, 500_000.0 + 2.0 * w, 6_500_000.0 + 2.0 * h)
+    calls = []
+
+    def patch_weight(open_grass, eligible, room=None):
+        calls.append(room is not None)
+        return grass_patch_weight(open_grass, eligible, bounds, 2.0, room=room)
+
+    return patch_weight, calls
+
+
+@pytest.mark.parametrize("budget", BUDGETS)
+@pytest.mark.parametrize("seed", range(3))
+@pytest.mark.parametrize("float64", [(), ("rock",)])
+def test_the_grass_varied_in_tiles_is_the_whole_maps(seed, budget, float64, monkeypatch):
+    scene = _variety_scene(seed, float64=float64)
+    patch_weight, _ = _patch_weight(scene["water"].shape)
+    want = _whole_map_variety(_copy(scene), True, patch_weight)
+
+    # Populated control: every variety takes ground, and every one of them
+    # is refused in some blocks and has room in others.
+    assert want["roomed"]
+    for room in want["rooms"]:
+        assert room.any() and not room.all()
+    assert all(px > 0 for px in want["variety"].values()), want["variety"]
+
+    monkeypatch.setattr(tiles, "STRIP_TEMP_BYTES", budget)
+    patch_weight, calls = _patch_weight(scene["water"].shape)
+    got, counts = smg.vary_the_grass(_copy(scene), True, patch_weight)
+    assert calls == [False, True], "the patches are cut twice, the second time over the room"
+    assert counts == want["variety"]
+    for name, array in want["rasters"].items():
+        _same_bits(got[name], array, name)
+
+
+@pytest.mark.parametrize("budget", BUDGETS[:2])
+@pytest.mark.parametrize("grass_variety,bare,roomed", [
+    (False, False, True),      # switched off: the ley parcels still take theirs
+    (True, True, True),        # only the patches
+    (False, True, False),      # nothing at all: no block is asked for room
+])
+def test_less_than_every_variety(budget, grass_variety, bare, roomed, monkeypatch):
+    scene = _variety_scene(2, bare=bare)
+    patch_weight, _ = _patch_weight(scene["water"].shape)
+    want = _whole_map_variety(_copy(scene), grass_variety, patch_weight)
+    assert want["roomed"] == roomed, "populated control"
+
+    monkeypatch.setattr(tiles, "STRIP_TEMP_BYTES", budget)
+    patch_weight, calls = _patch_weight(scene["water"].shape)
+    got, counts = smg.vary_the_grass(_copy(scene), grass_variety, patch_weight)
+    assert calls == ([False, True] if roomed else [False])
+    assert counts == want["variety"]
+    for name, array in want["rasters"].items():
+        _same_bits(got[name], array, name)
+    px = counts
+    assert (px["dry_slope_px"] > 0) == (grass_variety and not bare)
+    assert (px["tall_field_px"] > 0) == (not bare)
+    assert (px["patch_px"] > 0) == grass_variety
+
+
 # --- in_tiles ----------------------------------------------------------------
 
 def _statements(tile):
