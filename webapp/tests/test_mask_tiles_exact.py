@@ -789,3 +789,40 @@ def test_the_soft_edge_in_strips_is_the_whole_maps(budget, transition_px, monkey
         smg.soft_edge_mask(mask.astype(np.uint8) * 255, transition_px),
         _whole_map_soft_edge(mask.astype(np.uint8) * 255, transition_px), "uint8",
     )
+
+
+# --- the slope ---------------------------------------------------------------
+
+def _whole_map_slope(elevation, cell_size_m=2.0):
+    """``generate_slope_mask`` as it was: every step over the whole map."""
+    dy, dx = np.gradient(elevation, cell_size_m)
+    slope_rad = np.arctan(np.sqrt(dx**2 + dy**2))
+    slope_deg = np.degrees(slope_rad)
+    return slope_deg
+
+
+@pytest.mark.parametrize("rows_per_strip", [1, 2, 3, 7, 1000])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64, np.int16])
+@pytest.mark.parametrize("shape", [(61, 83), (2, 40), (3, 2), (64, 64)])
+def test_the_slope_in_strips_is_the_whole_maps(shape, dtype, rows_per_strip, monkeypatch):
+    rng = np.random.default_rng(5)
+    yy, xx = np.mgrid[0:shape[0], 0:shape[1]]
+    elevation = (40.0 * np.sin(xx / 9.0) * np.cos(yy / 6.0) + rng.random(shape) * 3.0).astype(dtype)
+    for cell_size_m in (2.0, 1.0, 5):
+        want = _whole_map_slope(elevation, cell_size_m)
+        # Populated control: gentle and steep ground, and no two rows alike.
+        assert len({row.tobytes() for row in want}) == shape[0]
+        if min(shape) > 3:
+            assert want.min() < 15.0 and want.max() > 45.0
+        assert want.dtype == (np.float32 if dtype is np.float32 else np.float64)
+
+        monkeypatch.setattr(tiles, "STRIP_TEMP_BYTES", rows_per_strip * shape[1] * 48)
+        assert tiles.strip_rows(shape[1], 48) == rows_per_strip
+        _same_bits(smg.generate_slope_mask(elevation, cell_size_m), want, "slope")
+
+
+def test_the_slope_of_a_single_row_is_refused_as_before():
+    with pytest.raises(ValueError):
+        _whole_map_slope(np.zeros((1, 8), dtype=np.float32))
+    with pytest.raises(ValueError):
+        smg.generate_slope_mask(np.zeros((1, 8), dtype=np.float32))

@@ -1141,10 +1141,28 @@ def generate_slope_mask(elevation: np.ndarray, cell_size_m: float = 2.0) -> np.n
     Generate slope angle mask from DEM.
 
     Returns array of slope angles in degrees.
+
+    A strip of rows at a time: over the whole map the two gradients, their
+    squares, the sum, the root and the angle were nine rasters beside the
+    result.
     """
-    dy, dx = np.gradient(elevation, cell_size_m)
-    slope_rad = np.arctan(np.sqrt(dx**2 + dy**2))
-    slope_deg = np.degrees(slope_rad)
+    h, w = elevation.shape
+
+    def slope_of(r0, r1):
+        # The gradient reads the row above and the row below; the map's own
+        # first and last row get its one-sided difference, as they did.
+        top, bottom = max(0, r0 - 1), min(h, r1 + 1)
+        dy, dx = np.gradient(elevation[top:bottom], cell_size_m)
+        dy, dx = dy[r0 - top:r1 - top], dx[r0 - top:r1 - top]
+        slope_rad = np.arctan(np.sqrt(dx**2 + dy**2))
+        return np.degrees(slope_rad)
+
+    slope_deg = np.empty((h, w), dtype=slope_of(0, 1).dtype)
+
+    def strip(r0, r1):
+        slope_deg[r0:r1] = slope_of(r0, r1)
+
+    for_row_strips(h, strip_rows(w, 48), strip)
     return slope_deg
 
 
