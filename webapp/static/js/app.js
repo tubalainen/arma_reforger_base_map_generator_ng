@@ -1398,7 +1398,8 @@ function renderLocalOsmStatus(data) {
     el.className = `alert small py-2 px-3 mb-3 ${style.cls}`;
 
     const bits = [];
-    if (data.region) bits.push(data.region);
+    // `label` names a merged sidecar by its countries; `region` is the raw path.
+    if (data.label || data.region) bits.push(escapeHtml(data.label || data.region));
     if (typeof data.data_age_hours === 'number') {
         bits.push(data.data_age_hours < 24
             ? `${Math.round(data.data_age_hours)}h old`
