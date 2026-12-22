@@ -826,3 +826,102 @@ def test_the_slope_of_a_single_row_is_refused_as_before():
         _whole_map_slope(np.zeros((1, 8), dtype=np.float32))
     with pytest.raises(ValueError):
         smg.generate_slope_mask(np.zeros((1, 8), dtype=np.float32))
+
+
+# --- counting, block maxima and the saved files ------------------------------
+
+def _uint8_masks(seed, shape=(100, 150)):
+    rng = np.random.default_rng(seed)
+    names = ("grass", "forest_floor", "asphalt", "rock", "sand", "gravel", "crop", "lawn")
+    masks = {}
+    for i, name in enumerate(names):
+        there = _blocky(rng, shape, 0.5, 13 + 5 * i, (i, 3 * i))
+        masks[name] = np.where(there, rng.integers(0, 256, shape), 0).astype(np.uint8)
+    masks["rock"][masks["rock"] > 100] = 0          # never dominant
+    return masks, _blocky(rng, shape, 0.7, 31, (5, 6))
+
+
+def _whole_map_coverage(masks, land):
+    """``compute_coverage_stats``'s figures as it took them: every test a
+    boolean raster of the whole map."""
+    h, w = next(iter(masks.values())).shape
+    total_pixels = h * w
+    coverage = {}
+    for name, mask in masks.items():
+        dominant_pixels = int((mask > 128).sum())
+        any_pixels = int((mask > 0).sum())
+        mean_val = float(mask.mean())
+        coverage[name] = {
+            "percentage": round(dominant_pixels / total_pixels * 100, 1),
+            "any_coverage_pct": round(any_pixels / total_pixels * 100, 1),
+            "pixels_dominant": dominant_pixels,
+            "pixels_any": any_pixels,
+            "mean_value": round(mean_val, 1),
+        }
+    on_land = {name: int(((mask > 128) & land).sum()) for name, mask in masks.items()}
+    return coverage, on_land
+
+
+@pytest.mark.parametrize("budget", [400, 9000, 12 * 1024 * 1024])
+def test_pixels_counted_in_strips_are_the_whole_maps(budget, monkeypatch):
+    masks, land = _uint8_masks(3)
+    want, on_land = _whole_map_coverage(masks, land)
+    # Populated control: the surfaces differ, on land and off it.
+    assert len({v["pixels_dominant"] for v in want.values()}) == len(masks)
+    assert all(0 < on_land[n] < want[n]["pixels_dominant"] for n in masks if n != "rock")
+    assert want["rock"]["pixels_dominant"] == 0 < want["rock"]["pixels_any"]
+
+    monkeypatch.setattr(tiles, "STRIP_TEMP_BYTES", budget)
+    assert (tiles.strip_rows(150, 4) < 100) == (budget < 12 * 1024 * 1024)
+    stats = smg.compute_coverage_stats(masks, land=land)
+    assert stats["per_surface"] == want
+    assert stats["recommended_default"] == max(on_land, key=on_land.get)
+    for name, mask in masks.items():
+        assert smg._count_pixels(lambda m, on: (m > 128) & on, mask, land) == on_land[name]
+        ships = (
+            int((mask >= smg.MEANINGFUL_INTENSITY).sum()) >= max(1, mask.size // 1000)
+            or int((mask > smg.STRONG_SURFACE_INTENSITY).sum()) >= smg.MIN_STRONG_SURFACE_PIXELS
+        )
+        assert smg._mask_ships(mask, mask.size) == ships
+    faint = np.zeros((100, 150), dtype=np.uint8)
+    faint[::7, ::5] = 40
+    assert not smg._mask_ships(faint, faint.size) and smg._mask_ships(masks["asphalt"], faint.size)
+
+
+@pytest.mark.parametrize("workers", [1, 3, 12])
+def test_block_maxima_side_by_side_are_the_ones_in_turn(workers):
+    from services.utils import parallel
+
+    masks, _ = _uint8_masks(4, shape=(100, 150))     # not whole blocks: padded
+    names = list(masks)
+    want = np.stack([smg._block_max(masks[n], 32) for n in names])
+    assert len({want[i].tobytes() for i in range(len(names))}) == len(names), "populated control"
+
+    token = parallel._share.set(workers)
+    try:
+        got = smg.check_block_saturation(masks)
+    finally:
+        parallel._share.reset(token)
+    _same_bits(got["block_max"], want, "block maxima")
+    assert got["surface_order"] == names
+    over = (want > smg.BLOCK_SURFACE_THRESHOLD).sum(axis=0)
+    assert got["violations"] == int((over > smg.MAX_SURFACES_PER_BLOCK).sum()) > 0
+
+
+def test_side_by_side_keeps_the_order_and_raises():
+    import time
+
+    def slow_first(i):
+        time.sleep(0.05 if i == 0 else 0.0)
+        return i * i
+
+    assert smg._side_by_side(slow_first, range(9)) == [i * i for i in range(9)]
+    assert smg._side_by_side(slow_first, []) == []
+
+    def fails_on_three(i):
+        if i == 3:
+            raise OSError("disk full")
+        return i
+
+    with pytest.raises(OSError):
+        smg._side_by_side(fails_on_three, range(6))

@@ -105,7 +105,9 @@ from services.road_processor import (
     classify_road_features, feature_built_width_m, is_road_tunnel,
 )
 from services.utils.cpu_budget import cpu_budget
-from services.utils.parallel import parallel_gaussian_filter, parallel_edt, share_of_cpus
+from services.utils.parallel import (
+    default_workers, parallel_gaussian_filter, parallel_edt, share_of_cpus,
+)
 from services.utils.tiles import for_row_strips, strip_rows
 from services.airfield_paint import airfield_zone
 from services.sites import site_features_by_surface
@@ -494,6 +496,30 @@ def _normalise_part(covers: list[np.ndarray], water: np.ndarray) -> tuple[np.nda
 # Block saturation analysis
 # ---------------------------------------------------------------------------
 
+def _count_pixels(test, *rasters: np.ndarray) -> int:
+    """How many pixels ``test(*rasters)`` holds on, a strip of rows at a
+    time: the count of ``test`` over the whole rasters, without its boolean
+    rasters as large as the map."""
+    h, w = rasters[0].shape
+
+    def strip(r0, r1):
+        return int(test(*(raster[r0:r1] for raster in rasters)).sum())
+
+    return sum(for_row_strips(h, strip_rows(w, 4), strip))
+
+
+def _side_by_side(fn, items) -> list:
+    """``fn(item)`` for every item, on the threads of the CPU budget (or of
+    the caller's share of it); the results in the items' order. For work
+    that numpy, GDAL or Pillow does outside the GIL."""
+    items = list(items)
+    workers = max(1, min(default_workers(), len(items)))
+    if workers == 1:
+        return [fn(item) for item in items]
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="side-by-side") as pool:
+        return list(pool.map(fn, items))
+
+
 def _block_max(mask: np.ndarray, block_size: int) -> np.ndarray:
     """
     Per-block maximum of `mask`, as a (blocks_y, blocks_x) array.
@@ -741,7 +767,7 @@ def check_block_saturation(
     # nested loop made ~250,000 tiny numpy calls per pass — and
     # generate_surface_masks runs this up to eleven times (issue #185).
     names = list(masks.keys())
-    block_max = np.stack([_block_max(masks[n], block_size) for n in names])
+    block_max = np.stack(_side_by_side(lambda n: _block_max(masks[n], block_size), names))
     over = block_max > threshold
     counts = over.sum(axis=0)
 
@@ -1019,9 +1045,9 @@ MEANINGFUL_INTENSITY = 64
 def _mask_ships(array: np.ndarray, total_pixels: int) -> bool:
     """Whether step 7 writes this mask (grass is always written)."""
     min_meaningful = max(1, total_pixels // 1000)
-    if int((array >= MEANINGFUL_INTENSITY).sum()) >= min_meaningful:
+    if _count_pixels(lambda m: m >= MEANINGFUL_INTENSITY, array) >= min_meaningful:
         return True
-    return int((array > STRONG_SURFACE_INTENSITY).sum()) >= MIN_STRONG_SURFACE_PIXELS
+    return _count_pixels(lambda m: m > STRONG_SURFACE_INTENSITY, array) >= MIN_STRONG_SURFACE_PIXELS
 
 
 def fill_unpainted(
@@ -1049,7 +1075,7 @@ def fill_unpainted(
     rows, cols = np.nonzero(short)
     deficit = (255 - total[rows, cols]).astype(np.int32)
     vals = np.stack([masks[n][rows, cols] for n in names]).astype(np.int32)
-    block_max = np.stack([_block_max(masks[n], block_size) for n in names])
+    block_max = np.stack(_side_by_side(lambda n: _block_max(masks[n], block_size), names))
     br, bc = rows // block_size, cols // block_size
     counted = block_max[:, br, bc] > threshold
     at_pixel = np.where(counted, vals, -1)
@@ -1093,8 +1119,8 @@ def compute_coverage_stats(
 
     coverage = {}
     for name, mask in masks.items():
-        dominant_pixels = int((mask > 128).sum())
-        any_pixels = int((mask > 0).sum())
+        dominant_pixels = _count_pixels(lambda m: m > 128, mask)
+        any_pixels = _count_pixels(lambda m: m > 0, mask)
         mean_val = float(mask.mean())
 
         coverage[name] = {
@@ -1109,7 +1135,10 @@ def compute_coverage_stats(
     # The default should be the surface with the highest coverage. #695:
     # on ``land`` when given: the bed under a lake is not the map's ground.
     if land is not None:
-        on_land = {name: int(((mask > 128) & land).sum()) for name, mask in masks.items()}
+        on_land = {
+            name: _count_pixels(lambda m, on: (m > 128) & on, mask, land)
+            for name, mask in masks.items()
+        }
         recommended_default = max(on_land, key=on_land.get)
     else:
         recommended_default = max(coverage, key=lambda k: coverage[k]["percentage"])
@@ -3292,7 +3321,7 @@ def _generate_surface_masks(
     # the surface every merge falls back to.
     land_px = ~water_mask_bool
     coverage_quick = {
-        name: int(((mask > 128) & land_px).sum())
+        name: _count_pixels(lambda m, on: (m > 128) & on, mask, land_px)
         for name, mask in mask_arrays.items()
     }
     default_surface = max(coverage_quick, key=coverage_quick.get)
@@ -3360,12 +3389,22 @@ def _generate_surface_masks(
     # =========================================================================
     masks = {}
     skipped_surfaces = []
+    # The files are written side by side once the loop below has decided
+    # which: Pillow's encoder works outside the GIL, and one PNG after
+    # another was 14 s of a 16 km map on one core. What the loop has to say
+    # about each mask is logged after they are written, in the same order.
+    to_write: list[tuple[Path, np.ndarray]] = []
+    mask_notes: list[str] = []
 
     def _save_mask(name: str, data: np.ndarray):
         path = output_dir / f"surface_{name}.png"
+        to_write.append((path, data))
+        masks[name] = str(path)
+
+    def _write_png(item):
+        path, data = item
         img = Image.fromarray(data)  # uint8 -> "L", no `mode=` (Pillow 13)
         img.save(str(path))
-        masks[name] = str(path)
 
     # A mask is "meaningful" only if it has more than a trivial amount of
     # actual coverage. Anti-aliased polygon edges produce a few thousand
@@ -3396,20 +3435,20 @@ def _generate_surface_masks(
         # Grass is always saved (it's the complement/default surface).
         if name == "grass":
             _save_mask(name, array)
-            logger.info(
+            mask_notes.append(
                 f"Wrote surface_{name}.png — {array.shape[1]}x{array.shape[0]} px, "
                 f"{float((array >= meaningful_intensity_threshold).mean()) * 100:.1f}% "
                 f"coverage (always written as the base surface)"
             )
             continue
-        meaningful_pixels = int((array >= meaningful_intensity_threshold).sum())
-        strong_pixels = int((array > STRONG_SURFACE_INTENSITY).sum())
+        meaningful_pixels = _count_pixels(lambda m: m >= meaningful_intensity_threshold, array)
+        strong_pixels = _count_pixels(lambda m: m > STRONG_SURFACE_INTENSITY, array)
         covers_enough_area = meaningful_pixels >= min_meaningful_pixels
         strongly_painted = strong_pixels >= MIN_STRONG_SURFACE_PIXELS
         if covers_enough_area or strongly_painted:
             _save_mask(name, array)
             why = "area" if covers_enough_area else "strongly painted (linear)"
-            logger.info(
+            mask_notes.append(
                 f"Wrote surface_{name}.png — {array.shape[1]}x{array.shape[0]} px, "
                 f"{meaningful_pixels} painted px "
                 f"({meaningful_pixels / total_pixels * 100:.1f}% coverage), "
@@ -3417,12 +3456,16 @@ def _generate_surface_masks(
             )
         else:
             skipped_surfaces.append(name)
-            logger.info(
+            mask_notes.append(
                 f"Skipping surface_{name}.png — only {meaningful_pixels} "
                 f"meaningful pixels (<{min_meaningful_pixels} threshold) and "
                 f"{strong_pixels} px above {STRONG_SURFACE_INTENSITY} "
                 f"(<{MIN_STRONG_SURFACE_PIXELS})"
             )
+
+    _side_by_side(_write_png, to_write)
+    for note in mask_notes:
+        logger.info(note)
 
     if skipped_surfaces:
         logger.info(f"Omitted {len(skipped_surfaces)} empty surface masks: {', '.join(skipped_surfaces)}")
