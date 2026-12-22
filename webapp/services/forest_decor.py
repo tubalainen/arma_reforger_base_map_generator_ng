@@ -306,6 +306,29 @@ def _uniform_in(area, n: int, rng) -> tuple[np.ndarray, np.ndarray]:
     return np.concatenate(xs)[:n], np.concatenate(zs)[:n]
 
 
+def _uniform_in_class(area, mean: float, rng, stands, cls: int) -> tuple[np.ndarray, np.ndarray]:
+    """The points of a uniform scatter over ``area`` (``mean`` of them on
+    average) that fall in stands of class ``cls``. The stand is asked
+    before the area: it is the cheaper question, and most points fail it."""
+    import shapely
+
+    if mean <= 0 or area is None or area.is_empty:
+        return np.zeros(0), np.zeros(0)
+    minx, minz, maxx, maxz = area.bounds
+    fill = area.area / max((maxx - minx) * (maxz - minz), 1e-9)
+    if fill < 0.02:
+        # A few scraps in a wide box: scatter in the area itself.
+        x, z = _uniform_in(area, _poisson(rng, mean), rng)
+        here = stands.classes(x, z) == cls
+        return x[here], z[here]
+    n = _poisson(rng, mean / fill)
+    x, z = rng.uniform(minx, maxx, n), rng.uniform(minz, maxz, n)
+    here = stands.classes(x, z) == cls
+    x, z = x[here], z[here]
+    inside = shapely.contains_xy(area, x, z)
+    return x[inside], z[inside]
+
+
 def _poisson(rng, mean: float) -> int:
     return int(rng.poisson(mean)) if mean > 0 else 0
 
@@ -650,11 +673,13 @@ def decorate_forest(
         if per_ha <= 0 or not species:
             return
         n = _poisson(rng, per_ha * ha * density_factor)
-        for _ in range(3):
+        share = 0.4                     # of the candidates kept; learnt as it goes
+        for _ in range(4):
             if n <= 0:
                 break
-            x, z = _uniform_in(area, 6 * n + 32, rng)
+            x, z = _uniform_in(area, int(n / share * 1.15) + 32, rng)
             likely = rng.uniform(0.0, heaviest, x.size) < weight(x, z)
+            share = max(float(likely.mean()), 0.05) if x.size else share
             x, z = x[likely][:n], z[likely][:n]
             ok = b.clear_of(x, z, TREE_MIN_SPACING_M) & _off(keep_off, x, z)
             b.add(species, x[ok], z[ok], what)
@@ -684,9 +709,7 @@ def decorate_forest(
             (stumps, CLEARCUT_STUMPS_PER_HA, "clearcut_stumps"),
             (RASPBERRY_SPECIES, CLEARCUT_RASPBERRIES_PER_HA, "clearcut_raspberry"),
         ):
-            x, z = _uniform_in(area, _poisson(rng, per_ha * ha * density_factor), rng)
-            felled = stands.classes(x, z) == CLEARCUT
-            x, z = x[felled], z[felled]
+            x, z = _uniform_in_class(area, per_ha * ha * density_factor, rng, stands, CLEARCUT)
             ok = b.clear_of(x, z, TREE_MIN_SPACING_M) & _off(keep_off, x, z)
             b.add(species, x[ok], z[ok], what)
 
@@ -785,9 +808,16 @@ def _bush_depth_weight(forest):
     weights = np.array([w for _, w in BUSH_DEPTH_WEIGHTS], dtype=np.float64)
 
     def weight(x, z) -> np.ndarray:
+        # The deepest outline first: a point inside it is inside the others,
+        # and in a large forest that is most points.
         band = np.zeros(np.size(x), dtype=np.int64)
-        for shrunk in inner:
-            band += shapely.contains_xy(shrunk, x, z)
+        left = np.arange(np.size(x))
+        for depth in range(len(inner), 0, -1):
+            if not left.size:
+                break
+            inside = shapely.contains_xy(inner[depth - 1], x[left], z[left])
+            band[left[inside]] = depth
+            left = left[~inside]
         return weights[band]
 
     return weight
