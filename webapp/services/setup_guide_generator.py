@@ -2115,7 +2115,9 @@ with one of Bohemia's `PG_PowerLine_*` generators
                 "`amenity=recycling` with containers, `amenity=post_box`, `amenity=telephone`, "
                 "`information=board`, `man_made=flagpole` and a `leisure=playground` point. "
                 "Each faces the nearest road and may stand up to 4 m from its mapped place "
-                "(a petrol station 8 m) to be clear of roads and buildings.")
+                "(a petrol station 8 m) to be clear of roads and buildings. The heightmap is "
+                "already level under petrol stations, price signs and bus shelters, with the "
+                "road ditch filled in, and the asphalt mask covers their forecourts.")
         left = block.get("left_out") or {}
         if left:
             lines.append("* Left out: " + ", ".join(

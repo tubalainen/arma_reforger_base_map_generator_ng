@@ -1799,6 +1799,7 @@ def step_generate_heightmap(
     road_flatten: bool = True,
     rail_track: bool = False,
     primary_country: str = "",
+    object_packs: tuple[str, ...] = (),
 ) -> dict:
     """Step 4: Generate heightmap with road flattening and water leveling.
 
@@ -1849,6 +1850,11 @@ def step_generate_heightmap(
             field_ditches=(primary_country or "").upper() in FIELD_DITCH_COUNTRIES,
             # #605: raised as embankments; with the water, whatever the roads.
             dam_features=osm_data.get("dams"),
+            # #766: with the pack only; levelled with the roads.
+            level_objects={
+                "landmarks": osm_data.get("landmarks"), "object_packs": object_packs,
+                "country": primary_country,
+            } if object_packs and road_flatten else None,
         )
         # #622: the overlap pass's eviction list is for the heightmap step
         # only (it pops it); it must not reach features.json.
@@ -2158,6 +2164,7 @@ def step_generate_surface_masks(
     dam_reshaped=None,
     road_bridges=None,
     golf_photo_path: Optional[Path] = None,
+    prepared_ground=None,
 ) -> dict:
     """Step 5: Generate surface masks using the elevation array from step 4.
 
@@ -2184,7 +2191,9 @@ def step_generate_surface_masks(
     ``road_bed_reshaped`` is the ground the road bed step moved (#434), the
     same shape; no slope rock is painted on it.
     ``building_features`` (``step_extract_buildings``, as the overlap,
-    railway and pad steps left it) gives the lawns and yards (#428)."""
+    railway and pad steps left it) gives the lawns and yards (#428).
+    ``prepared_ground`` (#766, the heightmap step's): the petrol stations and
+    bus stops, whose aprons are asphalt."""
     from services.heightmap_generator import project_features_to_terrain
     from services.surface_mask_generator import generate_surface_masks
 
@@ -2219,6 +2228,10 @@ def step_generate_surface_masks(
         osm_data["yards"] = yard_features(
             (building_features or {}).get("buildings"), transformer,
         )
+        if prepared_ground is not None:
+            from services.prepared_ground import apron_features
+            osm_data["yards"]["asphalt"]["features"].extend(
+                apron_features(prepared_ground, tuple(bounds[:2])))
         if river_stretches:
             from services.river_water import stretch_polygons_projected
             osm_data["river_bed"] = stretch_polygons_projected(
@@ -3556,6 +3569,7 @@ async def _run_pipeline(job: MapGenerationJob):
                 road_flatten=road_flatten,
                 rail_track=rail_track,
                 primary_country=primary_country,
+                object_packs=tuple(pack.key for pack in object_packs),
             )
         except ElevationTruncatedError as e:
             # The national WCS source returned truncated data.
@@ -3615,6 +3629,7 @@ async def _run_pipeline(job: MapGenerationJob):
                     road_flatten=road_flatten,
                     rail_track=rail_track,
                     primary_country=primary_country,
+                    object_packs=tuple(pack.key for pack in object_packs),
                 )
             except ElevationTruncatedError as e2:
                 # Fallback also looks truncated — most likely a coastal/ocean
@@ -3899,6 +3914,7 @@ async def _run_pipeline(job: MapGenerationJob):
             dam_reshaped=heightmap_result.get("_dam_reshaped"),
             road_bridges=heightmap_result.get("_road_bridges"),
             golf_photo_path=golf_photo_path,
+            prepared_ground=heightmap_result.get("_prepared_ground"),
         )
 
         job.progress = 75
@@ -4162,6 +4178,7 @@ async def _run_pipeline(job: MapGenerationJob):
             forest_furniture=forest_furniture_requested(job.options),
             object_packs=tuple(pack.key for pack in object_packs),
             country=primary_country,
+            prepared_ground=heightmap_result.get("_prepared_ground"),
         )
         # generate_all is pure CPU + file IO (shapely unions, RDP, layer
         # writing) and used to run inline on the event loop. On a large map

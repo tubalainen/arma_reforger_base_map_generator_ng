@@ -344,6 +344,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         river_area_level=None,
         object_packs: tuple[str, ...] = (),
         country: Optional[str] = None,
+        prepared_ground=None,
     ):
         """
         Initialize the project generator.
@@ -619,6 +620,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         self.object_packs = tuple(object_packs or ())
         self.country = country
         self._pack_object_usage: dict[str, int] = {}
+        # The petrol stations and stops the heightmap step placed on level
+        # ground (services.prepared_ground.PreparedGround), or None.
+        self.prepared_ground = prepared_ground
         self.sign_counts: dict[str, int] = {}
         # Reset on each `generate_all` so a generator reused across requests
         # never carries naming state forward — see _reset_naming_state().
@@ -3329,6 +3333,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                     local = _local_line(ring, self.transformer)
                     if len(local) >= 4:
                         cut_parts.append(Polygon(local).buffer(1.5))
+            if self.prepared_ground is not None:
+                cut_parts += list(self.prepared_ground.aprons.values())
             self._garden_yards = shapely.union_all(yards) if yards else None
             # #755: each plot takes only the yards near it. Joining the whole
             # map's yards again for every plot cost minutes on a big map.
@@ -4729,7 +4735,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         self._pack_object_usage.pop("landmarks", None)
         if not (self.landmark_features or {}).get("features") or self.transformer is None:
             return None
-        from config.scandi_landmarks import SCANDI_LANDMARKS, STREET_OBJECTS
+        from config.scandi_landmarks import PLANT_CLEARANCE_M, SCANDI_LANDMARKS, STREET_OBJECTS
         from config.scandi_objects import SCANDI_PACK_KEY
         from services.landmarks import (
             footprint, keep_off_taken_ground, landmark_entities, plan_landmarks,
@@ -4763,6 +4769,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                                           list(self._clear_ground), stats)
             if roadside:
                 spots = spots + self._place_roadside_landmarks(roadside, spots, stats)
+                for apron in self._used_aprons(spots):
+                    self._keep_clear(apron.buffer(PLANT_CLEARANCE_M))
             if springs:
                 # A spring is where a stream starts: the water's clear
                 # ground does not push it out, but it never stands in a lake,
@@ -4813,7 +4821,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                 extra_lines=[f" angles 0 {ent['yaw']:.2f} 0"] if ent["yaw"] else None,
             ).rstrip("\n"))
             before = len(self._clear_ground)
-            self._keep_clear(footprint(spot))
+            self._keep_clear(footprint(
+                spot, PLANT_CLEARANCE_M if label in SCANDI_LANDMARKS else 0.0))
             if spot.kind == "stone" and len(self._clear_ground) > before:
                 self._landmark_stone_ids.add(id(self._clear_ground[-1]))
         return "\n".join(lines) + "\n"
@@ -4851,9 +4860,41 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                 stats["lighthouse_in_water"] = int(wet.sum())
             gone = {id(s) for s, w in zip(lights, wet) if w}
             roadside = [s for s in roadside if id(s) not in gone]
-        kept = place_by_roads(roadside, roads, ground, self._built_ground()[0], stats)
-        self._landmark_roadside = [footprint(s) for s in kept]
+        ready, roadside = self._prepared_landmarks(roadside, roads, ground)
+        ground += [("placed", g) for g in [footprint(s) for s in ready] + self._used_aprons(ready)]
+        kept = ready + place_by_roads(roadside, roads, ground, self._built_ground()[0], stats)
+        # Nor a lamp or a reflector post on the drive into a petrol station.
+        self._landmark_roadside = [footprint(s) for s in kept] + self._used_aprons(kept)
         return kept
+
+    def _prepared_landmarks(self, roadside: list, roads: list, ground: list) -> tuple[list, list]:
+        """``(ready, rest)``: the objects the heightmap step placed and
+        levelled the ground for (#766), where nothing it did not know of (a
+        railway, a dam) is in their way, and the spots still to be placed."""
+        groups = getattr(self.prepared_ground, "groups", None)
+        if not groups:
+            return [], roadside
+        from services.landmarks import _Taken, footprint
+        from services.prepared_ground import spot_key
+
+        taken = _Taken(ground, [])
+        ready, rest = [], []
+        for spot in roadside:
+            group = groups.get(spot_key(spot))
+            if group and not any(taken.hits(footprint(s)) for s in group):
+                ready += group
+            else:
+                rest.append(spot)
+        return ready, rest
+
+    def _used_aprons(self, spots: list) -> list:
+        """The paved ground of those of ``spots`` that have some."""
+        aprons = getattr(self.prepared_ground, "aprons", None)
+        if not aprons:
+            return []
+        from services.prepared_ground import spot_key
+
+        return [aprons[key] for key in dict.fromkeys(map(spot_key, spots)) if key in aprons]
 
     def _generate_locations_layer(self) -> Optional[str]:
         """The place names (#490, services.place_names): one base-game

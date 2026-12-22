@@ -364,7 +364,9 @@ def landmark_entities(spots: list[LandmarkSpot], heights) -> list[dict]:
             y = float(np.min(ground))
             if spot.prefab in SCANDI_LANDMARKS:
                 # Half way up the fall, as deep as its foundation covers.
-                y += min((float(np.max(ground)) - y) / 2.0, STAND_IN_M)
+                # A shelter's floor is all the way up: grass stood in it.
+                fall = float(np.max(ground)) - y
+                y += min(fall if spot.shelter else fall / 2.0, STAND_IN_M)
             if not math.isfinite(y):
                 continue
         out.append({

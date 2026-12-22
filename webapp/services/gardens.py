@@ -108,6 +108,7 @@ class Plot:
     front: Optional[int] = None  # index of the wall facing the road
     way_in: object = None        # open strip from that wall to the plot edge
     gate: object = None          # the gap in the edge towards the road
+    openings: object = None      # further gaps, before a garage or a row's doors (#766)
 
     @property
     def walls(self) -> list[tuple[tuple[float, float], tuple[float, float]]]:
@@ -181,6 +182,28 @@ def _way_in(plot: Plot):
     return strip, point.buffer(GARDEN_GATE_WIDTH_M / 2.0)
 
 
+def _openings(placed, reach: float):
+    """The strips out from a pack house's front that no fence crosses
+    (``config.scandi_objects.FRONT_OPENINGS_M``), or None."""
+    import shapely
+    from shapely.geometry import Polygon
+
+    from config.buildings import local_to_world
+    from config.scandi_objects import FRONT_OPENINGS_M, FRONTS
+
+    spans = FRONT_OPENINGS_M.get(placed.prefab or "")
+    if not spans or placed.half_size is None:
+        return None
+    # The front is a long side: local +Z (0) or -Z (180).
+    out = -1.0 if FRONTS[placed.prefab][0] == 180.0 else 1.0
+    far = out * (placed.half_size[1] + reach + 4.0)
+    x0, z0 = placed.origin
+    return shapely.union_all([
+        Polygon([(x0 + e, z0 + n) for e, n in (
+            local_to_world(x, z, placed.yaw_deg) for x, z in ((a, 0.0), (b, 0.0), (b, far), (a, far)))])
+        for a, b in spans])
+
+
 def garden_plots(buildings: Sequence[dict], transformer, roads: Sequence = ()) -> list[Plot]:
     """The plot of every house with a garden, in the order plots are taken.
 
@@ -204,7 +227,8 @@ def garden_plots(buildings: Sequence[dict], transformer, roads: Sequence = ()) -
         box = Polygon(building_box_ring(placed, building["enfusion_prefab"]))
         if not box.is_valid or box.area <= 0:
             continue
-        plots.append(Plot(plot_key(building), box, float(lawn_reach_m(building))))
+        reach = float(lawn_reach_m(building))
+        plots.append(Plot(plot_key(building), box, reach, openings=_openings(placed, reach)))
     plots.sort(key=lambda p: p.key)
 
     lines = [line for line, _ in roads if line is not None and not line.is_empty]
@@ -317,6 +341,8 @@ def plot_edges(plots: Sequence[Plot], cut=None, existing=None) -> list[Edge]:
         outline = _less_earlier(outline, n, wholes, whole_tree)
         if plot.gate is not None:
             outline = outline.difference(plot.gate)
+        if plot.openings is not None:
+            outline = outline.difference(plot.openings)
         outline = _less_near(outline, cut_near)
         outline = _less_near(outline, away_near)
         if outline.is_empty:
