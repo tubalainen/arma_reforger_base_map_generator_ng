@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Sequence
 from pathlib import Path
 
 from services.entity_naming import terrain_entity_name
@@ -26,6 +27,7 @@ from config.buildings import (
     select_building_prefab,
 )
 from services.river_water import stream_water_half_width_m as stream_gap_margin_m
+from config.object_packs import SCANDI_OBJECTS
 from config.forests import FOREST_GENERATOR_MEASURED, KNOWN_FOREST_PREFABS
 from config.forest_trees import (
     FOREST_RECIPES,
@@ -83,14 +85,15 @@ def _prefab_name(path: str) -> str:
 
 
 def building_size_cuts(
-    category: str, pack: str | None = None,
+    category: str, pack: str | Sequence[str] | None = None,
 ) -> list[tuple[str, str, float]]:
     """``(smaller, larger, cut_m2)`` for each neighbouring pair in a size class.
 
     Found by bisecting ``select_building_prefab`` itself between the two
     footprints, so the guide quotes whatever the selector actually does rather
     than a re-derivation of it that could drift. ``pack`` is the object pack
-    the map was generated with (#309); its catalogue is then the one quoted.
+    or packs the map was generated with (#309, #766); their catalogue is then
+    the one quoted.
     """
     from config.buildings import prefab_footprint_m2
 
@@ -108,7 +111,7 @@ def building_size_cuts(
     return cuts
 
 
-def building_size_class_cell(category: str, pack: str | None = None) -> str:
+def building_size_class_cell(category: str, pack: str | Sequence[str] | None = None) -> str:
     """``Shed_01` under ~35 m², `House_Village_E_1I01` ~35–161 m², …``."""
     cuts = building_size_cuts(category, pack)
     if not cuts:
@@ -199,7 +202,11 @@ class SetupGuideGenerator:
         # #309: the object pack the buildings were chosen from, and the
         # Workshop addons the written project actually depends on.
         object_pack = metadata.get("object_pack") or {}
-        self.object_pack_key = object_pack.get("selected")
+        # #766: several packs, in order; `selected` alone in older metadata.
+        self.object_pack_keys = tuple(
+            object_pack.get("packs")
+            or ([object_pack["selected"]] if object_pack.get("selected") else [])
+        )
         self.object_pack_reason = object_pack.get("reason")
         self.required_addons = list(object_pack.get("dependencies") or [])
 
@@ -428,10 +435,18 @@ class SetupGuideGenerator:
         )
         off = []
         if any(not dep.get("rail_pieces") for dep in self.required_addons):
-            off.append(
-                "To generate the same map with the\n> base game's buildings only, untick "
-                "**Regional buildings** on the generator\n> page (API: `\"object_pack\": \"none\"`)."
-            )
+            if SCANDI_OBJECTS.key in self.object_pack_keys:
+                off.append(
+                    "To generate the same map without\n> Arma Scandinavian Objects, untick its "
+                    "switch on the generator page (API:\n> `\"scandi_objects\": \"none\"`); without "
+                    "SFP Objects, untick **Regional\n> buildings** (API: `\"object_pack\": "
+                    "\"none\"`). With both off the map has the\n> base game's buildings only."
+                )
+            else:
+                off.append(
+                    "To generate the same map with the\n> base game's buildings only, untick "
+                    "**Regional buildings** on the generator\n> page (API: `\"object_pack\": \"none\"`)."
+                )
         if any(dep.get("rail_pieces") for dep in self.required_addons):
             off.append(
                 "To generate it without the railway\n> track (the track bed only, base game), "
@@ -2795,27 +2810,27 @@ OSM `building=<type>` tags are mapped to verified stock Reforger prefabs:
 
 | OSM building type        | Reforger prefab |
 |--------------------------|-----------------|
-| {BUILDING_SIZE_CLASS_TAGS["Building_House"]} | by size: {building_size_class_cell("Building_House", self.object_pack_key)} |
-| {BUILDING_SIZE_CLASS_TAGS["Building_Residential"]} | by size: {building_size_class_cell("Building_Residential", self.object_pack_key)} |
-| `apartments`             | `Villa_E_2I01` |
+| {BUILDING_SIZE_CLASS_TAGS["Building_House"]} | by size: {building_size_class_cell("Building_House", self.object_pack_keys)} |
+| {BUILDING_SIZE_CLASS_TAGS["Building_Residential"]} | by size: {building_size_class_cell("Building_Residential", self.object_pack_keys)} |
+| `apartments`             | {self._pack_cell("Building_Apartments", "`Villa_E_2I01`")} |
 | `terrace` / `semidetached_house` / `bungalow` / `cabin` / `hut` / `allotment_house` | the house ladder; a terrace longer than two houses is a row of them (below) |
-| {BUILDING_SIZE_CLASS_TAGS["Building_Church"]} | by size: {building_size_class_cell("Building_Church", self.object_pack_key)} |
+| {BUILDING_SIZE_CLASS_TAGS["Building_Church"]} | by size: {building_size_class_cell("Building_Church", self.object_pack_keys)} |
 | `commercial` / `retail` / `office` / `supermarket` / `kiosk` / `hotel` | `ShopModern_E_01` (a large shop: a hall, below) |
-| `school` / `kindergarten` / `college` / `university` | `MunicipalOffice_E_01_school` (or `_school_v2`) |
+| `school` / `kindergarten` / `college` / `university` | {self._pack_cell("Building_School", "`MunicipalOffice_E_01_school` (or `_school_v2`)")} |
 | `hospital` / `civic` / `public` / `government` / `townhall` / `train_station` / `prison` / `courthouse` / `library` / `community_centre` / `post_office` / `clinic` / `doctors` | `MunicipalOffice_E_01` (or `_beige`) |
 | `fire_station`           | `FireStation_E_01` (or `_white`) |
 | `police` (Sweden: Lantmäteriet Polisstation) | `Villa_E_2I01_Police`, at any size |
-| `industrial` / `warehouse` | `Office_E_01` |
-| `garage` / `garages`     | `HouseAddon_Garage_E_01` |
+| `industrial` / `warehouse` | {self._pack_cell("Building_Industrial", "`Office_E_01`")} |
+| `garage` / `garages`     | {self._pack_cell("Building_Garage", "`HouseAddon_Garage_E_01`")} |
 | `farm` (the farmhouse)   | {self._farmhouse_cell()} |
 | `barn`                   | {self._barn_cell()} |
-| `farm_auxiliary` / `shed` / `boathouse` | `Shed_01` |
-| {BUILDING_SIZE_CLASS_TAGS["Building_Outbuilding"]} | by size: {building_size_class_cell("Building_Outbuilding", self.object_pack_key)} |
-| {BUILDING_SIZE_CLASS_TAGS["Building_Service"]} | by size: {building_size_class_cell("Building_Service", self.object_pack_key)} |
+| `farm_auxiliary` / `shed` / `boathouse` | {self._pack_cell("Building_Shed", "`Shed_01`")} |
+| {BUILDING_SIZE_CLASS_TAGS["Building_Outbuilding"]} | by size: {building_size_class_cell("Building_Outbuilding", self.object_pack_keys)} |
+| {BUILDING_SIZE_CLASS_TAGS["Building_Service"]} | by size: {building_size_class_cell("Building_Service", self.object_pack_keys)} |
 | `roof` / `carport`       | not placed: a roof on posts has no prefab of its size |
-| {BUILDING_SIZE_CLASS_TAGS["Building_Military"]} | by size: {building_size_class_cell("Building_Military", self.object_pack_key)} |
-| {BUILDING_SIZE_CLASS_TAGS["Building_Bunker"]} | by size: {building_size_class_cell("Building_Bunker", self.object_pack_key)} |
-| {BUILDING_SIZE_CLASS_TAGS["Building_Generic"]} | by size: {building_size_class_cell("Building_Generic", self.object_pack_key)} |
+| {BUILDING_SIZE_CLASS_TAGS["Building_Military"]} | by size: {building_size_class_cell("Building_Military", self.object_pack_keys)} |
+| {BUILDING_SIZE_CLASS_TAGS["Building_Bunker"]} | by size: {building_size_class_cell("Building_Bunker", self.object_pack_keys)} |
+| {BUILDING_SIZE_CLASS_TAGS["Building_Generic"]} | by size: {building_size_class_cell("Building_Generic", self.object_pack_keys)} |
 
 In Sweden the type comes from the building's purpose in Lantmäteriet's register
 (issue #397): a house, flats, a school, a shop, or an `outbuilding`; a business or
@@ -2889,23 +2904,39 @@ of one building — and are version-specific.
     def _farmhouse_cell(self) -> str:
         """The farmhouse row: the base game's farmhouse, or the pack's house
         ladder where a pack is used (#388)."""
-        cell = building_size_class_cell("Building_Farmhouse", self.object_pack_key)
+        cell = building_size_class_cell("Building_Farmhouse", self.object_pack_keys)
         return f"by size: {cell}" if cell else "`FarmHouse_E_1L01`"
 
     def _barn_cell(self) -> str:
         """The barn row: one prefab in the base catalogue, a size class in a
         pack that has a second barn (#309)."""
-        cell = building_size_class_cell("Building_Barn", self.object_pack_key)
+        cell = building_size_class_cell("Building_Barn", self.object_pack_keys)
         return f"by size: {cell}" if cell else "`Barn_E_03_closed`"
 
+    def _pack_cell(self, category: str, base_text: str) -> str:
+        """A row whose base-game cell is ``base_text``: the packs' prefabs
+        for ``category`` where one of them has any (#766)."""
+        from config.buildings import PACK_BUILDING_PREFABS
+
+        if not any(category in PACK_BUILDING_PREFABS.get(k, {}) for k in self.object_pack_keys):
+            return base_text
+        known, _ladders, large = building_catalogue(self.object_pack_keys)
+        cell = building_size_class_cell(category, self.object_pack_keys)
+        text = f"by size: {cell}" if cell else f"`{_prefab_name(known[category])}`"
+        if category in large:
+            text += "; a large one by shape: " + ", ".join(
+                f"`{_prefab_name(p)}`" for p in large[category])
+        return text
+
     def _object_pack_note(self) -> str:
-        """What the object pack changed in the table above (#309)."""
-        if not self.object_pack_key:
-            return ""
+        """What the object packs changed in the table above (#309, #766)."""
+        return "".join(self._one_pack_note(key) for key in self.object_pack_keys)
+
+    def _one_pack_note(self, key: str) -> str:
         from config.buildings import BUILDING_PREFAB_ADDON, BUILDING_PREFAB_VARIANTS
         from config.object_packs import OBJECT_PACKS
 
-        pack = OBJECT_PACKS.get(self.object_pack_key)
+        pack = OBJECT_PACKS.get(key)
         if pack is None:
             return ""
         why = (
@@ -2913,7 +2944,7 @@ of one building — and are version-specific.
             if self.object_pack_reason == "default" else "requested for this map"
         )
         models = sorted(
-            {_prefab_name(p) for p, key in BUILDING_PREFAB_ADDON.items() if key == pack.key}
+            {_prefab_name(p) for p, owner in BUILDING_PREFAB_ADDON.items() if owner == pack.key}
         )
         coloured = sorted(
             _prefab_name(rep) for rep, variants in BUILDING_PREFAB_VARIANTS.items()
@@ -2922,10 +2953,26 @@ of one building — and are version-specific.
         used = next(
             (d.get("buildings") for d in self.required_addons if d.get("key") == pack.key), 0,
         )
-        return f"""
-**Object pack: {pack.name}** ({why}). The houses and the large barn in the
+        if pack.key == SCANDI_OBJECTS.key:
+            what = f"""The table's `SO_` buildings come from the
+Workshop addon **{pack.name}** (`{pack.addon_guid}`). It is asked first; a kind
+or size it has nothing for is taken from the next pack, if the map has one, and
+then from the base game. Beyond the table, a `carport` up to a double one is
+`SO_Carport_01`, a `farm_auxiliary` is sized as an `outbuilding`, a small
+`toilets` is `SO_Dass_01`, a large enough `train_station`
+the station, a food shop from the foodstore's size `SO_Lanthandel_01`, a kiosk or
+snack bar `SO_Korvkiosk_01`, and a terrace long enough one or more `SO_Radhus_4`
+(four homes each)."""
+        elif len(self.object_pack_keys) > 1:
+            what = f"""Where the first pack has nothing of that
+kind and size, houses come from the Workshop addon **{pack.name}**
+(`{pack.addon_guid}`)."""
+        else:
+            what = f"""The houses and the large barn in the
 table come from the Workshop addon **{pack.name}** (`{pack.addon_guid}`), not
-from the base game; every other row is the base game's. {used} building(s) of
+from the base game; every other row is the base game's."""
+        return f"""
+**Object pack: {pack.name}** ({why}). {what} {used} building(s) of
 this map use it. Where the table names {" or ".join(f"`{n}`" for n in coloured)},
 each building gets one of that model's colour variants, picked from its OSM id,
 so the same map always comes out the same. The pack's prefabs in use:

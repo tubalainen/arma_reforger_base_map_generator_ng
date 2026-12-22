@@ -40,7 +40,7 @@ if str(WEBAPP_DIR) not in sys.path:
 from config import buildings as B  # noqa: E402
 from config.enfusion import ARMA_REFORGER_GUID  # noqa: E402
 from config.object_packs import (  # noqa: E402
-    OBJECT_PACKS, SFP_OBJECTS, resolve_object_pack,
+    OBJECT_PACKS, SCANDI_OBJECTS, SFP_OBJECTS, resolve_object_packs,
 )
 
 PACK = SFP_OBJECTS.key
@@ -144,36 +144,44 @@ def test_live_the_addon_database_has_every_path_with_this_guid():
 
 # --- which maps get the pack ---------------------------------------------------
 
+def _sfp(option, code):
+    """Whether SFP Objects is on, with the other pack's switch off (#766;
+    both together are in test_object_pack_scandi.py)."""
+    packs = resolve_object_packs({"object_pack": option, "scandi_objects": "none"}, code)
+    assert set(packs) <= {SFP_OBJECTS}
+    return bool(packs)
+
+
 def test_scandinavia_gets_the_pack_by_default_and_nobody_else():
     for code in ("SE", "NO", "DK", "se"):
-        assert resolve_object_pack(None, code) is SFP_OBJECTS
-        assert resolve_object_pack("auto", code) is SFP_OBJECTS
+        assert _sfp(None, code) and _sfp("auto", code)
     for code in ("FI", "FR", "DE", "EE", "PL", "UNKNOWN", "", None):
-        assert resolve_object_pack(None, code) is None
-        assert resolve_object_pack("auto", code) is None
+        assert not _sfp(None, code) and not _sfp("auto", code)
 
 
 def test_the_off_switch_and_the_forced_pack():
-    assert resolve_object_pack("none", "SE") is None
-    assert resolve_object_pack("sfp_objects", "FR") is SFP_OBJECTS
-    assert resolve_object_pack("SFP_Objects ", "FR") is SFP_OBJECTS
+    assert not _sfp("none", "SE")
+    assert _sfp("sfp_objects", "FR")
+    assert _sfp("SFP_Objects ", "FR")
 
 
 @pytest.mark.parametrize("option", ["sfp", "yes", "true", 1, True, ["sfp_objects"], {}])
 def test_an_unknown_option_never_adds_a_dependency(option):
-    assert resolve_object_pack(option, "SE") is None
+    assert not _sfp(option, "SE")
+    assert resolve_object_packs({"object_pack": option}, "SE") == ()
 
 
-def test_select_object_pack_reports_why(caplog):
-    from services.map_generator import select_object_pack
+def test_select_object_packs_reports_why(caplog):
+    from services.map_generator import select_object_packs
 
-    assert select_object_pack({}, "SE") == (SFP_OBJECTS, "default")
-    assert select_object_pack({"object_pack": "auto"}, "NO") == (SFP_OBJECTS, "default")
-    assert select_object_pack({"object_pack": "sfp_objects"}, "FR") == (SFP_OBJECTS, "requested")
-    assert select_object_pack({"object_pack": "none"}, "SE") == (None, "off")
-    assert select_object_pack({}, "FR") == (None, "off")
+    both = (SCANDI_OBJECTS, SFP_OBJECTS)
+    assert select_object_packs({}, "SE") == (both, "default")
+    assert select_object_packs({"object_pack": "auto"}, "NO") == (both, "default")
+    assert select_object_packs({"object_pack": "sfp_objects"}, "FR") == ((SFP_OBJECTS,), "requested")
+    assert select_object_packs({"object_pack": "none"}, "SE") == ((), "off")
+    assert select_object_packs({}, "FR") == ((), "off")
     with caplog.at_level("WARNING"):
-        assert select_object_pack({"object_pack": "sfp"}, "SE") == (None, "off")
+        assert select_object_packs({"object_pack": "sfp"}, "SE") == ((), "off")
     assert "Unknown object_pack option 'sfp'" in caplog.text
 
 
@@ -219,8 +227,9 @@ def test_the_pack_changes_houses_and_barns_and_nothing_else():
     # the hall; #424 the hangar, the terminal and the control tower; #564
     # the technical building (transformer kiosk) and the police villa; plan
     # 5 C (#572) the military buildings and the bunkers; #578 the shop house,
-    # the pub, the restaurant, the hotel and the kiosk.
-    assert len(same - changed) == 22
+    # the pub, the restaurant, the hotel and the kiosk; #766 the carport, the
+    # hut, the outhouse and the station, which only the other pack asks for.
+    assert len(same - changed) == 26
 
 
 def test_the_generic_ladder_runs_shed_cottage_house_villa_barn():
@@ -266,6 +275,8 @@ def test_a_variant_is_the_same_size_as_the_model_it_stands_for():
     assert B.BUILDING_PREFAB_VARIANTS
     for rep, variants in B.BUILDING_PREFAB_VARIANTS.items():
         assert rep in variants
+        if B.BUILDING_PREFAB_ADDON.get(rep) == "scandi_objects":
+            continue      # within a metre: test_object_pack_scandi.py (#766)
         for path in variants:
             assert B.BUILDING_PREFAB_FOOTPRINT_M[path] == B.BUILDING_PREFAB_FOOTPRINT_M[rep]
             assert B.BUILDING_PREFAB_CENTRE_M[path] == B.BUILDING_PREFAB_CENTRE_M[rep]
@@ -578,4 +589,4 @@ def test_the_page_has_the_switch_and_sends_the_option():
     script = (static / "js" / "app.js").read_text(encoding="utf-8")
     assert re.search(r'<input[^>]+id="opt-object-pack"[^>]+checked', html)
     assert "object_pack: document.getElementById('opt-object-pack').checked ? 'auto' : 'none'" in script
-    assert set(OBJECT_PACKS) == {"sfp_objects"}
+    assert set(OBJECT_PACKS) == {"scandi_objects", "sfp_objects"}

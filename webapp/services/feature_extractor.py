@@ -9,6 +9,7 @@ Extracts and processes geographic features for Arma Reforger:
 """
 
 import logging
+from collections.abc import Sequence
 from typing import Optional
 
 import numpy as np
@@ -345,7 +346,7 @@ def extract_building_features(
     building_data: dict,
     country_code: str = "UNKNOWN",
     job = None,
-    object_pack: str | None = None,
+    object_pack: str | Sequence[str] | None = None,
 ) -> dict:
     """
     Process building footprints for Enfusion object placement.
@@ -356,9 +357,10 @@ def extract_building_features(
     Args:
         building_data: GeoJSON FeatureCollection of buildings
         country_code: For country-specific building style rules
-        object_pack: a ``config.object_packs`` key. Buildings then come from
-            that pack's catalogue where it has one for the category (#309);
-            ``None`` is the base game only.
+        object_pack: a ``config.object_packs`` key, or several in order
+            (#766). Buildings then come from those packs' catalogue where
+            it has one for the category (#309); ``None`` is the base game
+            only.
 
     Returns:
         Processed building data with prefab mapping
@@ -373,8 +375,8 @@ def extract_building_features(
 
     # Building type -> prefab category: config.buildings.BUILDING_TYPE_CATEGORY,
     # the one table every source of a building's use extends (#388).
-    from config.buildings import BUILDING_SKIP_TYPES
-    from config.buildings import BUILDING_TYPE_CATEGORY as prefab_categories
+    # Asked with the outline's size below: a pack has types of its own (#766).
+    from config.buildings import building_type_category, pack_terrace_row
 
     # #574: terrace units that share a wall become one row first.
     from services.terrace_rows import ROW_KEY, merge_terrace_units
@@ -383,11 +385,6 @@ def extract_building_features(
     for props, geom in outlines:
 
         building_type = props.get("building_type", "yes")
-        if building_type in BUILDING_SKIP_TYPES:
-            # #564: a roof on posts (building=roof, carport) is not a closed
-            # building; no prefab is placed for it.
-            skipped_open_roofs += 1
-            continue
         height = props.get("height", 0)
         if not height:
             height_defaults = {
@@ -444,6 +441,13 @@ def extract_building_features(
             footprint_area = 0
             footprint_bbox, box_long, box_short, bearing = 0.0, 0.0, 0.0, 0.0
 
+        type_category = building_type_category(building_type, footprint_bbox, object_pack)
+        if type_category is None:
+            # #564: a roof on posts (building=roof, carport) is not a closed
+            # building; no prefab is placed for it, unless a pack has one.
+            skipped_open_roofs += 1
+            continue
+
         merged_row = props.get(ROW_KEY)
         if merged_row and box_long:
             # #574: units merged into a row. The row runs across their party
@@ -456,8 +460,8 @@ def extract_building_features(
         # #578: a shop, pub, restaurant, hotel or kiosk at its model's size
         # takes that model, decided on the category its type gives, before
         # the size rules below send a small shop to the house ladder.
-        shop = _shop_choice(props, prefab_categories.get(building_type, "Building_Generic"),
-                            building_type, footprint_bbox, (box_long, box_short))
+        shop = _shop_choice(props, type_category, building_type, footprint_bbox,
+                            (box_long, box_short), object_pack)
         gate = _shop_house_gate(props, shop, bearing if box_long else None)
         if gate:
             # #588: its front would face a neighbour or the yard; the rules
@@ -465,14 +469,12 @@ def extract_building_features(
             shop_house_fallbacks[gate] += 1
             shop = None
         from config.buildings import small_public_fallback
-        prefab_category = small_public_fallback(
-            prefab_categories.get(building_type, "Building_Generic"), footprint_bbox,
-        )
+        prefab_category = small_public_fallback(type_category, footprint_bbox)
         if props.get("source") == "lantmateriet":
             # #397: a Swedish business or industrial building far from its
             # one prefab's size takes the generic ladder or the large stock.
             from config.buildings import lm_size_fallback
-            prefab_category = lm_size_fallback(prefab_category, footprint_bbox)
+            prefab_category = lm_size_fallback(prefab_category, footprint_bbox, object_pack)
         # #564 (owner, 2026-12-16): a large shop is a closed hall, from any source.
         from config.buildings import large_shop_fallback
         prefab_category = large_shop_fallback(prefab_category, building_type, footprint_bbox)
@@ -539,9 +541,15 @@ def extract_building_features(
         if merged_row and box_long:
             row_units = int(merged_row["units"])
             entry["terrace_units_merged"] = int(merged_row["merged"])
+        # #766: a pack's terrace, several homes in one prefab, before the
+        # base game's row houses.
+        pack_row = pack_terrace_row(building_type, box_long, object_pack)
         if prefab_category == "Building_Hangar" and box_long and validated_prefab == hangar:
             # #424: a big hangar is a row of Hangar_01 (the owner's choice).
             buildings.extend(_hangar_row_entries(entry, hangar))
+        elif pack_row:
+            prefab, n, pitch = pack_row
+            buildings.extend(_terrace_row_entries(entry, n, prefab, pitch))
         elif row_units:
             # #564: a terrace longer than two houses is a row of houses.
             buildings.extend(_terrace_row_entries(entry, row_units))
@@ -605,7 +613,7 @@ def _own_shop_group(props: dict):
 
 
 def _shop_choice(props: dict, type_category: str, building_type: str,
-                 footprint_bbox: float, sides) -> Optional[tuple[str, str]]:
+                 footprint_bbox: float, sides, object_pack=None) -> Optional[tuple[str, str]]:
     """#578: ``(category, prefab)`` when the building is a shop, pub,
     restaurant, hotel or kiosk at its model's size (config.buildings
     .shop_choice), else None. Its group is the one services.shops gave it
@@ -618,7 +626,7 @@ def _shop_choice(props: dict, type_category: str, building_type: str,
         return None
     return shop_choice(group, type_category, footprint_bbox, sides,
                        variant_key=props.get("osm_id"),
-                       from_node=bool(props.get("shop_from_node")))
+                       from_node=bool(props.get("shop_from_node")), pack=object_pack)
 
 
 def _shop_house_gate(props: dict, shop, box_bearing_deg) -> Optional[str]:
@@ -696,7 +704,8 @@ def _hangar_row_entries(entry: dict, hangar: str) -> list[dict]:
     return out
 
 
-def _terrace_row_entries(entry: dict, n: int) -> list[dict]:
+def _terrace_row_entries(entry: dict, n: int, prefab: str | None = None,
+                         pitch_m: float | None = None) -> list[dict]:
     """#564: a terrace box filled with ``n`` houses wall to wall along its
     long side (config.buildings.terrace_row_units), one entry per house.
     Each house is one prefab width along the row (TERRACE_ROW_PITCH_M: its
@@ -704,6 +713,8 @@ def _terrace_row_entries(entry: dict, n: int) -> list[dict]:
     between the row's two colour variants (``terrace_row_prefab``). Each
     entry has its own centre, the outline of its share and a box of its
     share, so the pads, the yards and the overlap pass see one house each.
+    With ``prefab`` and ``pitch_m`` (config.buildings.pack_terrace_row) every
+    place in the row is that prefab at that distance instead.
     """
     import math
 
@@ -712,7 +723,7 @@ def _terrace_row_entries(entry: dict, n: int) -> list[dict]:
     box_long, box_short = entry["footprint_box_m"]
     bearing = float(entry["footprint_bearing_deg"])
     yaw = terrace_row_yaw(bearing)
-    step = terrace_row_width_m()               # party walls touch
+    step = pitch_m or terrace_row_width_m()    # party walls touch
     lon0, lat0 = entry["center"]
     m_lon = 111320.0 * math.cos(math.radians(lat0))
     m_lat = 110540.0
@@ -734,7 +745,7 @@ def _terrace_row_entries(entry: dict, n: int) -> list[dict]:
             "row_count": n,
             "center": [lon0 + cx / m_lon, lat0 + cz / m_lat],
             "rotation_deg": yaw,
-            "enfusion_prefab": terrace_row_prefab(entry.get("osm_id"), k),
+            "enfusion_prefab": prefab or terrace_row_prefab(entry.get("osm_id"), k),
             "footprint_area_m2": entry["footprint_area_m2"] / n,
             "footprint_bbox_m2": step * box_short,
             "footprint_box_m": [max(step, box_short), min(step, box_short)],

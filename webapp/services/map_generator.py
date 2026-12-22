@@ -2447,13 +2447,14 @@ def step_extract_buildings(
     osm_data: dict,
     primary_country: str,
     job: Optional[MapGenerationJob] = None,
-    object_pack: Optional[str] = None,
+    object_pack: Optional[str | tuple[str, ...]] = None,
 ) -> dict:
     """Step 3b: the buildings, with their prefab, yaw and box.
 
     Run before the heightmap (issue #309): the ground is levelled under a
     building whose prefab has a shallow foundation, so the prefab has to be
     chosen first. Step 9 reuses this result instead of extracting again.
+    ``object_pack`` is the map's ``config.object_packs`` keys, in order.
     """
     from services.building_fronts import face_buildings_to_roads
     from services.feature_extractor import extract_building_features
@@ -2489,7 +2490,7 @@ def step_extract_buildings(
         try:
             from services.shops import mark_shop_buildings
 
-            shop_stats = mark_shop_buildings(osm_data)
+            shop_stats = mark_shop_buildings(osm_data, object_pack)
         except Exception as exc:  # noqa: BLE001 - a step may not fail the job
             logger.warning(f"Shops not matched to their buildings: {exc}")
         # #588: a shop house's front is its gable, so the extractor needs
@@ -2583,17 +2584,17 @@ ROAD_SIGN_COUNTRIES = ("SE",)
 
 
 async def step_plan_road_signs(
-    bbox: dict, primary_country: str, object_pack, transformer,
+    bbox: dict, primary_country: str, object_packs, transformer,
     job: Optional[MapGenerationJob] = None,
 ) -> list:
     """Where the road signs go (#311): Swedish maps generated with the SFP
-    Objects pack only, the same switch as its buildings. Fetches the OSM
+    Objects pack among ``object_packs``, the same switch as its buildings. Fetches the OSM
     points on its own query; any failure means no signs, never a failed job.
     """
     from config.road_signs import SIGN_PACK_KEY
 
-    if (primary_country not in ROAD_SIGN_COUNTRIES or object_pack is None
-            or object_pack.key != SIGN_PACK_KEY or transformer is None):
+    if (primary_country not in ROAD_SIGN_COUNTRIES or transformer is None
+            or SIGN_PACK_KEY not in {pack.key for pack in object_packs or ()}):
         return []
     try:
         from services.osm_service import fetch_road_sign_points
@@ -2612,40 +2613,49 @@ async def step_plan_road_signs(
     return spots
 
 
-def select_object_pack(options: dict, primary_country: str, job=None):
-    """The object pack this map is generated with, or ``None`` (#309).
+def select_object_packs(options: dict, primary_country: str, job=None):
+    """The object packs this map is generated with, first choice first
+    (#309, #766).
 
-    The request's ``object_pack`` option decides: missing or ``"auto"`` is
-    the country's default (SFP Objects for SE, NO and DK), ``"none"`` is the
-    base game only, a pack key forces that pack. Returns
-    ``(pack or None, reason)`` where ``reason`` is ``"default"``,
-    ``"requested"`` or ``"off"``.
+    The request's ``object_pack`` and ``scandi_objects`` options decide
+    (``config.object_packs.resolve_object_packs``). Returns ``(packs,
+    reason)`` where ``packs`` is a tuple, empty for the base game only, and
+    ``reason`` is ``"default"``, ``"requested"`` or ``"off"``.
     """
     from config.object_packs import (
-        OBJECT_PACK_AUTO, OBJECT_PACKS, resolve_object_pack,
+        OBJECT_PACK_AUTO, OBJECT_PACK_NONE, OBJECT_PACKS, SCANDI_OBJECTS,
+        resolve_object_packs,
     )
 
-    option = (options or {}).get("object_pack")
-    pack = resolve_object_pack(option, primary_country)
-    automatic = option in (None, "", OBJECT_PACK_AUTO)
-    if pack is None:
-        if not automatic and option != "none":
+    options = options or {}
+    packs = resolve_object_packs(options, primary_country)
+    known = {"object_pack": set(OBJECT_PACKS), "scandi_objects": {SCANDI_OBJECTS.key}}
+    forced = False
+    for name, keys in known.items():
+        option = options.get(name)
+        if option in (None, "", OBJECT_PACK_AUTO, OBJECT_PACK_NONE):
+            continue
+        if isinstance(option, str) and option.strip().lower() in keys:
+            forced = True
+        else:
             logger.warning(
-                f"Unknown object_pack option {option!r}; using the base game "
-                f"only. Known packs: {sorted(OBJECT_PACKS)}"
+                f"Unknown {name} option {option!r}; read as \"none\". "
+                f"Known packs: {sorted(keys)}"
             )
-        return None, "off"
-    reason = "default" if automatic else "requested"
+    if not packs:
+        return (), "off"
+    names = " and ".join(pack.name for pack in packs)
     message = (
-        f"Buildings: {pack.name} "
-        + (f"(default for {primary_country})" if automatic else "(requested)")
-        + f". If any are placed, the project will depend on the Workshop "
-        f"addon {pack.name} ({pack.addon_guid})"
+        f"Buildings: {names} "
+        + ("(requested)" if forced else f"(default for {primary_country})")
+        + ". The project will depend on each of these Workshop addons that "
+        "something is placed from: "
+        + ", ".join(f"{pack.name} ({pack.addon_guid})" for pack in packs)
     )
     logger.info(message)
     if job:
         job.add_log(message)
-    return pack, reason
+    return packs, "requested" if forced else "default"
 
 
 def step_extract_features(
@@ -3446,12 +3456,12 @@ async def _run_pipeline(job: MapGenerationJob):
 
         # Step 3b: choose every building's prefab now, so the heightmap can
         # level the ground under the ones with a shallow foundation (#309).
-        object_pack, object_pack_reason = select_object_pack(
+        object_packs, object_pack_reason = select_object_packs(
             job.options, primary_country, job,
         )
         building_features = await asyncio.to_thread(
             step_extract_buildings, osm_data, primary_country, job,
-            object_pack.key if object_pack else None,
+            tuple(pack.key for pack in object_packs),
         )
         # #310: attached and close-set footprints would each get a whole
         # prefab, standing inside each other. Decided before the pads.
@@ -3990,11 +4000,13 @@ async def _run_pipeline(job: MapGenerationJob):
         except Exception as exc:  # noqa: BLE001 - validation must never abort
             logger.warning(f"[{job.job_id}] Raster contract validation skipped: {exc}")
 
-        # #309: which object pack the buildings were chosen from. The
+        # #309, #766: which object packs the buildings were chosen from, in
+        # order (`selected`: the first, as when there was one). The
         # `dependencies` list is filled in after the project is written,
         # from what the layers actually contain.
         metadata["object_pack"] = {
-            "selected": object_pack.key if object_pack else None,
+            "selected": object_packs[0].key if object_packs else None,
+            "packs": [pack.key for pack in object_packs],
             "reason": object_pack_reason,
             "dependencies": [],
         }
@@ -4012,7 +4024,7 @@ async def _run_pipeline(job: MapGenerationJob):
 
         sanitized_name = sanitize_project_name(map_name)
         road_signs = await step_plan_road_signs(
-            bbox, primary_country, object_pack, transformer, job,
+            bbox, primary_country, object_packs, transformer, job,
         )
         # #422: Lantmäteriet's Blockig mark, from the operator's file.
         from services.user_geodata import load_blockig, sweref_box, to_terrain_local
@@ -4349,7 +4361,8 @@ async def _run_pipeline(job: MapGenerationJob):
                 )
                 job.add_log(
                     f"The project depends on the Workshop addon {dep['name']} "
-                    f"({dep['addon_guid']}): {uses}. Workbench will not open "
+                    f"({dep['addon_guid']}, measured on version "
+                    f"{dep['measured_version']}): {uses}. Workbench will not open "
                     f"the project without it.",
                     "warning",
                 )

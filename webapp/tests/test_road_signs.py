@@ -433,9 +433,9 @@ def test_only_swedish_maps_with_the_pack_fetch_signs(monkeypatch):
 
     monkeypatch.setattr(osm_service, "fetch_road_sign_points", fake_fetch)
     run = lambda *a: asyncio.run(map_generator.step_plan_road_signs(*a))  # noqa: E731
-    assert len(run({}, "SE", _Pack(), _Flat())) == 2                    # presence first
-    assert run({}, "NO", _Pack(), _Flat()) == []
-    assert run({}, "SE", None, _Flat()) == []
+    assert len(run({}, "SE", (_Pack(),), _Flat())) == 2                    # presence first
+    assert run({}, "NO", (_Pack(),), _Flat()) == []
+    assert run({}, "SE", (), _Flat()) == []
     assert len(calls) == 1
 
 
@@ -446,7 +446,7 @@ def test_a_failed_fetch_means_no_signs_not_a_failed_job(monkeypatch):
         raise RuntimeError("mirror down")
 
     monkeypatch.setattr(osm_service, "fetch_road_sign_points", broken)
-    assert asyncio.run(map_generator.step_plan_road_signs({}, "SE", _Pack(), _Flat())) == []
+    assert asyncio.run(map_generator.step_plan_road_signs({}, "SE", (_Pack(),), _Flat())) == []
 
 
 def test_the_fetch_returns_nodes_and_ways_with_their_node_ids(monkeypatch):

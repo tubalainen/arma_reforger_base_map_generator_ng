@@ -56,7 +56,7 @@ def test_every_prefab_with_a_guid_has_a_measured_flag():
 def test_the_measured_split_is_eleven_relative_and_the_factory_hall():
     """The Workbench measurement, pinned. Changing this needs a new probe
     run, not an edit: see the provenance note in config/buildings.py."""
-    absolute = {p for p, rel in BUILDING_PREFAB_RELATIVE_Y.items() if not rel}
+    absolute = {p for p in BASE_PATHS if not BUILDING_PREFAB_RELATIVE_Y[p]}
     assert absolute == {HALL}
     # 12 measured for #214/#306, 9 more for #388, 2 halls for #413, hangar and
     # tower for #424, 10 for #564, 19 military for plan 5 C (#572), 18 shops,

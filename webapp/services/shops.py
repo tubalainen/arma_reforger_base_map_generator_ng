@@ -80,15 +80,12 @@ def _road_lines_m(road_features: Optional[dict], scale) -> list:
     return out
 
 
-def _booth_polygon(centre, along_bearing_deg: float):
-    """The booth's box (``NewspaperBooth_E_01``: 4.1 m across, 5.0 m along
-    its local Z) at ``centre`` (metres), its long side at compass bearing
+def _booth_polygon(centre, along_bearing_deg: float, size: tuple[float, float]):
+    """The booth's box (``size``: across, along; ``_booth_size``) at ``centre`` (metres), its long side at compass bearing
     ``along_bearing_deg``."""
     from shapely.geometry import Polygon
 
-    from config.buildings import BUILDING_PREFAB_FOOTPRINT_M, KNOWN_BUILDING_PREFABS
-
-    across, along = BUILDING_PREFAB_FOOTPRINT_M[KNOWN_BUILDING_PREFABS["Building_Kiosk"]]
+    across, along = size
     t = math.radians(along_bearing_deg)
     ux, uy = math.sin(t), math.cos(t)          # along the road
     vx, vy = uy, -ux                            # across it
@@ -100,7 +97,7 @@ def _booth_polygon(centre, along_bearing_deg: float):
     ])
 
 
-def _place_booth(point_m, roads, building_tree, buildings_m, booths_m):
+def _place_booth(point_m, roads, building_tree, buildings_m, booths_m, size):
     """The booth's polygon (metres) for a free-standing node, or None when
     it has no room."""
     from shapely.geometry import Point
@@ -122,13 +119,13 @@ def _place_booth(point_m, roads, building_tree, buildings_m, booths_m):
             bearing = math.degrees(math.atan2(b.x - a.x, b.y - a.y)) % 180.0
         away = (centre.x - near.x, centre.y - near.y)
         dist = math.hypot(*away)
-        need = half + SHOP_BOOTH_CLEAR_M + _booth_half_across()
+        need = half + SHOP_BOOTH_CLEAR_M + size[0] / 2.0
         if dist < need:
             if dist < 1e-6 or need - dist > SHOP_BOOTH_MAX_SHIFT_M:
                 return None                     # on the road, or too far in
             k = (need - dist) / dist
             shift = (away[0] * k, away[1] * k)
-    booth = _booth_polygon((centre.x + shift[0], centre.y + shift[1]), bearing)
+    booth = _booth_polygon((centre.x + shift[0], centre.y + shift[1]), bearing, size)
     grown = booth.buffer(SHOP_BOOTH_CLEAR_M)
     for line, half in roads:
         if line.distance(booth) < half + SHOP_BOOTH_CLEAR_M - 1e-6:
@@ -140,16 +137,21 @@ def _place_booth(point_m, roads, building_tree, buildings_m, booths_m):
     return booth
 
 
-def _booth_half_across() -> float:
-    from config.buildings import BUILDING_PREFAB_FOOTPRINT_M, KNOWN_BUILDING_PREFABS
+def _booth_size(object_pack=None) -> tuple[float, float]:
+    """``(across, along)`` in metres of the booth a free-standing node gets:
+    ``NewspaperBooth_E_01`` (4.1 x 5.0), or the pack's kiosk (#766). Both
+    have their counter on a long side."""
+    from config.buildings import BUILDING_PREFAB_FOOTPRINT_M, booth_prefab
 
-    return BUILDING_PREFAB_FOOTPRINT_M[KNOWN_BUILDING_PREFABS["Building_Kiosk"]][0] / 2.0
+    sides = BUILDING_PREFAB_FOOTPRINT_M[booth_prefab(object_pack)]
+    return min(sides), max(sides)
 
 
-def mark_shop_buildings(osm_data: dict) -> dict:
+def mark_shop_buildings(osm_data: dict, object_pack=None) -> dict:
     """Give ``osm_data["buildings"]`` their shop groups and the free-standing
-    kiosks their booths (``_mark``), and log what was found."""
-    stats = _mark(osm_data)
+    kiosks their booths (``_mark``), and log what was found. ``object_pack``:
+    the map's ``config.object_packs`` keys, whose kiosk sets a booth's size."""
+    stats = _mark(osm_data, _booth_size(object_pack))
     if stats["own_group"] or stats["nodes"]:
         message = (
             f"Shops (#578): {stats['own_group']} building(s) tagged as a shop, pub, hotel or "
@@ -162,7 +164,7 @@ def mark_shop_buildings(osm_data: dict) -> dict:
     return stats
 
 
-def _mark(osm_data: dict) -> dict:
+def _mark(osm_data: dict, booth_size: tuple[float, float]) -> dict:
     """Give ``osm_data["buildings"]`` their shop groups, in place, and add
     a booth for every free-standing kiosk node that has room (see the module
     docstring). Returns counts. A map without a shop tag or node is left
@@ -244,7 +246,8 @@ def _mark(osm_data: dict) -> dict:
     for node in free:
         props = node.get("properties") or {}
         lon, lat = node["geometry"]["coordinates"][:2]
-        booth = _place_booth((lon * scale[0], lat * scale[1]), roads, tree_m, shapes_m, booths_m)
+        booth = _place_booth((lon * scale[0], lat * scale[1]), roads, tree_m, shapes_m, booths_m,
+                             booth_size)
         if booth is None:
             stats["booths_no_room"] += 1
             continue
@@ -281,7 +284,9 @@ def shop_placed_counts(buildings: Optional[list]) -> dict:
     out: dict = {}
     for b in buildings or []:
         category = b.get("prefab_category")
-        if category not in SHOP_PLACED_CATEGORIES:
+        # #766: a pack's grocery is a Building_Commercial chosen by its group.
+        grocery = category == "Building_Commercial" and b.get("shop_group")
+        if category not in SHOP_PLACED_CATEGORIES and not grocery:
             continue
         row = out.setdefault(category, {"total": 0, "by_source": {}, "from_node": 0})
         row["total"] += 1
