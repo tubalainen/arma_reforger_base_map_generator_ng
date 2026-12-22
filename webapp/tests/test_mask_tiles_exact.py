@@ -1,0 +1,423 @@
+"""Step 4 of the surface masks runs a tile at a time (``in_tiles``,
+``share_the_ground``, ``vary_the_grass``). The masks are those of the
+whole-map statements it replaced, to the last bit, whatever the tile.
+
+The whole-map statements are kept here as the reference, as they stood in
+``_generate_surface_masks`` before; every comparison is of bytes and dtype,
+on rasters that have what each rule needs (asserted first).
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from services import surface_mask_generator as smg
+from services.utils import tiles
+
+SHARING = (
+    "rock", "forest", "pine", "asphalt", "gravel", "crop", "dirt", "sand", "water_edge",
+    "heath", "fell", "meadow", "wetland", "row_crop", "lawn",
+)
+FLOATS = SHARING + ("yard_asphalt", "yard_dirt", "bed", "site_gravel", "site_sand", "river_bank")
+# Tile budgets (tiles.STRIP_TEMP_BYTES): 32 x 32 px tiles, a few hundred px
+# wide, and the shipped one (one tile for these small rasters).
+BUDGETS = [4096, 2_000_000, 12 * 1024 * 1024]
+
+
+def _same_bits(got: np.ndarray, want: np.ndarray, what: str = "") -> None:
+    assert got.dtype == want.dtype, f"{what}: {got.dtype} is not {want.dtype}"
+    assert got.shape == want.shape, what
+    assert np.ascontiguousarray(got).tobytes() == np.ascontiguousarray(want).tobytes(), what
+
+
+# --- populated rasters -------------------------------------------------------
+
+def _blocky(rng, shape, share, cell=32, shift=(0, 0)):
+    """True in about ``share`` of the ``cell`` px squares, the grid shifted."""
+    h, w = shape
+    grid = rng.random((h // cell + 3, w // cell + 3)) < share
+    big = np.repeat(np.repeat(grid, cell, axis=0), cell, axis=1)
+    return big[shift[0]:shift[0] + h, shift[1]:shift[1] + w]
+
+
+def _scene(seed, shape=(210, 333), float64=(), without=()):
+    """The rasters step 4 starts from. ``without`` names the optional
+    paints the scene does not have; ``float64`` the masks of that dtype."""
+    rng = np.random.default_rng(seed)
+    h, w = shape
+
+    def cover(share, cell=32, full=0.3):
+        where = _blocky(rng, shape, share, cell, (int(rng.integers(0, cell)), int(rng.integers(0, cell))))
+        values = rng.random(shape).astype(np.float32)
+        values[rng.random(shape) < full] = 1.0
+        values[rng.random(shape) < 0.1] = 0.0
+        return np.where(where, values, np.float32(0.0))
+
+    r = {name: cover(0.22) for name in SHARING}
+    # Roads and yards are narrow.
+    for name in ("asphalt", "gravel", "dirt"):
+        r[name] = cover(0.12, cell=5, full=0.6)
+    r["yard_asphalt"] = cover(0.1, cell=9)
+    r["yard_dirt"] = cover(0.1, cell=9)
+    r["lawn"] = cover(0.12, cell=11)
+    r["bed"] = cover(0.08, cell=6, full=1.0)
+    r["site_gravel"] = cover(0.08, cell=13)
+    r["site_sand"] = cover(0.08, cell=13)
+    r["river_bank"] = cover(0.3, cell=17, full=0.0) * np.float32(0.6)
+    r["water"] = _blocky(rng, shape, 0.1, 23, (3, 7))
+    r["river_bed"] = _blocky(rng, shape, 0.05, 7, (1, 2))
+    r["bed_binary"] = (r["bed"] > 0) | r["river_bed"]
+    r["merge_bed"] = r["bed_binary"] & ~r["river_bed"]
+    r["crest"] = _blocky(rng, shape, 0.03, 5, (2, 2))
+    r["corridor"] = cover(0.3, cell=19, full=0.7)
+    r["heather"] = _blocky(rng, shape, 0.4, 9, (4, 1))
+    for name in without:
+        if name == "corridor":
+            del r["corridor"], r["heather"]
+        elif name == "site_gravel_on_water":
+            r["site_gravel"] = np.where(r["water"], r["site_gravel"], np.float32(0.0))
+        else:
+            r[name] = np.zeros(shape, dtype=r[name].dtype)
+    for name in float64:
+        r[name] = r[name].astype(np.float64)
+    return r
+
+
+def _copy(r):
+    return {name: array.copy() for name, array in r.items()}
+
+
+# --- the whole-map statements, as they were ---------------------------------
+
+def _normalise_whole(covers, water):
+    """normalize_with_grass on the whole stack at once."""
+    stack = np.stack(covers, axis=-1)
+    total = stack.sum(axis=-1)
+    over = total > 1.0
+    if np.any(over):
+        safe_total = np.maximum(total, 1e-10)
+        scale = np.where(over, 1.0 / safe_total, 1.0)
+        stack *= scale[..., np.newaxis]
+        total = stack.sum(axis=-1)
+    grass = np.clip(1.0 - total, 0.0, 1.0)
+    grass[water] = 0
+    return [np.ascontiguousarray(stack[..., i]) for i in range(stack.shape[-1])], grass
+
+
+def _whole_map_step4(r, has_river_paint):
+    """Step 4 of ``_generate_surface_masks`` from the water to the grass,
+    statement for statement as it was before ``share_the_ground``."""
+    def spill(array):
+        return array
+
+    (rock_float, forest_float, pine_float, asphalt_float, gravel_float, crop_float,
+     dirt_float, sand_float, water_edge_float, heath_float, fell_float, meadow_float,
+     wetland_float, row_crop_float, lawn_float) = (r[name] for name in SHARING)
+    yard_asphalt_float, yard_dirt_float, bed_float = r["yard_asphalt"], r["yard_dirt"], r["bed"]
+    site_gravel_float, site_sand_float = r["site_gravel"], r["site_sand"]
+    river_bank_float = r["river_bank"]
+    water_mask_bool, merge_bed_binary = r["water"], r["merge_bed"]
+    river_bed_binary, bed_binary, crest_faces = r["river_bed"], r["bed_binary"], r["crest"]
+    h, w = water_mask_bool.shape
+    out = {}
+
+    for cover in (
+        rock_float, forest_float, pine_float, asphalt_float, gravel_float,
+        crop_float, dirt_float, sand_float, water_edge_float,
+        heath_float, fell_float, meadow_float, wetland_float, row_crop_float,
+        lawn_float, yard_asphalt_float, yard_dirt_float, bed_float,
+        site_gravel_float, site_sand_float,
+    ):
+        cover[water_mask_bool] = 0
+    bed_float[water_mask_bool] = 1.0
+
+    yard_asphalt_float *= 1.0 - np.maximum(gravel_float, dirt_float)
+    yard_dirt_float *= 1.0 - np.maximum(asphalt_float, gravel_float)
+    asphalt_float = spill(np.maximum(asphalt_float, yard_asphalt_float))
+    dirt_float = spill(np.maximum(dirt_float, yard_dirt_float))
+    bed_float *= 1.0 - np.maximum(asphalt_float, dirt_float)
+    gravel_float = spill(np.maximum(gravel_float, bed_float))
+    bed_cells = (bed_float > 0.0) & merge_bed_binary & ~water_mask_bool
+    wet_bed_cells = river_bed_binary | water_mask_bool
+    out["site_gravel_any"] = bool(site_gravel_float.any())
+    if site_gravel_float.any():
+        site_gravel_float *= 1.0 - np.maximum(asphalt_float, dirt_float)
+        gravel_float = spill(np.maximum(gravel_float, site_gravel_float))
+    if crest_faces.any():
+        gravel_float = spill(np.maximum(gravel_float, crest_faces.astype(np.float32)))
+
+    out["river_bank_any"] = bool(river_bank_float.any())
+    if river_bank_float.any():
+        river_bank_float[water_mask_bool] = 0.0
+        bank_room = smg._room_in_blocks([
+            rock_float, forest_float, pine_float, asphalt_float, gravel_float, crop_float,
+            dirt_float, sand_float, water_edge_float, heath_float, fell_float, meadow_float,
+            wetland_float, row_crop_float, lawn_float, np.ones((h, w), dtype=np.float32),
+        ], [(river_bank_float, np.maximum(meadow_float, wetland_float))])[0]
+        out["bank_room"] = bank_room
+        river_bank_float = river_bank_float * bank_room
+        meadow_float = spill(np.maximum(meadow_float, river_bank_float))
+        del bank_room
+
+    if "corridor" in r:
+        corridor_float, heather = r["corridor"], r["heather"]
+        floor = spill(np.clip(forest_float + pine_float, 0.0, 1.0))
+        wants = [spill(corridor_float * ~heather), spill(corridor_float * heather)]
+        room = smg._room_in_blocks([
+            rock_float, forest_float, pine_float, asphalt_float, gravel_float, crop_float,
+            dirt_float, sand_float, water_edge_float, heath_float, fell_float, meadow_float,
+            wetland_float, row_crop_float, lawn_float, np.ones((h, w), dtype=np.float32),
+        ], [(wants[0] * floor, meadow_float), (wants[1] * floor, heath_float)])
+        out["corridor_room"] = room
+        share_meadow = spill(wants[0] * room[0] + wants[1] * ~room[1] * room[0])
+        share_heath = spill(wants[1] * room[1])
+        painted = spill(share_meadow + share_heath)
+        to_meadow = spill(share_meadow * floor)
+        to_heath = spill(share_heath * floor)
+        forest_float *= 1.0 - painted
+        pine_float *= 1.0 - painted
+        meadow_float = spill(np.clip(meadow_float + to_meadow, 0.0, 1.0))
+        heath_float = spill(np.clip(heath_float + to_heath, 0.0, 1.0))
+        out["to_meadow"], out["to_heath"] = to_meadow, to_heath
+        out["to_meadow_sum"] = float(to_meadow.sum())
+        out["to_heath_sum"] = float(to_heath.sum())
+        out["kept_sum"] = float(((corridor_float - painted).clip(min=0.0) * floor).sum())
+
+    road_cover = np.maximum(np.maximum(asphalt_float, gravel_float), dirt_float)
+    under_road = spill(1.0 - road_cover)
+    road_cover = None
+    for cover in (
+        rock_float, forest_float, pine_float, crop_float, sand_float, water_edge_float,
+        heath_float, fell_float, meadow_float, wetland_float, row_crop_float,
+        lawn_float,
+    ):
+        cover *= under_road
+
+    out["lawn_any"] = bool(lawn_float.any())
+    if lawn_float.any():
+        under_lawn = 1.0 - lawn_float
+        for cover in (
+            rock_float, forest_float, pine_float, crop_float, sand_float, water_edge_float,
+            heath_float, fell_float, meadow_float, wetland_float, row_crop_float,
+        ):
+            cover *= under_lawn
+        del under_lawn
+
+    out["site_sand_any"] = bool(site_sand_float.any())
+    if site_sand_float.any():
+        site_sand_float *= under_road
+        under_sand = 1.0 - site_sand_float
+        for cover in (
+            rock_float, forest_float, pine_float, crop_float, water_edge_float,
+            heath_float, fell_float, meadow_float, wetland_float, row_crop_float,
+            lawn_float,
+        ):
+            cover *= under_sand
+        del under_sand
+        sand_float = spill(np.maximum(sand_float, site_sand_float))
+
+    out["over_one"] = float((np.stack([
+        rock_float, forest_float, pine_float, asphalt_float, gravel_float, crop_float,
+        dirt_float, sand_float, water_edge_float, heath_float, fell_float, meadow_float,
+        wetland_float, row_crop_float, lawn_float,
+    ]).sum(axis=0) > 1.0).mean())
+    normalised, grass_float = _normalise_whole([
+        rock_float, forest_float, pine_float, asphalt_float,
+        gravel_float, crop_float, dirt_float, sand_float, water_edge_float,
+        heath_float, fell_float, meadow_float, wetland_float, row_crop_float,
+        lawn_float,
+    ], water_mask_bool)
+
+    out["rasters"] = dict(zip(SHARING, normalised))
+    out["rasters"].update(
+        grass=grass_float, bed_cells=bed_cells, wet_bed_cells=wet_bed_cells,
+        yard_asphalt=yard_asphalt_float, yard_dirt=yard_dirt_float, bed=bed_float,
+        site_gravel=site_gravel_float, site_sand=site_sand_float, river_bank=river_bank_float,
+    )
+    out["fringe_cells"] = int(((bed_float >= 0.5) & ~bed_binary).sum()) if has_river_paint else 0
+    out["grass_cells"] = int((river_bank_float >= 0.5).sum())
+    return out
+
+
+# --- step 4, from the water to the grass --------------------------------------
+
+EVERY_PAINT = ()
+NO_OPTIONAL = ("site_gravel", "site_sand", "river_bank", "corridor", "crest", "lawn")
+
+
+@pytest.mark.parametrize("budget", BUDGETS)
+@pytest.mark.parametrize("seed", range(3))
+@pytest.mark.parametrize("without,float64", [
+    (EVERY_PAINT, ()),
+    (EVERY_PAINT, ("rock",)),                       # a float64 elevation's rock
+    (EVERY_PAINT, ("yard_asphalt", "meadow", "site_sand", "corridor")),
+    (NO_OPTIONAL, ()),
+    (("site_sand", "corridor"), ("rock",)),
+    (("river_bank", "site_gravel", "crest"), ()),
+    (("lawn", "site_gravel_on_water"), ()),
+])
+def test_the_ground_shared_in_tiles_is_the_whole_maps(seed, budget, without, float64, monkeypatch):
+    scene = _scene(seed, without=without, float64=float64)
+    has_river_paint = "river_bank" not in without
+    want = _whole_map_step4(_copy(scene), has_river_paint)
+
+    # Populated control: every rule has something to do, and the block rule
+    # gives room in some blocks and not in others.
+    assert scene["water"].mean() > 0.03 and want["over_one"] > 0.02
+    assert want["site_gravel_any"] == ("site_gravel" not in without
+                                       and "site_gravel_on_water" not in without)
+    assert want["site_sand_any"] == ("site_sand" not in without)
+    assert want["river_bank_any"] == ("river_bank" not in without)
+    assert want["lawn_any"] == ("lawn" not in without)
+    assert scene["crest"].any() == ("crest" not in without)
+    if want["river_bank_any"]:
+        assert want["bank_room"].any() and not want["bank_room"].all()
+        assert want["grass_cells"] > 0 and want["fringe_cells"] > 0
+    if "corridor" not in without:
+        for room in want["corridor_room"]:
+            assert room.any() and not room.all()
+        assert want["to_meadow_sum"] > 0 and want["to_heath_sum"] > 0 and want["kept_sum"] > 0
+    assert want["rasters"]["bed_cells"].any() and want["rasters"]["grass"].any()
+
+    monkeypatch.setattr(tiles, "STRIP_TEMP_BYTES", budget)
+    got, counts = smg.share_the_ground(_copy(scene), has_river_paint)
+
+    for name, array in want["rasters"].items():
+        _same_bits(got[name], array, name)
+    assert counts == {"fringe_cells": want["fringe_cells"], "grass_cells": want["grass_cells"]}
+    if "corridor" not in without:
+        _same_bits(got["to_meadow"], want["to_meadow"], "to_meadow")
+        _same_bits(got["to_heath"], want["to_heath"], "to_heath")
+        # The figures are float sums over the whole map: the same rasters,
+        # added in the same order.
+        assert float(got["to_meadow"].sum()) == want["to_meadow_sum"]
+        assert float(got["to_heath"].sum()) == want["to_heath_sum"]
+        assert float(got["corridor_kept"].sum()) == want["kept_sum"]
+    else:
+        assert "to_meadow" not in got
+
+
+def test_a_real_sized_tile_grid_is_the_whole_maps(monkeypatch):
+    """The shipped tile (32 rows, whole blocks wide) on a raster of several
+    tiles each way, its edges not on a block."""
+    scene = _scene(7, shape=(150, 2600), float64=("rock",))
+    want = _whole_map_step4(_copy(scene), True)
+    assert smg._tile_shape(smg.BLOCK_FACE_SIZE, len(SHARING) * 8) == (32, 2048)
+    got, counts = smg.share_the_ground(_copy(scene), True)
+    for name, array in want["rasters"].items():
+        _same_bits(got[name], array, name)
+    assert counts["grass_cells"] == want["grass_cells"] > 0
+
+
+def test_a_site_only_on_water_is_no_site():
+    """``.any()`` was asked after the water was cleared: a gravel site that
+    lies wholly in a lake is none."""
+    scene = _scene(1, without=("site_gravel_on_water",))
+    assert scene["site_gravel"].any(), "populated control: the site is there"
+    _, found = smg.in_tiles(
+        {name: scene[name] for name in ("water", "site_gravel", "site_sand", "river_bank")},
+        [smg._optional_paints],
+        tally=("site_gravel_tiles", "site_sand_tiles", "river_bank_tiles"),
+    )
+    assert found["site_gravel_tiles"] == 0
+    assert found["site_sand_tiles"] > 0 and found["river_bank_tiles"] > 0
+
+
+# --- in_tiles ----------------------------------------------------------------
+
+def _statements(tile):
+    tile.a *= 1.0 - np.maximum(tile.b, tile.c)          # in place
+    tile.b = np.maximum(tile.b, tile.a)                  # bound, same dtype
+    tile.c = tile.c + tile.wide                          # bound, another dtype
+    tile.half = tile.b * 0.5                             # the tile's own
+    tile.d = tile.half + tile.c                          # a new raster
+    tile.a[tile.mask] = 0
+    tile.cells = int((tile.d > 0.5).sum())
+
+
+@pytest.mark.parametrize("budget", BUDGETS)
+def test_in_tiles_is_the_whole_map_statements(budget, monkeypatch):
+    rng = np.random.default_rng(3)
+    shape = (97, 205)
+    r = {name: rng.random(shape).astype(np.float32) for name in "abc"}
+    r["wide"] = rng.random(shape)
+    r["mask"] = rng.random(shape) < 0.3
+    a, b, c = (r[name].copy() for name in "abc")
+    a *= 1.0 - np.maximum(b, c)
+    b = np.maximum(b, a)
+    c = c + r["wide"]
+    d = b * 0.5 + c
+    a[r["mask"]] = 0
+
+    monkeypatch.setattr(tiles, "STRIP_TEMP_BYTES", budget)
+    before = dict(r)
+    got, counts = smg.in_tiles(r, [_statements], new=("d",), tally=("cells",))
+    for name, want in (("a", a), ("b", b), ("c", c), ("d", d)):
+        _same_bits(got[name], want, name)
+    assert counts == {"cells": int((d > 0.5).sum())} and counts["cells"] > 0
+    assert "half" not in got
+    # A name bound to its raster's dtype is written into that raster; a
+    # value of another dtype gets a raster of its own.
+    assert got["a"] is before["a"] and got["b"] is before["b"]
+    assert got["c"] is not before["c"] and got["c"].dtype == np.float64
+
+
+def test_rasters_that_share_memory_are_worked_whole(monkeypatch):
+    """Two names for one array: an in-place statement through one shows
+    through the other, a bound name leaves the other as it was. The
+    whole-map statements did that; a tile pass that wrote a bound name into
+    the shared raster would not."""
+    rng = np.random.default_rng(5)
+    shape = (70, 90)
+    one = rng.random(shape).astype(np.float32)
+    other = rng.random(shape).astype(np.float32)
+
+    def steps(tile):
+        tile.x *= 0.5                       # x and y are one raster
+        tile.x = np.maximum(tile.x, tile.z)
+        tile.z = tile.y + 1.0
+
+    x = y = one.copy()
+    z = other.copy()
+    x *= 0.5
+    x = np.maximum(x, z)
+    z = y + 1.0
+
+    monkeypatch.setattr(tiles, "STRIP_TEMP_BYTES", 4096)
+    shared = one.copy()
+    got, _ = smg.in_tiles({"x": shared, "y": shared, "z": other.copy()}, [steps])
+    _same_bits(got["x"], x, "x")
+    _same_bits(got["y"], y, "y")
+    _same_bits(got["z"], z, "z")
+    assert not np.array_equal(got["x"], got["y"]), "populated control"
+
+
+def test_a_tile_is_whole_blocks(monkeypatch):
+    for budget in (1, 4096, 500_000, 12 * 1024 * 1024, 1 << 30):
+        monkeypatch.setattr(tiles, "STRIP_TEMP_BYTES", budget)
+        for block in (1, 32):
+            for bytes_per_pixel in (1, 8, 120):
+                rows, cols = smg._tile_shape(block, bytes_per_pixel)
+                assert rows >= block and cols >= block
+                assert rows % block == 0 and cols % block == 0
+                assert rows * cols <= max(block * block, smg.TILE_PIXELS)
+
+
+def test_a_new_float_raster_is_parked_like_a_spilled_one(tmp_path):
+    spill = smg.RasterSpill(tmp_path / ".spill", True)
+    try:
+        r = {"a": np.ones((40, 50), dtype=np.float32), "m": np.ones((40, 50), dtype=bool)}
+
+        def steps(tile):
+            tile.b = tile.a * 2.0
+            tile.n = ~tile.m
+
+        got, _ = smg.in_tiles(r, [steps], new=("b", "n"), spill=spill)
+        assert isinstance(got["b"], np.memmap) and (got["b"] == 2.0).all()
+        assert not isinstance(got["n"], np.memmap) and not got["n"].any()
+        again = spill(got["b"])
+        assert again is got["b"], "a parked raster is not parked twice"
+        del got, again
+    finally:
+        spill.close()
