@@ -133,6 +133,7 @@ def face_buildings_to_roads(buildings: Optional[list[dict]],
     bearings = road_bearings(
         [(b["center"][0], b["center"][1]) for b in houses], road_features,
     )
+    bearings = _one_bearing_per_row(houses, bearings)
     for house, bearing in zip(houses, bearings):
         if bearing is None:
             continue
@@ -150,6 +151,26 @@ def face_buildings_to_roads(buildings: Optional[list[dict]],
         "round to face it"
     )
     return stats
+
+
+def _one_bearing_per_row(houses: list[dict], bearings: list) -> list:
+    """``bearings`` with every house of a terrace row (``row_count`` > 1,
+    #766) given its row's: the one of the house nearest the middle that has
+    a road. Each on its own could turn its back to its neighbour's front."""
+    rows: dict[tuple, list[int]] = {}
+    for i, house in enumerate(houses):
+        if (house.get("row_count") or 1) > 1:
+            key = (house.get("source"), house.get("osm_type"), house.get("osm_id"))
+            rows.setdefault(key, []).append(i)
+    out = list(bearings)
+    for members in rows.values():
+        middle = (houses[members[0]]["row_count"] - 1) / 2.0
+        with_road = [i for i in members if bearings[i] is not None]
+        if with_road:
+            lead = min(with_road, key=lambda i: abs(houses[i]["row_index"] - middle))
+            for i in members:
+                out[i] = bearings[lead]
+    return out
 
 
 # The key a shop-house candidate's outline carries its road bearing under

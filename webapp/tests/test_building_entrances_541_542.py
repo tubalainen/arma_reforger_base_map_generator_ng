@@ -118,10 +118,12 @@ def test_the_cottage_sill_is_the_measured_one():
 
 
 def test_every_catalogued_pack_house_has_an_entrance_and_only_the_villa_sinks():
-    houses = [p for p in B.BUILDING_PREFAB_ADDON if "/Houses/" in p]
+    # SFP Objects; the other pack's are in test_object_pack_scandi.py (#766).
+    sfp = {p for p, key in B.BUILDING_PREFAB_ADDON.items() if key == "sfp_objects"}
+    houses = [p for p in sfp if "/Houses/" in p]
     assert len(houses) == 9                                  # 6 villas, 2 House04, cottage
     # #578 added the base game's shops, pubs and kiosks (test_shops_578).
-    assert set(houses) == {p for p in BUILDING_PREFAB_ENTRANCE if p in B.BUILDING_PREFAB_ADDON}
+    assert set(houses) == {p for p in BUILDING_PREFAB_ENTRANCE if p in sfp}
     assert set(houses) <= set(BUILDING_PREFAB_ENTRANCE)
     assert set(BUILDING_PREFAB_SINK_M) == {p for p in houses if "House01" in p}
     for path, sink in BUILDING_PREFAB_SINK_M.items():

@@ -44,6 +44,8 @@ from __future__ import annotations
 
 import math
 import zlib
+from collections.abc import Sequence
+from functools import lru_cache
 
 # Path under the ArmaReforger data root where structure prefabs live.
 # All paths in KNOWN_BUILDING_PREFABS are relative to the addon root and
@@ -475,6 +477,8 @@ BUILDING_ROAD_GIVE_WAY_M = 3.0
 BUILDING_ROAD_GIVE_WAY_CATEGORIES: frozenset[str] = frozenset({
     "Building_Outbuilding", "Building_Barn", "Building_Shed",
     "Building_Garage", "Building_Industrial",
+    # #766: the same small buildings under an object pack's own categories.
+    "Building_Carport", "Building_Hut", "Building_Toilet",
 })
 # A lake's level also counts just outside its ring (owner, 2026-12-19): for a
 # building whose box is within this distance of a lake's ring, ground under
@@ -789,11 +793,13 @@ LM_SIZE_FALLBACK_LARGE_SHARE = 2.0
 LM_SIZE_FALLBACK_LARGE_CATEGORY: dict[str, str] = {}
 
 
-def lm_size_fallback(category: str, footprint_bbox_m2: float) -> str:
+def lm_size_fallback(category: str, footprint_bbox_m2: float,
+                     pack: str | Sequence[str] | None = None) -> str:
     """``category``, or ``Building_Generic`` for an LM business/industrial
     building under half or over twice its prefab's box (#397). Generic's
     ladder then picks a small building, or the large stock for a big one.
-    An unknown size (0) keeps the category."""
+    An unknown size (0) keeps the category. A large one keeps it too when
+    ``pack`` has large buildings of that category's own (#766)."""
     if category not in LM_SIZE_FALLBACK_CATEGORIES or not footprint_bbox_m2:
         return category
     width, depth = BUILDING_PREFAB_FOOTPRINT_M[KNOWN_BUILDING_PREFABS[category]]
@@ -801,6 +807,8 @@ def lm_size_fallback(category: str, footprint_bbox_m2: float) -> str:
     if footprint_bbox_m2 < LM_SIZE_FALLBACK_SMALL_SHARE * box:
         return "Building_Generic"
     if footprint_bbox_m2 > LM_SIZE_FALLBACK_LARGE_SHARE * box:
+        if category in building_catalogue(pack)[2]:
+            return category
         return LM_SIZE_FALLBACK_LARGE_CATEGORY.get(category, "Building_Generic")
     return category
 BUILDING_SIZE_CLASSES["Building_Outbuilding"] = (_SHED, _GARAGE, _BARN)
@@ -1176,19 +1184,76 @@ BUILDING_PREFAB_VARIANTS: dict[str, tuple[str, ...]] = {
 }
 
 
-def building_catalogue(pack: str | None = None) -> tuple[
+# Two packs on one map (#766): the first pack's prefabs lead, and a later
+# pack adds a rung of its own only where the first has nothing of about that
+# size: a box area more than this factor from every one of the first's. So
+# the first pack's cottage (96 m²) stands for the second's (the same model),
+# and the second's 143 and 172 m² houses fill the gap up to the first's
+# 223 m² villa.
+PACK_SAME_SIZE_RATIO = 1.25
+
+
+def pack_keys(pack: str | Sequence[str] | None) -> tuple[str, ...]:
+    """``pack`` as an ordered tuple of ``config.object_packs`` keys, first
+    choice first: one key, several, or none. Keys without a building
+    catalogue are left out."""
+    keys = (pack,) if isinstance(pack, str) else tuple(pack or ())
+    return tuple(dict.fromkeys(k for k in keys if k in PACK_BUILDING_PREFABS))
+
+
+def _merge_pack_groups(groups: list[tuple[str, ...]]) -> tuple[str, ...]:
+    """Several packs' prefabs for one category as one group, smallest first
+    (``PACK_SAME_SIZE_RATIO``). One pack's group is returned as it is."""
+    merged = list(groups[0])
+    for group in groups[1:]:
+        lead = [prefab_footprint_m2(path) for path in merged]
+        merged.extend(
+            path for path in group
+            if all(abs(math.log(prefab_footprint_m2(path) / area))
+                   > math.log(PACK_SAME_SIZE_RATIO) for area in lead)
+        )
+    if len(groups) == 1:
+        return groups[0]
+    return tuple(sorted(merged, key=prefab_footprint_m2))
+
+
+@lru_cache(maxsize=None)
+def _packs_catalogue(keys: tuple[str, ...]) -> tuple[
+    dict[str, str], dict[str, tuple[str, ...]], dict[str, tuple[str, ...]],
+]:
+    known = dict(KNOWN_BUILDING_PREFABS)
+    for key in reversed(keys):
+        known.update(PACK_BUILDING_PREFABS[key])
+    merged = []
+    for base, packs in ((BUILDING_SIZE_CLASSES, PACK_BUILDING_SIZE_CLASSES),
+                        (BUILDING_LARGE_STOCK, PACK_BUILDING_LARGE_STOCK)):
+        table = dict(base)
+        for category in dict.fromkeys(c for key in keys for c in packs.get(key, {})):
+            table[category] = _merge_pack_groups(
+                [packs[key][category] for key in keys if category in packs.get(key, {})])
+        merged.append(table)
+    ladders, large = merged
+    for category, ladder in ladders.items():
+        default = known[category]
+        if default not in ladder:
+            # A later pack's default that gave way to a rung of its size.
+            size = prefab_footprint_m2(default)
+            known[category] = min(
+                ladder, key=lambda p: abs(math.log(prefab_footprint_m2(p) / size)))
+    return known, ladders, large
+
+
+def building_catalogue(pack: str | Sequence[str] | None = None) -> tuple[
     dict[str, str], dict[str, tuple[str, ...]], dict[str, tuple[str, ...]],
 ]:
     """``(category defaults, size classes, large stock)`` for a map generated
-    with ``pack`` (a ``config.object_packs`` key), or the base game's for
-    ``None`` and for a key no catalogue exists for."""
-    if not pack or pack not in PACK_BUILDING_PREFABS:
+    with ``pack`` (a ``config.object_packs`` key, or several in order, the
+    first leading: ``PACK_SAME_SIZE_RATIO``), or the base game's for ``None``
+    and for a key no catalogue exists for."""
+    keys = pack_keys(pack)
+    if not keys:
         return KNOWN_BUILDING_PREFABS, BUILDING_SIZE_CLASSES, BUILDING_LARGE_STOCK
-    return (
-        {**KNOWN_BUILDING_PREFABS, **PACK_BUILDING_PREFABS[pack]},
-        {**BUILDING_SIZE_CLASSES, **PACK_BUILDING_SIZE_CLASSES.get(pack, {})},
-        {**BUILDING_LARGE_STOCK, **PACK_BUILDING_LARGE_STOCK.get(pack, {})},
-    )
+    return _packs_catalogue(keys)
 
 
 def building_variant(path: str | None, variant_key: object = None) -> str | None:
@@ -1620,6 +1685,13 @@ def church_tower_yaw(path: str | None, yaw_deg: float) -> float:
     return turned if miss(turned) < miss(float(yaw_deg)) - 1e-9 else yaw_deg
 
 
+# How much a variant's box may differ from its model's, per side. Colour
+# variants are the same model and measure the same; the pack villas in brick
+# and in panel (#766) are one house whose panel gable reaches 1.0 m further.
+# Everything that places a building reads the chosen variant's own row.
+BUILDING_VARIANT_SIZE_TOLERANCE_M = 1.0 + 1e-6
+
+
 def _check_measured_rows() -> None:
     """Import-time invariant: every GUID'd path, base game or pack, carries
     the whole measured row. A missing value is never a default."""
@@ -1643,7 +1715,12 @@ def _check_measured_rows() -> None:
         for path in variants:
             if path not in paths:  # pragma: no cover
                 raise RuntimeError(f"config.buildings: variant {path} has no measured row")
-            if (BUILDING_PREFAB_FOOTPRINT_M[path] != BUILDING_PREFAB_FOOTPRINT_M[rep]
+            same_size = all(
+                abs(a - b) <= BUILDING_VARIANT_SIZE_TOLERANCE_M
+                for a, b in zip(BUILDING_PREFAB_FOOTPRINT_M[path], BUILDING_PREFAB_FOOTPRINT_M[rep])
+            )
+            if (not same_size
+                    or len({w > d for w, d in map(BUILDING_PREFAB_FOOTPRINT_M.get, (path, rep))}) > 1
                     or BUILDING_PREFAB_ADDON.get(path) != BUILDING_PREFAB_ADDON.get(rep)):  # pragma: no cover
                 raise RuntimeError(
                     f"config.buildings: variant {path} is not the same size "
@@ -1889,13 +1966,15 @@ def _in_band(size: float, band: tuple[float, float]) -> bool:
 def shop_choice(group: str | None, category: str | None, footprint_bbox_m2: float,
                 footprint_sides: tuple[float, float] | None = None,
                 variant_key: object = None, from_node: bool = False,
+                pack: str | Sequence[str] | None = None,
                 ) -> tuple[str, str] | None:
     """``(category, prefab)`` for a building of shop ``group`` whose type
     gives ``category`` and whose box is ``footprint_bbox_m2`` (#578), or None
     to keep the rule it had. ``from_node``: the group comes from a shop node
     inside the building, which only swaps a shop house or a pub, at their
     size. ``variant_key`` (the OSM id) picks a pub's name, the hotel's colour
-    and the kiosk's booth."""
+    and the kiosk's booth. ``pack``'s own shops come first
+    (``PACK_SHOP_PREFABS``, #766)."""
     try:
         size = float(footprint_bbox_m2)
     except (TypeError, ValueError):
@@ -1904,6 +1983,14 @@ def shop_choice(group: str | None, category: str | None, footprint_bbox_m2: floa
         return None
     if from_node and group not in SHOP_NODE_GROUPS:
         return None
+    for key in pack_keys(pack):
+        own = PACK_SHOP_PREFABS.get(key, {}).get(group)
+        allowed = SHOP_BOOTH_CATEGORIES if group in SHOP_BOOTH_FOR_GROUP else SHOP_CATEGORIES
+        # A food shop's point in a large building is a corner of it; only a
+        # supermarket's names the whole.
+        corner = from_node and group == "food"
+        if own and not corner and category in allowed and _in_band(size, own[2]):
+            return own[0], building_variant(own[1], variant_key)
     if group in SHOP_BOOTH_FOR_GROUP:
         if category in SHOP_BOOTH_CATEGORIES and _in_band(size, SHOP_BOOTH_BAND_M2):
             return "Building_Kiosk", building_variant(SHOP_BOOTH_FOR_GROUP[group], variant_key)
@@ -1965,6 +2052,193 @@ BUILDING_PREFAB_ENTRANCE.update({
 })
 
 
+# ---------------------------------------------------------------------------
+# Object pack: Arma Scandinavian Objects (issue #766)
+# ---------------------------------------------------------------------------
+# The measured rows live in config.scandi_objects; here is what each category
+# and size gets on a map with the pack. It is the first pack on Scandinavian
+# maps, SFP Objects the second (config.object_packs), merged by
+# building_catalogue. A base game prefab stays on a ladder where the pack has
+# nothing of that size (the wayside chapel and the large church, a small
+# school, a small barn, a small works).
+from config import scandi_objects as _so  # noqa: E402
+
+for _path, (_guid, _size, _centre, _foundation, _floor) in _so.ROWS.items():
+    BUILDING_PREFAB_GUIDS[_path] = _guid
+    BUILDING_PREFAB_CLASS[_path] = _so.BUILDING_CLASS
+    BUILDING_PREFAB_RELATIVE_Y[_path] = _path not in _so.ABSOLUTE_Y
+    BUILDING_PREFAB_FOOTPRINT_M[_path] = _size
+    BUILDING_PREFAB_CENTRE_M[_path] = _centre
+    BUILDING_PREFAB_FOUNDATION_M[_path] = _foundation
+    BUILDING_PREFAB_FLOOR_M[_path] = _floor
+    BUILDING_PREFAB_ADDON[_path] = _so.SCANDI_PACK_KEY
+del _path, _guid, _size, _centre, _foundation, _floor
+
+# The sill is the floor. Unknown steps count as steps: never set into the
+# ground on a guess (config.scandi_objects).
+BUILDING_PREFAB_ENTRANCE.update({
+    path: (front, BUILDING_PREFAB_FLOOR_M[path], steps is not False)
+    for path, (front, steps) in _so.FRONTS.items()
+})
+CHURCH_TOWER_LOCAL_BEARING.update(_so.CHURCH_TOWER_BEARING)
+
+# Categories of a building type that only a pack tells apart. The base game's
+# prefabs here are what a plot too steep for the pack's gets
+# (services.building_pads.base_fallback).
+KNOWN_BUILDING_PREFABS["Building_Carport"] = _GARAGE
+KNOWN_BUILDING_PREFABS["Building_Hut"] = _VILLAGE_HOUSE
+KNOWN_BUILDING_PREFABS["Building_Toilet"] = _SHED
+KNOWN_BUILDING_PREFABS["Building_Station"] = _MUNICIPAL.format("")
+# A small station is sized like any other small public building (#388).
+BUILDING_SMALL_PUBLIC_CATEGORIES = BUILDING_SMALL_PUBLIC_CATEGORIES | {"Building_Station"}
+
+# pack -> building type -> category, over BUILDING_TYPE_CATEGORY.
+PACK_BUILDING_TYPE_CATEGORY: dict[str, dict[str, str]] = {
+    _so.SCANDI_PACK_KEY: {
+        "carport": "Building_Carport",
+        "hut": "Building_Hut",
+        "toilets": "Building_Toilet",
+        "train_station": "Building_Station",
+        "manufacture": "Building_Industrial",
+        "factory": "Building_Industrial",
+        # The base game has one shed for these; the pack has farm buildings.
+        "farm_auxiliary": "Building_Outbuilding",
+    },
+}
+# Types whose pack prefab has one size: a building larger than this is not
+# one, and keeps the rule it had (a long carport row is skipped, a public
+# toilet block is a generic building). An outhouse up to twice its box, a
+# carport up to a double one.
+PACK_BUILDING_TYPE_MAX_M2: dict[str, float] = {
+    "toilets": 2.0 * 2.0 * 2.4,
+    "carport": 2.0 * 4.2 * 6.6,
+}
+
+
+def building_type_category(building_type: str, footprint_bbox_m2: float = 0.0,
+                           pack: str | Sequence[str] | None = None) -> str | None:
+    """The prefab category of a building type of this size: the first of
+    ``pack``'s own (``PACK_BUILDING_TYPE_CATEGORY``), else
+    ``BUILDING_TYPE_CATEGORY``. None for a type that gets no building
+    (``BUILDING_SKIP_TYPES``)."""
+    limit = PACK_BUILDING_TYPE_MAX_M2.get(building_type)
+    if limit is None or 0 < footprint_bbox_m2 <= limit:
+        for key in pack_keys(pack):
+            category = PACK_BUILDING_TYPE_CATEGORY.get(key, {}).get(building_type)
+            if category:
+                return category
+    if building_type in BUILDING_SKIP_TYPES:
+        return None
+    return BUILDING_TYPE_CATEGORY.get(building_type, "Building_Generic")
+
+
+# Box areas, m²: shed 9 | cabin 16 | wood shed 27 | carport 28 | garage 49 |
+# cottage 96 | villa 223 | flats 338 | farmhouse 343 | church 346 |
+# cowshed 405 | grocery 450 | station 664 | machine hall 793 | school 950 |
+# factory 1030. Cuts between neighbours are geometric means, as before.
+PACK_BUILDING_PREFABS[_so.SCANDI_PACK_KEY] = {
+    "Building_House": _so.COTTAGE,
+    "Building_Residential": _so.VILLA_BRICK,
+    "Building_Generic": _so.COTTAGE,
+    "Building_Farmhouse": _so.FARMHOUSE,
+    "Building_Apartments": _so.FLATS,
+    "Building_Garage": _so.GARAGE_WHITE,
+    "Building_Carport": _so.CARPORT,
+    "Building_Shed": _so.SHED,
+    "Building_Hut": _so.CABIN,
+    "Building_Toilet": _so.OUTHOUSE,
+    "Building_Outbuilding": _so.GARAGE_WHITE,
+    "Building_Barn": _so.COWSHED,
+    "Building_Industrial": KNOWN_BUILDING_PREFABS["Building_Industrial"],
+    "Building_Church": _so.CHURCH,
+    "Building_School": _so.SCHOOL,
+    "Building_Station": _so.STATION,
+    "Building_Service": _TRANSFORMER_KIOSK,
+}
+PACK_BUILDING_SIZE_CLASSES[_so.SCANDI_PACK_KEY] = {
+    "Building_Generic": (_so.SHED, _so.COTTAGE, _so.VILLA_BRICK),
+    "Building_House": (_so.COTTAGE, _so.VILLA_BRICK),
+    "Building_Residential": (_so.COTTAGE, _so.VILLA_BRICK),
+    "Building_Farmhouse": (_so.COTTAGE, _so.FARMHOUSE),
+    # A small block of flats is a villa, as in the base catalogue.
+    "Building_Apartments": (_so.VILLA_BRICK, _so.FLATS),
+    "Building_Shed": (_so.SHED, _so.CABIN, _so.WOOD_SHED),
+    "Building_Hut": (_so.CABIN, _so.COTTAGE),
+    "Building_Outbuilding": (_so.SHED, _so.CABIN, _so.WOOD_SHED, _so.GARAGE_WHITE, _BARN),
+    "Building_Barn": (_BARN, _so.COWSHED, _so.HALL_RED),
+    "Building_Industrial": (KNOWN_BUILDING_PREFABS["Building_Industrial"],),
+    "Building_Church": (_CHAPEL.format("white"), _so.CHURCH, _CHURCH.format("white")),
+    "Building_School": (_MUNICIPAL.format("_school"), _so.SCHOOL),
+    "Building_Station": (_MUNICIPAL.format(""), _so.STATION),
+    "Building_Service": (_TRANSFORMER_KIOSK, _so.GARAGE_WHITE, _BARN),
+}
+PACK_BUILDING_LARGE_STOCK[_so.SCANDI_PACK_KEY] = {
+    "Building_Generic": (_so.COWSHED, _so.HALL_RED, _so.FACTORY, _COWSHED_LONG),
+    "Building_Outbuilding": (_so.COWSHED, _so.HALL_RED, _COWSHED_LONG),
+    # No farm building stands for a works.
+    "Building_Industrial": (_so.HALL_GREY, _so.FACTORY),
+}
+BUILDING_PREFAB_VARIANTS.update({
+    _so.VILLA_BRICK: (_so.VILLA_BRICK, _so.VILLA_BRICK, _so.VILLA_BROWN, _so.VILLA_YELLOW),
+    _so.GARAGE_WHITE: (_so.GARAGE_WHITE, _so.GARAGE_YELLOW),
+    _so.SHED: (_so.SHED, _so.SHED_SMALL),
+    _so.STATION: (_so.STATION, _so.STATION_RED),
+})
+
+# What a pack building becomes when its plot is too steep to level, where the
+# base game's own choice for the footprint is not it. The overlap pass keeps
+# room for both (services.building_overlap), and the choice for the cowshed's
+# footprint is CowShed_E_01_short, 46.7 m long: it would clear a farmyard.
+# Likewise a cabin's is the shed, not the village house a hut would be; it
+# stands deeper than the shed, so it is in fact never swapped.
+PACK_SLOPE_FALLBACK: dict[str, str] = {_so.COWSHED: _BARN, _so.CABIN: _SHED}
+
+# pack -> shop group -> (category, prefab, size band) before the base game's
+# shop houses (shop_choice). A grocery from the foodstore's size up to twice
+# its own box; the smaller ones stay ShopHouse_E_2I01t_foodstore.
+_GROCERY_BAND_M2 = (_band(_SHOP_HOUSE.format("foodstore"), _so.GROCERY)[1], _band(_so.GROCERY)[1])
+PACK_SHOP_PREFABS: dict[str, dict[str, tuple[str, str, tuple[float, float]]]] = {
+    _so.SCANDI_PACK_KEY: {
+        "food": ("Building_Commercial", _so.GROCERY, _GROCERY_BAND_M2),
+        "supermarket": ("Building_Commercial", _so.GROCERY, _GROCERY_BAND_M2),
+        "kiosk": ("Building_Kiosk", _so.KIOSK, _band(_so.KIOSK)),
+        "snack": ("Building_Kiosk", _so.KIOSK, _band(_so.KIOSK)),
+    },
+}
+
+
+def booth_prefab(pack: str | Sequence[str] | None = None) -> str:
+    """The booth a free-standing kiosk or snack-bar node gets."""
+    for key in pack_keys(pack):
+        if "kiosk" in PACK_SHOP_PREFABS.get(key, {}):
+            return PACK_SHOP_PREFABS[key]["kiosk"][1]
+    return KNOWN_BUILDING_PREFABS["Building_Kiosk"]
+
+
+# pack -> (prefab, metres along the row): a terrace drawn as one prefab of
+# several homes. SO_Radhus_4 is four homes of 6.60 m. Laid at its box width,
+# so two of them stand 1 m apart at the gables: any closer and the boxes
+# share more than BUILDING_OVERLAP_MAX_SHARE and one would be dropped.
+PACK_TERRACE_ROW: dict[str, tuple[str, float]] = {
+    _so.SCANDI_PACK_KEY: (_so.TERRACE, _so.ROWS[_so.TERRACE][1][0]),
+}
+
+
+def pack_terrace_row(building_type: str | None, along_m: float,
+                     pack: str | Sequence[str] | None = None) -> tuple[str, int, float] | None:
+    """``(prefab, n, pitch)`` of the pack's own row for a terrace ``along_m``
+    long, or None when no pack has one or not even one fits
+    (TERRACE_ROW_END_SLACK_M): the base game's row houses then stand."""
+    if building_type not in TERRACE_ROW_TYPES or not math.isfinite(along_m):
+        return None
+    for key in pack_keys(pack):
+        if key in PACK_TERRACE_ROW:
+            prefab, pitch = PACK_TERRACE_ROW[key]
+            n = int(math.floor((along_m + TERRACE_ROW_END_SLACK_M) / pitch + 1e-9))
+            return (prefab, n, pitch) if n else None
+    return None
+
+
 _missing_categories = sorted(set(BUILDING_TYPE_CATEGORY.values()) - set(KNOWN_BUILDING_PREFABS))
 if _missing_categories:  # pragma: no cover - import-time invariant
     # A building type mapped to a category with no prefab is dropped by the
@@ -1981,7 +2255,7 @@ if not (0.9 * BUILDING_PREFAB_FOOTPRINT_M[TERRACE_ROW_PREFABS[0]][0] < TERRACE_R
     raise RuntimeError("config.buildings: TERRACE_ROW_PITCH_M is not a row house's width")
 
 
-def _check_size_classes(pack: str | None = None) -> None:
+def _check_size_classes(pack: str | Sequence[str] | None = None) -> None:
     """Import-time invariant: a size class may only offer a prefab that is
     measured, has a verified GUID, and includes its category's own default
     (so the tag's prefab is always still reachable). Checked for the base
@@ -1991,7 +2265,7 @@ def _check_size_classes(pack: str | None = None) -> None:
     )
     for path in KNOWN_BUILDING_PREFABS.values():
         owner = BUILDING_PREFAB_ADDON.get(path)
-        if path not in BUILDING_PREFAB_GUIDS or owner not in (None, pack):  # pragma: no cover
+        if path not in BUILDING_PREFAB_GUIDS or owner not in (None, *pack_keys(pack)):  # pragma: no cover
             raise RuntimeError(
                 f"config.buildings: catalogue {pack!r} names {path}, which "
                 "has no measured row or belongs to another addon"
@@ -2031,18 +2305,20 @@ def _check_size_classes(pack: str | None = None) -> None:
                 )
 
 
-_check_size_classes()
-for _pack in PACK_BUILDING_PREFABS:
-    _check_size_classes(_pack)
-del _pack
-
-
 def prefab_footprint_m2(path: str) -> float | None:
     """Measured bounding-box area of a catalogued prefab, or ``None``."""
     size = BUILDING_PREFAB_FOOTPRINT_M.get(path)
     if not size:
         return None
     return size[0] * size[1]
+
+
+_check_size_classes()
+for _pack in PACK_BUILDING_PREFABS:
+    _check_size_classes(_pack)
+del _pack
+_check_size_classes(tuple(PACK_BUILDING_PREFABS))
+_check_size_classes(tuple(reversed(PACK_BUILDING_PREFABS)))
 
 
 def _box_sides(path: str) -> tuple[float, float]:
@@ -2076,7 +2352,7 @@ def select_building_prefab(
     category: str | None,
     footprint_m2: float | None,
     footprint_sides: tuple[float, float] | None = None,
-    pack: str | None = None,
+    pack: str | Sequence[str] | None = None,
     variant_key: object = None,
 ) -> str | None:
     """Prefab path for a building, by its category **and** its size.
@@ -2090,8 +2366,8 @@ def select_building_prefab(
     size is unknown (0, negative, NaN), get the category's catalogued prefab
     exactly as ``validate_building_prefab`` returns it.
 
-    ``pack`` (a ``config.object_packs`` key) selects that pack's catalogue
-    over the base game's (#309). ``variant_key`` (the building's OSM id)
+    ``pack`` (a ``config.object_packs`` key, or several in order) selects
+    that pack's catalogue over the base game's (#309, #766). ``variant_key`` (the building's OSM id)
     then picks one of the chosen model's colour variants, the same one every
     run; without it the catalogued member itself is returned.
     """
@@ -2105,7 +2381,7 @@ def _select_catalogued(
     category: str | None,
     footprint_m2: float | None,
     footprint_sides: tuple[float, float] | None,
-    pack: str | None,
+    pack: str | Sequence[str] | None,
 ) -> str | None:
     known, ladders, large = building_catalogue(pack)
     default = known.get(category) if category else None
@@ -2323,7 +2599,8 @@ def building_prefab_reference(path: str | None) -> tuple[str, str] | None:
     return BUILDING_PREFAB_CLASS[path], guid
 
 
-def validate_building_prefab(category: str | None, pack: str | None = None) -> str | None:
+def validate_building_prefab(category: str | None,
+                             pack: str | Sequence[str] | None = None) -> str | None:
     """
     Look up the verified Enfusion prefab path for a building category.
 

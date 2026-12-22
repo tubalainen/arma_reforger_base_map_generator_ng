@@ -699,15 +699,21 @@ _BLOCK_RE = re.compile(
 )
 
 
-def test_the_pad_lies_under_the_box_the_layer_text_describes(monkeypatch):
-    """One building of each measured prefab (base game and object pack), each at its own yaw, each
+@pytest.mark.parametrize("scandi", [False, True])
+def test_the_pad_lies_under_the_box_the_layer_text_describes(monkeypatch, scandi):
+    """One building of each measured prefab (the base game and SFP Objects, then
+    Arma Scandinavian Objects: together they outgrow the terrain, #766), each at its own yaw, each
     given a foundation too shallow for the slope. The heightmap is levelled,
     the real emitter writes buildings.layer, and each box is rebuilt from the
     layer's own ``coords`` and ``angles``. The ground under every one of them
     must be flat and must carry the building."""
     from services.enfusion_project_generator import EnfusionProjectGenerator
 
-    paths = sorted(BUILDING_PREFAB_GUIDS)
+    from config.buildings import BUILDING_PREFAB_ADDON
+
+    paths = sorted(p for p in BUILDING_PREFAB_GUIDS
+                   if (BUILDING_PREFAB_ADDON.get(p) == "scandi_objects") is scandi)
+    assert len(paths) == (25 if scandi else 82)
     for path in paths:
         # Shallow enough that even the 3.6 m shed shows daylight here.
         monkeypatch.setitem(BUILDING_PREFAB_FOUNDATION_M, path, 0.02)

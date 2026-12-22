@@ -47,6 +47,7 @@ from config.buildings import (
     BUILDING_PREFAB_FOOTPRINT_M,
     BUILDING_PREFAB_FOUNDATION_M,
     BUILDING_PREFAB_RELATIVE_Y,
+    PACK_SLOPE_FALLBACK,
     building_floor_above_origin_m,
     building_floor_lift_m,
     building_sink_m,
@@ -870,7 +871,7 @@ def base_fallback(building: dict) -> Optional[tuple[str, float]]:
     if prefab not in BUILDING_PREFAB_ADDON:
         return None
     box = building.get("footprint_box_m") or (0.0, 0.0)
-    base = select_building_prefab(
+    base = PACK_SLOPE_FALLBACK.get(prefab) or select_building_prefab(
         building.get("prefab_category") or "Building_Generic",
         building.get("footprint_bbox_m2") or 0.0,
         (box[0], box[1]),

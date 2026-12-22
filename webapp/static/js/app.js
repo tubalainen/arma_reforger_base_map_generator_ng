@@ -678,6 +678,8 @@ async function startGeneration() {
         // #309: "auto" = the country's default object pack (SFP Objects on
         // Swedish, Norwegian and Danish maps), "none" = base game only.
         object_pack: document.getElementById('opt-object-pack').checked ? 'auto' : 'none',
+        // #766: the same for Arma Scandinavian Objects, asked before SFP.
+        scandi_objects: document.getElementById('opt-scandi-objects').checked ? 'auto' : 'none',
     };
 
     // Show progress overlay

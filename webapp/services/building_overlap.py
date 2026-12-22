@@ -42,7 +42,7 @@ _UNTYPED = frozenset({"yes", "roof", "service", "construction", ""})
 # Outbuildings (#397: every Swedish shed and garage is typed by Lantmäteriet)
 # come after every other typed building: a garage must not push the house it
 # stands next to off the map because its footprint is larger.
-_SECONDARY = frozenset({"outbuilding", "shed", "garage", "garages", "farm_auxiliary"})
+_SECONDARY = frozenset({"outbuilding", "shed", "garage", "garages", "carport", "farm_auxiliary"})
 
 
 def _precedence(building: dict) -> tuple:

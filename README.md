@@ -69,10 +69,14 @@ Full walkthrough, upgrades and image tags: **[docs/setup.md](docs/setup.md)**.
   Lantmäteriet **Byggnad Nedladdning, vektor** (CC BY 4.0), which picks the prefab. The product
   must be ordered for your API user on Geotorget; without it the map uses OpenStreetMap buildings
   and the results panel says so.
-- **Scandinavian houses** — maps of Sweden, Norway and Denmark use the red cottages, villas and
-  barns of the Workshop addon **SFP Objects** (`5D54C511D0AF8D9B`) by default. The project then
-  depends on that addon and **does not open without it**; the setup guide says so first. Untick
-  *Regional buildings* (or send `"object_pack": "none"`) for base-game buildings only.
+- **Scandinavian buildings** — maps of Sweden, Norway and Denmark use two Workshop addons by
+  default: **Arma Scandinavian Objects** (`4011137F1A614505`: houses, flats, terraces, garages,
+  sheds, churches, schools, farm and industrial buildings) first, then **SFP Objects**
+  (`5D54C511D0AF8D9B`: cottages and villas, and Sweden's road signs) where the first has nothing
+  of the size, then the base game. The project depends on each addon something was placed from and
+  **does not open without it**; the setup guide says so first. Each has its own switch: untick
+  *Arma Scandinavian Objects* (or send `"scandi_objects": "none"`) or *Regional buildings*
+  (`"object_pack": "none"`). `"object_pack": "none"` on its own still means base-game buildings only.
 - **Satellite imagery** — Sentinel-2 worldwide, Lantmäteriet orthophotos at 0.16 m/px in Sweden.
 - **National power lines** — where OpenStreetMap maps no line, Norway's come from NVE (NLOD 2.0,
   fetched live) and Sweden's from Lantmäteriet Topografi 50, version 2026.05 (CC0), bundled in
