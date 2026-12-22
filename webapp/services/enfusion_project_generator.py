@@ -5603,6 +5603,15 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                 self.transformer, {"local": {}, "grown": {}, "ring": {}, "shape": {}})
         return kept[1]
 
+    def _forget_kept_shapes(self) -> None:
+        """Let go of ``_kept_shapes`` and the joined keep-out once the last
+        layer that asks is written (the delineators): the trees are planted
+        after it, and a large map has no memory to spare for a footprint per
+        building that nobody asks again. Asked again all the same, they are
+        worked out again."""
+        self.__dict__.pop("_barrier_shapes_kept", None)
+        self.__dict__.pop("_barrier_keep_out_join", None)
+
     @staticmethod
     def _outline_key(geometry):
         """A GeoJSON outline's type and coordinates as a dictionary key, or
@@ -5801,6 +5810,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             except Exception:  # noqa: BLE001 - nor must the rails
                 logger.warning("Planning the carriageway guard rails failed", exc_info=True)
                 result["carriageway"] = {"failed": True}
+        # The sites, the barriers and the rails were the join's readers: it is
+        # the whole map's keep-out once more, and its index, to carry no further.
+        self.__dict__.pop("_barrier_keep_out_join", None)
         self.barrier_result = result
         runs = result["runs"]
         if not runs:
@@ -6230,6 +6242,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         # keep off them; the bus sheds, signs and other roadside landmarks.
         keep_out += self._barrier_keep_out()
         keep_out += [g.buffer(DELINEATOR_BUILDING_CLEAR_M) for g in self._landmark_roadside]
+        self._forget_kept_shapes()          # the last layer to ask
         return roads, keep_out
 
     def _generate_delineators_layer(self) -> Optional[str]:
@@ -6239,6 +6252,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         (the built ground's height), turned with ``angleY``."""
         self.delineator_result = None
         if self.transformer is None or not self._road_lines_written:
+            self._forget_kept_shapes()
             return None
         from config.road_delineators import (
             DELINEATOR_NUMBERED_COUNTRIES, DELINEATOR_PREFAB, DELINEATOR_TREE_CLEARANCE_M,
@@ -6257,6 +6271,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         except Exception:  # noqa: BLE001 - edge posts must never cost the map
             logger.warning("Planning the edge posts failed", exc_info=True)
             self.delineator_result = {"failed": True, "posts": [], "stats": {}}
+            self._forget_kept_shapes()
             return None
         posts = result["posts"]
         heights = None

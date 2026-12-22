@@ -226,6 +226,24 @@ class TestLocalFootprint:
         assert _wkb(posts[1]) == _wkb(old_posts[1])
         assert len(old_lamps[1]) == 100 and len(old_lamps[3]) > 280 and len(old_posts[1]) > 280
 
+    def test_the_delineators_are_the_last_to_ask_and_nothing_is_kept_after(self, transformer):
+        """The trees are planted after the delineators: what was kept for
+        the six layers is let go, and worked out again if asked again."""
+        gen = _scene(transformer, 9)
+        want = _old_keep_out(gen)
+        first = gen._barrier_keep_out()
+        gen._barrier_keep_out_joined(first)
+        gen._light_inputs()
+        assert "_barrier_shapes_kept" in gen.__dict__ and "_barrier_keep_out_join" in gen.__dict__
+        gen._delineator_inputs()
+        assert "_barrier_shapes_kept" not in gen.__dict__ and "_barrier_keep_out_join" not in gen.__dict__
+        again = gen._barrier_keep_out()
+        assert _wkb(again) == _wkb(want) == _wkb(first)
+        assert again[0] is not first[0], "grown again, not kept"
+        # No roads written: the layer is not planned, and lets go all the same.
+        assert gen._generate_delineators_layer() is None
+        assert "_barrier_shapes_kept" not in gen.__dict__
+
 
 class TestJoined:
     def test_the_same_list_is_joined_once_and_is_the_union(self, transformer, monkeypatch):
@@ -253,6 +271,26 @@ class TestJoined:
         copies = [shapely.from_wkb(g.wkb) for g in a]
         assert gen._barrier_keep_out_joined(copies) is not first
         assert gen._barrier_keep_out_joined([]) is None
+
+    def test_the_join_is_let_go_when_the_barriers_are_laid(self, transformer, monkeypatch):
+        """The sites (props layer) and the barriers read one join; after the
+        barriers layer nobody does, and it is not carried on."""
+        gen = _scene(transformer, 10)
+        gen.barrier_features = {"type": "FeatureCollection", "features": [
+            {"type": "Feature",
+             "properties": {"type": "fence", "barrier": "fence", "osm_id": 1, "fence_type": "", "wall": "",
+                            "material": "", "height": "", "name": ""},
+             "geometry": {"type": "LineString", "coordinates": _lonlat(transformer, [(50.0, 60.0), (95.0, 60.0)])}}]}
+        calls = []
+        real = shapely.union_all
+        monkeypatch.setattr(shapely, "union_all", lambda g, **kw: (calls.append(len(g)), real(g, **kw))[1])
+        keep_out = gen._barrier_keep_out()                 # as the sites ask
+        gen._barrier_keep_out_joined(keep_out)
+        layer = gen._generate_barriers_layer()
+        assert layer and "osm way 1" in layer
+        assert calls.count(len(keep_out)) == 1, "the barriers took the sites' join"
+        assert "_barrier_keep_out_join" not in gen.__dict__
+        assert "_barrier_shapes_kept" in gen.__dict__, "the lamps and the delineators still ask"
 
     def test_the_barrier_plans_take_the_join_they_are_given(self, transformer):
         """``plan_barriers`` and ``plan_carriageway_rails`` cut by the union
