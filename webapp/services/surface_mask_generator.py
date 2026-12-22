@@ -1668,6 +1668,29 @@ def _rock_before_the_blur(tile: _Tile) -> None:
     tile.rock = np.maximum(rock, tile.treeline * (1.0 - cover_claim))
 
 
+def _sand_by_the_sea(tile: _Tile) -> None:
+    if tile.has_sea:
+        # #391: the sea's shore, full sand to SEA_SAND_WIDTH_M and fading
+        # over SEA_SAND_FADE_M beyond.
+        sea_sand = np.clip(
+            (tile.sea_sand_px + tile.sea_fade_px - tile.sea_distance) / tile.sea_fade_px, 0.0, 1.0,
+        )
+        tile.ring = np.maximum(tile.ring, sea_sand)
+    # A shore that is mapped as rock is a rocky shore.
+    tile.ring *= tile.not_rock_cover
+
+
+def _water_edge_by_the_sea(tile: _Tile) -> None:
+    if tile.has_sea:
+        # #391: the ring beyond the sea's sand, at most 0.7 like a lake's.
+        centre = tile.sea_sand_px + tile.sea_fade_px
+        sea_edge = 0.7 * np.clip(
+            1.0 - np.abs(tile.sea_distance - centre) / tile.sea_fade_px, 0.0, 1.0,
+        )
+        tile.ring = np.maximum(tile.ring, sea_edge)
+    tile.ring = tile.ring * tile.not_rock_cover
+
+
 def _floor_below_the_treeline(tile: _Tile) -> None:
     # A forest floor thins out over the treeline's 200 m, and beside the
     # roads it keeps ``road_verge_keep``'s share (#453).
@@ -3038,14 +3061,12 @@ def _generate_surface_masks(
             water_dilated = ndimage.binary_dilation(water_binary, iterations=sand_transition_px)
             shore_zone = water_dilated & ~water_binary
             sand = soft_edge_mask(shore_zone, transition_px=sand_transition_px)
-        if sea_distance is not None:
-            # #391: the sea's shore, full sand to SEA_SAND_WIDTH_M and fading
-            # over SEA_SAND_FADE_M beyond.
-            sea_sand = np.clip(
-                (sea_sand_px + sea_fade_px - sea_distance) / sea_fade_px, 0.0, 1.0,
-            )
-            sand = np.maximum(sand, sea_sand)
-        sand *= not_rock_cover
+        # The sea's shore joins the lakes', and mapped rock takes both.
+        sand = in_tiles(
+            {"ring": sand, "not_rock_cover": not_rock_cover, **by_the_sea},
+            [_sand_by_the_sea],
+            flags=sea_rings,
+        )[0]["ring"]
         if sand_cover_binary.any():
             # Beaches and sand mapped as areas (#391).
             sand = np.maximum(
@@ -3061,18 +3082,20 @@ def _generate_surface_masks(
             inner_dilated = ndimage.binary_dilation(water_binary, iterations=sand_transition_px)
             edge_only = outer_dilated & ~inner_dilated
             edge = soft_edge_mask(edge_only, transition_px=sand_transition_px) * 0.7
-        if sea_distance is not None:
-            # #391: the ring beyond the sea's sand, at most 0.7 like a lake's.
-            centre = sea_sand_px + sea_fade_px
-            sea_edge = 0.7 * np.clip(
-                1.0 - np.abs(sea_distance - centre) / sea_fade_px, 0.0, 1.0,
-            )
-            edge = np.maximum(edge, sea_edge)
-        return edge * not_rock_cover
+        return in_tiles(
+            {"ring": edge, "not_rock_cover": not_rock_cover, **by_the_sea},
+            [_water_edge_by_the_sea],
+            flags=sea_rings,
+        )[0]["ring"]
 
     # #391: distance from the sea, in pixels; one transform feeds both rings.
     # A map with no sea skips it.
     sea_distance = spill(_distance_to(sea_binary))
+    by_the_sea = {} if sea_distance is None else {"sea_distance": sea_distance}
+    sea_rings = {
+        "has_sea": sea_distance is not None,
+        "sea_sand_px": sea_sand_px, "sea_fade_px": sea_fade_px,
+    }
 
     # Run all 9 mask computations in parallel threads
     # The pool's width is the CPU budget, and each task's distance transform

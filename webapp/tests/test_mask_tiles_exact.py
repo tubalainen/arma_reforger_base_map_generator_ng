@@ -925,3 +925,72 @@ def test_side_by_side_keeps_the_order_and_raises():
 
     with pytest.raises(OSError):
         smg._side_by_side(fails_on_three, range(6))
+
+
+# --- step 3, the sea's rings -------------------------------------------------
+
+def _whole_map_sea_rings(sand, edge, sea_distance, not_rock_cover, sea_sand_px, sea_fade_px):
+    """The tails of ``_compute_sand`` and ``_compute_water_edge`` as they
+    were (without the mapped beaches, which come after)."""
+    if sea_distance is not None:
+        sea_sand = np.clip(
+            (sea_sand_px + sea_fade_px - sea_distance) / sea_fade_px, 0.0, 1.0,
+        )
+        sand = np.maximum(sand, sea_sand)
+    sand *= not_rock_cover
+
+    if sea_distance is not None:
+        centre = sea_sand_px + sea_fade_px
+        sea_edge = 0.7 * np.clip(
+            1.0 - np.abs(sea_distance - centre) / sea_fade_px, 0.0, 1.0,
+        )
+        edge = np.maximum(edge, sea_edge)
+    return sand, edge * not_rock_cover
+
+
+@pytest.mark.parametrize("budget", BUDGETS)
+@pytest.mark.parametrize("sea", [True, False])
+@pytest.mark.parametrize("rock_dtype", [np.float32, np.float64])
+def test_the_sea_rings_in_tiles_are_the_whole_maps(budget, sea, rock_dtype, monkeypatch):
+    rng = np.random.default_rng(21)
+    shape = (120, 277)
+    lake_sand = np.where(_blocky(rng, shape, 0.2, 17), rng.random(shape), 0.0).astype(np.float32)
+    lake_edge = np.where(_blocky(rng, shape, 0.2, 23, (5, 5)), rng.random(shape) * 0.7, 0.0).astype(np.float32)
+    # The sea along the left side: the distance grows to the right.
+    sea_distance = (np.arange(shape[1], dtype=np.float32)[np.newaxis, :] * 0.25
+                    + rng.random(shape).astype(np.float32)) if sea else None
+    not_rock = (1.0 - np.where(_blocky(rng, shape, 0.3, 29, (7, 1)), rng.random(shape), 0.0)).astype(rock_dtype)
+    sea_sand_px, sea_fade_px = 7.5, 12.5
+    want_sand, want_edge = _whole_map_sea_rings(
+        lake_sand.copy(), lake_edge.copy(), sea_distance, not_rock, sea_sand_px, sea_fade_px,
+    )
+
+    # Populated control: full sand by the sea, its fade, none far off; the
+    # ring beyond it; a lake's ring stronger than the sea's and weaker; rock.
+    lakes_only = lake_sand.copy()
+    lakes_only *= not_rock
+    if sea:
+        near, far = sea_distance < 7.0, sea_distance > 40.0
+        assert (want_sand[near & (not_rock == 1)] == 1).all() and near.any()
+        assert ((want_sand > lake_sand) & (want_sand < 1) & (not_rock == 1)).any()
+        assert (want_sand[far] == lakes_only[far]).all() and (want_sand[far] > 0).any()
+        assert (want_edge > lake_edge).any() and ((want_edge == lake_edge) & (lake_edge > 0)).any()
+        assert want_edge.max() <= 0.7
+    else:
+        assert (want_sand == lakes_only).all()
+    assert ((not_rock < 1) & (lake_sand > 0)).any()
+    assert want_sand.dtype == np.float32 and want_edge.dtype == rock_dtype
+
+    monkeypatch.setattr(tiles, "STRIP_TEMP_BYTES", budget)
+    by_the_sea = {"sea_distance": sea_distance} if sea else {}
+    flags = {"has_sea": sea, "sea_sand_px": sea_sand_px, "sea_fade_px": sea_fade_px}
+    sand = smg.in_tiles(
+        {"ring": lake_sand.copy(), "not_rock_cover": not_rock, **by_the_sea},
+        [smg._sand_by_the_sea], flags=flags,
+    )[0]["ring"]
+    edge = smg.in_tiles(
+        {"ring": lake_edge.copy(), "not_rock_cover": not_rock, **by_the_sea},
+        [smg._water_edge_by_the_sea], flags=flags,
+    )[0]["ring"]
+    _same_bits(sand, want_sand, "sand")
+    _same_bits(edge, want_edge, "water edge")
