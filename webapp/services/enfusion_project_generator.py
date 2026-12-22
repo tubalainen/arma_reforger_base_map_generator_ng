@@ -4609,7 +4609,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             keep_out = self._barrier_keep_out()
             plans, stats = plan_sites(
                 areas, self._barrier_roads(), boxes,
-                shapely.union_all(keep_out) if keep_out else None,
+                self._barrier_keep_out_joined(keep_out),
                 shapely.union_all(existing) if existing else None,
             )
             self._site_plans = plans
@@ -5624,28 +5624,125 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                 out.append((LineString(coords), half(road)))
         return out
 
+    def _kept_shapes(self) -> dict:
+        """What the barrier, lamp and delineator layers keep of the shapes
+        they each worked out again, for this transformer: a building's
+        footprint in terrain metres by its lon/lat outline (``local``), and
+        what ``_barrier_keep_out`` grows (``grown``, ``ring``, ``shape``).
+        The same coordinates give the same shape, so the kept one is it."""
+        kept = self.__dict__.get("_barrier_shapes_kept")
+        if kept is None or kept[0] is not self.transformer:
+            kept = self._barrier_shapes_kept = (
+                self.transformer, {"local": {}, "grown": {}, "ring": {}, "shape": {}})
+        return kept[1]
+
+    def _forget_kept_shapes(self) -> None:
+        """Let go of ``_kept_shapes`` and the joined keep-out once the last
+        layer that asks is written (the delineators): the trees are planted
+        after it, and a large map has no memory to spare for a footprint per
+        building that nobody asks again. Asked again all the same, they are
+        worked out again."""
+        self.__dict__.pop("_barrier_shapes_kept", None)
+        self.__dict__.pop("_barrier_keep_out_join", None)
+
+    @staticmethod
+    def _outline_key(geometry):
+        """A GeoJSON outline's type and coordinates as a dictionary key, or
+        None where they cannot be one (the shape is then worked out as
+        before, every time)."""
+        def frozen(value):
+            return tuple(map(frozen, value)) if isinstance(value, (list, tuple)) else value
+
+        if type(geometry) is not dict or set(geometry) != {"type", "coordinates"}:
+            return None
+        try:
+            key = (geometry["type"], frozen(geometry["coordinates"]))
+            hash(key)
+        except TypeError:
+            return None
+        return key
+
+    def _local_footprint(self, geometry):
+        """``self._local_polygon(shape(geometry))`` for a building's outline
+        (None where that fails), projected once per outline: the barriers'
+        keep-out, the lamps and the delineators each projected every
+        building of the map."""
+        from shapely.geometry import shape
+
+        by_outline = self._kept_shapes()["local"]
+        key = self._outline_key(geometry)
+        if key is not None and key in by_outline:
+            return by_outline[key]
+        try:
+            local = self._local_polygon(shape(geometry))
+        except Exception:  # noqa: BLE001 - one bad footprint costs nothing
+            local = None
+        if key is not None:
+            by_outline[key] = local
+        return local
+
     def _barrier_keep_out(self) -> list:
         """What a barrier never stands on (#389): the placed buildings'
         footprints, standing water (not wetland), the railway beds and the
         bridge decks, each grown by ``BARRIER_KEEP_OFF_M``."""
-        from shapely.geometry import Polygon, shape
+        from shapely.geometry import Polygon
 
         from config.barriers import BARRIER_KEEP_OFF_M
+
+        # Six layers ask (the gardens, the industrial fences, the sites, the
+        # barriers, the lamps, the delineators), and each time every building
+        # was projected and grown again: 6 s a time on a 16 km map. A
+        # footprint grown once is kept by the outline it was made from, a
+        # box by its ring: the same coordinates give the same shape.
+        kept = self._kept_shapes()
+        by_outline, by_ring, by_shape = kept["grown"], kept["ring"], kept["shape"]
+
+        def frozen(value):
+            return tuple(map(frozen, value)) if isinstance(value, (list, tuple)) else value
+
+        def grown_footprint(geometry):
+            local = self._local_footprint(geometry)
+            if local is not None and not local.is_empty:
+                return local.buffer(BARRIER_KEEP_OFF_M)
+            return None
+
+        def grown_shape(geometry, reach):
+            """A rail bed or a deck grown by its reach: the same shape (to
+            the bit) is the same object every time, so a keep-out with
+            nothing new in it is the same list of objects."""
+            key = (geometry.wkb, reach)
+            grown = by_shape.get(key)
+            if grown is None:
+                grown = by_shape[key] = geometry.buffer(reach)
+            return grown
 
         out = []
         for building in (self.building_data or {}).get("buildings") or []:
             if not building.get("enfusion_prefab") or not building.get("geometry"):
                 continue
-            try:
-                local = self._local_polygon(shape(building["geometry"]))
-            except Exception:  # noqa: BLE001 - one bad footprint costs nothing
-                local = None
-            if local is not None and not local.is_empty:
-                out.append(local.buffer(BARRIER_KEEP_OFF_M))
+            geometry = building["geometry"]
+            key = self._outline_key(geometry)
+            if key is None:
+                grown = grown_footprint(geometry)
+            elif (key, BARRIER_KEEP_OFF_M) in by_outline:
+                grown = by_outline[key, BARRIER_KEEP_OFF_M]
+            else:
+                grown = by_outline[key, BARRIER_KEEP_OFF_M] = grown_footprint(geometry)
+            if grown is not None:
+                out.append(grown)
         # The prefab as placed is not the OSM footprint: its measured box,
         # turned as written (Hamar: a stone wall ran into a barn's base).
         for ring in self._building_boxes:
-            out.append(Polygon(ring).buffer(BARRIER_KEEP_OFF_M))
+            try:
+                key = (frozen(ring), BARRIER_KEEP_OFF_M)
+                grown = by_ring.get(key)
+            except TypeError:
+                key = grown = None
+            if grown is None:
+                grown = Polygon(ring).buffer(BARRIER_KEEP_OFF_M)
+                if key is not None:
+                    by_ring[key] = grown
+            out.append(grown)
         self._keep_clear_mapped_water()
         out.extend(g for g in self._water_ground if id(g) not in self._wetland_ids)
         if (self.rail_features or {}).get("features"):
@@ -5653,17 +5750,37 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                 from services.railways import keep_clear_lines
 
                 for line, reach in keep_clear_lines(self.rail_features, self.transformer):
-                    out.append(line.buffer(reach))
+                    out.append(grown_shape(line, reach))
             except Exception:  # noqa: BLE001
                 logger.warning("Could not keep the barriers off the railways", exc_info=True)
         if self.road_bridges:
             from services.road_bridges import _footprint
 
             out.extend(
-                _footprint(p).buffer(BARRIER_KEEP_OFF_M)
+                grown_shape(_footprint(p), BARRIER_KEEP_OFF_M)
                 for p in self.road_bridges if p.height_a is not None
             )
         return out
+
+    def _barrier_keep_out_joined(self, keep_out: list):
+        """``shapely.union_all(keep_out)``, or None for an empty list.
+
+        The sites, the barriers and the carriageway rails each joined the
+        whole map's keep-out (8 s a time on a 16 km map), and while no
+        building, water or deck came in between it is the same shapes in the
+        same order: ``_barrier_keep_out`` hands out the very same objects.
+        Joined once for them; any other list is joined afresh."""
+        import shapely
+
+        if not keep_out:
+            return None
+        key = tuple(map(id, keep_out))
+        held = self.__dict__.get("_barrier_keep_out_join")
+        if held is None or held[0] != key:
+            # The list is held with its union: an id stays a shape's own
+            # for as long as the shape lives.
+            held = self._barrier_keep_out_join = (key, list(keep_out), shapely.union_all(list(keep_out)))
+        return held[2]
 
     def _generate_barriers_layer(self) -> Optional[str]:
         """Fences, walls, retaining walls and guard rails along the OSM
@@ -5712,6 +5829,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                     (self.terrain_width, self.terrain_depth),
                     roads=self._barrier_roads(), keep_out=keep_out,
                     salt=self.map_name, extra=fences,
+                    joined_keep_out=self._barrier_keep_out_joined(keep_out),
                 )
             except Exception:  # noqa: BLE001 - barriers must never cost the map
                 logger.warning("Planning the barriers failed", exc_info=True)
@@ -5725,6 +5843,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             except Exception:  # noqa: BLE001 - nor must the rails
                 logger.warning("Planning the carriageway guard rails failed", exc_info=True)
                 result["carriageway"] = {"failed": True}
+        # The sites, the barriers and the rails were the join's readers: it is
+        # the whole map's keep-out once more, and its index, to carry no further.
+        self.__dict__.pop("_barrier_keep_out_join", None)
         self.barrier_result = result
         runs = result["runs"]
         if not runs:
@@ -5971,7 +6092,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         return plan_carriageway_rails(
             carriageways, heights, (self.terrain_width, self.terrain_depth),
             all_roads=all_roads, keep_out=keep_out, decks=decks, osm_rails=osm_rails,
-            salt=self.map_name,
+            salt=self.map_name, joined_keep_out=self._barrier_keep_out_joined(keep_out),
         )
 
     def _light_inputs(self) -> tuple[list, list, list, list]:
@@ -5994,10 +6115,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         for b in (self.building_data or {}).get("buildings") or []:
             if not b.get("enfusion_prefab") or not b.get("geometry"):
                 continue
-            try:
-                local = self._local_polygon(shape(b["geometry"]))
-            except Exception:  # noqa: BLE001 - one bad footprint costs nothing
-                local = None
+            local = self._local_footprint(b["geometry"])
             if local is None or local.is_empty:
                 continue
             if local.geom_type != "Polygon":
@@ -6128,12 +6246,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         for b in (self.building_data or {}).get("buildings") or []:
             if not b.get("enfusion_prefab") or not b.get("geometry"):
                 continue
-            try:
-                from shapely.geometry import shape
-
-                local = self._local_polygon(shape(b["geometry"]))
-            except Exception:  # noqa: BLE001 - one bad footprint costs nothing
-                local = None
+            local = self._local_footprint(b["geometry"])
             if local is not None and not local.is_empty:
                 keep_out.append(local.buffer(DELINEATOR_BUILDING_CLEAR_M))
         keep_out += [Polygon(ring).buffer(DELINEATOR_BUILDING_CLEAR_M) for ring in self._building_boxes]
@@ -6162,6 +6275,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         # keep off them; the bus sheds, signs and other roadside landmarks.
         keep_out += self._barrier_keep_out()
         keep_out += [g.buffer(DELINEATOR_BUILDING_CLEAR_M) for g in self._landmark_roadside]
+        self._forget_kept_shapes()          # the last layer to ask
         return roads, keep_out
 
     def _generate_delineators_layer(self) -> Optional[str]:
@@ -6171,6 +6285,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         (the built ground's height), turned with ``angleY``."""
         self.delineator_result = None
         if self.transformer is None or not self._road_lines_written:
+            self._forget_kept_shapes()
             return None
         from config.road_delineators import (
             DELINEATOR_NUMBERED_COUNTRIES, DELINEATOR_PREFAB, DELINEATOR_TREE_CLEARANCE_M,
@@ -6189,6 +6304,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         except Exception:  # noqa: BLE001 - edge posts must never cost the map
             logger.warning("Planning the edge posts failed", exc_info=True)
             self.delineator_result = {"failed": True, "posts": [], "stats": {}}
+            self._forget_kept_shapes()
             return None
         posts = result["posts"]
         heights = None
