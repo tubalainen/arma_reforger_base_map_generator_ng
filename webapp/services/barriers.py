@@ -412,10 +412,11 @@ def plan_barriers(features, transformer, heights, bounds, roads=(), keep_out=(),
         [line.buffer(half + BARRIER_ROAD_CLEARANCE_M) for line, half in road_lines]
     ) if road_lines else None
     # A guard rail stands GUARD_RAIL_EDGE_M off the edge it was pushed to;
-    # its own cut must leave that line whole.
-    rail_road_area = shapely.union_all(
-        [line.buffer(half + GUARD_RAIL_EDGE_M - 0.1) for line, half in road_lines]
-    ) if road_lines else None
+    # its own cut must leave that line whole. Joined when the first guard
+    # rail asks: only a guard rail is cut by it, and a map with none mapped
+    # joined every road of the map for nothing (8 s of a 16 km export).
+    rail_road_area = None
+    rail_roads_joined = not road_lines
     blocked = None
     if keep_out:
         blocked = joined_keep_out if joined_keep_out is not None else shapely.union_all(list(keep_out))
@@ -425,7 +426,7 @@ def plan_barriers(features, transformer, heights, bounds, roads=(), keep_out=(),
     # on the keep-out alone); prepared, the answer is the same and indexed.
     # The prepared area is the one asked (``area.intersects(way)``): asked
     # the other way round its index is not used.
-    for area in (road_area, rail_road_area, opening_area, blocked):
+    for area in (road_area, opening_area, blocked):
         if area is not None:
             shapely.prepare(area)
 
@@ -459,6 +460,11 @@ def plan_barriers(features, transformer, heights, bounds, roads=(), keep_out=(),
         if geom.is_empty:
             stats["outside"] += 1
             continue
+        if kind == "guard_rail" and not rail_roads_joined:
+            rail_roads_joined = True
+            rail_road_area = shapely.union_all(
+                [line.buffer(half + GUARD_RAIL_EDGE_M - 0.1) for line, half in road_lines])
+            shapely.prepare(rail_road_area)
         cut = rail_road_area if kind == "guard_rail" else road_area
         if cut is not None and cut.intersects(geom):
             stats["cut_by_roads"] += 1
