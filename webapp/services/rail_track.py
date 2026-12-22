@@ -54,7 +54,7 @@ from __future__ import annotations
 
 import logging
 import math
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -178,11 +178,18 @@ def arc_points(pos, heading, end, heading_end, k: int = _SAMPLES_PER_PIECE):
     out = []
     d = math.dist(pos, end)
     turn = math.radians(heading_end - heading)
+    # Asked for every piece the chaining search tries: what does not change
+    # from one point to the next is worked out once (the same values).
+    h0 = math.radians(heading)
+    straight = abs(turn) < 1e-9
+    half = 0.0 if straight else math.sin(turn / 2.0)
+    x0, z0 = pos[0], pos[1]
+    sin, cos = math.sin, math.cos
     for i in range(1, k + 1):
         t = i / k
-        h = math.radians(heading) + turn * t / 2.0
-        length = d * t if abs(turn) < 1e-9 else d * math.sin(turn * t / 2.0) / math.sin(turn / 2.0)
-        out.append((pos[0] + length * math.sin(h), pos[1] + length * math.cos(h)))
+        h = h0 + turn * t / 2.0
+        length = d * t if straight else d * sin(turn * t / 2.0) / half
+        out.append((x0 + length * sin(h), z0 + length * cos(h)))
     return out
 
 
@@ -228,21 +235,49 @@ class _Line:
         segments within ``[s_hint - back, s_hint + ahead]``."""
         import numpy as np
 
-        lo = max(int(np.searchsorted(self.cum, s_hint - back)) - 1, 0)
-        hi = min(int(np.searchsorted(self.cum, s_hint + ahead)) + 1, len(self.p) - 1)
-        a = self.p[lo:hi]
-        b = self.p[lo + 1:hi + 1]
-        ab = b - a
         q = np.asarray(pts, dtype=np.float64)
-        ap = q[:, None, :] - a[None, :, :]
-        den = np.maximum((ab * ab).sum(1), 1e-12)
-        t = np.clip((ap * ab[None]).sum(2) / den[None], 0.0, 1.0)
-        proj = a[None] + t[..., None] * ab[None]
-        d = np.hypot(*(q[:, None, :] - proj).transpose(2, 0, 1))
+        return self._nearest_xz(q[:, 0], q[:, 1], s_hint, back, ahead)
+
+    def _segments(self):
+        """Per segment, what every search of it needs: its start, its vector,
+        its squared length (at least 1e-12) and its length along the line.
+        Worked out once; a search slices its window out of them."""
+        import numpy as np
+
+        seg = self.__dict__.get("_seg")
+        if seg is None:
+            a, ab = self.p[:-1], self.p[1:] - self.p[:-1]
+            seg = self._seg = (
+                np.ascontiguousarray(a[:, 0]), np.ascontiguousarray(a[:, 1]),
+                np.ascontiguousarray(ab[:, 0]), np.ascontiguousarray(ab[:, 1]),
+                np.maximum((ab * ab).sum(1), 1e-12),
+                self.cum[1:] - self.cum[:-1],
+            )
+        return seg
+
+    def _nearest_xz(self, qx, qz, s_hint: float, back: float = 60.0, ahead: float = 120.0):
+        """``nearest`` for points given as two arrays. The chaining search
+        asks for every piece it tries (1.2 M times on a 16 km map, a dozen
+        small array operations each): the segments' own figures are kept, the
+        window is found by bisection, and one call takes the points of every
+        piece tried from one joint. Each point's arithmetic is what it was:
+        the same operations on the same values, one point and one segment at
+        a time, so the distances, the segment chosen and the stations are the
+        same floats."""
+        import numpy as np
+
+        cum = self._cum
+        lo = max(bisect_left(cum, s_hint - back) - 1, 0)
+        hi = min(bisect_left(cum, s_hint + ahead) + 1, len(cum) - 1)
+        ax, az, abx, abz, den, length = self._segments()
+        ax, az, abx, abz = ax[lo:hi], az[lo:hi], abx[lo:hi], abz[lo:hi]
+        qx, qz = qx[:, None], qz[:, None]
+        t = (((qx - ax) * abx + (qz - az) * abz) / den[lo:hi]).clip(0.0, 1.0)
+        d = np.hypot(qx - (ax + t * abx), qz - (az + t * abz))
         i = d.argmin(1)
-        rows = np.arange(len(q))
-        stations = self.cum[lo + i] + t[rows, i] * (self.cum[lo + i + 1] - self.cum[lo + i])
-        return d[rows, i], stations
+        rows = np.arange(len(i))
+        at = lo + i
+        return d[rows, i], self.cum[at] + t[rows, i] * length[at]
 
 
 # ---------------------------------------------------------------------------
@@ -661,6 +696,50 @@ def _lay(line: _Line, pos, heading, s, keys, anchor=None, trim: float = 0.0):
     return placed, pos, heading, s, sse, worst
 
 
+def _lay_each(line: _Line, pos, heading, s, options) -> list:
+    """``_lay`` for every one of ``options`` (``(keys, anchor kind, trim)``)
+    from the same joint, in their order.
+
+    The single pieces, which are all but an anchor's run, start at the same
+    station and so search the same stretch of the line: their sample points
+    go to the line in one call (``_Line._nearest_xz``), not one call each.
+    What is worked out per piece is ``_lay``'s own arithmetic on the same
+    values in the same order; a run of several pieces, and a bridge span
+    (which aims before it is laid), go through ``_lay`` itself."""
+    import numpy as np
+
+    out: list = [None] * len(options)
+    single = []
+    xs, zs = [], []
+    for n, (keys, kind, trim) in enumerate(options):
+        if len(keys) != 1 or kind == "bridge":
+            out[n] = _lay(line, pos, heading, s, keys, kind, trim)
+            continue
+        h1 = heading + trim
+        end, h2, origin, yaw = step(pos, h1, RAIL_PIECES[keys[0]])
+        for x, z in arc_points(pos, h1, end, h2):
+            xs.append(x)
+            zs.append(z)
+        single.append((n, keys[0], kind, trim, h1, end, h2, origin, yaw))
+    if not single:
+        return out
+    d, st = line._nearest_xz(np.array(xs, dtype=np.float64), np.array(zs, dtype=np.float64), s)
+    dd = d * d
+    d, st = d.tolist(), st.tolist()
+    k = _SAMPLES_PER_PIECE
+    for j, (n, key, kind, trim, h1, end, h2, origin, yaw) in enumerate(single):
+        squares = float(dd[j * k:(j + 1) * k].sum())
+        # The largest of the piece's distances (NaN if any is, as ndarray.max).
+        e = max(d[j * k:(j + 1) * k]) if squares == squares else math.nan
+        s1 = st[(j + 1) * k - 1]
+        sse = 0.0
+        sse += trim * trim * _TRIM_COST
+        sse += squares
+        out[n] = ([Placed(key, origin, yaw, h1, pos, end, s, s1, e, kind, round(trim, 2))],
+                  end, h2, s1, sse, max(0.0, e))
+    return out
+
+
 def _chain_segment(line: _Line, s_from: float, s_to: float, anchors: list[_Anchor], hard_end: bool = False):
     """Chain from station ``s_from`` towards ``s_to``. Returns ``(placed,
     s_reached, missed anchor or None)``. ``hard_end``: ``s_to`` is a tunnel
@@ -692,8 +771,8 @@ def _chain_segment(line: _Line, s_from: float, s_to: float, anchors: list[_Ancho
                     for key in RAIL_CHAIN_KEYS:
                         if not key.startswith("curve_"):
                             options.append(((key,), None, trim))
-            for keys, kind, trim in options:
-                run, p2, h2, s2, sse, worst = _lay(line, pos, heading, s, keys, kind, trim)
+            for (keys, kind, trim), laid in zip(options, _lay_each(line, pos, heading, s, options)):
+                run, p2, h2, s2, sse, worst = laid
                 if s2 <= s + 1.0:
                     continue
                 # Nothing runs on past the end of the line: a piece that

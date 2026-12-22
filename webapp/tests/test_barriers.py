@@ -545,7 +545,10 @@ class TestTheCutAreasAreAskedPrepared:
             pts = [(x, z)]
             for _ in range(int(rng.integers(1, 5))):
                 pts.append((pts[-1][0] + rng.uniform(-40, 60), pts[-1][1] + rng.uniform(-40, 60)))
-            ways.append(_feature(transformer, pts, osm_id=k + 1))
+            # A guard rail now and then: its own cut area is joined (and
+            # prepared) only when one asks.
+            ways.append(_feature(transformer, pts, kind="guard_rail" if k % 9 == 5 else "fence",
+                                 osm_id=k + 1))
             if k % 4 == 0:
                 gates.append(_gate(transformer, (pts[0][0] + pts[1][0]) / 2,
                                    (pts[0][1] + pts[1][1]) / 2, osm_id=500 + k))

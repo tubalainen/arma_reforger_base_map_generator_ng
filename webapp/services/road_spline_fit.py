@@ -71,6 +71,44 @@ class FittedSpline:
     fixed: list[bool] = field(default_factory=list)
 
 
+class _Kept(dict):
+    """What this module's kernels gave for one road, by their exact inputs.
+
+    Fitting one tight bend tries up to ten changes to the road, and each trial tunes the whole
+    road again: most of what a trial works out, it worked out for the trial before it, from the
+    same numbers (measured on a 5 km map: 60 % of the ``_ctrl_metrics`` calls, half of the
+    ``_min_radii`` and ``_tangents`` calls, 80 % of the ``_directions`` calls; 105 s of a 16 km
+    export were spent in them). A kernel asked again with the same bytes in the same shapes is
+    answered from here: the same call would have given the same floats. Nothing is looked up by
+    value, only by the bytes of every input."""
+
+    # The keys are the inputs themselves: a road of a thousand points is 72 kB a key.
+    MAX_BYTES = 32 * 1024 * 1024
+
+    def __init__(self):
+        super().__init__()
+        self.held = 0
+
+    def ask(self, fn, *args):
+        key = (fn.__name__, *[(a.shape, a.tobytes()) if isinstance(a, np.ndarray) else a for a in args])
+        hit = self.get(key)
+        if hit is None:
+            hit = fn(*args)
+            size = sum(len(part[1]) for part in key[1:] if isinstance(part, tuple))
+            if self.held + size > self.MAX_BYTES:
+                self.clear()
+                self.held = 0
+            self.held += size
+            self[key] = hit
+        # The callers write into what they are given (``_tune`` updates tangents and radii in
+        # place): each gets its own copy.
+        return tuple(a.copy() for a in hit) if isinstance(hit, tuple) else hit.copy()
+
+
+def _ask(kept, fn, *args):
+    return fn(*args) if kept is None else kept.ask(fn, *args)
+
+
 def _min_radii(P: np.ndarray, Tout: np.ndarray, Tin: np.ndarray) -> np.ndarray:
     """Tightest plan-view radius of each Hermite segment i (P[i] -> P[i+1], tangents Tout[i] at
     the start and Tin[i+1] at the end). A cusp (zero speed) counts as radius 0."""
@@ -171,24 +209,25 @@ def _ctrl_metrics(ctrl: np.ndarray, free_start: bool, free_end: bool) -> tuple[n
     return r, dev
 
 
-def _tune(P: np.ndarray, k: np.ndarray, lim: float, tol: float | None = None) -> np.ndarray:
+def _tune(P: np.ndarray, k: np.ndarray, lim: float, tol: float | None = None,
+          kept: _Kept | None = None) -> np.ndarray:
     """Per point, the tangent factors (in and out, each its own) that best open up its two
     segments' tightest radius and, once they are wide enough, keep their curve closest to the
     road's line (the bed under it is levelled along that line). With ``tol``, also the points of
     segments whose curve strays further than that from their chord (a long segment leaving a
-    corner along the corner's bisector swings wide)."""
+    corner along the corner's bisector swings wide). ``kept``: the road's ``_Kept``."""
     n = len(P)
     if n < 2:
         return k
-    d = _directions(P)
+    d = _ask(kept, _directions, P)
     L = np.linalg.norm(P[1:] - P[:-1], axis=1)
     lin = np.concatenate([[L[0]], L])
     lout = np.concatenate([L, [L[-1]]])
     grid = np.asarray(_K_GRID)
     for _ in range(2):
-        Tin, Tout = _tangents(P, k)
-        r = _min_radii(P, Tout, Tin)
-        dev = _segment_deviation(P, Tout, Tin)
+        Tin, Tout = _ask(kept, _tangents, P, k)
+        r = _ask(kept, _min_radii, P, Tout, Tin)
+        dev = _ask(kept, _segment_deviation, P, Tout, Tin)
         tight = set()
         for s in np.nonzero(r < lim)[0]:
             tight.update((int(s), int(s) + 1))
@@ -218,9 +257,9 @@ def _tune(P: np.ndarray, k: np.ndarray, lim: float, tol: float | None = None) ->
                     ctrl[:, 1], ctrl[:, 3] = Tout[s], tang
                 else:
                     ctrl[:, 1], ctrl[:, 3] = tang, Tin[s + 1]
-                rs, ds = _ctrl_metrics(ctrl, s == 0, s == n - 2)
-                m = np.minimum(np.minimum(rs, other_r), lim)
-                dv = np.maximum(ds, other_dev)
+                rs, ds = _ask(kept, _ctrl_metrics, ctrl, s == 0, s == n - 2)
+                m = np.minimum(np.minimum(rs, other_r), lim).tolist()
+                dv = np.maximum(ds, other_dev).tolist()
                 # Wide enough first; then closest to the line.
                 best = max(range(len(mags)), key=lambda g: (m[g], -dv[g]))
                 k[i, side] = mags[best] / own if own > 1e-9 else 1.0
@@ -324,25 +363,28 @@ def fit_road_spline(points, width_m: float, fixed=None, tolerance_m: float | Non
     if tolerance_m is None:
         tolerance_m = min(max(DROP_TOLERANCE_M, DROP_TOLERANCE_PER_WIDTH * float(width_m)), DROP_TOLERANCE_MAX_M)
     tol = float(tolerance_m)
-    k = _tune(P, np.ones((len(P), 2)), lim)
+    kept = _Kept()
+    k = _tune(P, np.ones((len(P), 2)), lim, kept=kept)
     dropped = moved = 0
     for _ in range(4 * len(P)):
         if len(P) <= 2:
             break
-        Tin, Tout = _tangents(P, k)
-        r = _min_radii(P, Tout, Tin)
+        Tin, Tout = kept.ask(_tangents, P, k)
+        r = kept.ask(_min_radii, P, Tout, Tin)
         bad = np.nonzero(r < lim)[0]
         if not len(bad):
             break
         s = int(bad[np.argmin(r[bad])])
         best = None
         for cand, kind, fxc, srcc, at in _candidates(P, k, fx, src, s, tol):
-            kq = _tune(cand, kind, lim)
+            kq = _tune(cand, kind, lim, kept=kept)
             lo, hi = max(at - 3, 0), min(at + 3, len(cand) - 1)
-            Qin, Qout = _tangents(cand, kq)
-            rq = _min_radii(cand, Qout, Qin)
+            Qin, Qout = kept.ask(_tangents, cand, kq)
+            rq = kept.ask(_min_radii, cand, Qout, Qin)
             window = rq[lo:hi]
             score = float(window.min()) if len(window) else math.inf
+            if best is not None and not score > best[0] + 1e-9:
+                continue  # not taken whatever its curve: the two checks below are not needed
             curve = np.concatenate([_sample(cand, Qout, Qin, j) for j in range(lo, hi)])
             # Both ways: the curve near the road, and the road's own points (the ones this
             # stretch replaces) near the curve, or dropping a hairpin's tip would pass.
@@ -357,9 +399,9 @@ def fit_road_spline(points, width_m: float, fixed=None, tolerance_m: float | Non
         _, P, k, fx, src, was_drop = best
         dropped += was_drop
         moved += not was_drop
-    k = _tune(P, k, lim, tol)
-    Tin, Tout = _tangents(P, k)
-    r = _min_radii(P, Tout, Tin)
+    k = _tune(P, k, lim, tol, kept)
+    Tin, Tout = kept.ask(_tangents, P, k)
+    r = kept.ask(_min_radii, P, Tout, Tin)
     bad = [int(i) for i in np.nonzero(r < CHECK_RADIUS_PER_WIDTH * float(width_m))[0]]
     return FittedSpline(
         points=[tuple(map(float, p)) for p in P],
