@@ -324,3 +324,23 @@ class TestGreyDilationAt:
                              np.array([1]), np.array([1]))
         with pytest.raises(ValueError):
             grey_dilation_at(self._source(src), src.shape, _cone(2), np.array([1, 2]), np.array([1]))
+
+
+class TestTrueCells:
+    """``true_cells`` is ``np.nonzero`` of a boolean raster: the same rows
+    and columns, in the same order, of the same type."""
+
+    @pytest.mark.parametrize("share", [0.0, 0.0005, 0.05, 0.6, 1.0])
+    def test_the_same_cells_as_nonzero(self, share):
+        from services.utils.tiles import true_cells
+
+        rng = np.random.default_rng(int(share * 10000))
+        mask = rng.random((157, 263)) < share
+        assert mask.any() == (share > 0.0)
+        for view in (mask, mask[20:90], mask[:, 10:200], mask[::2, ::3], np.asfortranarray(mask)):
+            rr, cc = true_cells(view)
+            want_r, want_c = np.nonzero(view)
+            assert rr.dtype == want_r.dtype and cc.dtype == want_c.dtype
+            np.testing.assert_array_equal(rr, want_r)
+            np.testing.assert_array_equal(cc, want_c)
+            assert rr.flags.writeable and cc.flags.writeable

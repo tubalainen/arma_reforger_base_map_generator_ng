@@ -289,3 +289,14 @@ def grey_dilation_at(source, shape: tuple[int, int], structure: np.ndarray,
             out = np.empty(rows.size, dtype=window.dtype)
         out[group] = window[r - r0, c - c0]
     return out
+
+
+def true_cells(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """``np.nonzero(mask)`` of a two-dimensional boolean raster: the rows and
+    columns of its True cells, row by row, as ``np.nonzero`` gives them.
+    NumPy walks a two-dimensional array an index pair at a time; along the
+    flat array it skips the empty stretches (a map with a few roads on it is
+    nearly all empty), and the pair is the flat index divided by the width."""
+    mask = np.ascontiguousarray(mask)
+    at = np.flatnonzero(mask)
+    return np.divmod(at, mask.shape[1]) if at.size else (at, at.copy())

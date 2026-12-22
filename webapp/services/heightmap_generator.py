@@ -3131,6 +3131,8 @@ def _built_roads_reach(road_features, shape, bbox, cell_size_m: float, reach_m: 
 
     from scipy.spatial import cKDTree
 
+    from services.utils.tiles import true_cells
+
     mask = np.zeros(shape, dtype=bool)
     # Half precision: within a few cm out to 8 m, at 2 bytes a vertex.
     gap = np.full(shape, np.inf, dtype=np.float16) if reach_m > 0.0 else None
@@ -3144,7 +3146,7 @@ def _built_roads_reach(road_features, shape, bbox, cell_size_m: float, reach_m: 
         # vertices near the way; each is kept by its true distance.
         bound = radius + max(reach_m, 0.0)
         near = _within_of(line, bound + 2.0 * cell_size_m, cell_size_m)
-        rr, cc = np.nonzero(near)
+        rr, cc = true_cells(near)
         del near, line
         points = stations(members)
         if not rr.size or not len(points):

@@ -118,7 +118,7 @@ from config.railways import (
 from services.road_topology import road_rank
 from services.utils.rasterize import _clip_polyline
 from services.utils.terrain_surface import sample_surface_local
-from services.utils.tiles import map_tiles
+from services.utils.tiles import map_tiles, true_cells
 
 logger = logging.getLogger(__name__)
 
@@ -338,14 +338,9 @@ class _BandDrawing:
 
 
 def _cells(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """``np.nonzero(mask)`` of a boolean raster: the rows and columns of its
-    True cells, row by row. NumPy walks a two-dimensional array an index
-    pair at a time; along the flat array it skips the empty stretches (a
-    band with a few roads in it is nearly all empty), and the pair is the
-    flat index divided by the width."""
-    mask = np.ascontiguousarray(mask)
-    at = np.flatnonzero(mask)
-    return np.divmod(at, mask.shape[1]) if at.size else (at, at.copy())
+    """``np.nonzero(mask)`` of a boolean raster, found along the flat array
+    (``services.utils.tiles.true_cells``)."""
+    return true_cells(mask)
 
 
 def _band_rows(cols: int) -> int:
