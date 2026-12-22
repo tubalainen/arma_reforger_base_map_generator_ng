@@ -650,3 +650,98 @@ def test_the_preview_in_strips_is_the_whole_maps(budget, monkeypatch):
     assert (rows < shape[0]) == (budget < 12 * 1024 * 1024), "more strips than one"
     got = smg.surface_preview(masks, water)
     _same_bits(got, want, "preview")
+
+
+# --- step 3, the statements between the distance transforms ------------------
+
+def _step3_scene(seed, shape=(130, 301), elevation_dtype=np.float32):
+    rng = np.random.default_rng(seed + 300)
+    r = {}
+    ramp = np.linspace(350.0, 1100.0, shape[1])[np.newaxis, :] + rng.random(shape) * 40.0
+    r["elevation"] = ramp.astype(elevation_dtype)
+    r["slope"] = (rng.random(shape) * 70.0).astype(np.float32)
+    for i, name in enumerate(("heath", "fell", "meadow", "wetland")):
+        there = _blocky(rng, shape, 0.4, 19 + 4 * i, (i, 2 * i))
+        r[name] = np.where(there, np.clip(rng.random(shape) * 1.5, 0, 1), 0.0).astype(np.float32)
+    r["carved_banks"] = _blocky(rng, shape, 0.2, 11, (3, 7))
+    r["forest"] = np.clip(rng.random(shape) * 1.4, 0, 1).astype(np.float32)
+    r["pine"] = np.clip(rng.random(shape) * 1.4 - 0.2, 0, 1).astype(np.float32)
+    r["verge_keep"] = rng.choice(np.array([0.0, 0.5, 1.0], dtype=np.float32), shape, p=[0.1, 0.1, 0.8])
+    return r
+
+
+def _whole_map_step3(r, treeline):
+    """The statements of step 3 as ``_generate_surface_masks`` had them
+    before they ran in tiles, up to the blur of the rock."""
+    elevation, slope, carved_banks, verge_keep = r["elevation"], r["slope"], r["carved_banks"], r["verge_keep"]
+    heath_float, fell_float, meadow_float, wetland_float = r["heath"], r["fell"], r["meadow"], r["wetland"]
+
+    treeline_mask = np.clip((elevation - treeline) / 200.0, 0.0, 1.0)
+    for cover in (heath_float, fell_float, meadow_float):
+        cover *= 1.0 - wetland_float
+    cover_claim = np.maximum.reduce([heath_float, fell_float, meadow_float, wetland_float])
+
+    rock = smg.slope_ramp_mask(slope, start_deg=25.0, full_deg=40.0)
+    rock[carved_banks] = 0.0
+    rock = np.maximum(rock, treeline_mask * (1.0 - cover_claim))
+
+    forest = r["forest"]
+    forest *= (1.0 - treeline_mask)
+    forest *= verge_keep
+    pine = r["pine"]
+    pine *= (1.0 - treeline_mask)
+    pine *= verge_keep
+    return dict(
+        treeline=treeline_mask, heath=heath_float, fell=fell_float, meadow=meadow_float,
+        rock=rock, forest=forest, pine=pine, cover_claim=cover_claim,
+    )
+
+
+@pytest.mark.parametrize("budget", BUDGETS)
+@pytest.mark.parametrize("seed", range(2))
+@pytest.mark.parametrize("elevation_dtype", [np.float32, np.float64])
+def test_step_3_in_tiles_is_the_whole_maps(seed, budget, elevation_dtype, monkeypatch):
+    scene = _step3_scene(seed, elevation_dtype=elevation_dtype)
+    treeline = 700
+    before = _copy(scene)
+    want = _whole_map_step3(_copy(scene), treeline)
+
+    # Populated control: ground below, on and above the treeline's ramp; land
+    # cover that gave way to a bog; rock from the slope, from the treeline,
+    # and none on a carved bank below it; a forest thinned by both rules.
+    t = want["treeline"]
+    assert (t == 0).any() and (t == 1).any() and ((t > 0) & (t < 1)).any()
+    assert t.dtype == elevation_dtype
+    for name in ("heath", "fell", "meadow"):
+        assert ((want[name] < before[name]) & (want[name] > 0)).any()
+    ramp = smg.slope_ramp_mask(before["slope"], start_deg=25.0, full_deg=40.0)
+    assert (want["rock"] > ramp).any() and ((want["rock"] == ramp) & (ramp > 0)).any()
+    assert ((want["rock"] == 0) & before["carved_banks"] & (ramp > 0)).any()
+    assert ((want["cover_claim"] > 0) & (t > 0)).any()
+    assert ((before["verge_keep"] == 0.5) & (t > 0) & (t < 1) & (want["forest"] > 0)).any()
+
+    monkeypatch.setattr(tiles, "STRIP_TEMP_BYTES", budget)
+    r = _copy(scene)
+    treeline_mask = smg.in_tiles(
+        {name: r[name] for name in ("elevation", "heath", "fell", "meadow", "wetland")},
+        [smg._above_the_treeline, smg._covers_yield_to_the_wetland],
+        new=("treeline",),
+        flags={"treeline_m": treeline},
+    )[0]["treeline"]
+    rock = smg.in_tiles(
+        {**{name: r[name] for name in ("slope", "carved_banks", "heath", "fell", "meadow", "wetland")},
+         "treeline": treeline_mask},
+        [smg._rock_before_the_blur],
+        new=("rock",),
+    )[0]["rock"]
+    for name in ("forest", "pine"):
+        smg.in_tiles(
+            {"floor": r[name], "treeline": treeline_mask, "verge_keep": r["verge_keep"]},
+            [smg._floor_below_the_treeline],
+        )
+    _same_bits(treeline_mask, want["treeline"], "treeline")
+    _same_bits(rock, want["rock"], "rock")
+    for name in ("heath", "fell", "meadow", "forest", "pine"):
+        _same_bits(r[name], want[name], name)
+    for name in ("elevation", "slope", "wetland", "carved_banks", "verge_keep"):
+        _same_bits(r[name], before[name], name)

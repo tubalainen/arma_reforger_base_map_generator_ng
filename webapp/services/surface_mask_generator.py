@@ -1581,6 +1581,44 @@ def carved_water_banks(
 
 
 # ---------------------------------------------------------------------------
+# Step 3 of generate_surface_masks: its pixel-by-pixel rules, a tile at a time
+# ---------------------------------------------------------------------------
+#
+# The distance transforms and the blur of step 3 work on the whole map; the
+# statements between them are run through ``in_tiles``.
+
+def _above_the_treeline(tile: _Tile) -> None:
+    # Bare ground from the treeline (``treeline_m``) up, all of it 200 m above.
+    tile.treeline = np.clip((tile.elevation - tile.treeline_m) / 200.0, 0.0, 1.0)
+
+
+def _covers_yield_to_the_wetland(tile: _Tile) -> None:
+    # A bog mapped inside a heath, a fell or a meadow is the more specific
+    # polygon (on a Danish heath map wetland came out 39% against heath 58%).
+    for cover in (tile.heath, tile.fell, tile.meadow):
+        cover *= 1.0 - tile.wetland
+
+
+def _rock_before_the_blur(tile: _Tile) -> None:
+    # Steep slopes are rock, but not the banks the water levelling and the
+    # road bed carved (#411, #434, #605): taken out before the blur, so a
+    # carved wall does not bleed rock onto the land beside it either. Above
+    # the treeline the ground is rock where no land cover polygon says what
+    # it is (#391).
+    cover_claim = np.maximum.reduce([tile.heath, tile.fell, tile.meadow, tile.wetland])
+    rock = slope_ramp_mask(tile.slope, start_deg=25.0, full_deg=40.0)
+    rock[tile.carved_banks] = 0.0
+    tile.rock = np.maximum(rock, tile.treeline * (1.0 - cover_claim))
+
+
+def _floor_below_the_treeline(tile: _Tile) -> None:
+    # A forest floor thins out over the treeline's 200 m, and beside the
+    # roads it keeps ``road_verge_keep``'s share (#453).
+    tile.floor *= (1.0 - tile.treeline)
+    tile.floor *= tile.verge_keep
+
+
+# ---------------------------------------------------------------------------
 # Step 4 of generate_surface_masks: who gets the ground, a tile at a time
 # ---------------------------------------------------------------------------
 #
@@ -2804,9 +2842,6 @@ def _generate_surface_masks(
 
     logger.info("Computing soft-edge masks (parallel)...")
 
-    # Precompute treeline mask (needed by rock and forest)
-    treeline_mask = spill(np.clip((elevation - treeline) / 200.0, 0.0, 1.0))
-
     # #391: land cover painted from its polygons. Computed before the rock
     # below: where a polygon says what is above the treeline (a fell, a
     # heath), the treeline rule does not turn it to rock. Steep slopes are
@@ -2821,11 +2856,18 @@ def _generate_surface_masks(
         ))
     meadow_float = spill(soft_edge_mask(meadow_binary, transition_px=cover_transition_px))
     wetland_float = spill(soft_edge_mask(wetland_binary, transition_px=cover_transition_px))
-    # A bog mapped inside a heath, a fell or a meadow is the more specific
-    # polygon (on a Danish heath map wetland came out 39% against heath 58%).
-    for cover in (heath_float, fell_float, meadow_float):
-        cover *= 1.0 - wetland_float
-    cover_claim = spill(np.maximum.reduce([heath_float, fell_float, meadow_float, wetland_float]))
+    # One pass over the map: the treeline's share (needed by rock and
+    # forest), and the land cover gives way to a bog mapped inside it.
+    treeline_mask = in_tiles(
+        {
+            "elevation": elevation, "heath": heath_float, "fell": fell_float,
+            "meadow": meadow_float, "wetland": wetland_float,
+        },
+        [_above_the_treeline, _covers_yield_to_the_wetland],
+        new=("treeline",),
+        flags={"treeline_m": treeline},
+        spill=spill,
+    )[0]["treeline"]
     # Mapped bare rock, scree or a quarry. A shore that is mapped as rock is a
     # rocky shore: the sand and water-edge rings yield to it (on Lofoten the
     # sea ring painted the skerries 41% sand).
@@ -2855,9 +2897,15 @@ def _generate_surface_masks(
         carved_banks = carved_banks | ndimage.binary_dilation(dam_faces, iterations=1)
 
     def _compute_rock():
-        rock = slope_ramp_mask(slope, start_deg=25.0, full_deg=40.0)
-        rock[carved_banks] = 0.0
-        rock = np.maximum(rock, treeline_mask * (1.0 - cover_claim))
+        rock = in_tiles(
+            {
+                "slope": slope, "carved_banks": carved_banks, "treeline": treeline_mask,
+                "heath": heath_float, "fell": fell_float, "meadow": meadow_float,
+                "wetland": wetland_float,
+            },
+            [_rock_before_the_blur],
+            new=("rock",),
+        )[0]["rock"]
         rock = ndimage.gaussian_filter(rock, sigma=sigma)
         # Bare rock, scree and quarries (#391), at full weight.
         return np.maximum(rock, rock_cover_float)
@@ -2865,15 +2913,19 @@ def _generate_surface_masks(
     def _compute_forest_floor():
         """Deciduous forest floor."""
         forest = soft_edge_mask(deciduous_binary, transition_px=forest_transition_px)
-        forest *= (1.0 - treeline_mask)
-        forest *= verge_keep
+        in_tiles(
+            {"floor": forest, "treeline": treeline_mask, "verge_keep": verge_keep},
+            [_floor_below_the_treeline],
+        )
         return forest
 
     def _compute_pine_floor():
         """Coniferous (needleleaved) forest floor."""
         pine = soft_edge_mask(coniferous_binary, transition_px=forest_transition_px)
-        pine *= (1.0 - treeline_mask)
-        pine *= verge_keep
+        in_tiles(
+            {"floor": pine, "treeline": treeline_mask, "verge_keep": verge_keep},
+            [_floor_below_the_treeline],
+        )
         return pine
 
     def _compute_asphalt():
@@ -3194,8 +3246,8 @@ def _generate_surface_masks(
         yard_asphalt_float, yard_dirt_float, bed_float, site_gravel_float,
         site_sand_float, river_bank_float, river_paint, asphalt_cover, median_cover,
         gravel_cover, dirt_cover, treeline_mask, slope,
-        cover_claim, rock_cover_float, not_rock_cover, sea_distance, verge_keep,
-        elevation, cover,
+        rock_cover_float, not_rock_cover, sea_distance, verge_keep,
+        elevation,
     )
 
     # =========================================================================
