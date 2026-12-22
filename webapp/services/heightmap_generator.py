@@ -2340,12 +2340,16 @@ def _lay_road_bed(
     ``(bedded, stats)`` as ``build_road_bed`` does. ``open_mask``: the water
     the bed is laid over all the same (the stream crossings, #336).
     ``field_ditches``: the lines of the ditches between fields (#488)."""
-    from services.road_bed import build_road_bed
+    from services.road_bed import BedRelay, build_road_bed
 
+    # Only ``building_masks`` differs between the lays below: what a lay
+    # works out without reading the buildings is handed on (BedRelay).
+    relay = BedRelay()
     bedded, stats = build_road_bed(
         elevation, roads, transformer, cell_size_m,
         protect_mask=water_mask_union, no_ditch_mask=no_ditch,
         open_mask=open_mask, bridges=bridges, field_ditches=field_ditches, fords=fords,
+        relay=relay,
     )
     # A building keeps the ground it stands on (#309's promise). Most have
     # foundation to spare and are left to the bed; the ones it would
@@ -2383,7 +2387,7 @@ def _lay_road_bed(
                 elevation, roads, transformer, cell_size_m,
                 protect_mask=water_mask_union, building_masks=masks,
                 no_ditch_mask=no_ditch, open_mask=open_mask, bridges=bridges,
-                field_ditches=field_ditches, fords=fords,
+                field_ditches=field_ditches, fords=fords, relay=relay,
             )
             kept_buildings = len(theirs)
             if stats is None:
