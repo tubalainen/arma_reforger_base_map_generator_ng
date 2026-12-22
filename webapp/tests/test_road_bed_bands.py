@@ -46,34 +46,89 @@ class TestBandDrawing:
         assert whole.any()
         drawing = rb._BandDrawing(shape[1], lines, width)
         step = int(rng.choice([37, 64, 128, 1000]))
-        seen_none = 0
+        narrower = 0
         for top in range(0, shape[0], step):
             bottom = min(top + step, shape[0])
-            band = drawing.rows(top, bottom)
+            band = drawing.window(top, bottom)
             if band is None:
-                seen_none += 1
                 assert not whole[top:bottom].any()
-            else:
-                assert band.dtype == bool and band.shape == (bottom - top, shape[1])
-                np.testing.assert_array_equal(band, whole[top:bottom])
+                continue
+            cells, left = band
+            assert cells.dtype == bool and cells.shape[0] == bottom - top
+            assert 0 <= left and left + cells.shape[1] <= shape[1]
+            narrower += cells.shape[1] < shape[1]
+            # The window's cells where they are, and nothing outside it.
+            full = np.zeros((bottom - top, shape[1]), dtype=bool)
+            full[:, left:left + cells.shape[1]] = cells
+            np.testing.assert_array_equal(full, whole[top:bottom])
+        if step < 200 and len(lines) <= 2:
+            assert narrower, "a band of a few lines is cut to their columns"
 
     def test_rows_far_from_every_line_cost_no_image(self):
         lines = [({"id": 0}, [[(10.0, 20.0), (300.0, 30.0)]])]
         drawing = rb._BandDrawing(400, lines, 7)
-        assert drawing.rows(0, 64) is not None
-        assert drawing.rows(64, 128) is None
-        assert drawing.rows(500, 564) is None
+        assert drawing.window(0, 64) is not None
+        assert drawing.window(64, 128) is None
+        assert drawing.window(500, 564) is None
 
     def test_a_line_just_above_a_band_still_reaches_into_it(self):
         """A 9-cell-wide line on row 63 colours rows 64-67 too."""
         lines = [({"id": 0}, [[(10.0, 63.0), (300.0, 63.0)]])]
         whole = rb._draw((200, 400), lines, lambda f: 9)
-        band = rb._BandDrawing(400, lines, 9).rows(64, 128)
-        assert band is not None and band.any()
-        np.testing.assert_array_equal(band, whole[64:128])
+        cells, left = rb._BandDrawing(400, lines, 9).window(64, 128)
+        assert cells.any() and left == 0 and cells.shape[1] < 400
+        np.testing.assert_array_equal(cells, whole[64:128, :cells.shape[1]])
+        assert not whole[64:128, cells.shape[1]:].any()
+
+    def test_only_the_columns_the_lines_reach(self):
+        """Two short roads far apart in a wide band: the window spans them
+        and holds the whole image's cells there."""
+        lines = [
+            ({"id": 0}, [[(3000.0, 10.0), (3040.0, 50.0)]]),
+            ({"id": 1}, [[(3300.5, 5.2), (3310.7, 60.9), (3290.1, 90.0)]]),
+        ]
+        whole = rb._draw((128, 8193), lines, lambda f: 15)
+        assert whole.any()
+        cells, left = rb._BandDrawing(8193, lines, 15).window(0, 128)
+        assert 2900 < left < 3000 and cells.shape[1] < 500
+        np.testing.assert_array_equal(cells, whole[:, left:left + cells.shape[1]])
+        assert not whole[:, :left].any() and not whole[:, left + cells.shape[1]:].any()
+
+    def test_a_line_off_the_raster_s_side_reaches_no_column(self):
+        lines = [({"id": 0}, [[(-500.0, 10.0), (-300.0, 40.0)]])]
+        assert not rb._draw((64, 200), lines, lambda f: 9).any()
+        assert rb._BandDrawing(200, lines, 9).window(0, 64) is None
 
     def test_no_lines_no_cells(self):
-        assert rb._BandDrawing(100, [], 5).rows(0, 50) is None
+        assert rb._BandDrawing(100, [], 5).window(0, 50) is None
+
+
+class TestCells:
+    """``_cells`` is ``np.nonzero`` of a boolean raster: the same rows and
+    columns, in the same order, of the same type."""
+
+    @pytest.mark.parametrize("share", [0.0, 0.001, 0.05, 0.6, 1.0])
+    def test_the_same_cells_as_nonzero(self, share):
+        rng = np.random.default_rng(int(share * 1000))
+        mask = rng.random((157, 263)) < share
+        assert mask.any() == (share > 0.0)
+        rr, cc = rb._cells(mask)
+        want_r, want_c = np.nonzero(mask)
+        assert rr.dtype == want_r.dtype and cc.dtype == want_c.dtype
+        np.testing.assert_array_equal(rr, want_r)
+        np.testing.assert_array_equal(cc, want_c)
+
+    def test_a_band_cut_from_a_raster(self):
+        rng = np.random.default_rng(5)
+        mask = rng.random((90, 70)) < 0.1
+        for view in (mask[20:50], mask[:, 10:40], mask[::2]):
+            rr, cc = rb._cells(view)
+            want_r, want_c = np.nonzero(view)
+            assert len(want_r) > 10
+            np.testing.assert_array_equal(rr, want_r)
+            np.testing.assert_array_equal(cc, want_c)
+        rr += 5                                    # the callers move the rows in place
+        assert rr.flags.writeable
 
 
 class TestBandRows:
@@ -129,8 +184,8 @@ class TestTheBedDoesNotDependOnTheBands:
                 self.image = rb._draw((N, cols), lines, lambda f: width)
                 drawn.append(int(self.image.sum()))
 
-            def rows(self, top, bottom):
-                return self.image[top:bottom].copy()
+            def window(self, top, bottom):
+                return self.image[top:bottom].copy(), 0
 
         monkeypatch.setattr(rb, "_BandDrawing", Whole)
         whole, whole_stats = self._lay(transformer, roads, masks)

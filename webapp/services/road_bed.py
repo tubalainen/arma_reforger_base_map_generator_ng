@@ -288,6 +288,15 @@ class _BandDrawing:
     number before it draws, so cutting it the same way first and then moving
     it up by the band's top row (a whole number) draws the same cells
     (tests/test_road_bed_bands.py compares the two).
+
+    Only the columns the band's lines can reach are handed out
+    (``window``): a class of a few roads crosses a band in a few places, and
+    every pass over the band after the drawing (the water's fade, the
+    search for the cells) is then over those columns only. The image itself
+    is still drawn full width, at the lines' own columns: ImageDraw fills a
+    wide line's edges in single precision from the column itself, so a line
+    moved sideways is not sure to colour the same cells, as one moved up or
+    down is.
     """
 
     def __init__(self, cols: int, lines, width: int):
@@ -299,22 +308,44 @@ class _BandDrawing:
             runs = list(runs)
             boxes = _disc_boxes(runs, self.width) if self.width > 2 else [None] * len(runs)
             for (pts, top, bottom), discs in zip(_whole_cells(runs), boxes):
-                self._runs.append((pts, discs, top - reach, bottom + reach))
+                xs = [x for x, _ in pts]
+                self._runs.append(
+                    (pts, discs, top - reach, bottom + reach, min(xs) - reach, max(xs) + reach)
+                )
 
-    def rows(self, top: int, bottom: int):
-        """The cells of rows ``top``..``bottom`` on a line: a boolean array
-        of those rows, or None when no line comes near them."""
+    def window(self, top: int, bottom: int):
+        """The cells of rows ``top``..``bottom`` on a line, as ``(cells,
+        left)``: a boolean array of those rows and of the columns from
+        ``left`` on that a line of the band can reach (every cell on a line
+        is in it). None when no line comes near the rows."""
         hit = [run for run in self._runs if run[3] >= top and run[2] < bottom]
         if not hit:
             return None
+        left = max(0, min(run[4] for run in hit))
+        right = min(self.cols, max(run[5] for run in hit) + 1)
+        if right <= left:
+            return None
         image = Image.new("L", (self.cols, bottom - top), 0)
         draw = ImageDraw.Draw(image)
-        for pts, discs, _, _ in hit:
+        for pts, discs, _, _, _, _ in hit:
             draw.line([(x, y - top) for x, y in pts], fill=255, width=self.width)
             if discs is not None:
                 for x0, y0, x1, y1 in discs:
                     draw.ellipse((x0, y0 - top, x1, y1 - top), fill=255)
-        return np.asarray(image) > 0
+        if left > 0 or right < self.cols:
+            image = image.crop((left, 0, right, bottom - top))
+        return np.asarray(image) > 0, left
+
+
+def _cells(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """``np.nonzero(mask)`` of a boolean raster: the rows and columns of its
+    True cells, row by row. NumPy walks a two-dimensional array an index
+    pair at a time; along the flat array it skips the empty stretches (a
+    band with a few roads in it is nearly all empty), and the pair is the
+    flat index divided by the width."""
+    mask = np.ascontiguousarray(mask)
+    at = np.flatnonzero(mask)
+    return np.divmod(at, mask.shape[1]) if at.size else (at, at.copy())
 
 
 def _band_rows(cols: int) -> int:
@@ -1487,7 +1518,7 @@ def _cut_ditches(work, pieces, lines_of, keep, apron, allowed, size, cell_size_m
 
     for top in range(0, rows, _BAND_ROWS):
         band = slice(top, min(top + _BAND_ROWS, rows))
-        rr, cc = np.nonzero(near[band])
+        rr, cc = _cells(near[band])
         if not rr.size:
             continue
         rr += top
@@ -1645,7 +1676,7 @@ def _cut_field_ditches(work, lines, keep, apron, allowed, size, cell_size_m, tou
     tree = cKDTree(np.column_stack([sx, sz]))
     for top in range(0, rows, _BAND_ROWS):
         band = slice(top, min(top + _BAND_ROWS, rows))
-        rr, cc = np.nonzero(near[band])
+        rr, cc = _cells(near[band])
         if not rr.size:
             continue
         rr += top
@@ -1768,7 +1799,7 @@ def _lay_rail_tier(
     tree = cKDTree(np.column_stack([sx, sz]))
     for top in range(0, rows, _BAND_ROWS):
         band = slice(top, min(top + _BAND_ROWS, rows))
-        rr, cc = np.nonzero(near[band])
+        rr, cc = _cells(near[band])
         if not rr.size:
             continue
         rr += top
@@ -2213,16 +2244,17 @@ def build_road_bed(
         cells_by_band = []
         for top in range(0, rows, band_rows):
             bottom = min(top + band_rows, rows)
-            near = drawing.rows(top, bottom)
-            if near is None:
+            drawn = drawing.window(top, bottom)
+            if drawn is None:
                 continue
+            near, left = drawn
             if lay is not None:
-                band = slice(top, bottom)
+                band = (slice(top, bottom), slice(left, left + near.shape[1]))
                 open_here = ((lay[band] > 0) | ford_strip[band]) if fording else (lay[band] > 0)
                 near &= (open_here | dry[band]) if along else open_here
-            rr, cc = np.nonzero(near)
+            rr, cc = _cells(near)
             if rr.size:
-                cells_by_band.append((rr + top, cc))
+                cells_by_band.append((rr + top, cc + left))
         del drawing
         if not cells_by_band:
             continue
