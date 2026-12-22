@@ -146,7 +146,11 @@ def plan_bales(fields, keep_out=None, stats: dict | None = None) -> list[BaleSpo
         if index is not None:
             from shapely import union_all
 
-            hits = [keep_out[i] for i in index.query(poly)]
+            # Only what reaches into the field: a long road's box covers
+            # many fields the road never touches, and joining its whole
+            # outline into every one of them was most of the layer on a
+            # large map (a quarter of the export at 16 km).
+            hits = [keep_out[i] for i in index.query(poly, predicate="intersects")]
             near = union_all(hits) if hits else None
         spots = plan_field(key, poly, near)
         if not spots:
