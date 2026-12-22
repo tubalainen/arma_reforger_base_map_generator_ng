@@ -98,10 +98,15 @@ async def get_local_status() -> dict:
             "message": str(e),
         }
 
+    # A merged sidecar's region is every extract path joined with "+", far too
+    # long for the banner: name it by its country codes instead.
+    label = ", ".join(countries) if merged else region
+
     status = {
         "state": "importing",
         "enabled": True,
         "region": region,
+        "label": label,
         "countries": countries,
         "extract_size_gb": local_extract_size_gb(),
         "merged": merged,
@@ -119,7 +124,7 @@ async def get_local_status() -> dict:
         if resp.status_code != 200:
             status["message"] = (
                 f"Sidecar answered HTTP {resp.status_code} — still importing "
-                f"the {region} extract, or the import failed."
+                f"the {label} extract, or the import failed."
             )
             return status
         error = _overpass_error(resp.text)
@@ -135,7 +140,7 @@ async def get_local_status() -> dict:
         # can run for hours — so this is informational, not an error.
         status["message"] = (
             f"Sidecar not answering yet ({type(e).__name__}) — importing the "
-            f"{region} extract. Public mirrors are being used meanwhile."
+            f"{label} extract. Public mirrors are being used meanwhile."
         )
         return status
 
@@ -183,7 +188,7 @@ async def get_local_status() -> dict:
 
     status["state"] = "ready"
     status["slots"] = LOCAL_SLOTS
-    status["message"] = f"Local Overpass ready ({region}, data {timestamp})."
+    status["message"] = f"Local Overpass ready ({label}, data {timestamp})."
     return status
 
 

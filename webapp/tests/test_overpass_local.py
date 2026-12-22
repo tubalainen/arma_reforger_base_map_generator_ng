@@ -159,8 +159,9 @@ class TestRegionResolution:
 
 
 class TestStatus:
-    def _status(self, monkeypatch, responder, marker=None, tmp_path=None):
-        monkeypatch.setenv("OVERPASS_LOCAL_COUNTRIES", "SE")
+    def _status(self, monkeypatch, responder, marker=None, tmp_path=None,
+                countries="SE"):
+        monkeypatch.setenv("OVERPASS_LOCAL_COUNTRIES", countries)
         if marker is not None:
             path = tmp_path / "region.txt"
             path.write_text(marker, encoding="utf-8")
@@ -240,6 +241,23 @@ class TestStatus:
             monkeypatch, (503, {}), marker=None, tmp_path=tmp_path
         )
         assert status["state"] == "importing"
+
+    def test_merged_sidecar_is_named_by_its_countries(self, monkeypatch, tmp_path):
+        # The joined extract paths are far too long for the banner.
+        status = self._status(
+            monkeypatch, (503, {}), marker=None, tmp_path=tmp_path,
+            countries="SE,DK,NO,FI",
+        )
+        assert status["label"] == "SE, DK, NO, FI"
+        assert "SE, DK, NO, FI" in status["message"]
+        assert "europe/" not in status["message"]
+        assert "+" in status["region"]
+
+    def test_single_country_label_is_its_region(self, monkeypatch, tmp_path):
+        status = self._status(
+            monkeypatch, (503, {}), marker=None, tmp_path=tmp_path
+        )
+        assert status["label"] == "europe/sweden"
 
     def test_probe_query_differs_on_every_call(self, monkeypatch, tmp_path):
         # Overpass rejects a query identical to one it thinks is still running
