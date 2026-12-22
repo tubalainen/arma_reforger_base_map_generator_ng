@@ -576,6 +576,10 @@ class MapGenerationJob:
             self._phase_name = value
             self._phase_start = now
         self._current_step = value
+        # #687: the step a restart would cut it off at (a no-op unless the
+        # job is running under run_generation).
+        from services import job_markers
+        job_markers.note_step(self.job_id, value, self.progress)
 
     def begin_wait(self, reason: str, text: str) -> None:
         """
@@ -3175,6 +3179,10 @@ async def run_generation(job: MapGenerationJob):
     from services.job_queue import get_job_queue
 
     timeout_s = JOB_TIMEOUT_MINUTES * 60
+    from services import job_markers
+
+    # #687: if the server process dies under this job, the next one can say so.
+    job_markers.start(job)
     try:
         # #731: wait for this job's turn first. The timeout starts once the
         # job runs, so a long queue does not use up a job's time.
@@ -3210,6 +3218,7 @@ async def run_generation(job: MapGenerationJob):
             job.status = "failed"
             job.current_step = "Error: generation was cancelled"
             job.errors.append("Generation was cancelled")
+        job_markers.end(job.job_id)
         # Every terminal state gets its output deleted after the retention
         # period, counted from the end of the job (#282). Failed jobs used to
         # keep their partial output for ever.

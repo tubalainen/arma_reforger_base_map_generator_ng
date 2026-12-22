@@ -813,15 +813,27 @@ function startPolling(jobId) {
                 `/status/${jobId}?since=${logsSinceCursor}`,
                 { signal: abort.signal },
             );
-            if (resp.status === 404) {
+            if (resp.status === 404 || resp.status === 410) {
                 clearTimeout(slowTimer);
                 clearTimeout(abortTimer);
                 if (generation !== pollGeneration) return;
                 stopPolling();
-                addConsoleLog('✗ The server no longer knows this job (was it restarted?)', 'error');
+                // 410: the server restarted under this job and says where it
+                // was cut off (#687). 404: it knows nothing about the job.
+                let detail = '';
+                if (resp.status === 410) {
+                    try { detail = (await resp.json()).detail || ''; } catch (_e) { /* plain 410 */ }
+                }
+                if (!detail) {
+                    detail = 'The server no longer knows this job: it was most likely '
+                        + 'restarted while generating, which usually means it ran out of '
+                        + 'memory on a large map. Try a smaller area, or give the server '
+                        + 'more memory.';
+                }
+                addConsoleLog(`✗ ${detail}`, 'error');
                 document.getElementById('btn-generate').disabled = false;
                 document.getElementById('progress-step').textContent =
-                    'Job lost — the server no longer has it. Please generate again.';
+                    'Job lost — the server restarted. Please generate again.';
                 setStopButton('Close', false, true);
                 return;
             }
