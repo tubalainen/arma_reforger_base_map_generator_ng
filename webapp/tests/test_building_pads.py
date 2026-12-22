@@ -713,7 +713,7 @@ def test_the_pad_lies_under_the_box_the_layer_text_describes(monkeypatch, scandi
 
     paths = sorted(p for p in BUILDING_PREFAB_GUIDS
                    if (BUILDING_PREFAB_ADDON.get(p) == "scandi_objects") is scandi)
-    assert len(paths) == (25 if scandi else 82)
+    assert len(paths) == (30 if scandi else 82)
     for path in paths:
         # Shallow enough that even the 3.6 m shed shows daylight here.
         monkeypatch.setitem(BUILDING_PREFAB_FOUNDATION_M, path, 0.02)

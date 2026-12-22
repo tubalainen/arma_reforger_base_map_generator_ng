@@ -2443,6 +2443,43 @@ async def step_fetch_satellite_imagery(
         }
 
 
+async def step_street_objects(osm_data: dict, bbox: dict, object_packs, job=None) -> Optional[dict]:
+    """#766: with Arma Scandinavian Objects, the petrol stations, recycling
+    stations, post boxes and other small objects of the area join the
+    landmarks, and a petrol station's shop is marked before the buildings
+    are extracted. Without the pack nothing is asked for; a failure costs
+    only them. Returns the counts, or None."""
+    from config.object_packs import SCANDI_OBJECTS
+
+    keys = tuple(pack.key for pack in object_packs or ())
+    if SCANDI_OBJECTS.key not in keys:
+        return None
+    try:
+        from services.fuel_stations import resolve_fuel_stations
+        from services.osm_service import fetch_street_objects
+
+        points = await fetch_street_objects(bbox, job)
+        if not points:
+            return None
+        buildings = (osm_data.get("buildings") or {}).get("features") or []
+        points, fuel = await asyncio.to_thread(resolve_fuel_stations, points, buildings, keys)
+    except Exception:  # noqa: BLE001 - they are optional
+        logger.warning("Street objects not read; none are placed", exc_info=True)
+        return None
+    landmarks = osm_data.get("landmarks") or _empty_fc()
+    osm_data["landmarks"] = {**landmarks, "features": list(landmarks.get("features") or []) + points}
+    counts: dict[str, int] = {}
+    for point in points:
+        kind = point["properties"]["street_object"]
+        counts[kind] = counts.get(kind, 0) + 1
+    if job:
+        job.add_log("Street objects for Arma Scandinavian Objects: "
+                    + ", ".join(f"{n} {kind.replace('_', ' ')}" for kind, n in sorted(counts.items()))
+                    + (f"; {fuel['shops']} petrol station shop(s) among the buildings"
+                       if fuel["shops"] else ""))
+    return {"found": counts, "fuel_stations": fuel}
+
+
 def step_extract_buildings(
     osm_data: dict,
     primary_country: str,
@@ -2520,7 +2557,9 @@ def step_extract_buildings(
     # #542: a house's entrance faces its road. A half turn about the box
     # centre, so nothing downstream sees the box move.
     try:
-        fronts = face_buildings_to_roads(result.get("buildings"), osm_data.get("roads"))
+        fronts = face_buildings_to_roads(
+            result.get("buildings"), osm_data.get("roads"),
+            osm_data.get("water"), osm_data.get("railways"))
     except Exception as exc:  # noqa: BLE001 - a step may not fail the job
         logger.warning(f"House entrances not turned to their roads: {exc}")
     else:
@@ -3459,6 +3498,7 @@ async def _run_pipeline(job: MapGenerationJob):
         object_packs, object_pack_reason = select_object_packs(
             job.options, primary_country, job,
         )
+        await until_stopped(job, step_street_objects(osm_data, bbox, object_packs, job))
         building_features = await asyncio.to_thread(
             step_extract_buildings, osm_data, primary_country, job,
             tuple(pack.key for pack in object_packs),
@@ -4115,6 +4155,8 @@ async def _run_pipeline(job: MapGenerationJob):
             rock_groups=rock_groups_requested(job.options),
             road_tags=road_tags_by_way(osm_data.get("roads")),
             forest_furniture=forest_furniture_requested(job.options),
+            object_packs=tuple(pack.key for pack in object_packs),
+            country=primary_country,
         )
         # generate_all is pure CPU + file IO (shapely unions, RDP, layer
         # writing) and used to run inline on the event loop. On a large map
@@ -4356,8 +4398,9 @@ async def _run_pipeline(job: MapGenerationJob):
                 uses = (
                     f"{dep['rail_pieces']} railway track piece(s) use it"
                     if dep.get("rail_pieces") else
-                    f"{dep['buildings']} building(s) and "
-                    f"{dep.get('signs', 0)} road sign(s) use it"
+                    f"{dep['buildings']} building(s)"
+                    + (f", {dep['objects']} other object(s)" if dep.get("objects") else "")
+                    + f" and {dep.get('signs', 0)} road sign(s) use it"
                 )
                 job.add_log(
                     f"The project depends on the Workshop addon {dep['name']} "

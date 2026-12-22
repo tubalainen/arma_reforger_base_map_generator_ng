@@ -336,6 +336,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         river_stretches: Optional[list] = None,
         river_plan_stats: Optional[dict] = None,
         river_area_level=None,
+        object_packs: tuple[str, ...] = (),
+        country: Optional[str] = None,
     ):
         """
         Initialize the project generator.
@@ -605,6 +607,11 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         # and how many of each pack's signs it holds (part of the dependency).
         self.road_signs = list(road_signs or [])
         self.object_pack_sign_usage: dict[str, int] = {}
+        # #766: the map's object packs and country, and how many landmarks
+        # and street objects (by layer) are a pack's.
+        self.object_packs = tuple(object_packs or ())
+        self.country = country
+        self._pack_object_usage: dict[str, int] = {}
         self.sign_counts: dict[str, int] = {}
         # Reset on each `generate_all` so a generator reused across requests
         # never carries naming state forward — see _reset_naming_state().
@@ -1562,13 +1569,17 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         dict per pack with its name, addon id and GUID, the addon version
         its catalogue was measured on, and how many buildings use it."""
         from config.object_packs import OBJECT_PACKS
+        from config.scandi_objects import SCANDI_PACK_KEY
 
         out = []
-        for key in sorted(set(self.object_pack_usage) | set(self.object_pack_sign_usage)):
+        objects = sum(self._pack_object_usage.values())
+        extra = {SCANDI_PACK_KEY} if objects else set()
+        for key in sorted(set(self.object_pack_usage) | set(self.object_pack_sign_usage) | extra):
             pack = OBJECT_PACKS.get(key)
             count = self.object_pack_usage.get(key, 0)
             signs = self.object_pack_sign_usage.get(key, 0)
-            if pack is None or count + signs <= 0:
+            others = objects if key == SCANDI_PACK_KEY else 0
+            if pack is None or count + signs + others <= 0:
                 continue
             entry = {
                 "key": pack.key,
@@ -1580,6 +1591,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             }
             if signs:  # props.layer (#311); absent when no sign is placed
                 entry["signs"] = signs
+            if others:  # landmarks.layer and a playground (#766)
+                entry["objects"] = others
             out.append(entry)
         # #355 step 2: Rail Enfusion Redux, only when railways.layer holds
         # something of it (a track piece, a portal, a mast or a wire, #357).
@@ -4551,6 +4564,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                 areas, self._barrier_roads(), boxes,
                 shapely.union_all(keep_out) if keep_out else None,
                 shapely.union_all(existing) if existing else None,
+                **self._pack_playground(),
             )
             self._site_plans = plans
             self.land_use_site_stats = stats
@@ -4562,12 +4576,26 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             self.land_use_site_stats = {"failed": 1}
         return self._site_plans
 
+    def _pack_playground(self) -> dict:
+        """#766: the ``whole_play`` arguments of ``plan_sites``: the pack's
+        whole playground and whether the ground is level enough for it."""
+        from config.scandi_landmarks import PACK_PLAYGROUND
+        from services.land_use_sites import object_height
+
+        whole = next((PACK_PLAYGROUND[k] for k in self.object_packs if k in PACK_PLAYGROUND), None)
+        if whole is None:
+            return {}
+        heights = self._built_ground()[0]
+        return {"whole_play": whole,
+                "level": lambda obj: object_height(obj, heights) is not None}
+
     def _land_use_site_lines(self) -> list[str]:
         """#566: the graves, headstones, sheds and play equipment, and the
         trees and vegetables of the sites, as props.layer blocks. Their
         ground joins the clear ground, so the trees, stones and lights
         written later keep off them."""
         self.land_use_site_counts = {}
+        self._pack_object_usage.pop("sites", None)
         plans = self._land_use_site_plans()
         if not plans:
             return []
@@ -4576,7 +4604,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
 
             from services.forest_planter import forest_seed
             from services.gardens import stand_planting
+            from config.scandi_landmarks import PACK_PLAYGROUND
             from services.land_use_sites import site_entities
+
+            pack_play = {p.path for p in PACK_PLAYGROUND.values()}
 
             heights = self._built_ground()[0]
             labels = {"grave": "Grave", "headstone": "Headstone", "shed": "Shed",
@@ -4591,6 +4622,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                 obj = ent["object"]
                 self._keep_clear(obj.footprint(0.3))
                 counts[obj.kind] = counts.get(obj.kind, 0) + 1
+                if obj.kind == "play" and obj.prefab.path in pack_play:
+                    counts["whole_playgrounds"] = counts.get("whole_playgrounds", 0) + 1
+                    self._pack_object_usage["sites"] = counts["whole_playgrounds"]
                 lines.append(self._render_prefab_instance(
                     cls=ent["cls"], guid=ent["guid"], path=ent["path"], coords=ent["coords"],
                     inline_comment=f"{labels[obj.kind]} | {obj.prefab.name} | {obj.site}",
@@ -4632,8 +4666,11 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         self.landmark_stats = {}
         self._landmark_placed_ids = set()
         self._landmark_roadside = []
+        self._pack_object_usage.pop("landmarks", None)
         if not (self.landmark_features or {}).get("features") or self.transformer is None:
             return None
+        from config.scandi_landmarks import SCANDI_LANDMARKS, STREET_OBJECTS
+        from config.scandi_objects import SCANDI_PACK_KEY
         from services.landmarks import (
             footprint, keep_off_taken_ground, landmark_entities, plan_landmarks,
         )
@@ -4644,6 +4681,12 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                 (self.terrain_width, self.terrain_depth),
                 forest_furniture=self.forest_furniture,
             )
+            if SCANDI_PACK_KEY in self.object_packs:
+                from services.street_objects import town_test, use_pack
+
+                town = town_test([np.mean(np.asarray(ring, dtype=float)[:4, :2], axis=0)
+                                  for ring in self._building_boxes if len(ring) >= 4])
+                spots = use_pack(spots, town, self.country)
             self._keep_clear_mapped_water()
             self._keep_clear_railways()
             self._keep_clear_aprons()
@@ -4653,8 +4696,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             # #567: the new kinds keep off the roads as built, not the trees'
             # verges, and off the buildings' boxes, not their yards.
             from config.landmarks import LANDMARK_ROADSIDE_KINDS
-            roadside = [s for s in spots if s.kind in LANDMARK_ROADSIDE_KINDS]
-            spots = [s for s in spots if s.kind not in LANDMARK_ROADSIDE_KINDS]
+            by_road = set(LANDMARK_ROADSIDE_KINDS) | set(STREET_OBJECTS)
+            roadside = [s for s in spots if s.kind in by_road]
+            spots = [s for s in spots if s.kind not in by_road]
             spots = keep_off_taken_ground([s for s in spots if s.kind != "spring"],
                                           list(self._clear_ground), stats)
             if roadside:
@@ -4700,6 +4744,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             spot = ent["spot"]
             label = spot.prefab
             self.landmark_counts[label] = self.landmark_counts.get(label, 0) + 1
+            if label in SCANDI_LANDMARKS:
+                self._pack_object_usage["landmarks"] = self._pack_object_usage.get("landmarks", 0) + 1
             lines.append(self._render_prefab_instance(
                 cls=ent["cls"], guid=ent["guid"], path=ent["path"],
                 coords=ent["coords"],

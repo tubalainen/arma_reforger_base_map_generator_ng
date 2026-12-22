@@ -271,14 +271,17 @@ def site_areas(land_use_features, local_polygon, bounds=None) -> list[tuple[str,
     return keyed
 
 
-def plan_sites(areas, roads=(), boxes=(), blocked=None, existing=None) -> tuple[list[SitePlan], dict]:
+def plan_sites(areas, roads=(), boxes=(), blocked=None, existing=None,
+               whole_play=None, level=None) -> tuple[list[SitePlan], dict]:
     """Plan every area of ``site_areas``.
 
     ``roads``: ``(LineString, half width)`` per road as built. ``boxes``:
     the placed buildings' boxes (Polygons). ``blocked``: one geometry
     nothing stands on (water, railway beds, bridge decks, buildings) or
     None. ``existing``: the mapped barriers and hedges (one geometry or
-    None). The caps apply in key order. Returns ``(plans, stats)``."""
+    None). ``whole_play``, ``level``: a pack's whole playground
+    (``services.playgrounds.plan_playground``). The caps apply in key order.
+    Returns ``(plans, stats)``."""
     import shapely
 
     from services.allotments import plan_allotments
@@ -324,7 +327,7 @@ def plan_sites(areas, roads=(), boxes=(), blocked=None, existing=None) -> tuple[
                 stats["allotments"] += 1
             else:
                 r, b, k = local(area, 10.0)
-                plan = plan_playground(key, area, r, b, k)
+                plan = plan_playground(key, area, r, b, k, whole=whole_play, level=level)
                 stats["playgrounds"] += 1
         except Exception:  # noqa: BLE001 - one bad site must not cost the map
             logger.warning("Planning %s failed", key, exc_info=True)

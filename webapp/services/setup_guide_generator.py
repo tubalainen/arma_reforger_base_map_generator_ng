@@ -425,7 +425,10 @@ class SetupGuideGenerator:
         def uses(dep) -> str:
             if dep.get("rail_pieces"):
                 return f"{dep['rail_pieces']} railway track piece(s) in this map use it"
-            return f"{dep.get('buildings')} building(s) in this map use it"
+            parts = [f"{dep[key]} {what}" for key, what in (
+                ("buildings", "building(s)"), ("objects", "other object(s)"),
+                ("signs", "road sign(s)")) if dep.get(key)]
+            return f"{', '.join(parts) or 'nothing'} in this map use it"
 
         items = "\n".join(
             f"> - **{dep.get('name')}** — Workshop ID `{dep.get('addon_guid')}` "
@@ -453,11 +456,13 @@ class SetupGuideGenerator:
                 "send `\"features\": {\"rail_track\": false}`."
             )
         off_text = " ".join(off)
-        return f"""> **This project needs a Workshop addon. Get it before you open the project.**
+        several = len(self.required_addons) > 1
+        need = ("Workshop addons. Get them" if several else "a Workshop addon. Get it")
+        return f"""> **This project needs {need} before you open the project.**
 >
 {items}
 >
-> Download it from the Arma Reforger Workshop (search for the name in the
+> Download {"each" if several else "it"} from the Arma Reforger Workshop (search for the name in the
 > game's Workshop browser). Workbench must be able to find the downloaded
 > addon: without it the project **does not open**, and the log says
 > `Addon '{self.map_name}' dependency '<ID>' can't be added`. This was tested on
@@ -2069,11 +2074,24 @@ with one of Bohemia's `PG_PowerLine_*` generators
                 "Wayside crosses and shrines face the nearest road; wells "
                 "(`man_made=water_well`) stand where mapped. A lighthouse in the water and "
                 "a chimney inside a larger building are left out.")
+        from config.scandi_landmarks import SCANDI_LANDMARKS
+        if set(placed) & set(SCANDI_LANDMARKS):
+            lines.append(
+                "* The `SO_` prefabs are Arma Scandinavian Objects'. They stand in for the base "
+                "game's bus shelter (glass where buildings stand close, wood elsewhere), stop "
+                "sign (Swedish maps) and water tower (the mushroom from a 15 m wide outline, else brick; the "
+                "base game's on a slope). From OpenStreetMap also: `amenity=fuel` (a mapped "
+                "canopy gets the canopy with pumps and the shop its shop, with a price sign at "
+                "the road; a station without mapped buildings is one prefab, where it has room), "
+                "`amenity=recycling` with containers, `amenity=post_box`, `amenity=telephone`, "
+                "`information=board`, `man_made=flagpole` and a `leisure=playground` point. "
+                "Each faces the nearest road and may stand up to 4 m from its mapped place "
+                "(a petrol station 8 m) to be clear of roads and buildings.")
         left = block.get("left_out") or {}
         if left:
             lines.append("* Left out: " + ", ".join(
                 f"{n} ({why.replace('_', ' ')})" for why, n in sorted(left.items())) + ".")
-        return ("\n### Step 5.1e: Airfields, masts, bus stops and other landmarks (base game)\n\n"
+        return ("\n### Step 5.1e: Airfields, masts, bus stops and other landmarks\n\n"
                 + "\n".join(lines) + "\n")
 
     def _military_section(self) -> str:
@@ -2961,7 +2979,9 @@ then from the base game. Beyond the table, a `carport` up to a double one is
 `SO_Carport_01`, a `farm_auxiliary` is sized as an `outbuilding`, a small
 `toilets` is `SO_Dass_01`, a large enough `train_station`
 the station, a food shop from the foodstore's size `SO_Lanthandel_01`, a kiosk or
-snack bar `SO_Korvkiosk_01`, and a terrace long enough one or more `SO_Radhus_4`
+snack bar `SO_Korvkiosk_01`, a petrol station's shop `SO_Bensinstation_Butik`,
+a `boathouse` `SO_Sjobod_01` with its front to the water (one that would stand in
+the water is left out), and a terrace long enough one or more `SO_Radhus_4`
 (four homes each)."""
         elif len(self.object_pack_keys) > 1:
             what = f"""Where the first pack has nothing of that

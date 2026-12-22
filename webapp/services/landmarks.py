@@ -54,6 +54,7 @@ from config.landmarks import (
     LANDMARK_WELL_01_SINK_M,
     LANDMARK_WELLS,
 )
+from config.scandi_landmarks import SCANDI_LANDMARKS, STAND_IN_M, STREET_OBJECTS, landmark_row
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,13 @@ class LandmarkSpot:
     name: str = ""
     # #567: a bus stop that should get a shed (else the sign alone).
     shelter: bool = False
+    # #766, set by services.street_objects on a map with the pack: the stop
+    # sign, the prefabs tried before ``prefab`` (a water tower's), the mapped
+    # width and the bearing of a canopy's long side.
+    sign: str = BUS_SIGN
+    instead: tuple[str, ...] = ()
+    diameter_m: Optional[float] = None
+    axis_deg: Optional[float] = None
 
 
 def _parse_height_m(value) -> Optional[float]:
@@ -116,6 +124,9 @@ def landmark_kind(props: dict, forest_furniture: bool = True) -> tuple[Optional[
 
 
 def _landmark_kind(props: dict) -> tuple[Optional[str], str]:
+    # #766: fetched and named by osm_service.fetch_street_objects.
+    if props.get("street_object") in STREET_OBJECTS:
+        return props["street_object"], ""
     man_made = props.get("man_made") or ""
     # #567: these stand where a building may be mapped too; whether the
     # building or the object is kept is decided by claim_buildings.
@@ -195,6 +206,8 @@ def is_bus_platform(props: dict) -> bool:
 
 def landmark_prefab(kind: str, props: dict, osm_id: int) -> str:
     """The prefab (a key of LANDMARK_PREFABS) for a point of ``kind``."""
+    if kind in STREET_OBJECTS:
+        return STREET_OBJECTS[kind][0]        # services.street_objects.use_pack chooses
     if kind == "control_tower":
         return "ControlTower_01"
     if kind == "tower":
@@ -273,6 +286,8 @@ def plan_landmarks(
             osm_type=props.get("osm_type") or "node", x=x, z=z,
             yaw=_yaw(osm_id), name=props.get("name") or "",
             shelter=prefab in BUS_SHEDS,
+            diameter_m=_parse_m(props.get("diameter_m")),
+            axis_deg=props.get("axis_deg"),
         )
         (platforms if kind == "bus_stop" and is_bus_platform(props) else spots).append(spot)
     # #567: a platform beside a highway=bus_stop node is that stop mapped twice.
@@ -289,7 +304,7 @@ def footprint(spot: LandmarkSpot, grow_m: float = 0.0):
     from shapely import affinity
     from shapely.geometry import box
 
-    p = LANDMARK_PREFABS[spot.prefab]
+    p = landmark_row(spot.prefab)
     hx, hz = p.size_x / 2.0 + grow_m, p.size_z / 2.0 + grow_m
     local = box(p.centre_x - hx, p.centre_z - hz, p.centre_x + hx, p.centre_z + hz)
     # Yaw is the compass bearing of local +Z, clockwise (contract 11.12 /
@@ -327,7 +342,7 @@ def landmark_entities(spots: list[LandmarkSpot], heights) -> list[dict]:
 
     out = []
     for spot in spots:
-        p = LANDMARK_PREFABS[spot.prefab]
+        p = landmark_row(spot.prefab)
         if p.relative_y:
             # #567: a Well_01 stands sunk in, as the base game's.
             y = -LANDMARK_WELL_01_SINK_M if spot.prefab == "Well_01" else 0.0
@@ -347,6 +362,9 @@ def landmark_entities(spots: list[LandmarkSpot], heights) -> list[dict]:
             ground = heights.at(np.append(np.asarray(xs), spot.x),
                                 np.append(np.asarray(zs), spot.z))
             y = float(np.min(ground))
+            if spot.prefab in SCANDI_LANDMARKS:
+                # Half way up the fall, as deep as its foundation covers.
+                y += min((float(np.max(ground)) - y) / 2.0, STAND_IN_M)
             if not math.isfinite(y):
                 continue
         out.append({
@@ -609,16 +627,17 @@ def place_by_roads(
     from shapely.strtree import STRtree
 
     from config.landmarks import LANDMARK_ROADSIDE_KINDS
+    from services.street_objects import RoadIndex, pack_water_tower, place_street_object
 
     notes = {} if notes is None else notes
 
     def count(key: str) -> None:
         stats[key] = stats.get(key, 0) + 1
 
-    mine = [s for s in spots if s.kind in LANDMARK_ROADSIDE_KINDS]
+    mine = [s for s in spots if s.kind in LANDMARK_ROADSIDE_KINDS or s.kind in STREET_OBJECTS]
     if not mine:
         return list(spots)
-    out = [s for s in spots if s.kind not in LANDMARK_ROADSIDE_KINDS]
+    out = [s for s in spots if s.kind not in LANDMARK_ROADSIDE_KINDS and s.kind not in STREET_OBJECTS]
     roads = [r for r in roads if r.line is not None and not r.line.is_empty and r.line.length > 0]
     from config.landmarks import BUS_STOP_STANDS_ON
 
@@ -628,21 +647,43 @@ def place_by_roads(
     bus = [r for r in roads if r.highway not in BUS_STOP_NO_ROAD and not r.tunnel]
     bus_tree = STRtree([r.line for r in bus]) if bus else None
     road_tree = STRtree([r.line for r in roads]) if roads else None
+    # #766: the big ones first, so that a post box does not take the ground
+    # of the station it stands at.
+    street = sorted((s for s in mine if s.kind in STREET_OBJECTS),
+                    key=lambda s: list(STREET_OBJECTS).index(s.kind))
+    mine = [s for s in mine if s.kind not in STREET_OBJECTS] + street
+    street_roads = RoadIndex(roads) if street else None
+    forecourt = _Taken(ground, [r for r in roads if r.highway != "service"]) if street else None
 
     def fits(spot: LandmarkSpot) -> bool:
         return not taken.hits(footprint(spot, LANDMARK_CLEARANCE_M))
 
     def stop_fits(spot: LandmarkSpot) -> bool:
         # The sign is a pole: no margin round it.
-        grow = 0.0 if spot.prefab == BUS_SIGN else LANDMARK_CLEARANCE_M
+        grow = 0.0 if spot.prefab == spot.sign else LANDMARK_CLEARANCE_M
         return not stop_taken.hits(footprint(spot, grow))
 
     def keep(spot: LandmarkSpot) -> None:
         taken.add(footprint(spot))
         stop_taken.add(footprint(spot))
+        if forecourt is not None:
+            forecourt.add(footprint(spot))
         out.append(spot)
 
     for spot in mine:
+        if spot.kind in STREET_OBJECTS:
+            placed, reason = place_street_object(
+                spot, street_roads, taken, forecourt, lambda s: _ground_drop(s, heights))
+            for s in placed:
+                keep(s)
+            if not placed:
+                count(f"{spot.kind}_{_ON.get(reason, reason)}")
+            continue
+        if spot.instead:
+            tower = pack_water_tower(spot, taken, lambda s: _ground_drop(s, heights))
+            if tower is not None:
+                keep(tower)
+                continue
         if spot.kind == "bus_stop":
             placed = _place_stop(spot, bus, bus_tree, stop_fits, heights, stats, notes)
             for s in placed:
@@ -712,13 +753,13 @@ def _place_stop(spot: LandmarkSpot, roads: list[StopRoad], tree, fits, heights,
         return LandmarkSpot(
             kind="bus_stop", prefab=prefab, osm_id=spot.osm_id, osm_type=spot.osm_type,
             x=x, z=z, yaw=(_bearing(-ox, -oz) + kind_yaw) % 360.0, name=spot.name,
-            shelter=prefab in BUS_SHEDS)
+            shelter=prefab == spot.prefab and spot.shelter, sign=spot.sign)
 
     from config.landmarks import BUS_SHED_YAW_FROM_ROAD_DEG, BUS_SIGN_YAW_FROM_ROAD_DEG
 
     placed: list[LandmarkSpot] = []
     if spot.shelter:
-        shed_p = LANDMARK_PREFABS[spot.prefab]
+        shed_p = landmark_row(spot.prefab)
         # Its +Z faces the road, so the box's +Z face is the one nearest the
         # road: that face stands BUS_SHED_EDGE_GAP_M outside the built edge.
         out = road.half + BUS_SHED_EDGE_GAP_M + shed_p.centre_z + shed_p.size_z / 2.0
@@ -738,7 +779,9 @@ def _place_stop(spot: LandmarkSpot, roads: list[StopRoad], tree, fits, heights,
     ahead = -side
     stations = [s + ahead * BUS_SIGN_ALONG_M, s - ahead * BUS_SIGN_ALONG_M] if placed else [s]
     for station in stations:
-        sign = at(station, sign_out, BUS_SIGN, BUS_SIGN_YAW_FROM_ROAD_DEG)
+        # The base game's sign has its back (+Z) to the road, the pack's its front.
+        sign = at(station, sign_out, spot.sign,
+                  BUS_SIGN_YAW_FROM_ROAD_DEG if spot.sign == BUS_SIGN else 0.0)
         if placed and footprint(sign).intersects(footprint(placed[0], LANDMARK_CLEARANCE_M)):
             continue
         if fits(sign):

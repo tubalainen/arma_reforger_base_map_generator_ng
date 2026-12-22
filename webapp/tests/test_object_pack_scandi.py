@@ -81,7 +81,7 @@ def test_the_fixture_is_the_pack_this_config_names():
     assert addon["name"] == SCANDI_OBJECTS.name
     assert addon["version"] == SCANDI_OBJECTS.measured_version
     assert SO.SCANDI_PACK_KEY == SCANDI
-    assert len(PATHS) == 25 and set(PATHS) == set(FIXTURE["prefabs"])
+    assert len(PATHS) == 30 and set(PATHS) == set(FIXTURE["prefabs"])
 
 
 @pytest.mark.parametrize("path", PATHS)
@@ -115,7 +115,7 @@ def test_no_building_is_set_into_the_ground_and_no_door_is_out_of_reach():
 
 def test_a_variant_is_within_a_metre_of_the_model_it_stands_for():
     models = [p for p in PATHS if p in B.BUILDING_PREFAB_VARIANTS]
-    assert len(models) == 4
+    assert len(models) == 5
     for model in models:
         for path in B.BUILDING_PREFAB_VARIANTS[model]:
             assert path in PATHS
