@@ -139,6 +139,17 @@ class TestTheSceneHoldsWhatIsCarried:
         assert relays[0].base is not None and relays[0].ground is not None
         assert relays[0].entrances and relays[0].field_points
 
+    def test_the_geometry_under_the_decks_is_read_again(self, runs):
+        """One entry per deck span and way under it, however many lays (a
+        deck seated otherwise by a later lay would add its own)."""
+        reference, _, relays = runs
+        under = sum(
+            (len(p.joints) - 1) * sum("line" in u for u in p.under)
+            for p in reference.bridges if p.height_a is not None
+        )
+        assert under >= 1 and len(relays) >= 3
+        assert under <= len(relays[0].decks) < under * len(relays)
+
     def test_roads_ditches_junctions_and_path_strips(self, scene, runs):
         reference, _, _ = runs
         stats = reference.stats

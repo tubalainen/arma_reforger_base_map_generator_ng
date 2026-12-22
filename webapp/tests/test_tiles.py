@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from scipy import ndimage
 
-from services.utils.tiles import grey_dilation_where, tiles_holding
+from services.utils.tiles import grey_dilation_at, grey_dilation_where, tiles_holding
 
 
 def _cone(r: int, slope: float = 0.5) -> np.ndarray:
@@ -270,3 +270,57 @@ class TestEdtTilesNearestCell:
         np.testing.assert_array_equal(seen[0][0], dist)
         np.testing.assert_array_equal(seen[0][1], ir)
         np.testing.assert_array_equal(seen[0][2], ic)
+
+
+class TestGreyDilationAt:
+    """The dilation at a list of cells, from a source handed out a window
+    at a time, is the whole raster's there."""
+
+    @staticmethod
+    def _source(src, asked=None):
+        def source(rs, cs):
+            if asked is not None:
+                asked.append((rs.stop - rs.start) * (cs.stop - cs.start))
+            return src[rs, cs]
+        return source
+
+    @pytest.mark.parametrize("seed", range(6))
+    @pytest.mark.parametrize("tile", [1, 16, 37, 64, 1000])
+    def test_same_as_the_whole_raster_at_the_cells(self, seed, tile):
+        rng = np.random.default_rng(seed)
+        shape = (int(rng.integers(60, 180)), int(rng.integers(60, 180)))
+        src = rng.normal(50.0, 8.0, shape).astype(np.float32)
+        src[rng.random(shape) > 0.2] = -np.inf          # beds are sparse
+        need = rng.random(shape) > 0.985
+        need[0, 0] = need[-1, -1] = need[0, -1] = True  # corners: the raster's edge
+        structure = _cone(int(rng.integers(3, 13)))
+        whole = ndimage.grey_dilation(src, structure=structure, mode="constant", cval=-np.inf)
+        rows, cols = np.nonzero(need)
+        # In any order: the answers come back in the order asked.
+        order = rng.permutation(rows.size)
+        rows, cols = rows[order], cols[order]
+        got = grey_dilation_at(self._source(src), shape, structure, rows, cols, tile=tile)
+        assert got.dtype == whole.dtype and rows.size > 20
+        assert np.isfinite(whole[rows, cols]).sum() > 10                       # not all fill
+        np.testing.assert_array_equal(got, whole[rows, cols])
+
+    def test_only_the_cells_neighbourhoods_are_asked_for(self):
+        src = np.full((2000, 2000), 5.0, dtype=np.float32)
+        asked = []
+        rows, cols = np.array([3, 4, 1500]), np.array([3, 5, 900])
+        got = grey_dilation_at(self._source(src, asked), src.shape, _cone(10), rows, cols)
+        np.testing.assert_array_equal(got, [5.0, 5.0, 5.0])
+        assert len(asked) == 2 and sum(asked) < 2 * 23 * 23
+
+    def test_no_cells_no_work(self):
+        src = np.ones((20, 20), dtype=np.float32)
+        got = grey_dilation_at(self._source(src), src.shape, _cone(2), np.zeros(0, int), np.zeros(0, int))
+        assert got.shape == (0,) and got.dtype == np.float32
+
+    def test_bad_shapes_are_refused(self):
+        src = np.ones((20, 20), dtype=np.float32)
+        with pytest.raises(ValueError):
+            grey_dilation_at(self._source(src), src.shape, np.zeros((4, 5), dtype=np.float32),
+                             np.array([1]), np.array([1]))
+        with pytest.raises(ValueError):
+            grey_dilation_at(self._source(src), src.shape, _cone(2), np.array([1, 2]), np.array([1]))

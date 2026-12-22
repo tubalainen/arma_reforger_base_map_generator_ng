@@ -1932,6 +1932,10 @@ class BedRelay:
     * the entrances and way crossings: from the pieces' lines and widths.
     * the stations along each field ditch (``_cut_field_ditches``): from
       the lines.
+    * where the cells under a deck lie against the road or railway passing
+      under it (``decks``, ``road_bridges._cut_for_what_passes_under``):
+      from those cells and the two lines, and kept under their very bytes,
+      so a deck seated otherwise by a later lay is worked out afresh.
 
     Not carried, because it reads what a lay changes: ``seat_bridges``
     writes the plans and the approaches' profiles and reads the plans as the
@@ -1956,6 +1960,7 @@ class BedRelay:
         self.ground = None
         self.entrances = None
         self.field_points: dict[int, np.ndarray] = {}
+        self.decks: dict = {}
         # How many lays read the base from here (for the tests).
         self.reused = 0
 
@@ -1971,6 +1976,7 @@ class BedRelay:
         self.inputs = inputs
         self.base = self.ground = self.entrances = None
         self.field_points = {}
+        self.decks = {}
 
 
 def _deck_ids(bridges) -> tuple:
@@ -2359,7 +2365,10 @@ def build_road_bed(
         beds = flat | core | (rail_cells["flat"] if rail_cells is not None else False)
         if apron is not None:
             beds = beds | apron
-        bridge_stats.update(cut_under_decks(result, bridges, beds, size, natural=elevation))
+        bridge_stats.update(cut_under_decks(
+            result, bridges, beds, size, natural=elevation,
+            geometry=relay.decks if relay is not None else None,
+        ))
         mark_ends_on_water(bridges, protect_mask, size)
 
     # How far the road itself was moved, as opposed to the ground beside it:
