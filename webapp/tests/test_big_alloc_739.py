@@ -495,3 +495,46 @@ def test_track_end_near_another_road_is_the_old_scan():
                 assert got == old
                 seen.add(old)
     assert seen == {0, 1}
+
+
+# ------------------------------------------------- no second file for a raster
+
+def test_without_the_handler_nothing_is_in_a_file():
+    assert not big_alloc.in_a_file(np.zeros((8, 8), dtype=np.float32))
+    assert not big_alloc.in_a_file(np.zeros((3000, 3000), dtype=np.float32))   # 36 MB, in memory
+    assert not big_alloc.in_a_file(None)
+
+
+def test_the_mask_spill_still_parks_an_in_memory_raster(tmp_path):
+    """Outside a large job (no handler) the spill works as before."""
+    from services.surface_mask_generator import RasterSpill
+
+    spill = RasterSpill(tmp_path / ".spill", True)
+    raster = np.arange(600 * 500, dtype=np.float32).reshape(600, 500)
+    parked = spill(raster)
+    assert isinstance(parked, np.memmap) and parked is not raster
+    np.testing.assert_array_equal(parked, raster)
+    assert spill(parked) is parked
+    spill.close()
+
+
+@needs_module
+def test_a_raster_already_in_a_file_is_not_parked_in_a_second(tmp_path):
+    """#739 + #687: with the job's rasters in files, the mask step's spill
+    copied each of them whole into another file."""
+    from services.surface_mask_generator import RasterSpill
+
+    spill = RasterSpill(tmp_path / ".spill", True)
+    with big_alloc.arrays_in_files(tmp_path, MAX_PX * MAX_PX) as on:
+        assert on
+        big = np.ones((4096, 2048), dtype=np.float32)              # 32 MB: a file
+        small = np.ones((512, 512), dtype=np.float32)              # 1 MB: memory
+        assert big_alloc.in_a_file(big) and not big_alloc.in_a_file(small)
+        assert not big_alloc.in_a_file(big[10:])                   # a view owns nothing
+        before = _files()
+        assert spill(big) is big
+        assert _files() == before and spill.count == 0
+        parked = spill(small)
+        assert isinstance(parked, np.memmap) and spill.count == 1
+        np.testing.assert_array_equal(parked, small)
+    spill.close()

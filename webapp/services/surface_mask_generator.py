@@ -75,6 +75,7 @@ from config.sites import (
     GOLF_SURFACES,
     SITE_TYPES,
 )
+from services import big_alloc
 from services.crop_stage import staged
 from services.grass_variety import dry_slope_weight, grass_patch_weight
 from services.river_banks import river_bank_paint
@@ -384,7 +385,11 @@ class RasterSpill:
 
     def __call__(self, array):
         if (not self.enabled or not isinstance(array, np.ndarray) or array.ndim < 2
-                or getattr(array, "_mmap", None) is not None):  # already a file's
+                or getattr(array, "_mmap", None) is not None  # already a file's
+                # #739: on a large map every raster is made in a file. Parking
+                # it copied the whole raster into a second one, a write of its
+                # full size for nothing (a fifth of the mask step at 16 km).
+                or big_alloc.in_a_file(array)):
             return array
         with self._lock:
             self.count += 1

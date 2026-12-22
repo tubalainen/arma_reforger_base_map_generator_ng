@@ -44,6 +44,8 @@ THRESHOLD_BYTES = 16 * 1024 * 1024
 # peak passes 4 GB.
 MIN_PIXELS = 4096 * 4096
 SPILL_DIRNAME = ".bigalloc"
+# The handler's name in native/_bigalloc.c, as NumPy reports it for an array.
+HANDLER_NAME = "bigalloc_file_backed"
 
 _lock = threading.Lock()
 _users = 0
@@ -77,6 +79,23 @@ def wanted(pixels: int) -> bool:
 def thread_inheritance_on() -> bool:
     """Threads a job starts inherit its context (and so the handler)."""
     return bool(getattr(sys.flags, "thread_inherit_context", 0))
+
+
+def in_a_file(array) -> bool:
+    """Whether ``array``'s own buffer is one of the handler's files: an
+    array of at least ``THRESHOLD_BYTES`` made while a job keeps its rasters
+    in files. False for a view, a small array, and everywhere without the
+    module."""
+    if _bigalloc is None:
+        return False
+    try:
+        from numpy._core.multiarray import get_handler_name
+    except ImportError:  # pragma: no cover - a NumPy without the handler API
+        return False
+    return (
+        getattr(array, "nbytes", 0) >= THRESHOLD_BYTES
+        and get_handler_name(array) == HANDLER_NAME
+    )
 
 
 def spill_directory(output_root: Path) -> Path:
