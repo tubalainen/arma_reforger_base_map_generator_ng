@@ -184,12 +184,12 @@ class TestThePlantedForest:
             trees = trees[trees >= 0]
             stage3[index] = (trees == 3).mean()
             small[index] = (trees <= 1).mean()
-        # Thinning forest the densest, a clear-felled stand next to empty.
-        assert per_ha[THINNING] > per_ha[YOUNG] > per_ha[MATURE] > 4 * per_ha[CLEARCUT]
+        # A young thicket the densest, a clear-felled stand next to empty.
+        assert per_ha[YOUNG] > 1.3 * per_ha[THINNING] > 1.3 * per_ha[MATURE] > 4 * per_ha[CLEARCUT]
         assert per_ha[CLEARCUT] < 0.2 * per_ha[MATURE]
         # A mature stand is grown trees, a young one has none.
         assert stage3[MATURE] > 0.55 and stage3[YOUNG] == 0.0
-        assert small[YOUNG] > 0.9 and small[MATURE] < 0.35
+        assert small[YOUNG] > 0.8 and small[MATURE] < 0.35
         # What stands on a clear-felled stand: seed trees and what came up.
         assert stage3[CLEARCUT] > 0.3 and small[CLEARCUT] > 0.4
 
@@ -235,7 +235,8 @@ class TestASmallWood:
 
     def test_its_expected_density_is_what_the_budget_is_told(self):
         assert mean_relative_density(False) == pytest.approx(1.0)
-        assert 1.0 < mean_relative_density(True) < 1.12
+        # No clear-felled stand (more trees), no young thicket (fewer).
+        assert 0.9 < mean_relative_density(True) < 1.1
 
 
 class TestMappedGround:

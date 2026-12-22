@@ -64,11 +64,14 @@ class StandClass:
 MATURE, THINNING, YOUNG, CLEARCUT, ROCK, SWAMP = range(6)
 STAND_CLASSES: tuple[StandClass, ...] = (
     # Final-felling age: tall trees, room between them.
-    StandClass("mature", 0.30, 0.90, (0.4, 0.6, 1.0, 1.6)),
-    # Thinning age: the densest in stems, mid-sized trees.
-    StandClass("thinning", 0.37, 1.10, (0.5, 1.3, 2.2, 0.8)),
-    # Young forest: as many, but saplings and small trees.
-    StandClass("young", 0.28, 1.00, (2.2, 1.8, 0.3, 0.0)),
+    StandClass("mature", 0.34, 0.85, (0.4, 0.6, 1.0, 1.6)),
+    # Thinning age: mid-sized trees.
+    StandClass("thinning", 0.38, 1.00, (0.5, 1.3, 2.2, 0.8)),
+    # Young forest: a thicket of small trees, half as many again. Planted
+    # as thin as the rest and of saplings only it read as open ground with
+    # a few plants on it, from the ground and from the air (Workbench
+    # pictures 2026-12-22, #763).
+    StandClass("young", 0.23, 1.50, (1.0, 2.4, 1.0, 0.0)),
     # Clear-felled: a few seed trees left standing and what has come up.
     StandClass("clearcut", 0.05, 0.10, (1.5, 0.5, 0.0, 1.0)),
     # Pine on bare rock (the map's bare rock polygons).
@@ -93,7 +96,7 @@ STAND_SMALL_FOREST_AS: dict[int, int] = {CLEARCUT: MATURE, YOUNG: THINNING}
 # STAND_CLUMP_GRAIN_M, so that no hectare is quite like the next. With the
 # stand classes it gives a variation between hectares of about a quarter,
 # as measured (tests/test_forest_stands.py holds the figure).
-STAND_CLUMP = 0.55
+STAND_CLUMP = 0.25
 STAND_CLUMP_GRAIN_M = 90.0
 
 # The mosaic is a function of where the ground is in the country's projected
