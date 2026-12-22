@@ -538,3 +538,21 @@ def test_a_raster_already_in_a_file_is_not_parked_in_a_second(tmp_path):
         assert isinstance(parked, np.memmap) and spill.count == 1
         np.testing.assert_array_equal(parked, small)
     spill.close()
+
+
+# ------------------------------------------------------- reading a raster back
+
+def test_warm_leaves_in_memory_arrays_alone():
+    assert big_alloc.warm(np.zeros((3000, 3000), dtype=np.float32), None, "x") == 0
+
+
+@needs_module
+def test_warm_reads_a_raster_in_a_file_and_changes_nothing(tmp_path):
+    with big_alloc.arrays_in_files(tmp_path, MAX_PX * MAX_PX) as on:
+        assert on
+        for dtype in (np.float32, np.float64, bool, np.uint16):
+            raster = np.ones((4200, 4100), dtype=dtype)             # 17 MB and up: a file
+            raster[7, 9] = 0
+            before = raster.copy()
+            assert big_alloc.warm(raster, raster[5:], np.ones(10)) == 1   # the view and the small one: not
+            np.testing.assert_array_equal(raster, before)
