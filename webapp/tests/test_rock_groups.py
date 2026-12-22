@@ -329,6 +329,91 @@ class TestRuleRates:
 
 # --------------------------------------------------------------------------- generator
 
+class TestRuleRatesByTheDistanceWithinReach:
+    """``rule_group_rates`` asks only "nearer than a band" of the distance
+    from exposed rock, so it takes the distance within the widest band, in
+    tiles (``utils.tiles.edt_within``), not the whole map's transform. The
+    rates and labels have to be the ones the whole-map transform gave."""
+
+    @staticmethod
+    def _old(raster, slope_deg):
+        """``rule_group_rates`` as it was (commit 9277ca2), word for word."""
+        from scipy import ndimage
+
+        from config.stones import (
+            ROCK_GROUP_BAND_BOULDERS_PER_HA, ROCK_GROUP_DISTANCE_BANDS_M,
+            ROCK_GROUP_FAR_BOULDERS_PER_HA, ROCK_GROUP_LAND_CLASSES,
+            ROCK_GROUP_NEAR_BOULDERS_PER_HA, ROCK_GROUP_NEAR_SLOPE_DEG, ROCK_GROUP_OUTCROP_DEG,
+        )
+
+        codes = raster.codes
+        land = np.isin(codes, [STONE_CLASS_CODES[c] for c in ROCK_GROUP_LAND_CLASSES] + [st._BLOCKIG])
+        outcrop = (codes == STONE_CLASS_CODES["rock"]) | (codes == st._BLOCKIG)
+        if slope_deg is not None:
+            outcrop |= land & (slope_deg >= ROCK_GROUP_OUTCROP_DEG)
+        rate = np.zeros(codes.shape, dtype=np.float32)
+        label = np.full(codes.shape, st.GROUP_FAR, dtype=np.uint8)
+        if not land.any():
+            return rate, label, outcrop
+        if outcrop.any():
+            dist = ndimage.distance_transform_edt(~outcrop) * raster.cell_m
+        else:
+            dist = np.full(codes.shape, np.inf, dtype=np.float32)
+        near, band, outer = ROCK_GROUP_DISTANCE_BANDS_M
+        rate[:] = ROCK_GROUP_FAR_BOULDERS_PER_HA
+        m = dist < outer
+        rate[m] = ROCK_GROUP_BAND_BOULDERS_PER_HA[1]
+        label[m] = st.GROUP_OUTER
+        m = dist < band
+        rate[m] = ROCK_GROUP_BAND_BOULDERS_PER_HA[0]
+        label[m] = st.GROUP_BAND
+        m = dist < near
+        label[m] = st.GROUP_NEAR
+        slope = slope_deg if slope_deg is not None else np.zeros(codes.shape)
+        which = np.searchsorted(np.asarray(ROCK_GROUP_NEAR_SLOPE_DEG), slope, side="right") - 1
+        near_rate = np.asarray(ROCK_GROUP_NEAR_BOULDERS_PER_HA, dtype=np.float32)[
+            np.clip(which, 0, len(ROCK_GROUP_NEAR_BOULDERS_PER_HA) - 1)]
+        rate[m] = near_rate[m]
+        rate[~land] = 0.0
+        return rate, label, outcrop
+
+    @pytest.mark.parametrize("cell", [2.0, 4.0, 6.0])
+    @pytest.mark.parametrize("tile", [64, 512])
+    def test_the_same_rates_labels_and_rock_as_the_whole_map_transform(self, cell, tile, monkeypatch):
+        from services.utils import tiles
+
+        monkeypatch.setattr(tiles, "EDT_TILE", tile)       # 64: every band crosses tile edges
+        rng = np.random.default_rng(int(cell) * 100 + tile)
+        rows, cols = 700, 900
+        forest = STONE_CLASS_CODES["forest_coniferous"]
+        codes = np.full((rows, cols), forest, dtype=np.uint8)
+        codes[:, :120] = st._NONE                           # a field: no land for groups
+        codes[rng.random((rows, cols)) < 0.0004] = STONE_CLASS_CODES["rock"]
+        codes[300:330, 500:560] = st._BLOCKIG
+        codes[600:, 700:] = STONE_CLASS_CODES["grass"]
+        slope = rng.uniform(0.0, 12.0, (rows, cols))
+        slope[100:104, 200:400] = 28.0                      # a steep bank: exposed rock, none mapped
+        raster = st.ClassRaster(codes, cell, cols * cell, rows * cell)
+        for slope_deg in (slope, None):
+            want = self._old(raster, slope_deg)
+            got = st.rule_group_rates(raster, slope_deg)
+            for a, b in zip(got, want):
+                assert a.dtype == b.dtype and np.array_equal(a, b)
+            # The control: every band is there, and ground beyond the last one.
+            label = want[1]
+            for band in (st.GROUP_NEAR, st.GROUP_BAND, st.GROUP_OUTER, st.GROUP_FAR):
+                assert int((label == band).sum()) > 500, band
+            assert want[2].sum() > 100 and len(np.unique(want[0])) >= 4
+
+    def test_no_exposed_rock_and_nothing_but_rock(self):
+        forest = STONE_CLASS_CODES["forest_coniferous"]
+        for codes in (np.full((90, 130), forest, dtype=np.uint8),
+                      np.full((90, 130), STONE_CLASS_CODES["rock"], dtype=np.uint8)):
+            raster = st.ClassRaster(codes, 2.0, 260.0, 180.0)
+            for a, b in zip(st.rule_group_rates(raster, None), self._old(raster, None)):
+                assert a.dtype == b.dtype and np.array_equal(a, b)
+
+
 class _LandmarkTransformer:
     """tests.test_forest_planter._Transformer plus the array form landmarks use."""
 

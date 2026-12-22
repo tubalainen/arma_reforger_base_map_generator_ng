@@ -778,11 +778,19 @@ def rule_group_rates(raster: ClassRaster, slope_deg: Optional[np.ndarray]
     label = np.full(codes.shape, GROUP_FAR, dtype=np.uint8)
     if not land.any():
         return rate, label, outcrop
+    near, band, outer = ROCK_GROUP_DISTANCE_BANDS_M
     if outcrop.any():
-        dist = ndimage.distance_transform_edt(~outcrop) * raster.cell_m
+        # Only "nearer than" is asked, up to the widest band: the distance
+        # within that reach, tile by tile on threads, is the whole-map
+        # transform's to the bit, and beyond it is beyond every band. The
+        # whole-map transform was one thread and several whole-map float64
+        # rasters of its own (10 s of a 16 km export).
+        from services.utils.tiles import edt_within
+
+        dist = edt_within(outcrop, max(near, band, outer) / raster.cell_m + 1.0,
+                          scale=raster.cell_m, dtype=np.float64, invert=True)
     else:
         dist = np.full(codes.shape, np.inf, dtype=np.float32)
-    near, band, outer = ROCK_GROUP_DISTANCE_BANDS_M
     rate[:] = ROCK_GROUP_FAR_BOULDERS_PER_HA
     m = dist < outer
     rate[m] = ROCK_GROUP_BAND_BOULDERS_PER_HA[1]
