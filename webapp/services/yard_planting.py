@@ -193,17 +193,6 @@ def _arc(site: YardSite, rng):
     return Polygon(pts)
 
 
-def planted_ground(site: YardSite):
-    """All the ground ``plant_yard`` cuts ``blocked`` out of for ``site``:
-    its zone and the strip along its walls. What does not reach it cannot
-    change what is planted."""
-    import shapely
-
-    return shapely.union_all([
-        site.zone, site.box.buffer(YARD_PLANT_WALL_M[1], join_style="mitre"),
-    ])
-
-
 def plant_yard(site: YardSite, blocked=None, seed: int = 0) -> list[Planting]:
     """What grows round ``site``: trees, bushes and fruit trees alone or in
     clumps, nettles along the walls and among the bushes. ``blocked``:
