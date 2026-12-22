@@ -472,6 +472,20 @@ def _stones(layers) -> np.ndarray:
     return np.array([[float(x), float(z)] for x, _, z in found]).reshape(-1, 2)
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _uniform_forests():
+    """These tests count the corridor's plants against the forest's own
+    trees, with controls sized for the generator's raw density and one run
+    compared with another tree for tree: the forest stands
+    (tests/test_forest_stands.py) are off here."""
+    import services.forest_stand_planting as stand_planting
+
+    before = stand_planting.FOREST_STANDS
+    stand_planting.FOREST_STANDS = False
+    yield
+    stand_planting.FOREST_STANDS = before
+
+
 @pytest.fixture(scope="module")
 def dressed(tmp_path_factory):
     return _generate(tmp_path_factory.mktemp("dressed"))

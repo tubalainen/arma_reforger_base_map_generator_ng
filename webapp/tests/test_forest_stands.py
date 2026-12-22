@@ -46,6 +46,8 @@ from services.forest_stands import (  # noqa: E402
 )
 from tests.test_forest_planter import (  # noqa: E402
     _all_trees,
+    _guide,
+    _guide_metadata,
     _collection,
     _generate,
     _poly,
@@ -398,3 +400,21 @@ class TestTheProjectGenerator:
         gen, layers = _generate(tmp_path, obstacles=False, forest=[_poly(WIDE, type=kind)])
         assert len(_all_trees(layers["vegetation"])) > 256 * 150, "control: it is planted"
         assert gen.tree_summary()["forests_in_stands"] == 0
+
+
+class TestTheGuide:
+    SUMMARY = {"enabled": True, "tree_count": 20_000, "forests_planted": 2,
+               "density_factor": 1.0, "max_objects": 8_000_000}
+
+    def test_it_says_how_the_forests_were_planted(self, tmp_path):
+        guide = _guide(_guide_metadata(forest_trees={**self.SUMMARY, "forests_in_stands": 2}), tmp_path)
+        assert "**Stands.**" in guide and "Arland and Everon" in guide
+        # The generators' own build, and what the stands are planted at.
+        assert "coniferous 495" in guide
+        assert f"coniferous {level_objects_per_ha(RECIPE):.0f}" in guide
+        assert "clear-felled" in guide and "made up, not read from data" in guide
+
+    def test_and_says_nothing_of_stands_when_none_was_planted(self, tmp_path):
+        guide = _guide(_guide_metadata(forest_trees=dict(self.SUMMARY)), tmp_path)
+        assert "coniferous 495" in guide
+        assert "**Stands.**" not in guide
