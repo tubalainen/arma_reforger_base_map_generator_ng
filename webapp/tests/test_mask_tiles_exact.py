@@ -994,3 +994,66 @@ def test_the_sea_rings_in_tiles_are_the_whole_maps(budget, sea, rock_dtype, monk
     )[0]["ring"]
     _same_bits(sand, want_sand, "sand")
     _same_bits(edge, want_edge, "water edge")
+
+
+def test_the_masks_saved_side_by_side_are_the_ones_saved_in_turn(tmp_path, monkeypatch):
+    """Step 7 through ``generate_surface_masks``: the PNGs written on one
+    thread, one after another as they were, and on twelve."""
+    import threading
+    from pathlib import Path
+
+    from PIL import Image
+
+    from tests.test_surface_mask_memory_687 import _run
+
+    saved_on = []
+    save = Image.Image.save
+
+    def spy(self, fp, *args, **kwargs):
+        saved_on.append((Path(str(fp)).name, threading.current_thread().name))
+        return save(self, fp, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "save", spy)
+    runs = {}
+    for workers in (1, 12):
+        monkeypatch.setattr(smg, "default_workers", lambda workers=workers: workers)
+        folder = tmp_path / f"workers_{workers}"
+        folder.mkdir()
+        saved_on.clear()
+        result, hashes, _ = _run(folder, monkeypatch, "0")
+        mask_files = [
+            (name, on) for name, on in saved_on
+            if name.startswith("surface_") and name != "surface_preview.png"
+        ]
+        masks = [name for name, on in mask_files]
+        threads = {on for name, on in mask_files}
+        runs[workers] = (hashes, list(result["masks"]), result["coverage"], sorted(masks), threads)
+
+    in_turn, side_by_side = runs[1], runs[12]
+    # Populated control: several masks, saved on the caller's thread in one
+    # run and on the pool's threads in the other.
+    assert len(in_turn[0]) >= 6 and len(in_turn[3]) >= 5
+    assert all(not name.startswith("side-by-side") for name in in_turn[4])
+    assert all(name.startswith("side-by-side") for name in side_by_side[4]) and len(side_by_side[4]) > 1
+    assert side_by_side[0] == in_turn[0], "the same bytes in every file"
+    assert side_by_side[1] == in_turn[1], "the masks in the same order"
+    assert side_by_side[2] == in_turn[2] and side_by_side[3] == in_turn[3]
+
+
+def test_every_land_cover_above_the_treeline_keeps_the_rock_off(tmp_path):
+    """Step 3 through ``generate_surface_masks``: the treeline's rock gives
+    way to each land cover, not to one of them twice. (No polygon paints
+    the meadow surface before step 4: a mapped meadow is fell, #543.)"""
+    from tests.test_land_cover_surfaces import H, W, _fc, _rect, _run
+
+    elevation = np.full((H + 1, W + 1), 2000.0, dtype=np.float32)
+    places = {"heath": (20, 20, 80, 70), "fell": (100, 20, 160, 70), "wetland": (20, 90, 80, 140)}
+    _, masks = _run(tmp_path, {
+        "land_use": _fc([_rect(*places[name], {"type": name}) for name in ("heath", "fell")]),
+        "water": _fc([_rect(*places["wetland"], {"water_type": "wetland"})]),
+    }, elevation=elevation)
+    assert masks["rock"][120, 280] == 255  # control: the treeline rule still runs
+    for name, (c0, r0, c1, r1) in places.items():
+        row, col = (r0 + r1) // 2, (c0 + c1) // 2
+        assert masks[name][row, col] == 255, name
+        assert masks["rock"][row, col] == 0, name
