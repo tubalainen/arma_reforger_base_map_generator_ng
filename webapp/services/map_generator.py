@@ -882,12 +882,18 @@ def note_forest_trees(job, metadata: dict, summary: dict) -> None:
         mark(job, "trees_not_planted")
     elif int(summary.get("forests_failed") or 0):
         mark(job, "trees_partly_planted", count=str(int(summary["forests_failed"])))
-    if not summary.get("not_planted_reason") and float(summary.get("density_factor") or 1.0) < 1.0:
-        mark(
-            job, "trees_thinned",
-            share=f"{summary['density_factor']:.0%}",
-            limit=f"{int(summary.get('max_objects') or 0):,}".replace(",", " "),
-        )
+    # #754: a factor of 0.0 is the strongest thinning there is, not a missing
+    # one. ``or 1.0`` read it as full density, so a map whose forests were
+    # left with no room at all was reported clean.
+    factor = summary.get("density_factor")
+    factor = 1.0 if factor is None else float(factor)
+    limit = f"{int(summary.get('max_objects') or 0):,}".replace(",", " ")
+    if summary.get("not_planted_reason"):
+        pass
+    elif factor <= 0.0 and int(summary.get("forests_with_generator") or 0):
+        mark(job, "trees_budget_spent", limit=limit)
+    elif factor < 1.0:
+        mark(job, "trees_thinned", share=f"{factor:.0%}", limit=limit)
     entries = getattr(job, "degradations", None)
     if isinstance(entries, list):
         metadata["degraded_run"] = list(entries)

@@ -1460,6 +1460,31 @@ class TestTheJobIsFlagged:
         assert "Regenerating gives the same result" in entry["detail"]
         assert "Forests are thinned" in _guide(metadata, tmp_path)
 
+    def test_no_room_left_for_the_forests_is_flagged(self, tmp_path):
+        # #754: the extras took the whole budget, so the factor is 0.0. That
+        # read as full density (``0.0 or 1.0``) and the map was called clean
+        # while its 3640 forests stood empty.
+        job, metadata = self._note({
+            "tree_count": 1_525_120, "forests_planted": 0, "forests_with_generator": 3640,
+            "density_factor": 0.0, "max_objects": 1_000_000, "not_planted_reason": None,
+        })
+        assert [d["key"] for d in metadata["degraded_run"]] == ["trees_budget_spent"]
+        entry = metadata["degraded_run"][0]
+        assert entry["title"].startswith("Forests have no trees")
+        assert "1 000 000" in entry["detail"]
+        assert "Regenerating gives the same result" in entry["detail"]
+        guide = _guide(metadata, tmp_path)
+        assert "Forests have no trees: the map is over its tree budget" in guide
+        assert "**The forests have no trees.**" in guide
+        assert "Thinned to 0%" not in guide
+
+    def test_full_density_without_a_factor_is_a_clean_run(self):
+        job, metadata = self._note({
+            "tree_count": 10, "forests_planted": 1, "forests_with_generator": 1,
+            "density_factor": None, "max_objects": 1000, "not_planted_reason": None,
+        })
+        assert job.degradations == []
+
     def test_planting_switched_off_is_a_clean_run(self, tmp_path):
         gen, _layers = _generate(tmp_path, obstacles=False, plant=False)
         job, metadata = self._note(gen.tree_summary())
