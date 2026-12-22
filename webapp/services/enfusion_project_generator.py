@@ -3102,13 +3102,16 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         return [p for p in crops + farmland if not p.is_empty]
 
     @staticmethod
-    def _crop_beyond_margin(forest, crops, crop_index, around) -> list:
-        """The crop near ``forest`` that lies past its field margin (#430)."""
+    def _crop_beyond_margin(forest, crops, crop_index, around, zone=None) -> list:
+        """The crop near ``forest`` that lies past its field margin (#430).
+        With ``zone``, each field is first cut to it (#755)."""
         from config.surfaces import FIELD_MARGIN_FOREST_M
 
         if crop_index is None:
             return []
         near = [crops[j] for j in crop_index.query(around)]
+        if zone is not None:
+            near = _clip_to_zone(near, zone)
         if not near:
             return []
         strip = forest.buffer(FIELD_MARGIN_FOREST_M)
@@ -3160,6 +3163,14 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             minx, minz, maxx, maxz = forest.bounds
             around = box(minx - reach, minz - reach, maxx + reach, maxz + reach)
             try:
+                # #755: the band lies within EDGE_BAND_WIDTH_M of the forest,
+                # so only that corridor of each shape can cut it. A big
+                # forest's box holds most of the map, and the union of every
+                # whole shape in it cost hours on a 32 km map. A rival counts
+                # where it is nearer a shrub than the forest is, so within
+                # twice the width.
+                near = forest.buffer(reach)
+                far = forest.buffer(2.0 * EDGE_BAND_WIDTH_M + 1.0)
                 band = plant_edge_band(
                     forest, EDGE_SHRUB_SPECIES, heights,
                     forest_seed(pending[i].get("name") or pending[i]["token"],
@@ -3169,13 +3180,16 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                     grain_m=EDGE_PATCH_M,
                     gap_share=EDGE_GAP_SHARE,
                     closed=union(
-                        [closed[j] for j in closed_index.query(around) if j != i]
-                        + self._crop_beyond_margin(forest, crops, crop_index, around)
+                        _clip_to_zone([closed[j] for j in closed_index.query(around) if j != i], near)
+                        + self._crop_beyond_margin(forest, crops, crop_index, around, near)
                     ),
                     blocked=union(
-                        [clear[j] for j in index.query(around)] if index is not None else []
+                        _clip_to_zone([clear[j] for j in index.query(around)], near)
+                        if index is not None else []
                     ),
-                    rivals=union([polys[banded[j]] for j in rival_index.query(around) if j != n]),
+                    rivals=union(_clip_to_zone(
+                        [polys[banded[j]] for j in rival_index.query(around) if j != n], far
+                    )),
                     terrain=terrain,
                     keep_off=water_beds,
                 )
@@ -3243,6 +3257,15 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                     if len(local) >= 4:
                         cut_parts.append(Polygon(local).buffer(1.5))
             self._garden_yards = shapely.union_all(yards) if yards else None
+            # #755: each plot takes only the yards near it. Joining the whole
+            # map's yards again for every plot cost minutes on a big map.
+            self._garden_yard_parts = (
+                [g for g in getattr(self._garden_yards, "geoms", [self._garden_yards]) if not g.is_empty]
+                if self._garden_yards is not None else []
+            )
+            self._garden_yard_tree = (
+                shapely.STRtree(self._garden_yard_parts) if self._garden_yard_parts else None
+            )
             existing = []
             for collection in (self.barrier_features, self.tree_features):
                 for feature in (collection or {}).get("features", []) or []:
@@ -3363,6 +3386,17 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             def near(geometry, skip=frozenset()):
                 hits = [clear[i] for i in index.query(geometry)] if index is not None else []
                 hits = [g for g in hits if id(g) not in skip]
+                # #755: only what lies within 1 m of ``geometry`` can matter.
+                hits = _clip_to_zone(hits, geometry.buffer(1.0))
+                return shapely.union_all(hits) if hits else None
+
+            yard_parts = getattr(self, "_garden_yard_parts", None) or []
+            yard_tree = getattr(self, "_garden_yard_tree", None)
+
+            def yards_near(geometry):
+                if yard_tree is None:
+                    return None
+                hits = [yard_parts[i] for i in yard_tree.query(geometry)]
                 return shapely.union_all(hits) if hits else None
 
             path = TREE_LINE_PREFABS.get("hedge")
@@ -3396,11 +3430,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             # own clear ring round its walls; the house's own walls are kept
             # in the plot.
             skip = self._lawn_ground_ids | self._garden_hedge_ids
-            yards = getattr(self, "_garden_yards", None)
             for plot in plan.plots:
                 if plot.lawn is None or plot.lawn.is_empty:
                     continue
-                parts = [g for g in [near(plot.lawn, skip), yards] if g is not None]
+                parts = [g for g in [near(plot.lawn, skip), yards_near(plot.lawn)] if g is not None]
                 blocked = shapely.union_all(parts) if parts else None
                 seed = forest_seed(f"garden {plot.key}", self.map_name)
                 rng = np.random.default_rng(seed + 1)
@@ -7889,6 +7922,37 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
  m_iPlayerCount {SCENARIO_PLAYER_COUNT}
 }}
 '''
+
+
+def _clip_to_zone(shapes, zone) -> list:
+    """``shapes`` cut to ``zone`` (#755): what lies outside is dropped, a
+    polygon wholly inside is kept as it is. Only the area of a cut polygon
+    is kept, never the stray line or point where it grazes the zone's edge.
+    Anything that is not a polygon is kept whole."""
+    import shapely
+
+    if not shapes:
+        return []
+    shapely.prepare(zone)
+    out = []
+    for shape in shapes:
+        if shape is None or shape.is_empty:
+            continue
+        if shape.geom_type not in ("Polygon", "MultiPolygon"):
+            out.append(shape)
+            continue
+        if zone.contains(shape):
+            out.append(shape)
+            continue
+        if not zone.intersects(shape):
+            continue
+        cut = shape.intersection(zone)
+        parts = [
+            g for g in getattr(cut, "geoms", [cut])
+            if g.geom_type in ("Polygon", "MultiPolygon") and not g.is_empty
+        ]
+        out.extend(parts)
+    return out
 
 
 def _concat_planted(parts):

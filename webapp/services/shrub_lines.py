@@ -135,8 +135,17 @@ def _clear_of_shapes(x, z, shapes, tree=None) -> np.ndarray:
         return keep
     if tree is None:
         tree = shapely.STRtree(shapes)
-    hit, _ = tree.query(shapely.points(x, z), predicate="intersects")
-    keep[np.unique(hit)] = False
+    # #755: the tree finds each point's candidate shapes by their boxes; the
+    # test itself runs on the prepared shape. A predicate query prepares the
+    # point instead, and a point in a big forest or field outline then walks
+    # its whole ring (about 11x slower on a 20 km map). Same answer.
+    geoms = tree.geometries
+    shapely.prepare(geoms)
+    points = shapely.points(x, z)
+    at, shape = tree.query(points)
+    if at.size:
+        inside = shapely.intersects(geoms[shape], points[at])
+        keep[np.unique(at[inside])] = False
     return keep
 
 
