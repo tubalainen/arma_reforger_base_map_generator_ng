@@ -34,6 +34,7 @@ from config.river_banks import (
     RIVER_BED_FRINGE_M,
 )
 from services.grass_variety import raster_axes_m, value_noise
+from services.utils.tiles import edt_tiles, map_tiles
 
 
 @dataclass
@@ -87,19 +88,33 @@ def river_bank_paint(
         RIVER_BANK_CROP_FREE_M,
     )
     reach_px = int(np.ceil(reach_m / cell_size_m)) + 1
-    near = ndimage.binary_dilation(channel, iterations=reach_px)
+
+    def grow(part):
+        if not part.any():
+            return np.zeros(part.shape, dtype=bool)
+        return ndimage.binary_dilation(part, iterations=reach_px)
+
+    # Both tile by tile (services.utils.tiles): the ground within reach, and
+    # on it the distance to the nearest channel cell and which cell that is.
+    # One transform of the rivers' whole box was most of a river map.
+    near = map_tiles(grow, reach_px, channel, dtype=bool)
     distance = np.full((h, w), np.inf, dtype=np.float32)
-    rows, cols = np.nonzero(near)
-    r0, r1, c0, c1 = rows.min(), rows.max() + 1, cols.min(), cols.max() + 1
-    window, (ir, ic) = ndimage.distance_transform_edt(
-        ~channel[r0:r1, c0:c1], return_indices=True,
-    )
-    distance[r0:r1, c0:c1] = window.astype(np.float32) * cell_size_m
-    distance[~near] = np.inf
-    # #677: the nearest channel cell's share of the full fringe and fade.
+    # #677: the nearest channel cell's share of the full fringe and fade
+    # (read within reach only: beyond it the distance leaves no paint).
     share = np.ones((h, w), dtype=np.float32)
-    if scale is not None:
-        share[r0:r1, c0:c1] = np.clip(scale[r0:r1, c0:c1][ir, ic], 0.0, 1.0)
+
+    def measure(rows, cols, dist, ir, ic):
+        here = near[rows, cols]
+        if ir is None or not here.any():
+            return
+        metres = dist.astype(np.float32) * cell_size_m
+        distance[rows, cols][here] = metres[here]
+        if scale is not None:
+            share[rows, cols][here] = np.clip(scale[ir[here], ic[here]], 0.0, 1.0)
+
+    # A cell within reach (so many steps of the dilation) is no further
+    # than that from the channel: exact a cell past it.
+    edt_tiles(channel, reach_px + 1.0, measure, invert=True, indices=True)
 
     noise = bank_noise(bounds, w, h, cell_size_m)
     # Gravel: full on the channel, then out to 0..RIVER_BED_FRINGE_M more

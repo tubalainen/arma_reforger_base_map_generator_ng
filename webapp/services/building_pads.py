@@ -569,9 +569,9 @@ def level_building_pads(
                 from services.utils.tiles import edt_within
 
                 road_reach = edt_within(
-                    ~streets,
+                    streets,
                     math.ceil(BUILDING_PAD_MAX_CHANGE_M * BUILDING_PAD_RING_PER_M / cell_size_m) + 1,
-                    scale=cell_size_m,
+                    scale=cell_size_m, invert=True,
                 )
                 if road_distance is not None:
                     np.minimum(road_reach, road_distance, out=road_reach)

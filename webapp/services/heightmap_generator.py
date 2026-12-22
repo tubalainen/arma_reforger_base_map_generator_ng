@@ -1900,7 +1900,7 @@ def carve_flowing_water(
             area_dist[rows, cols] = dist
 
         widest = max((float(run[0]) for run in prepared), default=0.0)
-        edt_tiles(~area_mask, widest + 1.0, _keep_area_dist)
+        edt_tiles(area_mask, widest + 1.0, _keep_area_dist, invert=True)
     parts_px_by_type: dict[str, list] = {}
     for (hw_px, depth_m, pts, ground, water_type, info, levels, surface_levels), is_source in zip(
         prepared, sources,
@@ -3027,7 +3027,7 @@ def _within_of(line: np.ndarray, reach_m: float, cell_m: float) -> np.ndarray:
 
     # One cell past the reach: "within" includes the reach itself, and the
     # tiles are exact below what they are asked for.
-    edt_tiles(~line, reach_m / cell_m + 1.0, mark)
+    edt_tiles(line, reach_m / cell_m + 1.0, mark, invert=True)
     return near
 
 

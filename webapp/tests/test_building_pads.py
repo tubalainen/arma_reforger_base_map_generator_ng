@@ -1312,8 +1312,9 @@ def test_the_road_distance_in_tiles_withdraws_the_same_pads(monkeypatch, street_
     monkeypatch.setattr(tiles, "EDT_TILE", 32)
     out, stats = level_building_pads(ground, buildings, _Transformer(), CELL, road_mask=street)
 
-    def whole(mask, reach_px, scale=1.0, dtype=np.float32):
-        return (ndimage.distance_transform_edt(mask) * scale).astype(dtype)
+    def whole(mask, reach_px, scale=1.0, dtype=np.float32, invert=False):
+        assert invert
+        return (ndimage.distance_transform_edt(~mask) * scale).astype(dtype)
 
     monkeypatch.setattr(tiles, "edt_within", whole)
     want, want_stats = level_building_pads(ground, buildings, _Transformer(), CELL, road_mask=street)

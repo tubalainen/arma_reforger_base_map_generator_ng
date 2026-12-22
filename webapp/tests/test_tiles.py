@@ -206,3 +206,67 @@ class TestMapTiles:
         monkeypatch.setattr(tiles, "EDT_TILE", 10)
         tiles.map_tiles(fn, 0, np.zeros((25, 20), dtype=np.float32), dtype=np.float32, workers=1)
         assert len(seen) == 6 and max(seen) == (10, 10)
+
+
+class TestEdtTilesNearestCell:
+    """With ``indices`` each cell's nearest background cell is the whole
+    raster's, ties included, wherever it lies within the reach."""
+
+    @pytest.mark.parametrize("seed", range(8))
+    @pytest.mark.parametrize("tile", [16, 37, 512])
+    @pytest.mark.parametrize("reach", [2.0, 5.0, 9.5])
+    def test_the_nearest_cell_is_the_whole_rasters(self, seed, tile, reach):
+        from services.utils.tiles import edt_tiles
+
+        rng = np.random.default_rng(seed)
+        shape = (int(rng.integers(60, 180)), int(rng.integers(60, 180)))
+        source = rng.random(shape) < [0.002, 0.01, 0.05, 0.3][seed % 4]
+        if seed % 2:
+            # Blobs on a whole-number grid: many cells with two nearest.
+            source = ndimage.binary_dilation(source, iterations=1 + seed % 3)
+        source[5, 5] = True
+        for invert, mask in ((True, source), (False, ~source), (True, source.astype(np.uint8))):
+            dist, (ir, ic) = ndimage.distance_transform_edt(~source, return_indices=True)
+            got_d = np.full(shape, np.nan)
+            got_r = np.full(shape, -1, dtype=np.int64)
+            got_c = np.full(shape, -1, dtype=np.int64)
+
+            def keep(rows, cols, d, r, c):
+                got_d[rows, cols] = d
+                if r is not None:
+                    got_r[rows, cols] = r
+                    got_c[rows, cols] = c
+                else:
+                    assert np.isinf(d).all()
+
+            edt_tiles(mask, reach, keep, tile=tile, invert=invert, indices=True)
+            near = dist < reach
+            assert near.any()
+            if seed % 4 == 0:
+                assert (~near).any()        # the sparse ones leave cells out of reach
+            np.testing.assert_array_equal(got_d[near], dist[near])
+            np.testing.assert_array_equal(got_r[near], ir[near])
+            np.testing.assert_array_equal(got_c[near], ic[near])
+            assert (got_d[~near] >= reach).all()
+
+    def test_invert_takes_any_mask_type(self):
+        from services.utils.tiles import edt_within
+
+        line = np.zeros((40, 50), dtype=np.uint8)
+        line[20, 10:30] = 1
+        want = ndimage.distance_transform_edt(line == 0)
+        got = edt_within(line, 6.0, dtype=np.float64, invert=True)
+        np.testing.assert_array_equal(got[want < 6.0], want[want < 6.0])
+        assert (got[want >= 6.0] >= 6.0).all()
+
+    def test_nothing_to_measure_from_keeps_scipys_answer_with_indices(self):
+        from services.utils.tiles import edt_tiles
+
+        mask = np.ones((30, 40), dtype=bool)
+        dist, (ir, ic) = ndimage.distance_transform_edt(mask, return_indices=True)
+        seen = []
+        edt_tiles(mask, 3.0, lambda rows, cols, d, r, c: seen.append((d, r, c)), tile=8, indices=True)
+        assert len(seen) == 1
+        np.testing.assert_array_equal(seen[0][0], dist)
+        np.testing.assert_array_equal(seen[0][1], ir)
+        np.testing.assert_array_equal(seen[0][2], ic)

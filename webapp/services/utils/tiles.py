@@ -73,8 +73,9 @@ EDT_TILE = 512
 
 
 def edt_tiles(mask: np.ndarray, reach_px: float, consume, tile: int | None = None,
-              workers: int | None = None) -> list:
-    """``ndimage.distance_transform_edt(mask)`` handed out tile by tile.
+              workers: int | None = None, invert: bool = False, indices: bool = False) -> list:
+    """``ndimage.distance_transform_edt(mask)`` handed out tile by tile
+    (of ``~mask`` with ``invert``, without the whole-raster copy).
 
     ``consume(rows, cols, dist)`` is called once per tile, in worker threads,
     with that tile's distances (float64); its return values come back as a
@@ -83,6 +84,11 @@ def edt_tiles(mask: np.ndarray, reach_px: float, consume, tile: int | None = Non
     is at least ``reach_px`` (``inf`` when the tile's window holds no
     background at all). So a caller that clips at ``reach_px`` or below, or
     asks only "nearer than", gets the whole-raster answer.
+
+    With ``indices`` it is ``consume(rows, cols, dist, ir, ic)``: the row and
+    column, in the whole raster, of each cell's nearest background cell, as
+    ``return_indices=True`` gives them, to be read only where ``dist`` is
+    below ``reach_px``; both are None when the window holds no background.
 
     Why: a cell's nearest background within the reach lies within the reach,
     so a window of the tile plus that margin holds it, and scipy's transform
@@ -108,21 +114,34 @@ def edt_tiles(mask: np.ndarray, reach_px: float, consume, tile: int | None = Non
         r0, r1 = max(rs.start - halo, 0), min(rs.stop + halo, rows)
         c0, c1 = max(cs.start - halo, 0), min(cs.stop + halo, cols)
         window = mask[r0:r1, c0:c1]
+        if invert:
+            window = np.logical_not(window)
         shape = (rs.stop - rs.start, cs.stop - cs.start)
-        if not window.any():
+        own = (slice(rs.start - r0, rs.stop - r0), slice(cs.start - c0, cs.stop - c0))
+        if not window[own].any():
+            # The tile is all background: every cell is its own nearest.
             dist = np.zeros(shape, dtype=np.float64)
-        elif window.all():
+            if not indices:
+                return consume(rs, cs, dist)
+            ir, ic = np.indices(shape, dtype=np.int32)
+            return consume(rs, cs, dist, ir + rs.start, ic + cs.start)
+        if window.all():
             dist = np.full(shape, np.inf, dtype=np.float64)
-        else:
-            dist = ndimage.distance_transform_edt(window)[
-                rs.start - r0:rs.stop - r0, cs.start - c0:cs.stop - c0]
-        return consume(rs, cs, dist)
+            return consume(rs, cs, dist, None, None) if indices else consume(rs, cs, dist)
+        if not indices:
+            return consume(rs, cs, ndimage.distance_transform_edt(window)[own])
+        dist, (ir, ic) = ndimage.distance_transform_edt(window, return_indices=True)
+        return consume(rs, cs, dist[own], ir[own] + r0, ic[own] + c0)
 
-    if mask.all():
+    if (not mask.any()) if invert else mask.all():
         # No background anywhere: scipy's answer for that is its own (the
         # distance to a point off the raster's corner). Keep it.
         whole = (slice(0, rows), slice(0, cols))
-        return [consume(*whole, ndimage.distance_transform_edt(mask))]
+        full = np.logical_not(mask) if invert else mask
+        if not indices:
+            return [consume(*whole, ndimage.distance_transform_edt(full))]
+        dist, (ir, ic) = ndimage.distance_transform_edt(full, return_indices=True)
+        return [consume(*whole, dist, ir, ic)]
     boxes = [
         (slice(top, min(top + tile, rows)), slice(left, min(left + tile, cols)))
         for top in range(0, rows, tile) for left in range(0, cols, tile)
@@ -134,17 +153,18 @@ def edt_tiles(mask: np.ndarray, reach_px: float, consume, tile: int | None = Non
         return list(pool.map(one, boxes))
 
 
-def edt_within(mask: np.ndarray, reach_px: float, scale: float = 1.0, dtype=np.float32) -> np.ndarray:
+def edt_within(mask: np.ndarray, reach_px: float, scale: float = 1.0, dtype=np.float32,
+               invert: bool = False) -> np.ndarray:
     """``(distance_transform_edt(mask) * scale).astype(dtype)`` wherever the
     distance is below ``reach_px`` cells; at least ``reach_px * scale``
     (possibly ``inf``) elsewhere. For a caller that only reads distances
-    below a known reach: see ``edt_tiles``."""
+    below a known reach: see ``edt_tiles``. ``invert``: of ``~mask``."""
     out = np.empty(mask.shape, dtype=dtype)
 
     def keep(rows, cols, dist):
         out[rows, cols] = dist * scale
 
-    edt_tiles(mask, reach_px, keep)
+    edt_tiles(mask, reach_px, keep, invert=invert)
     return out
 
 

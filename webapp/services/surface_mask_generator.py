@@ -1020,15 +1020,19 @@ def river_bed_scale(
     # The bed's own raster (one polygon per stretch) can take a cell more at
     # an edge than these segments: such a cell takes its nearest segment's
     # share, not the full fringe.
-    rows, cols = np.nonzero(narrow)
-    pad = 3
-    r0, r1 = max(rows.min() - pad, 0), min(rows.max() + pad + 1, height)
-    c0, c1 = max(cols.min() - pad, 0), min(cols.max() + pad + 1, width)
-    window = narrow[r0:r1, c0:c1]
-    dist, (ir, ic) = ndimage.distance_transform_edt(~window, return_indices=True)
-    fill = (dist > 0) & (dist <= 2.0)
-    sub = scale[r0:r1, c0:c1]
-    sub[fill] = sub[ir[fill], ic[fill]]
+    # Only cells within two cells of a segment are read: tile by tile, not
+    # one transform of the rivers' whole box (services.utils.tiles). A cell
+    # filled is never a segment's own, so no tile reads what another writes.
+    from services.utils.tiles import edt_tiles
+
+    def fill_edge(rows, cols, dist, ir, ic):
+        if ir is None:
+            return
+        fill = (dist > 0) & (dist <= 2.0)
+        if fill.any():
+            scale[rows, cols][fill] = scale[ir[fill], ic[fill]]
+
+    edt_tiles(narrow, 3.0, fill_edge, invert=True, indices=True)
     return scale
 
 
