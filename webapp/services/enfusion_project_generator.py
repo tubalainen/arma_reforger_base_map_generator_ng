@@ -3556,7 +3556,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
 
             from services.forest_planter import forest_seed
             from services.gardens import stand_planting
-            from services.yard_planting import plant_yard, site_seed
+            from services.yard_planting import plant_yard, planted_ground, site_seed
 
             crops = self._crop_fields_local()
             crop_index = shapely.STRtree(crops) if crops else None
@@ -3565,6 +3565,14 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                     continue
                 hits = [clear[i] for i in index.query(site.zone)] if index is not None else []
                 hits += [crops[i] for i in crop_index.query(site.zone)] if crop_index is not None else []
+                # Only what reaches the ground this site plants: a road's or a
+                # field's box covers many yards its outline never comes near,
+                # and joining it into each was 29 s of a 16 km export.
+                if hits:
+                    ground = planted_ground(site)
+                    shapely.prepare(ground)
+                    reaches = shapely.intersects(ground, np.array(hits, dtype=object))
+                    hits = [g for g, keep in zip(hits, reaches.tolist()) if keep]
                 blocked = shapely.union_all(hits) if hits else None
                 seed = forest_seed(site_seed(site), self.map_name)
                 rng = np.random.default_rng(seed + 1)
