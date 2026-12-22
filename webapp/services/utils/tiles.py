@@ -210,3 +210,35 @@ def map_tiles(fn, halo: int, *arrays: np.ndarray, dtype, tile: int | None = None
         with ThreadPoolExecutor(max_workers=count, thread_name_prefix="map-tile") as pool:
             list(pool.map(one, boxes))
     return out
+
+
+# A strip's temporaries stay under this: from 16 MiB a large map keeps an
+# array in a file (services.big_alloc.THRESHOLD_BYTES), and a file made,
+# filled and thrown away for every strip is a disk write for nothing.
+STRIP_TEMP_BYTES = 12 * 1024 * 1024
+
+
+def strip_rows(width: int, bytes_per_pixel: int, most_pixels: int | None = None) -> int:
+    """Rows per strip of a raster ``width`` wide, for work whose largest
+    temporary takes ``bytes_per_pixel``: as many as keep it under
+    ``STRIP_TEMP_BYTES`` (and under ``most_pixels`` pixels), at least one."""
+    pixels = STRIP_TEMP_BYTES // max(1, int(bytes_per_pixel))
+    if most_pixels is not None:
+        pixels = min(pixels, int(most_pixels))
+    return max(1, pixels // max(1, int(width)))
+
+
+def for_row_strips(rows: int, per_strip: int, fn, workers: int | None = None) -> list:
+    """``fn(r0, r1)`` for every strip of ``per_strip`` rows, side by side;
+    the return values in order. For work that is row by row on its own:
+    each strip reads and writes its own rows only."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from services.utils.parallel import default_workers
+
+    spans = [(r0, min(rows, r0 + per_strip)) for r0 in range(0, rows, max(1, per_strip))]
+    count = max(1, min(workers or default_workers(), len(spans)))
+    if count == 1:
+        return [fn(r0, r1) for r0, r1 in spans]
+    with ThreadPoolExecutor(max_workers=count, thread_name_prefix="row-strip") as pool:
+        return list(pool.map(lambda span: fn(*span), spans))

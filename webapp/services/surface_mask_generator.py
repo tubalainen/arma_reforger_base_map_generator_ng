@@ -106,6 +106,7 @@ from services.road_processor import (
 )
 from services.utils.cpu_budget import cpu_budget
 from services.utils.parallel import parallel_gaussian_filter, parallel_edt, share_of_cpus
+from services.utils.tiles import for_row_strips, strip_rows
 from services.airfield_paint import airfield_zone
 from services.sites import site_features_by_surface
 from services.utils.rasterize import (
@@ -312,10 +313,12 @@ def quantize_masks_to_uint8(
     h, w = weights[0].shape
     n = len(weights)
     out = [np.empty((h, w), dtype=np.uint8) for _ in range(n)]
-    chunk_rows = max(1, chunk_pixels // max(1, w))
+    # Strips small enough that none of their float64 stacks is a file of its
+    # own on a large map (#739), side by side: every strip is its own rows.
+    chunk_rows = strip_rows(w, n * 8, chunk_pixels)
     channel = np.arange(n)
-    for r0 in range(0, h, chunk_rows):
-        r1 = min(h, r0 + chunk_rows)
+
+    def strip(r0, r1):
         scaled = np.stack(
             [np.clip(np.asarray(wt[r0:r1], dtype=np.float64), 0.0, 1.0) for wt in weights],
             axis=-1,
@@ -337,6 +340,8 @@ def quantize_masks_to_uint8(
         counts = counts.reshape(r1 - r0, w, n)
         for i in range(n):
             out[i][r0:r1] = counts[..., i]
+
+    for_row_strips(h, chunk_rows, strip)
     return out
 
 
@@ -430,9 +435,11 @@ def normalize_with_grass(
         seen.add(id(cover))
         out.append(cover)
     grass = np.empty((h, w), dtype=dtype)
-    chunk_rows = max(1, chunk_pixels // max(1, w))
-    for r0 in range(0, h, chunk_rows):
-        r1 = min(h, r0 + chunk_rows)
+    # Strips small enough that their stack is never a file of its own on a
+    # large map (#739), side by side: every strip is its own rows.
+    chunk_rows = strip_rows(w, len(out) * np.dtype(dtype).itemsize, chunk_pixels)
+
+    def strip(r0, r1):
         stack = np.stack([c[r0:r1] for c in out], axis=-1)
         total = stack.sum(axis=-1)
         over = total > 1.0
@@ -443,11 +450,13 @@ def normalize_with_grass(
             scale = np.where(over, 1.0 / safe_total, 1.0)
             stack *= scale[..., np.newaxis]
             total = stack.sum(axis=-1)
-        strip = np.clip(1.0 - total, 0.0, 1.0)
-        strip[water[r0:r1]] = 0
-        grass[r0:r1] = strip
+        left = np.clip(1.0 - total, 0.0, 1.0)
+        left[water[r0:r1]] = 0
+        grass[r0:r1] = left
         for i, cover in enumerate(out):
             cover[r0:r1] = stack[..., i]
+
+    for_row_strips(h, chunk_rows, strip)
     return out, grass
 
 
