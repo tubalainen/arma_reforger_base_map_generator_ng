@@ -856,3 +856,84 @@ class TestPitchPads:
             None, None, None,
         )
         assert result is natural and stats is None
+
+
+class TestTheRoadDistanceInTiles:
+    """The distance to the nearest kept road is worked out only as far as a
+    pad's largest change can reach, tile by tile. Every pad is levelled or
+    withdrawn, and every ring held back, as with the distance over the
+    whole map."""
+
+    @staticmethod
+    def _whole(mask, reach_px, scale=1.0, dtype=np.float32, invert=False):
+        from scipy import ndimage
+
+        assert invert
+        return (ndimage.distance_transform_edt(~mask) * scale).astype(dtype)
+
+    @staticmethod
+    def _site(dtype):
+        from scipy import ndimage
+
+        rng = np.random.default_rng(5)
+        natural = (_plane(per_m_east=0.06, per_m_north=-0.015)
+                   + ndimage.gaussian_filter(rng.normal(0.0, 4.0, (N, N)), 10)).astype(dtype)
+        roads = np.zeros(natural.shape, dtype=bool)
+        for col in (60, 128, 200):
+            roads[:, col] = True
+        roads[90, :150] = True
+        pitches = []
+        gaps = iter([1.0, 2.5, 4.0, 6.0, 8.0, 10.0, 12.0, 3.0, 5.0])
+        for z in (30, 200, 360):
+            for road_x in (120.0, 256.0, 400.0):
+                # The east side that far from the road east of it.
+                pitches.append(_pitch(road_x - 70.0 - next(gaps), z, 70, 44))
+        for z in (100, 300, 420):
+            pitches.append(_pitch(432, z, 60, 40))           # near no road
+        return natural, roads, _fc(pitches)
+
+    @pytest.mark.parametrize("dtype", [np.float64, np.float32])
+    @pytest.mark.parametrize("tile", [16, 512])
+    def test_the_same_pads_and_the_same_ground(self, monkeypatch, dtype, tile):
+        from services import site_pads
+        from services.site_pads import level_site_pads
+        from services.utils import tiles
+
+        natural, roads, land_use = self._site(dtype)
+        monkeypatch.setattr(tiles, "EDT_TILE", tile)
+        got, stats = level_site_pads(natural, land_use, _Transformer(), CELL, road_mask=roads)
+        with monkeypatch.context() as patch:
+            patch.setattr(tiles, "edt_within", self._whole)
+            want, want_stats = level_site_pads(natural, land_use, _Transformer(), CELL, road_mask=roads)
+            # The controls: some pads are withdrawn at a road, and the bank
+            # holds the rings of others back.
+            patch.setattr(site_pads, "BUILDING_PAD_RING_PER_M", 1e-9)
+            free, _ = level_site_pads(natural, land_use, _Transformer(), CELL, road_mask=roads)
+        assert want_stats["levelled"] >= 4 and want_stats["near_road"] >= 2
+        assert (np.abs(free - natural) > np.abs(want - natural) + 0.02).sum() > 30
+        assert stats == want_stats
+        assert got.dtype == want.dtype and got.tobytes() == want.tobytes()
+
+    @pytest.mark.parametrize("gap_cells, withdrawn", [(4, 1), (5, 1), (6, 0), (9, 0)])
+    def test_a_road_as_far_off_as_a_change_can_bank_still_withdraws(self, monkeypatch, gap_cells, withdrawn):
+        """The reach is the largest change's whole bank: a road four or five
+        cells from a pitch's side, in the next tile and past a narrow margin
+        round this one, withdraws a pad that stands 2.8 m over it there."""
+        from services import site_pads
+        from services.site_pads import level_site_pads
+        from services.utils import tiles
+
+        monkeypatch.setattr(site_pads, "BUILDING_PAD_ROAD_STEP_M", 0.0)
+        monkeypatch.setattr(tiles, "EDT_TILE", 16)
+        natural = _plane(per_m_east=0.08)
+        roads = np.zeros(natural.shape, dtype=bool)
+        wall_col = 127                                       # the last column of a tile
+        roads[:, wall_col + gap_cells] = True
+        land_use = _fc([_pitch(wall_col * CELL - 70.0, 200, 70, 44)])
+        got, stats = level_site_pads(natural, land_use, _Transformer(), CELL, road_mask=roads)
+        with monkeypatch.context() as patch:
+            patch.setattr(tiles, "edt_within", self._whole)
+            want, want_stats = level_site_pads(natural, land_use, _Transformer(), CELL, road_mask=roads)
+        assert want_stats["near_road"] == withdrawn and want_stats["levelled"] == 1 - withdrawn
+        assert stats == want_stats
+        assert got.tobytes() == want.tobytes()
