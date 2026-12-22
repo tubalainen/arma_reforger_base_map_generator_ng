@@ -149,7 +149,8 @@ def plan_bales(fields, keep_out=None, stats: dict | None = None) -> list[BaleSpo
             # Only what reaches into the field: a long road's box covers
             # many fields the road never touches, and joining its whole
             # outline into every one of them was most of the layer on a
-            # large map (a quarter of the export at 16 km).
+            # large map (55 s of a 16 km export). The field is cut the same;
+            # its bales can differ in their last bits, the join being another.
             hits = [keep_out[i] for i in index.query(poly, predicate="intersects")]
             near = union_all(hits) if hits else None
         spots = plan_field(key, poly, near)
