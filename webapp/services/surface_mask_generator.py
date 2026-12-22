@@ -3486,6 +3486,7 @@ def _generate_surface_masks(
                 f"(<{MIN_STRONG_SURFACE_PIXELS})"
             )
 
+    Image.preinit()   # the PNG plugin, loaded before the threads ask for it
     _side_by_side(_write_png, to_write)
     for note in mask_notes:
         logger.info(note)
