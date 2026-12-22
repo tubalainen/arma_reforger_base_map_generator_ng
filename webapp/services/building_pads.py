@@ -560,8 +560,19 @@ def level_building_pads(
             # kept road allows is withdrawn: else the road meets the pad's
             # wall, a trench beside a plinth.
             if road_reach is None:
-                road_reach = (ndimage.distance_transform_edt(~streets)
-                              * cell_size_m).astype(np.float32)
+                # Only read against a change of at most
+                # BUILDING_PAD_MAX_CHANGE_M (a pad that would change more
+                # was passed over above), so a road further off than that
+                # change's bank never withdraws a pad: the distance is
+                # worked out that far and a cell more, tile by tile
+                # (services.utils.tiles), not over the whole map.
+                from services.utils.tiles import edt_within
+
+                road_reach = edt_within(
+                    ~streets,
+                    math.ceil(BUILDING_PAD_MAX_CHANGE_M * BUILDING_PAD_RING_PER_M / cell_size_m) + 1,
+                    scale=cell_size_m,
+                )
                 if road_distance is not None:
                     np.minimum(road_reach, road_distance, out=road_reach)
             allowed = road_reach[rows, cols] / BUILDING_PAD_RING_PER_M + BUILDING_PAD_ROAD_STEP_M

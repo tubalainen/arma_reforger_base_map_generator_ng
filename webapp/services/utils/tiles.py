@@ -134,6 +134,20 @@ def edt_tiles(mask: np.ndarray, reach_px: float, consume, tile: int | None = Non
         return list(pool.map(one, boxes))
 
 
+def edt_within(mask: np.ndarray, reach_px: float, scale: float = 1.0, dtype=np.float32) -> np.ndarray:
+    """``(distance_transform_edt(mask) * scale).astype(dtype)`` wherever the
+    distance is below ``reach_px`` cells; at least ``reach_px * scale``
+    (possibly ``inf``) elsewhere. For a caller that only reads distances
+    below a known reach: see ``edt_tiles``."""
+    out = np.empty(mask.shape, dtype=dtype)
+
+    def keep(rows, cols, dist):
+        out[rows, cols] = dist * scale
+
+    edt_tiles(mask, reach_px, keep)
+    return out
+
+
 def map_tiles(fn, halo: int, *arrays: np.ndarray, dtype, tile: int | None = None,
               workers: int | None = None) -> np.ndarray:
     """``fn(*arrays)`` worked out tile by tile, for a ``fn`` whose answer at

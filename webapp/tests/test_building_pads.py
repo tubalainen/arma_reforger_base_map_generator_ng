@@ -1291,3 +1291,45 @@ def test_the_trench_control_without_the_withdrawal_712(monkeypatch):
     monkeypatch.setattr(bp, "BUILDING_PAD_ROAD_STEP_M", 1e9)
     excess, stats, _ = _trench(3.0)
     assert stats["levelled"] == 1 and excess > 0.0
+
+
+@pytest.mark.parametrize("street_col", [154, 155, 156, 157, 158, 160, 170, 240])
+@pytest.mark.parametrize("fall", [-0.12, -0.05, 0.2])
+def test_the_road_distance_in_tiles_withdraws_the_same_pads(monkeypatch, street_col, fall):
+    """The distance to the nearest kept road is worked out only as far as a
+    pad's largest change can reach, tile by tile. Every pad is levelled or
+    withdrawn as with the distance over the whole map."""
+    from scipy import ndimage
+
+    from services.utils import tiles
+
+    ground = _slope(fall)
+    buildings = [_building(VILLA, 300, 300), _building(VILLA, 120, 420), _building(VILLA, 330, 110)]
+    street = np.zeros(ground.shape, dtype=bool)
+    street[:, street_col:street_col + 2] = True
+    street[40:42, :100] = True
+
+    monkeypatch.setattr(tiles, "EDT_TILE", 32)
+    out, stats = level_building_pads(ground, buildings, _Transformer(), CELL, road_mask=street)
+
+    def whole(mask, reach_px, scale=1.0, dtype=np.float32):
+        return (ndimage.distance_transform_edt(mask) * scale).astype(dtype)
+
+    monkeypatch.setattr(tiles, "edt_within", whole)
+    want, want_stats = level_building_pads(ground, buildings, _Transformer(), CELL, road_mask=street)
+    assert stats == want_stats
+    np.testing.assert_array_equal(out, want)
+
+
+def test_the_road_distance_cases_cover_both_outcomes():
+    """The control for the test above: its streets withdraw a pad in some
+    cases and let every pad through in others."""
+    seen = set()
+    for street_col in (155, 170):
+        ground = _slope(-0.12)
+        street = np.zeros(ground.shape, dtype=bool)
+        street[:, street_col:street_col + 2] = True
+        _, stats = level_building_pads(ground, [_building(VILLA, 300, 300)], _Transformer(), CELL,
+                                       road_mask=street)
+        seen.add((stats["near_road"], stats["levelled"]))
+    assert seen == {(1, 0), (0, 1)}
