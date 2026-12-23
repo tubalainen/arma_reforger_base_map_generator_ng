@@ -3645,6 +3645,16 @@ async def _run_pipeline(job: MapGenerationJob):
             transformer, job, railways=osm_data.get("railways"), buildings=building_features,
             barriers=osm_data.get("barriers"),
         )
+        # #843: ... and a house whose prefab reaches over a road is moved off
+        # it, on the lines the roads now have, before its ground is levelled.
+        from services.houses_off_roads import clear_roads_of_houses_step
+
+        await asyncio.to_thread(
+            clear_roads_of_houses_step, building_features, road_osm_data.get("roads"),
+            transformer, job, water=osm_data.get("water"), railways=osm_data.get("railways"),
+            landmarks=osm_data.get("landmarks"), packs=tuple(pack.key for pack in object_packs),
+            track=rail_track_requested(job.options) and road_flatten_requested(job.options),
+        )
 
         from services.heightmap_generator import ElevationTruncatedError
 
