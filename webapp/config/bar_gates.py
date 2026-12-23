@@ -5,10 +5,11 @@ Sources, in the owner's order (2026-12-22): the country's own source first
 then the OSM ``barrier=lift_gate|swing_gate`` nodes the barriers query (#389)
 already fetches. The prefab is the one the military areas use
 (``config.military.BAR_GATE``), written the same way, so its bar has the same
-state: the prefab's own (closed; nothing is written that opens it).
+state: the prefab's own (closed; nothing is written that opens it). Decided
+by the owner, 2026-12-23.
 
-Constants only; the layout is ``services.bar_gates``. The two marked
-PROVISIONAL are defaults the owner has not decided yet.
+Constants only; the layout is ``services.bar_gates``. The one marked
+PROVISIONAL is measured, not decided by the owner.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ BAR_GATE_SOURCE = "bar_gate"        # its name in POINT_SOURCES
 # OSM ``barrier=*`` values of a node that is a bar gate when it is on a road.
 BAR_GATE_OSM_VALUES: frozenset = frozenset({"lift_gate", "swing_gate"})
 
-# PROVISIONAL: the road classes that get a gate: forest roads and tracks,
+# Decided (owner, 2026-12-23): the road classes that get a gate: forest roads and tracks,
 # service and unclassified roads. No larger public road, no residential
 # street. Within 57.45-57.75 N 18.1-18.6 E (Visby) and 59.6-60.05 N
 # 17.2-17.95 E (Uppsala) that keeps 243 of 352 OSM nodes (80 are on foot and
