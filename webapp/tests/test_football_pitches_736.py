@@ -179,6 +179,14 @@ class TestAProject:
         assert "issue #736" in layers["props"]
         assert gen.land_use_site_counts[FOOTBALL] == 1 and gen.land_use_site_counts["goal"] == 2
 
+    def test_the_wood_round_it_keeps_off_the_pitch(self, project):
+        gen, layers = project
+        (plan,) = [p for p in gen._site_plans if p.kind == FOOTBALL]
+        trees = [Point(x, z) for x, _, z in T._all_trees(layers["vegetation"])]
+        near = [t for t in trees if plan.area.distance(t) < 40.0]
+        assert len(near) > 50, "the wood must stand round the pitch"
+        assert not any(plan.area.intersects(t) for t in near)
+
     def test_the_guide_says_so(self, project):
         from services.setup_guide_generator import SetupGuideGenerator
 
@@ -188,15 +196,27 @@ class TestAProject:
         assert "1 football pitch with 2 goals" in text and "props.layer" in text
 
 
-def test_a_pitch_for_another_sport_leaves_the_map_unchanged(tmp_path, monkeypatch):
-    """No football pitch: every layer is byte for byte what it was with the
-    goals switched off."""
+def test_a_football_pitch_too_small_leaves_the_map_unchanged(tmp_path, monkeypatch):
+    """No pitch gets goals: every layer is byte for byte what it was with
+    the finder switched off."""
     import services.football_pitches as fp
 
-    land = T._collection(T._poly(T._ring(0.70, 1.02, 0.80, 1.08), type="pitch", sport="tennis", osm_id=12))
-    _, on = T._generate(tmp_path, forest=[], land_use=land, name="on")
+    small = T._collection(T._poly(T._ring(0.70, 1.02, 0.74, 1.05), type="pitch", sport="soccer", osm_id=12))
+    gen, on = T._generate(tmp_path, forest=[], land_use=small, name="on")
+    assert gen.land_use_site_stats["football"] == {"considered": 1, "size": 1, "shape": 0, "edge": 0, "overlap": 0}
     monkeypatch.setattr(fp, "football_pitches", lambda *a, **k: ([], {"considered": 0}))
-    _, off = T._generate(tmp_path, forest=[], land_use=land, name="off")
+    _, off = T._generate(tmp_path, forest=[], land_use=small, name="off")
     assert on.keys() == off.keys()
     for k in on:
         assert on[k].replace("on", "off") == off[k].replace("on", "off"), k
+
+
+def test_the_land_use_query_carries_what_the_goals_need():
+    """Outside Sweden a pitch comes with the land-use query, not ``sites``."""
+    from services.osm_service import _process_area_elements
+
+    ring = [{"lat": 57.0, "lon": 9.0}, {"lat": 57.0, "lon": 9.0017}, {"lat": 57.0006, "lon": 9.0017},
+            {"lat": 57.0006, "lon": 9.0}, {"lat": 57.0, "lon": 9.0}]
+    way = {"type": "way", "id": 5, "tags": {"leisure": "pitch", "sport": "soccer"}, "geometry": ring}
+    (feature,) = _process_area_elements([way], "land_use")
+    assert is_football(feature["properties"]) and feature["properties"]["osm_id"] == 5
