@@ -73,10 +73,11 @@ def world(monkeypatch):
         x, y = _xy(bbox, w, h)
         return _tiff(np.where(y < state["border"], state["nil"], _ground(x, y)), bbox)
 
-    async def global_dem(bbox, job=None):
+    async def global_dem(bbox, job=None, complete=False):
         state["global_fetches"] += 1
         if not state["copernicus"]:
-            return None
+            assert complete, "the fill must ask for an answer for every tile"
+            raise cop30.Cop30NoAnswer("timed out")
         b = (bbox["west"], bbox["south"], bbox["east"], bbox["north"])
         lon, lat = _xy(b, 700, 700)
         x, y = Transformer.from_crs("EPSG:4326", CRS, always_xy=True).transform(lon, lat)

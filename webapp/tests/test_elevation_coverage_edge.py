@@ -82,7 +82,7 @@ def copernicus(monkeypatch):
     """The global model that fills the area past the edge."""
     state = {"height": 0.0, "calls": 0}
 
-    async def fake(bbox, job=None):
+    async def fake(bbox, job=None, complete=False):
         state["calls"] += 1
         if state["height"] is None:
             return None
@@ -97,6 +97,7 @@ def _fetch(bbox=SKAGEN):
     return asyncio.run(es.fetch_elevation_for_country("DK", bbox, W, H))
 
 
+# None: no tile exists there (404), which is open ocean.
 @pytest.mark.parametrize("cop30_height", [0.0, None], ids=["sea", "no_tile_there"])
 def test_map_past_the_edge_keeps_the_national_model(service, copernicus, cop30_height):
     copernicus["height"] = cop30_height
@@ -112,11 +113,8 @@ def test_map_past_the_edge_keeps_the_national_model(service, copernicus, cop30_h
         z = ds.read(1)
         y = np.array([ds.xy(r, 0)[1] for r in range(H)])
     cell = (want[3] - want[1]) / H
-    # Past the edge: the sea, or nodata (then filled from the 0 m beside it)
-    # when the global model has nothing to say.
     past = z[y > DK_NORTH]
-    assert len(past) > 100
-    assert (np.isnan(past) if cop30_height is None else past == 0.0).all()
+    assert len(past) > 100 and (past == 0.0).all()
     inside = y < DK_NORTH - cell
     assert not np.isnan(z[inside]).any()
     # The part inside is the service's ground, not moved and not blended.
@@ -124,16 +122,82 @@ def test_map_past_the_edge_keeps_the_national_model(service, copernicus, cop30_h
     assert np.abs(z[away] - _ground(y[away])[:, None]).max() < 0.1
 
 
-def test_the_heightmap_step_reads_the_gap_as_the_sea_beside_it(service, copernicus):
-    copernicus["height"] = None
-    data = _fetch()
-    with rasterio.MemoryFile(data) as mem, mem.open() as ds:
-        gap = np.isnan(ds.read(1))
-    assert gap.any()
-    elevation, _ = geotiff_to_array(data)
+def test_the_heightmap_step_accepts_the_filled_raster(service, copernicus):
+    elevation, _ = geotiff_to_array(_fetch())
     assert not np.isnan(elevation).any()
-    assert (elevation[gap] == 0.0).all()
+    assert (elevation[0] == 0.0).all()
     assert elevation.max() > 10.0
+
+
+# --- "no tile there" is the sea, "no answer" is not ----------------------
+# Over the real Copernicus reader, with only its HTTP replies faked.
+
+# 1.2 km each side of 10 degrees east: two Copernicus tiles, sea past 57.77 N.
+TWO_TILES = (9.98, 57.735, 10.02, 57.785)
+
+
+@pytest.fixture
+def aws(monkeypatch):
+    """``aws.reply[tile]`` is what the bucket says; land at 150 m by default."""
+    class Aws:
+        reply: dict = {}
+        asked: list = []
+
+    a = Aws()
+    a.reply, a.asked = {}, []
+
+    async def get(self, url, timeout=None):
+        tile = "E009" if "_E009_" in url else "E010"
+        a.asked.append(tile)
+        answer = a.reply.get(tile, 200)
+        if isinstance(answer, list):
+            answer = answer.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        west = int(tile[1:])
+        body = _tiff(np.full((1200, 1200), 150.0), (west, 57, west + 1, 58), "EPSG:4326")
+        return httpx.Response(answer, content=body if answer == 200 else b"")
+
+    monkeypatch.setattr(cop30.httpx.AsyncClient, "get", get)
+    return a
+
+
+SILENT = [httpx.ReadTimeout("timed out"), 503, 403]
+
+
+@pytest.mark.parametrize("reply", SILENT, ids=["timeout", "503", "403"])
+@pytest.mark.parametrize("silent", [("E009", "E010"), ("E010",)], ids=["both", "one_of_two"])
+def test_no_answer_from_copernicus_is_not_the_sea(service, aws, reply, silent):
+    aws.reply = {tile: reply for tile in silent}
+    assert _fetch(TWO_TILES) is None
+    assert len(service.requests) > 1    # the national model did answer
+
+
+def test_no_such_tile_is_the_sea(service, aws):
+    aws.reply = {"E009": 404, "E010": 404}
+    z, _ = geotiff_to_array(_fetch(TWO_TILES))
+    assert (z[0] == 0.0).all() and z.max() > 10.0
+
+
+def test_an_ocean_tile_beside_a_land_tile(service, aws):
+    aws.reply = {"E010": 404}
+    z, _ = geotiff_to_array(_fetch(TWO_TILES))
+    assert np.abs(z[0, :100] - 150.0).max() < 1.0 and (z[0, -100:] == 0.0).all()
+
+
+def test_one_silent_moment_does_not_cost_the_national_model(service, aws):
+    aws.reply = {"E010": [httpx.ReadTimeout("timed out"), 200]}
+    z, _ = geotiff_to_array(_fetch(TWO_TILES))
+    assert np.abs(z[0] - 150.0).max() < 1.0
+    assert aws.asked.count("E010") == 2 and aws.asked.count("E009") == 1
+
+
+def test_the_global_fallback_still_takes_what_it_gets(aws):
+    """Its other callers have nothing better: a failed tile is left out."""
+    aws.reply = {"E010": 503}
+    box = dict(zip(("west", "south", "east", "north"), TWO_TILES))
+    assert asyncio.run(cop30.fetch_elevation_cop30_aws(box)) is not None
+    assert aws.asked.count("E010") == 1
 
 
 def test_a_small_unchunked_map_is_cut_too(service, copernicus):

@@ -166,12 +166,14 @@ def blend_in(z: np.ndarray, missing: np.ndarray, copernicus: np.ndarray, cell_m:
     z[missing] = (copernicus + shift * fade * fade * (3 - 2 * fade))[missing]
 
 
-def _on_grid(dem: bytes, shape: tuple[int, int], transform, crs) -> np.ndarray:
+def _on_grid(dem: Optional[bytes], shape: tuple[int, int], transform, crs) -> np.ndarray:
     import rasterio
     from rasterio.warp import Resampling, reproject
 
     from services.utils.cpu_budget import cpu_budget
 
+    if dem is None:
+        return np.zeros(shape, dtype=np.float32)
     out = np.full(shape, np.nan, dtype=np.float32)
     with rasterio.MemoryFile(dem) as mem, mem.open() as src:
         reproject(
@@ -180,15 +182,16 @@ def _on_grid(dem: bytes, shape: tuple[int, int], transform, crs) -> np.ndarray:
             dst_transform=transform, dst_crs=crs, dst_nodata=np.nan,
             resampling=Resampling.bilinear, num_threads=cpu_budget(),
         )
-    # Cells without a Copernicus tile are open ocean.
+    # Every tile that exists was read (``complete``): the rest is open ocean.
     return np.nan_to_num(out, copy=False, nan=0.0)
 
 
 def fill_from_copernicus(
-    data: bytes, dem: bytes, nil_value: Optional[float], foreign: list,
+    data: bytes, dem: Optional[bytes], nil_value: Optional[float], foreign: list,
 ) -> tuple[Optional[bytes], float]:
     """``(raster, share filled)``; the raster is None when the national model
-    has no height of its own on the map. Synchronous: run it in a thread."""
+    has no height of its own on the map. ``dem`` is None where Copernicus has
+    no tiles, which is open ocean. Synchronous: run it in a thread."""
     import rasterio
     from scipy.ndimage import binary_dilation
 
@@ -236,14 +239,15 @@ async def fill_past_the_border(
     ``foreign`` is ``foreign_polygons`` for a service that writes 0 m.
 
     Returned untouched when it lacks none. None when there is nothing national
-    on the map, or when a neighbour's side cannot be filled: the caller then
-    uses its global fallback, which says so to the user.
+    on the map, or when Copernicus did not answer for all of it: a cell without
+    an answer must not pass as sea. The caller then uses its global fallback,
+    which says so to the user.
     """
     import asyncio
 
     from rasterio.warp import transform_bounds
 
-    from services.global_dem.cop30_aws import fetch_elevation_cop30_aws
+    from services.global_dem.cop30_aws import Cop30NoAnswer, fetch_elevation_cop30_aws
 
     gap, nil = await asyncio.to_thread(holds, data, nil_value)
     if not gap and not nil:
@@ -251,14 +255,13 @@ async def fill_past_the_border(
 
     west, south, east, north = transform_bounds(crs, "EPSG:4326", *bbox)
     pad = 0.001  # two Copernicus cells, for the bilinear resample at the edge
-    dem = await fetch_elevation_cop30_aws({
-        "west": west - pad, "south": south - pad, "east": east + pad, "north": north + pad})
-    if not dem:
-        if nil:
-            logger.warning("Copernicus could not be read, so the land past the border has no heights")
-            return None
-        logger.warning("Copernicus could not be read; the area past the coverage edge is taken as sea")
-        return data
+    try:
+        dem = await fetch_elevation_cop30_aws({
+            "west": west - pad, "south": south - pad, "east": east + pad, "north": north + pad,
+        }, complete=True)
+    except Cop30NoAnswer as e:
+        logger.warning(f"The land past the national model ({country}) cannot be filled: {e}")
+        return None
     filled, share = await asyncio.to_thread(
         fill_from_copernicus, data, dem, nil_value, foreign)
     if filled is None:
