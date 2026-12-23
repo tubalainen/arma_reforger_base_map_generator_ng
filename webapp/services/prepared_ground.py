@@ -390,7 +390,7 @@ def prepare_ground(
 
             is_level = settle(group, True)
             if not is_level:
-                others = boxes + [footprint(s) for k, g in groups.items() if k != key for s in g]
+                others = boxes + rails + [footprint(s) for k, g in groups.items() if k != key for s in g]
                 moved = next((g for g in _moved_stops(group, wide, others) if settle(g, True)), None)
                 if moved is not None:
                     group, is_level = moved, True

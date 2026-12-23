@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from shapely.geometry import LineString, box
 
+from config.railways import RAIL_BED_WIDTH_PROP
 from services.landmarks import footprint
 from services.prepared_ground import prepare_ground
 from tests.test_prepared_ground_766 import (
@@ -17,7 +18,7 @@ from tests.test_prepared_ground_766 import (
 KEY = ("bus_stop", "node", 1)
 
 
-def _run(monkeypatch=None, wide_m=3.0, tilt=0.12, extra=(), houses=(), z=206.0, wet=None):
+def _run(monkeypatch=None, wide_m=3.0, tilt=0.12, extra=(), houses=(), z=206.0, wet=None, rail_z=None):
     """A shelter beside a road whose kept ground reaches ``wide_m`` past its
     edge and falls ``tilt`` along it."""
     ground, _ = _terrain(ditch=0.6)
@@ -25,6 +26,12 @@ def _run(monkeypatch=None, wide_m=3.0, tilt=0.12, extra=(), houses=(), z=206.0, 
     away = np.abs((N - 1 - np.arange(N))[:, None] * CELL - ROAD_Z)
     keep = np.broadcast_to(away <= HALF + wide_m, ground.shape).copy()
     ground = np.where(keep, 50.0 - tilt * x, 50.0 - tilt * 200.0)
+    rails = None
+    if rail_z is not None:                 # a level bed, and kept like the road
+        bed = np.broadcast_to(np.abs((N - 1 - np.arange(N))[:, None] * CELL - rail_z) <= 2.5, ground.shape)
+        ground, keep = np.where(bed, 50.0 - tilt * 200.0, ground), keep | bed
+        rails = {"features": [{"type": "Feature", "properties": {RAIL_BED_WIDTH_PROP: 5.0},
+                               "geometry": {"type": "LineString", "coordinates": [[0.0, rail_z], [400.0, rail_z]]}}]}
     natural = ground.copy()
     if houses:
         import services.building_pads as bp
@@ -34,7 +41,7 @@ def _run(monkeypatch=None, wide_m=3.0, tilt=0.12, extra=(), houses=(), z=206.0, 
     out, prepared = prepare_ground(
         ground, {"features": [_object("bus_stop", 200.0, z)]},
         [{"enfusion_prefab": "x", "placed": h} for h in houses], _Local(), CELL,
-        {"features": [_road(), *extra]}, PACKS, "SE", keep.copy(), wet)
+        {"features": [_road(), *extra]}, PACKS, "SE", keep.copy(), wet, rail_features=rails)
     return natural, out, keep, prepared
 
 
@@ -78,3 +85,11 @@ def test_with_no_room_it_stays_and_is_not_counted(monkeypatch, blocked):
     shelter = prepared.groups[KEY][0]
     assert (shelter.x, shelter.z) == pytest.approx((stay.x, stay.z))
     assert prepared.stats == {"levelled": 0, "too_steep": 0, "moved": 0, "not_level": 1}
+
+
+def test_it_is_not_moved_onto_a_railways_bed():
+    """The bed is level and kept, so the ground there passes as level."""
+    _, _, _, prepared = _run(rail_z=211.0)
+    shape = footprint(prepared.groups[KEY][0])
+    assert shape.distance(LineString([(0, 211.0), (400, 211.0)])) >= 2.5
+    assert prepared.stats["moved"] == 0 and prepared.stats["not_level"] == 1
