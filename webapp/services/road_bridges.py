@@ -41,6 +41,7 @@ allow (#625). No stream culvert is laid under a deck
 
 from __future__ import annotations
 
+import heapq
 import logging
 import math
 from dataclasses import dataclass, field
@@ -85,6 +86,7 @@ from config.bridges import (
     BRIDGE_DECK_WIDE_26,
     BRIDGE_END_MARGIN_M,
     BRIDGE_NOT_A_DECK,
+    BRIDGE_PATH_MAX_GRADE,
     BRIDGE_PILLAR_BELOW_DECK_M,
     BRIDGE_PILLAR_BOTTOM_M,
     BRIDGE_PILLAR_CENTRE_X_M,
@@ -1137,6 +1139,9 @@ def under_a_deck(plans: list[BridgePlan], x: float, z: float, margin_m: float = 
 _RAMP_ON_MIN_M = 0.02
 # Two roads run along beside each other within this angle.
 _BESIDE_MAX_ANGLE_DEG = 30.0
+# #818: how far along the paths a deck is looked for: a 12 m lift at the
+# ramp's grade.
+_PATH_REACH_M = 200.0
 
 
 # --- step 2: heights -------------------------------------------------------
@@ -2289,6 +2294,7 @@ def _carry_ramps_on(plans: list[BridgePlan], pieces: list, before: list, gap_m: 
     while True:
         moved, torn = _ramps_carried(plans, pieces, before, gap_m, rings)
         if torn is None:
+            _paths_down_to_roads(plans, pieces, before, gap_m)
             return moved
         rings.add(torn)
         for piece, profile in zip(pieces, start):
@@ -2300,19 +2306,8 @@ def _ramps_carried(plans: list[BridgePlan], pieces: list, before: list, gap_m: f
     """One pass of :func:`_carry_ramps_on`, the pieces ``rings`` left as they
     are: ``(roads moved, None)``, or ``(0, index)`` when a closed road was
     drawn both up and down."""
-    under: dict[int, np.ndarray] = {}
-    for plan in plans:
-        for u in plan.under:
-            piece = u.get("piece")
-            if piece is not None:
-                there = _near_line(piece, plan.joints, plan.half_width_m + gap_m)
-                under[id(piece)] = under.get(id(piece), False) | there
-    nodes: dict[tuple, list[tuple[int, float]]] = {}
-    for index, piece in enumerate(pieces):
-        if piece.rail:
-            continue
-        for coord, at in zip(piece.feature["geometry"]["coordinates"], piece.vertex_s):
-            nodes.setdefault(_node_key(coord), []).append((index, float(at)))
+    under = _under_decks(plans, gap_m)
+    nodes = _road_nodes(pieces)
     nodes_of: dict[int, list[tuple]] = {}
     for key, members in nodes.items():
         if len(members) > 1:
@@ -2408,6 +2403,195 @@ def _ramps_carried(plans: list[BridgePlan], pieces: list, before: list, gap_m: f
             lay(other, np.maximum(road.profile, np.minimum(base + _eased_down(road.s, by),
                                                            _eased_down(road.s, level))))
     return len(moved - from_deck), None
+
+
+def _under_decks(plans: list[BridgePlan], gap_m: float) -> dict[int, np.ndarray]:
+    """``id(piece) -> its stations under a deck`` for what passes under."""
+    under: dict[int, np.ndarray] = {}
+    for plan in plans:
+        for u in plan.under:
+            piece = u.get("piece")
+            if piece is not None:
+                there = _near_line(piece, plan.joints, plan.half_width_m + gap_m)
+                under[id(piece)] = under.get(id(piece), False) | there
+    return under
+
+
+def _road_nodes(pieces: list) -> dict[tuple, list[tuple[int, float]]]:
+    """``point -> [(road, its station there)]`` for every point of the roads."""
+    nodes: dict[tuple, list[tuple[int, float]]] = {}
+    for index, piece in enumerate(pieces):
+        if piece.rail:
+            continue
+        for coord, at in zip(piece.feature["geometry"]["coordinates"], piece.vertex_s):
+            nodes.setdefault(_node_key(coord), []).append((index, float(at)))
+    return nodes
+
+
+def _paths_down_to_roads(plans: list[BridgePlan], pieces: list, before: list, gap_m: float) -> int:
+    """#818: a path the decks moved comes down (or up) to the road it meets.
+
+    A more important road is not moved for a path (#447), nor one that lies
+    under a deck, so a path too short for its ramp ended in a step of up to
+    2.6 m at the street. It keeps the deck's height at the deck and takes the
+    road's at the road, evenly over the paths between the two, at
+    ``BRIDGE_RAMP_GRADE`` where that is enough and at
+    ``BRIDGE_PATH_MAX_GRADE`` at most; what is then left stays a step at the
+    road. A path only gives up what the decks moved it by, so it never
+    leaves its own ground the other way. Returns the number of places."""
+    nodes, under = _road_nodes(pieces), _under_decks(plans, gap_m)
+    decks = {key for plan in plans if plan.height_a is not None for key in (plan.node_a, plan.node_b)}
+    paths = set()
+    for index, piece in enumerate(pieces):
+        if piece.rail or (piece.feature.get("properties") or {}).get("highway") not in BRIDGE_UNCAPPED_CLASSES:
+            continue
+        lift = np.abs(piece.profile - before[index])
+        if lift.max(initial=0.0) > _RAMP_ON_MIN_M and not (
+                id(piece) in under and lift[under[id(piece)]].max(initial=0.0) > _RAMP_ON_MIN_M):
+            paths.add(index)
+
+    def height(index, at):
+        return float(np.interp(at, pieces[index].s, pieces[index].profile))
+
+    # The points that hold the paths: the decks, and the other roads (a path
+    # moved under a deck too, which has its clearance over it).
+    stops: dict[int, list[tuple[float, tuple]]] = {}
+    held: dict[tuple, float] = {}
+    for key, members in nodes.items():
+        on = [arm for arm in members if arm[0] in paths]
+        others = [arm for arm in members if arm[0] not in paths]
+        if not on or (key not in decks and len(members) < 2):
+            continue
+        for index, at in on:
+            stops.setdefault(index, []).append((at, key))
+        if key in decks:
+            held[key] = height(*on[0])
+        else:
+            # Where only moved paths meet, a real step is the lesser one's.
+            top = max(others or on, key=lambda arm: pieces[arm[0]].level)
+            if others or any(pieces[arm[0]].level < pieces[top[0]].level
+                             and abs(height(*arm) - height(*top)) > BRIDGE_END_STEP_OK_M for arm in on):
+                held[key] = height(*top)
+
+    # Where a path runs beside a raised road it is not joined to, it stays up
+    # with it (as :func:`_carry_ramps_on` laid it) and comes down after that.
+    # The road it ends at comes first: nothing is left there for this.
+    beside: set[tuple] = set()
+    kept: dict[int, np.ndarray] = {}
+    boxes = _piece_boxes(pieces)
+    joined: dict[int, set[int]] = {}
+    for members in nodes.values():
+        for index, _ in members:
+            joined.setdefault(index, set()).update(i for i, _ in members)
+    for index in sorted(paths):
+        piece = pieces[index]
+        for other in _boxes_near(boxes, piece.x.min(), piece.z.min(), piece.x.max(), piece.z.max(),
+                                 piece.width + gap_m + 10.0):
+            road = pieces[other]
+            if road.rail or other in joined[index] or (road.profile - before[other]).max() <= _RAMP_ON_MIN_M:
+                continue
+            pair = _parallel_beside(road, piece, gap_m)
+            if pair is None:
+                continue
+            up = pair[0][(piece.profile[pair[0]] - before[index][pair[0]] > _RAMP_ON_MIN_M)
+                         & (road.profile[pair[1]] - before[other][pair[1]] > _RAMP_ON_MIN_M)]
+            if up.size:
+                kept.setdefault(index, np.zeros(len(piece.s), dtype=bool))[up.min():up.max() + 1] = True
+            for k in ({int(up.min()), int(up.max())} if up.size else ()):
+                key, at = (math.inf, index, k), float(piece.s[k])
+                if key not in beside:
+                    beside.add(key)
+                    nodes[key] = [(index, at)]
+                    held[key] = height(index, at)
+                    stops.setdefault(index, []).append((at, key))
+
+    # The other paths from a junction on such a stretch keep its height there.
+    on_stretch: dict[tuple, float] = {}
+    for index in sorted(kept):
+        for at, key in stops[index]:
+            if key not in held and kept[index][int(np.abs(pieces[index].s - at).argmin())]:
+                on_stretch[key] = height(index, at)
+
+    # Along one path nothing reaches past a road or a deck that holds it.
+    walls = {index: sorted({at for at, key in stops[index] if key in held and key not in beside}) for index in stops}
+
+    def reach(index, at):
+        """The stretch of a path between the holding points round ``at``."""
+        return (max((w for w in walls[index] if w < at - 1e-6), default=-math.inf),
+                min((w for w in walls[index] if w > at + 1e-6), default=math.inf))
+
+    def along(key):
+        """How far along the paths every point is, out to the next that hold."""
+        far: dict[tuple, float] = {}
+        heap = [(0.0, key)]
+        while heap:
+            t, point = heapq.heappop(heap)
+            if point in far:
+                continue
+            far[point] = t
+            if point != key and point in held:
+                continue
+            for index, at in nodes[point]:
+                first, last = reach(index, at) if index in stops else (0.0, 0.0)
+                for other_at, other in stops.get(index, ()):
+                    if other not in far and first <= other_at <= last and t + abs(other_at - at) <= _PATH_REACH_M:
+                        heapq.heappush(heap, (t + abs(other_at - at), other))
+        return far
+
+    def away(index, far, key):
+        """The same for a path's stations, not past a point that holds."""
+        t = np.full(len(pieces[index].s), np.inf)
+        for at, point in stops[index]:
+            if point == key or (point in far and point not in held):
+                first, last = reach(index, at)
+                s = pieces[index].s
+                t = np.minimum(t, np.where((s >= first) & (s <= last), far[point] + np.abs(s - at), np.inf))
+        return t
+
+    met, most = 0, 0.0
+    for key in sorted(held.keys() - decks - beside):
+        road = held[key]
+        step = max(abs(height(i, at) - road) for i, at in nodes[key] if i in paths)
+        if step <= _RAMP_ON_MIN_M:
+            continue
+        far = along(key)
+        # Each other point that holds: its height, and the grade there is
+        # room for from it. Only the way to it is that steep.
+        left, steep = 0.0, []
+        for point in sorted(far.keys() & held.keys() - {key}):
+            gap = abs(held[point] - road)
+            if far[point] > 0.0 and gap > BRIDGE_RAMP_GRADE * far[point]:
+                if point not in beside:
+                    left = max(left, gap - BRIDGE_PATH_MAX_GRADE * far[point])
+                room = BRIDGE_PATH_MAX_GRADE * far[point]
+                level = float(np.clip(held[point], road - room, road + room)) if point in beside else held[point]
+                steep.append((point, level, min(gap / far[point], BRIDGE_PATH_MAX_GRADE), along(point)))
+        for point in sorted(far.keys() & on_stretch.keys()):
+            room = left + BRIDGE_PATH_MAX_GRADE * far[point]
+            level = float(np.clip(on_stretch[point], road - room, road + room))
+            if far[point] > 0.0 and abs(level - road) > BRIDGE_RAMP_GRADE * far[point]:
+                steep.append((point, level, min(abs(level - road) / far[point], BRIDGE_PATH_MAX_GRADE), along(point)))
+        for index in sorted({i for point in far for i, _ in nodes[point] if i in paths}):
+            piece = pieces[index]
+            t = away(index, far, key)
+            top, low = road + left + BRIDGE_RAMP_GRADE * t, road - left - BRIDGE_RAMP_GRADE * t
+            if index in kept:
+                room = left + BRIDGE_PATH_MAX_GRADE * t
+                level = np.clip(piece.profile, road - room, road + room)
+                top = np.where(kept[index], np.maximum(top, level), top)
+                low = np.where(kept[index], np.minimum(low, level), low)
+            for point, level, grade, near in steep:
+                t = away(index, near, point)
+                top, low = np.maximum(top, level - grade * t), np.minimum(low, level + grade * t)
+            new = np.clip(piece.profile, low, top)
+            new = np.clip(new, np.minimum(before[index], piece.profile), np.maximum(before[index], piece.profile))
+            piece.profile = np.where(piece.valid, new, piece.profile)
+        met += 1
+        most = max(most, left)
+    if met:
+        logger.info("Bridges: paths brought to the road they meet at %d places, largest step left %.1f m (#818)",
+                    met, most)
+    return met
 
 
 def _near_line(piece, line: np.ndarray, reach_m: float) -> np.ndarray:
