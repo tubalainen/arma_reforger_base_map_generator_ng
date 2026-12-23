@@ -27,7 +27,9 @@ from config import (
 )
 from services.elevation_border import fill_past_the_border, foreign_polygons
 from services.elevation_coverage import clip_to_coverage, pad_to_bbox
-from services.utils.geo import transform_bbox_to_crs, estimate_bbox_dimensions_m
+from services.utils.geo import (
+    bounds_in_crs, estimate_bbox_dimensions_m, fetch_box, transform_bbox_to_crs,
+)
 from services.utils.cpu_budget import cpu_budget
 from services.utils.redact import sanitize_url as _sanitize_url
 
@@ -962,6 +964,7 @@ async def fetch_elevation_for_country(
     target_width: int,
     target_height: int,
     job=None,
+    bbox_native: tuple[float, float, float, float] | None = None,
 ) -> Optional[bytes]:
     """
     Fetch elevation GeoTIFF for a given country and bounding box.
@@ -973,6 +976,8 @@ async def fetch_elevation_for_country(
         bbox_wgs84: (west, south, east, north) in WGS84
         target_width: Desired raster width in pixels
         target_height: Desired raster height in pixels
+        bbox_native: The box to fetch in the country's CRS. Default: the one
+            around the whole of bbox_wgs84.
 
     Returns:
         GeoTIFF bytes, or None if unavailable.
@@ -983,7 +988,8 @@ async def fetch_elevation_for_country(
         return None
 
     native_crs = config.native_crs
-    bbox_native = transform_bbox_to_country_crs(bbox_wgs84, native_crs)
+    if bbox_native is None:
+        bbox_native = transform_bbox_to_country_crs(bbox_wgs84, native_crs)
 
     # Build auth params
     auth_params: dict = {}
@@ -1096,6 +1102,7 @@ async def fetch_elevation(
     job = None,
     target_resolution_m: float = 30,
     max_pixels: int | None = None,
+    terrain: tuple[tuple[float, float, float, float], str] | None = None,
 ) -> dict:
     """
     Main entry point: fetch elevation data using the best available source.
@@ -1111,6 +1118,8 @@ async def fetch_elevation(
         max_pixels: Optional cap on output raster width/height. When set,
             the fetched elevation is limited to at most this many pixels per
             axis, avoiding huge intermediate arrays for small heightmaps.
+        terrain: The terrain rectangle inside bbox and its CRS. A national
+            source is asked for that instead of the box around bbox (#829).
 
     Returns:
         Dict with data (GeoTIFF bytes), source, resolution_m, crs.
@@ -1146,6 +1155,15 @@ async def fetch_elevation(
             max_size = min(max_size, max_pixels)
         target_w = min(max_size, max(64, int(width_m / native_res)))
         target_h = min(max_size, max(64, int(height_m / native_res)))
+        bbox_native = None
+        if terrain is not None:
+            bounds, crs = terrain
+            if crs != config.native_crs:
+                bounds = bounds_in_crs(bounds, crs, config.native_crs)
+            bbox_native, target_w, target_h = fetch_box(
+                bbox_tuple, bounds, config.native_crs, target_w, target_h, native_res)
+            width_m = bbox_native[2] - bbox_native[0]
+            height_m = bbox_native[3] - bbox_native[1]
 
         logger.info(f"Attempting {config.name} ({native_res} m)...")
         if job:
@@ -1160,7 +1178,8 @@ async def fetch_elevation(
             else:
                 job.add_log(f"Attempting to fetch elevation data from {config.name} ({native_res}m resolution)...")
             job.progress = 12
-        data = await fetch_elevation_for_country(country_code, bbox_tuple, target_w, target_h, job=job)
+        data = await fetch_elevation_for_country(
+            country_code, bbox_tuple, target_w, target_h, job=job, bbox_native=bbox_native)
         if data:
             result["data"] = data
             result["source"] = f"{config.name} ({native_res} m)"
