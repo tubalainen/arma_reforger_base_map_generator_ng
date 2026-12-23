@@ -202,6 +202,22 @@ def test_local_only_holds_whatever_list_a_query_gets(net, monkeypatch, endpoints
     assert net["hosts"] == []
 
 
+@pytest.mark.parametrize("probed, asked", [([], False), (None, True)], ids=["nothing-allowed", "no-probe"])
+def test_an_empty_list_is_not_a_missing_one(net, monkeypatch, tmp_path, probed, asked):
+    """``[]`` from the probe means no mirror may be used, ``None`` that there
+    was no probe. OVERPASS_LOCAL_ONLY is off: its own guard would hide a mix-up."""
+    async def probe(job=None, country=None):
+        return probed
+
+    monkeypatch.setattr(osm_service, "probe_overpass_mirrors", probe)
+    job, _ = _run_job(tmp_path, monkeypatch)
+    assert job.overpass_endpoints == probed
+    sent = [query for _, query in net["sent"]]
+    for part in ('way["highway"', '"amenity"="fuel"', "->.signs"):   # main, street objects, signs
+        assert any(part in query for query in sent) is asked, part
+    assert bool(net["hosts"]) is asked
+
+
 def test_the_status_does_not_promise_public_mirrors(net, monkeypatch):
     from services.overpass_local import get_local_status
 
