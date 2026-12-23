@@ -5,9 +5,9 @@ Sources, in the owner's order (2026-12-22): the country's own source first
 then the OSM ``barrier=lift_gate|swing_gate`` nodes the barriers query (#389)
 already fetches. The prefab is the one the military areas use
 (``config.military.BAR_GATE``), written the same way, so its bar has the same
-state: the prefab's own.
+state: the prefab's own (closed; nothing is written that opens it).
 
-Constants only; the layout is ``services.bar_gates``. The three marked
+Constants only; the layout is ``services.bar_gates``. The two marked
 PROVISIONAL are defaults the owner has not decided yet.
 """
 
