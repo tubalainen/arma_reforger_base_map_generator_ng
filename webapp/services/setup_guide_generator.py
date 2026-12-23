@@ -634,7 +634,7 @@ Import order is in `surface_assignments.json` (`surface_import_order`). Per Atla
 {self._vegetation_quick_line()}
 - `water.layer` — closed splines for lakes (`Lake_<name|quadrant>_NNN`), each flat at its water level with an `LG_Lake_01` Lake Generator; open splines for streams, rivers and canals, each wet stretch at its water surface with an `R_RiverMedium_01` river generator (water at once), the dry ones (ditches, drains, intermittent) bare.
 - `buildings.layer` — every building footprint (OpenStreetMap; in Sweden Lantmäteriet Byggnader) is **already placed** as a stock Reforger prefab (`House_Village_E_1I01`, `ChurchSmall_E_01`, etc.). Buildings whose centroid landed on an asphalt road have been dropped (L12 de-conflict). Override per-category in `webapp/config/buildings.py::KNOWN_BUILDING_PREFABS`.
-- `props.layer` — road signs from the SFP Objects pack on Swedish maps, where OSM marks a stop, a level crossing, a marked pedestrian crossing or a change of speed limit, and give-way triangles where a minor road meets a major one. No signs on other maps. On any map, the graves, headstones, sheds, vegetables and play equipment of the cemeteries, allotments and playgrounds (#566).{self._road_signs_note()}
+- `props.layer` — road signs from the SFP Objects pack on Swedish maps, where OSM marks a stop, a level crossing, a marked pedestrian crossing or a change of speed limit, and give-way triangles where a minor road meets a major one. No signs on other maps. On any map, the graves, headstones, sheds, vegetables and play equipment of the cemeteries, allotments and playgrounds (#566), and the goals of the football pitches (#736).{self._road_signs_note()}
 
 ### Files you'll actually touch
 
@@ -1554,8 +1554,8 @@ generated maps (2 494 and 280 roads):
         )
 
     def _land_use_site_sentence(self) -> str:
-        """#566: said only when a cemetery, allotment or playground got
-        something."""
+        """#566, #736: said only when a cemetery, allotment, playground or
+        football pitch got something."""
         from services.land_use_sites import sites_summary
 
         placed = (self.metadata.get("land_use_sites") or {}).get("placed") or {}
@@ -1563,8 +1563,8 @@ generated maps (2 494 and 280 roads):
         if not summary:
             return ""
         return (
-            f"\n\nThe map has {summary}. The graves, headstones, sheds and play\n"
-            "equipment are in `props.layer` with the cemeteries' trees and the plots'\n"
+            f"\n\nThe map has {summary}. The graves, headstones, sheds, play\n"
+            "equipment and goals are in `props.layer` with the cemeteries' trees and the plots'\n"
             "vegetables; the walls and fences, with a gate towards the road, are in\n"
             "`barriers.layer`."
         )
@@ -3481,7 +3481,7 @@ about 12 s. The number of insects did not change, only which kind appears where.
 | `Worlds/{self.map_name}_Layers/vegetation.layer` | {self._vegetation_file_note()} |
 {self._treeless_file_row()}| `Worlds/{self.map_name}_Layers/water.layer` | Placeholder for water entities |
 | `Worlds/{self.map_name}_Layers/buildings.layer` | OSM-detected building entities |
-| `Worlds/{self.map_name}_Layers/props.layer` | Road signs (Swedish maps with the SFP Objects pack), hay bales, and the graves, sheds, vegetables and play equipment of cemeteries, allotments and playgrounds |
+| `Worlds/{self.map_name}_Layers/props.layer` | Road signs (Swedish maps with the SFP Objects pack), hay bales, and the graves, sheds, vegetables, play equipment and goals of cemeteries, allotments, playgrounds and football pitches |
 | `Worlds/{SCENARIO_WORLD_PREFIX}{self.map_name}.ent` | Game Master scenario: a sub-scene of the base world |
 | `Worlds/{SCENARIO_WORLD_PREFIX}{self.map_name}_Layers/default.layer` | Game mode, AI world (navmesh), perception manager, map |
 | `Missions/{self.map_name}.conf` | Mission header — names the scenario, so it is listed in the game |
