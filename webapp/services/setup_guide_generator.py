@@ -2392,7 +2392,8 @@ source (Lantmäteriet Topografi 50, Sweden) and {by['osm']} from OpenStreetMap
             )
         missed = int(crossings.get("on_main_lines") or 0) - int(crossings.get("laid") or 0)
         if missed > 0:
-            parts.append(f"{missed} level crossing(s) could not take the crossing piece; the track stops short of them.")
+            parts.append(f"{missed} level crossing(s) have no road plates: the crossing piece does not fit there. "
+                         "The road crosses the rail bed at the bed's own height.")
         if bridges.get("spans_laid"):
             parts.append(
                 f"{bridges['spans_laid']} 40 m bridge span(s) carry the line over the "

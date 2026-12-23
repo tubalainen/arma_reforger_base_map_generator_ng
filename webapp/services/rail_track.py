@@ -36,6 +36,9 @@ greedily and lands metres off the line (RAILWAY_PLAN §3.1).
   than twice ``RAIL_CHAIN_MAX_ERROR_M`` off the line is not laid: it is a
   gap, not track metres off its bed.
 
+  Anchors too close for a run each share one (#805): plates in a row, or a
+  bridge span that runs straight into the plates.
+
   A run of track that cannot reach an anchor is ended before it and begun
   again after it; the gap is recorded.
 * **Tunnels** end the track at the portal, with a gap (portals are a later
@@ -97,6 +100,9 @@ _BEAM_PER_STATION = 2
 # search like track off its line (#785): laid only where no other plate fits,
 # because without one the line has a gap there.
 _PLATE_EDGE_M = 1.0
+_MAX_PLATES = 3             # in a row, for crossings close together (#805)
+_JOINED_WINDOW_M = 10.0     # as wide a window as a joined run asks for
+_JOINED_MIN = 1.0           # and the narrowest it is tried with
 _BRIDGE_MARGIN_M = 2.0       # bridge spans reach this far onto land at each end
 _BRIDGE_WINDOW_M = 10.0      # stations a run of spans may start from
 # A gap one span covers gets one with this much window (the chain's joints fall
@@ -417,78 +423,75 @@ _BORE_FILLET_MIN_DEG = 2.0
 _BORE_GAP_REACH_M = 300.0
 
 
+def _bore(a, into, b, out) -> list:
+    """The course of a straight bore from mouth ``a`` to mouth ``b``. It goes
+    in along ``into`` and comes out along ``out`` (bearings of the line
+    outside): a corner of ``_BORE_FILLET_MIN_DEG`` or more is rounded just
+    inside the mouth. Rounded across the mouth (until #804) it took the track
+    up to 9 m off its bed outside, up the side of the cutting."""
+    def ahead(p, bearing, d):
+        r = math.radians(bearing)
+        return (p[0] + d * math.sin(r), p[1] + d * math.cos(r))
+
+    most = min(_BORE_FILLET_MAX_M, 0.4 * math.dist(a, b))
+    ta = tb = 0.0                  # tangent lengths
+    for _ in range(8):             # the chord turns as its ends move inside
+        p, q = ahead(a, into, ta), ahead(b, out, -tb)
+        chord = math.degrees(math.atan2(q[0] - p[0], q[1] - p[1]))
+        ta, tb = (0.0 if turn < _BORE_FILLET_MIN_DEG else
+                  min(_BORE_FILLET_R_M * math.tan(math.radians(min(turn, 170.0)) / 2.0), most)
+                  for turn in (abs(_wrap(chord - into)), abs(_wrap(out - chord))))
+    p, q = ahead(a, into, ta), ahead(b, out, -tb)
+    chord = math.degrees(math.atan2(q[0] - p[0], q[1] - p[1]))
+
+    def rounded(p0, c, p1, length):
+        # A quadratic curve, the corner its control point (tangent to both legs).
+        n = max(4, int(length))
+        return [((1 - u) ** 2 * p0[0] + 2 * (1 - u) * u * c[0] + u * u * p1[0],
+                 (1 - u) ** 2 * p0[1] + 2 * (1 - u) * u * c[1] + u * u * p1[1])
+                for u in (k / n for k in range(n + 1))]
+
+    pts = rounded(a, p, ahead(p, chord, ta), ta) if ta else [a]
+    return pts + (rounded(ahead(q, chord, -tb), q, b, tb) if tb else [b])
+
+
 def _straighten_tunnels(tl: TrackLine, only=None) -> None:
     """The bore runs straight from mouth to mouth (#680, owner 2026-12-20):
-    inside each tunnel the OSM line is replaced by the chord between its two
-    mouths, the corners at the mouths rounded so the pieces can follow, and
-    every station on the line (bridges, tunnels, crossings, contact line)
-    moved to the new line, each keeping its place on the ground. A tunnel
-    that runs off the line's end keeps its own course (it has one mouth)."""
+    inside each tunnel the OSM line is replaced by :func:`_bore`, the chord
+    between its two mouths with the corners rounded inside so the pieces can
+    follow, and every station on the line (bridges, tunnels, crossings,
+    contact line) moved to the new line. Outside the tunnels the line stays
+    as it is, on its bed. A tunnel that runs off the line's end keeps its own
+    course (it has one mouth)."""
     import numpy as np
-    from shapely.geometry import LineString, Point
 
     line = tl.line
     tunnels = [(t0, t1) for k, (t0, t1) in enumerate(tl.tunnels)
                if 0.0 < t0 and t1 < line.length and t1 - t0 > 1.0 and (only is None or k in only)]
     if not tunnels:
         return
-    straight_old = list(tunnels)
-    # 1. The chord through each tunnel.
     pts: list = [line.at(0.0)]
-    knots = [(0.0, 0.0)]           # (old station, chord-line station)
-    corners = []                   # (chord-line station, bore length)
-    shift = 0.0
+    old, new = [0.0], [0.0]        # the same place on the old line and the new
     prev = 0.0
     for t0, t1 in tunnels:
         keep = (line.cum > prev + 1e-6) & (line.cum < t0 - 1e-6)
         pts.extend(map(tuple, line.p[keep]))
         a, b = line.at(t0), line.at(t1)
-        pts.extend([a, b])
-        knots.append((t0, t0 - shift))
-        chord = math.dist(a, b)
-        corners += [(t0 - shift, chord), (t0 - shift + chord, chord)]
-        shift += (t1 - t0) - chord
-        knots.append((t1, t1 - shift))
+        bore = _dedup(_bore(a, line.heading(t0 - 15.0, 15.0), b, line.heading(t1 + 15.0, 15.0)))
+        pts.extend(bore)
+        old += [t0, t1]
+        new.append(new[-1] + t0 - prev)
+        new.append(new[-1] + sum(math.dist(p, q) for p, q in zip(bore, bore[1:])))
         prev = t1
     pts.extend(map(tuple, line.p[line.cum > prev + 1e-6]))
-    knots.append((line.length, line.length - shift))
-    chord_line = _Line(_dedup(pts))
-    old, mid = np.array([k[0] for k in knots]), np.array([k[1] for k in knots])
-
-    # 2. Round the corner at each mouth: a quadratic curve from T before it
-    # to T after it, the corner its control point (tangent to both legs).
-    out = list(map(tuple, chord_line.p))
-    cum = chord_line.cum
-    taken = []                     # station ranges already rounded
-    for sc, bore in corners:
-        h_in = chord_line.heading(sc - 15.0, 15.0)
-        h_out = chord_line.heading(sc + 15.0, 15.0)
-        turn = abs((h_out - h_in + 180.0) % 360.0 - 180.0)
-        if turn < _BORE_FILLET_MIN_DEG:
-            continue
-        t = min(_BORE_FILLET_R_M * math.tan(math.radians(turn) / 2.0), _BORE_FILLET_MAX_M, 0.4 * bore)
-        lo, hi = max(sc - t, 0.0), min(sc + t, chord_line.length)
-        if any(lo < b and a < hi for a, b in taken):
-            continue
-        taken.append((lo, hi))
-        p0, c, p1 = chord_line.at(lo), chord_line.at(sc), chord_line.at(hi)
-        n = max(4, int((hi - lo) / 2.0))
-        curve = [((1 - u) ** 2 * p0[0] + 2 * (1 - u) * u * c[0] + u * u * p1[0],
-                  (1 - u) ** 2 * p0[1] + 2 * (1 - u) * u * c[1] + u * u * p1[1])
-                 for u in (k / n for k in range(n + 1))]
-        out = [q for q, st in zip(out, cum) if st < lo - 1e-6] + curve + \
-              [q for q, st in zip(out, cum) if st > hi + 1e-6]
-        cum = _Line(_dedup(out)).cum
-        out = list(map(tuple, _Line(_dedup(out)).p))
-    final = _Line(_dedup(out))
-    shape = LineString(final.p)
+    old.append(line.length)
+    new.append(new[-1] + line.length - prev)
 
     def move(st: float) -> float:
-        on_chord = chord_line.at(float(np.interp(st, old, mid)))
-        return float(shape.project(Point(on_chord)))
+        return float(np.interp(st, old, new))
 
-    tl.line = final
-    tl.straight = [(move(a), move(b)) for a, b in straight_old]
+    tl.line = _Line(_dedup(pts))
+    tl.straight = [(move(a), move(b)) for a, b in tunnels]
     tl.bridges = [(move(a), move(b)) for a, b in tl.bridges]
     tl.tunnels = [(move(a), move(b)) for a, b in tl.tunnels]
     tl.electrified = [(move(a), move(b)) for a, b in tl.electrified]
@@ -548,6 +551,11 @@ class _Anchor:
     cover: tuple             # the stations the run must cover; nothing else may
     keys: tuple              # pieces of the run, in order
     centre: float = 0.0
+    # The stretch each road crossing needs a plate under.
+    plates: tuple = ()
+    # A run that covers several anchors too close for one each (#805): those,
+    # in order. Where it cannot be laid they are placed one by one.
+    parts: tuple = ()
 
 
 def _notches(line: _Line, heights) -> list[tuple[float, float]]:
@@ -627,7 +635,7 @@ def crossing_groups(stations) -> list[list[float]]:
     return groups
 
 
-def _anchors(tl: TrackLine) -> list[_Anchor]:
+def _anchors(tl: TrackLine, apart: tuple = ()) -> list[_Anchor]:
     out = []
     bridge = RAIL_PIECES[RAIL_BRIDGE_KEY]
     for s0, s1 in tl.bridges:
@@ -647,15 +655,99 @@ def _anchors(tl: TrackLine) -> list[_Anchor]:
         # left the others on the ramps by chance (#357).
         c = (group[0] + group[-1]) / 2.0
         out.append(_Anchor("crossing", c - to_middle - _CROSSING_SLACK_M, c - to_middle + _CROSSING_SLACK_M,
-                           (group[0] - _CROSSING_COVER_M, group[-1] + _CROSSING_COVER_M), RAIL_CROSSING_KEYS, c))
+                           (group[0] - _CROSSING_COVER_M, group[-1] + _CROSSING_COVER_M), RAIL_CROSSING_KEYS, c,
+                           ((group[0] - _CROSSING_COVER_M, group[-1] + _CROSSING_COVER_M),)))
     out.sort(key=lambda a: a.cover[0])
-    # Two anchors closer than a run apart cannot both be placed: keep the first.
+    # Two anchors closer than a run apart cannot both be placed: one run for
+    # both where the pieces allow it (#805; not for those in ``apart``), else
+    # the first alone, or the bridge: a road can cross without plates.
     kept = []
     for a in out:
-        if kept and a.lo < kept[-1].cover[1] + 5.0:
-            continue
+        last = kept[-1] if kept else None
+        clash = last is not None and a.lo < last.cover[1] + 5.0
+        # The ramps after a crossing run past where a bridge has to start.
+        if clash or last is not None and last.lo + sum(RAIL_PIECES[k].length_m for k in last.keys) + 5.0 > a.hi:
+            parts = (last.parts or (last,)) + (a,)
+            joined = None if any(p in apart for p in parts) else _joined(parts)
+            if joined is not None:
+                kept[-1] = joined
+                continue
+            if clash:
+                if a.kind == "bridge" and last.kind == "crossing" and not last.parts:
+                    kept[-1] = a
+                continue
         kept.append(a)
     return kept
+
+
+def _joined(parts: tuple) -> Optional[_Anchor]:
+    """One run over the crossings and bridges ``parts`` (in order along the
+    line), or ``None``. Crossings next to each other share a row of plates
+    between two ramps. Between a bridge and a plate there is a ramp where it
+    fits; nearer than that the span runs straight into the plate, its end let
+    down to the plate's rails (``seat``)."""
+    from itertools import product
+
+    blocks: list = []                # [kind, first station, last]
+    for a in parts:
+        s0, s1 = a.cover if a.kind == "bridge" else (a.cover[0] + _CROSSING_COVER_M, a.cover[1] - _CROSSING_COVER_M)
+        if blocks and blocks[-1][0] == a.kind:
+            if a.kind == "bridge":
+                return None
+            blocks[-1][2] = s1
+        else:
+            blocks.append([a.kind, s0, s1])
+    if all(b[0] == "bridge" for b in blocks):
+        return None
+    down, plate, up = RAIL_CROSSING_KEYS
+    choices = []
+    for kind, s0, s1 in blocks:
+        key, spare = (RAIL_BRIDGE_KEY, _BRIDGE_MARGIN_M) if kind == "bridge" else (plate, _PLATE_EDGE_M)
+        n = max(1, math.ceil((s1 - s0 + 2 * spare) / RAIL_PIECES[key].length_m))
+        if kind == "crossing" and n > _MAX_PLATES:
+            return None
+        choices.append([(key, m, s0 - spare, s1 + spare) for m in (n, n + 1)
+                        if kind == "bridge" or m <= _MAX_PLATES])
+    best = None
+    for pick in product(*choices):
+        for ramps in product((True, False), repeat=len(blocks) - 1):
+            keys: list = [down] if blocks[0][0] == "crossing" else []
+            lo, hi = -math.inf, math.inf
+            for k, (key, m, need0, need1) in enumerate(pick):
+                if k and ramps[k - 1]:
+                    keys.append(up if key == RAIL_BRIDGE_KEY else down)
+                at = sum(RAIL_PIECES[q].length_m for q in keys)
+                hi = min(hi, need0 - at)
+                lo = max(lo, need1 - at - m * RAIL_PIECES[key].length_m)
+                keys += [key] * m
+            if blocks[-1][0] == "crossing":
+                keys.append(up)
+            # The widest window for the chain's joints (they fall every 5 m),
+            # then the fewest pieces.
+            rank = (min(hi - lo, _JOINED_WINDOW_M), -len(keys))
+            if hi - lo >= _JOINED_MIN and (best is None or rank > best[0]):
+                best = (rank, lo, hi, tuple(keys))
+    if best is None:
+        return None
+    _, lo, hi, keys = best
+    return _Anchor("crossing", lo, hi, (parts[0].cover[0], max(a.cover[1] for a in parts)), keys,
+                   (parts[0].cover[0] + parts[-1].cover[1]) / 2.0,
+                   tuple(c for a in parts for c in a.plates), parts)
+
+
+def _off_plate(run: list, anchor: _Anchor) -> bool:
+    """Whether a crossing of ``anchor`` has a road less than
+    ``_PLATE_EDGE_M`` inside the end of the plates laid in ``run``."""
+    rows: list = []
+    for p in run:
+        if p.key != RAIL_CROSSING_KEYS[1]:
+            continue
+        if rows and p.s0 - rows[-1][1] < 0.5:
+            rows[-1][1] = p.s1
+        else:
+            rows.append([p.s0, p.s1])
+    inset = _CROSSING_COVER_M - _PLATE_EDGE_M
+    return any(not any(a <= c0 + inset and b >= c1 - inset for a, b in rows) for c0, c1 in anchor.plates)
 
 
 def _aim(line: _Line, pos, s: float, reach: float) -> float:
@@ -691,6 +783,8 @@ def _lay(line: _Line, pos, heading, s, keys, anchor=None, trim: float = 0.0):
         kink = trim
         heading = heading + trim
         trim = 0.0
+        if anchor is not None:       # a run may hold both (#805)
+            anchor = "bridge" if key == RAIL_BRIDGE_KEY else "crossing"
         if anchor == "bridge":
             want = _aim(line, pos, s, piece.length_m)
             kink = (want - heading + 180.0) % 360.0 - 180.0
@@ -799,10 +893,8 @@ def _chain_segment(line: _Line, s_from: float, s_to: float, anchors: list[_Ancho
                     continue
                 if kind is None and anchor is not None and s2 > anchor.cover[0]:
                     continue  # a plain piece may not run onto an anchor
-                if kind == "crossing":
-                    inset = _CROSSING_COVER_M - _PLATE_EDGE_M
-                    if run[1].s0 > anchor.cover[0] + inset or run[1].s1 < anchor.cover[1] - inset:
-                        sse += _OFF_LINE_COST
+                if kind == "crossing" and _off_plate(run, anchor):
+                    sse += _OFF_LINE_COST
                 ai2 = ai + 1 if kind is not None else ai
                 turn2 = last_turn
                 if kind is None and keys[0].startswith("curve_"):
@@ -929,15 +1021,36 @@ def chain_line_bored(tl: TrackLine) -> LineTrack:
     return best
 
 
+def _in_tunnel(p: Placed, tl: TrackLine) -> bool:
+    return any(p.s0 < t1 and t0 < p.s1 for t0, t1 in tl.tunnels)
+
+
 def chain_line(tl: TrackLine) -> LineTrack:
     """Chain one line, around its anchors, straight through its tunnels
     (#680: until then the track stopped at each portal, a few metres into
     its mouth). A piece with any part in a tunnel is marked: ``seat`` lays
     it on the grade between the mouths, under the hill."""
+    anchors = _anchors(tl)
+    track = _chain(tl, anchors)
+    # A joined run (#805) the line is too crooked for: its parts are taken
+    # apart again. Track with no plate beats no track.
+    failed = [a for a in anchors if a.parts and any(
+        g0 < a.cover[1] and a.lo < g1 for g0, g1, _ in track.gaps)]
+    if failed:
+        plain = _chain(tl, _anchors(tl, tuple(p for a in failed for p in a.parts)))
+
+        def lost(t):
+            return len(t.gaps), sum(b - a for a, b, _ in t.gaps)
+
+        if lost(plain) < lost(track):
+            return plain
+    return track
+
+
+def _chain(tl: TrackLine, anchors_all: list[_Anchor]) -> LineTrack:
     line = tl.line
     gaps: list = []
     cuts = [(0.0, line.length, False)]
-    anchors_all = _anchors(tl)
     placed: list = []
     for a, b, into_tunnel in cuts:
         start = a
@@ -968,7 +1081,7 @@ def chain_line(tl: TrackLine) -> LineTrack:
         if p.anchor is None and p.error_m > RAIL_CHAIN_MAX_ERROR_M:
             gaps.append((p.s0, p.s1, "off_line"))
             continue
-        p.tunnel = any(p.s0 < t1 and t0 < p.s1 for t0, t1 in tl.tunnels)
+        p.tunnel = _in_tunnel(p, tl)
         kept.append(p)
     return LineTrack(kept, gaps, line.length)
 
@@ -1062,8 +1175,10 @@ def seat(tracks: list[LineTrack], heights, bounds, line0: int = 0,
             for i, p in enumerate(run):
                 piece = RAIL_PIECES[p.key]
                 g0, g1 = ground[i], ground[i + 1]
+                # A span that runs straight into a plate meets its low rails (#805).
+                rail1 = min(piece.end[1], RAIL_PIECES[run[i + 1].key].start[1]) if i + 1 < len(run) else piece.end[1]
                 start3 = prev_end if prev_end is not None else (p.start[0], g0 + piece.start[1], p.start[1])
-                origin, pitch, end3 = _pitched(piece, p.yaw, p.heading, start3, g1 + piece.end[1])
+                origin, pitch, end3 = _pitched(piece, p.yaw, p.heading, start3, g1 + rail1)
                 prev_end = end3
                 if abs(pitch) > _MAX_PITCH_DEG:
                     too_steep += 1
@@ -1203,6 +1318,13 @@ def _tunnel_grade(run: list[Placed], g: list[float], ease: bool = False) -> list
         j = i
         while j < len(run) and run[j].tunnel:
             j += 1
+        # A bridge that starts in the mouth is one line with the tunnel
+        # (#804, Ringebu): the grade runs on to the bridge's far end, not to
+        # a pier in the valley.
+        while 0 < j < len(run) and run[j - 1].anchor == "bridge" == run[j].anchor:
+            j += 1
+        while i > 0 and run[i].anchor == "bridge" == run[i - 1].anchor:
+            i -= 1
         a = g[i] if i > 0 else None
         b = g[j] if j < len(run) else None
         if a is None and b is None:
@@ -1953,6 +2075,8 @@ def lay_sidings(railways, transformer, lines: list[TrackLine], tracks: list[Line
             new.extend(placed)
         assert math.dist(pos, track.pieces[b - 1].end) < 1e-6
         new[0].kink_deg = track.pieces[a].kink_deg
+        for p in new:                 # laid anew: still in its tunnel (#804)
+            p.tunnel = _in_tunnel(p, lines[ti])
         track.pieces[a:b] = new
         main_geoms[ti] = _geom(track.pieces)
         pieces = lead + kept
@@ -2132,6 +2256,8 @@ def plan_track(railways, transformer, crossings_wgs84, heights, bounds) -> dict:
     for e in entities:
         by_key[e["key"]] = by_key.get(e["key"], 0) + 1
     plates = [e for e in entities if e["key"] == RAIL_CROSSING_KEYS[1]]
+    on_plate = [any(e["line"] == li and e["s"] - 0.1 <= c <= e["s1"] + 0.1 for e in plates)
+                for li, tl in enumerate(lines) for c in tl.crossings]
     spans = [e for e in entities if e["key"] == RAIL_BRIDGE_KEY]
     gaps: dict[str, int] = {}
     for t in tracks:
@@ -2152,11 +2278,11 @@ def plan_track(railways, transformer, crossings_wgs84, heights, bounds) -> dict:
         "by_piece": dict(sorted(by_key.items())),
         # A road crossing counts as laid when its node lies on a plate: one
         # plate can carry a road and the cycleways beside it (#357).
+        # The rest have none, whatever the reason (#805).
         "level_crossings": {
-            "on_main_lines": sum(len(tl.crossings) for tl in lines),
-            "laid": sum(1 for li, tl in enumerate(lines) for c in tl.crossings
-                        if any(e["line"] == li and e["s"] - 0.1 <= c <= e["s1"] + 0.1
-                               for e in plates)),
+            "on_main_lines": len(on_plate),
+            "laid": sum(on_plate),
+            "without_plate": len(on_plate) - sum(on_plate),
             "plates": len(plates),
         },
         "bridges": {
