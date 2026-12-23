@@ -472,6 +472,7 @@ def prepare_ground_step(
 
         from services.building_pads import building_ground_masks
         from services.heightmap_generator import _built_roads_mask, terrain_raster_bounds
+        from services.landmarks import hold_claimed_buildings
 
         keep = np.zeros(elevation.shape, dtype=bool)
         wet = water_mask if water_mask is not None and water_mask.any() else None
@@ -490,8 +491,12 @@ def prepare_ground_step(
         # there was no lower and no higher than under the rest of the box. A
         # road mapped under it stays as it is, like every road, and the shop's
         # ground is then only level beside that.
-        shops = [b for b in buildings or [] if b.get("enfusion_prefab") == FUEL_SHOP]
-        others = [b for b in buildings or [] if b.get("enfusion_prefab") != FUEL_SHOP]
+        # A building that is the canopy itself (#812) has no ground of its own.
+        canopies = [f for f in objects["landmarks"]["features"]
+                    if (f.get("properties") or {}).get("kind") == "fuel_canopy"]
+        standing = hold_claimed_buildings(canopies, buildings or [])[1]
+        shops = [b for b in standing if b.get("enfusion_prefab") == FUEL_SHOP]
+        others = [b for b in standing if b.get("enfusion_prefab") != FUEL_SHOP]
         ground = building_ground_masks(others, transformer, elevation.shape, cell_size_m)
         if ground is not None:
             keep |= ground[1]

@@ -1830,7 +1830,12 @@ async def _fetch_features_sweden(
 
     # Save GeoJSON files (same naming as OSM path for downstream compatibility),
     # off the event loop (#418).
+    # #812: OSM's roofs are no buildings of this map, nor in its files; they
+    # go with it to step_street_objects, which takes them out.
+    osm_roofs = result["buildings"].pop("osm_roofs", None)
     await asyncio.to_thread(_write_osm_geojson, result, output_dir)
+    if osm_roofs:
+        result["buildings"]["osm_roofs"] = osm_roofs
 
     if job is not None:
         job.feature_sources = sources
@@ -2511,10 +2516,12 @@ async def step_street_objects(osm_data: dict, bbox: dict, object_packs, job=None
     """#766: with Arma Scandinavian Objects, the petrol stations, recycling
     stations, post boxes and other small objects of the area join the
     landmarks, and a petrol station's shop is marked before the buildings
-    are extracted. Without the pack nothing is asked for; a failure costs
+    are extracted. With Lantmäteriet's buildings, the stations' canopies are
+    OSM's roofs (#812). Without the pack nothing is asked for; a failure costs
     only them. Returns the counts, or None."""
     from config.object_packs import SCANDI_OBJECTS
 
+    roofs = (osm_data.get("buildings") or {}).pop("osm_roofs", None) or []
     keys = tuple(pack.key for pack in object_packs or ())
     if SCANDI_OBJECTS.key not in keys:
         return None
@@ -2526,7 +2533,12 @@ async def step_street_objects(osm_data: dict, bbox: dict, object_packs, job=None
         if not points:
             return None
         buildings = (osm_data.get("buildings") or {}).get("features") or []
-        points, fuel = await asyncio.to_thread(resolve_fuel_stations, points, buildings, keys)
+        # A canopy Lantmäteriet registered as a building is looked at as the
+        # roof: it is no shop. The building stands there all the same when the
+        # canopy finds no room (services.landmarks.hold_claimed_buildings).
+        same = {r["properties"]["lm_building"] for r in roofs if r["properties"].get("lm_building")}
+        outlines = [b for b in buildings if b["properties"].get("osm_id") not in same] + roofs
+        points, fuel = await asyncio.to_thread(resolve_fuel_stations, points, outlines, keys)
     except Exception:  # noqa: BLE001 - they are optional
         logger.warning("Street objects not read; none are placed", exc_info=True)
         return None
