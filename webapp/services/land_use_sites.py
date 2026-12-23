@@ -273,7 +273,7 @@ def site_areas(land_use_features, local_polygon, bounds=None) -> list[tuple[str,
 
 
 def plan_sites(areas, roads=(), boxes=(), blocked=None, existing=None,
-               whole_play=None, level=None) -> tuple[list[SitePlan], dict]:
+               whole_play=None, level=None, poles=()) -> tuple[list[SitePlan], dict]:
     """Plan every area of ``site_areas`` and ``football_pitches``.
 
     ``roads``: ``(LineString, half width)`` per road as built. ``boxes``:
@@ -282,7 +282,8 @@ def plan_sites(areas, roads=(), boxes=(), blocked=None, existing=None,
     None. ``existing``: the mapped barriers and hedges (one geometry or
     None). ``whole_play``: a pack's whole playground
     (``services.playgrounds.plan_playground``). ``level(object)``: whether the
-    ground is level enough for it. The caps apply in key order.
+    ground is level enough for it. ``poles``: the mapped power poles
+    (Points), which a football goal keeps off. The caps apply in key order.
     Returns ``(plans, stats)``."""
     import shapely
 
@@ -339,7 +340,8 @@ def plan_sites(areas, roads=(), boxes=(), blocked=None, existing=None,
                 near = (shapely.clip_by_rect(existing, x0 - 5.0, z0 - 5.0, x1 + 5.0, z1 + 5.0)
                         if existing is not None else None)
                 others = [pitches[i][1] for i in pitch_tree.query(area) if pitches[i][0] != key]
-                plan = plan_football_pitch(key, area, r, b, k, near, others, level)
+                posts = [p for p in poles if p.distance(area) < 10.0]
+                plan = plan_football_pitch(key, area, r, b, k, near, others, level, posts)
                 stats["football_pitches" if plan.objects else "football_no_room"] += 1
                 if not plan.objects:
                     continue
