@@ -515,6 +515,11 @@ class MapGenerationJob:
         # set by osm_service on the first successful query. Distinguishes the
         # local sidecar from a public mirror in the Activity Log and metadata.
         self.overpass_source: Optional[str] = None
+        # What probe_overpass_mirrors returned for this job, set by
+        # osm_service.probe_for_job: the local sidecar first, dead mirrors last.
+        # Every later Overpass query of the job uses it too (#774). None: no
+        # probe has run.
+        self.overpass_endpoints: Optional[list] = None
         # A configured source that failed and fell back, or a feature
         # category that could not be downloaded at all (services.degraded_run).
         # The job still completes, but must not look like a clean success.
@@ -1361,6 +1366,12 @@ def _merge_feature_collections(fc1: dict, fc2: dict) -> dict:
     return {"type": "FeatureCollection", "features": features}
 
 
+def _overpass_endpoints(job: Optional[MapGenerationJob]) -> Optional[list]:
+    """The mirror order the job's probe found, for the Overpass queries after
+    the main one (#774); None without a probe."""
+    return getattr(job, "overpass_endpoints", None)
+
+
 def _osm_source_label(job: Optional[MapGenerationJob]) -> str:
     """Display name for the OSM source, naming the mirror that served it.
 
@@ -1606,7 +1617,7 @@ async def _fetch_features_sweden(
     from services.lantmateriet.hydrografi_service import fetch_lantmateriet_water
     from services.lantmateriet.marktacke_service import fetch_lantmateriet_land_cover
     from services.lantmateriet.byggnader_service import fetch_lm_buildings
-    from services.osm_service import fetch_categories, probe_overpass_mirrors
+    from services.osm_service import fetch_categories, probe_for_job
 
     bbox_tuple = (bbox["west"], bbox["south"], bbox["east"], bbox["north"])
 
@@ -1619,7 +1630,7 @@ async def _fetch_features_sweden(
 
     # Probe the Overpass mirror pool once; the ranked order is reused for the
     # OSM roads/buildings fetches and any land-cover fallbacks further down.
-    overpass_endpoints = await probe_overpass_mirrors(job, "SE")
+    overpass_endpoints = await probe_for_job(job, "SE")
 
     # Launch all fetches concurrently:
     # Lantmäteriet: water (Hydrografi) + land cover (Marktäcke)
@@ -2471,7 +2482,7 @@ async def step_street_objects(osm_data: dict, bbox: dict, object_packs, job=None
         from services.fuel_stations import resolve_fuel_stations
         from services.osm_service import fetch_street_objects
 
-        points = await fetch_street_objects(bbox, job)
+        points = await fetch_street_objects(bbox, job, _overpass_endpoints(job))
         if not points:
             return None
         buildings = (osm_data.get("buildings") or {}).get("features") or []
@@ -2652,7 +2663,7 @@ async def step_plan_road_signs(
         from services.osm_service import fetch_road_sign_points
         from services.road_signs import plan_sign_spots
 
-        data = await fetch_road_sign_points(bbox, job)
+        data = await fetch_road_sign_points(bbox, job, _overpass_endpoints(job))
         spots = await asyncio.to_thread(plan_sign_spots, data, transformer)
     except Exception:  # noqa: BLE001 - signs are optional
         logger.warning("Planning road signs failed; none are placed", exc_info=True)

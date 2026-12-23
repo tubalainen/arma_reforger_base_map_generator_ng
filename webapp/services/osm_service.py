@@ -975,6 +975,16 @@ async def probe_overpass_mirrors(job=None, country: Optional[str] = None) -> lis
     return ordered + reserve
 
 
+async def probe_for_job(job=None, country: Optional[str] = None) -> list[dict]:
+    """Probe the mirrors once for a job and keep the order on it
+    (``job.overpass_endpoints``), so that its later queries, street objects and
+    road signs, use the same mirrors as the main one (#774)."""
+    endpoints = await probe_overpass_mirrors(job, country)
+    if job is not None:
+        job.overpass_endpoints = endpoints
+    return endpoints
+
+
 # Per-endpoint concurrency gates, keyed by interpreter URL. Overpass instances
 # publish a per-IP slot budget (overpass-api.de advertises 2); exceeding it
 # earns a 504, which is exactly what issue #168 reported. One semaphore per
@@ -2539,7 +2549,7 @@ async def fetch_all_features(bbox: dict, job=None, country: Optional[str] = None
     if job:
         job.add_log("Checking Overpass mirror health...")
         job.progress = 27
-    endpoints = await probe_overpass_mirrors(job, country)
+    endpoints = await probe_for_job(job, country)
 
     result = await fetch_categories(bbox, ALL_CATEGORIES, job, endpoints)
     for category in ALL_CATEGORIES:
