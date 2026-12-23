@@ -1097,6 +1097,164 @@ def _project(points, station, sx, sz, heights, joined):
     return best_d, best_h
 
 
+# #729/#738: a cell's distance to the carriageway that has it, kept in bytes.
+_CLAIM_STEP_M = 0.05
+_NO_CLAIM = 255
+# How many of the nearest stations are looked through for another road's.
+_NEIGHBOUR_STATIONS = 24
+
+
+def _pull(outside: np.ndarray) -> np.ndarray:
+    """How strongly a road holds a cell ``outside`` metres off its
+    carriageway: without limit on it, nothing from its margin's edge on."""
+    return np.maximum(1.0 / np.maximum(outside, 1e-6) - 1.0 / ROAD_BED_MARGIN_M, 0.0)
+
+
+def _share(outside: np.ndarray, theirs: np.ndarray) -> np.ndarray:
+    """The part a road laid now takes of each cell, ``outside`` metres off
+    its own carriageway, where another road's bed already lies, ``theirs``
+    metres off that one's (#729, #738).
+
+    Two roads that run side by side at different heights both have a margin
+    on the ground between them. The one laid last took all of it, and its
+    shoulder too, up to and over the other's carriageway: a bank stood on
+    that road's edge. Each now has its own carriageway, the later one first
+    where the two overlap, and the ground between is shared by how near it
+    lies to each. Where they meet they have one height, and nothing differs."""
+    mine, other = _pull(outside), _pull(theirs)
+    share = np.ones(len(outside), dtype=np.float32)
+    held = (other > 0.0) & (outside > 0.0)
+    share[held] = mine[held] / (mine[held] + other[held])
+    return share
+
+
+# The through road has the ground this far off its carriageway whole, from a
+# branch of its own tier:
+# the vertex its edge is read from lies within a cell of it.
+_FIRST_CLAIM_M = 1.0
+# A more important road has its level bed: a lesser one beside it keeps its own
+# ground from the shoulder on. Less than ``ROAD_BED_MARGIN_M`` by a hair, or a
+# cell just at the margin's edge goes to one or the other by rounding. With
+# 1 m the lesser road's bed lay on the street's edge (Lillehammer, 0.3-1.0 m).
+_GREATER_CLAIM_M = ROAD_BED_MARGIN_M - 0.25
+_PAIR = 1 << 32
+
+
+def _loose_ends(pieces) -> list[Optional[np.ndarray]]:
+    """For each road that ends beside a more important one, not joined to
+    it, how much less each of its stations claims of that one's margin and
+    shoulder, 0-1: all of it as far from the end as those reach, nothing
+    ``ROAD_BED_JUNCTION_BLEND_M`` further on. ``None`` for a road with no such end.
+
+    A path mapped up to a street but not joined to it (alone, or where a few
+    paths meet) comes up on the street's own shoulder. With the ground there
+    shared, it ended in a step of up to 2 m beside the street (Lillehammer)."""
+    roads = [(i, p) for i, p in enumerate(pieces) if not p.rail and len(p.s)]
+    if not roads:
+        return [None] * len(pieces)
+    on: dict[tuple[float, float], set[int]] = {}
+    for index, piece in roads:
+        for c in piece.feature["geometry"]["coordinates"]:
+            on.setdefault((round(float(c[0]), 7), round(float(c[1]), 7)), set()).add(index)
+    tree = cKDTree(np.vstack([np.column_stack([p.x, p.z]) for _, p in roads]))
+    owner = np.concatenate([np.full(len(p.s), i, dtype=np.int32) for i, p in roads])
+    beside = ROAD_BED_MARGIN_M + ROAD_BED_SHOULDER_M
+    reach = max(p.width for _, p in roads) / 2.0 + beside
+    out: list[Optional[np.ndarray]] = [None] * len(pieces)
+    for index, piece in roads:
+        for end, at in ((0, 0.0), (-1, float(piece.s[-1]))):
+            here = (float(piece.x[end]), float(piece.z[end]))
+            joined = on[_end_key(piece, end)]
+            if any(_tier(pieces[i]) > _tier(piece) for i in joined):
+                continue
+            close = tree.query_ball_point(here, reach)
+            if not any(
+                _tier(pieces[owner[k]]) > _tier(piece)
+                and math.dist(here, tree.data[k]) <= pieces[owner[k]].width / 2.0 + beside
+                for k in close
+            ):
+                continue
+            past = np.abs(piece.s - at) - beside
+            near = np.clip(1.0 - past / ROAD_BED_JUNCTION_BLEND_M, 0.0, 1.0)
+            out[index] = near if out[index] is None else np.maximum(out[index], near)
+    return out
+
+
+def _branches(pieces) -> Optional[np.ndarray]:
+    """``branch * _PAIR + through`` for each road (index in ``pieces``)
+    that ends on another of its tier that goes on through that point."""
+    ends: dict[tuple[float, float], list[tuple[int, int]]] = {}
+    for index, piece in enumerate(pieces):
+        for end in (0, -1):
+            ends.setdefault(_end_key(piece, end), []).append((index, end))
+    through: dict[tuple[float, float], set[int]] = {}
+    for index, piece in enumerate(pieces):
+        for c in piece.feature["geometry"]["coordinates"][1:-1]:
+            key = (round(float(c[0]), 7), round(float(c[1]), 7))
+            if key in ends:
+                through.setdefault(key, set()).add(index)
+    for (index, end) in _through_pairs([(piece, None, None, None) for piece in pieces]):
+        through.setdefault(_end_key(pieces[index], end), set()).add(index)
+    out = {
+        index * _PAIR + other
+        for key, members in ends.items() for index, _ in members
+        for other in through.get(key, ())
+        if other != index and index not in through[key] and _tier(pieces[index]) == _tier(pieces[other])
+    }
+    return np.array(sorted(out), dtype=np.int64) if out else None
+
+
+def _crowded(tree, sx, sz, piece_at, reach_m: float) -> Optional[np.ndarray]:
+    """The stations with another road's of the same tier within ``reach_m``;
+    ``None`` with none. Asked of every fourth station, for speed."""
+    pick = np.arange(0, len(sx), 4)
+    _, at = tree.query(
+        np.column_stack([sx[pick], sz[pick]]), k=min(4 * _NEIGHBOUR_STATIONS, len(sx)),
+        distance_upper_bound=reach_m + 4.0, workers=-1,
+    )
+    at = np.atleast_2d(at.T).T
+    known = np.append(piece_at, -1)[at]
+    near = ((known != piece_at[pick][:, None]) & (known >= 0)).any(axis=1)
+    return np.repeat(near, 4)[:len(sx)] if near.any() else None
+
+
+def _share_with_neighbour(
+    bed, outside, points, station, crowded, tree, piece_at, sx, sz, heights, joined, built,
+    branches,
+):
+    """``bed`` with the cells between two roads of one tier shared as
+    ``_share`` does: the nearer one had them whole. A road that ends on
+    another of its tier (``branches``, as ``_branches`` gives them) yields to
+    it there as a lesser road does: a cycleway climbing off another one at a
+    narrow angle put its bed on that one's edge."""
+    ask = np.flatnonzero((outside < ROAD_BED_MARGIN_M) & crowded[station])
+    if not ask.size:
+        return bed
+    _, at = tree.query(
+        points[ask], k=min(_NEIGHBOUR_STATIONS, len(sx)),
+        distance_upper_bound=built / 2.0 + ROAD_BED_MARGIN_M, workers=-1,
+    )
+    at = np.atleast_2d(at.T).T
+    known = np.append(piece_at, -1)[at]
+    other = (known >= 0) & (known != piece_at[station[ask]][:, None])
+    has = other.any(axis=1)
+    if not has.any():
+        return bed
+    ask, second = ask[has], at[has, other[has].argmax(axis=1)]
+    dist, theirs = _project(points[ask], second, sx, sz, heights, joined)
+    mine, other = outside[ask], np.maximum(dist - built / 2.0, 0.0)
+    share = _share(mine, other)
+    if branches is not None:
+        me, you = piece_at[station[ask]].astype(np.int64), piece_at[second].astype(np.int64)
+        yields = np.isin(me * _PAIR + you, branches)
+        share[yields] = 1.0 - _share(np.maximum(other[yields] - _FIRST_CLAIM_M, 0.0), mine[yields])
+        over = np.isin(you * _PAIR + me, branches)
+        share[over] = _share(np.maximum(mine[over] - _FIRST_CLAIM_M, 0.0), other[over])
+    bed = bed.copy()
+    bed[ask] = theirs + (bed[ask] - theirs) * share
+    return bed
+
+
 def _ditch_allowance(
     no_ditch_mask: Optional[np.ndarray], shape: tuple[int, int], cell_size_m: float,
 ) -> Optional[np.ndarray]:
@@ -2209,7 +2367,8 @@ def build_road_bed(
     if bridges:
         from services.road_bridges import seat_bridges
 
-        bridge_stats = seat_bridges(bridges, pieces, elevation, size, RAIL_KIND_BED)
+        bridge_stats = seat_bridges(
+            bridges, pieces, elevation, size, RAIL_KIND_BED, cell_size_m=cell_size_m)
         lay = _open_abutments(lay, protect_mask, pieces, shape, size, cell_size_m)
     # #668: a path's height through a small stream, after the junctions, so
     # nothing moves it again. ``ford_strip``: its own bed there, laid whole.
@@ -2281,6 +2440,11 @@ def build_road_bed(
             "touched": np.zeros(shape, dtype=bool),
         }
     band_rows = _band_rows(cols)
+    # #729/#738: how far each cell lies outside the carriageway of the road
+    # whose bed it carries (``_share``), in steps of ``_CLAIM_STEP_M``.
+    claims = np.full(shape, _NO_CLAIM, dtype=np.uint8)
+    branches = _branches(pieces)
+    loose = _loose_ends(pieces)
     for (_, _, built), members in sorted(tiers.items()):
         flat_half = built / 2.0 + margin
         lines = [(m.feature, lines_of[id(m.feature)]) for m in members if id(m.feature) in lines_of]
@@ -2299,6 +2463,8 @@ def build_road_bed(
         drawing = _BandDrawing(cols, lines, draw_px)
         fording = ford_strip is not None and any(ford_piece[index_of[id(m)]] for m in members)
         along = dry is not None and any(m.beside is not None for m in members)
+        # #738: beds laid already that this road's own hold-off would leave on it.
+        over_beds = dry is not None and bool(touched.any())
         cells_by_band = []
         for top in range(0, rows, band_rows):
             bottom = min(top + band_rows, rows)
@@ -2309,7 +2475,9 @@ def build_road_bed(
             if lay is not None:
                 band = (slice(top, bottom), slice(left, left + near.shape[1]))
                 open_here = ((lay[band] > 0) | ford_strip[band]) if fording else (lay[band] > 0)
-                near &= (open_here | dry[band]) if along else open_here
+                near &= (open_here | dry[band]) if along else (
+                    (open_here | (dry[band] & touched[band])) if over_beds else open_here
+                )
             rr, cc = _cells(near)
             if rr.size:
                 cells_by_band.append((rr + top, cc + left))
@@ -2337,6 +2505,11 @@ def build_road_bed(
             (m.beside[v] if m.beside is not None else np.zeros(int(v.sum()), dtype=bool))
             for m, v in zip(members, valid)
         ]) if along else None
+        loose_here = np.concatenate([
+            (loose[index_of[id(m)]][v] if loose[index_of[id(m)]] is not None else np.zeros(int(v.sum())))
+            for m, v in zip(members, valid)
+        ])
+        crowded = _crowded(tree, sx, sz, piece_at, 2.0 * flat_half)
         for rr, cc in cells_by_band:
             points = np.column_stack([
                 cc * (width_m / (cols - 1)),
@@ -2348,8 +2521,14 @@ def build_road_bed(
             hit = np.isfinite(dist)
             if not hit.any():
                 continue
-            rr, cc, station = rr[hit], cc[hit], station[hit]
-            dist, bed = _project(points[hit], station, sx, sz, heights, joined)
+            rr, cc, station, points = rr[hit], cc[hit], station[hit], points[hit]
+            dist, bed = _project(points, station, sx, sz, heights, joined)
+            outside = np.maximum(dist - built / 2.0, 0.0)
+            if crowded is not None:
+                bed = _share_with_neighbour(
+                    bed, outside, points, station, crowded, tree, piece_at,
+                    sx, sz, heights, joined, built, branches,
+                )
             strength = np.clip(
                 (flat_half + shoulder - dist) / shoulder, 0.0, 1.0,
             ).astype(np.float32)
@@ -2363,6 +2542,11 @@ def build_road_bed(
                     # carriageway and margin, never on the water itself.
                     own = beside[station] & (dist <= flat_half) & dry[rr, cc]
                     held = np.where(own, np.float32(1.0), held)
+                if over_beds:
+                    # #738: held off by the water, a road on a quay had the
+                    # margin of a lesser one above it over its carriageway.
+                    back = touched[rr, cc] & dry[rr, cc] & (outside <= _FIRST_CLAIM_M)
+                    held = np.where(back, np.float32(1.0), held)
                 if fording:
                     # #668: a path's own bed through its ford, whole.
                     own_ford = ford_strip[rr, cc] & ford_piece[piece_at[station]] & (dist <= flat_half)
@@ -2385,13 +2569,20 @@ def build_road_bed(
                 own = (owner[rr, cc] == piece_at[station]) & (dist > flat_half)
                 strength[own] = 0.0
             ground = work[rr, cc]
-            laid = ground + (bed.astype(np.float32) - ground) * strength
+            share = _share(np.maximum(outside - _GREATER_CLAIM_M, 0.0), claims[rr, cc] * _CLAIM_STEP_M)
+            laid = ground + (bed.astype(np.float32) - ground) * (strength * share)
             if fording:
                 # #668: a ford never raises the stream's carve, it cuts it.
                 laid = np.where(own_ford & (protect_mask[rr, cc] > 0), np.minimum(laid, ground), laid)
             work[rr, cc] = laid
             touched[rr, cc] |= strength > 0
             flat[rr[level], cc[level]] = True
+            claims[rr[level], cc[level]] = np.minimum(
+                claims[rr[level], cc[level]],
+                np.minimum(np.rint(
+                    (outside[level] + ROAD_BED_MARGIN_M * loose_here[station[level]]) / _CLAIM_STEP_M
+                ), _NO_CLAIM - 1).astype(np.uint8),
+            )
             streets = level & is_street[station]
             street_flat[rr[streets], cc[streets]] = True
         del cells_by_band, tree
