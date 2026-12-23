@@ -40,6 +40,10 @@ BYTES_PER_PIXEL = 250
 # features and their geometries, Python objects. Its file pages are page cache
 # the kernel reclaims under the limit, so they are not reserved.
 IN_FILES_BYTES_PER_PIXEL = 24
+# #851: ...and what the map's buildings and roads hold while the project files
+# are written, which no pixel count tells.
+IN_FILES_BYTES_PER_BUILDING = 30_000
+IN_FILES_BYTES_PER_ROAD = 30_000
 # ...but they need the disk: about what the arrays would have taken in
 # memory at their peak.
 IN_FILES_DISK_BYTES_PER_PIXEL = 250
@@ -70,6 +74,14 @@ def estimate_peak_bytes(width_px: int, height_px: int, in_files: bool = False) -
     """Estimated peak memory of one job on a terrain of this many pixels."""
     per_px = IN_FILES_BYTES_PER_PIXEL if in_files else BYTES_PER_PIXEL
     return BASE_BYTES + per_px * int(width_px) * int(height_px)
+
+
+def estimate_with_features(width_px: int, height_px: int, buildings: int, roads: int) -> int:
+    """Estimated peak memory of a job that keeps its arrays in files, once its
+    features are known (#851)."""
+    return (estimate_peak_bytes(width_px, height_px, in_files=True)
+            + IN_FILES_BYTES_PER_BUILDING * int(buildings)
+            + IN_FILES_BYTES_PER_ROAD * int(roads))
 
 
 def estimate_disk_bytes(width_px: int, height_px: int) -> int:
@@ -131,15 +143,30 @@ def _gb(n: int) -> str:
     return f"{n / 1024 ** 3:.1f} GB"
 
 
+class _Hold:
+    """One admitted job's reservation."""
+
+    def __init__(self, job, need: int):
+        self.job = job
+        self.need = need
+
+
 class MemoryBudget:
     """Reservations of estimated peak memory against one limit."""
 
     def __init__(self, limit_bytes: Optional[int]):
         self.limit = limit_bytes
         self.usable = None if limit_bytes is None else int(limit_bytes * USABLE_FRACTION)
-        self.reserved = 0
-        self.holders = 0
+        self._holds: list[_Hold] = []       # in the order they were admitted
         self._changed = asyncio.Condition()
+
+    @property
+    def reserved(self) -> int:
+        return sum(hold.need for hold in self._holds)
+
+    @property
+    def holders(self) -> int:
+        return len(self._holds)
 
     def max_pixels(self, in_files: bool = False) -> Optional[int]:
         if self.usable is None:
@@ -182,41 +209,74 @@ class MemoryBudget:
         if self.usable is None:
             yield need
             return
-        announced = False
+        hold = _Hold(job, need)
         async with self._changed:
-            while self.reserved + need > self.usable:
-                if job is not None:
-                    job.raise_if_cancelled()
-                    if not announced:
-                        announced = True
-                        text = "Waiting for memory: other maps are being generated..."
-                        # #731: one wait state with the queue's, left out of
-                        # the step timings and of the job's timeout.
-                        if hasattr(job, "begin_wait"):
-                            job.begin_wait("memory", text)
-                        else:
-                            job.current_step = text
-                        job.add_log(
-                            f"Waiting for memory: this map needs about {_gb(need)} and "
-                            f"{self.holders} other map(s) hold {_gb(self.reserved)} of "
-                            f"{_gb(self.usable)}. It starts as soon as there is room.",
-                            "warning",
-                        )
-                try:
-                    await asyncio.wait_for(self._changed.wait(), timeout=poll_s)
-                except TimeoutError:
-                    pass
-            self.reserved += need
-            self.holders += 1
-        if announced and hasattr(job, "end_wait"):
-            job.end_wait()
+            await self._wait_until(
+                lambda: self.reserved + need <= self.usable, job, need, 0,
+                "It starts as soon as there is room.", poll_s)
+            self._holds.append(hold)
         try:
             yield need
         finally:
             async with self._changed:
-                self.reserved -= need
-                self.holders -= 1
+                self._holds.remove(hold)
                 self._changed.notify_all()
+
+    async def raise_for_features(self, job, need: int, poll_s: float = 2.0) -> int:
+        """Raise ``job``'s reservation to ``need`` now that its features are
+        known (#851); returns what it holds after. Never lowered.
+
+        Never more than one job may use: a map that was let in is not turned
+        away here, it is only kept from running beside others. It waits while
+        the others leave no room, but the job admitted first never waits, so
+        two jobs cannot wait for each other.
+        """
+        hold = next((h for h in self._holds if h.job is job), None)
+        if hold is None or self.usable is None:
+            return need
+        need = min(need, self.usable)
+        async with self._changed:
+            if need > hold.need:
+                step = getattr(job, "current_step", None)
+                waited = await self._wait_until(
+                    lambda: (self._holds[0] is hold
+                             or self.reserved - hold.need + need <= self.usable),
+                    job, need, hold.need, "It goes on as soon as there is room.", poll_s)
+                if waited and step:
+                    job.current_step = step
+                hold.need = need
+        return hold.need
+
+    async def _wait_until(self, fits, job, need: int, own: int, then: str, poll_s: float) -> bool:
+        """Wait, holding ``_changed``, until ``fits()``. ``own``: what the job
+        holds already. Returns whether it waited; a stopped job leaves by
+        ``raise_if_cancelled``."""
+        announced = False
+        while not fits():
+            if job is not None:
+                job.raise_if_cancelled()
+                if not announced:
+                    announced = True
+                    text = "Waiting for memory: other maps are being generated..."
+                    # #731: one wait state with the queue's, left out of
+                    # the step timings and of the job's timeout.
+                    if hasattr(job, "begin_wait"):
+                        job.begin_wait("memory", text)
+                    else:
+                        job.current_step = text
+                    job.add_log(
+                        f"Waiting for memory: this map needs about {_gb(need)} and "
+                        f"{self.holders - (1 if own else 0)} other map(s) hold "
+                        f"{_gb(self.reserved - own)} of {_gb(self.usable)}. {then}",
+                        "warning",
+                    )
+            try:
+                await asyncio.wait_for(self._changed.wait(), timeout=poll_s)
+            except TimeoutError:
+                pass
+        if announced and hasattr(job, "end_wait"):
+            job.end_wait()
+        return announced
 
 
 _budget: Optional[MemoryBudget] = None

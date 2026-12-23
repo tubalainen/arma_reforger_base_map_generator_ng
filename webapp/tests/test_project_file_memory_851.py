@@ -1,0 +1,221 @@
+"""Memory while the project files are written (#851): the reservation follows
+the map's features, and the layers are written without copying their text."""
+
+import asyncio
+import inspect
+
+import pytest
+
+from services import enfusion_project_generator as epg
+from services import memory_budget as mb
+from services.enfusion_project_generator import EnfusionProjectGenerator
+from services.memory_budget import MemoryBudget
+from tests.test_memory_budget_687 import GB, FakeJob
+
+
+def _run(coro):
+    return asyncio.run(asyncio.wait_for(coro, 5))
+
+
+async def _never_ends(task):
+    done, _ = await asyncio.wait([task], timeout=0.1)
+    return not done
+
+
+def _budget(usable_gb):
+    budget = MemoryBudget(100 * GB)
+    budget.usable = usable_gb * GB
+    return budget
+
+
+def _reserve(budget, job):
+    return budget.reserve(1000, 1000, job=job, poll_s=0.01, in_files=True)
+
+
+def test_a_dense_map_reserves_more_than_an_empty_one_of_its_size():
+    empty = mb.estimate_peak_bytes(10369, 10369, in_files=True)
+    assert mb.estimate_with_features(10369, 10369, 0, 0) == empty
+    assert mb.estimate_with_features(10369, 10369, 70_000, 40_000) > empty + 2 * GB
+
+
+def test_the_reservation_follows_the_features_and_is_released():
+    budget, job = _budget(20), FakeJob()
+
+    async def run():
+        async with _reserve(budget, job) as first:
+            assert await budget.raise_for_features(job, 6 * GB) == 6 * GB
+            assert budget.reserved == 6 * GB > first
+            # Never lowered.
+            assert await budget.raise_for_features(job, 2 * GB) == 6 * GB
+        assert (budget.reserved, budget.holders) == (0, 0)
+
+    _run(run())
+    assert not job.logs
+
+
+def test_a_map_let_in_alone_is_not_turned_away_for_its_features():
+    budget, job = _budget(10), FakeJob()
+
+    async def run():
+        async with _reserve(budget, job):
+            assert await budget.raise_for_features(job, 40 * GB) == 10 * GB
+
+    _run(run())
+    assert not job.logs
+
+
+def test_the_later_job_waits_and_the_first_never_does():
+    budget, first, later = _budget(10), FakeJob(), FakeJob()
+    later.current_step = "Downloading map features"
+
+    async def run():
+        async with _reserve(budget, first):
+            async with _reserve(budget, later):
+                waiting = asyncio.create_task(
+                    budget.raise_for_features(later, 9.5 * GB, poll_s=0.01))
+                assert await _never_ends(waiting)
+                assert later.current_step.startswith("Waiting for memory")
+                # Both want more than there is room for: the first goes on.
+                await budget.raise_for_features(first, 9 * GB, poll_s=0.01)
+                assert await _never_ends(waiting)
+                budget._holds[0].need = 0.1 * GB
+                assert await waiting == 9.5 * GB
+
+    _run(run())
+    assert not first.logs
+    assert later.current_step == "Downloading map features"
+
+
+def test_the_later_job_goes_on_when_the_first_ends():
+    budget, first, later = _budget(10), FakeJob(), FakeJob()
+
+    async def run():
+        release = asyncio.Event()
+
+        async def hold_first():
+            async with _reserve(budget, first):
+                await release.wait()
+
+        running = asyncio.create_task(hold_first())
+        await asyncio.sleep(0)
+        async with _reserve(budget, later):
+            waiting = asyncio.create_task(budget.raise_for_features(later, 40 * GB, poll_s=0.01))
+            assert await _never_ends(waiting)
+            release.set()
+            assert await waiting == 10 * GB
+        await running
+
+    _run(run())
+
+
+def test_a_stopped_job_leaves_the_wait():
+    budget, first, later = _budget(10), FakeJob(), FakeJob()
+
+    async def run():
+        async with _reserve(budget, first):
+            with pytest.raises(RuntimeError, match="cancelled"):
+                async with _reserve(budget, later):
+                    waiting = asyncio.create_task(
+                        budget.raise_for_features(later, 40 * GB, poll_s=0.01))
+                    assert await _never_ends(waiting)
+                    later.cancel_requested = True
+                    await waiting
+            assert budget.holders == 1
+
+    _run(run())
+
+
+def test_the_wait_is_the_memory_wait_and_does_not_eat_the_timeout():
+    from services.map_generator import MapGenerationJob
+
+    budget, first = _budget(10), FakeJob()
+    job = MapGenerationJob("j851", [[0, 0], [0, 1], [1, 1], [0, 0]], {}, "s851")
+    job.status = "running"
+
+    async def run():
+        async with asyncio.timeout(100) as deadline:
+            job._deadline = deadline
+            job.current_step = "Downloading map features"
+            before = deadline.when()
+            async with _reserve(budget, first):
+                async with _reserve(budget, job):
+                    waiting = asyncio.create_task(
+                        budget.raise_for_features(job, 9.5 * GB, poll_s=0.01))
+                    assert await _never_ends(waiting)
+                    assert job.wait == {"reason": "memory"}
+                    budget._holds[0].need = 0
+                    await waiting
+            assert job.wait is None
+            assert deadline.when() >= before + 0.09
+            assert job.current_step == "Downloading map features"
+            assert job.step_timings == []       # the same phase goes on
+
+    _run(run())
+
+
+def test_no_limit_means_no_wait():
+    async def run():
+        budget, job = MemoryBudget(None), FakeJob()
+        async with _reserve(budget, job):
+            assert await budget.raise_for_features(job, 99 * GB) == 99 * GB
+
+    _run(run())
+
+
+def test_the_pipeline_raises_it_once_the_features_are_known():
+    from services import map_generator
+
+    source = inspect.getsource(map_generator)
+    fetched = source.index("feature_counts = {k: len(")
+    raised = source.index("raise_for_features(job")
+    assert fetched < raised < source.index('job.current_step = "Generating heightmap..."')
+
+
+# --- the layers' text -------------------------------------------------------
+
+def _generator():
+    return EnfusionProjectGenerator("m851", {})
+
+
+@pytest.mark.parametrize("name", ["a.layer", "a.ent", "a.conf"])
+def test_pieces_are_written_as_the_joined_text(tmp_path, monkeypatch, name):
+    monkeypatch.setattr(epg, "_WRITE_CHARS", 7)
+    gen = _generator()
+    pieces = ["// Vägar å\n", 'SplineShapeEntity A : "{1}x" {\r\n}', "\n", "", "ø" * 30, "\n"]
+    whole, parts = tmp_path / "whole" / name, tmp_path / "parts" / name
+    for path in (whole, parts):
+        path.parent.mkdir()
+    gen._write_file(whole, "".join(pieces))
+    gen._write_file(parts, pieces)
+    banner = "" if name.endswith(".conf") else gen._GENERATOR_BANNER
+    assert whole.read_bytes() == parts.read_bytes() == (banner + "".join(pieces)).encode("utf-8")
+
+
+def test_the_log_line_counts_over_the_pieces(tmp_path, caplog):
+    import logging
+
+    gen = _generator()
+    with caplog.at_level(logging.INFO, logger=epg.logger.name):
+        gen._write_file(tmp_path / "r.layer", ['SplineShapeEntity A {\n', ' B : "{1}x" {\n', 'SplineShapeEntity C {\n'])
+    size = (tmp_path / "r.layer").stat().st_size
+    assert f"Wrote r.layer ({size / 1024:.1f} KB, 2 spline entities, 1 prefab instance(s))" in caplog.text
+
+
+def test_freed_memory_is_given_back_after_the_join_and_each_layer(tmp_path, monkeypatch):
+    from shapely.geometry import box
+
+    calls = []
+    monkeypatch.setattr(epg, "give_back", lambda: calls.append(1))
+    gen = _generator()
+    shapes = [box(0, 0, 1, 1), box(3, 0, 4, 1)]
+    joined = gen._barrier_keep_out_joined(shapes)
+    assert len(calls) == 1
+    assert gen._barrier_keep_out_joined(shapes) is joined and len(calls) == 1
+    gen._write_file(tmp_path / "x.layer", "x\n")
+    assert len(calls) == 2
+
+
+def test_give_back_is_harmless_here():
+    from services.utils.give_back import give_back
+
+    assert give_back() is None

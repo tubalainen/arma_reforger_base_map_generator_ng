@@ -143,6 +143,7 @@ from services.military_layer import MilitaryLayer
 from services.power_corridor_planting import PowerCorridorPlanting
 from services.shrub_line_planting import ShrubLinePlanting
 from services.spline_spacing import grade_spacing
+from services.utils.give_back import give_back
 from services.spline_cleanup import (
     CLIP_PAD_M,
     ElevationIndex,
@@ -152,6 +153,9 @@ from services.spline_cleanup import (
 )
 
 logger = logging.getLogger(__name__)
+
+# How much of a layer's text is encoded at a time when it is written (#851).
+_WRITE_CHARS = 8 * 1024 * 1024
 
 # Estimated river widths by OSM water_type (same values as feature_extractor)
 _RIVER_WIDTH_M = {
@@ -1181,6 +1185,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         layers_dir.mkdir(parents=True, exist_ok=True)
         missions_dir.mkdir(parents=True, exist_ok=True)
 
+        # What the steps before left free counts against the memory limit
+        # until it is given back (#851).
+        give_back()
+
         # Fresh per-call naming state so two consecutive generations from the
         # same generator never share name counters / collision tracking.
         self._reset_naming_state()
@@ -1226,7 +1234,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             job.add_log(f"Generating world file with {road_count} road entities...")
         files["roads.layer"] = self._write_file(
             layers_dir / "roads.layer",
-            self._generate_roads_layer()
+            self._roads_layer_pieces()
         )
 
         # vegetation.layer is written after water and buildings (#308):
@@ -1376,7 +1384,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
 
         files["vegetation.layer"] = self._write_file(
             layers_dir / "vegetation.layer",
-            self._generate_vegetation_layer()
+            self._vegetation_layer_pieces()
         )
         # #740: the layer without its trees, outside the layers folder (no
         # world loads it), for the importer to put in place of
@@ -1483,8 +1491,12 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         f"// https://github.com/tubalainen/arma_reforger_base_map_generator_ng\n"
     )
 
-    def _write_file(self, path: Path, content: str) -> str:
+    def _write_file(self, path: Path, content: str | list[str]) -> str:
         """Write content to file and return the path as string.
+
+        ``content`` may be a list of pieces, written one after another: a
+        dense map's roads.layer is 300 MB, and joining it, putting the banner
+        before it and encoding it each made one more copy (#851).
 
         Prepends the generator-version banner to the world files
         (.ent/.layer). `.gproj`, `.meta` and `.conf` are passed through
@@ -1492,16 +1504,20 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         start with `GameProject {` (#649).
         """
         suffix = path.suffix.lower()
-        if suffix in (".ent", ".layer"):
-            content = self._GENERATOR_BANNER + content
+        pieces = [content] if isinstance(content, str) else content
+        del content
         with open(path, "w", encoding="utf-8", newline="\n") as f:
-            f.write(content)
+            if suffix in (".ent", ".layer"):
+                f.write(self._GENERATOR_BANNER)
+            for piece in pieces:
+                for at in range(0, len(piece), _WRITE_CHARS):
+                    f.write(piece[at:at + _WRITE_CHARS])
         # Report every project file as it lands. This used to be DEBUG, which
         # made the whole export phase look like dead air in the Activity Log.
-        detail = f"{len(content.encode('utf-8')) / 1024:.1f} KB"
+        detail = f"{path.stat().st_size / 1024:.1f} KB"
         if suffix == ".layer":
-            entities = content.count("SplineShapeEntity ")
-            prefabs = content.count(' : "{')
+            entities = sum(piece.count("SplineShapeEntity ") for piece in pieces)
+            prefabs = sum(piece.count(' : "{') for piece in pieces)
             parts = []
             if entities:
                 parts.append(f"{entities} spline entit{'y' if entities == 1 else 'ies'}")
@@ -1510,6 +1526,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             if parts:
                 detail += ", " + ", ".join(parts)
         logger.info(f"Wrote {path.name} ({detail})")
+        if suffix == ".layer":
+            del pieces
+            give_back()
         return str(path)
 
     # -----------------------------------------------------------------------
@@ -2034,6 +2053,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         return "".join(lines)
 
     def _generate_roads_layer(self) -> str:
+        """The roads layer as one text (:meth:`_roads_layer_pieces`)."""
+        return "".join(self._roads_layer_pieces())
+
+    def _roads_layer_pieces(self) -> list[str]:
         """
         Generate the roads layer: one SplineShapeEntity per road, with its
         ``RoadGeneratorEntity`` child (#314).
@@ -2080,15 +2103,15 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         outside the terrain or fewer than 2 points within bounds are skipped.
         """
         if not self.road_data or not self.transformer:
-            return (
+            return [
                 '// Road layer — no road data available or coordinate transformer not configured.\n'
                 '// Use Reference/roads_enfusion.geojson to manually place roads.\n'
                 '// Use Reference/roads_reference.csv for road type/surface/width details.\n'
-            )
+            ]
 
         roads = self.road_data.get("roads", [])
         if not roads:
-            return '// Road layer — no road segments found in the area.\n'
+            return ['// Road layer — no road segments found in the area.\n']
 
         entities = []
         skipped = 0
@@ -2524,7 +2547,11 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             )
         entities.extend(self._generate_culverts())
         entities.extend(self._generate_bridges())
-        return header + "\n".join(entities) + "\n"
+        # header + "\n".join(entities) + "\n", without the copy.
+        pieces = [header]
+        for text in entities or [""]:
+            pieces += (text, "\n")
+        return pieces
 
     def _path_bridge_on_ground(self, road: dict) -> bool:
         """#668: True for a way tagged as a bridge that the heightmap gave a
@@ -2758,6 +2785,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         }
 
     def _generate_vegetation_layer(self) -> str:
+        """The vegetation layer as one text (:meth:`_vegetation_layer_pieces`)."""
+        return "".join(self._vegetation_layer_pieces())
+
+    def _vegetation_layer_pieces(self) -> list[str]:
         """
         Emit one closed SplineShapeEntity per forest polygon, with the
         forest generator for its type as a child.
@@ -2803,7 +2834,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             child_prefab_fn=_forest_child,
             naming_kind="Forest",
         )
-        body = self._plant_forests(body)
+        pieces = self._plant_forests(body)
         header = self._vegetation_header()
         # #740: the same layer without its trees, for the importer's swap
         # once it has built them into Worlds/<map>.wst.
@@ -2812,7 +2843,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             if self._treeless_body is not None else None
         )
         self._treeless_body = None
-        return header + body
+        return [header, *pieces]
 
     _WITHOUT_TREES_NOTE = (
         "// THIS COPY HOLDS NO TREES (#740). The Map Importer builds the trees\n"
@@ -2922,8 +2953,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         ).astype(np.float64)
         return TerrainHeights(np.where(finite, ground, np.nan), self.cell_size), None
 
-    def _plant_forests(self, body: str) -> str:
-        """Replace each forest's token line with its trees.
+    def _plant_forests(self, body: str) -> list[str]:
+        """The body with each forest's token line replaced by its trees, in
+        pieces: a map may hold 4 million trees, and the text joined is one
+        more copy of them all (#851).
 
         Runs after roads, water and buildings are written, so the ground
         the trees keep off is what those layers hold. Any failure leaves
@@ -2934,7 +2967,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         if (not pending and not self._tree_extras_wanted() and not self._gardens_wanted()
                 and not self._yards_wanted() and not self._shrub_lines_wanted()):
             self._treeless_body = self._TREE_TOKEN.sub("", body)
-            return body
+            return [body]
         planted: dict[str, str] = {}
         try:
             planted = self._plant_pending(pending)
@@ -2963,7 +2996,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                 continue
             text = planted.get(part)
             if text:
-                out.append(text + "\n")
+                out += (text, "\n")
         if self._extras_text:
             out.append(self._extras_text)
             # The forests' blocks are left out above by token; the rows,
@@ -2971,7 +3004,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             # text (#740).
             bare.append(strip_trees(self._extras_text))
         self._treeless_body = "".join(bare)
-        return "".join(out)
+        return out
 
     def _forest_failed(self, forest: dict, step: str) -> None:
         """Log a forest whose planting raised and count it once (#394): it
@@ -3380,6 +3413,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                 self._garden_hedge_ids.add(id(ground))
                 self._keep_clear(ground)
             self._garden_plan = plan
+            del cut_parts, yards
+            give_back()
             logger.info(
                 f"Gardens (#466): {len(plots)} plot(s), {len(plan.fences)} fence and "
                 f"{len(plan.hedges)} hedge stretch(es)"
@@ -5915,6 +5950,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             # The list is held with its union: an id stays a shape's own
             # for as long as the shape lives.
             held = self._barrier_keep_out_join = (key, list(keep_out), shapely.union_all(list(keep_out)))
+            # The join leaves more freed memory behind than it holds (#851).
+            give_back()
         return held[2]
 
     def _generate_barriers_layer(self) -> Optional[str]:

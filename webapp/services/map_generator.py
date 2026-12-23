@@ -3588,6 +3588,15 @@ async def _run_pipeline(job: MapGenerationJob):
             f"{feature_counts.get('land_use', 0)} land use",
             "success"
         )
+        # #851: a dense map holds far more while its project files are
+        # written than its size tells. Now that its features are known, the
+        # reservation follows them; it may wait for the maps beside it.
+        if in_files:
+            from services.memory_budget import estimate_with_features
+
+            await get_budget().raise_for_features(job, estimate_with_features(
+                target_size_x, target_size_z,
+                feature_counts.get("buildings", 0), feature_counts.get("roads", 0)))
 
         # Step 3b: choose every building's prefab now, so the heightmap can
         # level the ground under the ones with a shallow foundation (#309).
