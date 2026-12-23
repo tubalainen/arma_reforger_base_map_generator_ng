@@ -40,6 +40,13 @@ RAIL_BED_MARGIN_M = 0.5
 # of this sigma: a railway climbs at a few percent at most, where a road
 # follows the ground (ROAD_BED_PROFILE_SIGMA_M is 5 m).
 RAIL_BED_PROFILE_SIGMA_M = 100.0
+# At a bridge over water (#733) the ground beside it gives the line its height
+# where it lies at most this far under the line further back: lower is the
+# valley's side, not the railway.
+RAIL_BANK_SLUMP_M = 0.5
+# The bed runs out on the bank as far as it has to raise it by at most this:
+# it tops the bank up to the deck's end, and does not fill the valley.
+RAIL_BANK_FILL_M = 2.0
 # At a level crossing the track comes down (or up) to the road's own height,
 # eased in over this distance along the line on each side, so the road is
 # hardly moved and the track's grade stays gentle (3 m over 150 m is 2 %).
@@ -70,3 +77,6 @@ RAIL_BUILDING_MARGIN_M = 0.5
 # Property stamped on a rail feature that gets a bed: the bed's top width in
 # metres. road_bed.py reads it to tell a rail piece from a road.
 RAIL_BED_WIDTH_PROP = "rail_bed_width_m"
+# Property stamped on a piece of bed that ends at a bridge (#733): the point
+# on the bridge's other side, ``{"start": [lon, lat], "end": [lon, lat]}``.
+RAIL_BRIDGE_PROP = "rail_bridge_to"

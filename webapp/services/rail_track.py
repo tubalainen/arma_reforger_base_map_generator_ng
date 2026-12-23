@@ -89,7 +89,10 @@ PITCH_RAISES_END = True
 _CROSSING_COVER_M = 3.0      # the plates must cover the road this far either side
 _CROSSING_SLACK_M = 8.0      # how far the plates' middle may sit from the road
 _BRIDGE_MARGIN_M = 2.0       # bridge spans reach this far onto land at each end
-_BRIDGE_WINDOW_M = 10.0      # stations a run of spans may start from
+# Stations a run of spans may start from. The chain's joints fall every 5 m
+# (pieces of 20, 25 and 40 m). At 10 m the 27 m gap at Reimegrend got a second
+# span, 40 m of bridge on solid ground (#733).
+_BRIDGE_WINDOW_M = 8.0
 _SAMPLES_PER_PIECE = 5
 _MEDIAN_JOINTS = 7           # joints in the running median of the ground (~175 m)
 _DIP_M = 0.3                 # a joint further than this off it is spanned
