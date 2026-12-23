@@ -155,3 +155,47 @@ def _tile(x):
                       crs="EPSG:25833", transform=from_bounds(x, 0, x + 100, 100, 50, 50)) as dst:
             dst.write(np.full((50, 50), float(x), "float32"), 1)
         return mem.read()
+
+
+@pytest.fixture
+def replies(monkeypatch):
+    """What the service answers, in turn. ``asked`` counts the requests."""
+    import httpx
+
+    class Service:
+        turns: list = []
+        asked = 0
+
+    s = Service()
+
+    async def get(self, url, params=None):
+        s.asked += 1
+        answer = s.turns.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return httpx.Response(answer, content=b"II*\x00", request=httpx.Request("GET", url))
+
+    async def no_wait(_s):
+        return None
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    monkeypatch.setattr(es.asyncio, "sleep", no_wait)
+    return s
+
+
+def _ask():
+    return asyncio.run(es.fetch_elevation_wcs_2_0("https://x/", "c", (0, 0, 1, 1), "EPSG:2180"))
+
+
+def test_a_tile_that_hung_once_is_asked_for_again(replies):
+    import httpx
+    replies.turns = [httpx.ReadTimeout(""), 200]
+    assert _ask() == b"II*\x00" and replies.asked == 2
+
+
+def test_a_dead_service_is_given_up_after_one_more_try(replies):
+    import httpx
+    replies.turns = [httpx.ReadTimeout(""), httpx.ConnectError(""), 200]
+    with pytest.raises(httpx.ConnectError):
+        _ask()
+    assert replies.asked == 2

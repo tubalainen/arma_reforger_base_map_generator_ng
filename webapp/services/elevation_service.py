@@ -58,7 +58,7 @@ async def _wcs_request_with_retry(
     Execute a WCS request with retry logic for transient errors.
 
     Retries on 429, 502, 503, 504 status codes with exponential backoff
-    before giving up.
+    before giving up, and once when the request timed out or was cut off.
 
     Args:
         client: httpx AsyncClient instance
@@ -73,6 +73,7 @@ async def _wcs_request_with_retry(
         httpx.HTTPStatusError: On non-retryable HTTP errors or after exhausting retries
     """
     last_exception = None
+    retried = False
 
     for attempt in range(max_retries):
         try:
@@ -119,7 +120,17 @@ async def _wcs_request_with_retry(
             raise
         except Exception as e:
             last_exception = e
-            logger.error(f"WCS request failed with exception: {_sanitize_url(str(e))}")
+            # One more try for a request that timed out or was cut off. Of 36
+            # tiles from Poland's service 2 hung past the 120 s, small ones as
+            # well as large, and one such tile costs the whole national model
+            # (#836). Only one: a dead service must not hold the job up for long.
+            if isinstance(e, httpx.TransportError) and not retried and attempt < max_retries - 1:
+                retried = True
+                logger.warning(f"WCS request failed ({type(e).__name__}), one more try")
+                await asyncio.sleep(WCS_RETRY_WAIT_S)
+                continue
+            logger.error(
+                f"WCS request failed with {type(e).__name__}: {_sanitize_url(str(e))}")
             raise
 
     # If we get here, all retries were exhausted
