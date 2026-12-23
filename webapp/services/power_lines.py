@@ -20,8 +20,10 @@ The rules (``docs/plans/POWERLINE_PLAN.md``, owner decisions D1-D9):
   span) between two mapped supports is split evenly; a stretch without
   mapped supports is filled at the vanilla span (decision D3);
 * a pole on a road, railway, building or water slides along its line, up to
-  the family's ``nudge_m``. Where it cannot, a pole that was filled in, or
-  one whose neighbours stay within the cap without it, is dropped; else it
+  the family's ``nudge_m``. A pole that was filled in and still stands there
+  is set again further along the line, with its filled neighbours or one
+  more pole where the span cap asks for it (#784, ``_respace``). Where that
+  cannot be done either, a pole that was filled in, or one whose neighbours stay within the cap without it, is dropped; else it
   is kept and counted. A pole in water that can neither move nor go breaks
   the line there (``gaps.water``);
 * the lowest wire must clear the built ground (along the straight line
@@ -80,6 +82,9 @@ from config.power_lines import (
     SUBSTATION_SNAP_M,
     SUBSTATION_VALUE,
     TRANSFORMER_VALUE,
+    RESPACE_MIN_SPAN_SHARE,
+    RESPACE_NEIGHBOURS,
+    RESPACE_STEP_M,
     PolePrefab,
     PowerFamily,
 )
@@ -480,6 +485,52 @@ def _move_far(piece: _Piece, line: "_Line", out: list, i: int, lo: float, hi: fl
     return False
 
 
+def _respace(piece: _Piece, line: "_Line", out: list, i: int, blocked: _Blocked) -> bool:
+    """Set the added pole ``out[i]`` and up to ``RESPACE_NEIGHBOURS`` added
+    neighbours on each side again (#784), on free ground between the two
+    poles that stay, every span within the family's cap. As many poles, moved
+    as little as possible (least squares); one more where that cannot be done.
+    ``False``, and nothing changed, when neither can."""
+    import numpy as np
+
+    fam = piece.family
+    first = last = i
+    while first > 1 and i - first < RESPACE_NEIGHBOURS and out[first - 1].filled:
+        first -= 1
+    while last < len(out) - 2 and last - i < RESPACE_NEIGHBOURS and out[last + 1].filled:
+        last += 1
+    if any(id(p) in piece.breaks for p in out[first - 1:last + 1]):
+        return False
+    s0, s1 = out[first - 1].s, out[last + 1].s
+    least, cap = fam.vanilla_span_m * RESPACE_MIN_SPAN_SHARE, fam.max_span_m
+    old = [p.s for p in out[first:last + 1]]
+    grid = np.union1d(np.arange(s0 + least, s1 - least, RESPACE_STEP_M), old)
+    s = np.array([v for v in grid if not blocked.blocked(*line.at(float(v)))])
+    if not len(s):
+        return False
+    n = len(old) + 2
+    for want in (old, [s0 + (s1 - s0) * k / n for k in range(1, n)]):
+        # cost[m]: the least cost of the poles so far, the latest at s[m].
+        cost = np.where((s - s0 >= least) & (s - s0 <= cap), (s - want[0]) ** 2, np.inf)
+        back = []
+        for target in want[1:]:
+            lo, hi = np.searchsorted(s, s - cap - 1e-9), np.searchsorted(s, s - least, side="right")
+            best = np.array([a + int(np.argmin(cost[a:b])) if b > a else -1 for a, b in zip(lo, hi)])
+            cost = np.where(best >= 0, cost[best], np.inf) + (s - target) ** 2
+            back.append(best)
+        cost = np.where((s1 - s >= least) & (s1 - s <= cap), cost, np.inf)
+        m = int(np.argmin(cost))
+        if not np.isfinite(cost[m]):
+            continue
+        chosen = [m]
+        for best in reversed(back):
+            chosen.append(int(best[chosen[-1]]))
+        out[first:last + 1] = [
+            _Pole(*line.at(float(s[k])), float(s[k]), mapped=False, filled=True) for k in reversed(chosen)]
+        return True
+    return False
+
+
 def _keep_off(piece: _Piece, poles: list[_Pole], blocked: _Blocked, stats: dict,
               national: Optional[_National] = None) -> list[_Pole]:
     """Slide, drop or keep each pole that stands on blocked ground."""
@@ -510,6 +561,10 @@ def _keep_off(piece: _Piece, poles: list[_Pole], blocked: _Blocked, stats: dict,
             i += 1
             continue
         inner = 0 < i < len(out) - 1
+        if inner and p.filled and _respace(piece, line, out, i, blocked):
+            stats["moved"] += 1
+            i += 1
+            continue
         if inner and out[i + 1].s - out[i - 1].s <= fam.max_span_m:
             stats["dropped"] += 1
             out.pop(i)

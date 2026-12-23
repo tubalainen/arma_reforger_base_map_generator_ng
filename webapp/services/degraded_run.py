@@ -352,6 +352,12 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "Copernicus data instead. Terrain detail smaller than 30 m is missing. "
         "Regenerate to try the national model again.",
     ),
+    "elevation_abroad_missing": (
+        "The land across the border has no real heights — regenerate",
+        "The national elevation model stops near the border, and Copernicus, "
+        "which covers the neighbour's side, did not answer. The heights at the "
+        "border are drawn out over that side instead. Regenerate to try again.",
+    ),
     "elevation_truncated": (
         "Heightmap is 30 m data, not the national model",
         "{source} returned incomplete data, so the heightmap was built from "

@@ -1,5 +1,5 @@
 """
-The railway at a bridge over water (#733).
+The railway at a bridge: over water (#733), and dry but mapped too short (#786).
 
 Bergensbanen at Reimegrend falls 2 % through two short bridges. The bed's
 smoothing had ground on one side only at a bridge's end and flattened out: the
@@ -58,12 +58,12 @@ def _way(transformer, x0, x1, **tags):
         "type": "LineString", "coordinates": [list(transformer.local_to_wgs84(float(x), Z)) for x in xs]}}
 
 
-def _line(transformer, streams):
-    """The line, with an OSM bridge 14 m long over each stream."""
+def _line(transformer, streams, half=7.0):
+    """The line, with an OSM bridge 14 m (twice ``half``) long over each stream."""
     out, at = [], 100.0
     for s in streams:
-        out += [_way(transformer, at, s - 7.0), _way(transformer, s - 7.0, s + 7.0, bridge="yes")]
-        at = s + 7.0
+        out += [_way(transformer, at, s - half), _way(transformer, s - half, s + half, bridge="yes")]
+        at = s + half
     return {"type": "FeatureCollection", "features": out + [_way(transformer, at, 1900.0)]}
 
 
@@ -181,15 +181,35 @@ class TestScope:
         assert np.abs(after - plain).max() > 1.0
         assert np.abs((after - plain)[np.abs(x - 1000.0) > 440.0]).max() < 0.01
 
-    def test_a_bridge_on_dry_ground_is_left_as_it_was(self, transformer, monkeypatch):
-        """A tunnel mouth, a bridge over a road: the ends have ground."""
+    def test_a_dry_bridge_with_its_ends_on_the_line_is_left_as_it_was(self, transformer, monkeypatch):
+        """A bridge over a road or a valley, mapped from bank to bank."""
         before, _ = _terrain((1000.0,))
-        feats = bed_features(_line(transformer, (1000.0,)), track=True)
+        feats = bed_features(_line(transformer, (1000.0,), half=18.0), track=True)
         assert sum(RAIL_BRIDGE_PROP in f["properties"] for f in feats["features"]) == 2
         after, _ = build_road_bed(before, feats, transformer, CELL)
         monkeypatch.setattr(rail_bed, "_links", lambda pieces: {})
         plain, _ = build_road_bed(before, feats, transformer, CELL)
         assert np.array_equal(after, plain)
+
+    @pytest.mark.parametrize("half", [7.0, 13.0])
+    def test_a_dry_bridge_mapped_too_short_does_not_draw_the_bed_down(self, transformer, monkeypatch, half):
+        """#786, Bergensbanen at Geilo: the bridge over a road ends 2 m down
+        the underpass's side, and the bed sank towards it from 100 m away."""
+        before, _ = _terrain((1000.0,))
+        feats = bed_features(_line(transformer, (1000.0,), half=half), track=True)
+        off = np.append(np.arange(850.0, 983.0, 4.0), np.arange(1018.0, 1150.0, 4.0))
+
+        def low():
+            after, _ = build_road_bed(before, feats, transformer, CELL)
+            return (80.0 - GRADE * off - _along(after, off)).max(), after
+
+        depth, after = low()
+        assert depth < 0.3
+        # The floor under the deck, where the road runs, is not filled.
+        floor = np.arange(996.0, 1005.0, 1.0)
+        assert np.abs(_along(after, floor) - _along(before, floor)).max() < 0.05
+        monkeypatch.setattr(rail_bed, "_links", lambda pieces: {})
+        assert low()[0] > 0.8
 
     def test_a_point_where_two_bridges_end_is_left_out(self, transformer):
         line = _line(transformer, (1000.0,))

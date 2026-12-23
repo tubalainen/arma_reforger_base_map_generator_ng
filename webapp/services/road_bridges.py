@@ -1541,10 +1541,12 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
                 # The road through the end climbs to the deck (lifted, or
                 # raised to its pair or its slope cap) both ways, on the
                 # same ramp.
-                t = np.abs(piece.s - station)
-                profile = np.asarray(piece.profile, dtype=np.float64)
-                piece.profile = np.minimum(np.maximum(profile, edge - BRIDGE_RAMP_GRADE * t),
-                                           edge + BRIDGE_RAMP_GRADE * t)
+                profile = np.array(piece.profile, dtype=np.float64)
+                for way in (piece.s >= station, piece.s < station):
+                    if way.any():
+                        t = np.abs(piece.s[way] - station)
+                        profile[way] = _ramped(profile[way], edge, t)
+                piece.profile = profile
         # #641: the approaches of a twin merged onto this deck.
         read_gap = plan.highway not in BRIDGE_UNCAPPED_CLASSES
         for node, at_s, side in plan.merged_ends:
@@ -2175,13 +2177,47 @@ def _passing_height(pieces: list, point, boxes: Optional[np.ndarray] = None) -> 
     return None if best is None else best[1:]
 
 
+def _left_of_the_step(gap: np.ndarray, t: np.ndarray) -> np.ndarray:
+    """How far the road may still be moved at each ``t`` (ascending, metres
+    past the deck's end), from ``gap``, how far the ramp lies off its own
+    profile (#807). All of it over the first ``BRIDGE_ABUTMENT_M``; beyond,
+    it shrinks where the ramp closes in on the road, and never grows where
+    the road falls (or climbs) away from the ramp faster than it: there the
+    road keeps its own grade. So no approach is steeper than the ramp or
+    than its own ground."""
+    near = int(np.searchsorted(t, BRIDGE_ABUTMENT_M, side="right"))
+    left = gap.copy()
+    if near < len(t):
+        k = max(near - 1, 0)
+        left[k:] = gap[k] + np.concatenate([[0.0], np.cumsum(np.minimum(np.diff(gap[k:]), 0.0))])
+    return np.maximum(left, 0.0)
+
+
+def _ramped(profile: np.ndarray, edge: float, t: np.ndarray) -> np.ndarray:
+    """``profile`` brought to the height ``edge`` at ``t`` 0 on a ramp of
+    ``BRIDGE_RAMP_GRADE`` (``t``: metres past the deck's end, one way along
+    the road).
+
+    #807: only as far as :func:`_left_of_the_step` allows. The ramp alone
+    never meets a road that falls faster than it: a footway down a hillside
+    ended 9.7 m over the ground, 197 m from its bridge."""
+    order = np.argsort(t, kind="stable")
+    t, own = t[order], profile[order]
+    run = BRIDGE_RAMP_GRADE * np.maximum(t, 0.0)
+    raised = _left_of_the_step(edge - run - own, t)
+    cut = _left_of_the_step(own - edge - run, t)
+    new = np.empty(len(t))
+    new[order] = own + raised - cut
+    return new
+
+
 def _hold_approach(plan: BridgePlan, piece, at_start: bool, side: str, over: float,
                    at_s: Optional[float] = None) -> None:
     """Hold an approach on the deck's line under the overhang, then on a
     ramp of ``BRIDGE_RAMP_GRADE`` from the deck's end until it meets the
     road's own profile: climbing to a lifted deck, or cut down to one below
     the road. Where the road's own profile is already as near the deck, it
-    keeps it, so the ramp never steepens a road beyond its own grade.
+    keeps it. No further out than the ramp needs (:func:`_ramped`).
     ``at_s``: where along the way the approach arrives (#641, the end of a
     twin merged onto the deck); the way's own end by default."""
     if at_s is None:
@@ -2193,12 +2229,8 @@ def _hold_approach(plan: BridgePlan, piece, at_start: bool, side: str, over: flo
     edge = float(plan.deck_y(at_s - over if side == "a" else at_s + over))
     profile = np.asarray(piece.profile, dtype=np.float64)
     on = t <= over
-    beyond = ~on
-    ramp_down = edge - BRIDGE_RAMP_GRADE * (t - over)   # a lifted deck
-    ramp_up = edge + BRIDGE_RAMP_GRADE * (t - over)     # a deck below the road
-    new = profile.copy()
+    new = _ramped(profile, edge, t - over)
     new[on] = target[on]
-    new[beyond] = np.minimum(np.maximum(profile[beyond], ramp_down[beyond]), ramp_up[beyond])
     piece.profile = new
     # The bed is laid in full here, banks included: the abutment.
     near = t <= over + BRIDGE_ABUTMENT_M

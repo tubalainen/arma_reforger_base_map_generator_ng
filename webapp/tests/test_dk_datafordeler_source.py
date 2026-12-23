@@ -99,6 +99,10 @@ def test_finland_keeps_default_api_key_param(monkeypatch):
         seen.append(auth_params)
         return b"II*\x00fake"
 
+    async def as_is(data, *args):
+        return data  # the fake bytes are no raster to look for -9999 in
+
+    monkeypatch.setattr(es, "fill_past_the_border", as_is)
     monkeypatch.setattr(es, "fetch_elevation_wcs_2_0", fake_2_0)
     monkeypatch.setattr(es, "fetch_elevation_wcs_2_0_chunked", fake_2_0)
     monkeypatch.setenv("NLS_FINLAND_API_KEY", SECRET)
