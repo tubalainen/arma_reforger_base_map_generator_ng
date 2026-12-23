@@ -156,7 +156,8 @@ already knows. Notes for anyone writing such a tool:
   distribution and low voltage, and by pole family), `poles` (`placed`, `from_osm` on a mapped
   tower or pole, `filled` between them, `moved` off a road, railway, building or water (a
   pole on a national line may move as far as its source's buffer, along or across the line,
-  within the span cap; the forest is then cut under its wires),
+  within the span cap; the forest is then cut under its wires; a filled-in pole may move as far as
+  the span cap allows, together with its filled-in neighbours, #784),
   `dropped`, `blocked_kept`, `clearance_poles` added where a wire came too close to the ground,
   `shared` where lines meet), `wires` (`spans`, `cables`, `longest_span_m`), `corridor_ha` (the
   forest cut under the lines) and `gaps` (`water`: lines broken over water too wide for one

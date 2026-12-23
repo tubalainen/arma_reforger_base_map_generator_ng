@@ -514,19 +514,20 @@ def test_second_slot_waits_on_memory_and_third_on_the_queue(with_memory):
 
 
 def test_memory_wait_is_not_a_step_and_not_against_the_timeout(with_memory, monkeypatch):
+    # Over half a second to spare: 0.15 s failed on a server that was building maps.
     budget, gates, holding, run_s = with_memory
-    monkeypatch.setattr(map_generator, "JOB_TIMEOUT_MINUTES", 0.4 / 60)
+    monkeypatch.setattr(map_generator, "JOB_TIMEOUT_MINUTES", 1.6 / 60)
 
     async def scenario():
         a, b = _job("a"), _job("b")
-        run_s[a.job_id] = 0.3   # holds the memory for 0.3 s of its 0.4 s
-        run_s[b.job_id] = 0.25  # waits ~0.3 s, then runs 0.25 s: 0.55 s in all
+        run_s[a.job_id] = 1.0   # holds the memory for 1.0 s of its 1.6 s
+        run_s[b.job_id] = 0.9   # waits ~1.0 s, then runs 0.9 s: 1.9 s in all
         ta = asyncio.create_task(map_generator.run_generation(a))
         await asyncio.sleep(FAST * 2)
         await asyncio.gather(ta, map_generator.run_generation(b))
         assert (a.status, b.status) == ("completed", "completed"), b.errors
         sizing = [t for t in b.step_timings if t["step"] == "Sizing terrain..."]
-        assert sizing and sizing[0]["seconds"] < 0.15, b.step_timings
+        assert sizing and sizing[0]["seconds"] < 0.6, b.step_timings
         assert all("memory" not in t["step"].lower() for t in b.step_timings)
 
     asyncio.run(scenario())
@@ -535,13 +536,13 @@ def test_memory_wait_is_not_a_step_and_not_against_the_timeout(with_memory, monk
 def test_guard_without_the_memory_wait_b_would_time_out(with_memory, monkeypatch):
     """Mutation check for the test above: a deadline that is not pushed back."""
     budget, gates, holding, run_s = with_memory
-    monkeypatch.setattr(map_generator, "JOB_TIMEOUT_MINUTES", 0.4 / 60)
+    monkeypatch.setattr(map_generator, "JOB_TIMEOUT_MINUTES", 1.6 / 60)
     monkeypatch.setattr(map_generator.MapGenerationJob, "end_wait", lambda self: 0.0)
 
     async def scenario():
         a, b = _job("a"), _job("b")
-        run_s[a.job_id] = 0.3
-        run_s[b.job_id] = 0.25
+        run_s[a.job_id] = 1.0
+        run_s[b.job_id] = 0.9
         ta = asyncio.create_task(map_generator.run_generation(a))
         await asyncio.sleep(FAST * 2)
         await asyncio.gather(ta, map_generator.run_generation(b))
