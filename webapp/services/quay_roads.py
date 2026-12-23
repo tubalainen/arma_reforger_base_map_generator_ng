@@ -42,7 +42,8 @@ _ALONG = 0.94
 # Differences below this are left alone.
 _LEAST_M = 0.05
 # Water at least about twice this wide is a quay's (a harbour, a lake, a
-# river); a stream is never filled.
+# river), with the corners and small bays along its shore; a stream is never
+# filled.
 _BROAD_CELLS = 3
 
 
@@ -155,13 +156,13 @@ def _fill(lay, water, piece, at, size) -> None:
     cell_x, cell_z = size[0] / (cols - 1), size[1] / (rows - 1)
     reach = piece.width / 2.0 + ROAD_QUAY_FILL_M
     row, col = _cells(piece.x[at], piece.z[at], water.shape, size)
-    pad = 2 * _BROAD_CELLS + 1 + int(np.ceil(reach / min(cell_x, cell_z)))
+    pad = 2 * _BROAD_CELLS + 2 + int(np.ceil(reach / min(cell_x, cell_z)))
     top, left = max(int(row.min()) - pad, 0), max(int(col.min()) - pad, 0)
     window = np.s_[top:int(row.max()) + pad + 1, left:int(col.max()) + pad + 1]
     wet = water[window]
     square = np.ones((3, 3), dtype=bool)
     core = ndimage.binary_erosion(wet, square, iterations=_BROAD_CELLS, border_value=1)
-    broad = wet & ndimage.binary_dilation(core, square, iterations=_BROAD_CELLS + 1)
+    broad = wet & ndimage.binary_dilation(core, square, iterations=_BROAD_CELLS + 2)
     rr, cc = np.nonzero((lay[window] < 1.0) & (~wet | broad))
     if not rr.size:
         return
