@@ -732,6 +732,33 @@ def _chain_line(line, at: float):
     return LineString(np.vstack([head, pts, tail])), at + _CHAIN_LINE_ON_M
 
 
+def _past_the_chain(
+    level: np.ndarray, start: int, stop: int, in_chain: np.ndarray,
+) -> list[tuple[int, int, float]]:
+    """#789: the parts of a barrier (``_barrier_runs``: ``start``, ``stop``)
+    that lie outside the chain of pipes under it, as ``(start, stop, level)``
+    with the level the stream has there.
+
+    A road's embankment is a barrier too where the level climbs over it, but
+    the chain takes the water through. The barrier runs on until the level is
+    back under what it was before, past the pipes' mouth: the stream stood dry
+    for up to 6.6 m in front of it. Below the chain the water lies at the
+    level the stream has where the barrier ends, above it at the one before
+    the barrier: never at the embankment's own. A side whose level rises to a
+    crest outside the chain is still a barrier, and so is a line that ends
+    before its level is back down."""
+    inside = np.flatnonzero(in_chain[start:stop])
+    if not len(inside):
+        return []
+    first, last = start + int(inside[0]), start + int(inside[-1])
+    out = []
+    if stop < len(level) and last + 1 < stop and not (np.diff(level[last:stop]) > 1e-6).any():
+        out.append((last + 1, stop, float(level[stop])))
+    if start > 0 and start < first and not (np.diff(level[start:first + 1]) < -1e-6).any():
+        out.append((start, first, float(level[start - 1])))
+    return out
+
+
 def plan_river_water(
     profiles: Optional[Iterable[dict]],
     elevation: Optional[np.ndarray],
@@ -948,6 +975,17 @@ def plan_river_water(
             reach_side = np.maximum(_CHAIN_SIDE_MIN_M, 0.5 * np.maximum(c[:, 4], c[:, 5]))
             yield hit, c, along, across, by_chain, reach_side, dist[hit, j]
 
+    def _in_a_large_chain(x, z):
+        """Which samples lie in a chain of large pipes with an open mouth,
+        between its water's ends."""
+        inside = np.zeros(len(x), dtype=bool)
+        for hit, c, along, across, by_chain, reach_side, _d in _at_crossings(x, z):
+            inside[hit[
+                by_chain & np.isfinite(c[:, 6:8]).any(axis=1)
+                & (along >= -c[:, 4]) & (along <= c[:, 5]) & (across <= reach_side)
+            ]] = True
+        return inside
+
     # Main lines first: a tributary is dry where the water of the line it
     # joins lies, as that water was written.
     order = sorted(range(len(profiles)), key=lambda k: (k in joined_to, k))
@@ -1008,6 +1046,12 @@ def plan_river_water(
             if rise < BARRIER_MIN_RISE_M:
                 continue
             dry_barrier[b0:b1] = True
+            if crossing_tree is not None:
+                # #789: but the chain of pipes through it does take it on.
+                for u0, u1, held in _past_the_chain(level, b0, b1, _in_a_large_chain(x, z)):
+                    dry_barrier[u0:u1] = False
+                    surface[u0:u1] = np.minimum(
+                        surface[u0:u1], held - RIVER_SURFACE_BELOW_LEVEL_M)
             k = b0 + int(np.argmax(level[b0:b1]))
             stats["barriers"].append({
                 "x": round(float(x[k]), 1),
