@@ -27,7 +27,9 @@ BBOX = {"west": 13.30, "south": 59.42, "east": 13.3045, "north": 59.4223}
 OK_M = 0.3
 TOP = 4.0
 SHORE_Z = 100.0                 # water south of this
-CYCLE_Z, WALK_Z, STREET_Z = 101.0, 103.6, 107.5      # the first hangs over the water's cells
+# The first hangs over the water's cells. Not at 101.0: midway between a cell of
+# water and one of land, the rounding differs between library versions.
+CYCLE_Z, WALK_Z, STREET_Z = 101.1, 103.6, 107.5
 WEST, EAST = 60.0, 200.0
 # Past the ends, where the lifted ways ease back to their own ground.
 SKIP = 5.0
