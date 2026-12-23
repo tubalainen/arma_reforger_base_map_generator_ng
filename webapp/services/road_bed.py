@@ -115,6 +115,7 @@ from config.railways import (
     RAIL_KIND_BED,
     RAIL_KIND_LINE,
 )
+from services import rail_bed
 from services.road_topology import road_rank
 from services.utils.rasterize import _clip_polyline
 from services.utils.terrain_surface import sample_surface_local
@@ -708,6 +709,11 @@ def _pieces(
                 opened = _crossing_runs(opened, inside & water[row, col])
         sampled.append((piece, inside, opened, max(sigma_m / step, 0.5)))
     supports = _smooth_profiles(sampled)
+    if any(piece.rail for piece, _, _, _ in sampled):
+        # #733: the bed either side of a bridge over water is one line's.
+        rail_bed.carry_over_bridges(
+            [piece for piece, _, _, _ in sampled], [sigma for _, _, _, sigma in sampled], _smooth_along,
+        )
     for (piece, inside, opened, _), support in zip(sampled, supports):
         piece.valid = inside & (support >= _MIN_SUPPORT)
         if opened is not None and piece.valid.any():
@@ -2276,6 +2282,8 @@ def build_road_bed(
         tiers.setdefault((piece.level, piece.street, piece.width), []).append(piece)
     rail_cells = None
     if any(piece.rail for piece in pieces):
+        # #733: the rail bed alone runs on to the edge of the bank at a bridge.
+        rail_lay = rail_bed.open_banks(lay, protect_mask, pieces, shape, size, cell_size_m)
         rail_cells = {
             "flat": np.zeros(shape, dtype=bool),
             "touched": np.zeros(shape, dtype=bool),
@@ -2289,7 +2297,7 @@ def build_road_bed(
         if members[0].rail:
             # The railways rank above every road, so they come last.
             _lay_rail_tier(
-                work, members, lines, built, shape, size, cell_size_m, lay, apron,
+                work, members, lines, built, shape, size, cell_size_m, rail_lay, apron,
                 flat, rail_cells,
             )
             continue

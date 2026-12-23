@@ -710,7 +710,15 @@
         "detected": { "type": "boolean" },
         "aeroways": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
         "placed": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
-        "left_out": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } }
+        "left_out": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+        "lantmateriet_springs": {
+          "description": "What Lantmäteriet's springs gave (Topografi 10, else 50, from the operator's files in USER_GEODATA_DIR); absent outside Sweden and with the rock groups off.",
+          "$ref": "#/$defs/userPointSource"
+        },
+        "lantmateriet_masts": {
+          "description": "What Lantmäteriet's masts gave (#629, Topografi 50, from the operator's files in USER_GEODATA_DIR); absent outside Sweden.",
+          "$ref": "#/$defs/userPointSource"
+        }
       }
     },
     "lakes": {
@@ -750,9 +758,25 @@
         "short_stretches_dropped": {"type": "integer", "minimum": 0},
         "areas_with_generator": {"type": "integer", "minimum": 0},
         "areas_without_level": {"type": "integer", "minimum": 0},
+        "areas_not_contained": {"type": "integer", "minimum": 0, "description": "Flat river areas whose shore does not hold their water (#633): no generator, counted in areas_without_level too."},
         "across_areas": {"type": "integer", "minimum": 0, "description": "Step 2: RiverEntity stretches across a sloping river area, with a WidthOverride Fixed width on every point."},
         "area_km": {"type": "number", "minimum": 0, "description": "Length of line inside sloping river areas, wet or dry."},
-        "area_max_width_m": {"type": "number", "minimum": 0, "description": "The widest water written across a river area (at most 100 m, the engine limit)."}
+        "area_max_width_m": {"type": "number", "minimum": 0, "description": "The widest water written across a river area (at most 100 m, the engine limit)."},
+        "barriers": {
+          "description": "Where the ground bars a line higher than the carve cuts (#628), so it is dry there: x and z in local metres, rise_m the height of the barrier, name and water_type of the line (name is empty without one).",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["x", "z", "rise_m"],
+            "properties": {
+              "x": {"type": "number"},
+              "z": {"type": "number"},
+              "rise_m": {"type": "number", "minimum": 0},
+              "name": {"type": "string"},
+              "water_type": {"type": "string"}
+            }
+          }
+        }
       }
     },
     "in_game_map": {
@@ -882,6 +906,17 @@
         "trees_kept_off_stones": { "type": "integer", "minimum": 0 },
         "unknown_land_types": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
         "blockig_polygons_on_map": { "type": "integer", "minimum": 0 },
+        "bare_rock_polygons_on_map": { "type": "integer", "minimum": 0, "description": "Areas of Lantmäteriet's bare rock (Berg i dagen) on this map, from the same file as the Blockig mark." },
+        "rock_groups": {
+          "description": "The rock groups: whether they were asked for (enabled), how many by origin (groups_*), their stones, and the areas and share the rule groups were drawn from. Empty when no stone step ran.",
+          "type": "object",
+          "additionalProperties": { "type": ["number", "boolean"], "minimum": 0 }
+        },
+        "ditch_banks": {
+          "description": "The stones on ditch banks and stream banks (#544): the banks found, the stones drawn, laid (laid_*) and left out by reason. failed: the step raised and laid none. Empty when no stone step ran.",
+          "type": "object",
+          "additionalProperties": { "type": ["number", "boolean"], "minimum": 0 }
+        },
         "failed": { "type": "boolean" },
         "clusters_ground_follow_failed": { "type": "integer", "minimum": 0 },
         "blockig_mark": {
@@ -1048,6 +1083,21 @@
     }
   },
   "$defs": {
+    "userPointSource": {
+      "description": "One of Lantmäteriet's point sources from the operator's files (USER_GEODATA_DIR). status: ok, off (no folder set), missing, unreadable or no_source; used is true with ok only. tried gives each product's own status. With ok: the product and files read, points on this map, points_in_files in the whole source, and added, the points OpenStreetMap did not have.",
+      "type": "object",
+      "required": ["status", "used"],
+      "properties": {
+        "status": { "type": "string", "enum": ["off", "missing", "unreadable", "no_source", "ok"] },
+        "used": { "type": "boolean" },
+        "product": { "type": "string" },
+        "points": { "type": "integer", "minimum": 0 },
+        "points_in_files": { "type": "integer", "minimum": 0 },
+        "files": { "type": "array", "items": { "type": "string" } },
+        "tried": { "type": "object", "additionalProperties": { "type": "string" } },
+        "added": { "type": "integer", "minimum": 0 }
+      }
+    },
     "materialResource": {
       "description": "The surface material as a terrain's material list stores it: {GUID}path.emat, the path as the game resolves it (no addon-name prefix). null when config has no GUID for the material.",
       "type": ["string", "null"],

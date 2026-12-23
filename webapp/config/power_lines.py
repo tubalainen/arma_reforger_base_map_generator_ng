@@ -314,6 +314,13 @@ MINOR_LINE_SPAN_SPLIT_M = 55.0
 # every bend sharper than BEND_DEG.
 ALL_VERTICES_SUPPORT_SHARE = 0.8
 BEND_DEG = 15.0
+# #784: an added pole on blocked ground (a road, a building, a pitch, water)
+# that its family's nudge cannot free is set again along the line, with up to
+# this many added neighbours on each side, or with one more pole. No span
+# passes the family's cap, or gets shorter than this share of the vanilla span.
+RESPACE_NEIGHBOURS = 3
+RESPACE_STEP_M = 2.0
+RESPACE_MIN_SPAN_SHARE = 0.3
 # Ways of the same family closer than this end to end are one line.
 MERGE_GAP_M = 1.0
 # Poles of the same family this close are one pole (a line that ends on

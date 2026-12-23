@@ -3363,6 +3363,7 @@ def generate_heightmap(
     field_features: Optional[dict] = None,
     field_ditches: bool = False,
     dam_features: Optional[dict] = None,
+    level_objects: Optional[dict] = None,
 ) -> dict:
     """
     Main heightmap generation pipeline.
@@ -3392,6 +3393,10 @@ def generate_heightmap(
             only where there is one.
         dam_features: OSM dams (#605, WGS84), raised as embankments across
             the carved water (``services.dams``). Needs the transformer.
+        level_objects: ``{"landmarks", "object_packs", "country"}`` (#766):
+            the landmarks among which the pack's petrol stations and bus
+            stops are placed, on ground levelled for them
+            (``services.prepared_ground``). ``None`` changes nothing.
 
     Returns:
         Dict with heightmap data and metadata
@@ -3940,6 +3945,17 @@ def generate_heightmap(
         )
     del before_bed
 
+    # 5b+. #766: the pack's petrol stations and bus stops, on level ground.
+    prepared = None
+    if level_objects:
+        from services.prepared_ground import prepare_ground_step
+
+        elevation, prepared = prepare_ground_step(
+            elevation, level_objects, buildings, transformer, metadata,
+            target_resolution_m, road_features, road_features_wgs84, water_mask_union,
+            street_bed, job,
+        )
+
     # 5b'. #565: level the ground under sports pitches and tracks. After the
     # buildings, whose ground (and streets, water, rail beds) it never moves.
     site_pad_stats: dict | None = None
@@ -4125,6 +4141,9 @@ def generate_heightmap(
         # #668: the fords the bed shaped (``path_fords.shape_fords``'
         # records, local metres): the roads layer puts spline points there.
         "_path_fords": path_fords,
+        # #766: the petrol stations and stops placed on levelled ground
+        # (``prepared_ground.PreparedGround``), or None.
+        "_prepared_ground": prepared,
         # #375: the bridge decks, seated by the bed (heights on the final
         # datum), for the roads layer, and the planning numbers.
         "_road_bridges": bridges,

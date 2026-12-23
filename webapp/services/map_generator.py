@@ -551,6 +551,11 @@ class MapGenerationJob:
         # set by osm_service on the first successful query. Distinguishes the
         # local sidecar from a public mirror in the Activity Log and metadata.
         self.overpass_source: Optional[str] = None
+        # What probe_overpass_mirrors returned for this job, set by
+        # osm_service.probe_for_job: the local sidecar first, dead mirrors last.
+        # Every later Overpass query of the job uses it too (#774). None: no
+        # probe has run.
+        self.overpass_endpoints: Optional[list] = None
         # A configured source that failed and fell back, or a feature
         # category that could not be downloaded at all (services.degraded_run).
         # The job still completes, but must not look like a clean success.
@@ -1401,6 +1406,12 @@ def _merge_feature_collections(fc1: dict, fc2: dict) -> dict:
     return {"type": "FeatureCollection", "features": features}
 
 
+def _overpass_endpoints(job: Optional[MapGenerationJob]) -> Optional[list]:
+    """The mirror order the job's probe found, for the Overpass queries after
+    the main one (#774); None without a probe."""
+    return getattr(job, "overpass_endpoints", None)
+
+
 def _osm_source_label(job: Optional[MapGenerationJob]) -> str:
     """Display name for the OSM source, naming the mirror that served it.
 
@@ -1646,7 +1657,7 @@ async def _fetch_features_sweden(
     from services.lantmateriet.hydrografi_service import fetch_lantmateriet_water
     from services.lantmateriet.marktacke_service import fetch_lantmateriet_land_cover
     from services.lantmateriet.byggnader_service import fetch_lm_buildings
-    from services.osm_service import fetch_categories, probe_overpass_mirrors
+    from services.osm_service import fetch_categories, probe_for_job
 
     bbox_tuple = (bbox["west"], bbox["south"], bbox["east"], bbox["north"])
 
@@ -1659,7 +1670,7 @@ async def _fetch_features_sweden(
 
     # Probe the Overpass mirror pool once; the ranked order is reused for the
     # OSM roads/buildings fetches and any land-cover fallbacks further down.
-    overpass_endpoints = await probe_overpass_mirrors(job, "SE")
+    overpass_endpoints = await probe_for_job(job, "SE")
 
     # Launch all fetches concurrently:
     # Lantmäteriet: water (Hydrografi) + land cover (Marktäcke)
@@ -1839,6 +1850,7 @@ def step_generate_heightmap(
     road_flatten: bool = True,
     rail_track: bool = False,
     primary_country: str = "",
+    object_packs: tuple[str, ...] = (),
 ) -> dict:
     """Step 4: Generate heightmap with road flattening and water leveling.
 
@@ -1889,6 +1901,11 @@ def step_generate_heightmap(
             field_ditches=(primary_country or "").upper() in FIELD_DITCH_COUNTRIES,
             # #605: raised as embankments; with the water, whatever the roads.
             dam_features=osm_data.get("dams"),
+            # #766: with the pack only; levelled with the roads.
+            level_objects={
+                "landmarks": osm_data.get("landmarks"), "object_packs": object_packs,
+                "country": primary_country,
+            } if object_packs and road_flatten else None,
         )
         # #622: the overlap pass's eviction list is for the heightmap step
         # only (it pops it); it must not reach features.json.
@@ -2198,6 +2215,7 @@ def step_generate_surface_masks(
     dam_reshaped=None,
     road_bridges=None,
     golf_photo_path: Optional[Path] = None,
+    prepared_ground=None,
 ) -> dict:
     """Step 5: Generate surface masks using the elevation array from step 4.
 
@@ -2224,7 +2242,9 @@ def step_generate_surface_masks(
     ``road_bed_reshaped`` is the ground the road bed step moved (#434), the
     same shape; no slope rock is painted on it.
     ``building_features`` (``step_extract_buildings``, as the overlap,
-    railway and pad steps left it) gives the lawns and yards (#428)."""
+    railway and pad steps left it) gives the lawns and yards (#428).
+    ``prepared_ground`` (#766, the heightmap step's): the petrol stations and
+    bus stops, whose aprons are asphalt."""
     from services.heightmap_generator import project_features_to_terrain
     from services.surface_mask_generator import generate_surface_masks
 
@@ -2259,6 +2279,10 @@ def step_generate_surface_masks(
         osm_data["yards"] = yard_features(
             (building_features or {}).get("buildings"), transformer,
         )
+        if prepared_ground is not None:
+            from services.prepared_ground import apron_features
+            osm_data["yards"]["asphalt"]["features"].extend(
+                apron_features(prepared_ground, tuple(bounds[:2])))
         if river_stretches:
             from services.river_water import stretch_polygons_projected
             osm_data["river_bed"] = stretch_polygons_projected(
@@ -2498,7 +2522,7 @@ async def step_street_objects(osm_data: dict, bbox: dict, object_packs, job=None
         from services.fuel_stations import resolve_fuel_stations
         from services.osm_service import fetch_street_objects
 
-        points = await fetch_street_objects(bbox, job)
+        points = await fetch_street_objects(bbox, job, _overpass_endpoints(job))
         if not points:
             return None
         buildings = (osm_data.get("buildings") or {}).get("features") or []
@@ -2679,7 +2703,7 @@ async def step_plan_road_signs(
         from services.osm_service import fetch_road_sign_points
         from services.road_signs import plan_sign_spots
 
-        data = await fetch_road_sign_points(bbox, job)
+        data = await fetch_road_sign_points(bbox, job, _overpass_endpoints(job))
         spots = await asyncio.to_thread(plan_sign_spots, data, transformer)
     except Exception:  # noqa: BLE001 - signs are optional
         logger.warning("Planning road signs failed; none are placed", exc_info=True)
@@ -3601,6 +3625,7 @@ async def _run_pipeline(job: MapGenerationJob):
                 road_flatten=road_flatten,
                 rail_track=rail_track,
                 primary_country=primary_country,
+                object_packs=tuple(pack.key for pack in object_packs),
             )
         except ElevationTruncatedError as e:
             # The national WCS source returned truncated data.
@@ -3660,6 +3685,7 @@ async def _run_pipeline(job: MapGenerationJob):
                     road_flatten=road_flatten,
                     rail_track=rail_track,
                     primary_country=primary_country,
+                    object_packs=tuple(pack.key for pack in object_packs),
                 )
             except ElevationTruncatedError as e2:
                 # Fallback also looks truncated — most likely a coastal/ocean
@@ -3944,6 +3970,7 @@ async def _run_pipeline(job: MapGenerationJob):
             dam_reshaped=heightmap_result.get("_dam_reshaped"),
             road_bridges=heightmap_result.get("_road_bridges"),
             golf_photo_path=golf_photo_path,
+            prepared_ground=heightmap_result.get("_prepared_ground"),
         )
 
         job.progress = 75
@@ -4211,6 +4238,7 @@ async def _run_pipeline(job: MapGenerationJob):
             forest_furniture=forest_furniture_requested(job.options),
             object_packs=tuple(pack.key for pack in object_packs),
             country=primary_country,
+            prepared_ground=heightmap_result.get("_prepared_ground"),
         )
         # generate_all is pure CPU + file IO (shapely unions, RDP, layer
         # writing) and used to run inline on the event loop. On a large map
@@ -4304,7 +4332,7 @@ async def _run_pipeline(job: MapGenerationJob):
             "placed": dict(getattr(enfusion_gen, "bale_counts", None) or {}),
             **dict(getattr(enfusion_gen, "bale_stats", None) or {}),
         }
-        # #566: cemeteries, allotments and playgrounds; said only when one
+        # #566, #736: cemeteries, allotments, playgrounds and football pitches; said only when one
         # got something.
         site_counts = dict(getattr(enfusion_gen, "land_use_site_counts", None) or {})
         if site_counts:
@@ -4316,7 +4344,7 @@ async def _run_pipeline(job: MapGenerationJob):
             }
             summary = sites_summary(site_counts)
             if summary:
-                job.add_log(f"Cemeteries, allotments and playgrounds: {summary}", "success")
+                job.add_log(f"Cemeteries, allotments, playgrounds and football pitches: {summary}", "success")
         # #490: the names on the map.
         place_block["placed"] = dict(getattr(enfusion_gen, "place_counts", None) or {})
         place_block["left_out"] = dict(getattr(enfusion_gen, "place_stats", None) or {})

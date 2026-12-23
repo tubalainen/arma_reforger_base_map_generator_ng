@@ -27,6 +27,14 @@ logger = logging.getLogger(__name__)
 # panel and the SETUP_GUIDE banner; `detail` says what it means for this map.
 # Detail strings may use {source} / {env_var}, filled only from config values.
 _CATALOGUE: dict[str, tuple[str, str]] = {
+    "overpass_local_only": (
+        "OpenStreetMap data is missing: the local Overpass could not be used",
+        "This server asks only its own Overpass (OVERPASS_LOCAL_ONLY), and "
+        "that one did not answer or does not cover this area. No public "
+        "mirror was asked, so features that come from OpenStreetMap are "
+        "missing, road signs and street objects included. Check the local "
+        "Overpass, then regenerate.",
+    ),
     "roads_unavailable": (
         "Roads could not be downloaded — regenerate",
         "Every OpenStreetMap (Overpass) mirror failed for the road query, so "

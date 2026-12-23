@@ -186,6 +186,7 @@ def place_street_object(spot, roads: RoadIndex, taken, forecourt, drop: Callable
         if road is None:
             return [], "no_road"
         s = road.line.project(point)
+        why = "no_room"
         for along in FUEL_SIGN_ALONG_M:
             foot = road.line.interpolate(min(max(s + along, 0.0), road.line.length))
             away = math.atan2(spot.x - foot.x, spot.z - foot.y)
@@ -193,8 +194,10 @@ def place_street_object(spot, roads: RoadIndex, taken, forecourt, drop: Callable
             sign = replace(spot, x=foot.x + out_m * math.sin(away), z=foot.y + out_m * math.cos(away),
                            yaw=(math.degrees(away) + 90.0) % 360.0)
             if taken.what(footprint(sign, grow)) is None:
-                return [sign], ""
-        return [], "no_room"
+                if drop(sign) <= steep:
+                    return [sign], ""
+                why = "slope"
+        return [], why
 
     if road is None:
         here = _centred(spot, spot.x, spot.z, spot.yaw)

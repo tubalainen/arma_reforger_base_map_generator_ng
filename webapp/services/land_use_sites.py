@@ -1,11 +1,11 @@
-"""Cemeteries, allotments and playgrounds (#566): what stands inside the
-land-use areas, planned once per map (config.land_use_sites).
+"""Cemeteries, allotments, playgrounds (#566) and football pitches (#736):
+what stands inside the land-use areas, planned once per map (config.land_use_sites).
 
 Each area becomes a ``SitePlan``: its prefabs (graves and headstones, sheds,
-play equipment), what grows in it (trees round a cemetery, beds in the
+play equipment, goals), what grows in it (trees round a cemetery, beds in the
 allotment plots) and the stretches of its wall or fence, with a gate gap
-towards the nearest road. ``services.cemeteries``, ``services.allotments``
-and ``services.playgrounds`` plan one area each; this module finds the
+towards the nearest road. ``services.cemeteries``, ``services.allotments``,
+``services.playgrounds`` and ``services.football_pitches`` plan one area each; this module finds the
 areas, shares the enclosure and the geometry, applies the map's caps and
 turns the plans into entities. The generator writes the prefabs and plants
 into props.layer and lays the walls and fences through the barrier chain
@@ -41,6 +41,7 @@ from config.land_use_sites import (
 logger = logging.getLogger(__name__)
 
 CEMETERY, ALLOTMENTS, PLAYGROUND = "cemetery", "allotments", "playground"
+FOOTBALL = "football_pitch"      # found by services.football_pitches, not site_areas
 
 # The barrier kind of each enclosure, as the barriers block counts it.
 FENCE_KIND = {CEMETERY: "cemetery_wall", ALLOTMENTS: "allotment_fence"}
@@ -139,7 +140,7 @@ class SiteObject:
     z: float
     yaw: float
     site: str
-    kind: str          # "grave", "headstone", "shed", "play"
+    kind: str          # "grave", "headstone", "shed", "play", "goal"
 
     def footprint(self, grow_m: float = 0.0):
         return footprint(self.prefab, self.x, self.z, self.yaw, grow_m)
@@ -272,20 +273,23 @@ def site_areas(land_use_features, local_polygon, bounds=None) -> list[tuple[str,
 
 
 def plan_sites(areas, roads=(), boxes=(), blocked=None, existing=None,
-               whole_play=None, level=None) -> tuple[list[SitePlan], dict]:
-    """Plan every area of ``site_areas``.
+               whole_play=None, level=None, poles=()) -> tuple[list[SitePlan], dict]:
+    """Plan every area of ``site_areas`` and ``football_pitches``.
 
     ``roads``: ``(LineString, half width)`` per road as built. ``boxes``:
     the placed buildings' boxes (Polygons). ``blocked``: one geometry
     nothing stands on (water, railway beds, bridge decks, buildings) or
     None. ``existing``: the mapped barriers and hedges (one geometry or
-    None). ``whole_play``, ``level``: a pack's whole playground
-    (``services.playgrounds.plan_playground``). The caps apply in key order.
+    None). ``whole_play``: a pack's whole playground
+    (``services.playgrounds.plan_playground``). ``level(object)``: whether the
+    ground is level enough for it. ``poles``: the mapped power poles
+    (Points), which a football goal keeps off. The caps apply in key order.
     Returns ``(plans, stats)``."""
     import shapely
 
     from services.allotments import plan_allotments
     from services.cemeteries import plan_cemetery
+    from services.football_pitches import plan_football_pitch
     from services.playgrounds import plan_playground
 
     roads = [(line, float(half)) for line, half in roads if line is not None and not line.is_empty]
@@ -296,6 +300,9 @@ def plan_sites(areas, roads=(), boxes=(), blocked=None, existing=None,
                      if g is not None and not g.is_empty]
     blocked_tree = shapely.STRtree(blocked_parts) if blocked_parts else None
 
+    pitches = [(key, area) for kind, key, area in areas if kind == FOOTBALL]
+    pitch_tree = shapely.STRtree([a for _, a in pitches]) if pitches else None
+
     def local(area, reach):
         zone = area.buffer(reach)
         r = [roads[i] for i in road_tree.query(zone)] if road_tree is not None else []
@@ -305,6 +312,8 @@ def plan_sites(areas, roads=(), boxes=(), blocked=None, existing=None,
 
     stats = {"cemeteries": 0, "allotments": 0, "playgrounds": 0, "failed": 0,
              "capped_graves": 0, "capped_plots": 0, "capped_vegetables": 0}
+    if pitches:
+        stats.update(football_pitches=0, football_no_room=0)
     plans: list[SitePlan] = []
     graves_left, plots_left = GRAVE_MAX_PER_MAP, ALLOTMENT_MAX_PLOTS
     vegetables_left = ALLOTMENT_MAX_VEGETABLES
@@ -325,6 +334,17 @@ def plan_sites(areas, roads=(), boxes=(), blocked=None, existing=None,
                 stats["capped_plots"] += int(plan.stats.get("capped", 0))
                 stats["capped_vegetables"] += int(plan.stats.get("capped_vegetables", 0))
                 stats["allotments"] += 1
+            elif kind == FOOTBALL:
+                r, b, k = local(area, 10.0)
+                x0, z0, x1, z1 = area.bounds
+                near = (shapely.clip_by_rect(existing, x0 - 5.0, z0 - 5.0, x1 + 5.0, z1 + 5.0)
+                        if existing is not None else None)
+                others = [pitches[i][1] for i in pitch_tree.query(area) if pitches[i][0] != key]
+                posts = [p for p in poles if p.distance(area) < 10.0]
+                plan = plan_football_pitch(key, area, r, b, k, near, others, level, posts)
+                stats["football_pitches" if plan.objects else "football_no_room"] += 1
+                if not plan.objects:
+                    continue
             else:
                 r, b, k = local(area, 10.0)
                 plan = plan_playground(key, area, r, b, k, whole=whole_play, level=level)
@@ -413,6 +433,9 @@ def sites_summary(counts: dict) -> str:
         parts.append(
             f"{plural(n(PLAYGROUND), 'playground', 'playgrounds')} with "
             f"{plural(n('play'), 'piece', 'pieces')} of play equipment")
+    if n(FOOTBALL):
+        parts.append(
+            f"{plural(n(FOOTBALL), 'football pitch', 'football pitches')} with {n('goal')} goals")
     if not parts:
         return ""
     return "; ".join(parts)
