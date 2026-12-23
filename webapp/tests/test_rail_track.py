@@ -228,7 +228,7 @@ class TestChain:
         a = rt._local_to_world(piece, plate["yaw"], 0.0, plate["coords"], piece.start)[0]
         b = rt._local_to_world(piece, plate["yaw"], 0.0, plate["coords"], piece.end)[0]
         assert min(a, b) <= 1003.0 - 3.0 and max(a, b) >= 1003.0 + 3.0
-        assert out["summary"]["level_crossings"] == {"on_main_lines": 1, "laid": 1, "plates": 1}
+        assert out["summary"]["level_crossings"] == {"on_main_lines": 1, "laid": 1, "without_plate": 0, "plates": 1}
 
     def test_no_crossing_no_plates(self, transformer):
         out = _plan(transformer, _straight(transformer))
@@ -1069,7 +1069,7 @@ class TestBeam:
         same pieces in another order) and none reached the plates' window."""
         crossing = list(transformer.local_to_wgs84(x, 1000.0))
         out = _plan(transformer, _straight(transformer), crossings=[crossing])
-        assert out["summary"]["level_crossings"] == {"on_main_lines": 1, "laid": 1, "plates": 1}
+        assert out["summary"]["level_crossings"] == {"on_main_lines": 1, "laid": 1, "without_plate": 0, "plates": 1}
         assert "crossing_missed" not in out["summary"]["gaps"]
 
 
@@ -1154,7 +1154,7 @@ class TestCrossingGroups:
         nodes = [1000.0, 1006.6, 1013.8]
         crossings = [list(transformer.local_to_wgs84(x, 1000.0)) for x in nodes]
         out = _plan(transformer, _straight(transformer), crossings=crossings)
-        assert out["summary"]["level_crossings"] == {"on_main_lines": 3, "laid": 3, "plates": 1}
+        assert out["summary"]["level_crossings"] == {"on_main_lines": 3, "laid": 3, "without_plate": 0, "plates": 1}
         plate = next(e for e in out["entities"] if e["key"] == "crossing_25")
         piece = RAIL_PIECES["crossing_25"]
         xs = sorted(rt._local_to_world(piece, plate["yaw"], 0.0, plate["coords"], p)[0]
@@ -1234,8 +1234,9 @@ class TestReferenceLines:
         track = rt.chain_line(tl)
         assert {r for _, _, r in track.gaps} <= {"tunnel"}
         # Bored straight through its tunnels where it can be (#680), the line
-        # chains as well. Raundalen: four of its five tunnels; the first has
-        # a bridge and a tight curve at its exit and keeps its course.
+        # chains as well. Raundalen: all five tunnels, the first too, with a
+        # bridge and a tight curve at its exit, since the bore bends inside
+        # the mouth (#815).
         tl = _fixture_line(name)
         n_tunnels = len(tl.tunnels)
         straight = rt.chain_line_bored(tl)
@@ -1243,7 +1244,7 @@ class TestReferenceLines:
         assert all(p.error_m <= RAIL_CHAIN_MAX_ERROR_M for p in straight.pieces)
         assert len(tl.straight) + tl.curved_tunnels == n_tunnels
         if name == "rail_raundalen_line.json":
-            assert len(tl.straight) == 4 and tl.curved_tunnels == 1
+            assert len(tl.straight) == 5 and tl.curved_tunnels == 0
         assert sum(p.s1 - p.s0 for p in track.pieces) / 1000.0 > km
         for p in track.pieces:
             assert p.error_m <= RAIL_CHAIN_MAX_ERROR_M

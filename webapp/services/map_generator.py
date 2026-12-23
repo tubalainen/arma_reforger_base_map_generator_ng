@@ -1917,7 +1917,7 @@ def _rail_bed_features(osm_data: dict, track: bool = False) -> Optional[dict]:
 def rail_track_gap_log(track: dict) -> str:
     """One log line naming every stretch the track left out and every
     piece not written (#355): a dropped piece is never silent. Empty when
-    nothing was left out."""
+    nothing was left out. Level crossings without road plates (#805) too."""
     reasons = {
         "off_ground": "piece(s) dropped: more than 1 m off the ground",
         "off_line": "stretch(es) where the pieces could not follow the line",
@@ -1944,7 +1944,13 @@ def rail_track_gap_log(track: dict) -> str:
     unplaced = int(portals.get("tunnel_ends") or 0) - int(portals.get("placed") or 0)
     if unplaced > 0:
         parts.append(f"{unplaced} tunnel end(s) without a portal")
-    return ("Railways: left without track: " + "; ".join(parts)) if parts else ""
+    lines = [("Railways: left without track: " + "; ".join(parts))] if parts else []
+    # #805: a crossing the pieces have no room for is never silent.
+    bare = int((track.get("level_crossings") or {}).get("without_plate") or 0)
+    if bare:
+        lines.append(f"Railways: {bare} level crossing(s) without road plates: the road crosses "
+                     "the rail bed at the bed's own height")
+    return ". ".join(lines)
 
 
 def rail_phase3_log(track: dict) -> str:

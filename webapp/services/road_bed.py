@@ -773,7 +773,7 @@ def _ease_in(s: np.ndarray, ats: list[float], deltas: list[float], blend: float)
     return np.interp(s, xs, ys)
 
 
-def _pin_rails_at_crossings(pieces: list[_Piece]) -> None:
+def _pin_rails_at_crossings(pieces: list[_Piece], laid: bool = False) -> None:
     """Bring each railway piece to the road's own height at its level
     crossings (#355), eased in over ``RAIL_CROSSING_BLEND_M`` along the line.
 
@@ -781,8 +781,14 @@ def _pin_rails_at_crossings(pieces: list[_Piece]) -> None:
     there; with the track already at the road's, the road is hardly moved.
     Without this a road crossing an embankment 3 m high would climb it
     within ``ROAD_BED_JUNCTION_BLEND_M``, at 20 %.
+
+    ``laid`` (#805): the height of the road laid last at the crossing, whose
+    bed has the ground there, not the mean of the roads. For the second pass,
+    once the bridges are seated: a road bridge beside the crossing moves the
+    road (Sunne: 0.5 m), and the rails have to follow it.
     """
     road_heights: dict[tuple[float, float], list[float]] = {}
+    tiers: dict[tuple[float, float], tuple] = {}
     for piece in pieces:
         if piece.rail:
             continue
@@ -792,6 +798,11 @@ def _pin_rails_at_crossings(pieces: list[_Piece]) -> None:
             if float(np.interp(at, piece.s, piece.valid.astype(np.float64))) < 0.5:
                 continue
             key = (round(float(coord[0]), 7), round(float(coord[1]), 7))
+            if laid and _tier(piece) != tiers.setdefault(key, _tier(piece)):
+                if _tier(piece) < tiers[key]:
+                    continue
+                tiers[key] = _tier(piece)
+                road_heights[key] = []
             road_heights.setdefault(key, []).append(float(np.interp(at, piece.s, piece.profile)))
     if not road_heights:
         return
@@ -2216,6 +2227,8 @@ def build_road_bed(
         from services.road_bridges import seat_bridges
 
         bridge_stats = seat_bridges(bridges, pieces, elevation, size, RAIL_KIND_BED)
+        if any(piece.rail for piece in pieces):
+            _pin_rails_at_crossings(pieces, laid=True)
         lay = _open_abutments(lay, protect_mask, pieces, shape, size, cell_size_m)
     # #668: a path's height through a small stream, after the junctions, so
     # nothing moves it again. ``ford_strip``: its own bed there, laid whole.
