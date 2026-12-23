@@ -556,12 +556,11 @@ async def fetch_stac_elevation(
 
     # STAC search: bbox must be WGS84 per STAC specification.
     # Convert from native CRS (EPSG:3006) to EPSG:4326.
-    from pyproj import Transformer
+    # Its whole outline: between two corners a tile is missed in the north (#829).
+    from services.utils.geo import bounds_in_crs
 
-    transformer = Transformer.from_crs(crs, "EPSG:4326", always_xy=True)
     x_min, y_min, x_max, y_max = bbox_native
-    lon_min, lat_min = transformer.transform(x_min, y_min)
-    lon_max, lat_max = transformer.transform(x_max, y_max)
+    lon_min, lat_min, lon_max, lat_max = bounds_in_crs(bbox_native, crs, "EPSG:4326")
     bbox_wgs84 = [lon_min, lat_min, lon_max, lat_max]
 
     # STAC search — no auth needed for the catalog API
