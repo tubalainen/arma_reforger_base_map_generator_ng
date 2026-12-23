@@ -47,11 +47,42 @@ logger = logging.getLogger(__name__)
 @dataclass
 class PreparedGround:
     """``groups``: the spots of each landmark by ``spot_key``; ``aprons``:
-    the paved ground (terrain metres) by the same key."""
+    the paved ground (terrain metres) by the same key; ``levelled``: the
+    boxes, yards and drives whose ground was made level."""
 
     groups: dict[tuple, list] = field(default_factory=dict)
     aprons: dict[tuple, object] = field(default_factory=dict)
+    levelled: list = field(default_factory=list)
     stats: dict = field(default_factory=dict)
+
+
+def levelled_mask(prepared: Optional[PreparedGround], shape: tuple[int, int], cell: float):
+    """The vertices of the ground ``prepared`` levelled, for a later step to
+    leave as they are (#795), or None."""
+    if prepared is None or not prepared.levelled:
+        return None
+    mask = np.zeros(shape, dtype=bool)
+    for poly in prepared.levelled:
+        window = _needed(poly, shape, cell)
+        if window is not None:
+            mask[window[0], window[1]] |= window[2]
+    return mask
+
+
+def _rail_beds(rail_features: Optional[dict], transformer) -> list:
+    """The ground under the track beds (``railways.bed_features``)."""
+    from shapely.geometry import LineString
+
+    from config.railways import RAIL_BED_WIDTH_PROP
+    from services.barriers import _local_line
+
+    out = []
+    for feature in (rail_features or {}).get("features") or []:
+        local = _local_line((feature.get("geometry") or {}).get("coordinates") or [], transformer)
+        if len(local) >= 2:
+            width = float((feature.get("properties") or {}).get(RAIL_BED_WIDTH_PROP) or 0.0)
+            out.append(LineString(local).buffer(max(width, 1.0) / 2.0))
+    return out
 
 
 def spot_key(spot) -> tuple:
@@ -179,7 +210,7 @@ def prepare_ground(
     elevation: np.ndarray, landmarks: Optional[dict], buildings: Optional[list], transformer,
     cell_size_m: float, road_features: Optional[dict], object_packs, country: Optional[str],
     keep_mask: np.ndarray, wet_mask: Optional[np.ndarray] = None,
-    shop_mask: Optional[np.ndarray] = None,
+    shop_mask: Optional[np.ndarray] = None, rail_features: Optional[dict] = None,
 ) -> tuple[np.ndarray, Optional[PreparedGround]]:
     """``(elevation, prepared)``: the petrol stations, price signs and stops
     with a shelter placed, and the ground under them levelled.
@@ -190,7 +221,9 @@ def prepare_ground(
     roads, rail beds, buildings' ground), to which the levelled is added.
     ``wet_mask``: ground nothing is placed on. ``shop_mask``: the ground of
     the petrol stations' shops and of nothing else in ``keep_mask``; it is
-    levelled with the canopy's yard, at the height the shop stands at (#773)."""
+    levelled with the canopy's yard, at the height the shop stands at (#773).
+    ``rail_features``: the railways with a bed (WGS84); like water, no drive
+    crosses one."""
     import shapely
     from shapely.geometry import Point, Polygon
 
@@ -222,6 +255,12 @@ def prepare_ground(
             shops.append(box)
     town = town_test([(b.centroid.x, b.centroid.y) for b in boxes])
     roads = _built_roads(road_features, transformer)
+    rails = _rail_beds(rail_features, transformer)
+
+    def wet(poly) -> bool:
+        window = None if wet_mask is None else _needed(poly, elevation.shape, cell_size_m)
+        return window is not None and bool((wet_mask[window[0], window[1]] & window[2]).any())
+
     # A little further out than the roads are, as the written spline may
     # run a few centimetres beside the mapped line.
     wide = [replace(r, half=r.half + PREPARED_ROAD_MARGIN_M) for r in roads]
@@ -241,9 +280,7 @@ def prepare_ground(
         box = footprint(group[0])
         if kind == "bus_stop" and len(group) == 1 and group[0].prefab == group[0].sign:
             continue                              # no room for the shelter
-        window = _needed(box, out.shape, cell_size_m)
-        if window is None or (wet_mask is not None
-                              and (wet_mask[window[0], window[1]] & window[2]).any()):
+        if _needed(box, out.shape, cell_size_m) is None or wet(box):
             continue
 
         def height(point) -> Optional[float]:
@@ -266,10 +303,13 @@ def prepare_ground(
         yard = box if shop is None else shapely.union_all([box, shop]).convex_hull
         limit = PREPARED_MAX_CHANGE_M[kind]
         # With the shop's own ground, else round it, else the canopy's alone.
-        if not ((shop is not None and shop_mask is not None
-                 and _level(out, yard, level, limit, keep, cell_size_m, shop_mask))
-                or _level(out, yard, level, limit, keep, cell_size_m)
-                or (yard is not box and _level(out, box, None, limit, keep, cell_size_m))):
+        if ((shop is not None and shop_mask is not None
+             and _level(out, yard, level, limit, keep, cell_size_m, shop_mask))
+                or _level(out, yard, level, limit, keep, cell_size_m)):
+            prepared.levelled.append(yard)
+        elif yard is not box and _level(out, box, None, limit, keep, cell_size_m):
+            prepared.levelled.append(box)
+        else:
             prepared.stats["too_steep"] += 1
             continue
         prepared.stats["levelled"] += 1
@@ -280,7 +320,8 @@ def prepare_ground(
             if kind != "bus_stop" and gap <= APRON_ROAD_REACH_M and not any(
                     r.highway == "service" and r.line.distance(yard) <= reach + r.half for r in roads):
                 drive = _to_road(box, road)
-                if drive is not None and any(b.intersects(drive) for b in boxes):
+                if drive is not None and (wet(drive) or any(
+                        g.intersects(drive) for g in boxes + rails)):
                     drive = None
                 ends = height(box.centroid), height(
                     road.line.interpolate(road.line.project(box.centroid)))
@@ -288,6 +329,7 @@ def prepare_ground(
                         out, drive, _slope(box, road, *ends), PREPARED_DRIVE_MAX_CHANGE_M,
                         keep, cell_size_m):
                     parts.append(drive)
+                    prepared.levelled.append(drive)
             prepared.aprons[key] = shapely.union_all([p for p in parts if p is not None])
     return out, prepared
 
@@ -295,11 +337,13 @@ def prepare_ground(
 def prepare_ground_step(
     elevation, objects: Optional[dict], buildings, transformer, metadata: dict,
     cell_size_m: float, road_features, road_features_wgs84, water_mask, street_bed, job=None,
+    rail_features=None,
 ):
     """The heightmap step's call, with the kept ground built as
     ``site_pads.level_site_pads_step`` builds it. ``objects``:
     ``{"landmarks", "object_packs", "country"}`` or None. ``road_features``:
-    the roads in the raster's CRS, for the kept ground. A failure is
+    the roads in the raster's CRS, for the kept ground; ``rail_features``:
+    the railways with a bed, in WGS84. A failure is
     logged and leaves the terrain, and the objects to be placed later."""
     from config.scandi_objects import FUEL_SHOP, SCANDI_PACK_KEY
 
@@ -344,7 +388,7 @@ def prepare_ground_step(
         result, prepared = prepare_ground(
             elevation, objects.get("landmarks"), buildings, transformer, cell_size_m,
             road_features_wgs84, objects["object_packs"], objects.get("country"), keep,
-            None if wet is None else wet.astype(bool), shop_ground)
+            None if wet is None else wet.astype(bool), shop_ground, rail_features)
     except Exception:  # noqa: BLE001 - a failed step must not fail the job
         logger.warning("Levelling the ground under petrol stations and bus stops failed", exc_info=True)
         return elevation, None
