@@ -183,7 +183,7 @@ the SETUP_GUIDE's Data Sources appendix.
 | `OVERPASS_PLANET_URL` | *(derived)* | Full escape hatch — a private mirror, or `file:///…` for a hand-downloaded extract. Overrides the mirror. |
 | `OVERPASS_DIFF_URL` | *(derived)* | Replication directory, osmosis layout. Empty imports once and never updates. |
 | `OVERPASS_UPDATE_SLEEP` | `604800` | Seconds between diff sweeps. Clamped to a minimum of 3600 — the mirrors are volunteer-run. |
-| `OVERPASS_LOCAL_ONLY` | `0` | `1` refuses public mirrors entirely. Generations fail rather than fall back — for private or air-gapped deployments. |
+| `OVERPASS_LOCAL_ONLY` | `0` | `1` refuses public mirrors entirely, for private or air-gapped deployments. If the sidecar is down or does not cover the area, the map is made without OpenStreetMap data and says so. |
 | `OVERPASS_LOCAL_STALE_AFTER_HOURS` | *(derived)* | Flag the sidecar as stale after this long without a diff. Defaults to one sweep plus 48 h. |
 
 ## Checking status
