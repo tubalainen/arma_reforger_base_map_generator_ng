@@ -1211,12 +1211,14 @@ async def fetch_elevation(
             # max_request_size is a limit on one request, and an area too large
             # for one is fetched in tiles. The raster they are merged into was
             # held to it too: 5.8 m per pixel from a 1 m model on a 22 km map,
-            # 8.6 m on a 32 km one. It is now as fine as the terrain (#836).
+            # 8.6 m on a 32 km one. It is now as fine as the terrain (#836),
+            # but for Poland (``fine_large_maps``).
             cell = max(float(DEFAULT_GRID_CELL_SIZE), native_res)
             cut_down = max(target_w, target_h) == config.max_request_size
             coarse = max((bbox_native[2] - bbox_native[0]) / target_w,
                          (bbox_native[3] - bbox_native[1]) / target_h) > 1.01 * cell
-            if cut_down and coarse and (config.max_area_m > 0 or config.api_type == "stac"):
+            in_tiles = config.max_area_m > 0 or config.api_type == "stac"
+            if cut_down and coarse and in_tiles and config.fine_large_maps:
                 on_grid = grid_box(bounds, cell)
                 if max_pixels is None or max(on_grid[1:]) <= max_pixels:
                     bbox_native, target_w, target_h = on_grid

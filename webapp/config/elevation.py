@@ -36,6 +36,10 @@ class CountryElevationConfig:
     # The service also writes ``nil_value`` in slits inside the country (#798),
     # so it is looked for on every map and not only near a border.
     nil_inland: bool = False
+    # A map too large for one request gets a raster as fine as the terrain grid
+    # (#836). False: the whole raster stays within max_request_size, for a
+    # service that does not deliver the larger tiles reliably.
+    fine_large_maps: bool = True
     extra_params: dict = field(default_factory=dict)
 
 
@@ -142,6 +146,9 @@ ELEVATION_CONFIGS: dict[str, CountryElevationConfig] = {
         # Lines one cell wide where the service scales its data down: at 4 m a
         # 160 m long trench, 220 m deep, in Kraków; none at 1.7 m (2026-12-23).
         nil_inland=True,
+        # Kraków, 18 km, 2026-12-23: 2 of 3 fetches at 2 m lost the national
+        # model to a tile that timed out, none of 2 at 4.6 m.
+        fine_large_maps=False,
     ),
     # Latvia: No WCS config - lvmgeoserver.lvm.lv only provides WMS (not WCS) for elevation.
     # The system will automatically fall back to OpenTopography Copernicus DEM 30m.

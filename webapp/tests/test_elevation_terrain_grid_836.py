@@ -33,7 +33,7 @@ def keys(monkeypatch):
 
 
 @pytest.mark.parametrize("km", [18, 32])
-@pytest.mark.parametrize("place", [*PLACES, ("PL", 20.0, 50.0), ("DK", 9.3, 56.0), ("EE", 25.5, 58.8)],
+@pytest.mark.parametrize("place", [*PLACES, ("DK", 9.3, 56.0), ("EE", 25.5, 58.8)],
                          ids=str)
 def test_a_large_map_is_asked_for_on_the_terrains_own_vertices(asked, place, km):
     country, crs, t, env = _map(place, km)
@@ -56,6 +56,13 @@ def test_a_small_map_keeps_its_finer_raster(asked, place, km):
     w_m, h_m = es.estimate_bbox_dimensions_m(dict(zip(("west", "south", "east", "north"), env)))
     assert (width, height) == tuple(
         min(config.max_request_size, int(m / config.resolution_m)) for m in (w_m, h_m))
+
+
+def test_poland_keeps_the_smaller_tiles(asked):
+    """Its service lost 2 of 3 large maps at 2 m to a tile that timed out."""
+    country, crs, t, env = _map(("PL", 19.8, 50.0), 18)
+    _, width, height = _fetch(asked, country, env, (t.terrain_bounds_projected, crs))
+    assert max(width, height) == ELEVATION_CONFIGS["PL"].max_request_size
 
 
 def test_the_callers_own_cap_comes_first(asked):
