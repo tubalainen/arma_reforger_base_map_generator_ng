@@ -68,7 +68,7 @@ def test_the_path_meets_the_street_over_its_own_length(transformer, monkeypatch,
     assert path.profile[-1] == pytest.approx(FLAT, abs=1e-6)            # the street
     assert _grade(path) == pytest.approx(2.5 / 12.0, abs=0.01)          # evenly
     assert np.abs(by["street"].profile - FLAT).max() < 1e-9
-    monkeypatch.setattr(road_bridges, "_paths_down_to_roads", lambda *a: 0)
+    monkeypatch.setattr(road_bridges, "_paths_down_to_roads", lambda *a, **k: 0)
     old = _run(transformer, roads, {"path": lift}, (100.0, 112.0))["path"]
     assert abs(old.profile[-1] - FLAT) > 1.7
 
