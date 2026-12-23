@@ -70,8 +70,8 @@ from config.overpass_local import (
     local_region,
 )
 from services import overpass_cache
-from services.degraded_run import mark_category_unavailable
-from services.overpass_local import local_endpoint_if_ready
+from services.degraded_run import mark, mark_category_unavailable
+from services.overpass_local import local_endpoint_if_ready, overpass_error, probe_query
 from services.utils.geo import bbox_to_overpass_str
 from services.utils.geojson import (
     extract_coords_from_geometry,
@@ -736,21 +736,12 @@ def _rank_mirrors(probe_results: list[tuple]) -> list:
     return [ep for ep, _ in healthy] + unhealthy
 
 
-# Trivial query for the pre-flight health probe. Node 1 has existed in OSM
-# since 2005, so any healthy planet mirror answers it in well under a second.
-#
-# It sits in Italy, though, so a regional mirror legitimately returns zero
-# elements for it — see `_probe_verdict`.
-_PROBE_QUERY = "[out:json][timeout:25];node(1);out;"
-
-
 def _probe_verdict(result: dict, endpoint: dict) -> tuple[bool, str]:
     """Judge a probe response.
 
     Planet mirrors are held to the full payload check. Regional mirrors are
-    only checked for liveness: the probe queries node(1), which lies outside
-    their extract by construction, so an empty answer proves nothing either
-    way. Whether such a mirror can actually serve the requested area is
+    only checked for liveness: the probe asks for a random node, which their
+    extract seldom holds, so an empty answer proves nothing either way. Whether such a mirror can actually serve the requested area is
     settled by `_accept_overpass_payload` on the real query, which falls
     through to the planet pool if it can't.
     """
@@ -802,6 +793,11 @@ async def _probe_one_mirror(
     Two signals are needed. `/api/status` gives the slot budget but is served
     by the front-end proxy and stays 200 OK while the Overpass backend behind
     it returns 500s — so liveness has to come from a real interpreter query.
+
+    That query asks for a random node (`overpass_local.probe_query`): Overpass
+    refuses one it has just had from the same client (`duplicate_query`), and
+    with a fixed query a healthy sidecar failed the probe whenever two maps
+    started close together (#778).
     """
     label = _endpoint_label(endpoint)
     start = time.monotonic()
@@ -811,7 +807,7 @@ async def _probe_one_mirror(
     try:
         resp = await client.post(
             endpoint["url"],
-            data={"data": _PROBE_QUERY},
+            data={"data": probe_query()},
             headers={"User-Agent": USER_AGENT},
             timeout=OVERPASS_PROBE_TIMEOUT,
         )
@@ -835,7 +831,8 @@ async def _probe_one_mirror(
     try:
         payload = resp.json()
     except Exception:
-        logger.info(f"Overpass probe [{label}]: unparseable JSON in {latency:.1f}s — skipping")
+        reason = overpass_error(resp.text) or "unparseable JSON"
+        logger.info(f"Overpass probe [{label}]: {reason} in {latency:.1f}s — skipping")
         return endpoint, False, latency
 
     accepted, reason = _probe_verdict(payload, endpoint)
@@ -872,9 +869,11 @@ async def _pool_with_local(country: Optional[str]) -> list[dict]:
     public mirror, so the latency probe puts it first on its own.
 
     `OVERPASS_LOCAL_ONLY` drops the public mirrors entirely, for deployments
-    that must not talk to third-party services.
+    that must not talk to third-party services: the pool is then the sidecar
+    or nothing, whatever the reason it cannot be used (#779).
     """
-    pool = _pool_for_country(country)
+    pool = [] if local_only() else _pool_for_country(country)
+    fallback = "no mirrors available" if local_only() else "using public mirrors"
 
     if not local_enabled():
         return pool
@@ -885,13 +884,13 @@ async def _pool_with_local(country: Optional[str]) -> list[dict]:
         local_region()
         covers = (country or "").upper() in local_countries()
     except LocalOverpassConfigError as e:
-        logger.warning(f"Local Overpass config is unusable ({e}) — using public mirrors")
+        logger.warning(f"Local Overpass config is unusable ({e}) — {fallback}")
         return pool
 
     if not covers:
         logger.info(
             f"Local Overpass covers {local_countries()}, not {country!r} — "
-            f"using public mirrors for this area"
+            f"{fallback} for this area"
         )
         return pool
 
@@ -937,7 +936,12 @@ async def probe_overpass_mirrors(job=None, country: Optional[str] = None) -> lis
     if not pool:
         logger.error("Overpass: no mirrors available for this area")
         if job:
-            job.add_log("No Overpass mirrors available for this area", "error")
+            job.add_log(
+                "OVERPASS_LOCAL_ONLY is set and the local Overpass cannot be used "
+                "for this area: public mirrors are not asked, so OpenStreetMap "
+                "data will be missing from this map",
+                "error",
+            )
         return []
     async with httpx.AsyncClient(timeout=OVERPASS_PROBE_TIMEOUT) as client:
         results = await asyncio.gather(
@@ -973,6 +977,16 @@ async def probe_overpass_mirrors(job=None, country: Optional[str] = None) -> lis
             f"using [{_endpoint_label(ordered[0])}] first"
         )
     return ordered + reserve
+
+
+async def probe_for_job(job=None, country: Optional[str] = None) -> list[dict]:
+    """Probe the mirrors once for a job and keep the order on it
+    (``job.overpass_endpoints``), so that its later queries, street objects and
+    road signs, use the same mirrors as the main one (#774)."""
+    endpoints = await probe_overpass_mirrors(job, country)
+    if job is not None:
+        job.overpass_endpoints = endpoints
+    return endpoints
 
 
 # Per-endpoint concurrency gates, keyed by interpreter URL. Overpass instances
@@ -1115,7 +1129,10 @@ async def _run_overpass_query(
         query: Overpass QL query string
         max_retries: Number of full passes through the endpoint pool
         endpoints: Ordered endpoint list (e.g. from probe_overpass_mirrors);
-            defaults to the configured pool order when omitted.
+            defaults to the configured pool order when omitted. An empty list
+            means no mirror may be used: the query fails without being sent.
+            With `OVERPASS_LOCAL_ONLY` only the sidecar is ever asked, whatever
+            the list says (#779).
         http_timeout: httpx client timeout for each attempt.
         query_type: what the query is fetching, for log lines.
     """
@@ -1126,7 +1143,15 @@ async def _run_overpass_query(
             job.add_log("Reusing cached OpenStreetMap data for this area")
         return cached
 
-    everything = [_as_endpoint(ep) for ep in (endpoints or OVERPASS_ENDPOINTS)]
+    if endpoints is None:
+        endpoints = OVERPASS_ENDPOINTS
+    everything = [_as_endpoint(ep) for ep in endpoints]
+    if local_only():
+        everything = [ep for ep in everything if ep.get("local")]
+    if not everything:
+        logger.error(f"Overpass: no mirror may be asked for {query_type} — continuing without it")
+        _note_local_only_failure(job)
+        return None
     pool = [ep for ep in everything if not ep.get("probe_failed")]
     reserve = [ep for ep in everything if ep.get("probe_failed")]
     dead: set[str] = set()
@@ -1198,6 +1223,14 @@ async def _run_overpass_query(
 
     logger.error("All Overpass endpoints failed after all retries - continuing with partial data")
     return None
+
+
+def _note_local_only_failure(job) -> None:
+    """Tell the user that OSM data is missing because only the local Overpass
+    may be asked (#779). For the failures no category of ``degraded_run`` names:
+    no usable sidecar at all, and the street-object and road-sign queries."""
+    if local_only():
+        mark(job, "overpass_local_only")
 
 
 def resolve_unknown_road_classes(ways: list) -> list:
@@ -2539,7 +2572,7 @@ async def fetch_all_features(bbox: dict, job=None, country: Optional[str] = None
     if job:
         job.add_log("Checking Overpass mirror health...")
         job.progress = 27
-    endpoints = await probe_overpass_mirrors(job, country)
+    endpoints = await probe_for_job(job, country)
 
     result = await fetch_categories(bbox, ALL_CATEGORIES, job, endpoints)
     for category in ALL_CATEGORIES:
@@ -2636,6 +2669,8 @@ async def fetch_street_objects(bbox: dict, job=None, endpoints=None) -> list[dic
     result = await _run_overpass_query(
         build_street_object_query(bbox), job=job, endpoints=endpoints, query_type="street objects",
     )
+    if result is None:
+        _note_local_only_failure(job)
     out = []
     for elem in (result or {}).get("elements") or []:
         tags = elem.get("tags") or {}
@@ -2698,6 +2733,7 @@ async def fetch_road_sign_points(bbox: dict, job=None, endpoints=None) -> Option
     )
     if not result or "elements" not in result:
         logger.warning("No road sign data returned from Overpass API; no signs are placed")
+        _note_local_only_failure(job)
         return None
     nodes, ways = [], []
     for elem in result["elements"]:

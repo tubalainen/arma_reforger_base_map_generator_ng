@@ -634,7 +634,7 @@ Import order is in `surface_assignments.json` (`surface_import_order`). Per Atla
 {self._vegetation_quick_line()}
 - `water.layer` — closed splines for lakes (`Lake_<name|quadrant>_NNN`), each flat at its water level with an `LG_Lake_01` Lake Generator; open splines for streams, rivers and canals, each wet stretch at its water surface with an `R_RiverMedium_01` river generator (water at once), the dry ones (ditches, drains, intermittent) bare.
 - `buildings.layer` — every building footprint (OpenStreetMap; in Sweden Lantmäteriet Byggnader) is **already placed** as a stock Reforger prefab (`House_Village_E_1I01`, `ChurchSmall_E_01`, etc.). Buildings whose centroid landed on an asphalt road have been dropped (L12 de-conflict). Override per-category in `webapp/config/buildings.py::KNOWN_BUILDING_PREFABS`.
-- `props.layer` — road signs from the SFP Objects pack on Swedish maps, where OSM marks a stop, a level crossing, a marked pedestrian crossing or a change of speed limit, and give-way triangles where a minor road meets a major one. No signs on other maps. On any map, the graves, headstones, sheds, vegetables and play equipment of the cemeteries, allotments and playgrounds (#566).{self._road_signs_note()}
+- `props.layer` — road signs from the SFP Objects pack on Swedish maps, where OSM marks a stop, a level crossing, a marked pedestrian crossing or a change of speed limit, and give-way triangles where a minor road meets a major one. No signs on other maps. On any map, the graves, headstones, sheds, vegetables and play equipment of the cemeteries, allotments and playgrounds (#566), and the goals of the football pitches (#736).{self._road_signs_note()}
 
 ### Files you'll actually touch
 
@@ -1554,8 +1554,8 @@ generated maps (2 494 and 280 roads):
         )
 
     def _land_use_site_sentence(self) -> str:
-        """#566: said only when a cemetery, allotment or playground got
-        something."""
+        """#566, #736: said only when a cemetery, allotment, playground or
+        football pitch got something."""
         from services.land_use_sites import sites_summary
 
         placed = (self.metadata.get("land_use_sites") or {}).get("placed") or {}
@@ -1563,8 +1563,8 @@ generated maps (2 494 and 280 roads):
         if not summary:
             return ""
         return (
-            f"\n\nThe map has {summary}. The graves, headstones, sheds and play\n"
-            "equipment are in `props.layer` with the cemeteries' trees and the plots'\n"
+            f"\n\nThe map has {summary}. The graves, headstones, sheds, play\n"
+            "equipment and goals are in `props.layer` with the cemeteries' trees and the plots'\n"
             "vegetables; the walls and fences, with a gate towards the road, are in\n"
             "`barriers.layer`."
         )
@@ -1626,7 +1626,9 @@ generated maps (2 494 and 280 roads):
   keeps the generator's species and takes more of its small or its grown
   trees. Mapped bare rock in a forest carries sparse pine, a wooded wetland a
   thin stand of birch and pine. A wood under 3 ha has no young or
-  clear-felled stand. Bushes stand thickest in the outer 20 m of a forest.
+  clear-felled stand. The young and the clear-felled stands stand on grass
+  (the grass surface, with its patches of tall grass), the others on the
+  forest floor. Bushes stand thickest in the outer 20 m of a forest.
   The stands are made up, not read from data: they follow the ground's
   coordinates, so the same place gets the same stand on every map.
 """
@@ -2115,7 +2117,9 @@ with one of Bohemia's `PG_PowerLine_*` generators
                 "`amenity=recycling` with containers, `amenity=post_box`, `amenity=telephone`, "
                 "`information=board`, `man_made=flagpole` and a `leisure=playground` point. "
                 "Each faces the nearest road and may stand up to 4 m from its mapped place "
-                "(a petrol station 8 m) to be clear of roads and buildings.")
+                "(a petrol station 8 m) to be clear of roads and buildings. The heightmap is "
+                "already level under petrol stations, price signs and bus shelters, with the "
+                "road ditch filled in, and the asphalt mask covers their forecourts.")
         left = block.get("left_out") or {}
         if left:
             lines.append("* Left out: " + ", ".join(
@@ -2456,8 +2460,10 @@ with one of Bohemia's `PG_PowerLine_*` generators
             )
             if large:
                 # #634: the 2 m pipe under a real road over a stream.
+                # #725: one chain may lie under two (a motorway's carriageways).
+                roads = sum(int(self.culverts.get(k) or 0) for k in ("large_chains", "large_joined"))
                 pipes += (
-                    f" Under {int(self.culverts.get('large_chains') or 0)} real roads over a "
+                    f" Under {roads} real roads over a "
                     f"stream they are {large} of the 2 m `ConcretePipe_01_Large`, set into "
                     "the stream's bed; where the road leaves no room for one "
                     f"({int(self.culverts.get('large_no_room') or 0)} roads), the small pipe."
@@ -3475,7 +3481,7 @@ about 12 s. The number of insects did not change, only which kind appears where.
 | `Worlds/{self.map_name}_Layers/vegetation.layer` | {self._vegetation_file_note()} |
 {self._treeless_file_row()}| `Worlds/{self.map_name}_Layers/water.layer` | Placeholder for water entities |
 | `Worlds/{self.map_name}_Layers/buildings.layer` | OSM-detected building entities |
-| `Worlds/{self.map_name}_Layers/props.layer` | Road signs (Swedish maps with the SFP Objects pack), hay bales, and the graves, sheds, vegetables and play equipment of cemeteries, allotments and playgrounds |
+| `Worlds/{self.map_name}_Layers/props.layer` | Road signs (Swedish maps with the SFP Objects pack), hay bales, and the graves, sheds, vegetables, play equipment and goals of cemeteries, allotments, playgrounds and football pitches |
 | `Worlds/{SCENARIO_WORLD_PREFIX}{self.map_name}.ent` | Game Master scenario: a sub-scene of the base world |
 | `Worlds/{SCENARIO_WORLD_PREFIX}{self.map_name}_Layers/default.layer` | Game mode, AI world (navmesh), perception manager, map |
 | `Missions/{self.map_name}.conf` | Mission header — names the scenario, so it is listed in the game |

@@ -527,6 +527,130 @@ def shift_large_mouths(crossings, datum: float) -> None:
             recorded["bed_y"] = tuple(float(y) - float(datum) for y in recorded["bed_y"])
 
 
+def _stream_offset(chain: dict, other: dict) -> tuple[float, float] | None:
+    """#725: where ``other``'s crossing lies along the stream from
+    ``chain``'s, and whether its ``water_dir`` runs the same way (1.0) or
+    against it (-1.0): a distance ``s`` from the other crossing is
+    ``offset + sign * s`` from this one. None where the two chains do not lie
+    on one line (another stream, or a branch that leaves it)."""
+    from shapely.geometry import LineString, Point
+
+    c, o = chain["crossing"], other["crossing"]
+    line = c.get("water_line")
+    if line is not None and len(line) >= 2:
+        at = float(c.get("water_at_m") or 0.0)
+    else:
+        at = 2.0 * STREAM_CULVERT_MAX_REACH_M
+        line = chain["point_at"](np.array([-at, at]))
+    path = LineString(line)
+    point = Point(float(o["x"]), float(o["z"]))
+    if path.distance(point) > _OWN_LINE_M:
+        return None
+    offset = float(path.project(point)) - at
+    same = float(np.dot(chain["dir_at"](np.array([offset]))[0], other["dir_at"](np.array([0.0]))[0]))
+    sign = 1.0 if same >= 0.0 else -1.0
+    # On the same line as far as the other chain reaches, not only here.
+    apart = other["point_at"](other["ends"]) - chain["point_at"](offset + sign * other["ends"])
+    if np.hypot(apart[:, 0], apart[:, 1]).max() > _OWN_LINE_M:
+        return None
+    return offset, sign
+
+
+def _join_large_chains(chains: list[dict], heights) -> int:
+    """#725: one chain where the chains of ``ROAD_CULVERT_LARGE_PREFAB`` at
+    two or more crossings of one stream meet or overlap along it.
+
+    The two carriageways of a motorway cross a stream 8 m apart, and each
+    crossing's chain ends under the other carriageway's embankment. That end
+    is buried, right under the road's surface; the pieces of the second chain
+    that lay on the first were left out, and what was left of it met the
+    first 2.3 m lower (SE_59N_15E, ``Culvert_NW_050`` and ``NW_061``).
+
+    ``chains``: per crossing with room for the large pipe ``crossing``,
+    ``point_at``, ``dir_at``, ``ends``, ``bed`` and ``open`` (``_large_ends``).
+    Every crossing of a joined chain is given the same ``large_mouths``, told
+    from its own place on the stream: the outermost end on either side, with
+    its bed and whether it is open, and every road over the chain
+    (``roads_m``: from, middle, to), which all must cover it. So the pipes,
+    the stream's bed and its water read one chain at each of them. All but
+    the first say ``shared``: their pipes are the first one's. Chains that
+    would leave no room for the pipe as one stay as they were. Returns the
+    number of joined chains."""
+    links: dict[int, list[tuple[int, float, float]]] = {}
+    for i, a in enumerate(chains):
+        for j in range(i + 1, len(chains)):
+            b = chains[j]
+            reach = float(np.abs(a["ends"]).max() + np.abs(b["ends"]).max())
+            if math.hypot(a["crossing"]["x"] - b["crossing"]["x"],
+                          a["crossing"]["z"] - b["crossing"]["z"]) > reach:
+                continue
+            place = _stream_offset(a, b)
+            if place is None:
+                continue
+            offset, sign = place
+            span = np.sort(offset + sign * b["ends"])
+            if span[0] > a["ends"][1] or span[1] < a["ends"][0]:
+                continue
+            links.setdefault(i, []).append((j, offset, sign))
+            links.setdefault(j, []).append((i, -sign * offset, sign))
+    joined = 0
+    seen: set[int] = set()
+    for first in sorted(links):
+        if first in seen:
+            continue
+        # Every chain of the group, told from the first one's crossing.
+        places = {first: (0.0, 1.0)}
+        queue = [first]
+        while queue:
+            i = queue.pop()
+            offset, sign = places[i]
+            for j, step, turn in links[i]:
+                if j not in places:
+                    places[j] = (offset + sign * step, sign * turn)
+                    queue.append(j)
+        seen.update(places)
+        ends, roads = [], []
+        for i, (offset, sign) in places.items():
+            chain = chains[i]
+            ends.extend(
+                (offset + sign * float(chain["ends"][k]), float(chain["bed"][k]), bool(chain["open"][k]))
+                for k in (0, 1)
+            )
+            edge = _road_edge_m(chain["crossing"])
+            roads.append((offset - edge, offset, offset + edge))
+        outer = (min(ends, key=lambda e: e[0]), max(ends, key=lambda e: e[0]))
+        records = {}
+        for i, (offset, sign) in places.items():
+            # From the first crossing's distances to this one's.
+            west, east = outer if sign > 0 else outer[::-1]
+            records[i] = {
+                "ends_m": (-sign * (west[0] - offset), sign * (east[0] - offset)),
+                "bed_y": (west[1], east[1]),
+                "open": (west[2], east[2]),
+                "roads_m": [tuple(sign * (s - offset) for s in road) for road in roads],
+                "shared": i != first,
+            }
+        lead = {**chains[first]["crossing"], "large_mouths": records[first]}
+        point_at, dir_at = chains[first]["point_at"], chains[first]["dir_at"]
+        if _large_chain(lead, heights, point_at, *_large_ends(lead, heights, point_at, dir_at)) is None:
+            continue
+        for i, record in records.items():
+            chains[i]["crossing"]["large_mouths"] = record
+        joined += 1
+    return joined
+
+
+def _large_chain_at(crossing: dict, heights) -> dict | None:
+    """The large chain at ``crossing`` as ``_join_large_chains`` takes it;
+    None where the road over it leaves no room."""
+    point_at, dir_at = chain_path(crossing)
+    ends, bed, is_open = _large_ends(crossing, heights, point_at, dir_at)
+    if _large_chain(crossing, heights, point_at, ends, bed, is_open) is None:
+        return None
+    return {"crossing": crossing, "point_at": point_at, "dir_at": dir_at,
+            "ends": ends, "bed": bed, "open": is_open}
+
+
 def _large_plan(crossing: dict, heights):
     """``(ends, is_open)`` of the chain of ``ROAD_CULVERT_LARGE_PREFAB`` laid
     at ``crossing`` on the ground ``heights``; None where it gets the small
@@ -613,7 +737,8 @@ def place_stream_culverts(crossings, heights) -> tuple[list[dict], dict]:
     The road bed was laid over each crossing, and an embankment with no pipe
     in it would be a dam, so none is left without. Where two crossings of one
     stream lie close together their chains overlap; a pipe already laid is
-    not laid twice. Returns ``(pipes, counts)``, the pipes as
+    not laid twice. Large chains that meet are laid as one
+    (``_join_large_chains``, #725). Returns ``(pipes, counts)``, the pipes as
     ``place_culverts`` gives them, a large one with ``"size": "large"``.
     """
     pipes: list[dict] = []
@@ -622,13 +747,24 @@ def place_stream_culverts(crossings, heights) -> tuple[list[dict], dict]:
         "crossings": 0, "crossings_with_pipes": 0, "stream_pipes": 0, "covered": 0,
         "open_mouths": 0, "buried_ends": 0, "too_far": 0, "shared_pipes": 0,
         "large_chains": 0, "large_pipes": 0, "large_no_room": 0,
+        # #725: crossings whose pipes are another crossing's large chain.
+        "large_joined": 0,
         # #648: chains of small pipes laid deeper for the way's cover than
         # their open mouth would sit.
         "cover_over_mouth": 0,
     }
+    # #725: chains that meet are one. ``narrow_large_mouths`` has joined the
+    # ones it recorded; the others are joined here, on records of their own.
+    crossings = [c if c.get("large_mouths") is not None else dict(c) for c in crossings or []]
+    _join_large_chains([
+        chain for chain in (
+            _large_chain_at(c, heights) for c in crossings
+            if _large_pipe_fits(c) and c.get("large_mouths") is None
+        ) if chain is not None
+    ], heights)
     # The large chains first: a small one on the same stream (a track beside
     # the road) is then not laid inside the large pipe's bore.
-    for crossing in sorted(crossings or [], key=lambda c: not _large_pipe_fits(c)):
+    for crossing in sorted(crossings, key=lambda c: not _large_pipe_fits(c)):
         counts["crossings"] += 1
         counts["covered"] += bool(crossing.get("covered"))
         x0, z0 = crossing["x"], crossing["z"]
@@ -645,6 +781,11 @@ def place_stream_culverts(crossings, heights) -> tuple[list[dict], dict]:
             chain = _large_chain(crossing, heights, point_at, l_ends, l_bed, l_open)
             if chain is None:
                 counts["large_no_room"] += 1
+            elif (crossing.get("large_mouths") or {}).get("shared"):
+                # #725: laid at the first crossing of the joined chain.
+                counts["large_joined"] += 1
+                counts["crossings_with_pipes"] += 1
+                continue
             else:
                 counts["large_chains"] += 1
                 is_open = l_open
@@ -769,13 +910,21 @@ def _road_over_pieces(heights, a, b, crossing) -> np.ndarray:
     return top
 
 
+def _road_edge_m(crossing: dict) -> float:
+    """How far the level carriageway at ``crossing`` reaches along the stream
+    from its middle."""
+    from config.roads import ROAD_BED_MARGIN_M
+
+    sin = max(math.sin(math.radians(crossing.get("angle_deg") or 90.0)), 1e-3)
+    return max(0.0, float(crossing["road_half_m"]) - ROAD_BED_MARGIN_M) / sin
+
+
 def _large_chain(crossing, heights, point_at, ends, bed, is_open) -> list[dict] | None:
     """The chain of ``ROAD_CULVERT_LARGE_PREFAB`` from one end to the other
     (``_large_ends``), the pieces overlapping at least as their sockets do;
     ``None`` where the road over it leaves no room (#634, D6). ``bed``: the
-    bed in front of each end (the ground over a buried one)."""
-    from config.roads import ROAD_BED_MARGIN_M
-
+    bed in front of each end (the ground over a buried one). A chain joined
+    under several roads (``_join_large_chains``) is covered by them all."""
     half_len = ROAD_CULVERT_LARGE_LENGTH_M / 2.0
     span = float(ends[1] - ends[0])
     n = max(1, math.ceil((span - ROAD_CULVERT_LARGE_LENGTH_M) / ROAD_CULVERT_LARGE_PITCH_M - 1e-9) + 1)
@@ -790,9 +939,9 @@ def _large_chain(crossing, heights, point_at, ends, bed, is_open) -> list[dict] 
         centres = np.array([(ends[0] + ends[1]) / 2.0])
     # The road's surface over the chain: its carriageway, where the bed is
     # level, at the crossing and either edge.
-    sin = max(math.sin(math.radians(crossing.get("angle_deg") or 90.0)), 1e-3)
-    edge = max(0.0, float(crossing["road_half_m"]) - ROAD_BED_MARGIN_M) / sin
-    road_xz = point_at(np.array([-edge, 0.0, edge]))
+    edge = _road_edge_m(crossing)
+    roads = (crossing.get("large_mouths") or {}).get("roads_m") or [(-edge, 0.0, edge)]
+    road_xz = point_at(np.array(roads, dtype=np.float64).ravel())
     road = heights.at(road_xz[:, 0], road_xz[:, 1])
     if not np.isfinite(road).any():
         return None
@@ -827,7 +976,8 @@ def narrow_large_mouths(elevation, crossings, profiles, terrain_size_m, keep=Non
     narrowed: the pipes and the water (``place_stream_culverts``,
     ``stream_water_ends``) then end at the mouth the bed was narrowed to,
     the pipes as deep in the bed as it was read here (``shift_large_mouths``
-    when the ground's datum moves). ``profiles``: the carve's lines (``px``,
+    when the ground's datum moves). Chains that meet are joined first
+    (``_join_large_chains``, #725). ``profiles``: the carve's lines (``px``,
     ``surface_level``), for the water's level. ``keep``: cells never raised
     (lakes, the sea, river areas).
 
@@ -861,7 +1011,7 @@ def narrow_large_mouths(elevation, crossings, profiles, terrain_size_m, keep=Non
     from scipy.spatial import cKDTree
     from services.forest_planter import TerrainHeights
 
-    stats = {"chains": 0, "mouths": 0, "raised_cells": 0, "max_raise_m": 0.0, "no_own_line": 0}
+    stats = {"chains": 0, "joined": 0, "mouths": 0, "raised_cells": 0, "max_raise_m": 0.0, "no_own_line": 0}
     large = [
         c for c in (crossings or [])
         if _large_pipe_fits(c) and c.get("water_dir") is not None
@@ -905,7 +1055,7 @@ def narrow_large_mouths(elevation, crossings, profiles, terrain_size_m, keep=Non
 
     # 2. Every chain's ends, on the ground as it is.
     heights = TerrainHeights(np.array(elevation, dtype=np.float64), cell_x)
-    mouths = []
+    mouths, chains = [], []
     for c in large:
         point_at, dir_at = chain_path(c)
         ends, bed, is_open = _large_ends(
@@ -915,10 +1065,21 @@ def narrow_large_mouths(elevation, crossings, profiles, terrain_size_m, keep=Non
             "bed_y": (float(bed[0]), float(bed[1])),
             "open": (bool(is_open[0]), bool(is_open[1])),
         }
-        if _large_chain(c, heights, point_at, ends, bed, is_open) is None:
+        if _large_chain(c, heights, point_at, ends, bed, is_open) is not None:
+            chains.append({"crossing": c, "point_at": point_at, "dir_at": dir_at,
+                           "ends": ends, "bed": bed, "open": is_open})
+    # #725: chains that meet are one, with a mouth at its two ends only.
+    stats["joined"] = _join_large_chains(chains, heights)
+    for chain in chains:
+        recorded = chain["crossing"]["large_mouths"]
+        if recorded.get("shared"):
             continue
         stats["chains"] += 1
-        mouths.extend((point_at, float(ends[k]), sign) for k, sign in ((0, -1.0), (1, 1.0)) if is_open[k])
+        back, ahead = recorded["ends_m"]
+        mouths.extend(
+            (chain["point_at"], end, sign)
+            for end, sign, is_open in zip((-back, ahead), (-1.0, 1.0), recorded["open"]) if is_open
+        )
     if not mouths or water is None:
         return stats
     levels = levels_all

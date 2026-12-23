@@ -1,5 +1,5 @@
-"""Cemeteries, allotments and playgrounds (#566): walls, graves, plots and
-play equipment inside the land-use areas OpenStreetMap maps as
+"""Cemeteries, allotments, playgrounds (#566) and football pitches (#736):
+walls, graves, plots, play equipment and goals inside the land-use areas OpenStreetMap maps as
 ``landuse=cemetery`` (and ``amenity=grave_yard``), ``landuse=allotments``
 and ``leisure=playground``.
 
@@ -314,5 +314,60 @@ PLAY_ROAD_CLEARANCE_M = 3.0
 # A piece whose box corners lie more than this above or below its origin's
 # ground is not placed (its origin is written on the ground).
 PLAY_MAX_DROP_M = 0.35
+
+# =============================================================================
+# Football pitches (#736)
+# =============================================================================
+# ``leisure=pitch`` with football among its ``sport`` values (a list such as
+# "soccer;ice_skating" counts). OSM is the only source with a shape:
+# Lantmäteriet Topografi 50 has the pitches as points.
+PITCH_TYPES: frozenset[str] = frozenset({"pitch"})
+FOOTBALL_SPORTS: frozenset[str] = frozenset({"soccer"})
+
+# The goal: probed in Workbench 1.9.0.42 (2026-12-16), row in
+# tests/fixtures/football_736_measured.jsonl. Origin on the ground, full size
+# (7.3 m wide; the base game has no smaller one), the net on local -Z and the
+# pitch on local +Z: on Everon the +Z of all 8 goals points at the other goal
+# of the pitch (cosine 0.999 or more, census 2026-12-15).
+GOAL_POST = SitePrefab(_PLAY + "GoalPost_01.et", "777E723C6902DB47", "GenericEntity", False,
+                       (-3.673, -0.012, -1.092), (3.671, 2.472, 0.359))
+
+# Which pitches get goals: roughly rectangular ones of this size (owner,
+# 2026-12-23). The three numbers below the size are the #736 session's.
+# Measured on the 5 177 football pitches OSM maps round Uppsala, Göteborg,
+# Oslo, Tampere and in east Jutland (2026-12-21): 2 453 are within the size.
+PITCH_MIN_AREA_M2 = 2_000.0
+PITCH_MAX_AREA_M2 = 12_000.0
+# Close to a rectangle: the share of its minimum rotated rectangle the
+# outline fills. 0.90 keeps 97.3 % of the 2 453 (0.95 would keep 95.0 %);
+# below it are ovals, triangles and pitches with a corner cut off.
+PITCH_MIN_FILL = 0.90
+# Long side over short side. A squarer pitch has no short side to speak of,
+# and its long axis is chance. 1st percentile of the 2 453: 1.11; median 1.57.
+PITCH_MIN_ASPECT = 1.1
+# A pitch with more than this share inside a larger one gets no goals: the
+# small pitches marked across a big one (10 of the 2 453).
+PITCH_MAX_OVERLAP = 0.10
+
+# The goal's origin, this far inside the outline: its net (1.09 m deep) then
+# ends just inside, on the pitch's level ground and clear of trees.
+GOAL_INSET_M = 1.2
+# With something in the way it moves in by steps, at most this far; a pitch
+# where either goal still does not fit gets none.
+GOAL_SHIFT_STEP_M = 0.5
+GOAL_MAX_SHIFT_M = 4.0
+# The goal's box keeps this far off a road's edge, a building's box and a
+# mapped fence, wall or hedge.
+GOAL_ROAD_CLEARANCE_M = 1.0
+GOAL_BUILDING_CLEARANCE_M = 1.0
+GOAL_FENCE_CLEARANCE_M = 0.5
+
+# Not placed until their boxes are measured (owner, 2026-12-23): the ball net
+# (Walls/Net/FootballNetFence_01/FootballNetFence_01_15m.et) and the stand
+# bench (Props/Furniture/BenchStadium_01.et). Everon's layout, for when they
+# are: one net behind each of the 8 goals, 1.9-5.4 m from the goal's origin
+# (median 3.2), centred on it within 0.35 m, its +Z away from the pitch behind
+# 6 and into it behind 2; benches at 2 of the 4 pitches, in pairs 4.1 m apart,
+# 24-27 m from the long axis along one side, their +Z towards the pitch.
 
 SITES_SEED = "land-use-sites-566"

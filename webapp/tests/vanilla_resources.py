@@ -272,7 +272,8 @@ def collect_config_references() -> dict[str, str | None]:
     from config import land_use_sites
 
     for prefab in (*land_use_sites.GRAVE_FRAMES.values(), *land_use_sites.GRAVE_STONES.values(),
-                   *land_use_sites.PLAY_PIECES.values(), land_use_sites.SHED):
+                   *land_use_sites.PLAY_PIECES.values(), land_use_sites.SHED,
+                   land_use_sites.GOAL_POST):
         add(prefab.path, prefab.guid)
     for kind in land_use_sites.CEMETERY_TREE_SPECIES:
         add(kind.path, kind.guid)

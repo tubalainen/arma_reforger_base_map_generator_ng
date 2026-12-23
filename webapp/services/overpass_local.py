@@ -51,11 +51,11 @@ _STATUS_TIMEOUT = 3.0
 # client IP (`duplicate_query`), and a reader that dies without releasing its
 # slot keeps that belief alive until the dispatcher restarts. With a fixed probe
 # that turned a healthy sidecar into "still importing" for most generations.
-def _probe_query() -> str:
+def probe_query() -> str:
     return f"[out:json][timeout:10];node({random.randint(1, 2**31)});out ids;"
 
 
-def _overpass_error(text: str) -> Optional[str]:
+def overpass_error(text: str) -> Optional[str]:
     """The error line of an Overpass HTML error page, if that is what this is.
 
     Overpass answers runtime errors with HTTP 200 and an HTML body even for
@@ -63,6 +63,13 @@ def _overpass_error(text: str) -> Optional[str]:
     """
     match = re.search(r"Error</strong>:\s*([^<]+)", text or "")
     return match.group(1).strip() if match else None
+
+
+def _meanwhile() -> str:
+    """What maps do while the sidecar cannot answer (#779)."""
+    if local_only():
+        return "Maps are made without OpenStreetMap data meanwhile (OVERPASS_LOCAL_ONLY)."
+    return "Public mirrors are being used meanwhile."
 
 
 def _parse_timestamp(value: str) -> Optional[datetime]:
@@ -118,7 +125,7 @@ async def get_local_status() -> dict:
         async with httpx.AsyncClient(timeout=_STATUS_TIMEOUT) as client:
             resp = await client.post(
                 local_url(),
-                data={"data": _probe_query()},
+                data={"data": probe_query()},
                 headers={"User-Agent": "ArmaReforgerMapGenerator/1.0"},
             )
         if resp.status_code != 200:
@@ -127,11 +134,11 @@ async def get_local_status() -> dict:
                 f"the {label} extract, or the import failed."
             )
             return status
-        error = _overpass_error(resp.text)
+        error = overpass_error(resp.text)
         if error:
             status["message"] = (
                 f"Sidecar answered with an Overpass error ({error}). "
-                f"Public mirrors are being used meanwhile."
+                f"{_meanwhile()}"
             )
             return status
         payload = resp.json()
@@ -140,7 +147,7 @@ async def get_local_status() -> dict:
         # can run for hours — so this is informational, not an error.
         status["message"] = (
             f"Sidecar not answering yet ({type(e).__name__}) — importing the "
-            f"{label} extract. Public mirrors are being used meanwhile."
+            f"{label} extract. {_meanwhile()}"
         )
         return status
 

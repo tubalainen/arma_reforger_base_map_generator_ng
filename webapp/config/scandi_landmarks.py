@@ -88,7 +88,7 @@ SHELTER_TOWN, SHELTER_COUNTRY = "SO_Busskur_Glas_01", "SO_Busskur_Tra_01"
 STOP_SIGN = "SO_Hallplats_01"
 # On ground that falls, an object written at an altitude stands half way up
 # the fall and at most this far above its lowest corner: the shelters' posts,
-# the shortest, go 0.35 m down.
+# the shortest, go 0.35 m down. (A shelter stands all the way up it.)
 STAND_IN_M = 0.3
 
 WATER_TOWER_WIDE, WATER_TOWER_BRICK = "SO_Vattentorn_Svamp", "SO_Vattentorn_Tegel"
@@ -143,7 +143,8 @@ STREET_CLEARANCE_DEFAULT_M = 0.1
 # The most the ground may fall under the box ("level ground" in the addon's
 # list); a small object stands on any.
 STREET_MAX_DROP_M: dict[str, float] = {
-    "fuel": 0.5, "fuel_canopy": 0.5, "recycling": 0.35, "playground_point": 0.35}
+    "fuel": 0.15, "fuel_canopy": 0.3, "fuel_sign": 0.4, "recycling": 0.35,
+    "playground_point": 0.35}
 
 # --- Petrol stations (services.fuel_stations) ------------------------------------
 # Buildings that belong to an amenity=fuel mapped as a point: a canopy
@@ -158,6 +159,36 @@ FUEL_PUMPS_ALONG_M: tuple[float, ...] = (-4.0, 4.0)
 # side across the road so that it reads along it.
 FUEL_SIGN_EDGE_GAP_M = 1.5
 FUEL_SIGN_ALONG_M: tuple[float, ...] = (0.0, 8.0, -8.0, 16.0, -16.0)
+
+# --- Level ground (services.prepared_ground) -----------------------------------------
+# The kinds placed and levelled in the heightmap step, in this order. Their
+# asphalt lies 0.04 m above the ground and a shelter's floor at it, so the
+# ground must not rise inside the box. (STREET_MAX_DROP_M is for one that
+# could not be levelled there.)
+PREPARED_KINDS: tuple[str, ...] = ("fuel", "fuel_canopy", "fuel_sign", "bus_stop")
+# The most a vertex under one is moved, and the ring over which the ground
+# returns: at least so wide, and so many metres per metre moved. By the
+# road the ditch is filled in (measured 1.0-1.25 m deep), as for a real stop.
+PREPARED_MAX_CHANGE_M: dict[str, float] = {
+    "fuel": 1.0, "fuel_canopy": 1.0, "fuel_sign": 1.6, "bus_stop": 1.6}
+PREPARED_DRIVE_MAX_CHANGE_M = 2.0
+# Ground that may not be moved is level enough with this much fall.
+PREPARED_LEVEL_ENOUGH_M = 0.1
+PREPARED_RING_M = 3.0
+PREPARED_RING_PER_M = 3.0
+# A road edge this near sets the level.
+PREPARED_ROAD_LEVEL_REACH_M = 6.0
+# Kept to every road beyond the usual gap, as the spline Workbench builds may
+# run a few centimetres beside the mapped line.
+PREPARED_ROAD_MARGIN_M = 0.2
+# Asphalt round them, metres from the box. A station also gets a drive out to
+# the street, over the ditch, when its edge is at most this far, no building is
+# in the way and no service road is mapped at it.
+APRON_REACH_M: dict[str, float] = {"fuel": 3.0, "fuel_canopy": 3.0, "bus_stop": 0.75}
+APRON_ROAD_REACH_M = 30.0
+# No bush or tree is rooted this near the pack's objects and aprons: a bush
+# reaches 1-2 m from its stem.
+PLANT_CLEARANCE_M = 2.0
 
 # --- Playground areas --------------------------------------------------------------
 def _site(name: str) -> SitePrefab:

@@ -29,6 +29,7 @@ from config.railways import (
     RAIL_BED_WIDTH_M,
     RAIL_BED_WIDTH_NARROW_M,
     RAIL_BED_WIDTH_PROP,
+    RAIL_BRIDGE_PROP,
     RAIL_BUILDING_MARGIN_M,
     RAIL_CLEARANCE_LINE_M,
     RAIL_CLEARANCE_YARD_M,
@@ -151,7 +152,8 @@ def bed_features(railways: Optional[dict], track: bool = False) -> dict:
     exactly two meet; a switch, a bridge or a tunnel ends a piece, and
     pieces that meet are given one height there (``road_bed``'s junctions).
 
-    Each feature carries ``rail_kind`` and ``RAIL_BED_WIDTH_PROP``.
+    Each feature carries ``rail_kind`` and ``RAIL_BED_WIDTH_PROP``, and one
+    that ends at a bridge the bridge's other end (``RAIL_BRIDGE_PROP``, #733).
 
     With ``track`` (#355 step 2), a way that gets Rail Enfusion Redux track
     (``rail_track.is_track_way``) has a bed as wide as the pieces
@@ -161,6 +163,9 @@ def bed_features(railways: Optional[dict], track: bool = False) -> dict:
     from shapely.geometry import LineString, MultiLineString
     from shapely.ops import linemerge
 
+    from services.rail_bed import bridge_ends
+
+    bridges = bridge_ends(railways)
     groups: dict[tuple[str, float], list] = {}
     for feature in ground_ways(railways):
         props = feature.get("properties") or {}
@@ -186,10 +191,15 @@ def bed_features(railways: Optional[dict], track: bool = False) -> dict:
             coords = [[x, y] for x, y in part.coords]
             if len(coords) < 2:
                 continue
+            props = {"rail_kind": kind, RAIL_BED_WIDTH_PROP: width}
+            over = {name: bridges[_key(c)] for name, c in (("start", coords[0]), ("end", coords[-1]))
+                    if _key(c) in bridges}
+            if over:
+                props[RAIL_BRIDGE_PROP] = over
             out.append({
                 "type": "Feature",
                 "geometry": {"type": "LineString", "coordinates": coords},
-                "properties": {"rail_kind": kind, RAIL_BED_WIDTH_PROP: width},
+                "properties": props,
             })
     return {"type": "FeatureCollection", "features": out}
 
