@@ -80,7 +80,20 @@ def test_chunks_end_on_whole_pixels(span, limit):
 
 
 def test_chunks_of_a_raster_that_is_not_in_whole_metres_are_as_before():
-    assert es._compute_chunks_1d(0.0, 5001.0, 2000, 4711) == es._compute_chunks_1d(0.0, 5001.0, 2000)
+    chunks = es._compute_chunks_1d(0.0, 5001.0, 2000, 4711)
+    assert chunks == es._compute_chunks_1d(0.0, 5001.0, 2000)
+    for low, high in chunks:
+        assert es._chunk_pixels(4711, high - low, 5001.0) == int(4711 * (high - low) / 5001.0)
+
+
+def test_a_tile_keeps_the_pixel_count_it_had():
+    """Half of 2652 px came out as 1325 on a real map in Oslo. Rounding it to
+    1326 would change every height of a small map by a fraction."""
+    span = 2829.4386129
+    low = 262_000.123
+    a, b = es._compute_chunks_1d(low, low + span, 2000, 2652)
+    for lo, hi in (a, b):
+        assert es._chunk_pixels(2652, hi - lo, span) == int(2652 * (hi - lo) / span)
 
 
 def _surface(x, y):

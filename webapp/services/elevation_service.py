@@ -325,6 +325,18 @@ async def fetch_elevation_wcs_2_0(
 # Chunked fetch helpers (shared between WCS versions)
 # ---------------------------------------------------------------------------
 
+def _whole_metres(span: float, pixels: int | None) -> int:
+    """A pixel's size when ``span`` is ``pixels`` of a whole number of metres, else 0."""
+    cell = span / pixels if pixels else 0.0
+    return round(cell) if abs(cell - round(cell)) < 1e-9 * span else 0
+
+
+def _chunk_pixels(pixels: int, part: float, span: float) -> int:
+    """The pixels of a chunk ``part`` metres wide."""
+    cell = _whole_metres(span, pixels)
+    return max(64, round(part / cell) if cell else int(pixels * part / span))
+
+
 def _compute_chunks_1d(
     low: float, high: float, max_span: float, pixels: int | None = None,
 ) -> list[tuple[float, float]]:
@@ -335,10 +347,9 @@ def _compute_chunks_1d(
     that began inside one came out up to a pixel off (#836).
     """
     span = high - low
-    cell = span / pixels if pixels else 0.0
-    if cell >= 1 and abs(cell - round(cell)) < 1e-9 * span:
-        cell = float(round(cell))
-        n = math.ceil(pixels / math.floor(max_span / cell))
+    cell = _whole_metres(span, pixels)
+    if cell:
+        n = math.ceil(pixels / int(max_span // cell))
         cuts = [low + cell * (pixels * i // n) for i in range(n)] + [high]
         return list(zip(cuts, cuts[1:]))
     n = math.ceil(span / max_span)
@@ -558,8 +569,8 @@ async def fetch_elevation_wcs_1_0_chunked(
             # Per-chunk pixel dimensions — proportional to the caller's
             # desired output (see WCS 2.0.1 chunked fetcher for rationale).
             if width and height:
-                chunk_w = max(64, int(width * (cx_hi - cx_lo) / x_span + 1e-6))
-                chunk_h = max(64, int(height * (cy_hi - cy_lo) / y_span + 1e-6))
+                chunk_w = _chunk_pixels(width, cx_hi - cx_lo, x_span)
+                chunk_h = _chunk_pixels(height, cy_hi - cy_lo, y_span)
             else:
                 chunk_w = min(max_request_px, max(64, int((cx_hi - cx_lo) / resolution_m)))
                 chunk_h = min(max_request_px, max(64, int((cy_hi - cy_lo) / resolution_m)))
@@ -681,8 +692,8 @@ async def fetch_elevation_wcs_2_0_chunked(
             # 2049×2049.  Instead, scale pixels proportionally to the
             # chunk's fraction of the total extent.
             if width and height:
-                chunk_w = max(64, int(width * (cx_hi - cx_lo) / x_span + 1e-6))
-                chunk_h = max(64, int(height * (cy_hi - cy_lo) / y_span + 1e-6))
+                chunk_w = _chunk_pixels(width, cx_hi - cx_lo, x_span)
+                chunk_h = _chunk_pixels(height, cy_hi - cy_lo, y_span)
             else:
                 chunk_w = min(max_request_px, max(64, int((cx_hi - cx_lo) / resolution_m)))
                 chunk_h = min(max_request_px, max(64, int((cy_hi - cy_lo) / resolution_m)))
