@@ -9,7 +9,8 @@ here, in the heightmap step, by the same rules
 
 * at the height of the shop for a canopy, else of the road where it runs
   close by, else at the median of the ground under it;
-* never on water, a road, a rail bed or a building's own ground, and not at
+* never on water, a road, a rail bed or a building's own ground, except the
+  station's own shop where the whole yard can be made level (#773), and not at
   all when it would move the ground more than ``PREPARED_MAX_CHANGE_M``: the
   object is then placed later, where the ground allows it.
 
@@ -138,10 +139,11 @@ def _needed(poly, shape: tuple[int, int], cell: float):
     return slice(r0, r1), slice(c0, c1), shapely.intersects(poly, cells)
 
 
-def _level(elevation, poly, level, limit: float, keep, cell: float) -> bool:
+def _level(elevation, poly, level, limit: float, keep, cell: float, ours=None) -> bool:
     """Flatten the ground under ``poly`` at ``level`` (None: its median; a
     function of the vertices' ``(x, z)``: a slope) in ``elevation``, in place. False, and nothing moved, when the ground would
-    change more than ``limit``, or none of it is free and it is not level."""
+    change more than ``limit``, or none of it is free and it is not level.
+    ``ours``: kept ground that may move all the same."""
     from scipy import ndimage
 
     window = _needed(poly, elevation.shape, cell)
@@ -150,6 +152,8 @@ def _level(elevation, poly, level, limit: float, keep, cell: float) -> bool:
     rows, cols, need = window
     ground = elevation[rows, cols]
     free = ~keep[rows, cols]
+    if ours is not None:
+        free |= ours[rows, cols]
     inside = need & free
     if not inside.any():                 # a road's or a pad's own: level already?
         return bool(need.any()) and float(np.ptp(ground[need])) <= PREPARED_LEVEL_ENOUGH_M
@@ -175,6 +179,7 @@ def prepare_ground(
     elevation: np.ndarray, landmarks: Optional[dict], buildings: Optional[list], transformer,
     cell_size_m: float, road_features: Optional[dict], object_packs, country: Optional[str],
     keep_mask: np.ndarray, wet_mask: Optional[np.ndarray] = None,
+    shop_mask: Optional[np.ndarray] = None,
 ) -> tuple[np.ndarray, Optional[PreparedGround]]:
     """``(elevation, prepared)``: the petrol stations, price signs and stops
     with a shelter placed, and the ground under them levelled.
@@ -183,7 +188,9 @@ def prepare_ground(
     ``elevation`` is changed in place (a large map's is a file of
     gigabytes), and so is ``keep_mask``: ground that is not moved (water,
     roads, rail beds, buildings' ground), to which the levelled is added.
-    ``wet_mask``: ground nothing is placed on."""
+    ``wet_mask``: ground nothing is placed on. ``shop_mask``: the ground of
+    the petrol stations' shops and of nothing else in ``keep_mask``; it is
+    levelled with the canopy's yard, at the height the shop stands at (#773)."""
     import shapely
     from shapely.geometry import Point, Polygon
 
@@ -258,7 +265,10 @@ def prepare_ground(
                 level = height(shop.centroid)
         yard = box if shop is None else shapely.union_all([box, shop]).convex_hull
         limit = PREPARED_MAX_CHANGE_M[kind]
-        if not (_level(out, yard, level, limit, keep, cell_size_m)
+        # With the shop's own ground, else round it, else the canopy's alone.
+        if not ((shop is not None and shop_mask is not None
+                 and _level(out, yard, level, limit, keep, cell_size_m, shop_mask))
+                or _level(out, yard, level, limit, keep, cell_size_m)
                 or (yard is not box and _level(out, box, None, limit, keep, cell_size_m))):
             prepared.stats["too_steep"] += 1
             continue
@@ -291,7 +301,9 @@ def prepare_ground_step(
     ``{"landmarks", "object_packs", "country"}`` or None. ``road_features``:
     the roads in the raster's CRS, for the kept ground. A failure is
     logged and leaves the terrain, and the objects to be placed later."""
-    if not objects or not objects.get("object_packs") or not (
+    from config.scandi_objects import FUEL_SHOP, SCANDI_PACK_KEY
+
+    if not objects or SCANDI_PACK_KEY not in (objects.get("object_packs") or ()) or not (
             objects.get("landmarks") or {}).get("features"):
         return elevation, None
     if transformer is None or not metadata.get("warped_to_terrain"):
@@ -313,13 +325,26 @@ def prepare_ground_step(
                 keep |= built
         if street_bed is not None and street_bed.shape == elevation.shape:
             keep |= street_bed
-        ground = building_ground_masks(buildings, transformer, elevation.shape, cell_size_m)
+        # #773: the pack's own shop may be levelled with its yard. That never
+        # seats it worse: its origin is 0.2 m from the middle of its box, whose
+        # height the ground gets, so it stands as high as it did, and the ground
+        # there was no lower and no higher than under the rest of the box. A
+        # road mapped under it stays as it is, like every road, and the shop's
+        # ground is then only level beside that.
+        shops = [b for b in buildings or [] if b.get("enfusion_prefab") == FUEL_SHOP]
+        others = [b for b in buildings or [] if b.get("enfusion_prefab") != FUEL_SHOP]
+        ground = building_ground_masks(others, transformer, elevation.shape, cell_size_m)
         if ground is not None:
+            keep |= ground[1]
+        ground = building_ground_masks(shops, transformer, elevation.shape, cell_size_m)
+        shop_ground = None
+        if ground is not None:
+            shop_ground = ground[1] & ~keep
             keep |= ground[1]
         result, prepared = prepare_ground(
             elevation, objects.get("landmarks"), buildings, transformer, cell_size_m,
             road_features_wgs84, objects["object_packs"], objects.get("country"), keep,
-            None if wet is None else wet.astype(bool))
+            None if wet is None else wet.astype(bool), shop_ground)
     except Exception:  # noqa: BLE001 - a failed step must not fail the job
         logger.warning("Levelling the ground under petrol stations and bus stops failed", exc_info=True)
         return elevation, None

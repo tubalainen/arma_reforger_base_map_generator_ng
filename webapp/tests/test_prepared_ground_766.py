@@ -213,9 +213,10 @@ def test_no_fence_before_a_garage_or_the_doors_of_a_terrace(prefab, yaw):
         return out
 
     front = -1 if SO.FRONTS[prefab][0] == 180.0 else 1
-    assert crossed(front) == 9
+    ways = 9 * len(SO.FRONT_OPENINGS_M[prefab])
+    assert crossed(front) == ways
     plot.openings = _openings(placed, reach)
-    assert crossed(front) == 0 and crossed(-front) == 9            # the back stays closed
+    assert crossed(front) == 0 and crossed(-front) == ways         # the back stays closed
 
 
 def test_a_base_game_house_has_only_its_gate():
