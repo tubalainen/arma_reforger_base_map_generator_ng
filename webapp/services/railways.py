@@ -246,26 +246,12 @@ def crossing_points(railways: Optional[dict], roads: Optional[dict]) -> list:
     return [list(point) for point in sorted(found)]
 
 
-def drop_buildings_on_bed(
-    buildings: Optional[list], railways: Optional[dict], transformer,
-    track: bool = False,
-) -> dict:
-    """Remove from ``buildings`` (in place) every building whose prefab box
-    reaches onto the top of the bed of a running or yard track. Returns the
-    counts.
-
-    Only the top of the bed: a station building beside the track stays. An
-    old bed (``abandoned``) keeps what has been built on it since. With
-    ``track`` (#355 step 2) a main line's bed is the wider one its track
-    pieces stand on (``bed_features``).
-    """
-    stats = {"considered": len(buildings or ()), "dropped": 0, "dropped_by_type": {}}
-    if not buildings or transformer is None:
-        return stats
-    from shapely.geometry import Point, Polygon
+def bed_tops(railways: Optional[dict], transformer, track: bool = False):
+    """The top of every running or yard track's bed and its margin, in
+    terrain metres, or None without one. With ``track`` (#355 step 2) a main
+    line's bed is the wider one its track pieces stand on
+    (``bed_features``)."""
     from shapely.ops import unary_union
-
-    from services.building_pads import place_building
 
     tops = []
     for feature in ground_ways(railways):
@@ -282,9 +268,31 @@ def drop_buildings_on_bed(
                 if is_track_way(props):
                     width = max(width, RAIL_TRACK_BED_WIDTH_M)
             tops.append(line.buffer(width / 2.0 + RAIL_BUILDING_MARGIN_M))
-    if not tops:
+    return unary_union(tops) if tops else None
+
+
+def drop_buildings_on_bed(
+    buildings: Optional[list], railways: Optional[dict], transformer,
+    track: bool = False,
+) -> dict:
+    """Remove from ``buildings`` (in place) every building whose prefab box
+    reaches onto the top of the bed of a running or yard track. Returns the
+    counts.
+
+    Only the top of the bed: a station building beside the track stays. An
+    old bed (``abandoned``) keeps what has been built on it since.
+    ``track``: see ``bed_tops``.
+    """
+    stats = {"considered": len(buildings or ()), "dropped": 0, "dropped_by_type": {}}
+    if not buildings or transformer is None:
         return stats
-    bed = unary_union(tops)
+    from shapely.geometry import Point, Polygon
+
+    from services.building_pads import place_building
+
+    bed = bed_tops(railways, transformer, track)
+    if bed is None:
+        return stats
     dropped = []
     by_type: Counter = Counter()
     for index, building in enumerate(buildings):

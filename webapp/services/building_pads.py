@@ -870,6 +870,10 @@ def base_fallback(building: dict) -> Optional[tuple[str, float]]:
     prefab = building.get("enfusion_prefab")
     if prefab not in BUILDING_PREFAB_ADDON:
         return None
+    if "road_fallback" in building:
+        # #843: that choice would stand on a road (services.houses_off_roads).
+        own = building["road_fallback"]
+        return (own[0], own[1]) if own else None
     box = building.get("footprint_box_m") or (0.0, 0.0)
     base = PACK_SLOPE_FALLBACK.get(prefab) or select_building_prefab(
         building.get("prefab_category") or "Building_Generic",
