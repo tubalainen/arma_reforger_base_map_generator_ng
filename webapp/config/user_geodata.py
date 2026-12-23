@@ -131,6 +131,16 @@ POINT_SOURCES: dict[str, tuple[PointTable, ...]] = {
                    "byggnadsanlaggningspunkt", "objekttypnr", 2019,
                    value_column="hojd"),
     ),
+    # #765: road barriers. Theme Kommunikation (the file the trails of #635
+    # are read from), table vagpunkt, objekttypnr 2203 "Väghinder", whose
+    # vaghindertyp is always "Låst grind eller bom". Measured in the owner's
+    # download: 52,542; rotation is the road's direction, counter-clockwise
+    # from north (config.bar_gates).
+    "bar_gate": (
+        PointTable("Topografi 50", ("kommunikation_sverige.gpkg", "kommunikation_sverige.zip"),
+                   "vagpunkt", "objekttypnr", 2203,
+                   value_column="rotation"),
+    ),
 }
 
 # An OSM mast this near a Lantmäteriet mast is the same mast (feature-mapping
