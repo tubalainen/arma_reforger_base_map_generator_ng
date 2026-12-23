@@ -831,7 +831,7 @@ def extract_all_features(
         # a built road. None when the pass did not run.
         "buildings_on_roads": buildings["stats"].get("on_roads"),
         # #843: houses moved off a road, given a smaller model, left out or
-        # kept on a footway. None when no house stood on one.
+        # still on a footway. None when no house stood on one.
         "buildings_off_roads": buildings["stats"].get("off_roads"),
         # #397: Swedish buildings from Lantmäteriet Byggnader. None elsewhere.
         "buildings_lm": _lm_building_summary(

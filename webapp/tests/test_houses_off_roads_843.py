@@ -205,10 +205,11 @@ def test_on_footways_it_is_kept_and_counted(tr):
     was = copy.deepcopy(houses)
     stats = clear_roads_of_houses(houses, _roads(*lanes), tr)
     assert (stats["kept_on_paths"], stats["dropped"]) == (1, 0)
-    assert houses == [{**was[0], "off_roads": "kept_on_path"}]
+    assert houses == was
 
 
-def test_a_barn_kept_on_a_footway_is_not_dropped_by_the_older_rule(tr):
+def test_a_house_left_on_a_footway_is_the_older_rules_to_drop_as_before(tr):
+    """A lane that is open without this step is not closed by it."""
     from services.building_roads import skip_buildings_on_roads
 
     lanes = _roads(_way([(100, STREET_Y), (500, STREET_Y)], "footway"))
@@ -216,7 +217,7 @@ def test_a_barn_kept_on_a_footway_is_not_dropped_by_the_older_rule(tr):
         "Prefabs/Structures/Agriculture/CowShed/CowShed_E_01/CowShed_E_01_short.et"),
         prefab_category="Building_Barn")
     assert skip_buildings_on_roads([dict(barn)], lanes, tr)["dropped"] == 1
-    assert skip_buildings_on_roads([dict(barn, off_roads="kept_on_path")], lanes, tr)["dropped"] == 0
+    assert skip_buildings_on_roads([dict(barn, off_roads="moved")], lanes, tr)["dropped"] == 0
 
 
 def test_a_row_of_houses_moves_as_one(tr):
@@ -338,7 +339,7 @@ def test_the_layers_own_road_test_leaves_a_settled_house_be():
         return "| house" in generator._generate_buildings_layer()
 
     assert not written()
-    assert all(written(off_roads=how) for how in ("moved", "swapped", "kept_on_path"))
+    assert all(written(off_roads=how) for how in ("moved", "swapped"))
 
 
 def test_the_pipeline_runs_it_on_the_final_roads_and_before_the_ground():

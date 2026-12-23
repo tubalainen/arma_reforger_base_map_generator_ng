@@ -14,8 +14,8 @@ a road drawn along a wall), that much is right. A house that reaches further is
    rail bed and petrol station canopy, at most ``MAX_SHIFT_M``;
 2. or given a smaller prefab of its own kind, moved if that is needed;
 3. or a smaller one of a neighbouring kind (``NEIGHBOUR_KINDS``);
-4. or left out when it stands on a car road, and kept where it is when it
-   only stands on a footway.
+4. or left out when it stands on a car road, and left as it is, to the older
+   rules (#726, L12), when it only stands on a footway.
 
 Runs before the heightmap, on the final road lines, so the levelled ground, the
 yard, the garden, the fences and the door all follow the house: they are made
@@ -45,8 +45,10 @@ from config import houses_off_roads as rules
 logger = logging.getLogger(__name__)
 
 FALLBACK_KEY = "road_fallback"
-# On a house this step has dealt with: "moved", "swapped" or "kept_on_path".
-# The two older rules that drop a house near a road (#726, L12) leave it be.
+# On a house this step has put clear: "moved" or "swapped". The two older rules
+# that drop a house near a road (#726, L12) leave it be. A house left standing
+# on a footway has no mark: those rules decide as before, so no lane is closed
+# that was open without this step.
 SETTLED_KEY = "off_roads"
 # Overlaps below this are rounding.
 _EPS_AREA_M2 = 0.01
@@ -653,7 +655,7 @@ def clear_roads_of_houses(
                     "at": [round(float(v), 1) for v in town.centres[i]]})
     on_paths = [i for i in hits if i not in town.gone and town.on_roads(i, town.boxes[i])]
     for i in on_paths:
-        buildings[i][SETTLED_KEY] = "kept_on_path"
+        buildings[i].pop(SETTLED_KEY, None)
         changes.append({
             "how": "kept_on_path", "osm_id": buildings[i].get("osm_id"),
             "prefab": buildings[i]["enfusion_prefab"],
@@ -716,5 +718,5 @@ def clear_roads_of_houses_step(building_features: Optional[dict], roads, transfo
         job.add_log(
             f"Buildings: {stats['on_roads']} would have stood on a road or path; {stats['moved']} moved "
             f"(at most {stats['max_shift_m']:.1f} m), {stats['swapped']} given a smaller model, "
-            f"{stats['dropped']} left out, {stats['kept_on_paths']} kept on a footpath")
+            f"{stats['dropped']} left out, {stats['kept_on_paths']} still reach a footpath")
     return stats
