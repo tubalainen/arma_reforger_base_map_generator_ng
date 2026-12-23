@@ -141,6 +141,22 @@ class TestTheOtherLayersKeepOff:
         keep_out = generator._light_inputs()[3]
         assert any(g.contains(plan.area.buffer(-0.01)) for g in keep_out)
 
+    def test_a_mapped_tower_in_front_of_a_goal(self, generator, monkeypatch):
+        """The planner hears of the map's own towers; with the power lines
+        off none is placed, so none is in the way."""
+        front = self._zones(generator)[0].centroid
+        lon, lat = front.x / 1000.0, front.y / 1000.0       # the fixture's degrees
+        monkeypatch.setattr(generator.transformer, "wgs84_to_local_arrays",
+                            lambda lons, lats: (lons * 1000.0, lats * 1000.0), raising=False)
+        line = {"type": "Feature", "properties": {"supports": [True, False]},
+                "geometry": {"type": "LineString", "coordinates": [[lon, lat], [lon + 0.001, lat]]}}
+        monkeypatch.setattr(generator, "power_features", {"features": [line]})
+        for on, goals in ((True, 0), (False, 2)):
+            monkeypatch.setattr(generator, "power_lines", on)
+            monkeypatch.setattr(generator, "_site_plans", None)
+            assert len(generator._goal_zones()) == goals
+        monkeypatch.setattr(generator, "_site_plans", None)
+
     def test_no_generated_fence_through_a_goal(self, generator, monkeypatch):
         """A garden's or a works' fence drawn straight through both goals."""
         import services.land_use_sites as lus
