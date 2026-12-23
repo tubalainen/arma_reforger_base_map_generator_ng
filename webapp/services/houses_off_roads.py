@@ -45,6 +45,9 @@ from config import houses_off_roads as rules
 logger = logging.getLogger(__name__)
 
 FALLBACK_KEY = "road_fallback"
+# On a house this step has dealt with: "moved", "swapped" or "kept_on_path".
+# The two older rules that drop a house near a road (#726, L12) leave it be.
+SETTLED_KEY = "off_roads"
 # Overlaps below this are rounding.
 _EPS_AREA_M2 = 0.01
 # Added round what a house is moved clear of: the way to WGS84 and back.
@@ -213,7 +216,6 @@ class _Town:
         self._outlines: dict[int, object] = {}
         self._limits: dict[tuple[int, int], float] = {}
         self._room: dict[int, object] = {}
-        self._surfaces: dict[tuple[int, float], object] = {}
         self.bearings: Optional[dict] = None        # _road_bearing
 
     # -- roads --------------------------------------------------------------
@@ -244,17 +246,14 @@ class _Town:
             if car_only and not road.car:
                 continue
             reach = self.limit(i, k)
-            if reach <= 0.0:
+            if reach <= 0.0 or box.distance(road.line) >= reach:
                 continue
-            if box.intersection(self._surface(k, reach)).area > _EPS_AREA_M2:
+            x0, z0, x1, z1 = box.bounds
+            by = reach + 1.0
+            near = shapely.clip_by_rect(road.line, x0 - by, z0 - by, x1 + by, z1 + by)
+            if box.intersection(near.buffer(reach, cap_style="flat")).area > _EPS_AREA_M2:
                 out.append(k)
         return out
-
-    def _surface(self, k: int, reach: float):
-        """Road ``k``'s surface out to ``reach``, kept: many houses ask."""
-        if (k, reach) not in self._surfaces:
-            self._surfaces[k, reach] = self.roads[k].line.buffer(reach, cap_style="flat")
-        return self._surfaces[k, reach]
 
     def first_hits(self, boxes: np.ndarray, owners: np.ndarray) -> list[int]:
         """The ``owners`` whose ``boxes`` reach onto a road: all of them
@@ -333,10 +332,44 @@ class _Town:
                       cap: float) -> Optional[tuple[float, float]]:
         from config.buildings import BUILDING_OVERLAP_MAX_SHARE
 
-        around, blocked = {}, []
+        around = {i: self.neighbours(box, cap, members) for i, box in members.items()}
+        water = {i: self.solid_near(box, cap) for i, box in members.items()}
+        before = {i: self.wet(water[i], self.boxes[i]) for i in members}
+
+        def fits(x: float, z: float) -> bool:
+            return all(self.clear(i, shapely.affinity.translate(box, x, z), around[i],
+                                  water[i], before[i], car_only)
+                       and self._inside(i, box, x, z) for i, box in members.items())
+
+        def nearest(blocked: list):
+            """The free shifts, and the shortest of them."""
+            pieces = np.concatenate(blocked) if blocked else np.empty(0, dtype=object)
+            free = here.buffer(cap, quad_segs=16).difference(
+                shapely.union_all(pieces[shapely.dwithin(pieces, here, cap)]))
+            if free.is_empty:
+                return None, None
+            return free, shapely.get_coordinates(shapely.shortest_line(here, free))[1]
+
+        here = shapely.Point(0.0, 0.0)
+        # First against the roads the houses stand on alone: the shortest
+        # way off those is the shortest of all when nothing else is there.
+        blocked = []
         for i, box in members.items():
-            others = self.neighbours(box, cap, members)
-            around[i] = others
+            corners = shapely.get_coordinates(box)[:4]
+            x0, z0, x1, z1 = box.bounds
+            window = (x0 - cap, z0 - cap, x1 + cap, z1 + cap)
+            for k in self.on_roads(i, box, car_only):
+                blocked.append(_grown_by(_road_pieces(
+                    self.roads[k].line, self.limit(i, k) + _SLACK_M, window), corners))
+        free, first = nearest(blocked)
+        if free is None:
+            return None
+        if fits(*first):
+            return float(first[0]), float(first[1])
+
+        blocked = []
+        for i, box in members.items():
+            others = around[i]
             corners = shapely.get_coordinates(box)[:4]
             pieces = []
             x0, z0, x1, z1 = box.bounds
@@ -357,26 +390,12 @@ class _Town:
             for points in {p.shape[1] for p in pieces}:
                 blocked.append(_grown_by(
                     np.concatenate([p for p in pieces if p.shape[1] == points]), corners))
-        water = {i: self.solid_near(box, cap) for i, box in members.items()}
-        before = {i: self.wet(water[i], self.boxes[i]) for i in members}
-
-        def fits(x: float, z: float) -> bool:
-            return all(self.clear(i, shapely.affinity.translate(box, x, z), around[i],
-                                  water[i], before[i], car_only)
-                       and self._inside(i, box, x, z) for i, box in members.items())
-
-        here = shapely.Point(0.0, 0.0)
-        blocked = np.concatenate(blocked) if blocked else np.empty(0, dtype=object)
-        zone = shapely.union_all(blocked[shapely.dwithin(blocked, here, cap)])
-        if not zone.intersects(here) and fits(0.0, 0.0):
-            return 0.0, 0.0
-        free = here.buffer(cap, quad_segs=16).difference(zone)
-        if free.is_empty:
+        free, first = nearest(blocked)
+        if free is None:
             return None
-        first = shapely.get_coordinates(shapely.shortest_line(here, free))[1]
         if fits(*first):
             return float(first[0]), float(first[1])
-        # What the zone does not hold (water, a rail bed, a house of an odd
+        # What the shapes do not hold (water, a rail bed, a house of an odd
         # shape) stands there: the nearest of the free spots that will do.
         edge = shapely.get_coordinates(shapely.segmentize(free.boundary, 0.5))
         steps = np.arange(-cap, cap + 0.5, 1.0)
@@ -615,6 +634,7 @@ def clear_roads_of_houses(
                     left.append(body)
                     continue
                 for i in body:
+                    buildings[i][SETTLED_KEY] = done["how"]
                     at, was = before[i]
                     changes.append({**done, "osm_id": buildings[i].get("osm_id"),
                                     "prefab": was, "at": [round(at.x, 1), round(at.y, 1)]})
@@ -633,7 +653,7 @@ def clear_roads_of_houses(
                     "at": [round(float(v), 1) for v in town.centres[i]]})
     on_paths = [i for i in hits if i not in town.gone and town.on_roads(i, town.boxes[i])]
     for i in on_paths:
-        buildings[i]["kept_on_path"] = True         # building_roads (#726)
+        buildings[i][SETTLED_KEY] = "kept_on_path"
         changes.append({
             "how": "kept_on_path", "osm_id": buildings[i].get("osm_id"),
             "prefab": buildings[i]["enfusion_prefab"],
@@ -685,7 +705,7 @@ def clear_roads_of_houses_step(building_features: Optional[dict], roads, transfo
     if stats is None:
         return None
     summary = building_features.setdefault("stats", {})
-    summary["off_roads"] = stats
+    summary["off_roads"] = {k: v for k, v in stats.items() if k != "changes"}
     if stats["dropped"]:
         summary["total"] = len(buildings)
         summary["by_type"] = dict(Counter(b.get("building_type") for b in buildings))

@@ -6804,9 +6804,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             lon, lat = float(center_lonlat[0]), float(center_lonlat[1])
 
             # L12 — drop buildings that would sit on top of an asphalt road.
-            if exclusion_zone is not None and self._point_inside_geometry(
-                lon, lat, exclusion_zone
-            ):
+            # Not one whose whole box has been put clear of them (#843).
+            if (exclusion_zone is not None and not building.get("off_roads")
+                    and self._point_inside_geometry(lon, lat, exclusion_zone)):
                 skipped_road_overlap += 1
                 continue
 

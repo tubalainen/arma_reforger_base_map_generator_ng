@@ -95,8 +95,9 @@ def test_it_is_moved_straight_off_the_street_and_no_further(tr):
     assert 2.8 < np.hypot(*moved) < 3.4                 # its half depth of 9.9 m, and 2 m of street
     assert abs(moved[0]) < 0.4 < moved[1]
     assert (stats["moved"], stats["swapped"], stats["dropped"]) == (1, 0, 0)
+    assert set(houses[0]) - set(was) == {"off_roads"}
     # Only where it stands has changed.
-    assert {k for k in was if was[k] != houses[0][k]} == {"center"} and set(was) == set(houses[0])
+    assert {k for k in was if was[k] != houses[0][k]} == {"center"}
 
 
 def test_the_ground_and_the_yard_follow_it(tr):
@@ -204,7 +205,7 @@ def test_on_footways_it_is_kept_and_counted(tr):
     was = copy.deepcopy(houses)
     stats = clear_roads_of_houses(houses, _roads(*lanes), tr)
     assert (stats["kept_on_paths"], stats["dropped"]) == (1, 0)
-    assert houses == [{**was[0], "kept_on_path": True}]
+    assert houses == [{**was[0], "off_roads": "kept_on_path"}]
 
 
 def test_a_barn_kept_on_a_footway_is_not_dropped_by_the_older_rule(tr):
@@ -215,7 +216,7 @@ def test_a_barn_kept_on_a_footway_is_not_dropped_by_the_older_rule(tr):
         "Prefabs/Structures/Agriculture/CowShed/CowShed_E_01/CowShed_E_01_short.et"),
         prefab_category="Building_Barn")
     assert skip_buildings_on_roads([dict(barn)], lanes, tr)["dropped"] == 1
-    assert skip_buildings_on_roads([dict(barn, kept_on_path=True)], lanes, tr)["dropped"] == 0
+    assert skip_buildings_on_roads([dict(barn, off_roads="kept_on_path")], lanes, tr)["dropped"] == 0
 
 
 def test_a_row_of_houses_moves_as_one(tr):
@@ -318,6 +319,26 @@ def test_a_moved_houses_stand_in_keeps_off_its_neighbour_too(tr):
     assert clear_roads_of_houses(houses, gable_street, tr)["moved"] == 1
     a, b = (placed_box(h, tr) for h in houses)
     assert a.intersection(b).area <= 0.021 * min(a.area, b.area)
+
+
+def test_the_layers_own_road_test_leaves_a_settled_house_be():
+    """L12 drops a house by its centre, wider than the road is built."""
+    from services.enfusion_project_generator import EnfusionProjectGenerator
+    from tests.test_enfusion_buildings_layer import (
+        _asphalt_road, _building, _IdentityTransformer, _metadata_for_4km_terrain,
+    )
+
+    def written(**mark):
+        generator = EnfusionProjectGenerator(
+            map_name="T", metadata=_metadata_for_4km_terrain(),
+            road_data={"roads": [_asphalt_road(0, 0.5, 1.0, 1.5, 1.0)]},
+            transformer=_IdentityTransformer(), elevation_array=None,
+            building_data={"buildings": [dict(_building(0, lon=1.0, lat=1.0), **mark)]})
+        generator._reset_naming_state()
+        return "| house" in generator._generate_buildings_layer()
+
+    assert not written()
+    assert all(written(off_roads=how) for how in ("moved", "swapped", "kept_on_path"))
 
 
 def test_the_pipeline_runs_it_on_the_final_roads_and_before_the_ground():

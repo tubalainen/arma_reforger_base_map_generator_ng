@@ -146,8 +146,8 @@ def skip_buildings_on_roads(
 
     dropped: list[int] = []
     for i, building in enumerate(buildings):
-        if building.get("prefab_category") not in categories or building.get("kept_on_path"):
-            continue        # kept_on_path: services.houses_off_roads (#843)
+        if building.get("prefab_category") not in categories or building.get("off_roads"):
+            continue        # off_roads: settled by services.houses_off_roads (#843)
         box = placed_box(building, transformer)
         if box is None:
             continue
