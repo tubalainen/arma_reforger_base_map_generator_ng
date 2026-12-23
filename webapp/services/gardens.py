@@ -108,7 +108,7 @@ class Plot:
     front: Optional[int] = None  # index of the wall facing the road
     way_in: object = None        # open strip from that wall to the plot edge
     gate: object = None          # the gap in the edge towards the road
-    openings: object = None      # further gaps, before a garage or a row's doors (#766)
+    openings: object = None      # further gaps, before a garage or a row's doors (#766, #773)
 
     @property
     def walls(self) -> list[tuple[tuple[float, float], tuple[float, float]]]:
@@ -182,26 +182,79 @@ def _way_in(plot: Plot):
     return strip, point.buffer(GARDEN_GATE_WIDTH_M / 2.0)
 
 
+def _front_sign(prefab: str) -> float:
+    """The side a pack house's front is on, a long side: local +Z or -Z."""
+    from config.scandi_objects import FRONTS
+
+    return -1.0 if FRONTS[prefab][0] == 180.0 else 1.0
+
+
 def _openings(placed, reach: float):
     """The strips out from a pack house's front that no fence crosses
-    (``config.scandi_objects.FRONT_OPENINGS_M``), or None."""
+    (``config.scandi_objects.FRONT_OPENINGS_M``), or None. ``reach``: how far
+    from the wall the fences before it may stand."""
     import shapely
     from shapely.geometry import Polygon
 
     from config.buildings import local_to_world
-    from config.scandi_objects import FRONT_OPENINGS_M, FRONTS
+    from config.scandi_objects import FRONT_OPENINGS_M
 
     spans = FRONT_OPENINGS_M.get(placed.prefab or "")
     if not spans or placed.half_size is None:
         return None
-    # The front is a long side: local +Z (0) or -Z (180).
-    out = -1.0 if FRONTS[placed.prefab][0] == 180.0 else 1.0
-    far = out * (placed.half_size[1] + reach + 4.0)
+    far = _front_sign(placed.prefab) * (placed.half_size[1] + reach + 4.0)
     x0, z0 = placed.origin
     return shapely.union_all([
         Polygon([(x0 + e, z0 + n) for e, n in (
             local_to_world(x, z, placed.yaw_deg) for x, z in ((a, 0.0), (b, 0.0), (b, far), (a, far)))])
         for a, b in spans])
+
+
+def _ahead(placed, box) -> Optional[float]:
+    """How far ``box`` stands out before the front of ``placed``, when the
+    two stand side by side (some of ``box`` is level with the house's own
+    depth); else None: it is before the house, or behind it."""
+    from config.buildings import world_to_local
+
+    half = placed.half_size[1]
+    sign = _front_sign(placed.prefab)
+    out = [sign * world_to_local(x - placed.centre_x, z - placed.centre_z, placed.yaw_deg)[1]
+           for x, z in list(box.exterior.coords)[:4]]
+    if min(out) >= half or max(out) <= -half:
+        return None
+    return max(max(out) - half, 0.0)
+
+
+def _open_fronts(plots: Sequence[Plot], placed: Sequence, edge_tree) -> None:
+    """Set each plot's ``openings``: those before its own house, and those of
+    the houses beside it whose plots meet its own (#773). A plot reaches past
+    its gables, so its fence also runs before the house next door, where only
+    that house's openings know of the doors. Before two rows of homes side by
+    side the gap between them is open too. A house across the back fence is
+    not beside this one: that fence stays closed. Does nothing on a map with no house that has openings."""
+    import shapely
+
+    from config.scandi_objects import FRONT_OPENINGS_M, OPEN_ROW_MAX_TURN_DEG, OPEN_ROW_PREFABS
+
+    found: dict[int, list] = {}
+    for m, house in enumerate(placed):
+        if house.prefab not in FRONT_OPENINGS_M or house.half_size is None:
+            continue
+        found.setdefault(m, []).append(_openings(house, plots[m].reach))
+        for n in edge_tree.query(plots[m].whole_edge, predicate="intersects").tolist():
+            other = placed[n]
+            ahead = _ahead(house, plots[n].box) if n != m else None
+            if ahead is None:
+                continue
+            turn = abs((house.yaw_deg - other.yaw_deg + 180.0) % 360.0 - 180.0)
+            alike = turn <= OPEN_ROW_MAX_TURN_DEG
+            reach = max(plots[m].reach, plots[n].reach)
+            strip = _openings(house, reach + (ahead if alike else 0.0))
+            if alike and house.prefab in OPEN_ROW_PREFABS and other.prefab in OPEN_ROW_PREFABS:
+                strip = shapely.union_all([strip, _openings(other, reach)]).convex_hull
+            found.setdefault(n, []).append(strip)
+    for n, strips in found.items():
+        plots[n].openings = shapely.union_all(strips)
 
 
 def garden_plots(buildings: Sequence[dict], transformer, roads: Sequence = ()) -> list[Plot]:
@@ -217,7 +270,7 @@ def garden_plots(buildings: Sequence[dict], transformer, roads: Sequence = ()) -
     from services.building_pads import place_building
     from services.building_yards import building_box_ring, lawn_reach_m
 
-    plots: list[Plot] = []
+    houses: list = []                    # (plot, the house as placed)
     for building in buildings or []:
         if not has_garden(building):
             continue
@@ -227,9 +280,9 @@ def garden_plots(buildings: Sequence[dict], transformer, roads: Sequence = ()) -
         box = Polygon(building_box_ring(placed, building["enfusion_prefab"]))
         if not box.is_valid or box.area <= 0:
             continue
-        reach = float(lawn_reach_m(building))
-        plots.append(Plot(plot_key(building), box, reach, openings=_openings(placed, reach)))
-    plots.sort(key=lambda p: p.key)
+        houses.append((Plot(plot_key(building), box, float(lawn_reach_m(building))), placed))
+    houses.sort(key=lambda h: h[0].key)
+    plots = [plot for plot, _ in houses]
 
     lines = [line for line, _ in roads if line is not None and not line.is_empty]
     tree = shapely.STRtree(lines) if lines else None
@@ -260,6 +313,7 @@ def garden_plots(buildings: Sequence[dict], transformer, roads: Sequence = ()) -
         plot.lawn = _less_earlier(lawn, n, lawns, lawn_tree)
         plot.edge = _less_earlier(edge, n, edges, edge_tree)
         plot.way_in, plot.gate = _way_in(plot)
+    _open_fronts(plots, [house for _, house in houses], edge_tree)
     return plots
 
 

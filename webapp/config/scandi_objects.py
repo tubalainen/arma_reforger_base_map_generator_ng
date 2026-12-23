@@ -158,19 +158,30 @@ FRONTS: dict[str, tuple[float, bool | None]] = {
     FUEL_SHOP: (180.0, None),
 }
 
+# What the garden fence leaves open before the front, besides its gate (#466),
+# as (from, to) along local X from the origin (+X is to the right for someone
+# facing the front): every door of the terrace, and the villas' garage and
+# front doors. The villas' door frames were measured in all three variants
+# (#773): the garage 4.43 to 8.51, the front door -4.8 to -3.2. The openings
+# reach 0.4 m or more past them, as a fence's last piece may stand 0.3 m past
+# its line (BARRIER_END_TOLERANCE_M); the front door's runs in to the gate, which
+# is 4 m wide at the middle of the wall.
+_VILLA_OPENINGS = ((-5.2, -2.0), (4.0, 9.0))
+FRONT_OPENINGS_M: dict[str, tuple[tuple[float, float], ...]] = {
+    TERRACE: ((-14.7, 14.7),),
+    VILLA_BRICK: _VILLA_OPENINGS,
+    VILLA_BROWN: _VILLA_OPENINGS,
+    VILLA_YELLOW: _VILLA_OPENINGS,
+}
+# The prefabs that are a whole row of homes: where two of them stand side by
+# side, turned the same way to within this, the fence is open before both and
+# before the gap between them.
+OPEN_ROW_PREFABS: frozenset[str] = frozenset({TERRACE})
+OPEN_ROW_MAX_TURN_DEG = 30.0
+
 # Whose front turns to something else than the road, when it is within reach
 # (services.building_fronts): a boathouse's to the water, and a station's away
 # from the track, which runs behind it.
-# What the garden fence leaves open before the front, besides its gate (#466),
-# as (from, to) along local X from the origin: every door of the terrace, and
-# the villas' garage doors (read off the pictures of the Workbench check).
-FRONT_OPENINGS_M: dict[str, tuple[tuple[float, float], ...]] = {
-    TERRACE: ((-14.7, 14.7),),
-    VILLA_BRICK: ((4.0, 11.0),),
-    VILLA_BROWN: ((4.0, 11.0),),
-    VILLA_YELLOW: ((4.0, 11.0),),
-}
-
 FRONT_TO_WATER: frozenset[str] = frozenset({
     BOATHOUSE_RED, BOATHOUSE_YELLOW, BOATHOUSE_GREY, BOATHOUSE_WHITE})
 FRONT_FROM_TRACK: frozenset[str] = frozenset({STATION, STATION_RED})
