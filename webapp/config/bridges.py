@@ -229,6 +229,12 @@ BRIDGE_RAMP_GRADE = 0.06
 # done comes down (or up) to it over the length it has, at most this steep;
 # what is still left is a step there (#818). The road is never moved for it.
 BRIDGE_PATH_MAX_GRADE = 0.35
+# The same for a road for vehicles between a bridge and a more important road
+# or a roundabout (#832).
+BRIDGE_ROAD_MAX_GRADE = 0.12
+# What counts as a step where two roads meet (#832). The more important road
+# is not moved for what is left (#447).
+BRIDGE_ROAD_STEP_OK_M = 0.3
 
 # A way that lies at least this share of its length on a deck already laid
 # (within the deck's half width plus the margin) shares that deck.
