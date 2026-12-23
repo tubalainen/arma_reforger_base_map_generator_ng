@@ -236,8 +236,8 @@ def _stand_in_on(house, roads, tr, ground):
                for p in parts for r in built_roads(roads, tr))
 
 
-# The pack house's gable 1.5 m from the street's edge.
-YS = STREET_Y + 2.5 + 1.5 + BUILDING_PREFAB_FOOTPRINT_M[SFP_HOUSE][1] / 2
+# The pack house's gable 0.4 m onto the street, which is let be.
+YS = STREET_Y + 2.5 - 0.4 + BUILDING_PREFAB_FOOTPRINT_M[SFP_HOUSE][1] / 2
 
 
 def steep(x, z):
@@ -275,10 +275,10 @@ def _lanes_at_the_sides():
 
 
 def _slopes_both_ways(factor):
-    return lambda x, z: 20.0 + factor * (np.asarray(z) - STREET_Y) - factor * np.abs(np.asarray(x) - 278.0)
+    return lambda x, z: 20.0 + factor * (np.asarray(z) - STREET_Y) - 2 * factor * np.abs(np.asarray(x) - 278.0)
 
 
-@pytest.mark.parametrize("factor, moved", [(0.35, 1), (0.10, 0)])
+@pytest.mark.parametrize("factor, moved", [(0.35, 1), (0.05, 0)])
 def test_the_house_is_moved_only_on_a_steep_plot(tr, factor, moved):
     ground = _slopes_both_ways(factor)
     houses, roads = [_pack_house(YS)], _roads(_street(), *_lanes_at_the_sides())
