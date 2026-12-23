@@ -355,7 +355,7 @@ GOAL_INSET_M = 1.2
 # With something in the way it moves in by steps, at most this far; a pitch
 # where either goal still does not fit gets none.
 GOAL_SHIFT_STEP_M = 0.5
-GOAL_MAX_SHIFT_M = 4.0
+GOAL_MAX_SHIFT_M = 6.0
 # The goal's zone: its box and the ground in front of it, this far from its
 # origin (the depth of a goal area). It keeps this far off a road's edge (a
 # lamp and a sign stand 1 m off it, as for the playgrounds), a building's box

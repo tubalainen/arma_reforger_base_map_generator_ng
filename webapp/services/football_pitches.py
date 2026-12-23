@@ -133,7 +133,8 @@ def plan_football_pitch(key: str, area, roads=(), boxes=(), blocked=None, existi
     outline, its whole box on the pitch. Where a road, a building, a mapped
     fence or hedge (``existing``) or power pole (``poles``, Points),
     ``blocked`` ground, another pitch (``others``) or uneven ground
-    (``level(object)`` is false) is in its zone (``goal_zone``), it moves in by steps, at most ``GOAL_MAX_SHIFT_M``."""
+    (``level(object)`` is false) is in its zone (``goal_zone``), it moves in
+    by steps, at most ``GOAL_MAX_SHIFT_M``."""
     from shapely.geometry import LineString
     from shapely.prepared import prep
 
