@@ -142,8 +142,9 @@ async def gap_is_sea(bbox_wgs84: BBox, bbox: BBox, crs: str, inside: BBox) -> bo
     The national models end at sea on some sides and at a neighbour's land on
     others, and write 0 m for both, so only another model can tell. Continuing
     a 0 m edge over a neighbour's hills would be a worse map than the 30 m
-    model gives. No answer reads as sea: the model has no tiles over open
-    ocean, and it is also the source the caller would fall back to.
+    model gives. No answer reads as sea: it means Copernicus could not be
+    reached (or has no tile, over open ocean), and Copernicus is also the
+    source the caller would fall back to.
     """
     from services.global_dem.cop30_aws import fetch_elevation_cop30_aws
 
@@ -151,7 +152,7 @@ async def gap_is_sea(bbox_wgs84: BBox, bbox: BBox, crs: str, inside: BBox) -> bo
     dem = await fetch_elevation_cop30_aws(
         {"west": west, "south": south, "east": east, "north": north})
     if not dem:
-        logger.warning("No Copernicus data past the national model's edge; taking it as open sea")
+        logger.warning("No Copernicus data to check the national model's edge with; taking it as open sea")
         return True
     share = await asyncio.to_thread(gap_land_share, dem, bbox, crs, inside)
     logger.info(f"Land share past the national model's edge: {share:.1%}")
