@@ -35,6 +35,8 @@ logger = logging.getLogger(__name__)
 
 _STEP_M = 0.25      # along a part, outwards
 _GRID_M = 0.5       # between the places tried
+_NEAR_M = 2.5       # tried before the places further off
+_REACH_M = 7.0      # further out than any part
 _COUNTS = ("ramps_on_roads", "ramps_turned", "ramps_moved", "ramps_swapped", "ramps_kept")
 
 
@@ -94,20 +96,29 @@ def showing_parts(prefab, rotation_deg, centres, ground) -> np.ndarray:
     mid = BUILDING_PREFAB_CENTRE_M.get(prefab, (0.0, 0.0))
     depth = BUILDING_PREFAB_FOOTPRINT_M[prefab][1]
     origins = centres - np.asarray(local_to_world(*mid, yaw))
-    stands = ground(origins[:, 0], origins[:, 1]) + building_floor_lift_m(prefab) - building_sink_m(prefab)
+    lift = building_floor_lift_m(prefab) - building_sink_m(prefab)
 
-    out = np.full((len(centres), len(parts)), None, dtype=object)
-    for k, part in enumerate(parts):
-        wall = mid[1] + part.out * depth / 2.0
+    # Every point in one go: the heights are read from a file.
+    walls = [mid[1] + part.out * depth / 2.0 for part in parts]
+    tops, fars, xs, zs = [], [], [origins[:, :1]], [origins[:, 1:]]
+    for part, wall in zip(parts, walls):
         inside = abs(wall - part.z)             # the part starts inside the box
         far = np.arange(_STEP_M / 2, part.top[-1][0] - inside, _STEP_M)
-        top = part.y + np.interp(far + inside, *zip(*part.top))
         across = np.array([-0.8, 0.0, 0.8]) * part.half_width + part.x
         east, north = _to_world(across[:, None], wall + part.out * far[None, :], yaw)
-        x = origins[:, :1, None] + east[None]
-        z = origins[:, 1:, None] + north[None]
+        fars.append(far)
+        tops.append(part.y + np.interp(far + inside, *zip(*part.top)))
+        xs.append(origins[:, :1] + east.ravel())
+        zs.append(origins[:, 1:] + north.ravel())
+    heights = ground(np.concatenate(xs, axis=1), np.concatenate(zs, axis=1))
+    floors, at = heights[:, 0] + lift, 1
+
+    out = np.full((len(centres), len(parts)), None, dtype=object)
+    for k, (part, wall, far, top) in enumerate(zip(parts, walls, fars, tops)):
+        under = heights[:, at:at + 3 * len(far)].reshape(-1, 3, len(far))
+        at += 3 * len(far)
         with np.errstate(invalid="ignore"):
-            shows = (stands[:, None, None] + top - ground(x, z) > rules.PART_SHOWS_M).any(axis=1)
+            shows = (floors[:, None, None] + top - under > rules.PART_SHOWS_M).any(axis=1)
         some = np.flatnonzero(shows.any(axis=1))
         if not len(some):
             continue
@@ -134,8 +145,8 @@ def _on_roads(town, shapes: np.ndarray, car_only: bool) -> np.ndarray:
     if not len(rows):
         return hit
     flat = shapes[rows, cols]
-    near = shapely.union_all(flat)
-    for k in town.near_roads(near):
+    around = shapely.box(*shapely.total_bounds(flat))
+    for k in town.near_roads(around):
         road = town.roads[int(k)]
         if road.car or not car_only:
             hit[rows[shapely.dwithin(flat, road.line, road.reach - 1e-6)]] = True
@@ -166,23 +177,25 @@ def _turn_or_move(town, i: int, ground, car_only: bool, now: np.ndarray):
         return sum(s.intersection(o).area for s in shapes if s is not None for o in around)
 
     before = into_others(now)
-    tries = []
-    for turned in (True, False):
-        angle = round((yaw + 180.0) % 360.0, 2) if turned else building.get("rotation_deg")
-        shapes = showing_parts(prefab, angle, town.centres[i] + spots, ground)
-        for n in np.flatnonzero(~_on_roads(town, shapes, car_only)):
-            shift = float(np.hypot(*spots[n]))
-            tries.append((shift, turned, int(n), angle, shapes[n]))
-    for shift, turned, n, angle, shapes in sorted(tries, key=lambda t: t[:3]):
-        box = town.box_of(prefab, angle, town.centres[i])
-        move = float(spots[n][0]), float(spots[n][1])
-        there = shapely.affinity.translate(box, *move)
-        if (town.clear(i, there, around, water, wet, car_only) and town._inside(i, box, *move)
-                and into_others(shapes) <= before + 0.5):
-            if turned:
-                building["rotation_deg"] = angle
-            town.stand(i, box, move)
-            return {"how": "ramp_moved" if shift else "ramp_turned", "shift_m": shift, "turned": turned}
+    far = np.hypot(spots[:, 0], spots[:, 1])
+    # The places close by first: most are found there.
+    for ring in (spots[far <= _NEAR_M], spots[far > _NEAR_M]):
+        tries = []
+        for turned in (True, False) if len(ring) else ():
+            angle = round((yaw + 180.0) % 360.0, 2) if turned else building.get("rotation_deg")
+            shapes = showing_parts(prefab, angle, town.centres[i] + ring, ground)
+            for n in np.flatnonzero(~_on_roads(town, shapes, car_only)):
+                tries.append((float(np.hypot(*ring[n])), turned, int(n), angle, shapes[n]))
+        for shift, turned, n, angle, shapes in sorted(tries, key=lambda t: t[:3]):
+            box = town.box_of(prefab, angle, town.centres[i])
+            move = float(ring[n][0]), float(ring[n][1])
+            there = shapely.affinity.translate(box, *move)
+            if (town.clear(i, there, around, water, wet, car_only) and town._inside(i, box, *move)
+                    and into_others(shapes) <= before + 0.5):
+                if turned:
+                    building["rotation_deg"] = angle
+                town.stand(i, box, move)
+                return {"how": "ramp_moved" if shift else "ramp_turned", "shift_m": shift, "turned": turned}
     return None
 
 
@@ -209,6 +222,8 @@ def clear_roads_of_ramps(town, ground) -> tuple[dict, list[dict]]:
         building = town.buildings[i]
         prefab = building.get("enfusion_prefab")
         if i in town.gone or prefab not in rules.ENTRY_PARTS:
+            continue
+        if not len(town.near_roads(town.boxes[i], _REACH_M)):
             continue
         try:
             now = showing_parts(prefab, building.get("rotation_deg"), town.centres[i], ground)
