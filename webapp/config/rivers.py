@@ -287,3 +287,14 @@ STREAM_BESIDE_ROAD_CROSSING_M = 30.0
 # ... and not nearer to a building than this (a building in the water is
 # dropped, #622).
 STREAM_BESIDE_ROAD_BUILDING_M = 4.0
+
+# --- #831: a path drawn along a stream gives way to it (owner's round 5: the
+# brook keeps its line). The path's edge comes this far from the stream's line,
+PATH_BESIDE_STREAM_CLEAR_M = 3.0
+# never further than this from where the map has it, ...
+PATH_BESIDE_STREAM_MAX_M = 3.5
+# ... not within this distance of a place where water crosses a way (nearer, the
+# ground at the fords changes), ...
+PATH_BESIDE_STREAM_CROSSING_M = 12.0
+# ... and its edge not nearer than this to a house, a road's edge or a fence.
+PATH_BESIDE_STREAM_KEEP_OFF_M = 0.5

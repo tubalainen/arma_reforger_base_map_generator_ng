@@ -2920,6 +2920,9 @@ def build_metadata(
             # #826: the streams moved off a road beside them. Absent without one.
             **({"streams_beside_roads": heightmap_result["streams_beside_roads"]}
                if heightmap_result.get("streams_beside_roads") else {}),
+            # #831: the paths moved onto the bank of a stream beside them.
+            **({"paths_beside_streams": heightmap_result["paths_beside_streams"]}
+               if heightmap_result.get("paths_beside_streams") else {}),
             # #317: how much ground the road bed moved. None without a bed.
             "road_bed": heightmap_result.get("road_bed"),
             # #324: False when the user switched road levelling off, which
@@ -3633,6 +3636,15 @@ async def _run_pipeline(job: MapGenerationJob):
             transformer, job, railways=osm_data.get("railways"), buildings=building_features,
         )
         road_osm_data["water"] = osm_data["water"]
+        # #831: ... and a path drawn along a stream gives way to the stream,
+        # before the road bed, the masks and the splines read its line.
+        from services.paths_beside_streams import paths_beside_streams_step
+
+        road_osm_data["roads"], paths_beside_streams = await asyncio.to_thread(
+            paths_beside_streams_step, road_osm_data.get("roads"), osm_data.get("water"),
+            transformer, job, railways=osm_data.get("railways"), buildings=building_features,
+            barriers=osm_data.get("barriers"),
+        )
 
         from services.heightmap_generator import ElevationTruncatedError
 
@@ -3759,6 +3771,7 @@ async def _run_pipeline(job: MapGenerationJob):
         # #569: where the streams, rivers and canals hold water. Planned once,
         # for the surface masks (their wet bed) and the water layer.
         heightmap_result["streams_beside_roads"] = streams_beside_roads
+        heightmap_result["paths_beside_streams"] = paths_beside_streams
         river_stretches, river_plan_stats = await asyncio.to_thread(
             step_plan_river_water, heightmap_result, transformer, job,
         )

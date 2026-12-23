@@ -136,6 +136,21 @@ def _room(points, tree, need, geoms) -> np.ndarray:
     return out
 
 
+def _nearer(points, was, tree, need, geoms) -> np.ndarray:
+    """Which points are too near an obstacle, and nearer to it than ``was``:
+    asked of each obstacle by itself, or the one a line lies at already hides
+    the next."""
+    out = np.zeros(len(points), dtype=bool)
+    if tree is None or not len(points):
+        return out
+    at = shapely.points(points)
+    who, what = tree.query(at, predicate="dwithin", distance=float(need.max()))
+    after = shapely.distance(at[who], geoms[what]) - need[what]
+    before = shapely.distance(shapely.points(was)[who], geoms[what]) - need[what]
+    out[who[after < np.minimum(before, 0.0) - 0.1]] = True
+    return out
+
+
 def _tree(geoms, need):
     if not len(geoms):
         return None, np.zeros(0), np.zeros(0, dtype=object)
@@ -166,9 +181,19 @@ def _crossed_at(line, lines_tree, lines) -> list[float]:
     return out
 
 
-def _moves(pts, room_of, need_move, pinned) -> tuple[np.ndarray, int]:
+def _moves(pts, fits, worse, need_move, pinned, max_m=STREAM_BESIDE_ROAD_MAX_M,
+           whole_only=False) -> tuple[np.ndarray, int]:
     """How far each station goes along its normal, and how many metres of the
-    line had no room. One side per run, the one that costs least."""
+    line had no room. One side per run, the one that costs least, at most
+    ``max_m``.
+
+    ``fits(points, at)`` and ``worse(points, at)`` say of stations ``at``, put
+    at ``points``, whether they are clear there, and whether they are nearer to
+    something than they may be. A station nothing fits goes as far as its
+    neighbours, and a run that would make anything worse stays as it is. With
+    ``whole_only`` such stations alone keep their place, the rest easing off
+    to them, and every one that ends up not clear counts as no room.
+    """
     n = len(pts)
     step = _STEP_M
     t = np.gradient(pts, axis=0)
@@ -186,12 +211,12 @@ def _moves(pts, room_of, need_move, pinned) -> tuple[np.ndarray, int]:
             np.abs(np.arange(n) - where[np.minimum(near, len(where) - 1)]),
             np.abs(np.arange(n) - where[np.maximum(near - 1, 0)]),
         ) * step
-    cap = np.minimum(from_pin * STREAM_BESIDE_ROAD_EASE, STREAM_BESIDE_ROAD_MAX_M)
+    cap = np.minimum(from_pin * STREAM_BESIDE_ROAD_EASE, max_m)
     total = np.zeros(n)
     no_room = 0
-    tries = np.arange(0.0, STREAM_BESIDE_ROAD_MAX_M + 1e-9, _TRY_M)
+    tries = np.arange(0.0, max_m + 1e-9, _TRY_M)
     # Stretches closer than the ease between them are one, on one side.
-    join = int(2 * STREAM_BESIDE_ROAD_MAX_M / STREAM_BESIDE_ROAD_EASE / step)
+    join = int(2 * max_m / STREAM_BESIDE_ROAD_EASE / step)
     runs: list[list[int]] = []
     for a, b in _runs(need_move & ~pinned):
         if runs and a - runs[-1][1] < join and not pinned[runs[-1][1]:a].any():
@@ -206,14 +231,17 @@ def _moves(pts, room_of, need_move, pinned) -> tuple[np.ndarray, int]:
                 left = np.flatnonzero(np.isnan(want))
                 if not len(left):
                     break
-                ok = room_of(pts[a:b][left] + sign * d * normal[a:b][left]) >= -1e-6
+                ok = fits(pts[a:b][left] + sign * d * normal[a:b][left], a + left)
                 want[left[ok]] = d
             lost = int(np.isnan(want).sum())
             # Where nothing is far enough, as far as its neighbours go.
             known = np.flatnonzero(~np.isnan(want))
             if not len(known):
                 continue
-            want = np.interp(np.arange(b - a), known, want[known])
+            if whole_only:
+                want = np.nan_to_num(want, nan=0.0)
+            else:
+                want = np.interp(np.arange(b - a), known, want[known])
             cost = (lost, float(want.sum()))
             if best is None or cost < best[0]:
                 best = (cost, sign, want)
@@ -224,7 +252,7 @@ def _moves(pts, room_of, need_move, pinned) -> tuple[np.ndarray, int]:
         full = np.zeros(n)
         full[a:b] = want
         # Eased out past the run, never less than asked for inside it.
-        reach = int(STREAM_BESIDE_ROAD_MAX_M / STREAM_BESIDE_ROAD_EASE / step) + k
+        reach = int(max_m / STREAM_BESIDE_ROAD_EASE / step) + k
         lo, hi = max(0, a - reach), min(n, b + reach)
         eased = full[lo:hi].copy()
         for i in range(1, hi - lo):
@@ -236,10 +264,20 @@ def _moves(pts, room_of, need_move, pinned) -> tuple[np.ndarray, int]:
         eased = np.minimum(eased, cap[lo:hi])
         # Not from one bad place to another: no nearer to anything than the
         # line is now, where that is too near.
-        before = room_of(pts[lo:hi])
-        after = room_of(pts[lo:hi] + sign * eased[:, None] * normal[lo:hi])
-        if (after < np.minimum(before, 0.0) - 0.1).any():
-            no_room += b - a
+        bad = worse(pts[lo:hi] + sign * eased[:, None] * normal[lo:hi], np.arange(lo, hi))
+        if whole_only:
+            here = np.arange(hi - lo)
+            for _ in range(8):
+                if not bad.any():
+                    break
+                stay = np.flatnonzero(bad)
+                off = np.abs(here[:, None] - stay[None, :]).min(axis=1) * step
+                eased = np.minimum(eased, off * STREAM_BESIDE_ROAD_EASE)
+                bad = worse(pts[lo:hi] + sign * eased[:, None] * normal[lo:hi], here + lo)
+            clear = fits(pts[lo:hi] + sign * eased[:, None] * normal[lo:hi], here + lo)
+            no_room += int((need_move[lo:hi] & ~pinned[lo:hi] & ~clear)[a - lo:b - lo].sum())
+        if bad.any():
+            no_room += 0 if whole_only else b - a
             continue
         total[lo:hi] = np.where(np.abs(eased) > np.abs(total[lo:hi]), sign * eased, total[lo:hi])
     return total[:, None] * normal, no_room
@@ -371,7 +409,12 @@ def move_streams_off_roads(
                 _room(points, other_tree, other_need, other_arr),
             )
 
-        move, no_room = _moves(pts, room_of, need_move, pinned)
+        def worse(points, at):
+            return (_nearer(points, pts[at], drive_tree, drive_need, drive_arr)
+                    | _nearer(points, pts[at], other_tree, other_need, other_arr))
+
+        move, no_room = _moves(
+            pts, lambda points, at: room_of(points) >= -1e-6, worse, need_move, pinned)
         stats["no_room_m"] += int(round(no_room * _STEP_M))
         far = np.hypot(move[:, 0], move[:, 1])
         if far.max() < _LEAST_M:
@@ -379,38 +422,47 @@ def move_streams_off_roads(
         stats["streams_moved"] += 1
         stats["moved_m"] += int((far > _LEAST_M).sum() * _STEP_M)
         stats["max_move_m"] = round(max(stats["max_move_m"], float(far.max())), 2)
-        # Written back way by way. A vertex that did not move keeps its own
-        # coordinates; one that did is replaced with the moved stations.
-        # The still station beside each moved one is written too, or the line
-        # between two moved stretches is drawn askew where it was to lie still.
-        gone = far > 1e-6
-        gone[1:] |= far[:-1] > 1e-6
-        gone[:-1] |= far[1:] > 1e-6
-        offset = 0.0
-        for (k, back), piece in zip(chain, pieces):
-            length = float(np.hypot(*np.diff(piece, axis=0).T).sum())
-            own = np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(piece, axis=0).T)))) + offset
-            here = (s > offset) & (s < offset + length) & gone
-            stations = np.unique(np.concatenate([own, s[here]]))
-            line_pts = np.column_stack([
-                np.interp(stations, along, joined[:, i]) + np.interp(stations, s, move[:, i])
-                for i in (0, 1)
-            ])
-            shift = np.interp(own, s, far)
-            keep = np.isin(stations, own[shift <= 1e-6]) | np.isin(stations, own[[0, -1]])
-            keep |= np.isin(stations, s[here & (far <= 1e-6)]) | np.isin(stations, _simplified(line_pts, stations))
-            for vertex, there, d in zip(piece, own, shift):
-                if d > 1e-6:
-                    moved_nodes[_key(vertex)] = np.array([
-                        np.interp(there, s, move[:, i]) for i in (0, 1)])
-            out = line_pts[keep]
-            new[local[k][:2]] = out[::-1] if back else out
-            offset += length
+        moved_nodes.update(_write_chain(chain, pieces, local, joined, along, s, move, new))
 
     if not new:
         return water, (stats if stats["no_room_m"] else None)
     _follow(parts, new, moved_nodes)
     return _written(water, new, transformer), stats
+
+
+def _write_chain(chain, pieces, local, joined, along, s, move, new) -> dict:
+    """Puts the moved lines of ``chain`` in ``new``, way by way. Returns the
+    ways' own vertices that moved, and by how much.
+
+    A vertex that did not move keeps its own coordinates; one that did is
+    replaced with the moved stations. The still station beside each moved one
+    is written too, or the line between two moved stretches is drawn askew
+    where it was to lie still."""
+    far = np.hypot(move[:, 0], move[:, 1])
+    gone = far > 1e-6
+    gone[1:] |= far[:-1] > 1e-6
+    gone[:-1] |= far[1:] > 1e-6
+    nodes: dict[tuple[int, int], np.ndarray] = {}
+    offset = 0.0
+    for (k, back), piece in zip(chain, pieces):
+        length = float(np.hypot(*np.diff(piece, axis=0).T).sum())
+        own = np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(piece, axis=0).T)))) + offset
+        here = (s > offset) & (s < offset + length) & gone
+        stations = np.unique(np.concatenate([own, s[here]]))
+        line_pts = np.column_stack([
+            np.interp(stations, along, joined[:, i]) + np.interp(stations, s, move[:, i])
+            for i in (0, 1)
+        ])
+        shift = np.interp(own, s, far)
+        keep = np.isin(stations, own[shift <= 1e-6]) | np.isin(stations, own[[0, -1]])
+        keep |= np.isin(stations, s[here & (far <= 1e-6)]) | np.isin(stations, _simplified(line_pts, stations))
+        for vertex, there, d in zip(piece, own, shift):
+            if d > 1e-6:
+                nodes[_key(vertex)] = np.array([np.interp(there, s, move[:, i]) for i in (0, 1)])
+        out = line_pts[keep]
+        new[local[k][:2]] = out[::-1] if back else out
+        offset += length
+    return nodes
 
 
 def _simplified(pts: np.ndarray, stations: np.ndarray) -> np.ndarray:
