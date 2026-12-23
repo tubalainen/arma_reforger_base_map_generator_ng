@@ -3953,11 +3953,12 @@ def generate_heightmap(
         elevation, prepared = prepare_ground_step(
             elevation, level_objects, buildings, transformer, metadata,
             target_resolution_m, road_features, road_features_wgs84, water_mask_union,
-            street_bed, job,
+            street_bed, job, rail_features=rail_features,
         )
 
     # 5b'. #565: level the ground under sports pitches and tracks. After the
-    # buildings, whose ground (and streets, water, rail beds) it never moves.
+    # buildings, whose ground (and streets, water, rail beds) it never moves,
+    # nor what was prepared just above (#795).
     site_pad_stats: dict | None = None
     if land_use_features and land_use_features.get("features"):
         from services.site_pads import level_site_pads_step
@@ -3965,6 +3966,7 @@ def generate_heightmap(
         elevation, site_pad_stats = level_site_pads_step(
             elevation, land_use_features, buildings, transformer, metadata,
             target_resolution_m, road_features, water_mask_union, street_bed, job,
+            prepared=prepared,
         )
 
     # #646: what the road bed, the pads and the fords left of the banks.
