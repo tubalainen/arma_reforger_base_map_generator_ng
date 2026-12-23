@@ -130,10 +130,10 @@ def _fetch(country, job=None):
 
 class Job:
     def __init__(self):
-        self.degradations = []
+        self.degradations, self.log = [], []
 
-    def add_log(self, *_):
-        pass
+    def add_log(self, text, *_):
+        self.log.append(text)
 
 
 def _largest_step(z):
@@ -200,6 +200,24 @@ def test_a_map_wholly_abroad_goes_to_the_global_model(world, country, nil):
 def test_without_copernicus_the_caller_falls_back(world, country, nil):
     world.update(nil=nil, copernicus=False)
     assert _fetch(country) is None
+
+
+@pytest.mark.parametrize("country, nil", [("DK", 0.0), ("FI", -9999.0), ("SE", None)])
+def test_the_job_log_says_how_much_is_not_national(world, country, nil):
+    world["nil"] = nil
+    job = Job()
+    assert _fetch(country, job) is not None
+    assert any("lies outside the national elevation model" in t for t in job.log)
+
+
+def test_finland_without_an_answer_has_no_holes_to_close(world):
+    """-9999 beside ground without a single 0 m cell. Called directly: the
+    fetcher turns any exception into the None expected here."""
+    world["copernicus"] = False
+    z = np.full((60, 60), 80.0)
+    z[30:] = -9999.0
+    assert asyncio.run(eb.fill_past_the_border(
+        _tiff(z, BOX), "FI", BOX, CRS, -9999.0, [])) is None
 
 
 # --- which zeros are land -------------------------------------------------

@@ -134,6 +134,12 @@ def zeros_abroad(
     return chosen
 
 
+def _inland(nil_value: Optional[float], foreign: list) -> bool:
+    """Zeros far from any border: only holes can be missing land. Not so for
+    Finland's -9999, which needs no border to be told from the sea."""
+    return nil_value == 0.0 and not foreign
+
+
 def holes_inland(z: np.ndarray) -> tuple[np.ndarray, int]:
     """``(labels, count)`` of the 0 m areas with ground more than
     ``HOLE_DEPTH_M`` above them all round, on average. The sea is not one: its
@@ -143,7 +149,7 @@ def holes_inland(z: np.ndarray) -> tuple[np.ndarray, int]:
 
     zero = z == 0.0
     if not zero.any():
-        return np.zeros((0, 0), dtype=np.int32), 0
+        return np.zeros(z.shape, dtype=np.int32), 0
     labels, n = label(zero, np.ones((3, 3)))
     del zero
     h, w = z.shape
@@ -155,8 +161,6 @@ def holes_inland(z: np.ndarray) -> tuple[np.ndarray, int]:
         total += np.bincount(at[rim], np.abs(beside[rim]), n + 1)
         count += np.bincount(at[rim], minlength=n + 1)
     deep = total > HOLE_DEPTH_M * count
-    if not deep.any():
-        return labels, 0
     number = np.where(deep, np.cumsum(deep), 0).astype(np.int32)
     return number[labels], int(deep.sum())
 
@@ -263,7 +267,7 @@ def fill_from_copernicus(
     z, transform, crs = _read(data)
     copernicus = _on_grid(dem, z.shape, transform, crs)
     missing = np.isnan(z)
-    if nil_value == 0.0 and not foreign:
+    if _inland(nil_value, foreign):
         labels, n = holes_inland(z)
         if n:
             land = mean(np.abs(copernicus) > COPERNICUS_LAND_M, labels, np.arange(1, n + 1)) > 0.5
@@ -298,7 +302,7 @@ def lacks(data: bytes, nil_value: Optional[float], foreign: list) -> tuple[float
     """``(share of cells without data, whether there are nil_value cells that
     may be land)``."""
     z, _, _ = _read(data)
-    if nil_value == 0.0 and not foreign:
+    if _inland(nil_value, foreign):
         nil = holes_inland(z)[1] > 0
     else:
         nil = nil_value is not None and bool((z == nil_value).any())
@@ -343,7 +347,7 @@ async def fill_past_the_border(
             logger.warning(f"The neighbour's land beside {country} has no heights: {e}")
             mark(job, "elevation_abroad_missing")
             return data
-        if not gap and not foreign:
+        if not gap and _inland(nil_value, foreign):
             closed = await asyncio.to_thread(fill_from_around, data)
             if closed is not None:
                 logger.info(f"Closed the holes in the national model ({country}) from the ground round them")
@@ -354,7 +358,7 @@ async def fill_past_the_border(
         fill_from_copernicus, data, dem, nil_value, foreign)
     if filled is None:
         logger.warning(f"The national model ({country}) has no heights on this map")
-    elif share and not gap and not foreign:
+    elif share and not gap and _inland(nil_value, foreign):
         logger.info(f"Closed holes of 0 m in the national model ({country}), {share:.3%} of the map")
     elif share:
         msg = f"{share:.0%} of the map lies outside the national elevation model; filled from Copernicus 30 m"
