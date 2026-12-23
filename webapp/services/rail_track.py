@@ -88,6 +88,15 @@ PITCH_RAISES_END = True
 
 _CROSSING_COVER_M = 3.0      # the plates must cover the road this far either side
 _CROSSING_SLACK_M = 8.0      # how far the plates' middle may sit from the road
+# On the last stretch before a crossing the beam keeps the best states of every
+# station they stand at (#785): the cheapest ones all came along the same row of
+# pieces and reached the crossing at one station, with no other place for the plate.
+_PLATE_APPROACH_M = 150.0
+_BEAM_PER_STATION = 2
+# A plate that leaves one of its roads less than this inside its end costs the
+# search like track off its line (#785): laid only where no other plate fits,
+# because without one the line has a gap there.
+_PLATE_EDGE_M = 1.0
 _BRIDGE_MARGIN_M = 2.0       # bridge spans reach this far onto land at each end
 _BRIDGE_WINDOW_M = 10.0      # stations a run of spans may start from
 # A gap one span covers gets one with this much window (the chain's joints fall
@@ -790,6 +799,10 @@ def _chain_segment(line: _Line, s_from: float, s_to: float, anchors: list[_Ancho
                     continue
                 if kind is None and anchor is not None and s2 > anchor.cover[0]:
                     continue  # a plain piece may not run onto an anchor
+                if kind == "crossing":
+                    inset = _CROSSING_COVER_M - _PLATE_EDGE_M
+                    if run[1].s0 > anchor.cover[0] + inset or run[1].s1 < anchor.cover[1] - inset:
+                        sse += _OFF_LINE_COST
                 ai2 = ai + 1 if kind is not None else ai
                 turn2 = last_turn
                 if kind is None and keys[0].startswith("curve_"):
@@ -845,6 +858,17 @@ def _chain_segment(line: _Line, s_from: float, s_to: float, anchors: list[_Ancho
         for st in uniq[W:]:
             if per_anchor.get(st[5], 0) < _BEAM_PER_ANCHOR:
                 per_anchor[st[5]] = per_anchor.get(st[5], 0) + 1
+                states.append(st)
+        held = {id(st) for st in states}
+        per_station: dict[tuple[int, int], int] = {}
+        for st in uniq:
+            anchor = anchors[st[5]] if st[5] < len(anchors) else None
+            if anchor is None or anchor.kind != "crossing" or not (
+                    anchor.lo - _PLATE_APPROACH_M <= st[3] <= anchor.hi):
+                continue
+            at = (st[5], round(st[3]))
+            per_station[at] = per_station.get(at, 0) + 1
+            if per_station[at] <= _BEAM_PER_STATION and id(st) not in held:
                 states.append(st)
         if len(finished) >= W:
             break

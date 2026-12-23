@@ -25,6 +25,8 @@ from config import (
     OPENTOPOGRAPHY_ENDPOINT,
     OPENTOPOGRAPHY_API_KEY,
 )
+from services.elevation_border import fill_past_the_border, foreign_polygons
+from services.elevation_coverage import clip_to_coverage, pad_to_bbox
 from services.utils.geo import transform_bbox_to_crs, estimate_bbox_dimensions_m
 from services.utils.cpu_budget import cpu_budget
 from services.utils.redact import sanitize_url as _sanitize_url
@@ -348,6 +350,7 @@ def _merge_chunk_tiles(
     width: int | None,
     height: int | None,
     label: str,
+    nil_value: float | None = None,
 ) -> bytes:
     """
     Merge downloaded chunk tiles into one GeoTIFF, resampled to the caller's
@@ -363,6 +366,10 @@ def _merge_chunk_tiles(
     This does NOT make a stuck GDAL call return. The job awaiting it still
     waits, and a thread cannot be cancelled; only the rest of the server is
     spared.
+
+    ``nil_value`` is what the service writes, untagged, where it has no data
+    (#775, #776). It is kept out of the resample, which would otherwise mix it
+    into the ground beside it, and kept in the result.
 
     Every rasterio object is opened and closed here, inside the worker
     thread, so no dataset handle crosses threads.
@@ -384,7 +391,7 @@ def _merge_chunk_tiles(
             tiles.append((memfile, ds))
 
         datasets = [ds for _, ds in tiles]
-        merged_array, merged_transform = rasterio_merge(datasets)
+        merged_array, merged_transform = rasterio_merge(datasets, nodata=nil_value)
 
         # If the caller requested a specific output size, resample
         out_h, out_w = merged_array.shape[1], merged_array.shape[2]
@@ -409,6 +416,8 @@ def _merge_chunk_tiles(
                 src_crs=crs,
                 dst_transform=target_transform,
                 dst_crs=crs,
+                src_nodata=nil_value,
+                dst_nodata=nil_value,
                 resampling=Resampling.bilinear,
                 num_threads=cpu_budget(),
             )
@@ -456,6 +465,7 @@ async def fetch_elevation_wcs_1_0_chunked(
     max_area_m: int = 2000,
     resolution_m: float = 1.0,
     max_request_px: int = 3840,
+    nil_value: float | None = None,
     job=None,
 ) -> bytes:
     """
@@ -477,6 +487,7 @@ async def fetch_elevation_wcs_1_0_chunked(
         max_area_m:     Maximum metres per axis before chunking
         resolution_m:   Native pixel resolution (for computing per-chunk px)
         max_request_px: Maximum pixel dimension per single request
+        nil_value:      What the service writes where it has no data
 
     Returns:
         Merged GeoTIFF bytes
@@ -549,7 +560,7 @@ async def fetch_elevation_wcs_1_0_chunked(
     # Off the event loop: the merge and resample are GDAL calls that froze
     # the whole server while they ran, for good if GDAL blocked (#283).
     return await asyncio.to_thread(
-        _merge_chunk_tiles, tile_bytes, bbox, crs, width, height, "WCS 1.0.0",
+        _merge_chunk_tiles, tile_bytes, bbox, crs, width, height, "WCS 1.0.0", nil_value,
     )
 
 
@@ -570,6 +581,7 @@ async def fetch_elevation_wcs_2_0_chunked(
     max_area_m: int = 10000,
     resolution_m: float = 2.0,
     max_request_px: int = 5000,
+    nil_value: float | None = None,
     job=None,
 ) -> bytes:
     """
@@ -592,6 +604,7 @@ async def fetch_elevation_wcs_2_0_chunked(
         max_area_m:       Maximum metres per SUBSET axis before chunking
         resolution_m:     Native pixel resolution (for computing per-chunk px)
         max_request_px:   Maximum pixel dimension per single request
+        nil_value:        What the service writes where it has no data
 
     Returns:
         Merged GeoTIFF bytes
@@ -672,7 +685,7 @@ async def fetch_elevation_wcs_2_0_chunked(
     # Off the event loop: the merge and resample are GDAL calls that froze
     # the whole server while they ran, for good if GDAL blocked (#283).
     return await asyncio.to_thread(
-        _merge_chunk_tiles, tile_bytes, bbox, crs, width, height, "WCS 2.0.1",
+        _merge_chunk_tiles, tile_bytes, bbox, crs, width, height, "WCS 2.0.1", nil_value,
     )
 
 
@@ -843,6 +856,106 @@ def missing_credential_env(config) -> Optional[str]:
     return None
 
 
+async def _fetch_wcs(
+    country_code: str,
+    config,
+    bbox_native: tuple[float, float, float, float],
+    target_width: int,
+    target_height: int,
+    auth_params: dict | None,
+    nil_value: float | None = None,
+    job=None,
+) -> Optional[bytes]:
+    """One area from a country's WCS, in tiles where the service limits a
+    request. Raises on a failed request."""
+    native_crs = config.native_crs
+    if config.version == "1.0.0":
+        # Use chunked fetch if the API has an area limit and the
+        # request exceeds it on either axis
+        if config.max_area_m > 0:
+            x_span = bbox_native[2] - bbox_native[0]
+            y_span = bbox_native[3] - bbox_native[1]
+            if x_span > config.max_area_m or y_span > config.max_area_m:
+                logger.info(
+                    f"{config.name} area {x_span:.0f}x{y_span:.0f} m "
+                    f"exceeds limit {config.max_area_m} m — using chunked fetch"
+                )
+                return await fetch_elevation_wcs_1_0_chunked(
+                    config.endpoint, config.coverage_id,
+                    bbox_native, native_crs,
+                    width=target_width,
+                    height=target_height,
+                    auth_params=auth_params,
+                    format=config.format,
+                    max_area_m=config.max_area_m,
+                    resolution_m=config.resolution_m,
+                    max_request_px=config.max_request_size,
+                    nil_value=nil_value,
+                    job=job,
+                )
+
+        return await fetch_elevation_wcs_1_0(
+            config.endpoint, config.coverage_id,
+            bbox_native, native_crs,
+            target_width, target_height,
+            auth_params,
+            format=config.format,
+        )
+    elif config.version == "1.1.1":
+        return await fetch_elevation_wcs_1_1(
+            config.endpoint, config.coverage_id,
+            bbox_native, native_crs,
+            target_width, target_height,
+            auth_params,
+        )
+    elif config.version == "2.0.1":
+        # Default axis labels for WCS 2.0.1
+        axis_labels = ("E", "N")
+        # Projected coordinate systems use X,Y axis labels
+        # Estonia uses X,Y for EPSG:3301
+        # Poland uses X,Y for EPSG:2180
+        if country_code in ("EE", "PL"):
+            axis_labels = ("X", "Y")
+
+        # Use chunked fetch if the API has an area limit and the
+        # request exceeds it on either axis
+        if config.max_area_m > 0:
+            x_span = bbox_native[2] - bbox_native[0]
+            y_span = bbox_native[3] - bbox_native[1]
+            if x_span > config.max_area_m or y_span > config.max_area_m:
+                logger.info(
+                    f"{config.name} area {x_span:.0f}×{y_span:.0f} m "
+                    f"exceeds limit {config.max_area_m} m — using chunked fetch"
+                )
+                return await fetch_elevation_wcs_2_0_chunked(
+                    config.endpoint, config.coverage_id,
+                    bbox_native, native_crs,
+                    axis_labels=axis_labels,
+                    width=target_width,
+                    height=target_height,
+                    auth_params=auth_params,
+                    supports_scalesize=config.supports_scalesize,
+                    max_area_m=config.max_area_m,
+                    resolution_m=config.resolution_m,
+                    max_request_px=config.max_request_size,
+                    nil_value=nil_value,
+                    job=job,
+                )
+
+        return await fetch_elevation_wcs_2_0(
+            config.endpoint, config.coverage_id,
+            bbox_native, native_crs,
+            axis_labels=axis_labels,
+            width=target_width,
+            height=target_height,
+            auth_params=auth_params,
+            supports_scalesize=config.supports_scalesize,
+        )
+    else:
+        logger.warning(f"Unsupported WCS version {config.version} for {config.name}")
+        return None
+
+
 async def fetch_elevation_for_country(
     country_code: str,
     bbox_wgs84: tuple[float, float, float, float],
@@ -912,98 +1025,55 @@ async def fetch_elevation_for_country(
             from services.lantmateriet.stac_elevation import fetch_stac_elevation
 
             logger.info(f"Fetching STAC elevation for {config.name}")
-            return await fetch_stac_elevation(
+            data = await fetch_stac_elevation(
                 bbox_native,
                 crs=native_crs,
                 target_width=target_width,
                 target_height=target_height,
                 job=job,
             )
+            if data is None:
+                return None
+            # The open sea far from the shore is nodata too. Without another
+            # country nearby that is all there is, and it stays as it was (#799).
+            foreign = await asyncio.to_thread(
+                foreign_polygons, country_code, bbox_native, native_crs)
+            if not foreign:
+                return data
+            return await fill_past_the_border(
+                data, country_code, bbox_native, native_crs, None, foreign, job,
+                keep_unfilled=True)
 
-        # WCS-based APIs
-        if config.version == "1.0.0":
-            # Use chunked fetch if the API has an area limit and the
-            # request exceeds it on either axis
-            if config.max_area_m > 0:
-                x_span = bbox_native[2] - bbox_native[0]
-                y_span = bbox_native[3] - bbox_native[1]
-                if x_span > config.max_area_m or y_span > config.max_area_m:
-                    logger.info(
-                        f"{config.name} area {x_span:.0f}x{y_span:.0f} m "
-                        f"exceeds limit {config.max_area_m} m — using chunked fetch"
-                    )
-                    return await fetch_elevation_wcs_1_0_chunked(
-                        config.endpoint, config.coverage_id,
-                        bbox_native, native_crs,
-                        width=target_width,
-                        height=target_height,
-                        auth_params=auth_params or None,
-                        format=config.format,
-                        max_area_m=config.max_area_m,
-                        resolution_m=config.resolution_m,
-                        max_request_px=config.max_request_size,
-                        job=job,
-                    )
-
-            return await fetch_elevation_wcs_1_0(
-                config.endpoint, config.coverage_id,
-                bbox_native, native_crs,
-                target_width, target_height,
-                auth_params or None,
-                format=config.format,
-            )
-        elif config.version == "1.1.1":
-            return await fetch_elevation_wcs_1_1(
-                config.endpoint, config.coverage_id,
-                bbox_native, native_crs,
-                target_width, target_height,
-                auth_params or None,
-            )
-        elif config.version == "2.0.1":
-            # Default axis labels for WCS 2.0.1
-            axis_labels = ("E", "N")
-            # Projected coordinate systems use X,Y axis labels
-            # Estonia uses X,Y for EPSG:3301
-            # Poland uses X,Y for EPSG:2180
-            if country_code in ("EE", "PL"):
-                axis_labels = ("X", "Y")
-
-            # Use chunked fetch if the API has an area limit and the
-            # request exceeds it on either axis
-            if config.max_area_m > 0:
-                x_span = bbox_native[2] - bbox_native[0]
-                y_span = bbox_native[3] - bbox_native[1]
-                if x_span > config.max_area_m or y_span > config.max_area_m:
-                    logger.info(
-                        f"{config.name} area {x_span:.0f}×{y_span:.0f} m "
-                        f"exceeds limit {config.max_area_m} m — using chunked fetch"
-                    )
-                    return await fetch_elevation_wcs_2_0_chunked(
-                        config.endpoint, config.coverage_id,
-                        bbox_native, native_crs,
-                        axis_labels=axis_labels,
-                        width=target_width,
-                        height=target_height,
-                        auth_params=auth_params or None,
-                        supports_scalesize=config.supports_scalesize,
-                        max_area_m=config.max_area_m,
-                        resolution_m=config.resolution_m,
-                        max_request_px=config.max_request_size,
-                        job=job,
-                    )
-
-            return await fetch_elevation_wcs_2_0(
-                config.endpoint, config.coverage_id,
-                bbox_native, native_crs,
-                axis_labels=axis_labels,
-                width=target_width,
-                height=target_height,
-                auth_params=auth_params or None,
-                supports_scalesize=config.supports_scalesize,
-            )
-        else:
-            logger.warning(f"Unsupported WCS version {config.version} for {config.name}")
+        # WCS-based APIs. The part of the map past the model's coverage is not
+        # asked for: the service answers it with an error, and one such tile
+        # threw away the whole national model (#741).
+        window = clip_to_coverage(
+            bbox_native, target_width, target_height, config.coverage_extent)
+        if window is None:
+            logger.warning(f"The area lies outside the coverage of {config.name}")
             return None
+        # A service that writes 0 m where it has no height writes it on the sea
+        # too. Only near another country is a zero anything but the sea (#775),
+        # or in a hole in the model itself where the service has those (#798).
+        nil_value, foreign = config.nil_value, []
+        if nil_value == 0.0:
+            foreign = await asyncio.to_thread(
+                foreign_polygons, country_code, bbox_native, native_crs)
+            if not foreign and not config.nil_inland:
+                nil_value = None
+
+        data = await _fetch_wcs(
+            country_code, config, window.bbox, window.width, window.height,
+            auth_params or None, nil_value, job,
+        )
+        if data is None or (window.bbox == bbox_native and nil_value is None):
+            return data
+        if window.bbox != bbox_native:
+            data = await asyncio.to_thread(
+                pad_to_bbox, data, bbox_native, native_crs, target_width, target_height,
+                nil_value)
+        return await fill_past_the_border(
+            data, country_code, bbox_native, native_crs, nil_value, foreign, job)
 
     except httpx.HTTPStatusError as e:
         logger.error(f"HTTP error fetching elevation from {config.name}: {e.response.status_code}")

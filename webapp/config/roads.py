@@ -785,6 +785,19 @@ ROAD_UNKNOWN_CLASS_FALLBACK = "unclassified"
 # pedestrian streets and 136 pedestrian squares (area=yes).
 ROAD_LINE_ONLY_CLASSES: tuple[str, ...] = ("pedestrian",)
 
+# #793: these classes, where OSM gives neither a width nor lanes, are built as
+# wide as the space between the houses beside them: from
+# ROAD_WIDTH_OVERRIDE_MIN_M (the narrowest both street prefabs are measured at)
+# up to the class default (6 m, a square or a wide shopping street). An
+# old-town lane 2-4 m between its walls was built 6 m, into the houses.
+ROAD_FIT_BETWEEN_HOUSES_CLASSES: frozenset[str] = frozenset({"pedestrian"})
+# The share of the way that may be narrower than the width taken: one corner
+# that juts out does not make a street a lane.
+ROAD_FIT_NARROWER_SHARE = 0.10
+ROAD_FIT_STATION_M = 2.0
+# In steps of this: ways of one street are joined only at the same width.
+ROAD_FIT_STEP_M = 0.5
+
 # #570: a bridge on a way whose `highway` value is not in the road query is
 # not built, and #563 was one found only by eye. The road query therefore
 # also asks for those bridge ways (and builds none of them), and a run warns

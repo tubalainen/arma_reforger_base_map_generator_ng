@@ -1155,7 +1155,8 @@ def _loose_ends(pieces) -> list[Optional[np.ndarray]]:
 
     A path mapped up to a street but not joined to it (alone, or where a few
     paths meet) comes up on the street's own shoulder. With the ground there
-    shared, it ended in a step of up to 2 m beside the street (Lillehammer)."""
+    shared, it ended in a step of up to 2 m beside the street (Lillehammer).
+    So does a path that joins one there."""
     roads = [(i, p) for i, p in enumerate(pieces) if not p.rail and len(p.s)]
     if not roads:
         return [None] * len(pieces)
@@ -1184,6 +1185,19 @@ def _loose_ends(pieces) -> list[Optional[np.ndarray]]:
             past = np.abs(piece.s - at) - beside
             near = np.clip(1.0 - past / ROAD_BED_JUNCTION_BLEND_M, 0.0, 1.0)
             out[index] = near if out[index] is None else np.maximum(out[index], near)
+    # A path that joins a loose stretch comes up with it.
+    first = [None if o is None else o.copy() for o in out]
+    for index, piece in roads:
+        for end, at in ((0, 0.0), (-1, float(piece.s[-1]))):
+            here = (float(piece.x[end]), float(piece.z[end]))
+            held = 0.0
+            for other in on[_end_key(piece, end)]:
+                if other != index and first[other] is not None and pieces[other].level == piece.level:
+                    met = int(np.hypot(pieces[other].x - here[0], pieces[other].z - here[1]).argmin())
+                    held = max(held, float(first[other][met]))
+            if held > 0.0:
+                near = held * np.clip(1.0 - np.abs(piece.s - at) / ROAD_BED_JUNCTION_BLEND_M, 0.0, 1.0)
+                out[index] = near if out[index] is None else np.maximum(out[index], near)
     return out
 
 
@@ -2582,7 +2596,14 @@ def build_road_bed(
                 own = (owner[rr, cc] == piece_at[station]) & (dist > flat_half)
                 strength[own] = 0.0
             ground = work[rr, cc]
-            share = _share(np.maximum(outside - _GREATER_CLAIM_M, 0.0), claims[rr, cc] * _CLAIM_STEP_M)
+            # A loose end claims nothing (``_loose_ends``), so it lays nothing
+            # over another road's claim either: that cell got this road's
+            # height and kept the other's claim on it, and the street's bed,
+            # which would have mended it, then kept off.
+            share = _share(
+                np.maximum(outside - _GREATER_CLAIM_M, 0.0) + ROAD_BED_MARGIN_M * loose_here[station],
+                claims[rr, cc] * _CLAIM_STEP_M,
+            )
             laid = ground + (bed.astype(np.float32) - ground) * (strength * share)
             if fording:
                 # #668: a ford never raises the stream's carve, it cuts it.

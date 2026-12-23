@@ -293,6 +293,39 @@ class TestAPathThatStopsBesideAStreet:
         assert street is None and joined is None
 
 
+    def test_it_takes_nothing_from_a_footway_that_runs_past_it(self, transformer):
+        """A cycleway that stops at the mouth of an underpass, 2 m from a
+        footway on the rim above it (Lillehammer): it laid its low bed on the
+        footway's edge, and the street's shoulder did not mend it."""
+        _, z = _grid()
+        ground = (50.0 + 2.0 * np.clip((z - 91.0) / 4.0, 0.0, 1.0)).astype(np.float32)
+        rim = [(10.0, 94.4), (246.0, 94.4)]
+        roads = _roads(
+            _road(transformer, 1, "footway", rim),
+            _road(transformer, 2, "cycleway", [(129.0, 92.2), (129.0, 20.0)]),
+            _road(transformer, 3, "primary", [(10.0, 100.0), (246.0, 100.0)]),
+        )
+        bedded, _ = build_road_bed(ground, roads, transformer, CELL)
+        x = np.arange(125.0, 133.0, 0.5)
+        centre, edge = (
+            sample_surface_local(np.asarray(bedded, float), x, np.full(len(x), at), SIZE)
+            for at in (94.4, 94.4 - 1.25)
+        )
+        assert np.abs(edge - centre).max() <= OK_M
+
+    def test_a_path_that_joins_a_loose_end_is_loose_there_too(self, transformer):
+        """It hung 1.6 m under the cycleway it joins (Lillehammer)."""
+        roads = _roads(
+            _road(transformer, 1, "footway", [(128.0, 92.0), (60.0, 60.0)]),
+            _road(transformer, 2, "cycleway", [(128.0, 95.0), (128.0, 92.0), (128.0, 20.0)]),
+            _road(transformer, 3, "residential", [(10.0, 100.0), (246.0, 100.0)]),
+        )
+        pieces = _pieces(roads, transformer, np.full((N, N), 50.0, np.float32), None, CELL)
+        path, cycleway, street = road_bed._loose_ends(pieces)
+        assert path[0] > 0.9 and cycleway[0] == 1.0
+        assert path[-1] == cycleway[-1] == 0.0 and street is None
+
+
 # --- 5. on a quay ------------------------------------------------------------
 
 def test_by_the_water_a_road_keeps_its_carriageway_from_a_lesser_one(transformer):

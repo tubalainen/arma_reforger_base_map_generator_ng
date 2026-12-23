@@ -10,6 +10,11 @@ ended 1.3-1.5 m too high above the bridge and as much too low below it. The
 deck between was 3.0 and 3.3 m out of level over 40 m, too steep for a main
 line, and neither bridge got a span.
 
+A dry bridge did the same where OSM's bridge is a few metres shorter than
+the gap (#786): the bed ends exactly on the ground at its end, here 1-3 m down
+the side of the underpass, and was drawn down towards it from 100 m away
+(Bergensbanen at Geilo: a trench 1.8 m deep). It is carried over the same way.
+
 * :func:`bridge_ends` finds, for each piece of bed, the bridge at its ends
   and the point on the other side (``railways.bed_features`` stamps it);
 * :func:`carry_over_bridges` smooths the pieces on either side of a bridge as
@@ -18,7 +23,8 @@ line, and neither bridge got a span.
   deck's end stands, instead of fading out ``ROAD_BED_WATER_FEATHER_M`` short
   of the water. It runs out as far as the ground on the centre line is within
   ``RAIL_BANK_FILL_M`` under the bed; on a bank that falls away to one side
-  that side is filled more, to carry the track. Water is never filled.
+  that side is filled more, to carry the track. Water is never filled, nor
+  the ground under a dry bridge that was mapped too short (#786).
 
 Pure functions, called from ``road_bed.build_road_bed``.
 """
@@ -34,6 +40,7 @@ from config.railways import (
     RAIL_BANK_FILL_M,
     RAIL_BANK_SLUMP_M,
     RAIL_BED_MARGIN_M,
+    RAIL_BED_SLOPE_REACH_M,
     RAIL_BRIDGE_PROP,
 )
 
@@ -75,8 +82,10 @@ def bridge_ends(railways: Optional[dict]) -> dict:
 
 def _links(pieces) -> dict[tuple[int, int], tuple[int, int]]:
     """``(piece, end) -> (piece, end)`` across each bridge, both ways, where
-    the water took the ground from at least one of the two ends. The other
-    ends (a bridge over a road, a valley) stand on ground of their own."""
+    at least one of the two ends has no ground of the line's own: the water
+    took it, or OSM's bridge is shorter than the gap and the end lies down
+    the side of it (#786, :func:`_bank`). A bridge over a road or a valley
+    with both ends on the line's grade is left as it is."""
     at: dict = {}
     for index, piece in enumerate(pieces):
         if not piece.rail:
@@ -94,9 +103,10 @@ def _links(pieces) -> dict[tuple[int, int], tuple[int, int]]:
                 continue
             j, far_end = there[0]
             # A bridge that runs off the terrain has no far side.
-            if min(piece.weight[end], pieces[j].weight[far_end]) < 1.0:
-                if (piece.weight >= 1.0).any() and (pieces[j].weight >= 1.0).any():
-                    links[(index, end)] = (j, far_end)
+            if not ((piece.weight >= 1.0).any() and (pieces[j].weight >= 1.0).any()):
+                continue
+            if _off_the_line(piece, end) or _off_the_line(pieces[j], far_end):
+                links[(index, end)] = (j, far_end)
     return {k: v for k, v in links.items() if links.get(v) == k}
 
 
@@ -115,9 +125,17 @@ def _bank(height, weight, step_m) -> int:
     return len(height) - 1 - last
 
 
+def _off_the_line(piece, end) -> bool:
+    """Whether the piece's end stands in the water or down the gap's side."""
+    if piece.weight[end] < 1.0:
+        return True
+    out = 1 if end else -1
+    return _bank(piece.natural[::out], piece.weight[::out], float(piece.s[1] - piece.s[0])) > 0
+
+
 def carry_over_bridges(pieces, sigmas, smooth) -> int:
-    """Correct the ``profile`` of the railway pieces that meet a bridge over
-    water: smoothed as one line across it. ``sigmas`` in samples, ``smooth``
+    """Correct the ``profile`` of the railway pieces that meet a bridge
+    (:func:`_links`): smoothed as one line across it. ``sigmas`` in samples, ``smooth``
     is ``road_bed._smooth_along``. What changes is the difference between
     the line smoothed whole and the same pieces smoothed alone, so nothing
     moves further from the bridge than the kernel reaches. Returns the
@@ -176,18 +194,44 @@ def carry_over_bridges(pieces, sigmas, smooth) -> int:
     return len(links) // 2
 
 
+def _cells_near(xs, zs, reach, shape, size):
+    """``(rows, cols, points)`` of the cells within ``reach`` of the box
+    round the stations ``xs``, ``zs``."""
+    rows, cols = shape
+    width_m, depth_m = size
+    c0, c1 = ((v / width_m * (cols - 1)) for v in (xs.min() - reach, xs.max() + reach))
+    r0, r1 = (((rows - 1) - v / depth_m * (rows - 1)) for v in (zs.max() + reach, zs.min() - reach))
+    rr, cc = np.mgrid[max(0, math.floor(r0)):min(rows, math.ceil(r1) + 1),
+                      max(0, math.floor(c0)):min(cols, math.ceil(c1) + 1)]
+    rr, cc = rr.ravel(), cc.ravel()
+    points = np.column_stack([cc * width_m / (cols - 1), ((rows - 1) - rr) * depth_m / (rows - 1)])
+    return rr, cc, points
+
+
+def _beyond(piece, tip, end, points):
+    """Which of ``points`` lie past the station ``tip``, towards ``end``."""
+    before = tip - 1 if end else tip + 1
+    ax, az = piece.x[tip] - piece.x[before], piece.z[tip] - piece.z[before]
+    return ((points[:, 0] - piece.x[tip]) * ax + (points[:, 1] - piece.z[tip]) * az) > 1e-9
+
+
 def open_banks(lay, protect_mask, pieces, shape, size, cell_size_m):
     """``lay`` with the railway bed at full strength on the bank at a bridge
     (:func:`_links`), as far out as the ground is within ``RAIL_BANK_FILL_M``
-    under the bed. Water keeps its height. ``lay`` itself when there is
-    nothing to open."""
+    under the bed. Water keeps its height. At a dry end the bed runs to
+    OSM's end of the bridge and stands there as an abutment: its slope does
+    not run on under the deck, where a path would be buried (#786).
+    ``lay`` itself when there is nothing to change."""
     links = _links(pieces)
-    if lay is None or not links:
+    if not links:
         return lay
     from scipy.spatial import cKDTree
 
-    rows, cols = shape
-    width_m, depth_m = size
+    dry = [(index, end) for index, end in links if pieces[index].weight[end] >= 1.0]
+    if lay is None:
+        if not dry:
+            return lay
+        lay = np.ones(shape, dtype=np.uint8)
     opened = lay.copy()
     for index, end in links:
         p = pieces[index]
@@ -199,21 +243,27 @@ def open_banks(lay, protect_mask, pieces, shape, size, cell_size_m):
         if not len(bank):
             continue
         reach = p.width / 2.0 + RAIL_BED_MARGIN_M + cell_size_m
-        c0, c1 = ((v / width_m * (cols - 1)) for v in (p.x[bank].min() - reach, p.x[bank].max() + reach))
-        r0, r1 = (((rows - 1) - v / depth_m * (rows - 1)) for v in (p.z[bank].max() + reach, p.z[bank].min() - reach))
-        rr, cc = np.mgrid[max(0, math.floor(r0)):min(rows, math.ceil(r1) + 1),
-                          max(0, math.floor(c0)):min(cols, math.ceil(c1) + 1)]
-        rr, cc = rr.ravel(), cc.ravel()
-        points = np.column_stack([cc * width_m / (cols - 1), ((rows - 1) - rr) * depth_m / (rows - 1)])
+        rr, cc, points = _cells_near(p.x[bank], p.z[bank], reach, shape, size)
         # The cells abreast of the bank only: the nearest station of the whole
         # piece is one of the bank's, and not its outer end's far side.
         dist, near = cKDTree(np.column_stack([p.x, p.z])).query(points)
-        out = 1 if end else -1
-        tip = bank[-1]
-        ax, az = p.x[tip] - p.x[tip - out], p.z[tip] - p.z[tip - out]
-        beyond = ((points[:, 0] - p.x[tip]) * ax + (points[:, 1] - p.z[tip]) * az) > 1e-9
-        hit = (dist <= reach) & np.isin(near, bank) & ~(beyond & (near == tip))
+        tip = int(bank[-1])
+        hit = (dist <= reach) & np.isin(near, bank) & ~(_beyond(p, tip, end, points) & (near == tip))
         if protect_mask is not None:
             hit &= ~np.asarray(protect_mask)[rr, cc].astype(bool)
         opened[rr[hit], cc[hit]] = 1.0
+    if dry:
+        rails = [i for i, p in enumerate(pieces) if p.rail]
+        first = dict(zip(rails, np.cumsum([0] + [len(pieces[i].s) for i in rails])))
+        tree = cKDTree(np.column_stack([np.concatenate([pieces[i].x for i in rails]),
+                                        np.concatenate([pieces[i].z for i in rails])]))
+        for index, end in dry:
+            p = pieces[index]
+            tip = len(p.s) - 1 if end else 0
+            reach = p.width / 2.0 + RAIL_BED_MARGIN_M + RAIL_BED_SLOPE_REACH_M + cell_size_m
+            rr, cc, points = _cells_near(p.x[[tip]], p.z[[tip]], reach, shape, size)
+            # Not where another track beside this one still has its bed.
+            _, near = tree.query(points)
+            hit = (near == first[index] + tip) & _beyond(p, tip, end, points)
+            opened[rr[hit], cc[hit]] = 0
     return opened
