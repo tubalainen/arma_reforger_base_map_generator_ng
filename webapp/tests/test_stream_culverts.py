@@ -1632,6 +1632,74 @@ class TestTheStreamNarrowsToALargeMouth:
         at = lambda w: float(w[np.argmin(np.abs(w[:, 0])), 4])
         assert at(now) > at(was) + 1.0
 
+    PAST_M = 6.0        # how far past the mouth the embankment lifts the level
+    LIFT_M = 0.45       # Trännebäcken's, SE_59N_15E at (822, 3637)
+
+    @pytest.fixture()
+    def lifted(self, pipeline, planned):
+        """#789: the plan with the stream's level lifted over the road's
+        embankment and on past the pipe's downstream mouth."""
+        from services.river_water import plan_river_water
+
+        result = pipeline["water"]
+        c, g, _stretches, _wide, _plan = planned
+        end = c["x"] + c["large_mouths"]["ends_m"][1] + self.PAST_M
+        profiles = []
+        for prof in result["_river_profiles"]:
+            x = np.asarray(prof["px"])[:, 0] * CELL
+            over = (x >= c["x"]) & (x <= end) & (prof["water_type"] == "stream")
+            profiles.append(dict(
+                prof, level=prof["level"] + self.LIFT_M * over,
+                surface_level=prof["surface_level"] + self.LIFT_M * over,
+            ))
+
+        def plan(crossing):
+            stretches, stats = plan_river_water(
+                profiles, g, SIZE, lake_level=result.get("_lake_level"),
+                river_area_level=result.get("_river_area_level"),
+                sea_mask=result.get("_sea_mask"), stream_crossings=[crossing],
+            )
+            assert any(b["rise_m"] == pytest.approx(self.LIFT_M, abs=0.1) for b in stats["barriers"])
+            water = self._ribbon(crossing, [st for st in stretches if st.water_type == "stream"])
+            return water[water[:, 1] > crossing["x"]], water[water[:, 1] < crossing["x"]]
+
+        return c, g, plan
+
+    def test_presence_an_embankments_level_dried_the_mouth(self, lifted, monkeypatch):
+        """#789: without the rule the stream starts 6 m outside the mouth."""
+        from services import river_water
+
+        monkeypatch.setattr(river_water, "_past_the_chain", lambda *a: [])
+        c, _g, plan = lifted
+        below, _above = plan(c)
+        assert below[:, 0].min() > self.PAST_M - 1.5
+
+    def test_the_water_runs_into_a_mouth_behind_an_embankment(self, lifted):
+        c, g, plan = lifted
+        below, above = plan(c)
+        assert below[:, 0].min() < -0.5
+        # Not at the embankment's level: no higher than the water above it.
+        assert below[:, 2].max() <= above[:, 2].min() + 1e-6
+        # Water over the bed all the way to the mouth.
+        near = below[(below[:, 0] >= 0.5) & (below[:, 0] <= self.PAST_M + 2.0)]
+        assert len(near) > 20
+        assert (near[:, 2] - sample_surface_local(g, near[:, 1], near[:, 3], SIZE)).min() > 0.0
+        # And its edges in the banks.
+        for sign in (1.0, -1.0):
+            edge = near[:, 3] + sign * near[:, 4] / 2.0
+            assert (near[:, 2] - sample_surface_local(g, near[:, 1], edge, SIZE)).max() < 0.1
+
+    def test_the_other_mouth_and_a_small_pipe_are_as_they_were(self, lifted, monkeypatch):
+        from services import river_water
+
+        c, _g, plan = lifted
+        small = dict(c, highway="track")
+        (_, above), (small_below, _) = plan(c), plan(small)
+        monkeypatch.setattr(river_water, "_past_the_chain", lambda *a: [])
+        (_, was), (small_was, _) = plan(c), plan(small)
+        assert np.array_equal(above, was)
+        assert np.array_equal(small_below, small_was)
+
     def test_its_edges_lie_on_the_ground(self, planned):
         """No edge in the air: at the water's edge the ground is at the
         water's level or above, outside the mouth as far as the taper."""
@@ -2417,3 +2485,31 @@ class TestTwoCarriagewaysGetOneChain:
             transformer, pair, self._ground(pair[0]["road_half_m"]))
         assert pipes and stats["joined"] == 0
         assert counts["large_chains"] == 2 and counts["large_joined"] == 0
+
+
+class TestPastTheChain:
+    """#789: which parts of a barrier the pipes under it take the water past."""
+
+    @staticmethod
+    def _parts(level, chain, start=2, stop=8):
+        from services.river_water import _past_the_chain
+
+        inside = np.zeros(len(level), dtype=bool)
+        inside[slice(*chain)] = True
+        return _past_the_chain(np.array(level, dtype=np.float64), start, stop, inside)
+
+    def test_below_the_chain_the_level_behind_the_barrier(self):
+        assert self._parts([5, 5, 6, 6, 6, 6, 5.5, 5.5, 4, 4], (0, 5)) == [(5, 8, 4.0)]
+
+    def test_above_it_the_level_before_the_barrier(self):
+        assert self._parts([5, 5, 5.5, 6, 6, 6, 6, 6, 4, 4], (4, 9)) == [(2, 4, 5.0)]
+
+    def test_no_chain_no_part(self):
+        assert self._parts([5, 5, 6, 6, 6, 6, 6, 6, 4, 4], (0, 1)) == []
+
+    def test_a_crest_outside_the_chain_is_still_a_barrier(self):
+        assert self._parts([5, 5, 6, 6, 6, 6, 7, 6, 4, 4], (0, 4)) == []
+        assert self._parts([5, 5, 6, 7, 6, 6, 6, 6, 4, 4], (5, 9)) == []
+
+    def test_a_line_that_ends_on_the_barrier_stays_dry(self):
+        assert self._parts([5, 5, 6, 6, 6, 6, 6, 6], (0, 4)) == []
