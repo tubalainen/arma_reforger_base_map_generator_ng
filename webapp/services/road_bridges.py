@@ -1509,11 +1509,14 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
     end raised to the higher of the two, capped again, lifted together, and
     their approaches held again.
 
+    #849: an end over water that no road meets is no lower than the other end
+    (:func:`_raise_open_end`).
+
     #729: with ``cell_size_m`` (the terrain's) the ramps then go on past
     the approaches (:func:`_carry_ramps_on`)."""
     from services.utils.terrain_surface import sample_surface_local
 
-    stats = {"lifted": 0, "max_lift_m": 0.0, "unseated_ends": 0, "over_rail": 0, "over_road": 0,
+    stats = {"lifted": 0, "max_lift_m": 0.0, "unseated_ends": 0, "ends_off_the_water": 0, "over_rail": 0, "over_road": 0,
              "slope_capped": 0, "carriageway_pairs": 0, "ends_to_junction": 0}
     if not plans:
         return stats
@@ -1620,6 +1623,8 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
                 # by a building) meets the deck on the ground as it is.
                 h = float(sample_surface_local(elevation, [end[0]], [end[1]], size)[0])
                 heights.append((h, [], bool(ends.get(node)), None))
+        if read_gap:
+            stats["ends_off_the_water"] += _raise_open_end(plan, heights)
         held_a, held_b = bool(heights[0][1]), bool(heights[1][1])
         if held_a != held_b:
             # Only an approach is held on the deck's overhang. With none at
@@ -1892,6 +1897,29 @@ def _level_joints(plans: list[BridgePlan], joints: dict, groups: list) -> list[B
             break
     return [p for p in plans if p.height_a is not None
             and max(abs(p.height_a - was[id(p)][0]), abs(p.height_b - was[id(p)][1])) > 1e-9]
+
+
+def _raise_open_end(plan: BridgePlan, heights: list) -> int:
+    """#849: the end of a road deck that no road meets, over water, is laid no
+    lower than its other end; ``heights`` is changed in place. Returns how
+    many ends were moved.
+
+    OSM often ends a bridge over the river, and the few metres of road beyond
+    it are too short to be a road here. The deck then read the river for its
+    height there: Elvavegen in Bergen went down 13 m into the gorge and took
+    its road along. An end on dry ground stands on real ground (a quay, a
+    tunnel's mouth), and is left on it."""
+    open_a, open_b = not heights[0][2], not heights[1][2]
+    if open_a == open_b:
+        return 0
+    k = 0 if open_a else 1
+    at, other = (0.0 if open_a else plan.length_m), heights[1 - k][0]
+    if heights[k][0] >= other or not any(s0 <= at <= s1 for s0, s1 in plan.wet):
+        return 0
+    logger.debug("Bridges: end %s of way %s (%s, %.0f m) raised %.1f -> %.1f m off the water (#849)",
+                 "ab"[k], plan.osm_ids[0], plan.highway, plan.length_m, heights[k][0], other)
+    heights[k] = (other,) + tuple(heights[k][1:])
+    return 1
 
 
 def _slope_and_pair_stats(plans: list[BridgePlan]) -> dict:
