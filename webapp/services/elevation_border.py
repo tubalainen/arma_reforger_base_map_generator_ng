@@ -1,11 +1,13 @@
 """
-Real heights where a national elevation model has none (#775, #776).
+Real heights where a national elevation model has none (#775, #776, #798, #799).
 
 A national model stops at the border, or at the edge of its coverage (#741).
-What the services write past it differs, and none of them tags it:
+What the services write past it differs:
 
-* Denmark, Poland and Estonia write exactly 0 m, which is also their sea.
-* Finland writes -9999.
+* Denmark, Poland and Estonia write exactly 0 m, untagged, which is also their
+  sea. Poland does it in slits inside the country too (``holes_inland``).
+* Finland writes -9999, untagged.
+* Sweden tags its nodata, and has it on the open sea as well.
 
 Those cells are taken from Copernicus GLO-30, which covers both sides. Its
 heights are shifted to meet the national model along the seam, and the shift
@@ -26,7 +28,7 @@ import numpy as np
 
 from config.elevation import (
     BORDER_BLEND_M, BORDER_SEARCH_M, BORDER_SLIVER_M, COPERNICUS_LAND_M,
-    HOLE_DEPTH_M,
+    HOLE_DEPTH_M, UNFILLED_MAX_SHARE,
 )
 
 logger = logging.getLogger(__name__)
@@ -132,6 +134,43 @@ def zeros_abroad(
     return chosen
 
 
+def holes_inland(z: np.ndarray) -> tuple[np.ndarray, int]:
+    """``(labels, count)`` of the 0 m areas with ground more than
+    ``HOLE_DEPTH_M`` above them all round, on average. The sea is not one: its
+    shore is low. No neighbour's land is involved, so Copernicus is not needed
+    to find them, only to tell them from the sea under a cliff."""
+    from scipy.ndimage import label
+
+    zero = z == 0.0
+    if not zero.any():
+        return np.zeros((0, 0), dtype=np.int32), 0
+    labels, n = label(zero, np.ones((3, 3)))
+    del zero
+    h, w = z.shape
+    total, count = np.zeros(n + 1), np.zeros(n + 1)
+    for dy, dx in ((0, 1), (1, 0), (0, -1), (-1, 0)):
+        at = labels[max(0, -dy):h - max(0, dy), max(0, -dx):w - max(0, dx)]
+        beside = z[max(0, dy):h - max(0, -dy), max(0, dx):w - max(0, -dx)]
+        rim = (at > 0) & (beside != 0.0) & ~np.isnan(beside)
+        total += np.bincount(at[rim], np.abs(beside[rim]), n + 1)
+        count += np.bincount(at[rim], minlength=n + 1)
+    deep = total > HOLE_DEPTH_M * count
+    if not deep.any():
+        return labels, 0
+    number = np.where(deep, np.cumsum(deep), 0).astype(np.int32)
+    return number[labels], int(deep.sum())
+
+
+def close_from_around(z: np.ndarray, holes: np.ndarray, cell_m: float) -> bool:
+    """Fill ``holes`` in place from the national cells round them. False when
+    one is too wide for that; ``z`` is then not to be used."""
+    from rasterio.fill import fillnodata
+
+    z[holes] = -9999.0
+    z[:] = fillnodata(z, mask=~holes, max_search_distance=max(2.0, BORDER_SLIVER_M / cell_m))
+    return not (z[holes] == -9999.0).any()
+
+
 def blend_in(z: np.ndarray, missing: np.ndarray, copernicus: np.ndarray, cell_m: float) -> None:
     """Fill ``missing`` in place from ``copernicus``, meeting ``z`` at the seam."""
     from scipy.ndimage import distance_transform_edt
@@ -186,21 +225,51 @@ def _on_grid(dem: Optional[bytes], shape: tuple[int, int], transform, crs) -> np
     return np.nan_to_num(out, copy=False, nan=0.0)
 
 
+def _read(data: bytes):
+    """``(heights, transform, crs)``; tagged nodata is NaN."""
+    import rasterio
+
+    with rasterio.MemoryFile(data) as mem, mem.open() as src:
+        z = src.read(1).astype(np.float32)
+        if src.nodata is not None:
+            z[z == src.nodata] = np.nan
+        return z, src.transform, src.crs
+
+
+def _write(z: np.ndarray, transform, crs) -> bytes:
+    import rasterio
+
+    with rasterio.MemoryFile() as mem:
+        with mem.open(
+            driver="GTiff", width=z.shape[1], height=z.shape[0], count=1,
+            dtype="float32", crs=crs, transform=transform,
+        ) as dst:
+            dst.write(z, 1)
+        return mem.read()
+
+
+def _cell_m(transform) -> float:
+    return (abs(transform.a) + abs(transform.e)) / 2
+
+
 def fill_from_copernicus(
     data: bytes, dem: Optional[bytes], nil_value: Optional[float], foreign: list,
 ) -> tuple[Optional[bytes], float]:
     """``(raster, share filled)``; the raster is None when the national model
     has no height of its own on the map. ``dem`` is None where Copernicus has
     no tiles, which is open ocean. Synchronous: run it in a thread."""
-    import rasterio
-    from scipy.ndimage import binary_dilation
+    from scipy.ndimage import binary_dilation, mean
 
-    with rasterio.MemoryFile(data) as mem, mem.open() as src:
-        z = src.read(1).astype(np.float32)
-        transform, crs = src.transform, src.crs
+    z, transform, crs = _read(data)
     copernicus = _on_grid(dem, z.shape, transform, crs)
     missing = np.isnan(z)
-    if nil_value == 0.0:
+    if nil_value == 0.0 and not foreign:
+        labels, n = holes_inland(z)
+        if n:
+            land = mean(np.abs(copernicus) > COPERNICUS_LAND_M, labels, np.arange(1, n + 1)) > 0.5
+            missing |= np.concatenate(([False], land))[labels]
+        del labels
+    elif nil_value == 0.0:
         abroad = zeros_abroad(z, copernicus, foreign, transform)
         if abroad.any():
             abroad = binary_dilation(abroad, np.ones((3, 3)), iterations=_RIM_CELLS)
@@ -212,44 +281,54 @@ def fill_from_copernicus(
         return data, 0.0
     if not (~missing & (z != 0.0)).any():
         return None, share
-    blend_in(z, missing, copernicus, (abs(transform.a) + abs(transform.e)) / 2)
-    with rasterio.MemoryFile() as mem:
-        with mem.open(
-            driver="GTiff", width=z.shape[1], height=z.shape[0], count=1,
-            dtype="float32", crs=crs, transform=transform,
-        ) as dst:
-            dst.write(z, 1)
-        return mem.read(), share
+    blend_in(z, missing, copernicus, _cell_m(transform))
+    return _write(z, transform, crs), share
 
 
-def holds(data: bytes, nil_value: Optional[float]) -> tuple[bool, bool]:
-    """Whether the raster has ``(NaN cells, nil_value cells)``."""
-    import rasterio
+def fill_from_around(data: bytes) -> Optional[bytes]:
+    """The raster with its inland holes closed from the cells round them, or
+    None when one is too wide for that."""
+    z, transform, crs = _read(data)
+    labels, _ = holes_inland(z)
+    return _write(z, transform, crs) if close_from_around(
+        z, labels > 0, _cell_m(transform)) else None
 
-    with rasterio.MemoryFile(data) as mem, mem.open() as src:
-        z = src.read(1)
-    return bool(np.isnan(z).any()), nil_value is not None and bool((z == nil_value).any())
+
+def lacks(data: bytes, nil_value: Optional[float], foreign: list) -> tuple[float, bool]:
+    """``(share of cells without data, whether there are nil_value cells that
+    may be land)``."""
+    z, _, _ = _read(data)
+    if nil_value == 0.0 and not foreign:
+        nil = holes_inland(z)[1] > 0
+    else:
+        nil = nil_value is not None and bool((z == nil_value).any())
+    return float(np.isnan(z).mean()), nil
 
 
 async def fill_past_the_border(
     data: bytes, country: str, bbox: BBox, crs: str, nil_value: Optional[float],
-    foreign: list, job=None,
+    foreign: list, job=None, keep_unfilled: bool = False,
 ) -> Optional[bytes]:
     """The national raster with every cell it lacks taken from Copernicus.
-    ``foreign`` is ``foreign_polygons`` for a service that writes 0 m.
+    ``foreign`` is ``foreign_polygons``. When it is empty, only holes inside
+    the country are looked for in a service that writes 0 m.
 
     Returned untouched when it lacks none. None when there is nothing national
     on the map, or when Copernicus did not answer for all of it: a cell without
     an answer must not pass as sea. The caller then uses its global fallback,
-    which says so to the user.
+    which says so to the user. Two cases keep the national model without an
+    answer: holes inside the country are closed from the ground round them, and
+    with ``keep_unfilled`` a raster that lacks less than ``UNFILLED_MAX_SHARE``
+    is returned as it is and the run is marked degraded.
     """
     import asyncio
 
     from rasterio.warp import transform_bounds
 
+    from services.degraded_run import mark
     from services.global_dem.cop30_aws import Cop30NoAnswer, fetch_elevation_cop30_aws
 
-    gap, nil = await asyncio.to_thread(holds, data, nil_value)
+    gap, nil = await asyncio.to_thread(lacks, data, nil_value, foreign)
     if not gap and not nil:
         return data
 
@@ -260,12 +339,23 @@ async def fill_past_the_border(
             "west": west - pad, "south": south - pad, "east": east + pad, "north": north + pad,
         }, complete=True)
     except Cop30NoAnswer as e:
+        if keep_unfilled and gap < UNFILLED_MAX_SHARE:
+            logger.warning(f"The neighbour's land beside {country} has no heights: {e}")
+            mark(job, "elevation_abroad_missing")
+            return data
+        if not gap and not foreign:
+            closed = await asyncio.to_thread(fill_from_around, data)
+            if closed is not None:
+                logger.info(f"Closed the holes in the national model ({country}) from the ground round them")
+                return closed
         logger.warning(f"The land past the national model ({country}) cannot be filled: {e}")
         return None
     filled, share = await asyncio.to_thread(
         fill_from_copernicus, data, dem, nil_value, foreign)
     if filled is None:
         logger.warning(f"The national model ({country}) has no heights on this map")
+    elif share and not gap and not foreign:
+        logger.info(f"Closed holes of 0 m in the national model ({country}), {share:.3%} of the map")
     elif share:
         msg = f"{share:.0%} of the map lies outside the national elevation model; filled from Copernicus 30 m"
         logger.info(msg)

@@ -1025,13 +1025,24 @@ async def fetch_elevation_for_country(
             from services.lantmateriet.stac_elevation import fetch_stac_elevation
 
             logger.info(f"Fetching STAC elevation for {config.name}")
-            return await fetch_stac_elevation(
+            data = await fetch_stac_elevation(
                 bbox_native,
                 crs=native_crs,
                 target_width=target_width,
                 target_height=target_height,
                 job=job,
             )
+            if data is None:
+                return None
+            # The open sea far from the shore is nodata too. Without another
+            # country nearby that is all there is, and it stays as it was (#799).
+            foreign = await asyncio.to_thread(
+                foreign_polygons, country_code, bbox_native, native_crs)
+            if not foreign:
+                return data
+            return await fill_past_the_border(
+                data, country_code, bbox_native, native_crs, None, foreign, job,
+                keep_unfilled=True)
 
         # WCS-based APIs. The part of the map past the model's coverage is not
         # asked for: the service answers it with an error, and one such tile
@@ -1042,12 +1053,13 @@ async def fetch_elevation_for_country(
             logger.warning(f"The area lies outside the coverage of {config.name}")
             return None
         # A service that writes 0 m where it has no height writes it on the sea
-        # too. Only near another country is a zero anything but the sea (#775).
+        # too. Only near another country is a zero anything but the sea (#775),
+        # or in a hole in the model itself where the service has those (#798).
         nil_value, foreign = config.nil_value, []
         if nil_value == 0.0:
             foreign = await asyncio.to_thread(
                 foreign_polygons, country_code, bbox_native, native_crs)
-            if not foreign:
+            if not foreign and not config.nil_inland:
                 nil_value = None
 
         data = await _fetch_wcs(

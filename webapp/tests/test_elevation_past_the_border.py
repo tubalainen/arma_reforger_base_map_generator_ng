@@ -5,6 +5,9 @@ Measured live on 2026-12-23: Denmark, Poland and Estonia answer a neighbour's
 land with exactly 0 m, their own sea too, untagged. The step in the Tatras was
 1787 m between two 4 m cells. Finland answers -9999, untagged, and every border
 map was rejected as corrupt. The fakes below answer the same way.
+
+Further down: Poland's slits of 0 m inside the country (#798) and Sweden, which
+tags its nodata, on the open sea too (#799).
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ import services.elevation_border as eb
 import services.elevation_service as es
 import services.global_dem.cop30_aws as cop30
 from config import ELEVATION_CONFIGS
+from services.lantmateriet import stac_elevation
 from services.heightmap_generator import geotiff_to_array
 
 CRS = "EPSG:25832"
@@ -66,12 +70,27 @@ def _copernicus(x, y):
 @pytest.fixture
 def world(monkeypatch):
     """The two models and the border; ``nil`` is what the service writes abroad."""
-    state = {"nil": 0.0, "border": BORDER, "copernicus": True, "global_fetches": 0}
+    slits = {"on": False}
+    state = {"slits": slits, "slit": 0.0, "nil": 0.0, "border": BORDER, "copernicus": True, "global_fetches": 0}
+
+    def _slits(x, y):
+        """Two lines one cell wide, 300 m long, crossing no border."""
+        dx, dy = abs(x[0, 1] - x[0, 0]) / 2, abs(y[1, 0] - y[0, 0]) / 2
+        across = (abs(y - (Y0 + 3303.0)) <= dy) & (abs(x - (X0 + 1000.0)) < 150)
+        down = (abs(x - (X0 + 2203.0)) <= dx) & (abs(y - (Y0 + 2700.0)) < 150)
+        return (across | down) & slits["on"]
 
     async def wcs(endpoint, coverage_id, bbox, crs, *args, width=None, height=None, **kw):
         w, h = (width, height) if width else args[:2]
         x, y = _xy(bbox, w, h)
-        return _tiff(np.where(y < state["border"], state["nil"], _ground(x, y)), bbox)
+        z = np.where(y < state["border"], state["nil"], _ground(x, y))
+        z[_slits(x, y)] = state["slit"]
+        return _tiff(z, bbox)
+
+    async def stac(bbox, crs, target_width, target_height, job=None):
+        x, y = _xy(bbox, target_width, target_height)
+        z = np.where((y < state["border"]) | (x > X0 + 3600.0), -9999.0, _ground(x, y))
+        return _tiff(z, bbox, nodata=-9999.0)
 
     async def global_dem(bbox, job=None, complete=False):
         state["global_fetches"] += 1
@@ -86,6 +105,7 @@ def world(monkeypatch):
     async def no_sleep(*_):
         return None
 
+    monkeypatch.setattr(stac_elevation, "fetch_stac_elevation", stac)
     monkeypatch.setattr(es, "fetch_elevation_wcs_1_0", wcs)
     monkeypatch.setattr(es, "fetch_elevation_wcs_2_0", wcs)
     monkeypatch.setattr(es.asyncio, "sleep", no_sleep)
@@ -96,14 +116,24 @@ def world(monkeypatch):
                         lambda *_: [box(X0 - 9e3, Y0 - 9e3, X0 + 9e3, BORDER - 600.0)])
     monkeypatch.setenv("DATAFORDELER_API_KEY", "test-key-not-real")
     monkeypatch.setenv("NLS_FINLAND_API_KEY", "test-key-not-real")
-    for cc in ("DK", "FI"):
+    monkeypatch.setenv(ELEVATION_CONFIGS["SE"].auth_env_var, "test-user-not-real")
+    monkeypatch.setenv(ELEVATION_CONFIGS["SE"].extra_params["password_env_var"], "not-real")
+    for cc in ("DK", "FI", "PL", "SE"):
         monkeypatch.setattr(ELEVATION_CONFIGS[cc], "coverage_extent", None)
         monkeypatch.setattr(ELEVATION_CONFIGS[cc], "native_crs", CRS)
     return state
 
 
-def _fetch(country):
-    return asyncio.run(es.fetch_elevation_for_country(country, (0, 0, 1, 1), W, H))
+def _fetch(country, job=None):
+    return asyncio.run(es.fetch_elevation_for_country(country, (0, 0, 1, 1), W, H, job))
+
+
+class Job:
+    def __init__(self):
+        self.degradations = []
+
+    def add_log(self, *_):
+        pass
 
 
 def _largest_step(z):
@@ -234,3 +264,114 @@ def test_the_bundled_border_finds_the_neighbour():
     assert eb.foreign_polygons("DK", (x, y, x + 3000, y + 3000), CRS)
     x, y = to.transform(9.50, 56.15)    # Viborg, mid-Jutland
     assert not eb.foreign_polygons("DK", (x, y, x + 3000, y + 3000), CRS)
+
+
+# --- #798: slits of 0 m inside Poland -------------------------------------
+
+@pytest.fixture
+def inland(world, monkeypatch):
+    """A Polish map far from any border."""
+    world["border"] = Y0 - 1.0
+    world["slits"]["on"] = True
+    monkeypatch.setattr(es, "foreign_polygons", lambda *_: [])
+    return world
+
+
+def _no_sea(monkeypatch):
+    hills = lambda x, y: 50.0 + 10.0 * np.sin(x / 400.0) * np.cos(y / 500.0)  # noqa: E731
+    monkeypatch.setitem(globals(), "_ground", hills)
+
+
+@pytest.mark.parametrize("copernicus", [True, False], ids=["answers", "silent"])
+@pytest.mark.parametrize("max_area_m", [2000, 0], ids=["chunked", "one_request"])
+def test_slits_inside_poland_are_closed(inland, monkeypatch, max_area_m, copernicus):
+    """Chunked is the hard one: the resample to the map's grid used to blend
+    the zeros away, so no exact 0 was left to find in a pit just as deep."""
+    _no_sea(monkeypatch)
+    inland["copernicus"] = copernicus
+    monkeypatch.setattr(ELEVATION_CONFIGS["PL"], "max_area_m", max_area_m)
+    z = _read(_fetch("PL"))
+    truth = _ground(*_xy(BOX, W, H))
+    assert np.abs(z - truth).max() < 1.0
+    assert inland["global_fetches"] == 1
+
+
+def test_the_slits_are_there_without_the_fix(inland, monkeypatch):
+    """The fake answers as Poland does: guards the test above."""
+    _no_sea(monkeypatch)
+    monkeypatch.setattr(ELEVATION_CONFIGS["PL"], "nil_inland", False)
+    for area in (2000, 0):
+        monkeypatch.setattr(ELEVATION_CONFIGS["PL"], "max_area_m", area)
+        z = _read(_fetch("PL"))
+        assert (z < 30.0).sum() > 30
+    assert inland["global_fetches"] == 0
+
+
+def test_a_clean_polish_map_costs_nothing(inland, monkeypatch):
+    _no_sea(monkeypatch)
+    inland["slits"]["on"] = False
+    after = _fetch("PL")
+    assert inland["global_fetches"] == 0
+    monkeypatch.setattr(ELEVATION_CONFIGS["PL"], "nil_inland", False)
+    assert after == _fetch("PL")
+
+
+def test_the_polish_sea_stays_beside_a_closed_slit(inland):
+    """Here the sea lies under a 50 m cliff, so only Copernicus knows it."""
+    z = _read(_fetch("PL"))
+    x, y = _xy(BOX, W, H)
+    assert (z[x > X0 + 3220.0] == 0.0).all()
+    assert np.abs(z - _ground(x, y))[x < X0 + 3180.0].max() < 1.0
+
+
+def test_a_low_shore_is_no_hole():
+    z = np.zeros((200, 200), dtype=np.float32)
+    z[:, :100] = np.linspace(40.0, 1.0, 100)
+    assert eb.holes_inland(z)[1] == 0
+    z[50, 20:30] = 0.0
+    labels, n = eb.holes_inland(z)
+    assert n == 1 and (labels > 0).sum() == 10 and (labels[50, 20:30] == 1).all()
+
+
+def test_a_wide_hole_is_not_guessed():
+    """Without Copernicus the ground in a missing sheet is not known."""
+    z = np.full((200, 200), 80.0, dtype=np.float32)
+    z[50:120, 50:120] = 0.0
+    assert not eb.close_from_around(z, z == 0.0, 10.0)
+
+
+# --- #799: Sweden ----------------------------------------------------------
+
+def test_the_swedish_terrain_goes_on_over_the_border(world):
+    z, _ = geotiff_to_array(_fetch("SE"))
+    x, y = _xy(BOX, W, H)
+    truth, inland = _ground(x, y), x < X0 + 3100.0
+    far = inland & (y < BORDER - 700)
+    assert np.abs(z - (truth + DOM_BIAS))[far].max() < 1.0
+    assert np.abs(z - truth)[inland & (y > BORDER - 60) & (y < BORDER)].max() < 1.5
+    assert np.abs(z - truth)[inland & (y > BORDER + 10)].max() < 0.1
+    # The tagged sea far out is the sea, on both sides.
+    assert np.abs(z[x > X0 + 3300.0]).max() < 0.01
+
+
+def test_a_swedish_coast_without_a_neighbour_is_untouched(world, monkeypatch):
+    """Its open sea is nodata too: byte for byte what the service gave."""
+    world["border"] = Y0 - 1.0
+    monkeypatch.setattr(es, "foreign_polygons", lambda *_: [])
+    data, given = _fetch("SE"), asyncio.run(stac_elevation.fetch_stac_elevation(BOX, CRS, W, H))
+    assert (_read(data) == -9999.0).any()
+    assert data == given
+    assert world["global_fetches"] == 0
+
+
+@pytest.mark.parametrize("missing, kept", [(0.25, True), (0.75, False)])
+def test_sweden_without_an_answer(world, missing, kept):
+    """The better of two poor maps, by the share without heights; never silent."""
+    world.update(copernicus=False, border=Y0 + missing * SIZE)
+    job = Job()
+    data = _fetch("SE", job)
+    assert (data is not None) == kept
+    # The fallback marks its own degradation, in note_elevation_fallback.
+    assert [d["key"] for d in job.degradations] == (["elevation_abroad_missing"] if kept else [])
+    if kept:
+        assert (_read(data) == -9999.0).any()
