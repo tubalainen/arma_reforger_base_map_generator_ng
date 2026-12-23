@@ -248,6 +248,15 @@ small transmitter tower (23 m). The Activity Log shows
 records it under `landmarks.lantmateriet_masts`. Without the file the map is
 built from OpenStreetMap's masts alone.
 
+**Road barriers (optional, same folder).** The `kommunikation_sverige.zip`
+(or `.gpkg`) the trails are read from also holds the locked gates and bars on
+Swedish roads (*Väghinder* in `vagpunkt`). Each on a forest road, track,
+service or unclassified road becomes a bar gate across it, and so does an
+OpenStreetMap `barrier=lift_gate` or `swing_gate` that Topografi 50 lacks. The
+Activity Log shows `Road barriers (Lantmäteriet Topografi 50): 9 on this map`
+and what was placed; `metadata.json` records it under `bar_gates`. Without the
+file, and outside Sweden, OpenStreetMap's barriers are used alone.
+
 # Upgrading an existing deployment
 
 Pulling a new image is not always enough: `docker-compose.yml` and `.env` live in

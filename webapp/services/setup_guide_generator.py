@@ -1238,7 +1238,7 @@ Bohemia moved the files and kept the GUIDs, so both spellings resolve.)
    Bridges, tunnels, roads at the water's edge and the ground under
    buildings are left as they are. A wider prefab than the suggested
    one reaches past the levelled strip.
-{self._ditch_note()}{self._stream_crossing_note()}{self._bridge_note()}{self._railways_section()}{self._powerlines_section()}{self._barriers_section()}{self._landmarks_section()}{self._military_section()}{self._place_names_section()}{self._stones_section()}{self._forest_furniture_section()}{self._lights_section()}{self._delineators_section()}
+{self._ditch_note()}{self._stream_crossing_note()}{self._bridge_note()}{self._railways_section()}{self._powerlines_section()}{self._barriers_section()}{self._landmarks_section()}{self._military_section()}{self._bar_gates_section()}{self._place_names_section()}{self._stones_section()}{self._forest_furniture_section()}{self._lights_section()}{self._delineators_section()}
 ### Step 5.2: {step}
 
 {self._road_build_steps()}
@@ -2174,6 +2174,34 @@ with one of Bohemia's `PG_PowerLine_*` generators
             "* Training areas, danger areas and military airfields are left as the other "
             "layers make them.")
         return "\n### Step 5.1k: Military areas (base game)\n\n" + "\n".join(lines) + "\n"
+
+    def _bar_gates_section(self) -> str:
+        """#765: the bar gates at the mapped road barriers. Empty without."""
+        block = self.metadata.get("bar_gates") or {}
+        if block.get("failed"):
+            return (
+                "\n### Step 5.1l: Bar gates (not placed)\n\n"
+                "Planning the bar gates at the mapped road barriers failed; the map is "
+                "otherwise complete.\n"
+            )
+        if not block.get("placed"):
+            return ""
+        by = block["by_source"]
+        return f"""
+### Step 5.1l: Bar gates across the roads (base game)
+
+`bar_gates.layer` holds **{block['placed']}** bar gate(s) (`BarGate_01`), each across the road
+where a road barrier is mapped and turned with the road: {by['national']} from the national
+source (Lantmäteriet Topografi 50, Sweden) and {by['osm']} from OpenStreetMap
+(`barrier=lift_gate`, `barrier=swing_gate`). There is nothing to do.
+
+* Forest roads and tracks, service roads and unclassified roads get a gate; larger public
+  roads, residential streets and paths do not, nor does a road wider than the gate.
+* None stands in a junction, on a bridge deck or in a ford: it is moved along its road
+  ({block['moved']} here), or left out where there is no room.
+* The bar is the prefab's own, which opens like a door. Where you do not want a road
+  closed, delete the gate or open it.
+"""
 
     def _place_names_section(self) -> str:
         """#490: the place names on the in-game map. Empty when none."""

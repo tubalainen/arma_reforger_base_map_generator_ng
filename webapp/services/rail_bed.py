@@ -15,6 +15,8 @@ the gap (#786): the bed ends exactly on the ground at its end, here 1-3 m down
 the side of the underpass, and was drawn down towards it from 100 m away
 (Bergensbanen at Geilo: a trench 1.8 m deep). It is carried over the same way.
 
+At a tunnel the same happens upwards (#804, :func:`level_tunnel_mouths`).
+
 * :func:`bridge_ends` finds, for each piece of bed, the bridge at its ends
   and the point on the other side (``railways.bed_features`` stamps it);
 * :func:`carry_over_bridges` smooths the pieces on either side of a bridge as
@@ -42,6 +44,7 @@ from config.railways import (
     RAIL_BED_MARGIN_M,
     RAIL_BED_SLOPE_REACH_M,
     RAIL_BRIDGE_PROP,
+    RAIL_TUNNEL_PROP,
 )
 
 
@@ -78,6 +81,53 @@ def bridge_ends(railways: Optional[dict]) -> dict:
                 twice.add(_key(here))
             ends[_key(here)] = there
     return {k: v for k, v in ends.items() if k not in twice}
+
+
+def tunnel_ends(railways: Optional[dict]) -> set:
+    """The end points of the railway ways in a tunnel."""
+    ends = set()
+    for feature in (railways or {}).get("features") or []:
+        coords = (feature.get("geometry") or {}).get("coordinates") or []
+        if (feature.get("properties") or {}).get("tunnel") in (None, "", "no", False) or len(coords) < 2:
+            continue
+        ends |= {_key(coords[0]), _key(coords[-1])}
+    return ends
+
+
+def level_tunnel_mouths(pieces, sigmas, smooth) -> int:
+    """Correct the ``profile`` of the railway pieces that end at a tunnel
+    OSM maps too far into the hill (#804): the last metres lie up the
+    hillside, and the bed climbed to them from 100 m away (Bergensbanen at
+    Reimegrend: 4 m, a 5 % grade where the line has 2 %). They are taken on
+    the line's own grade instead. Returns the number of mouths corrected."""
+    count = 0
+    for piece, sigma in zip(pieces, sigmas):
+        ends = (piece.feature.get("properties") or {}).get(RAIL_TUNNEL_PROP) if piece.rail else None
+        if not ends or not (piece.weight >= 1.0).any():
+            continue
+        step_m = float(piece.s[1] - piece.s[0])
+        ground = piece.natural.astype(np.float64)
+        for name in ends:
+            out = 1 if name == "end" else -1
+            height, weight = ground[::out], piece.weight[::out]     # views: the mouth last
+            up = _bank(-height, weight, step_m)
+            if weight[-1] < 1.0 or up == 0:
+                continue
+            k = len(height) - 1 - up
+            # The line's own grade from the 100 m before the hill's foot: the
+            # last good station may stand on it already (``RAIL_BANK_SLUMP_M``).
+            foot = max(0, k - int(5.0 / step_m))
+            back = np.arange(max(0, foot - int(100.0 / step_m)), foot + 1)
+            back = back[weight[back] >= 1.0]
+            if len(back) < 10:
+                continue
+            on_line = np.polyval(np.polyfit(back, height[back], 1), np.arange(foot, len(height)))
+            height[foot:] = np.minimum(height[foot:], on_line)
+            count += 1
+        if not np.array_equal(ground, piece.natural):
+            piece.profile = (piece.profile + smooth(ground, piece.weight, sigma)[0]
+                             - smooth(piece.natural, piece.weight, sigma)[0])
+    return count
 
 
 def _links(pieces) -> dict[tuple[int, int], tuple[int, int]]:
@@ -140,6 +190,7 @@ def carry_over_bridges(pieces, sigmas, smooth) -> int:
     the line smoothed whole and the same pieces smoothed alone, so nothing
     moves further from the bridge than the kernel reaches. Returns the
     number of bridges carried over."""
+    level_tunnel_mouths(pieces, sigmas, smooth)
     links = _links(pieces)
     done: set[int] = set()
     for start in {i for i, _ in links}:

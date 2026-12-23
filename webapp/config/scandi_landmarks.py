@@ -174,6 +174,11 @@ PREPARED_MAX_CHANGE_M: dict[str, float] = {
 PREPARED_DRIVE_MAX_CHANGE_M = 2.0
 # Ground that may not be moved is level enough with this much fall.
 PREPARED_LEVEL_ENOUGH_M = 0.1
+# A road's ground is not moved, so a shelter whose box reaches it can keep a
+# fall. It is then tried this far away on its own side of the road, in steps,
+# until the ground under it is level (#801).
+SHELTER_SHIFT_STEP_M = 0.5
+SHELTER_SHIFT_MAX_M = 4.0
 PREPARED_RING_M = 3.0
 PREPARED_RING_PER_M = 3.0
 # A road edge this near sets the level.

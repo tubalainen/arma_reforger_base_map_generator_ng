@@ -855,6 +855,23 @@
         "layer": { "type": "string" }
       }
     },
+    "bar_gates": {
+      "description": "Bar gates across the roads at mapped road barriers (#765), present only on a map with one: BarGate_01 (base game, RELATIVE_Y, coords Y 0 lies on the ground, turned with angles) in bar_gates.layer. mapped counts the barriers on the terrain and by_source the gates placed, from the national source (Lantmäteriet Topografi 50) and OSM (barrier=lift_gate|swing_gate); moved: gates moved along their road clear of a junction, bridge deck, ford or building; left_out counts the rest by reason (no_road, road_class, too_wide, on_bridge, military_gate, no_room, same_as_national). lantmateriet: what the national file gave. failed: planning raised and nothing was placed. detected is false when no gate was placed.",
+      "type": "object",
+      "required": ["detected"],
+      "additionalProperties": false,
+      "properties": {
+        "detected": { "type": "boolean" },
+        "failed": { "type": "boolean" },
+        "placed": { "type": "integer", "minimum": 0 },
+        "by_source": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+        "mapped": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+        "moved": { "type": "integer", "minimum": 0 },
+        "left_out": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+        "lantmateriet": { "type": "object" },
+        "layer": { "type": "string" }
+      }
+    },
     "place_names": {
       "description": "Place names (#490) in locations.layer: one base-game location prefab per name (Prefabs/World/Locations/Common/*, GenericEntity) with SCR_MapDescriptorComponent.DisplayName and the Game Master label set to the literal name, standing on the ground. source is the gazetteer the names came from (osm, topografi50, kartverket, nls); national_source/national_status say which national gazetteer was tried and why it was not used; candidates is the names read; placed counts the names written by kind; left_out counts the rest by reason (off_terrain, duplicate, over_cap, crowded, unknown_kind, failed). detected is false when no name was written.",
       "type": "object",

@@ -37,6 +37,7 @@ from config.railways import (
     RAIL_KIND_LINE,
     RAIL_KIND_YARD,
     RAILWAY_VALUES,
+    RAIL_TUNNEL_PROP,
 )
 
 logger = logging.getLogger(__name__)
@@ -153,7 +154,8 @@ def bed_features(railways: Optional[dict], track: bool = False) -> dict:
     pieces that meet are given one height there (``road_bed``'s junctions).
 
     Each feature carries ``rail_kind`` and ``RAIL_BED_WIDTH_PROP``, and one
-    that ends at a bridge the bridge's other end (``RAIL_BRIDGE_PROP``, #733).
+    that ends at a bridge the bridge's other end (``RAIL_BRIDGE_PROP``, #733),
+    at a tunnel which of its ends does (``RAIL_TUNNEL_PROP``, #804).
 
     With ``track`` (#355 step 2), a way that gets Rail Enfusion Redux track
     (``rail_track.is_track_way``) has a bed as wide as the pieces
@@ -163,9 +165,9 @@ def bed_features(railways: Optional[dict], track: bool = False) -> dict:
     from shapely.geometry import LineString, MultiLineString
     from shapely.ops import linemerge
 
-    from services.rail_bed import bridge_ends
+    from services.rail_bed import bridge_ends, tunnel_ends
 
-    bridges = bridge_ends(railways)
+    bridges, mouths = bridge_ends(railways), tunnel_ends(railways)
     groups: dict[tuple[str, float], list] = {}
     for feature in ground_ways(railways):
         props = feature.get("properties") or {}
@@ -196,6 +198,9 @@ def bed_features(railways: Optional[dict], track: bool = False) -> dict:
                     if _key(c) in bridges}
             if over:
                 props[RAIL_BRIDGE_PROP] = over
+            at_tunnel = [name for name, c in (("start", coords[0]), ("end", coords[-1])) if _key(c) in mouths]
+            if at_tunnel:
+                props[RAIL_TUNNEL_PROP] = at_tunnel
             out.append({
                 "type": "Feature",
                 "geometry": {"type": "LineString", "coordinates": coords},

@@ -243,6 +243,42 @@ async def step_lm_masts(landmarks: Optional[dict], country_codes, transformer,
     return landmarks, meta
 
 
+async def step_lm_bar_gates(country_codes, transformer, job) -> tuple[list, Optional[dict]]:
+    """#765: ``(points, summary)``: Lantmäteriet's road barriers (Topografi
+    50, the operator's file) as ``(lon, lat, rotation)``. Sweden only; the
+    summary is None elsewhere. The same rules as the masts: a missing file is
+    a run on OSM alone, an unreadable one a degraded run, never an error."""
+    from config.bar_gates import BAR_GATE_SOURCE
+    from services.user_geodata import load_points, points_to_lonlat, sweref_box
+
+    codes = list(country_codes or [])
+    result = await asyncio.to_thread(
+        load_points, BAR_GATE_SOURCE, codes, sweref_box(transformer) if "SE" in codes else None,
+    )
+    summary = note_lm_points(job, result, "road barriers")
+    if result.status == "unreadable":
+        from services.degraded_run import mark
+
+        mark(job, "lm_bar_gates_unreadable")
+    return [(lon, lat, rotation) for (lon, lat), rotation
+            in zip(points_to_lonlat(result.points), result.values)], summary
+
+
+def bar_gates_log(block: Optional[dict]) -> Optional[tuple[str, str]]:
+    """#765: the job-log line for the bar gates, or None."""
+    if not block:
+        return None
+    if block.get("failed"):
+        return ("Bar gates: planning failed; none was placed", "warning")
+    if not block.get("mapped"):
+        return None
+    by = block["by_source"]
+    left = ", ".join(f"{k.replace('_', ' ')} {n}" for k, n in sorted(block["left_out"].items()))
+    return (f"Bar gates: {block['placed']} across the road at a mapped barrier "
+            f"({by['national']} from the national source, {by['osm']} from OSM)"
+            + (f"; left out: {left}" if left else ""), "success" if block["placed"] else "info")
+
+
 def forest_decor_requested(options) -> bool:
     """Does the run dress the forests with dead wood and understory (forest
     decoration plan, phase 1)? Sent as ``options["features"]["forest_decor"]``;
@@ -1794,7 +1830,12 @@ async def _fetch_features_sweden(
 
     # Save GeoJSON files (same naming as OSM path for downstream compatibility),
     # off the event loop (#418).
+    # #812: OSM's roofs are no buildings of this map, nor in its files; they
+    # go with it to step_street_objects, which takes them out.
+    osm_roofs = result["buildings"].pop("osm_roofs", None)
     await asyncio.to_thread(_write_osm_geojson, result, output_dir)
+    if osm_roofs:
+        result["buildings"]["osm_roofs"] = osm_roofs
 
     if job is not None:
         job.feature_sources = sources
@@ -2475,10 +2516,12 @@ async def step_street_objects(osm_data: dict, bbox: dict, object_packs, job=None
     """#766: with Arma Scandinavian Objects, the petrol stations, recycling
     stations, post boxes and other small objects of the area join the
     landmarks, and a petrol station's shop is marked before the buildings
-    are extracted. Without the pack nothing is asked for; a failure costs
+    are extracted. With Lantmäteriet's buildings, the stations' canopies are
+    OSM's roofs (#812). Without the pack nothing is asked for; a failure costs
     only them. Returns the counts, or None."""
     from config.object_packs import SCANDI_OBJECTS
 
+    roofs = (osm_data.get("buildings") or {}).pop("osm_roofs", None) or []
     keys = tuple(pack.key for pack in object_packs or ())
     if SCANDI_OBJECTS.key not in keys:
         return None
@@ -2490,7 +2533,12 @@ async def step_street_objects(osm_data: dict, bbox: dict, object_packs, job=None
         if not points:
             return None
         buildings = (osm_data.get("buildings") or {}).get("features") or []
-        points, fuel = await asyncio.to_thread(resolve_fuel_stations, points, buildings, keys)
+        # A canopy Lantmäteriet registered as a building is looked at as the
+        # roof: it is no shop. The building stands there all the same when the
+        # canopy finds no room (services.landmarks.hold_claimed_buildings).
+        same = {r["properties"]["lm_building"] for r in roofs if r["properties"].get("lm_building")}
+        outlines = [b for b in buildings if b["properties"].get("osm_id") not in same] + roofs
+        points, fuel = await asyncio.to_thread(resolve_fuel_stations, points, outlines, keys)
     except Exception:  # noqa: BLE001 - they are optional
         logger.warning("Street objects not read; none are placed", exc_info=True)
         return None
@@ -4144,6 +4192,9 @@ async def _run_pipeline(job: MapGenerationJob):
         # #629: Lantmäteriet's masts (Topografi 50) join them as man_made=mast.
         landmark_features, lm_masts_meta = await step_lm_masts(
             landmark_features, country_info.get("countries", []), transformer, job)
+        # #765: and its road barriers, which get a bar gate.
+        lm_bar_gates, lm_bar_gates_meta = await step_lm_bar_gates(
+            country_info.get("countries", []), transformer, job)
 
         # #490: the place names (national gazetteer, else OSM).
         place_names, place_block = await step_place_names(
@@ -4190,6 +4241,7 @@ async def _run_pipeline(job: MapGenerationJob):
             road_bridge_seat_stats=(heightmap_result.get("road_bed") or {}).get("bridges"),
             landmark_features=landmark_features,
             military_features=osm_data.get("military"),
+            lm_bar_gates=lm_bar_gates,
             place_names=place_names,
             blockig_polygons=blockig_local,
             bare_rock_polygons=bare_rock_local,
@@ -4415,6 +4467,16 @@ async def _run_pipeline(job: MapGenerationJob):
             military_msg = military_log(military)
             if military_msg:
                 job.add_log(*military_msg)
+        # #765: the bar gates at the mapped road barriers; no block on a map
+        # without one.
+        bar_gates = enfusion_gen.bar_gates_block()
+        if bar_gates is not None:
+            if lm_bar_gates_meta is not None:
+                bar_gates["lantmateriet"] = lm_bar_gates_meta
+            metadata["bar_gates"] = bar_gates
+            bar_gates_msg = bar_gates_log(bar_gates)
+            if bar_gates_msg:
+                job.add_log(*bar_gates_msg)
         # #467: the street lights and yard lights placed.
         metadata["street_lights"] = enfusion_gen.lights_block()
         lights_msg = lights_log(metadata["street_lights"])

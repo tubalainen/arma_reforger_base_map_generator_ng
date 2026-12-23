@@ -116,6 +116,7 @@ from config.railways import (
     RAIL_KIND_LINE,
 )
 from services import rail_bed
+from services.quay_roads import raise_quay_ways
 from services.road_topology import road_rank
 from services.utils.rasterize import _clip_polyline
 from services.utils.terrain_surface import sample_surface_local
@@ -773,7 +774,7 @@ def _ease_in(s: np.ndarray, ats: list[float], deltas: list[float], blend: float)
     return np.interp(s, xs, ys)
 
 
-def _pin_rails_at_crossings(pieces: list[_Piece]) -> None:
+def _pin_rails_at_crossings(pieces: list[_Piece], seated: Optional[list] = None) -> None:
     """Bring each railway piece to the road's own height at its level
     crossings (#355), eased in over ``RAIL_CROSSING_BLEND_M`` along the line.
 
@@ -781,8 +782,16 @@ def _pin_rails_at_crossings(pieces: list[_Piece]) -> None:
     there; with the track already at the road's, the road is hardly moved.
     Without this a road crossing an embankment 3 m high would climb it
     within ``ROAD_BED_JUNCTION_BLEND_M``, at 20 %.
+
+    ``seated`` (#805): the road bridges, for the second pass once they are
+    seated. A bridge beside the crossing moves the road (Sunne: 0.5 m), and
+    the rails follow it: to the height of the road laid last there, whose bed
+    has the ground, not the mean of the roads. Not where one of the decks
+    stands over the rails within the ease: it was lifted clear of them as
+    they lay.
     """
     road_heights: dict[tuple[float, float], list[float]] = {}
+    tiers: dict[tuple[float, float], tuple] = {}
     for piece in pieces:
         if piece.rail:
             continue
@@ -792,6 +801,11 @@ def _pin_rails_at_crossings(pieces: list[_Piece]) -> None:
             if float(np.interp(at, piece.s, piece.valid.astype(np.float64))) < 0.5:
                 continue
             key = (round(float(coord[0]), 7), round(float(coord[1]), 7))
+            if seated is not None and _tier(piece) != tiers.setdefault(key, _tier(piece)):
+                if _tier(piece) < tiers[key]:
+                    continue
+                tiers[key] = _tier(piece)
+                road_heights[key] = []
             road_heights.setdefault(key, []).append(float(np.interp(at, piece.s, piece.profile)))
     if not road_heights:
         return
@@ -808,6 +822,14 @@ def _pin_rails_at_crossings(pieces: list[_Piece]) -> None:
             if float(np.interp(at, piece.s, piece.valid.astype(np.float64))) < 0.5:
                 continue
             at_delta[at] = float(np.mean(road_heights[key])) - float(np.interp(at, piece.s, piece.profile))
+        if seated:
+            from services.road_bridges import under_a_deck
+
+            for at, delta in at_delta.items():
+                near = np.flatnonzero(np.abs(piece.s - at) <= RAIL_CROSSING_BLEND_M)[::2]
+                if abs(delta) > 0.01 and any(
+                        under_a_deck(seated, float(piece.x[k]), float(piece.z[k])) for k in near):
+                    at_delta[at] = 0.0
         if at_delta:
             ats = sorted(at_delta)
             piece.profile = piece.profile + _ease_in(
@@ -1154,7 +1176,8 @@ def _loose_ends(pieces) -> list[Optional[np.ndarray]]:
 
     A path mapped up to a street but not joined to it (alone, or where a few
     paths meet) comes up on the street's own shoulder. With the ground there
-    shared, it ended in a step of up to 2 m beside the street (Lillehammer)."""
+    shared, it ended in a step of up to 2 m beside the street (Lillehammer).
+    So does a path that joins one there."""
     roads = [(i, p) for i, p in enumerate(pieces) if not p.rail and len(p.s)]
     if not roads:
         return [None] * len(pieces)
@@ -1183,6 +1206,19 @@ def _loose_ends(pieces) -> list[Optional[np.ndarray]]:
             past = np.abs(piece.s - at) - beside
             near = np.clip(1.0 - past / ROAD_BED_JUNCTION_BLEND_M, 0.0, 1.0)
             out[index] = near if out[index] is None else np.maximum(out[index], near)
+    # A path that joins a loose stretch comes up with it.
+    first = [None if o is None else o.copy() for o in out]
+    for index, piece in roads:
+        for end, at in ((0, 0.0), (-1, float(piece.s[-1]))):
+            here = (float(piece.x[end]), float(piece.z[end]))
+            held = 0.0
+            for other in on[_end_key(piece, end)]:
+                if other != index and first[other] is not None and pieces[other].level == piece.level:
+                    met = int(np.hypot(pieces[other].x - here[0], pieces[other].z - here[1]).argmin())
+                    held = max(held, float(first[other][met]))
+            if held > 0.0:
+                near = held * np.clip(1.0 - np.abs(piece.s - at) / ROAD_BED_JUNCTION_BLEND_M, 0.0, 1.0)
+                out[index] = near if out[index] is None else np.maximum(out[index], near)
     return out
 
 
@@ -2357,6 +2393,10 @@ def build_road_bed(
             return elevation, None
         if any(piece.rail for piece in pieces):
             _pin_rails_at_crossings(pieces)
+        # #794: ways side by side on a quay share one height.
+        lay, quays = raise_quay_ways(pieces, keep, lay, water, size, cell_size_m)
+        if quays:
+            counts["quays"] = quays
         junctions = _join_at_junctions(pieces)
         if relay is not None:
             # The pieces as the junctions left them; see BedRelay for what
@@ -2375,6 +2415,8 @@ def build_road_bed(
 
         bridge_stats = seat_bridges(
             bridges, pieces, elevation, size, RAIL_KIND_BED, cell_size_m=cell_size_m)
+        if any(piece.rail for piece in pieces):
+            _pin_rails_at_crossings(pieces, seated=bridges)
         lay = _open_abutments(lay, protect_mask, pieces, shape, size, cell_size_m)
     # #668: a path's height through a small stream, after the junctions, so
     # nothing moves it again. ``ford_strip``: its own bed there, laid whole.
@@ -2577,7 +2619,14 @@ def build_road_bed(
                 own = (owner[rr, cc] == piece_at[station]) & (dist > flat_half)
                 strength[own] = 0.0
             ground = work[rr, cc]
-            share = _share(np.maximum(outside - _GREATER_CLAIM_M, 0.0), claims[rr, cc] * _CLAIM_STEP_M)
+            # A loose end claims nothing (``_loose_ends``), so it lays nothing
+            # over another road's claim either: that cell got this road's
+            # height and kept the other's claim on it, and the street's bed,
+            # which would have mended it, then kept off.
+            share = _share(
+                np.maximum(outside - _GREATER_CLAIM_M, 0.0) + ROAD_BED_MARGIN_M * loose_here[station],
+                claims[rr, cc] * _CLAIM_STEP_M,
+            )
             laid = ground + (bed.astype(np.float32) - ground) * (strength * share)
             if fording:
                 # #668: a ford never raises the stream's carve, it cuts it.
@@ -2638,6 +2687,7 @@ def build_road_bed(
         "structures_skipped": counts.get("structures", 0),
         **({"bridges": bridge_stats} if bridge_stats is not None else {}),
         **({"fords": ford_stats} if ford_stats is not None else {}),
+        **({"quays": counts["quays"]} if "quays" in counts else {}),
         "cells_levelled": int(flat.sum()),
         "cells_changed": int((moved > 0.005).sum()),
         "share_of_terrain": float(touched.mean()),
