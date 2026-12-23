@@ -88,6 +88,12 @@ def country_geometry(code: str):
     return unary_union(parts)
 
 
+def countries_near(area, exclude: str) -> list:
+    """The polygons (WGS84) of every country but ``exclude`` that meet ``area``."""
+    return [_GEOMS[i] for i in _candidate_indices(area)
+            if _CODES[i] != exclude.upper() and _GEOMS[i].intersects(area)]
+
+
 # Tolerance (in degrees) for the nearest-country fallback. NE 10m simplifies
 # coastlines and drops sub-kilometre islands, so points right on a coast or on
 # small archipelago islands (e.g. Björköby in the Kvarken — issue #38) can

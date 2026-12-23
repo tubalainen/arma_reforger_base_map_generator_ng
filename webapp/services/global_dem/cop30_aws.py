@@ -36,6 +36,10 @@ TILE_REQUEST_TIMEOUT = 60.0
 MAX_CONCURRENT_DOWNLOADS = 8
 
 
+class Cop30NoAnswer(Exception):
+    """A tile the area needs could not be read, so nothing is known there."""
+
+
 def _tile_id(lat_int: int, lon_int: int) -> str:
     """Return the COP30 tile basename for the 1°×1° cell anchored at (lat_int, lon_int)."""
     lat_str = f"N{lat_int:02d}" if lat_int >= 0 else f"S{abs(lat_int):02d}"
@@ -75,13 +79,17 @@ async def _fetch_tile(
     semaphore: asyncio.Semaphore,
     lat_int: int,
     lon_int: int,
+    no_answer: list[tuple[int, int]],
 ) -> Optional[bytes]:
+    """The tile, or None. A tile that exists or may exist but was not read is
+    added to ``no_answer``; one that does not exist (404, open ocean) is not."""
     url = _tile_url(lat_int, lon_int)
     async with semaphore:
         try:
             resp = await client.get(url, timeout=TILE_REQUEST_TIMEOUT)
         except httpx.HTTPError as e:
             logger.warning(f"COP30 tile request failed ({lat_int},{lon_int}): {e}")
+            no_answer.append((lat_int, lon_int))
             return None
 
     if resp.status_code == 404:
@@ -94,6 +102,7 @@ async def _fetch_tile(
         logger.warning(
             f"COP30 tile {lat_int},{lon_int} returned HTTP {resp.status_code}"
         )
+        no_answer.append((lat_int, lon_int))
         return None
 
     content = resp.content
@@ -102,6 +111,7 @@ async def _fetch_tile(
             f"COP30 tile {lat_int},{lon_int} did not return valid TIFF "
             f"(first 8 bytes: {content[:8]!r})"
         )
+        no_answer.append((lat_int, lon_int))
         return None
 
     return content
@@ -110,6 +120,7 @@ async def _fetch_tile(
 async def fetch_elevation_cop30_aws(
     bbox: dict,
     job=None,
+    complete: bool = False,
 ) -> Optional[bytes]:
     """
     Fetch COP30 elevation directly from AWS Open Data.
@@ -117,6 +128,11 @@ async def fetch_elevation_cop30_aws(
     Args:
         bbox: dict with west, south, east, north in EPSG:4326
         job:  optional MapGenerationJob for progress logging
+        complete: every tile must have answered. For a caller that reads
+            "no data" as open ocean: None then only means that no tile
+            exists here, and ``Cop30NoAnswer`` is raised for a tile that
+            timed out or failed twice, or could not be merged. Without it a tile that
+            failed is left out like an ocean tile.
 
     Returns:
         Merged GeoTIFF bytes cropped to the requested bbox, or None on failure
@@ -134,13 +150,28 @@ async def fetch_elevation_cop30_aws(
             f"Downloading {n_tiles} Copernicus DEM tile(s) from AWS Open Data..."
         )
 
+    no_answer: list[tuple[int, int]] = []
     semaphore = asyncio.Semaphore(MAX_CONCURRENT_DOWNLOADS)
     async with httpx.AsyncClient(follow_redirects=True) as client:
         tile_bytes = await asyncio.gather(
-            *[_fetch_tile(client, semaphore, lat, lon) for lat, lon in tiles]
+            *[_fetch_tile(client, semaphore, lat, lon, no_answer) for lat, lon in tiles]
         )
 
+        if complete and no_answer:
+            # One more try, one at a time: the caller gives up a finer model
+            # when a tile stays silent.
+            again, no_answer = no_answer, []
+            for lat, lon in again:
+                tile_bytes[tiles.index((lat, lon))] = await _fetch_tile(
+                    client, semaphore, lat, lon, no_answer)
+
+    if complete and no_answer:
+        raise Cop30NoAnswer(f"no answer for COP30 tile(s) {sorted(no_answer)}")
+
     valid = [(t, b) for t, b in zip(tiles, tile_bytes) if b is not None]
+    if not valid and complete:
+        logger.info(f"COP30 AWS: none of the {n_tiles} tile(s) exists: open ocean")
+        return None
     if not valid:
         logger.error(
             f"COP30 AWS: all {n_tiles} tile fetches failed (or area is "
@@ -154,7 +185,10 @@ async def fetch_elevation_cop30_aws(
             f"the rest are likely ocean cells without tiles"
         )
 
-    return _merge_and_crop(valid, bbox)
+    merged = _merge_and_crop(valid, bbox)
+    if complete and merged is None:
+        raise Cop30NoAnswer("the COP30 tiles could not be merged")
+    return merged
 
 
 def _merge_and_crop(valid_tiles: list[tuple[tuple[int, int], bytes]], bbox: dict) -> Optional[bytes]:
