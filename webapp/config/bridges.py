@@ -232,8 +232,8 @@ BRIDGE_PATH_MAX_GRADE = 0.35
 # The same for a road for vehicles between a bridge and a more important road
 # or a roundabout (#832).
 BRIDGE_ROAD_MAX_GRADE = 0.12
-# A step larger than this that is left there moves the more important road
-# too, at BRIDGE_RAMP_GRADE both ways (#832); never a motorway.
+# What counts as a step where two roads meet (#832). The more important road
+# is not moved for what is left (#447).
 BRIDGE_ROAD_STEP_OK_M = 0.3
 
 # A way that lies at least this share of its length on a deck already laid

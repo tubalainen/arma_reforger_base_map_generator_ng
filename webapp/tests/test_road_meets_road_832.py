@@ -5,7 +5,7 @@ The steps of up to 4.6 m had two causes. A bridge OSM splits in two read the
 ground under it at the split, so its decks sagged to the river and took the
 roads with them. And a ramp too short for 6 % stopped at a more important road
 or a roundabout. Decisions 2026-12-23: 12 % for a short approach, one height
-for a roundabout, then the more important road moves; a motorway never.
+for a roundabout; a more important road is not moved (#447), a motorway never.
 """
 
 from types import SimpleNamespace
@@ -46,10 +46,13 @@ def _pieces_of(transformer, roads, ground):
     return pieces, {p.feature["properties"]["osm_id"]: p for p in pieces}
 
 
-def _carry(transformer, roads, decks):
-    """``decks``: ``road -> (the deck's end on it, its lift)``."""
+def _carry(transformer, roads, decks, held=()):
+    """``decks``: ``road -> (the deck's end on it, its lift)``. ``held``:
+    roads that are an abutment from end to end."""
     pieces, by = _pieces_of(transformer, roads, np.full((N, N), FLAT, dtype=np.float32))
     before = [np.array(p.profile, dtype=np.float64) for p in pieces]
+    for name in held:
+        by[name].abutment = np.ones(len(by[name].s), dtype=bool)
     plans = []
     for name, (at, lift) in decks.items():
         by[name].profile = by[name].profile + lift
@@ -76,15 +79,12 @@ def test_a_short_approach_lands_at_up_to_12_percent(transformer):
     assert np.abs(by["main"].profile - FLAT).max() < 1e-9
 
 
-def test_what_12_percent_leaves_moves_the_more_important_road(transformer):
+def test_the_more_important_road_is_not_moved(transformer):
+    """#447 (owner): no ramp onto the other street. What 12 % leaves is left."""
     roads = {"main": ("primary", MAIN), "side": ("service", [(200.0, 210.0), (200.0, 200.0)])}
     by = _carry(transformer, roads, {"side": ((200.0, 210.0), 3.0)})
-    assert _grade(by["side"]) <= BRIDGE_ROAD_MAX_GRADE + 0.01
-    moved = np.interp(180.0, by["main"].s, by["main"].profile)
-    assert moved == pytest.approx(by["side"].profile[-1], abs=0.02)
-    assert moved == pytest.approx(FLAT + 1.8, abs=0.05)          # by what is left, no more
-    assert _grade(by["main"]) <= 0.061
-    assert by["main"].profile[0] == pytest.approx(FLAT, abs=1e-6)
+    assert np.abs(by["main"].profile - FLAT).max() < 1e-9
+    assert _grade(by["side"]) == pytest.approx(BRIDGE_ROAD_MAX_GRADE, abs=0.01)
 
 
 def test_a_motorway_is_never_moved(transformer):
@@ -150,9 +150,11 @@ def _split_bridge(highway):
             "east": (highway, [(330.0, 256.0), (490.0, 256.0)])}
 
 
-def test_a_bridge_split_in_two_does_not_sag_at_the_split(transformer):
-    """The E16 at Voss: 9 m down to the river in the middle."""
-    plans, by, before = _seat(transformer, "trunk", _valley(), _split_bridge("trunk"))
+@pytest.mark.parametrize("highway", ["trunk", "motorway", "motorway_link"])
+def test_a_bridge_split_in_two_does_not_sag_at_the_split(transformer, highway):
+    """The E16 at Voss and the E18 at Sandvika (#839): down to the river, or
+    the bay, in the middle."""
+    plans, by, before = _seat(transformer, highway, _valley(), _split_bridge(highway))
     assert len(plans) == 2
     for plan in plans:
         assert plan.height_a == pytest.approx(FLAT, abs=0.5)
@@ -161,9 +163,13 @@ def test_a_bridge_split_in_two_does_not_sag_at_the_split(transformer):
         assert np.abs(by[name].profile - before[name]).max() < 0.5
 
 
-def test_a_motorway_s_split_bridge_is_left_as_it_was(transformer, monkeypatch):
-    ground, roads = _valley(), _split_bridge("motorway")
-    new = [(p.height_a, p.height_b) for p in _seat(transformer, "motorway", ground, roads)[0]]
-    monkeypatch.setattr(rb, "_deck_joints", lambda *a: {})
-    old = [(p.height_a, p.height_b) for p in _seat(transformer, "motorway", ground, roads)[0]]
-    assert new == old
+def test_a_raised_neighbour_does_not_tear_a_road_from_its_approach(transformer):
+    """#839: the E18's one carriageway leaves a higher deck than the other."""
+    roads = {"approach": ("service", [(180.0, 200.0), (200.0, 200.0)]),
+             "on": ("service", [(200.0, 200.0), (400.0, 200.0)]),
+             "beside": ("service", [(180.0, 204.5), (400.0, 204.5)])}
+    by = _carry(transformer, roads, {"beside": ((180.0, 204.5), 3.0)}, held=("approach",))
+    on = by["on"]
+    assert on.profile[0] == pytest.approx(by["approach"].profile[-1], abs=0.02)
+    assert np.interp(100.0, on.s, on.profile) > FLAT + 2.5        # it is raised further on
+    assert _grade(on) <= 0.061

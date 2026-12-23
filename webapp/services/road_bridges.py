@@ -1148,7 +1148,7 @@ _PATH_REACH_M = 200.0
 # this near a circle (1.0: 4 pi area / length^2).
 _RING_MAX_LENGTH_M = 300.0
 _RING_MIN_ROUNDNESS = 0.6
-# #832: roads that are never moved for another, and their decks.
+# #832: roads that are never moved for another.
 _MOTORWAYS = frozenset({"motorway", "motorway_link"})
 
 
@@ -1814,14 +1814,14 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
 
 def _joint_decks(plans: list[BridgePlan]) -> dict[tuple, list[tuple[BridgePlan, str]]]:
     """``node -> [(plan, "a" or "b")]`` of the road decks with an end there.
-    Not the motorways' (#832, 2026-12-23: a motorway is never moved) and not
-    the footbridges', which keep their own height where they meet a road's."""
+    Not the footbridges', which keep their own height where they meet a
+    road's."""
     met: dict[tuple, list[tuple[BridgePlan, str]]] = {}
     for plan in plans:
         for node, side in ((plan.node_a, "a"), (plan.node_b, "b")):
             met.setdefault(node, []).append((plan, side))
     met = {node: [(p, side) for p, side in here if p.highway not in BRIDGE_UNCAPPED_CLASSES]
-           for node, here in met.items() if not any(p.highway in _MOTORWAYS for p, _ in here)}
+           for node, here in met.items()}
     return {node: here for node, here in met.items() if len(here) > 1}
 
 
@@ -2401,8 +2401,8 @@ def _carry_ramps_on(plans: list[BridgePlan], pieces: list, before: list, gap_m: 
     #832: a roundabout the ramps reach gets one height (:func:`_ring_height`)
     and its arms go on from that. A road that still ends in a step at a more
     important one takes ``BRIDGE_ROAD_MAX_GRADE`` (a path
-    ``BRIDGE_PATH_MAX_GRADE``, #818), and what is then left moves the more
-    important road (:func:`_major_roads_follow`). ``before``: each piece's
+    ``BRIDGE_PATH_MAX_GRADE``, #818), over all the length it has
+    (:func:`_lesser_roads_use_their_length`). ``before``: each piece's
     profile before the decks were seated. Returns the number of roads
     moved."""
     start = [np.array(piece.profile) for piece in pieces]
@@ -2431,7 +2431,7 @@ def _carry_ramps_on(plans: list[BridgePlan], pieces: list, before: list, gap_m: 
             if index in level:
                 piece.profile = np.where(piece.valid, level[index], piece.profile)
     _paths_down_to_roads(plans, pieces, before, gap_m, vehicles=True, rings=set(level))
-    _major_roads_follow(plans, pieces, before, gap_m, rings, set(level))
+    _lesser_roads_use_their_length(plans, pieces, before, gap_m, rings, set(level))
     _paths_down_to_roads(plans, pieces, before, gap_m)
     return moved
 
@@ -2555,18 +2555,16 @@ def _ring_height(ring: int, plans: list[BridgePlan], pieces: list, seated: list,
     return height
 
 
-def _major_roads_follow(plans: list[BridgePlan], pieces: list, before: list, gap_m: float,
+def _lesser_roads_use_their_length(plans: list[BridgePlan], pieces: list, before: list, gap_m: float,
                         rings: set[int], level: set[int]) -> int:
     """#832: where a road from a bridge still ends more than
     ``BRIDGE_ROAD_STEP_OK_M`` over (or under) the more important road it
-    meets, that road comes to it: by the step, at ``BRIDGE_RAMP_GRADE`` both
-    ways, and the roads it meets there with it. Never a motorway, nor where
-    the ramp would move a road under a deck, on a deck's overhang or over a
-    railway's level crossing. Returns the number of places; logs what is
-    left."""
+    meets, it uses all the length it has to its deck, at up to
+    ``BRIDGE_ROAD_MAX_GRADE``. The more important road is not moved (#447,
+    owner: no ramp onto the other street). Returns the number of steps left,
+    and logs them."""
     under, overhangs, nodes = _under_decks(plans, gap_m), _on_overhangs(plans, pieces), _road_nodes(pieces)
     decks = {key for plan in plans if plan.height_a is not None for key in (plan.node_a, plan.node_b)}
-    rails = [_piece_line(p) for p in pieces if p.rail and len(p.s) > 1]
 
     def steps():
         for key, members in nodes.items():
@@ -2605,8 +2603,7 @@ def _major_roads_follow(plans: list[BridgePlan], pieces: list, before: list, gap
             piece.profile = profile
         return False
 
-    # The lesser road first, with the length it has to its deck: a ramp that
-    # begins past the abutment had too little of it.
+    # A ramp that begins past the abutment had too little length.
     for key, (index, at), by, (other, other_at) in sorted(steps(), key=lambda s: (-abs(s[2]), s[0])):
         road = pieces[other]
         if _is_motorway(road) or other in level or other in rings:
@@ -2625,24 +2622,11 @@ def _major_roads_follow(plans: list[BridgePlan], pieces: list, before: list, gap
         if goal > up * own + _RAMP_ON_MIN_M:
             put(other, np.where(held, road.profile, up * np.maximum(profile, goal - grade * t)))
 
-    followed = 0
-    for key, (index, at), by, _ in sorted(steps(), key=lambda s: (-abs(s[2]), s[0])):
-        road = pieces[index]
-        if _is_motorway(road) or index in level or index in rings:
-            continue
-        ramp = np.maximum(abs(by) - BRIDGE_RAMP_GRADE * np.abs(road.s - at), 0.0)
-        hit = ramp > _RAMP_ON_MIN_M
-        held = held_at(index)
-        if (held & hit).any() or any(_crossing(_piece_line(road)[hit], rail) is not None
-                                     for rail in rails if hit.sum() > 1):
-            continue
-        followed += put(index, road.profile + math.copysign(1.0, by) * ramp)
     left = [abs(by) for _, _, by, _ in steps()]
-    if followed or left:
-        logger.info("Bridges: %d more important roads moved to meet a bridge's road; "
-                    "%d steps over %.1f m left between roads, the largest %.1f m (#832)",
-                    followed, len(left), BRIDGE_ROAD_STEP_OK_M, max(left, default=0.0))
-    return followed
+    if left:
+        logger.info("Bridges: %d steps over %.1f m left between roads, the largest %.1f m (#832)",
+                    len(left), BRIDGE_ROAD_STEP_OK_M, max(left))
+    return len(left)
 
 
 def _ramps_carried(plans: list[BridgePlan], pieces: list, before: list, gap_m: float,
@@ -2677,16 +2661,32 @@ def _ramps_carried(plans: list[BridgePlan], pieces: list, before: list, gap_m: f
         ok = piece.valid if piece.abutment is None else piece.valid & ~piece.abutment
         return ok if ok.any() else None
 
-    def lay(index, new):
+    def held_beside(index):
+        """``[(station, height)]`` where a road meets one of its rank or above
+        that is held on a deck's approach there."""
+        found = []
+        for key, at in nodes_of.get(index, ()):
+            for other, other_at in nodes[key]:
+                road = pieces[other]
+                if (other != index and road.abutment is not None and road.level >= pieces[index].level
+                        and road.abutment[int(np.abs(road.s - other_at).argmin())]):
+                    found.append((at, float(np.interp(other_at, road.s, road.profile))))
+        return found
+
+    def lay(index, new, beside=False):
         piece, ok = pieces[index], free(index)
         new = np.where(ok, new, piece.profile)
-        if piece.abutment is not None and (piece.abutment & piece.valid).any() and not _is_motorway(piece):
-            # On from the held stretch at a deck on the ramp's grade too: a
-            # road raised beside another started there with a step (#832).
-            held = piece.abutment & piece.valid
-            room = BRIDGE_RAMP_GRADE * np.abs(piece.s[:, None] - piece.s[held][None, :])
-            top = (piece.profile[held][None, :] + room).min(axis=1)
-            low = (piece.profile[held][None, :] - room).max(axis=1)
+        # On from what is held at a deck on the ramp's grade too: a road
+        # raised beside another started there with a step (#832).
+        held = [] if piece.abutment is None else [
+            (piece.s[k], piece.profile[k]) for k in np.flatnonzero(piece.abutment & piece.valid)]
+        if beside:
+            held += held_beside(index)
+        if held:
+            at, height = np.array(held, dtype=np.float64).T
+            room = BRIDGE_RAMP_GRADE * np.abs(piece.s[:, None] - at[None, :])
+            top = (height[None, :] + room).min(axis=1)
+            low = (height[None, :] - room).max(axis=1)
             new = np.clip(new, np.minimum(low, piece.profile), np.maximum(top, piece.profile))
         change = np.abs(new - piece.profile)
         if change.max() <= _RAMP_ON_MIN_M:
@@ -2764,7 +2764,7 @@ def _ramps_carried(plans: list[BridgePlan], pieces: list, before: list, gap_m: f
             # raise of its low end, over the street and the deck (#811).
             level = np.where(by > 0.0, base + by, -np.inf)
             lay(other, np.maximum(road.profile, np.minimum(base + _eased_down(road.s, by),
-                                                           _eased_down(road.s, level))))
+                                                           _eased_down(road.s, level))), beside=True)
     return len(moved - from_deck), None
 
 
