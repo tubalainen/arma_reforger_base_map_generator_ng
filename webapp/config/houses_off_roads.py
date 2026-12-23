@@ -63,12 +63,13 @@ class EntryPart(NamedTuple):
     """A ramp or a flight of steps that stands out from a prefab's box and
     shows only where the ground falls away from the floor."""
 
-    x: float                                # its middle along the wall
+    along: float                            # its middle along the wall
     half_width: float
-    z: float                                # where it starts
-    out: int                                # 1: towards +Z, -1: towards -Z
+    start: float                            # where it starts, across the wall
+    out: int                                # 1: towards +, -1: towards -
     y: float                                # its top there, above the origin
     top: tuple[tuple[float, float], ...]    # (metres out, height above ``y``)
+    axis: str = "z"                         # the prefab axis it goes out along
 
 
 # Read 2026-12-23 from the game's models (1.9): ConcreteSlope_01_entry and
@@ -85,8 +86,18 @@ _VILLA_PARTS = (
     EntryPart(-4.03, 0.85, 4.83, 1, 0.18, _STEPS),
     EntryPart(-3.97, 0.85, -5.12, -1, 0.18, _STEPS),
 )
-ENTRY_PARTS: dict[str, tuple[EntryPart, ...]] = dict.fromkeys(
-    (VILLA_BRICK, VILLA_BROWN, VILLA_YELLOW), _VILLA_PARTS)
+# What a villa or a pack house becomes on a plot too steep to level
+# (``building_pads.base_fallback``): steps on both gable ends, the same way
+# read (ConcreteStairs_02_Narrow on Socket_entry_01 and 02).
+STAND_IN = "Prefabs/Structures/Houses/Village/House_Village_E_1I01/House_Village_E_1I01.et"
+_STAND_IN_STEPS = ((0.0, 0.0), (0.28, 0.0), (5.38, -3.4))
+_STAND_IN_PARTS = (
+    EntryPart(4.24, 0.93, -4.58, -1, 0.31, _STAND_IN_STEPS, "x"),
+    EntryPart(4.24, 0.93, 4.32, 1, 0.31, _STAND_IN_STEPS, "x"),
+)
+VILLAS: tuple[str, ...] = (VILLA_BRICK, VILLA_BROWN, VILLA_YELLOW)
+ENTRY_PARTS: dict[str, tuple[EntryPart, ...]] = {
+    **dict.fromkeys(VILLAS, _VILLA_PARTS), STAND_IN: _STAND_IN_PARTS}
 # The packs' other models with parts more than 1 m outside their box, by the
 # packs' own bounds: steps, a ramp or a porch whose shape is not known here.
 # They are not checked, but none is given to a villa for its ramp's sake.
@@ -99,6 +110,9 @@ OTHER_MODELS_WITH_PARTS: frozenset[str] = frozenset({
     "Prefabs/Structures/Houses/Wooden/House04/House_House04_Yellow_Front.et",
     "Prefabs/Structures/Agriculture/Hayloft/Hayloft_E_01/Hayloft_E_01_wood_red.et",
 })
+# A house is moved for its stand-in's steps only where the ground under it
+# differs by more than this: on gentler plots it mostly stays itself.
+STEEP_PLOT_M = 2.0
 # A part shows where its top is this far above the ground. On a level plot no
 # part does.
 PART_SHOWS_M = 0.25

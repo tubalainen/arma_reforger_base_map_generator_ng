@@ -12,7 +12,7 @@ import shapely
 from config import houses_off_roads as rules
 from config.buildings import BUILDING_PREFAB_FOOTPRINT_M, building_yaw_deg
 from config.scandi_objects import VILLA_BRICK, VILLA_YELLOW
-from services.building_pads import place_building
+from services.building_pads import base_fallback, place_building
 from services.houses_off_roads import built_roads, clear_roads_of_houses, clear_roads_of_houses_step
 from services.ramps_off_roads import DemGround, showing_parts
 from tests.test_houses_off_roads_843 import STREET_Y, _at, _houses, _roads, _street, _way, tr  # noqa: F401
@@ -186,7 +186,7 @@ def test_no_villa_gets_a_model_with_other_parts():
                     b["mins"][k] - b["tree_mins"][k] > 1 or b["tree_maxs"][k] - b["maxs"][k] > 1
                     for k in (0, 2)):
                 found.add(prefab)
-    assert found == set(rules.ENTRY_PARTS) | rules.OTHER_MODELS_WITH_PARTS
+    assert found == set(rules.VILLAS) | rules.OTHER_MODELS_WITH_PARTS
 
 
 def test_the_step_counts_and_logs_it(tr):
@@ -211,3 +211,97 @@ def test_the_step_counts_and_logs_it(tr):
     assert features["stats"]["off_roads"]["ramps_on_roads"] == 1
     assert "changes" not in features["stats"]["off_roads"]
     assert any("garage ramp" in line for line in Job.lines)
+
+
+# ---------------------------------------------------------------------------
+# The base game's house a pack house becomes on a steep plot
+# ---------------------------------------------------------------------------
+
+SFP_HOUSE = "Prefabs/Structures/Houses/Wooden/House01/sfp_house_01_White.et"
+
+
+def _pack_house(y):
+    """Its stand-in has its steps to the north and south."""
+    house, = _houses(("detached", 300, y, 10, 13))
+    house["enfusion_prefab"], house["rotation_deg"] = SFP_HOUSE, 0.0
+    house["road_fallback"] = [rules.STAND_IN, 90.0]
+    return house
+
+
+def _stand_in_on(house, roads, tr, ground):
+    prefab, yaw = base_fallback(house)
+    assert prefab == rules.STAND_IN
+    parts = [p for p in showing_parts(prefab, yaw, _at(house, tr), ground)[0] if p is not None]
+    return sum(p.intersection(r.line.buffer(r.reach, cap_style="flat")).area
+               for p in parts for r in built_roads(roads, tr))
+
+
+# The pack house's gable 1.5 m from the street's edge.
+YS = STREET_Y + 2.5 + 1.5 + BUILDING_PREFAB_FOOTPRINT_M[SFP_HOUSE][1] / 2
+
+
+def steep(x, z):
+    return 20.0 + 0.3 * (np.asarray(z) - STREET_Y)
+
+
+def test_the_stand_ins_steps_lie_where_the_game_has_them():
+    """On both sides along X, at z 4.24: the sockets and the stairs' own
+    length of 5.38 m, brought out by a cliff on each side."""
+    from config.buildings import BUILDING_PREFAB_CENTRE_M
+
+    parts = showing_parts(rules.STAND_IN, 0.0, BUILDING_PREFAB_CENTRE_M[rules.STAND_IN],
+                          lambda x, z: np.where(np.abs(np.asarray(x)) > 4.0, -9.0, 0.0))[0]
+    west, east = (p.bounds for p in parts)
+    assert west[0] == pytest.approx(-4.58 - 5.38, abs=0.2)
+    assert east[2] == pytest.approx(4.32 + 5.38, abs=0.2)
+    assert all((b[1] + b[3]) / 2 == pytest.approx(4.24) for b in (west, east))
+
+
+def test_a_stand_in_is_turned_so_its_steps_keep_off_the_street(tr):
+    houses, roads = [_pack_house(YS)], _roads(_street())
+    at, was = _at(houses[0], tr), dict(houses[0])
+    assert _stand_in_on(houses[0], roads, tr, steep) > 0.5
+    stats = clear_roads_of_houses(houses, roads, tr, packs=("sfp_objects",), ground=steep)
+    assert (stats["stand_ins_on_roads"], stats["stand_ins_turned"]) == (1, 1)
+    assert _stand_in_on(houses[0], roads, tr, steep) < 0.05
+    # The house itself is as it was: the stand-in may never be needed.
+    assert np.allclose(_at(houses[0], tr), at)
+    assert {k for k in houses[0] if houses[0][k] != was.get(k)} == {"road_fallback"}
+
+
+def _lanes_at_the_sides():
+    """Lanes along both long sides, where turned steps would come out."""
+    return [_way([(300 + d, STREET_Y - 40), (300 + d, STREET_Y + 60)], osm_id=5 + d) for d in (-9, 9)]
+
+
+def _slopes_both_ways(factor):
+    return lambda x, z: 20.0 + factor * (np.asarray(z) - STREET_Y) - factor * np.abs(np.asarray(x) - 278.0)
+
+
+@pytest.mark.parametrize("factor, moved", [(0.35, 1), (0.10, 0)])
+def test_the_house_is_moved_only_on_a_steep_plot(tr, factor, moved):
+    ground = _slopes_both_ways(factor)
+    houses, roads = [_pack_house(YS)], _roads(_street(), *_lanes_at_the_sides())
+    at = _at(houses[0], tr)
+    stats = clear_roads_of_houses(houses, roads, tr, packs=("sfp_objects",), ground=ground)
+    shift = float(np.hypot(*(_at(houses[0], tr) - at)))
+    assert ((stats or {}).get("stand_ins_moved", 0), shift > 0.1) == (moved, bool(moved))
+    if moved:
+        assert _stand_in_on(houses[0], roads, tr, ground) < 0.05
+
+
+def test_a_level_plot_leaves_the_stand_in(tr):
+    houses, roads = [_pack_house(YS)], _roads(_street())
+    was = copy.deepcopy(houses)
+    clear_roads_of_houses(houses, roads, tr, packs=("sfp_objects",), ground=level)
+    assert houses == was
+
+
+def test_a_villa_on_the_base_game_alone_is_not_looked_at(tr):
+    """Only the villas are moved for their own parts; a mapped house that is
+    the base game's village house from the start stays as it was."""
+    house, = _houses(("detached", 300, YS, 10, 13))
+    house["enfusion_prefab"], house["rotation_deg"] = rules.STAND_IN, 90.0
+    houses, was = [house], copy.deepcopy(house)
+    clear_roads_of_houses(houses, _roads(_street()), tr, ground=steep)
+    assert houses == [was]

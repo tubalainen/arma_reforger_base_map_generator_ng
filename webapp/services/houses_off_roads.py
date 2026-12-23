@@ -599,7 +599,7 @@ def clear_roads_of_houses(
     from services.building_overlap import _precedence
     from services.landmarks import hold_claimed_buildings
     from services.railways import bed_tops
-    from services.ramps_off_roads import clear_roads_of_ramps
+    from services.ramps_off_roads import clear_roads_of_ramps, clear_roads_of_stand_ins
 
     if not buildings or not getattr(transformer, "terrain_size_m", None):
         return None
@@ -676,7 +676,8 @@ def clear_roads_of_houses(
             "at": [round(float(v), 1) for v in town.centres[i]]})
     ramps, ramp_changes = clear_roads_of_ramps(town, ground)
     fallbacks = _safe_fallbacks(town)
-    if not hits and not fallbacks and not ramps["ramps_on_roads"]:
+    stand_ins, stand_in_changes = clear_roads_of_stand_ins(town, ground)
+    if not (hits or fallbacks or ramps["ramps_on_roads"] or stand_ins["stand_ins_on_roads"]):
         return None
 
     how = Counter(c["how"] for c in changes)
@@ -690,9 +691,10 @@ def clear_roads_of_houses(
         "max_shift_m": round(shifts[-1], 2) if shifts else 0.0,
         "smaller_fallbacks": fallbacks,
         **ramps,
+        **stand_ins,
         "changes": [{**c, **({"shift_m": round(c["shift_m"], 2)} if "shift_m" in c else {}),
                      **{k: c[k].rsplit("/", 1)[-1] for k in ("prefab", "from", "to") if k in c}}
-                    for c in changes + ramp_changes],
+                    for c in changes + ramp_changes + stand_in_changes],
     }
     if town.gone:
         buildings[:] = [b for i, b in enumerate(buildings) if i not in town.gone]
@@ -742,4 +744,8 @@ def clear_roads_of_houses_step(building_features: Optional[dict], roads, transfo
             f"Buildings: the garage ramp or steps of {stats['ramps_on_roads']} villa(s) would have stood "
             f"over a road; {stats['ramps_turned']} turned, {stats['ramps_moved']} moved, "
             f"{stats['ramps_swapped']} given another model, {stats['ramps_kept']} kept as they are")
+    if job and stats["stand_ins_moved"]:
+        job.add_log(
+            f"Buildings: {stats['stand_ins_moved']} more moved on steep plots, where the base game house "
+            f"that takes their place would have had its steps on a road")
     return stats
