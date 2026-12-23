@@ -161,6 +161,16 @@ FRONTS: dict[str, tuple[float, bool | None]] = {
 # Whose front turns to something else than the road, when it is within reach
 # (services.building_fronts): a boathouse's to the water, and a station's away
 # from the track, which runs behind it.
+# What the garden fence leaves open before the front, besides its gate (#466),
+# as (from, to) along local X from the origin: every door of the terrace, and
+# the villas' garage doors (read off the pictures of the Workbench check).
+FRONT_OPENINGS_M: dict[str, tuple[tuple[float, float], ...]] = {
+    TERRACE: ((-14.7, 14.7),),
+    VILLA_BRICK: ((4.0, 11.0),),
+    VILLA_BROWN: ((4.0, 11.0),),
+    VILLA_YELLOW: ((4.0, 11.0),),
+}
+
 FRONT_TO_WATER: frozenset[str] = frozenset({
     BOATHOUSE_RED, BOATHOUSE_YELLOW, BOATHOUSE_GREY, BOATHOUSE_WHITE})
 FRONT_FROM_TRACK: frozenset[str] = frozenset({STATION, STATION_RED})
