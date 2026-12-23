@@ -39,9 +39,14 @@ What is measured and what is chosen: the density of a grown stand, the
 variation between hectares and the bush profile are measured. The stand
 classes, their shares and their make-up are a choice: the felling classes of
 Swedish forestry (clear-felled, young, thinning, mature), with fewer young
-and clear-felled stands than productive forest land has (they stand on the
-forest's needle floor here, not on grass), drawn with the prefabs the recipe
-already has. No prefab is added and none is rescaled.
+and clear-felled stands than productive forest land has (a forest here
+should read as forest), drawn with the prefabs the recipe already has. No
+prefab is added and none is rescaled.
+
+The ground follows the stands (#769): a young and a clear-felled stand stand
+on grass, as the glades of young spruce on Everon do, and the grown stands
+on the forest floor. On the needle floor a clear-felled stand was a brown
+field, from the air and at eye level.
 """
 
 from __future__ import annotations
@@ -116,6 +121,15 @@ STAND_SMALL_FOREST_AS: dict[int, int] = {CLEARCUT: MATURE, YOUNG: THINNING}
 # quarter, with their glades counted.
 STAND_CLUMP = 0.45
 STAND_CLUMP_GRAIN_M = 90.0
+
+# #769: the stands whose ground is grass, not forest floor: the surface masks
+# leave the forest floor out there, and the open grass with its patches of
+# tall grass (config.surfaces, #449) takes its place.
+STAND_GRASS_CLASSES: tuple[int, ...] = (YOUNG, CLEARCUT)
+# The masks read the mosaic on a grid this coarse (the stands are 200 m
+# across, the edge of the forest floor is softened anyway); a mask cell
+# takes the stand of the grid cell it lies in.
+STAND_GROUND_GRID_M = 8.0
 
 # The mosaic is a function of where the ground is in the country's projected
 # coordinates and of this number, nothing else: the same hectare is the same

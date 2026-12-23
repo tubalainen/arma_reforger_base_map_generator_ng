@@ -2486,6 +2486,20 @@ def _generate_surface_masks(
     wetland_binary &= ~forest_binary
     # Deciduous = all forest minus coniferous
     deciduous_binary = forest_binary & ~coniferous_binary
+    # #769: a young and a clear-felled stand stand on grass, not on the
+    # forest floor (the stands the planter deals the forest into).
+    from services.forest_stand_ground import grass_stand_grid, take_grass_stands
+
+    stand_grass_px = take_grass_stands(
+        grass_stand_grid(forests, bounds, w, h), forest_binary,
+        coniferous_binary, deciduous_binary,
+    )
+    if stand_grass_px:
+        logger.info(
+            f"Forest stands: {stand_grass_px * cell_size_m ** 2 / 1e4:.1f} ha of young and "
+            f"clear-felled stands stand on grass "
+            f"({stand_grass_px / max(_count_pixels(lambda f: f, forest_binary), 1) * 100:.0f}% of the forest ground)"
+        )
 
     # Water bodies (for sand/shoreline transition).
     if job:
