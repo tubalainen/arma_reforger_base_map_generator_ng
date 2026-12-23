@@ -1121,6 +1121,29 @@ class TestSE60:
                 assert p.error_m <= 2 * RAIL_CHAIN_MAX_ERROR_M
 
 
+    def test_the_plate_does_not_hang_on_the_bridges_window(self, monkeypatch):
+        """#785: with 9 m for the bridge the joints before the crossing fell
+        otherwise, and the plate began 0.6 m past the first cycleway."""
+        monkeypatch.setattr(rt, "_BRIDGE_WINDOW_M", 9.0)
+        tl = _se60_line()
+        plate, = [p for p in rt.chain_line(tl).pieces if p.key == "crossing_25"]
+        assert all(plate.s0 <= c <= plate.s1 for c in tl.crossings)
+
+
+@pytest.mark.parametrize("bend_m, at", [(0.0, 600.0), (0.0, 610.0), (2000.0, 605.0), (900.0, 615.0)])
+def test_a_plate_covers_all_of_a_wide_crossing(bend_m, at):
+    """#785: a road with a cycleway either side, 16 m between the outer two.
+    The plate lay where the row of pieces before it happened to end, up to
+    8 m off the middle, and the last cycleway met bare track. 900 m / 615 is
+    the one that needs the beam to hold other stations before the crossing."""
+    bend = 0.5 / bend_m if bend_m else 0.0
+    tl = rt.TrackLine(line=rt._Line([[x, bend * x * x] for x in range(0, 1201, 10)]))
+    tl.crossings = [at, at + 8.0, at + 16.0]
+    track = rt.chain_line(tl)
+    plate, = [p for p in track.pieces if p.key == "crossing_25"]
+    assert plate.s0 < tl.crossings[0] and plate.s1 > tl.crossings[-1]
+
+
 class TestCrossingGroups:
     def test_nodes_that_fit_on_one_plate_are_one_group(self):
         assert rt.crossing_groups([100.0, 106.6, 113.8]) == [[100.0, 106.6, 113.8]]

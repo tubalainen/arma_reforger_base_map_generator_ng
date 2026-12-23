@@ -67,6 +67,11 @@ from config.roads import (
     ROAD_STUB_PAINT_ONLY_CLASSES,
     ROAD_STUB_PAINT_ONLY_MAX_M,
     ROAD_SURFACE_PROP,
+    ROAD_FIT_BETWEEN_HOUSES_CLASSES,
+    ROAD_FIT_NARROWER_SHARE,
+    ROAD_FIT_STATION_M,
+    ROAD_FIT_STEP_M,
+    ROAD_WIDTH_OVERRIDE_MIN_M,
     ROAD_WIDTH_PROP,
     URBAN_LAND_USE_TYPES,
 )
@@ -400,6 +405,61 @@ def feature_built_width_m(feature: dict) -> float:
     ), width, kind)
 
 
+def _tagged_width(props: dict) -> bool:
+    """Whether :func:`infer_road_width` reads the width off the way's tags."""
+    try:
+        float((props.get("width") or "").replace("m", "").strip())
+        return True
+    except ValueError:
+        pass
+    try:
+        int(props.get("lanes") or "")
+        return True
+    except ValueError:
+        return False
+
+
+def width_between_houses(coords: list, houses, widest_m: float) -> float:
+    """How wide a road along ``coords`` (lon/lat) can be before it runs into
+    ``houses`` (:func:`_polygon_index`), in metres (#793).
+
+    Twice the distance to the nearest house, every ``ROAD_FIT_STATION_M``:
+    the road is built evenly to both sides of its line. All but
+    ``ROAD_FIT_NARROWER_SHARE`` of the way is at least that wide. Rounded
+    down to ``ROAD_FIT_STEP_M``, ``ROAD_WIDTH_OVERRIDE_MIN_M`` at least and
+    ``widest_m`` at most. A stretch inside a house is a passage through it
+    and says nothing about the street.
+    """
+    import numpy as np
+    import shapely
+
+    if houses is None:
+        return widest_m
+    line = np.asarray([c[:2] for c in coords], dtype=np.float64)
+    m_lat = 111_320.0
+    lon, lat = line[:, 0].mean(), line[:, 1].mean()
+    scale = np.array([m_lat * max(np.cos(np.radians(lat)), 1e-6), m_lat])
+    local = (line - (lon, lat)) * scale
+    reach = widest_m / 2.0
+    low, high = local.min(axis=0) - reach, local.max(axis=0) + reach
+    near = houses.query(shapely.box(*(low / scale + (lon, lat)), *(high / scale + (lon, lat))))
+    if not len(near):
+        return widest_m
+    walls = shapely.union_all(shapely.transform(
+        houses.geometries[near], lambda xy: (xy - (lon, lat)) * scale,
+    ))
+    path = shapely.LineString(local)
+    count = max(2, int(np.ceil(path.length / ROAD_FIT_STATION_M)) + 1)
+    points = shapely.line_interpolate_point(path, np.linspace(0.0, path.length, count))
+    free = 2.0 * shapely.distance(points, walls)
+    free = free[free > 0.0]
+    if not free.size:
+        return widest_m
+    width = float(np.quantile(free, ROAD_FIT_NARROWER_SHARE))
+    width = np.floor(width / ROAD_FIT_STEP_M + 1e-6) * ROAD_FIT_STEP_M
+    return float(min(widest_m, max(ROAD_WIDTH_OVERRIDE_MIN_M, width)))
+
+
 def _polygon_index(collection: Optional[dict], types: Optional[frozenset] = None):
     """STRtree over a collection's polygons, or None when there are none.
 
@@ -511,6 +571,7 @@ def classify_road_features(
 
     classified = []
     sidewalks = {"kept_in_built_up": 0, "dropped_outside_built_up": 0}
+    fitted_ways = 0
     for feature in features:
         geom = feature.get("geometry") or {}
         gtype = geom.get("type")
@@ -575,6 +636,10 @@ def classify_road_features(
                     tracktype=props.get("tracktype") or "",
                     service=props.get("service") or "",
                 )
+                if highway in ROAD_FIT_BETWEEN_HOUSES_CLASSES and not _tagged_width(props):
+                    fitted = width_between_houses(part, building_index, width)
+                    fitted_ways += fitted < width
+                    width = fitted
             part_props = dict(props)
             part_props[ROAD_SURFACE_PROP] = surface
             part_props[ROAD_WIDTH_PROP] = width
@@ -600,6 +665,8 @@ def classify_road_features(
                 "properties": part_props,
             })
 
+    if fitted_ways:
+        logger.info(f"{fitted_ways} pedestrian street(s) built narrower, between the houses beside them (#793)")
     return {
         **(road_features or {"type": "FeatureCollection"}),
         "features": classified,

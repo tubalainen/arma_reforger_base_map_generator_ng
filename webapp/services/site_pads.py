@@ -301,10 +301,13 @@ def level_site_pads_step(
     water_mask_union: Optional[np.ndarray],
     street_bed: Optional[np.ndarray],
     job=None,
+    prepared=None,
 ) -> tuple[np.ndarray, Optional[dict]]:
     """The heightmap step's call: the kept ground built as the buildings
     step builds it (``heightmap_generator._seat_buildings_step``), then
-    ``level_site_pads``. ``(elevation, None)`` when there is nothing to
+    ``level_site_pads``. ``prepared`` (``prepared_ground.PreparedGround``):
+    the petrol stations and bus stops, whose levelled ground is kept too
+    (#795). ``(elevation, None)`` when there is nothing to
     level or the step cannot run; a failure is logged and leaves the
     terrain as it was."""
     if not pad_candidates(land_use_features):
@@ -316,10 +319,14 @@ def level_site_pads_step(
 
         from services.building_pads import building_ground_masks
         from services.heightmap_generator import _built_roads_mask, terrain_raster_bounds
+        from services.prepared_ground import levelled_mask
 
         keep = None
         if water_mask_union is not None and water_mask_union.any():
             keep = ndimage.binary_dilation(water_mask_union, iterations=4)
+        level = levelled_mask(prepared, elevation.shape, cell_size_m)
+        if level is not None:
+            keep = level if keep is None else (keep | level)
         bbox = terrain_raster_bounds(metadata, transformer)
         # Every built road (#712, owner 2026-12-20), as the buildings step
         # keeps it: over its built width and half a metre more each side.
