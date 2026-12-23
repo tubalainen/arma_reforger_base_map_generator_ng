@@ -117,6 +117,11 @@ OSM_CHURCH_TYPES = frozenset({"church", "chapel", "cathedral"})
 # lends it these types, whatever the LM purpose says.
 OSM_AIRFIELD_TYPES = frozenset({"hangar", "terminal", "control_tower"})
 
+# #812: an OSM building=roof is kept for the petrol stations when it shares at
+# most this part of the smaller outline with a Lantmäteriet building. A canopy
+# is often drawn touching the shop.
+OSM_ROOF_MAX_OVERLAP = 0.1
+
 # #578: Lantmäteriet's purpose for a shop, a pub or a hotel is Verksamhet
 # (business), with no detail; only the OSM outline over it says what it
 # sells. It lends these tags (config.buildings.shop_group_of reads them) and

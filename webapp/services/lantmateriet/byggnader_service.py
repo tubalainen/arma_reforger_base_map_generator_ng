@@ -474,6 +474,9 @@ def merge_with_osm(lm_fc: dict, osm_fc: Optional[dict], sweden) -> tuple[dict, d
     tag (#624) and its OSM
     building type as ``osm_building_type``; a business building drawn in OSM
     as ``building=retail`` becomes ``retail``.
+    #812: Lantmäteriet has no roofs on posts. The replaced ``building=roof``
+    outlines clear of its buildings are in the collection's ``osm_roofs``,
+    for the petrol stations' canopies, and not among the buildings.
     Returns ``(FeatureCollection, stats)``.
     """
     from shapely.geometry import shape
@@ -484,6 +487,7 @@ def merge_with_osm(lm_fc: dict, osm_fc: Optional[dict], sweden) -> tuple[dict, d
     tree = STRtree(lm_geoms)
     kept_osm: list[dict] = []
     replaced = 0
+    roofs: list[dict] = []
     hints: dict[int, tuple[float, dict]] = {}
     for feat in (osm_fc or {}).get("features") or []:
         try:
@@ -494,8 +498,10 @@ def merge_with_osm(lm_fc: dict, osm_fc: Optional[dict], sweden) -> tuple[dict, d
             continue
         props = feat.get("properties") or {}
         best_i, best_a = None, 0.0
+        shared = 0.0                    # the most of an outline, its or theirs
         for i in tree.query(geom):
             area = geom.intersection(lm_geoms[int(i)]).area
+            shared = max(shared, area / max(min(geom.area, lm_geoms[int(i)].area), 1e-15))
             if area > best_a:
                 best_i, best_a = int(i), area
         in_sweden = sweden is None or sweden.contains(geom.representative_point())
@@ -503,6 +509,8 @@ def merge_with_osm(lm_fc: dict, osm_fc: Optional[dict], sweden) -> tuple[dict, d
             kept_osm.append(feat)
             continue
         replaced += 1
+        if props.get("building_type") == "roof" and shared <= cfg.OSM_ROOF_MAX_OVERLAP:
+            roofs.append(feat)
         if best_i is not None and best_a > hints.get(best_i, (0.0, {}))[0]:
             hints[best_i] = (best_a, props)
     churches = 0
@@ -550,4 +558,5 @@ def merge_with_osm(lm_fc: dict, osm_fc: Optional[dict], sweden) -> tuple[dict, d
         "by_type": dict(by_type),
         "unknown_purposes": lm_fc.get("lm_unknown_purposes", {}),
     }
-    return {"type": "FeatureCollection", "features": lm_feats + kept_osm}, stats
+    return {"type": "FeatureCollection", "features": lm_feats + kept_osm,
+            "osm_roofs": roofs}, stats
