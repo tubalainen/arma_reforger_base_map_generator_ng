@@ -2278,11 +2278,35 @@ def _carry_ramps_on(plans: list[BridgePlan], pieces: list, before: list, gap_m: 
     terrain holds no step there.
 
     A more important road (a footbridge's path meets a street), a station
-    another deck holds, and a road that passes under a deck
-    (which has its clearance over it), are left as they are. ``before``:
+    another deck holds, and a road that passes under a deck, unless the
+    ramp ends before the deck (which has its clearance over the road), are
+    left as they are. So is a roundabout that one arm would lift and another
+    lower (#811: a 3.9 m step in the ring at Sandvika). ``before``:
     each piece's profile before the decks were seated. Returns the number
     of roads moved."""
-    under = {id(u["piece"]) for plan in plans for u in plan.under if u.get("piece") is not None}
+    start = [np.array(piece.profile) for piece in pieces]
+    rings: set[int] = set()
+    while True:
+        moved, torn = _ramps_carried(plans, pieces, before, gap_m, rings)
+        if torn is None:
+            return moved
+        rings.add(torn)
+        for piece, profile in zip(pieces, start):
+            piece.profile = np.array(profile)
+
+
+def _ramps_carried(plans: list[BridgePlan], pieces: list, before: list, gap_m: float,
+                   rings: set[int]) -> tuple[int, Optional[int]]:
+    """One pass of :func:`_carry_ramps_on`, the pieces ``rings`` left as they
+    are: ``(roads moved, None)``, or ``(0, index)`` when a closed road was
+    drawn both up and down."""
+    under: dict[int, np.ndarray] = {}
+    for plan in plans:
+        for u in plan.under:
+            piece = u.get("piece")
+            if piece is not None:
+                there = _near_line(piece, plan.joints, plan.half_width_m + gap_m)
+                under[id(piece)] = under.get(id(piece), False) | there
     nodes: dict[tuple, list[tuple[int, float]]] = {}
     for index, piece in enumerate(pieces):
         if piece.rail:
@@ -2291,7 +2315,7 @@ def _carry_ramps_on(plans: list[BridgePlan], pieces: list, before: list, gap_m: 
             nodes.setdefault(_node_key(coord), []).append((index, float(at)))
     nodes_of: dict[int, list[tuple]] = {}
     for key, members in nodes.items():
-        if len({i for i, _ in members}) > 1:
+        if len(members) > 1:
             for index, at in members:
                 nodes_of.setdefault(index, []).append((key, at))
     boxes = _piece_boxes(pieces)
@@ -2299,11 +2323,12 @@ def _carry_ramps_on(plans: list[BridgePlan], pieces: list, before: list, gap_m: 
              if not piece.rail and np.abs(piece.profile - was).max(initial=0.0) > _RAMP_ON_MIN_M]
     from_deck = set(queue)
     moved: set[int] = set()
+    torn: list[int] = []
 
     def free(index):
         """The stations of a road the ramps may move."""
         piece = pieces[index]
-        if piece.rail or id(piece) in under:
+        if piece.rail or index in rings:
             return None
         ok = piece.valid if piece.abutment is None else piece.valid & ~piece.abutment
         return ok if ok.any() else None
@@ -2311,7 +2336,16 @@ def _carry_ramps_on(plans: list[BridgePlan], pieces: list, before: list, gap_m: 
     def lay(index, new):
         piece, ok = pieces[index], free(index)
         new = np.where(ok, new, piece.profile)
-        if np.abs(new - piece.profile).max() <= _RAMP_ON_MIN_M:
+        change = np.abs(new - piece.profile)
+        if change.max() <= _RAMP_ON_MIN_M:
+            return
+        if id(piece) in under and change[under[id(piece)]].max(initial=0.0) > _RAMP_ON_MIN_M:
+            return
+        lift = new - before[index]
+        coords = piece.feature["geometry"]["coordinates"]
+        if (_node_key(coords[0]) == _node_key(coords[-1])
+                and min(lift.max(), -lift.min()) > BRIDGE_PAIR_LEVEL_OK_M):
+            torn.append(index)
             return
         piece.profile = new
         moved.add(index)
@@ -2320,6 +2354,8 @@ def _carry_ramps_on(plans: list[BridgePlan], pieces: list, before: list, gap_m: 
     # A road is only ever moved further the same way, by less each time it
     # is passed on; the count is a stop for a network that does not settle.
     for _ in range(20 * len(pieces)):
+        if torn:
+            return 0, torn[0]
         if not queue:
             break
         index = queue.pop(0)
@@ -2332,7 +2368,8 @@ def _carry_ramps_on(plans: list[BridgePlan], pieces: list, before: list, gap_m: 
             height = float(np.interp(at, piece.s, piece.profile))
             for other, other_at in nodes[key]:
                 road = pieces[other]
-                if other == index or road.level > piece.level or free(other) is None:
+                # (A ring's two ends are one point: it is carried on to itself.)
+                if (other == index and other_at == at) or road.level > piece.level or free(other) is None:
                     continue
                 own = float(np.interp(other_at, road.s, road.profile))
                 if (height - own) * by <= 0.0:
@@ -2363,9 +2400,21 @@ def _carry_ramps_on(plans: list[BridgePlan], pieces: list, before: list, gap_m: 
             base = before[other]
             by = np.zeros(len(road.s))
             by[there] = np.clip(piece.profile[abreast] - base[there], 0.0, np.maximum(lift[abreast], 0.0))
-            # Down from it on the ramp's grade where the two part.
-            lay(other, np.maximum(road.profile, base + _eased_down(road.s, by)))
-    return len(moved - from_deck)
+            # Down from it on the ramp's grade where the two part, in height
+            # as at a junction above: a footway that starts 4 m below the
+            # street beside it was carried up its own bank with the whole
+            # raise of its low end, over the street and the deck (#811).
+            level = np.where(by > 0.0, base + by, -np.inf)
+            lay(other, np.maximum(road.profile, np.minimum(base + _eased_down(road.s, by),
+                                                           _eased_down(road.s, level))))
+    return len(moved - from_deck), None
+
+
+def _near_line(piece, line: np.ndarray, reach_m: float) -> np.ndarray:
+    """The stations of ``piece`` within ``reach_m`` of the polyline ``line``."""
+    from shapely import distance, linestrings, points
+
+    return distance(linestrings(np.asarray(line, dtype=np.float64)), points(piece.x, piece.z)) <= reach_m
 
 
 def _eased_down(s: np.ndarray, by: np.ndarray) -> np.ndarray:
