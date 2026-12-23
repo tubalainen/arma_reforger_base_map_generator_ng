@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from config.railways import RAIL_BANK_FILL_M, RAIL_BRIDGE_PROP
+from config.roads import ROAD_SURFACE_PROP, ROAD_WIDTH_PROP
 from services import rail_bed
 from services import rail_track as rt
 from services.coordinate_transformer import CoordinateTransformer
@@ -112,6 +113,65 @@ class TestABridgeOnAGrade:
             assert np.abs(after[low] - before[low]).max() < 0.1
 
 
+def _no_hook(monkeypatch):
+    monkeypatch.setattr(rail_bed, "carry_over_bridges", lambda *a: 0)
+    monkeypatch.setattr(rail_bed, "open_banks", lambda lay, *a: lay)
+
+
+def _road(transformer, points):
+    return {"type": "Feature", "geometry": {"type": "LineString", "coordinates": [
+        list(transformer.local_to_wgs84(float(x), float(z))) for x, z in points]},
+        "properties": {"highway": "residential", ROAD_SURFACE_PROP: "asphalt", ROAD_WIDTH_PROP: 6.0}}
+
+
+def _with_road(transformer, road):
+    before, stream = _terrain((1000.0,))
+    feats = bed_features(_line(transformer, (1000.0,)), track=True)
+    feats["features"].append(road)
+    return build_road_bed(before, feats, transformer, CELL, protect_mask=stream)[0]
+
+
+class TestRoadsNearTheBridge:
+    def test_a_map_without_rail_is_byte_identical(self, transformer, monkeypatch):
+        before, water = _terrain((1000.0,))
+        roads = {"type": "FeatureCollection", "features": [
+            _road(transformer, [(x, Z) for x in range(700, 1301, 20)]),
+            _road(transformer, [(900.0, z) for z in range(800, 1201, 20)])]}
+        after, _ = build_road_bed(before, roads, transformer, CELL, protect_mask=water)
+        _no_hook(monkeypatch)
+        plain, _ = build_road_bed(before, roads, transformer, CELL, protect_mask=water)
+        assert after.tobytes() == plain.tobytes() and not np.array_equal(after, before)
+
+    @pytest.mark.parametrize("name, xs, zs", [
+        ("beside", np.arange(860.0, 975.0, 10.0), 1016.0),   # along the line, up to the bank
+        ("level crossing", 953.0, np.arange(900.0, 1101.0, 10.0)),
+        ("under the bridge", 988.0, np.arange(900.0, 1101.0, 10.0)),
+    ])
+    def test_the_roads_own_height_does_not_change(self, transformer, monkeypatch, name, xs, zs):
+        xs, zs = np.broadcast_arrays(xs, zs)
+        road = _road(transformer, list(zip(xs, zs)))
+        if name == "level crossing":
+            shared = list(transformer.local_to_wgs84(953.0, Z))
+            monkeypatch.setattr("tests.test_rail_bridge_bed_733._line", _line_through(953.0))
+            road["geometry"]["coordinates"][10] = shared
+        s = np.linspace(0, len(xs) - 1, 200)
+        px, pz = np.interp(s, np.arange(len(xs)), xs), np.interp(s, np.arange(len(xs)), zs)
+        after = TerrainHeights(_with_road(transformer, road), CELL).at(px, pz)
+        _no_hook(monkeypatch)
+        plain = TerrainHeights(_with_road(transformer, road), CELL).at(px, pz)
+        assert np.abs(after - plain).max() < 0.05
+
+
+def _line_through(x):
+    """``_line`` with a vertex of the approach at ``x`` (a level crossing)."""
+    def line(transformer, streams):
+        s, = streams
+        return {"type": "FeatureCollection", "features": [
+            _way(transformer, 100.0, x), _way(transformer, x, s - 7.0),
+            _way(transformer, s - 7.0, s + 7.0, bridge="yes"), _way(transformer, s + 7.0, 1900.0)]}
+    return line
+
+
 class TestScope:
     def test_further_off_than_the_kernel_reaches_nothing_moves(self, transformer, monkeypatch):
         _, _, after, _ = _bedded(transformer, (1000.0,))
@@ -154,3 +214,20 @@ def test_a_gap_that_fits_one_span_gets_one(transformer):
     anchor, = rt._anchors(tl)
     assert anchor.keys == ("bridge_40",)
     assert anchor.hi - anchor.lo >= 5.0
+
+
+@pytest.mark.parametrize("length", [60.0, 130.0])
+def test_a_deck_of_several_spans_on_a_grade_stands_on_its_banks(transformer, length):
+    """Its piers stand in the valley. Read as ground, they moved the median
+    of the joints down the grade and the deck's lower end 0.8 m into the bank."""
+    x, _ = _grid()
+    a, b = 1000.0 - length / 2.0, 1000.0 + length / 2.0
+    ground = 80.0 - GRADE * x - 7.0 * ((x > a + 1.0) & (x < b - 1.0))
+    line = {"type": "FeatureCollection", "features": [
+        _way(transformer, 100.0, a), _way(transformer, a, b, bridge="yes"), _way(transformer, b, 1900.0)]}
+    out = rt.plan_track(line, transformer, [], TerrainHeights(ground, CELL), SIZE)
+    spans = [e for e in out["entities"] if e["key"] == "bridge_40"]
+    assert len(spans) >= 2
+    for e in spans:
+        for px, py, _ in (e["start3"], e["end3"]):
+            assert py - 0.752 == pytest.approx(80.0 - GRADE * px, abs=0.05)

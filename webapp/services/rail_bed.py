@@ -16,7 +16,9 @@ line, and neither bridge got a span.
   one line, the gap filled straight from bank to bank, as the deck runs;
 * :func:`open_banks` lets the bed run on to the edge of the bank, where the
   deck's end stands, instead of fading out ``ROAD_BED_WATER_FEATHER_M`` short
-  of the water. It tops up the bank; it does not fill the valley.
+  of the water. It runs out as far as the ground on the centre line is within
+  ``RAIL_BANK_FILL_M`` under the bed; on a bank that falls away to one side
+  that side is filled more, to carry the track. Water is never filled.
 
 Pure functions, called from ``road_bed.build_road_bed``.
 """
