@@ -1610,10 +1610,38 @@ generated maps (2 494 and 280 roads):
     def _forest_stands_text(self) -> str:
         """How the forests in stands differ from the generators' own build;
         empty when no forest was planted in stands."""
-        from config.forest_stands import FOREST_LIVE_TREES_PER_HA
+        from config.forest_stands import (
+            FELLED_CLEARCUT_MAX_YEARS,
+            FELLED_YOUNG_MAX_YEARS,
+            FOREST_LIVE_TREES_PER_HA,
+            REAL_STAGE_MIN_PATCH_HA,
+            YOUNG_BUILDING_CLEAR_M,
+        )
 
         if not int(self.forest_trees.get("forests_in_stands") or 0):
             return ""
+        small = "A wood under 3 ha has no young or\n  clear-felled stand. "
+        origin = (
+            "The stands are made up, not read from data: they follow the ground's\n"
+            "  coordinates, so the same place gets the same stand on every map."
+        )
+        real = self.forest_trees.get("real_stages")
+        if real:
+            # #750
+            total = max(sum(float(v) for v in real.values()), 1e-9)
+            small = ""
+            origin = (
+                "The clear-felled and the young stands are real: ground felled in the last\n"
+                f"  {FELLED_CLEARCUT_MAX_YEARS} years is clear-felled, ground felled in the last "
+                f"{FELLED_YOUNG_MAX_YEARS} years or mapped as\n"
+                "  temporarily without forest is young (Skogsstyrelsen's fellings and\n"
+                "  Naturvårdsverket's land cover). Of this map's forest "
+                f"{100 * real['clear_felled_ha'] / total:.0f}% is clear-felled and\n"
+                f"  {100 * real['young_ha'] / total:.0f}% young. An open patch under "
+                f"{REAL_STAGE_MIN_PATCH_HA:g} ha is left as grown forest, and no young stand\n"
+                f"  stands within {YOUNG_BUILDING_CLEAR_M:g} m of a building. Which grown forest is "
+                "thinned is made up."
+            )
         return f"""
 - **Stands.** A forest is not one even carpet. The spruce and pine forests
   keep the canopy of the generators' own build, which is that of a stand of
@@ -1625,12 +1653,10 @@ generated maps (2 494 and 280 roads):
   few seed trees. Each stand
   keeps the generator's species and takes more of its small or its grown
   trees. Mapped bare rock in a forest carries sparse pine, a wooded wetland a
-  thin stand of birch and pine. A wood under 3 ha has no young or
-  clear-felled stand. The young and the clear-felled stands stand on grass
+  thin stand of birch and pine. {small}The young and the clear-felled stands stand on grass
   (the grass surface, with its patches of tall grass), the others on the
   forest floor. Bushes stand thickest in the outer 20 m of a forest.
-  The stands are made up, not read from data: they follow the ground's
-  coordinates, so the same place gets the same stand on every map.
+  {origin}
 """
 
     def _unlisted_bridge_note(self) -> str:
@@ -3742,7 +3768,7 @@ about any file it does not recognise. You can safely ignore these warnings.
         feature_rows = []
         if self.feature_sources:
             for category in ("roads", "buildings", "water", "forests", "land_use", "fields",
-                             "land_cover_fill", "trees"):
+                             "land_cover_fill", "forest_stages", "trees"):
                 src = self.feature_sources.get(category)
                 if src:
                     feature_rows.append(f"| {category.replace('_', ' ').title():<10} | {src} |")
@@ -3786,6 +3812,13 @@ about any file it does not recognise. You can safely ignore these warnings.
                 "- **Jordbruksverket** (Sweden: field blocks, crop parcels, the meadow and "
                 "pasture inventory): open data from the Swedish Board of Agriculture's "
                 "INSPIRE services."
+            )
+        if _matches("Naturvårdsverket"):
+            attribution_lines.append(
+                "- **Naturvårdsverket** (Nationella Marktäckedata, NMD2023 and NMD2018) and "
+                "**Skogsstyrelsen** (Utförda avverkningar): where Sweden's clear-cuts and young "
+                "forest are; open data under [CC0 1.0]"
+                "(https://creativecommons.org/publicdomain/zero/1.0/)."
             )
         if _matches("Sentinel-2") or _matches("EOX"):
             attribution_lines.append(

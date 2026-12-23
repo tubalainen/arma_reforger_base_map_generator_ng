@@ -347,6 +347,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         object_packs: tuple[str, ...] = (),
         country: Optional[str] = None,
         prepared_ground=None,
+        forest_stages=None,
     ):
         """
         Initialize the project generator.
@@ -478,6 +479,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         # Forest decoration, phase 1: dead wood and understory in the forests.
         self.forest_decor = bool(forest_decor)
         self._reset_forest_decor()
+        # #750: the real growth stages (services.forest_stage_source), or None.
+        self.forest_stages = forest_stages
         self._reset_forest_stands()
         self.power_result: Optional[dict] = None
         # Everything railways.layer holds from RER: pieces, portals, masts
@@ -1581,6 +1584,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             "max_objects": TREE_MAX_OBJECTS,
             # Forests planted in stands (config.forest_stands).
             "forests_in_stands": int(self.forest_stands_used),
+            # #750: only where the stages are real (Sweden).
+            **({"real_stages": stages} if (stages := self._real_stage_summary()) else {}),
             "not_planted_reason": self.trees_not_planted_reason if failed else None,
             # Whether the heightmap's sea and lake beds were kept clear
             # too (a map with no carved water has none to keep clear).

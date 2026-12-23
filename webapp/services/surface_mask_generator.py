@@ -2162,6 +2162,7 @@ def generate_surface_masks(
     deck_bare_mask: Optional[np.ndarray] = None,
     deck_way_ids: Optional[frozenset] = None,
     golf_photo_path: Optional[Path] = None,
+    forest_stages=None,
 ) -> dict:
     """
     Generate all surface masks for Enfusion (see ``_generate_surface_masks``).
@@ -2194,6 +2195,7 @@ def generate_surface_masks(
             deck_bare_mask=deck_bare_mask,
             deck_way_ids=deck_way_ids,
             golf_photo_path=golf_photo_path,
+            forest_stages=forest_stages,
             spill=spill,
         )
     finally:
@@ -2219,10 +2221,14 @@ def _generate_surface_masks(
     deck_bare_mask: Optional[np.ndarray] = None,
     deck_way_ids: Optional[frozenset] = None,
     golf_photo_path: Optional[Path] = None,
+    forest_stages=None,
     spill: Optional[RasterSpill] = None,
 ) -> dict:
     """
     Generate all surface masks for Enfusion.
+
+    ``forest_stages`` (#750, services.forest_stage_source): the real young and
+    clear-felled ground, which is grass; None where the stands are made up.
 
     ``golf_photo_path`` (#671): the orthophoto, warped onto the terrain
     rectangle, when it is one fine enough to read a golf course from
@@ -2491,7 +2497,7 @@ def _generate_surface_masks(
     from services.forest_stand_ground import grass_stand_grid, take_grass_stands
 
     stand_grass_px = take_grass_stands(
-        grass_stand_grid(forests, bounds, w, h), forest_binary,
+        grass_stand_grid(forests, bounds, w, h, stages=forest_stages), forest_binary,
         coniferous_binary, deciduous_binary,
     )
     if stand_grass_px:

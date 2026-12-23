@@ -704,7 +704,7 @@ def decorate_forest(
 
     # 3b. A clear-felled stand: the stumps of what was felled, and raspberry,
     #     at their density per hectare of such stand.
-    if stands is not None and not stands.small:
+    if stands is not None and stands.clearcut_share > 0:
         for species, per_ha, what in (
             (stumps, CLEARCUT_STUMPS_PER_HA, "clearcut_stumps"),
             (RASPBERRY_SPECIES, CLEARCUT_RASPBERRIES_PER_HA, "clearcut_raspberry"),

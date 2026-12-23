@@ -347,6 +347,13 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "alone: where OSM maps no forest, field or wetland, the ground stays grass "
         "and no trees are planted. Regenerate to try again.",
     ),
+    "forest_stages_unavailable": (
+        "Clear-cuts and young forest are made up, not real — regenerate",
+        "Naturvårdsverket's land cover or Skogsstyrelsen's fellings could not "
+        "be read, so the young and clear-felled stands in the forests are "
+        "spread by rule instead of standing where they do in reality. "
+        "Regenerate to try again.",
+    ),
     "fields_sjv_partial": (
         "Some Jordbruksverket field data is missing — regenerate",
         "Part of the Jordbruksverket download (field blocks, crop parcels or "
