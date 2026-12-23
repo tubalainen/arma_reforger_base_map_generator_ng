@@ -900,11 +900,13 @@ async def step_fetch_elevation(
     primary_country: str,
     job: Optional[MapGenerationJob] = None,
     max_pixels: int | None = None,
+    terrain: tuple | None = None,
 ) -> dict:
     """Step 2: Download elevation data from the best available source."""
     from services.elevation_service import fetch_elevation
 
-    result = await fetch_elevation(bbox, primary_country, job, max_pixels=max_pixels)
+    result = await fetch_elevation(
+        bbox, primary_country, job, max_pixels=max_pixels, terrain=terrain)
     if not result["data"]:
         raise RuntimeError("Failed to fetch elevation data from any source")
     return result
@@ -2641,7 +2643,7 @@ def step_extract_buildings(
     try:
         fronts = face_buildings_to_roads(
             result.get("buildings"), osm_data.get("roads"),
-            osm_data.get("water"), osm_data.get("railways"))
+            osm_data.get("water"), osm_data.get("railways"), osm_data.get("landmarks"))
     except Exception as exc:  # noqa: BLE001 - a step may not fail the job
         logger.warning(f"House entrances not turned to their roads: {exc}")
     else:
@@ -2915,6 +2917,12 @@ def build_metadata(
             # did not. Absent when none was needed.
             **({"lake_rims": heightmap_result["lake_rims"]}
                if heightmap_result.get("lake_rims") else {}),
+            # #826: the streams moved off a road beside them. Absent without one.
+            **({"streams_beside_roads": heightmap_result["streams_beside_roads"]}
+               if heightmap_result.get("streams_beside_roads") else {}),
+            # #831: the paths moved onto the bank of a stream beside them.
+            **({"paths_beside_streams": heightmap_result["paths_beside_streams"]}
+               if heightmap_result.get("paths_beside_streams") else {}),
             # #317: how much ground the road bed moved. None without a bed.
             "road_bed": heightmap_result.get("road_bed"),
             # #324: False when the user switched road levelling off, which
@@ -3499,6 +3507,7 @@ async def _run_pipeline(job: MapGenerationJob):
         elevation_result = await until_stopped(job, step_fetch_elevation(
             elevation_bbox, primary_country, job,
             max_pixels=math.ceil(max_vertex * 2 * span_ratio),
+            terrain=(terrain_bounds, country_info["crs"]),
         ))
 
         job.progress = 25
@@ -3617,6 +3626,24 @@ async def _run_pipeline(job: MapGenerationJob):
         # ground is levelled and painted where the road is built (#265, #317).
         road_osm_data = await asyncio.to_thread(
             step_classify_roads, osm_data, primary_country, job,
+        )
+        # #826: a stream drawn along a road gives way to it, once, before the
+        # carve, the crossings, the water and the masks read its line.
+        from services.streams_beside_roads import streams_beside_roads_step
+
+        osm_data["water"], streams_beside_roads = await asyncio.to_thread(
+            streams_beside_roads_step, osm_data.get("water"), road_osm_data.get("roads"),
+            transformer, job, railways=osm_data.get("railways"), buildings=building_features,
+        )
+        road_osm_data["water"] = osm_data["water"]
+        # #831: ... and a path drawn along a stream gives way to the stream,
+        # before the road bed, the masks and the splines read its line.
+        from services.paths_beside_streams import paths_beside_streams_step
+
+        road_osm_data["roads"], paths_beside_streams = await asyncio.to_thread(
+            paths_beside_streams_step, road_osm_data.get("roads"), osm_data.get("water"),
+            transformer, job, railways=osm_data.get("railways"), buildings=building_features,
+            barriers=osm_data.get("barriers"),
         )
 
         from services.heightmap_generator import ElevationTruncatedError
@@ -3743,6 +3770,8 @@ async def _run_pipeline(job: MapGenerationJob):
 
         # #569: where the streams, rivers and canals hold water. Planned once,
         # for the surface masks (their wet bed) and the water layer.
+        heightmap_result["streams_beside_roads"] = streams_beside_roads
+        heightmap_result["paths_beside_streams"] = paths_beside_streams
         river_stretches, river_plan_stats = await asyncio.to_thread(
             step_plan_river_water, heightmap_result, transformer, job,
         )

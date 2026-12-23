@@ -57,7 +57,8 @@ def resolve_fuel_stations(points: list[dict], buildings: list[dict], object_pack
     """``points`` (street objects) with every petrol station replaced by what
     it is built as: ``fuel`` (the whole station), or a ``fuel_canopy`` per
     canopy and one ``fuel_sign``. The shop's outline in ``buildings`` gets
-    ``fuel_shop`` in place, its shop group. Returns ``(points, counts)``."""
+    ``fuel_shop`` in place, its shop group, and the station's points the
+    shop's id as ``station_shop``: what its entrance faces (#827). Returns ``(points, counts)``."""
     import shapely
     from shapely.geometry import Point, Polygon, shape
 
@@ -125,6 +126,7 @@ def resolve_fuel_stations(points: list[dict], buildings: list[dict], object_pack
             stats["whole"] += 1
             out.append(_point(lon, lat, "fuel", osm, props.get("name") or ""))
             continue
+        of_shop = {}
         if shops:
             # The one tagged as a shop, else the largest.
             best = max(shops, key=lambda i: (_is_shop(owners[i]["properties"]), shapes[i].area))
@@ -132,6 +134,7 @@ def resolve_fuel_stations(points: list[dict], buildings: list[dict], object_pack
             bprops = owners[best]["properties"]
             bprops["fuel_shop"] = True          # services.shops.building_shop_group
             stats["shops"] += 1
+            of_shop = {"station_shop": bprops.get("osm_id")}
         for i in canopies:
             taken.add(i)
             geom = shapes[i]
@@ -144,9 +147,10 @@ def resolve_fuel_stations(points: list[dict], buildings: list[dict], object_pack
                 box.centroid.x / scale[0], box.centroid.y / scale[1], "fuel_canopy",
                 _whole_id(owners[i]["properties"], props), props.get("name") or "",
                 axis_deg=round(math.degrees(math.atan2(b[0] - a[0], b[1] - a[1])) % 180.0, 2),
-                claimed_outline=[[x / scale[0], y / scale[1]] for x, y in outline.exterior.coords]))
+                claimed_outline=[[x / scale[0], y / scale[1]] for x, y in outline.exterior.coords],
+                **of_shop))
             stats["canopies"] += 1
         if canopies or shops:
-            out.append(_point(lon, lat, "fuel_sign", osm, props.get("name") or ""))
+            out.append(_point(lon, lat, "fuel_sign", osm, props.get("name") or "", **of_shop))
     logger.info(f"Petrol stations (#766): {stats}")
     return out, stats
