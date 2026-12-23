@@ -344,6 +344,14 @@ class TestTheGuide:
         assert "(2 on this\n   map)" in guide and "8 concrete pipes" in guide
         assert "6. Where a road crosses a ditch" in guide
 
+    def test_a_joined_chain_counts_every_road_over_it(self, tmp_path):
+        """#725: two carriageways over one chain are two roads."""
+        guide = self._guide(tmp_path, {
+            "stream_pipes": 13, "pipes": 13, "crossings": 2, "failed": False,
+            "large_pipes": 13, "large_chains": 1, "large_joined": 1,
+        })
+        assert "Under 2 real roads over a stream they are 13 of the 2 m" in guide
+
     def test_without_ditches_it_is_note_five(self, tmp_path):
         guide = self._guide(tmp_path, {
             "entrances": 0, "pipes": 4, "stream_pipes": 4, "crossings": 1, "failed": False,
@@ -2242,3 +2250,170 @@ class TestTheCoverWinsOverAnOpenMouth:
         monkeypatch.setattr(culverts, "_road_over_pieces", lambda h, a, b, c: np.full(len(a), np.inf))
         c, heights, pipes, counts = self._pipes(transformer, room_m=0.3)
         assert self._cover_left(c, heights, pipes) < ROAD_CULVERT_COVER_M - 0.05
+
+
+class TestTwoCarriagewaysGetOneChain:
+    """#725: a motorway's two carriageways cross a stream 8 m apart. The
+    chain at each ended under the other's embankment, buried right under the
+    road's surface there, and the two met with a step of more than 2 m
+    (SE_59N_15E at (893, 4133) and (257, 4011))."""
+
+    GAP = 8.0
+    RAISES = (3.0, 2.5)     # the two embankments, over the plain
+    MAX_FALL_M = 0.1        # from one piece to the next, on this ground
+
+    def _pair(self, transformer, gap=GAP, turned=False):
+        (c,) = _crossings(transformer, _water(transformer))
+        other = dict(c, x=c["x"] + gap, water_at_m=c["water_at_m"] + gap)
+        if turned:
+            # The same line, drawn the other way.
+            line = [tuple(p) for p in other["water_line"]][::-1]
+            length = sum(math.dist(a, b) for a, b in zip(line, line[1:]))
+            other.update(
+                water_line=line, water_at_m=length - other["water_at_m"],
+                water_dir=tuple(-v for v in other["water_dir"]),
+            )
+        return c, other
+
+    def _ground(self, half_m, gap=GAP, raises=RAISES):
+        x, _ = _grid()
+        ground = np.where(_water_mask(), _plain() - DEEP_M, _plain())
+        for at, raise_m in zip((X, X + gap), raises):
+            bank = _plain() + raise_m - np.maximum(np.abs(x - at) - half_m, 0.0) / SLOPE
+            ground = np.maximum(ground, bank)
+        return ground
+
+    def _run(self, transformer, crossings, ground, narrow=True):
+        """The ground, the pipes and the counts, in the pipeline's order."""
+        from services.culverts import narrow_large_mouths
+
+        ground = ground.copy()
+        stats = narrow_large_mouths(
+            ground, crossings, [TestTheStreamNarrowsToALargeMouth._profile()], SIZE,
+        ) if narrow else None
+        heights = TerrainHeights(ground, CELL)
+        pipes, counts = place_stream_culverts(crossings, heights)
+        return heights, sorted(pipes, key=lambda p: p["x"]), counts, stats
+
+    def _one_bore(self, pipes):
+        from config.roads import ROAD_CULVERT_LARGE_PITCH_M
+
+        assert len(pipes) > 5 and all(p.get("size") == "large" for p in pipes)
+        steps = [b["y"] - a["y"] for a, b in zip(pipes, pipes[1:])]
+        joints = [b["x"] - a["x"] for a, b in zip(pipes, pipes[1:])]
+        assert max(abs(s) for s in steps) <= self.MAX_FALL_M
+        assert max(joints) <= ROAD_CULVERT_LARGE_PITCH_M + 1e-6
+        assert sum(j < ROAD_CULVERT_LARGE_PITCH_M - 1e-6 for j in joints) <= 1
+        return steps
+
+    def test_presence_each_alone_is_buried_under_the_other(self, transformer, monkeypatch):
+        """Not joined, the two leave a step, as before."""
+        from services import culverts
+
+        monkeypatch.setattr(culverts, "_join_large_chains", lambda chains, heights: 0)
+        pair = self._pair(transformer)
+        _h, pipes, counts, _s = self._run(transformer, pair, self._ground(pair[0]["road_half_m"]))
+        assert [c["large_mouths"]["open"] for c in pair] == [(True, False), (False, True)]
+        assert counts["large_chains"] == 2 and counts["shared_pipes"] > 0
+        assert max(abs(b["y"] - a["y"]) for a, b in zip(pipes, pipes[1:])) > 1.0
+
+    @pytest.mark.parametrize("narrow", [True, False])
+    @pytest.mark.parametrize("turned", [False, True])
+    @pytest.mark.parametrize("swapped", [False, True])
+    def test_one_chain_on_one_grade(self, transformer, narrow, turned, swapped):
+        pair = self._pair(transformer, turned=turned)
+        crossings = pair[::-1] if swapped else pair
+        _h, pipes, counts, stats = self._run(
+            transformer, crossings, self._ground(pair[0]["road_half_m"]), narrow=narrow)
+        steps = self._one_bore(pipes)
+        assert max(steps) - min(steps) < 0.05
+        assert counts["large_chains"] == 1 and counts["large_joined"] == 1
+        assert counts["crossings_with_pipes"] == 2 and counts["shared_pipes"] == 0
+        assert counts["open_mouths"] == 2 and counts["buried_ends"] == 0
+        if narrow:
+            assert (stats["chains"], stats["joined"], stats["mouths"]) == (1, 1, 2)
+
+    @pytest.mark.parametrize("raises", [(3.0, 1.2), (1.2, 3.0)])
+    def test_the_lower_road_covers_it_too(self, transformer, raises):
+        from config.roads import (
+            ROAD_BED_MARGIN_M,
+            ROAD_CULVERT_LARGE_COVER_M,
+            ROAD_CULVERT_LARGE_DIAMETER_M,
+        )
+
+        pair = self._pair(transformer)
+        heights, pipes, counts, _s = self._run(
+            transformer, pair, self._ground(pair[0]["road_half_m"], raises=raises))
+        assert counts["large_chains"] == 1
+        self._one_bore(pipes)
+        for c in pair:
+            reach = c["road_half_m"] - ROAD_BED_MARGIN_M
+            road = heights.at(c["x"] + np.array([-reach, 0.0, reach]), np.full(3, Z)).min()
+            over = [p for p in pipes if abs(p["x"] - c["x"]) <= reach]
+            assert over
+            assert max(p["y"] for p in over) + ROAD_CULVERT_LARGE_DIAMETER_M \
+                + ROAD_CULVERT_LARGE_COVER_M <= road + 1e-6
+
+    @pytest.mark.parametrize("turned", [False, True])
+    def test_every_crossing_tells_the_same_chain(self, transformer, turned):
+        """The water ends in the chain's two mouths, whichever crossing it
+        is read at."""
+        from services.culverts import (
+            STREAM_CULVERT_LARGE_WATER_IN_M,
+            stream_large_mouths,
+            stream_water_ends,
+        )
+
+        pair = self._pair(transformer, turned=turned)
+        heights, pipes, _c, _s = self._run(transformer, pair, self._ground(pair[0]["road_half_m"]))
+        tips = sorted(x for p in pipes for (x, _z) in TestTheSize._large_ends(p))
+        for c in pair:
+            way = c["water_dir"][0]
+            mouths = stream_large_mouths(c, heights)
+            water = stream_water_ends(c, heights)
+            for sign, mouth, wet in zip((-1.0, 1.0), mouths, water):
+                x = c["x"] + way * sign * mouth
+                assert min(abs(x - tips[0]), abs(x - tips[-1])) < 0.02
+                assert wet == pytest.approx(mouth - STREAM_CULVERT_LARGE_WATER_IN_M)
+
+    def test_with_open_stream_between_them_they_stay_two(self, transformer):
+        pair = self._pair(transformer, gap=40.0)
+        _h, pipes, counts, stats = self._run(
+            transformer, pair, self._ground(pair[0]["road_half_m"], gap=40.0))
+        assert counts["large_chains"] == 2 and counts["large_joined"] == 0
+        assert counts["open_mouths"] == 4
+        assert (stats["joined"], stats["mouths"]) == (0, 4)
+        assert not any("shared" in c["large_mouths"] for c in pair)
+
+    def test_another_stream_beside_it_stays_its_own(self, transformer):
+        """Two streams 6 m apart under one road are two chains."""
+        c, _other = self._pair(transformer)
+        beside = dict(c, z=c["z"] + 6.0, water_line=[(x, z + 6.0) for x, z in c["water_line"]])
+        _h, _p, counts, _s = self._run(
+            transformer, (c, beside), self._ground(c["road_half_m"]))
+        assert counts["large_chains"] == 2 and counts["large_joined"] == 0
+
+    def test_three_roads_are_one_chain(self, transformer):
+        """The first and the last do not meet; the one between joins them."""
+        a, b = self._pair(transformer, gap=14.0)
+        last = dict(a, x=a["x"] + 28.0, water_at_m=a["water_at_m"] + 28.0)
+        half = a["road_half_m"]
+        ground = np.maximum(
+            self._ground(half, gap=14.0), self._ground(half, gap=28.0, raises=(3.0, 2.8)))
+        _h, pipes, counts, _s = self._run(transformer, (a, last, b), ground)
+        assert counts["large_chains"] == 1 and counts["large_joined"] == 2
+        self._one_bore(pipes)
+
+    def test_with_no_room_as_one_they_stay_as_they_were(self, transformer, monkeypatch):
+        from services import culverts
+
+        real = culverts._large_chain
+        monkeypatch.setattr(
+            culverts, "_large_chain",
+            lambda c, *a: None if (c.get("large_mouths") or {}).get("roads_m") else real(c, *a),
+        )
+        pair = self._pair(transformer)
+        _h, pipes, counts, stats = self._run(
+            transformer, pair, self._ground(pair[0]["road_half_m"]))
+        assert pipes and stats["joined"] == 0
+        assert counts["large_chains"] == 2 and counts["large_joined"] == 0
