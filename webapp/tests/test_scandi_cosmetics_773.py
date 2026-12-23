@@ -14,6 +14,7 @@ from config import scandi_objects as SO
 from config.barriers import BARRIER_END_TOLERANCE_M
 from config.buildings import KNOWN_BUILDING_PREFABS, local_to_world
 from services.building_pads import PlacedBuilding, building_ground_masks
+from services.forest_planter import TerrainHeights
 from services.gardens import garden_plots, plot_edges
 from services.prepared_ground import prepare_ground_step
 from tests.test_prepared_ground_766 import CELL, PACKS, _Local, _object, _road, _terrain, _under
@@ -123,7 +124,7 @@ def test_a_villas_fence_is_open_before_its_measured_doors(prefab, road_z):
 
 # --- c: the shop of a petrol station in parts --------------------------------------------------
 
-def _station(monkeypatch, slope=0.0, others=()):
+def _station(monkeypatch, slope=0.0, others=(), road=None):
     import services.heightmap_generator as hg
 
     monkeypatch.setattr(hg, "terrain_raster_bounds", lambda metadata, transformer: None)
@@ -135,7 +136,7 @@ def _station(monkeypatch, slope=0.0, others=()):
         ground, {"landmarks": {"features": [_object("fuel_canopy", 200.0, 238.0, axis_deg=90.0)]},
                  "object_packs": PACKS, "country": "SE"},
         [shop, *others], _Local(), {"warped_to_terrain": True}, CELL, None,
-        {"features": [_road()]}, None, None)
+        {"features": [_road()]}, None, road)
     return natural, out, prepared, Polygon(shop["at"].corners()), shop
 
 
@@ -160,3 +161,16 @@ def test_a_shop_on_ground_too_steep_keeps_its_own(monkeypatch):
     natural, out, prepared, _, shop = _station(monkeypatch, slope=0.13)
     own = building_ground_masks([shop], _Local(), natural.shape, CELL)[0]
     assert (out[own] == natural[own]).all() and prepared.stats["levelled"] == 1
+
+
+@pytest.mark.parametrize("east", [False, True])
+def test_a_road_under_part_of_the_shop_stays_and_it_is_seated_no_worse(monkeypatch, east):
+    """East is the low side, west the high."""
+    col = np.arange(201) * CELL
+    road = np.broadcast_to(col > 203.0 if east else col < 197.0, (201, 201))
+    natural, out, _, box, shop = _station(monkeypatch, road=road)
+    assert (out[road] == natural[road]).all() and (out != natural).any()
+    x, z = shop["at"].origin
+    seats = [_under(g, box) - TerrainHeights(g, CELL).at(np.array([x]), np.array([z]))[0]
+             for g in (natural, out)]
+    assert seats[1].min() >= seats[0].min() - 0.01 and seats[1].max() <= seats[0].max() + 0.01
