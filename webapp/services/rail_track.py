@@ -90,6 +90,10 @@ _CROSSING_COVER_M = 3.0      # the plates must cover the road this far either si
 _CROSSING_SLACK_M = 8.0      # how far the plates' middle may sit from the road
 _BRIDGE_MARGIN_M = 2.0       # bridge spans reach this far onto land at each end
 _BRIDGE_WINDOW_M = 10.0      # stations a run of spans may start from
+# A gap one span covers gets one with this much window (the chain's joints fall
+# every 5 m): at 10 m the 27 m gap at Reimegrend got a second span, 40 m of
+# bridge on solid ground (#733).
+_BRIDGE_ONE_SPAN_WINDOW_M = 8.0
 _SAMPLES_PER_PIECE = 5
 _MEDIAN_JOINTS = 7           # joints in the running median of the ground (~175 m)
 _DIP_M = 0.3                 # a joint further than this off it is spanned
@@ -621,6 +625,8 @@ def _anchors(tl: TrackLine) -> list[_Anchor]:
         # Long enough that the run may start anywhere in a window of at
         # least ``_BRIDGE_WINDOW_M`` and still cover the bridge with margin.
         n = max(1, math.ceil((s1 - s0 + 2 * _BRIDGE_MARGIN_M + _BRIDGE_WINDOW_M) / bridge.length_m))
+        if s1 - s0 + 2 * _BRIDGE_MARGIN_M + _BRIDGE_ONE_SPAN_WINDOW_M <= bridge.length_m:
+            n = 1
         run = n * bridge.length_m
         out.append(_Anchor("bridge", s1 + _BRIDGE_MARGIN_M - run, s0 - _BRIDGE_MARGIN_M,
                            (s0, s1), (RAIL_BRIDGE_KEY,) * n, (s0 + s1) / 2.0))
@@ -1104,7 +1110,10 @@ def _joint_ground(run: list[Placed], heights) -> list[float]:
     # Inside a tunnel the ground is the hill above it (#680): the joints
     # there take the straight grade between the mouths, before the median
     # below, so the hill never lifts a mouth either.
-    raw = np.asarray(_tunnel_grade(run, raw.tolist()), dtype=float)
+    # A bridge's piers stand in the valley (#733): their joints are on the
+    # deck before the median too. Two of them low put the median a joint
+    # further down a grade, and the deck's end with it, 0.8 m off its bank.
+    raw = np.asarray(_deck_grade(run, _tunnel_grade(run, raw.tolist())), dtype=float)
     # A narrow dip or bump under the line (a road kept at its own level in
     # an underpass, a stream the bed leaves open, a spike in the model) is
     # spanned, not followed: a joint more than ``_DIP_M`` off the running
@@ -1120,7 +1129,14 @@ def _joint_ground(run: list[Placed], heights) -> list[float]:
     # ground. They keep the ground the track meets there.
     for k in _mouth_joints(run):
         g[k] = raw[k]
-    g = g.tolist()
+    g = _deck_grade(run, g.tolist())
+    return _tunnel_grade(run, g, ease=True)
+
+
+def _deck_grade(run: list[Placed], g: list[float]) -> list[float]:
+    """``g`` (joint heights) with every joint inside a run of bridge spans on
+    the straight deck between the joints at its two ends."""
+    g = list(g)
     i = 0
     while i < len(run):
         if run[i].anchor != "bridge":
@@ -1134,7 +1150,7 @@ def _joint_ground(run: list[Placed], heights) -> list[float]:
         for k in range(1, n):
             g[i + k] = a + (b - a) * k / n
         i = j
-    return _tunnel_grade(run, g, ease=True)
+    return g
 
 
 def _mouth_joints(run: list[Placed]) -> list[int]:
