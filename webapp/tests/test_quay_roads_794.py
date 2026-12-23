@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 import services.road_bed as road_bed
+from config.roads import ROAD_QUAY_EASE_GRADE
 from services.coordinate_transformer import CoordinateTransformer
 from services.quay_roads import raise_quay_ways
 from services.road_bed import build_road_bed
@@ -127,6 +128,26 @@ class TestOnTheQuay:
         # 7 m from either, at 10 %.
         assert _across(bedded, CYCLE_Z, 1.5, 130.0, 144.0)[0].min() >= _across(
             bedded, CYCLE_Z, 1.5, 130.0, 131.0)[0].min() - 1.0
+
+
+    def test_past_the_end_it_is_let_down_at_the_grade(self, transformer):
+        """The cycleway goes on 60 m past the others, and cuts a corner of
+        the water on the way: no gap in its bed, and no steeper than 10 %."""
+        ground, water = _quay()
+        x, z = _grid()
+        corner = (np.abs(x - 126.0) <= 2.0) & (z <= CYCLE_Z + 1.5)
+        water |= corner
+        ground[corner] = 0.8
+        roads = _roads(
+            # First, so it is lifted again when the footway has been.
+            _road(transformer, 3, "cycleway", _line(CYCLE_Z)),
+            _road(transformer, 1, "unclassified", _line(STREET_Z, 60.0, 120.0)),
+            _road(transformer, 2, "footway", _line(WALK_Z, 60.0, 120.0)),
+        )
+        bedded, _ = build_road_bed(ground, roads, transformer, CELL, protect_mask=water)
+        centre, _ = _across(bedded, CYCLE_Z, 1.5, 116.0, 160.0)
+        assert centre[0] > TOP - OK_M and centre[-1] < TOP - 1.5
+        assert np.abs(centre[8:] - centre[:-8]).max() / 4.0 <= ROAD_QUAY_EASE_GRADE + 0.03
 
 
 class TestLeftAlone:

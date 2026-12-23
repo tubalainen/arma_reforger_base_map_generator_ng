@@ -130,6 +130,24 @@ def _eased(s: np.ndarray, lift: np.ndarray) -> np.ndarray:
     return np.maximum(ahead, behind)
 
 
+def _whole(piece, lifted, water, size) -> np.ndarray:
+    """The piece's ``valid`` with the gaps in its lifted stretch closed:
+    round where the centre line cuts a corner of the water it had no bed, and
+    the lifted way dipped there. Not over ``ROAD_QUAY_RUN_M`` of water or
+    more: that is a crossing."""
+    valid = piece.valid.copy()
+    wet = water[_cells(piece.x, piece.z, water.shape, size)]
+    step = float(piece.s[1] - piece.s[0])
+    gap = np.flatnonzero(~valid)
+    for run in np.split(gap, np.flatnonzero(np.diff(gap) > 1) + 1):
+        if (
+            run.size and run[0] > 0 and run[-1] < len(valid) - 1 and lifted[run].all()
+            and wet[run].sum() * step < ROAD_QUAY_RUN_M
+        ):
+            valid[run] = True
+    return valid
+
+
 def _fill(lay, water, piece, at, size) -> None:
     """Open ``lay`` on the piece's own carriageway round its stations ``at``,
     over dry land and broad water."""
@@ -196,38 +214,42 @@ def raise_quay_ways(pieces, keep, lay, water, size, cell_m) -> tuple[Optional[np
     runs = {index: _abreast(index, others, at, pieces) for index, at in near.items()}
     runs = {index: found for index, found in runs.items() if found}
 
-    own = {index: pieces[index].profile.copy() for index in runs}
+    own = {index: pieces[index].profile for index in runs}
+    lift = {index: np.zeros(len(pieces[index].s)) for index in runs}
     # Again for a way beside one that was itself lifted: the street, its
-    # sidewalk, the cycleway outside that.
+    # sidewalk, the cycleway outside that. Always from the way's own height,
+    # or each round would let the lift down once more, and steeper.
     for _ in range(3):
         moved = False
         for index, found in runs.items():
             piece = pieces[index]
-            lift = np.zeros(len(piece.s))
+            wanted = lift[index].copy()
             for other, at, abreast in found:
-                height = pieces[other].profile[abreast]
+                step = pieces[other].profile[abreast] - own[index][at]
                 # Further apart than this it is a terrace, not one quay.
-                step = np.where(height - own[index][at] <= ROAD_QUAY_MAX_LIFT_M, height - piece.profile[at], 0.0)
-                lift[at] = np.maximum(lift[at], step)
-            if lift.max() < _LEAST_M:
+                step[step > ROAD_QUAY_MAX_LIFT_M] = 0.0
+                wanted[at] = np.maximum(wanted[at], step)
+            if (wanted - lift[index]).max() < _LEAST_M:
                 continue
-            piece.profile = piece.profile + _eased(piece.s, lift)
+            lift[index] = wanted
+            piece.profile = own[index] + _eased(piece.s, wanted)
             moved = True
         if not moved:
             break
 
     raised = {i: pieces[i].profile - own[i] for i in runs}
-    raised = {i: lift for i, lift in raised.items() if lift.max() >= _LEAST_M}
+    raised = {i: change for i, change in raised.items() if change.max() >= _LEAST_M}
     if not raised:
         return lay, None
     lay = lay.copy()
-    for index, lift in raised.items():
+    for index, change in raised.items():
         piece = pieces[index]
-        at = np.flatnonzero(piece.valid & (lift > _LEAST_M))
+        piece.valid = _whole(piece, change > _LEAST_M, water, size)
+        at = np.flatnonzero(piece.valid & (change > _LEAST_M))
         at = at[keep[_cells(piece.x[at], piece.z[at], keep.shape, size)] < 1.0]
         if at.size:
             _fill(lay, water, piece, at, size)
     return lay, {
         "ways_raised": len(raised),
-        "max_raise_m": round(float(max(lift.max() for lift in raised.values())), 2),
+        "max_raise_m": round(float(max(change.max() for change in raised.values())), 2),
     }
