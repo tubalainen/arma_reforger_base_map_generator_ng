@@ -116,6 +116,7 @@ from config.railways import (
     RAIL_KIND_LINE,
 )
 from services import rail_bed
+from services.quay_roads import raise_quay_ways
 from services.road_topology import road_rank
 from services.utils.rasterize import _clip_polyline
 from services.utils.terrain_surface import sample_surface_local
@@ -2371,6 +2372,10 @@ def build_road_bed(
             return elevation, None
         if any(piece.rail for piece in pieces):
             _pin_rails_at_crossings(pieces)
+        # #794: ways side by side on a quay share one height.
+        lay, quays = raise_quay_ways(pieces, keep, lay, water, size, cell_size_m)
+        if quays:
+            counts["quays"] = quays
         junctions = _join_at_junctions(pieces)
         if relay is not None:
             # The pieces as the junctions left them; see BedRelay for what
@@ -2659,6 +2664,7 @@ def build_road_bed(
         "structures_skipped": counts.get("structures", 0),
         **({"bridges": bridge_stats} if bridge_stats is not None else {}),
         **({"fords": ford_stats} if ford_stats is not None else {}),
+        **({"quays": counts["quays"]} if "quays" in counts else {}),
         "cells_levelled": int(flat.sum()),
         "cells_changed": int((moved > 0.005).sum()),
         "share_of_terrain": float(touched.mean()),
