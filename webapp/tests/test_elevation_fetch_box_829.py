@@ -106,6 +106,15 @@ def test_the_box_asked_for_holds_the_terrain(asked, place, km):
     assert _short(box, terrain) <= -ELEVATION_MIN_PAD_M
 
 
+def test_a_box_that_only_just_holds_the_terrain_is_not_enough(asked):
+    """Oslo at 18 km: 13 m to spare, but the raster's pixels are over 5 m."""
+    country, crs, t, env = _map(("NO", 10.75, 59.9), 18)
+    terrain = t.terrain_bounds_projected
+    assert -20 < _short(_two_corners(env, crs), terrain) < -ELEVATION_MIN_PAD_M
+    box, _, _ = _fetch(asked, country, env, (terrain, crs))
+    assert _short(box, terrain) == pytest.approx(-ELEVATION_FETCH_PAD_M)
+
+
 @pytest.mark.parametrize("place", PLACES)
 def test_control_two_corners_do_not_hold_it(place):
     _, crs, t, env = _map(place, 18)
