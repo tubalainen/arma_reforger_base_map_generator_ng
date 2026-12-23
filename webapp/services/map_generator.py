@@ -2497,7 +2497,12 @@ async def step_street_objects(osm_data: dict, bbox: dict, object_packs, job=None
         if not points:
             return None
         buildings = (osm_data.get("buildings") or {}).get("features") or []
-        points, fuel = await asyncio.to_thread(resolve_fuel_stations, points, buildings + roofs, keys)
+        # A canopy Lantmäteriet registered as a building is looked at as the
+        # roof: it is no shop. The building stands there all the same when the
+        # canopy finds no room (services.landmarks.hold_claimed_buildings).
+        same = {r["properties"]["lm_building"] for r in roofs if r["properties"].get("lm_building")}
+        outlines = [b for b in buildings if b["properties"].get("osm_id") not in same] + roofs
+        points, fuel = await asyncio.to_thread(resolve_fuel_stations, points, outlines, keys)
     except Exception:  # noqa: BLE001 - they are optional
         logger.warning("Street objects not read; none are placed", exc_info=True)
         return None

@@ -476,7 +476,8 @@ def merge_with_osm(lm_fc: dict, osm_fc: Optional[dict], sweden) -> tuple[dict, d
     as ``building=retail`` becomes ``retail``.
     #812: Lantmäteriet has no roofs on posts. The replaced ``building=roof``
     outlines clear of its buildings are in the collection's ``osm_roofs``,
-    for the petrol stations' canopies, and not among the buildings.
+    for the petrol stations' canopies, and not among the buildings. One that
+    has the outline of a Lantmäteriet building names it (``lm_building``).
     Returns ``(FeatureCollection, stats)``.
     """
     from shapely.geometry import shape
@@ -511,6 +512,10 @@ def merge_with_osm(lm_fc: dict, osm_fc: Optional[dict], sweden) -> tuple[dict, d
         replaced += 1
         if props.get("building_type") == "roof" and shared <= cfg.OSM_ROOF_MAX_OVERLAP:
             roofs.append(feat)
+        elif props.get("building_type") == "roof" and best_i is not None and (
+                best_a >= cfg.OSM_ROOF_SAME_OUTLINE * (geom.area + lm_geoms[best_i].area - best_a)):
+            roofs.append(dict(feat, properties=dict(
+                props, lm_building=lm_feats[best_i]["properties"]["osm_id"])))
         if best_i is not None and best_a > hints.get(best_i, (0.0, {}))[0]:
             hints[best_i] = (best_a, props)
     churches = 0

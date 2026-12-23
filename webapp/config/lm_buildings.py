@@ -121,6 +121,10 @@ OSM_AIRFIELD_TYPES = frozenset({"hangar", "terminal", "control_tower"})
 # most this part of the smaller outline with a Lantmäteriet building. A canopy
 # is often drawn touching the shop.
 OSM_ROOF_MAX_OVERLAP = 0.1
+# Lantmäteriet also registers some canopies as business buildings. When the
+# two outlines share at least this part of their union they are one thing, and
+# it is the roof OSM says it is (measured in Eskilstuna: 0.76 and 0.85).
+OSM_ROOF_SAME_OUTLINE = 0.6
 
 # #578: Lantmäteriet's purpose for a shop, a pub or a hotel is Verksamhet
 # (business), with no detail; only the OSM outline over it says what it
