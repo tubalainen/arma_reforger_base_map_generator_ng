@@ -64,19 +64,22 @@ def test_a_map_let_in_alone_is_not_turned_away_for_its_features():
     assert not job.logs
 
 
-def test_the_later_job_waits_and_the_first_never_does():
+def _raise(budget, job, gb, poll_s=0.01):
+    return asyncio.create_task(budget.raise_for_features(job, gb * GB, poll_s=poll_s))
+
+
+def test_when_both_want_more_the_first_goes_on_and_the_later_waits():
     budget, first, later = _budget(10), FakeJob(), FakeJob()
     later.current_step = "Downloading map features"
 
     async def run():
         async with _reserve(budget, first):
             async with _reserve(budget, later):
-                waiting = asyncio.create_task(
-                    budget.raise_for_features(later, 9.5 * GB, poll_s=0.01))
+                waiting = _raise(budget, later, 9.5)
                 assert await _never_ends(waiting)
                 assert later.current_step.startswith("Waiting for memory")
-                # Both want more than there is room for: the first goes on.
-                await budget.raise_for_features(first, 9 * GB, poll_s=0.01)
+                # The only other one is paused: the first does not wait.
+                assert await _raise(budget, first, 9) == 9 * GB
                 assert await _never_ends(waiting)
                 budget._holds[0].need = 0.1 * GB
                 assert await waiting == 9.5 * GB
@@ -84,6 +87,83 @@ def test_the_later_job_waits_and_the_first_never_does():
     _run(run())
     assert not first.logs
     assert later.current_step == "Downloading map features"
+
+
+def test_the_first_job_waits_beside_a_running_one():
+    """14 GB, one map raised to 13 while the other holds 3.4 and still works."""
+    budget, first, other = _budget(10), FakeJob(), FakeJob()
+
+    async def run():
+        async with _reserve(budget, first):
+            async with _reserve(budget, other):
+                raising = _raise(budget, first, 9.5)
+                assert await _never_ends(raising)
+                assert budget.reserved <= budget.usable
+            # The other one has ended.
+            assert await raising == 9.5 * GB
+            assert budget.reserved == 9.5 * GB
+
+    _run(run())
+
+
+def test_the_first_goes_on_as_soon_as_the_running_one_pauses():
+    # A long poll: it must be told, not find out.
+    budget, first, later = _budget(10), FakeJob(), FakeJob()
+
+    async def run():
+        async with _reserve(budget, first):
+            async with _reserve(budget, later):
+                raising = _raise(budget, first, 9.5, poll_s=60)
+                assert await _never_ends(raising)
+                paused = _raise(budget, later, 9.5, poll_s=60)
+                assert await asyncio.wait_for(raising, 1) == 9.5 * GB
+                assert await _never_ends(paused)
+                paused.cancel()
+
+    _run(run())
+
+
+def test_the_first_job_can_be_stopped_while_it_waits():
+    budget, first, other = _budget(10), FakeJob(), FakeJob()
+
+    async def run():
+        async with _reserve(budget, other):
+            pass
+        async with _reserve(budget, first):
+            async with _reserve(budget, other):
+                raising = _raise(budget, first, 9.5)
+                assert await _never_ends(raising)
+                first.cancel_requested = True
+                with pytest.raises(RuntimeError, match="cancelled"):
+                    await raising
+                assert not any(h.paused for h in budget._holds)
+                assert budget._holds[0].need < 2 * GB     # kept what it had
+
+    _run(run())
+
+
+def test_nobody_new_is_let_in_while_an_admitted_job_waits():
+    budget, first, other, new = _budget(10), FakeJob(), FakeJob(), FakeJob()
+
+    async def run():
+        entered = asyncio.Event()
+
+        async def newcomer():
+            async with _reserve(budget, new):
+                entered.set()
+
+        async with _reserve(budget, first):
+            async with _reserve(budget, other):
+                raising = _raise(budget, first, 8)
+                budget._holds[1].need = 3 * GB
+                assert await _never_ends(raising)
+                arriving = asyncio.create_task(newcomer())
+                assert await _never_ends(arriving)
+            await raising
+            await asyncio.wait_for(entered.wait(), 1)     # 8 + 1 fits in 10
+            await arriving
+
+    _run(run())
 
 
 def test_the_later_job_goes_on_when_the_first_ends():

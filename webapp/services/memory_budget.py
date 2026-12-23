@@ -149,6 +149,7 @@ class _Hold:
     def __init__(self, job, need: int):
         self.job = job
         self.need = need
+        self.paused = False         # waiting in raise_for_features
 
 
 class MemoryBudget:
@@ -212,7 +213,10 @@ class MemoryBudget:
         hold = _Hold(job, need)
         async with self._changed:
             await self._wait_until(
-                lambda: self.reserved + need <= self.usable, job, need, 0,
+                # Nobody new while an admitted job waits for room: a row of
+                # small maps could keep it waiting for ever (#851).
+                lambda: (self.reserved + need <= self.usable
+                         and not any(h.paused for h in self._holds)), job, need, 0,
                 "It starts as soon as there is room.", poll_s)
             self._holds.append(hold)
         try:
@@ -228,8 +232,13 @@ class MemoryBudget:
 
         Never more than one job may use: a map that was let in is not turned
         away here, it is only kept from running beside others. It waits while
-        the others leave no room, but the job admitted first never waits, so
-        two jobs cannot wait for each other.
+        the others leave no room. Nobody waits for ever: the job admitted
+        first goes on, room or not, once every other one is paused here too,
+        and each of those that still run either ends or comes to its own raise.
+
+        What that leaves: the paused jobs keep what they hold already (their
+        features and elevation), so the total can go over the usable memory by
+        that much while the first one finishes.
         """
         hold = next((h for h in self._holds if h.job is job), None)
         if hold is None or self.usable is None:
@@ -238,13 +247,26 @@ class MemoryBudget:
         async with self._changed:
             if need > hold.need:
                 step = getattr(job, "current_step", None)
-                waited = await self._wait_until(
-                    lambda: (self._holds[0] is hold
-                             or self.reserved - hold.need + need <= self.usable),
-                    job, need, hold.need, "It goes on as soon as there is room.", poll_s)
+
+                def may_go_on() -> bool:
+                    if self.reserved - hold.need + need <= self.usable:
+                        return True
+                    return self._holds[0] is hold and all(
+                        h.paused for h in self._holds if h is not hold)
+
+                hold.paused = not may_go_on()
+                # The first job may be waiting for this one to pause.
+                self._changed.notify_all()
+                try:
+                    waited = await self._wait_until(
+                        may_go_on, job, need, hold.need,
+                        "It goes on as soon as there is room.", poll_s)
+                    hold.need = need
+                finally:
+                    hold.paused = False
+                    self._changed.notify_all()
                 if waited and step:
                     job.current_step = step
-                hold.need = need
         return hold.need
 
     async def _wait_until(self, fits, job, need: int, own: int, then: str, poll_s: float) -> bool:
