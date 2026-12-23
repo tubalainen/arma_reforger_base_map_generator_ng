@@ -14,6 +14,10 @@ here, in the heightmap step, by the same rules
   all when it would move the ground more than ``PREPARED_MAX_CHANGE_M``: the
   object is then placed later, where the ground allows it.
 
+A shelter that would keep a fall because a road's ground lies under its box is
+moved clear of it, on its own side, where there is room within
+``SHELTER_SHIFT_MAX_M`` (#801); else it stays, and is not counted as levelled.
+
 The project generator writes the objects where they were put here, the
 surface masks pave the ``aprons``, and nothing grows on them.
 """
@@ -39,6 +43,8 @@ from config.scandi_landmarks import (
     PREPARED_RING_PER_M,
     PREPARED_ROAD_LEVEL_REACH_M,
     PREPARED_ROAD_MARGIN_M,
+    SHELTER_SHIFT_MAX_M,
+    SHELTER_SHIFT_STEP_M,
 )
 
 logger = logging.getLogger(__name__)
@@ -206,6 +212,71 @@ def _level(elevation, poly, level, limit: float, keep, cell: float, ours=None) -
     return True
 
 
+def _fall(elevation, poly, cell: float) -> float:
+    """The fall of the ground under ``poly`` as Enfusion builds it, read
+    every quarter metre."""
+    import shapely
+
+    from services.forest_planter import TerrainHeights
+
+    x0, z0, x1, z1 = poly.bounds
+    xs, zs = (g.ravel() for g in np.meshgrid(
+        np.linspace(x0, x1, int((x1 - x0) * 4) + 2), np.linspace(z0, z1, int((z1 - z0) * 4) + 2)))
+    inside = shapely.intersects_xy(poly, xs, zs)
+    edge = np.asarray(poly.exterior.coords)
+    xs, zs = np.append(xs[inside], edge[:, 0]), np.append(zs[inside], edge[:, 1])
+    # Only the vertices round it: a large map's raster is not read whole.
+    rows, cols = elevation.shape
+    c0, c1 = max(int(x0 / cell) - 1, 0), min(int(x1 / cell) + 3, cols)
+    k0, k1 = max(int(z0 / cell) - 1, 0), min(int(z1 / cell) + 3, rows)
+    ground = TerrainHeights(elevation[rows - k1:rows - k0, c0:c1], cell).at(
+        xs - c0 * cell, zs - k0 * cell)
+    return float(np.nanmax(ground) - np.nanmin(ground))
+
+
+def _shifts() -> list[tuple[float, float]]:
+    """``(away, along)`` in metres, the nearest first, straight away from the
+    road before along it."""
+    n = int(round(SHELTER_SHIFT_MAX_M / SHELTER_SHIFT_STEP_M))
+    steps = [(i * SHELTER_SHIFT_STEP_M, j * SHELTER_SHIFT_STEP_M)
+             for i in range(n + 1) for j in range(-n, n + 1)]
+    return sorted((s for s in steps if 0 < math.hypot(*s) <= SHELTER_SHIFT_MAX_M),
+                  key=lambda s: (math.hypot(*s), abs(s[1]), s[1]))
+
+
+def _moved_stops(group: list, roads: list, others: list):
+    """The stop ``group`` (its shelter first) at every place it may be moved
+    to, on its own side of the road (#801). The sign stays at the road's
+    edge and only follows along it. Clear of every road, path and of
+    ``others``, and never across a carriageway."""
+    import shapely
+
+    from config.landmarks import BUS_STOP_STANDS_ON, LANDMARK_CLEARANCE_M
+    from services.landmarks import footprint
+
+    # The shelter's +Z faces its road.
+    yaw = math.radians(group[0].yaw)
+    face = math.sin(yaw), math.cos(yaw)
+    start = footprint(group[0])
+    zone = start.buffer(SHELTER_SHIFT_MAX_M + 10.0)
+    near = [(r, r.line.buffer(r.half)) for r in roads if r.line.intersects(zone.buffer(r.half))]
+    every = [g for _, g in near] + [g for g in others if g.intersects(zone)]
+    carriageways = [g for r, g in near if r.highway not in BUS_STOP_STANDS_ON]
+    solid = carriageways + [g for g in others if g.intersects(zone)]
+    for away, along in _shifts():
+        dx, dz = along * face[1], -along * face[0]
+        shelter = replace(group[0], x=group[0].x - away * face[0] + dx,
+                          z=group[0].z - away * face[1] + dz)
+        box = footprint(shelter, LANDMARK_CLEARANCE_M)
+        way = shapely.union_all([start, footprint(shelter)]).convex_hull
+        if any(g.intersects(box) for g in every) or any(g.intersects(way) for g in carriageways):
+            continue
+        rest = [replace(s, x=s.x + dx, z=s.z + dz) for s in group[1:]]
+        if along and any(g.intersects(footprint(s)) for s in rest for g in solid):
+            continue
+        yield [shelter, *rest]
+
+
 def prepare_ground(
     elevation: np.ndarray, landmarks: Optional[dict], buildings: Optional[list], transformer,
     cell_size_m: float, road_features: Optional[dict], object_packs, country: Optional[str],
@@ -272,10 +343,11 @@ def prepare_ground(
 
     out, keep = elevation, keep_mask
     index = RoadIndex(roads)
-    prepared = PreparedGround(stats={"levelled": 0, "too_steep": 0})
+    prepared = PreparedGround(stats={"levelled": 0, "too_steep": 0, "moved": 0, "not_level": 0})
     order = list(PREPARED_KINDS)
     for key, group in sorted(groups.items(), key=lambda g: order.index(g[0][0])):
         kind = key[0]
+        limit = PREPARED_MAX_CHANGE_M[kind]
         # The group's first is its largest: the station, canopy or shelter.
         box = footprint(group[0])
         if kind == "bus_stop" and len(group) == 1 and group[0].prefab == group[0].sign:
@@ -289,11 +361,55 @@ def prepare_ground(
                 return None
             return float(_bilinear(out, col, row))
 
-        road = index.nearest(box.centroid, math.inf, "street" if kind.startswith("fuel") else "any")
-        gap = road.line.distance(box) - road.half if road is not None else math.inf
-        level = None
-        if gap <= PREPARED_ROAD_LEVEL_REACH_M:
-            level = height(road.line.interpolate(road.line.project(box.centroid)))
+        def by_road(box):
+            """The road by ``box``, how far off its edge is, and its height
+            when it is near enough to set the level."""
+            road = index.nearest(box.centroid, math.inf, "street" if kind.startswith("fuel") else "any")
+            gap = road.line.distance(box) - road.half if road is not None else math.inf
+            return road, gap, height(road.line.interpolate(road.line.project(
+                box.centroid))) if gap <= PREPARED_ROAD_LEVEL_REACH_M else None
+
+        if kind == "bus_stop":
+            def settle(group, only_level: bool) -> Optional[bool]:
+                """Level the shelter's ground: True when it is level after it.
+                None, and nothing moved, when it cannot be (or, with
+                ``only_level``, would not be level)."""
+                shape = footprint(group[0])
+                window = _needed(shape, out.shape, cell_size_m)
+                if window is None or wet(shape):
+                    return None
+                at = window[:2]
+                before = np.array(out[at]), keep[at].copy()
+                level_there = False
+                if _level(out, shape, by_road(shape)[2], limit, keep, cell_size_m):
+                    level_there = _fall(out, shape, cell_size_m) <= PREPARED_LEVEL_ENOUGH_M
+                    if level_there or not only_level:
+                        return level_there
+                out[at], keep[at] = before
+                return None
+
+            is_level = settle(group, True)
+            if not is_level:
+                others = boxes + [footprint(s) for k, g in groups.items() if k != key for s in g]
+                moved = next((g for g in _moved_stops(group, wide, others) if settle(g, True)), None)
+                if moved is not None:
+                    group, is_level = moved, True
+                    groups[key] = group
+                    prepared.stats["moved"] += 1
+                else:
+                    # No level place: where it was, on the best ground there is.
+                    is_level = settle(group, False)
+            if is_level is None:
+                prepared.stats["too_steep"] += 1
+                continue
+            box = footprint(group[0])
+            prepared.levelled.append(box)
+            prepared.groups[key] = group
+            prepared.stats["levelled" if is_level else "not_level"] += 1
+            prepared.aprons[key] = box.buffer(APRON_REACH_M[kind], join_style="mitre")
+            continue
+
+        road, gap, level = by_road(box)
         shop = None
         if kind == "fuel_canopy":
             shop = min((s for s in shops if s.distance(box) <= FUEL_SHOP_REACH_M),
@@ -301,7 +417,6 @@ def prepare_ground(
             if shop is not None:
                 level = height(shop.centroid)
         yard = box if shop is None else shapely.union_all([box, shop]).convex_hull
-        limit = PREPARED_MAX_CHANGE_M[kind]
         # With the shop's own ground, else round it, else the canopy's alone.
         if ((shop is not None and shop_mask is not None
              and _level(out, yard, level, limit, keep, cell_size_m, shop_mask))
@@ -317,7 +432,7 @@ def prepare_ground(
         reach = APRON_REACH_M.get(kind)
         if reach:
             parts = [yard.buffer(reach, join_style="mitre")]
-            if kind != "bus_stop" and gap <= APRON_ROAD_REACH_M and not any(
+            if gap <= APRON_ROAD_REACH_M and not any(
                     r.highway == "service" and r.line.distance(yard) <= reach + r.half for r in roads):
                 drive = _to_road(box, road)
                 if drive is not None and (wet(drive) or any(
@@ -396,7 +511,9 @@ def prepare_ground_step(
         logger.info(f"Prepared ground (#766): {prepared.stats}")
         if job and prepared.stats["levelled"]:
             job.add_log(f"Levelled the ground under {prepared.stats['levelled']} petrol station "
-                        "part(s) and bus stop(s)")
+                        "part(s) and bus stop(s)"
+                        + (f"; {prepared.stats['moved']} shelter(s) moved clear of the road"
+                           if prepared.stats["moved"] else ""))
     return result, prepared
 
 
