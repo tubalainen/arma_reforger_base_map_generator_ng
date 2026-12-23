@@ -225,6 +225,10 @@ BRIDGE_ROAD_CLEARANCE_M = 4.5
 BRIDGE_ABUTMENT_M = 10.0
 # A lifted deck's approaches climb at most this grade.
 BRIDGE_RAMP_GRADE = 0.06
+# A path from a bridge that ends at a more important road before its ramp is
+# done comes down (or up) to it over the length it has, at most this steep;
+# what is still left is a step there (#818). The road is never moved for it.
+BRIDGE_PATH_MAX_GRADE = 0.35
 
 # A way that lies at least this share of its length on a deck already laid
 # (within the deck's half width plus the margin) shares that deck.

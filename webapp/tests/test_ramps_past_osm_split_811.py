@@ -69,7 +69,7 @@ def test_a_road_beside_the_ramp_is_not_carried_up_its_own_bank(transformer):
 def test_a_road_under_another_deck_takes_the_ramp_if_it_lands_before_it(transformer, deck_x, carried):
     by, pieces = _laid(transformer, ramp=[(20.0, 100.0), (60.0, 100.0)], on=[(60.0, 100.0), (240.0, 100.0)])
     on = by["on"]
-    deck = SimpleNamespace(under=[{"piece": on}], joints=np.array([[deck_x, 80.0], [deck_x, 120.0]]),
+    deck = SimpleNamespace(height_a=None, node_a=None, node_b=None, under=[{"piece": on}], joints=np.array([[deck_x, 80.0], [deck_x, 120.0]]),
                            half_width_m=3.0)
     _carry(pieces, [(by["ramp"], 3.0)], [deck])
     assert on.profile[0] == pytest.approx(53.0 if carried else 50.0, abs=0.01)
