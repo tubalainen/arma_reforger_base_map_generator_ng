@@ -63,6 +63,21 @@ elevation data:
 > (STAC Bild, 0.16 m/px, 2007–2025) and OGC API Features for vector
 > water and landcover (Hydrografi, Marktäcke).
 
+### Clear-cuts and young forest in Sweden
+
+Two keyless services, both CC0, say where Sweden's forest is felled or young:
+
+| Source | What is read |
+|--------|--------------|
+| Skogsstyrelsen, *Utförda avverkningar* (REST) | Regeneration fellings with their date |
+| Naturvårdsverket, *Nationella Marktäckedata* (WMS, 10 m) | "Temporarily not forest", NMD2023, and NMD2018 where NMD2023 has no data (much of the northern mountains) |
+
+Ground felled in the last 7 years is clear-felled; ground felled in the last 20 years, or
+temporarily not forest, is young. Open patches under 0.5 ha stay grown forest, and no young
+stand is planted within 50 m of a building. The limits are in `webapp/config/forest_stands.py`.
+If either service fails, the map keeps the made-up stands every other country has, and the
+results panel says so.
+
 ### Power lines from national registers
 
 OpenStreetMap's power lines come first. Where OpenStreetMap has no line, a national register
