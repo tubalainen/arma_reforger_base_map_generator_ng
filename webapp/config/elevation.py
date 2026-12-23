@@ -23,6 +23,11 @@ class CountryElevationConfig:
     max_request_size: int = 8192  # Maximum raster width/height the API can handle
     max_area_m: int = 0  # Maximum SUBSET area per axis in metres (0 = no limit). Requests exceeding this are chunked.
     format: str = "image/tiff"  # WCS FORMAT parameter (e.g., "image/tiff", "GeoTIFF", "GTiff")
+    # (min_x, min_y, max_x, max_y) in native_crs that the service has data for.
+    # A request past it is cut to it (#741, services/elevation_coverage.py).
+    # Every value below is the envelope DescribeCoverage gave on 2026-12-23,
+    # not the country's outline. None = never cut.
+    coverage_extent: tuple[float, float, float, float] | None = None
     extra_params: dict = field(default_factory=dict)
 
 
@@ -39,6 +44,8 @@ ELEVATION_CONFIGS: dict[str, CountryElevationConfig] = {
         max_request_size=3840,  # DescribeCoverage dimensionLimit: 3840 columns x 2160 rows
         max_area_m=2000,  # Conservative: dimensionLimit 2160 rows at 1m = ~2.2 km per axis
         format="GeoTIFF",  # Norwegian API requires "GeoTIFF" instead of "image/tiff"
+        # The reply calls the coverage nhm_dtm_topo_25833, its new name.
+        coverage_extent=(-100275.0, 6399725.0, 1150255.0, 8000275.0),
     ),
     "EE": CountryElevationConfig(
         name="Estonia",
@@ -51,6 +58,8 @@ ELEVATION_CONFIGS: dict[str, CountryElevationConfig] = {
         auth_type="none",
         max_request_size=4096,  # Estonian API has lower size limits than others
         max_area_m=4000,  # Conservative limit; server MAXSIZE likely 4096px at 1m = ~4 km
+        # The envelope lists northing first ("y x"); easting first here.
+        coverage_extent=(365000.0, 6375000.0, 740000.0, 6635000.0),
     ),
     "FI": CountryElevationConfig(
         name="Finland",
@@ -65,6 +74,7 @@ ELEVATION_CONFIGS: dict[str, CountryElevationConfig] = {
         supports_scalesize=True,  # Verified: NLS docs confirm SCALESIZE, SCALEFACTOR, SCALEAXIS all supported
         max_request_size=5000,  # NLS docs: elevation model max 5000 px width/height
         max_area_m=10000,  # NLS docs: elevation model max 10000 x 10000 m per request
+        coverage_extent=(44000.0, 6594000.0, 740000.0, 7782000.0),
     ),
     "DK": CountryElevationConfig(
         name="Denmark",
@@ -88,6 +98,7 @@ ELEVATION_CONFIGS: dict[str, CountryElevationConfig] = {
         # requests at ~10 s (#42). Chunk to 2 km per axis (~100 MB, ~30 s) so
         # each tile stays well inside the 120 s client timeout.
         max_area_m=2000,
+        coverage_extent=(441000.0, 6049000.0, 894000.0, 6403000.0),
     ),
     "SE": CountryElevationConfig(
         name="Sweden",
@@ -114,6 +125,8 @@ ELEVATION_CONFIGS: dict[str, CountryElevationConfig] = {
         format="image/tiff",
         supports_scalesize=True,  # Verified: service declares WCS scaling extension support
         max_area_m=5000,  # Polish geoportal silently truncates responses for large areas; observed limit ~5.5 km
+        # The envelope lists northing first ("y x"); easting first here.
+        coverage_extent=(160828.34326572, 98928.8977745594, 876029.97009323, 796521.669409553),
     ),
     # Latvia: No WCS config - lvmgeoserver.lvm.lv only provides WMS (not WCS) for elevation.
     # The system will automatically fall back to OpenTopography Copernicus DEM 30m.
@@ -137,6 +150,13 @@ EU_DEM_CONFIG = CountryElevationConfig(
 # border: two source pixels of the coarsest source (COP30, 30 m) plus slack.
 # Without it the margin was nearest-filled from the DEM edge (#274).
 ELEVATION_FETCH_PAD_M = 100.0
+
+# Past a national model's edge the map is filled as sea only when Copernicus
+# shows sea there (#741): at most this share of the uncovered area above this
+# height. COP30 writes 0 m on the sea; a metre and one percent leave room for
+# its noise and for skerries.
+COVERAGE_GAP_LAND_M = 1.0
+COVERAGE_GAP_MAX_LAND_SHARE = 0.01
 
 # API keys (from environment)
 OPENTOPOGRAPHY_API_KEY = os.getenv("OPENTOPOGRAPHY_API_KEY", "")
