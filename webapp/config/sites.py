@@ -113,13 +113,19 @@ GOLF_COURSE_TYPE = "golf_course"
 #   2. halfway from the lawn's own (59, 65, 40) to the first, in linear light,
 #      (55, 76, 37) and (58, 83, 39): grass, but the edge barely shows from
 #      the air;
-#   3. a quarter of the way back from the second to the first: these.
+#   3. a quarter of the way back from the second to the first: fairway
+#      (54, 79, 36), green (58, 87, 39). Approved.
+# In an imported course (importer v0.12.0, 2026-12-23) that green could not be
+# told from the fairway round it: 4, 8 and 3 levels apart here, about 4, 10
+# and 2 on the screen. Green and tee are now lighter and more yellow, not a
+# purer green (that way lies try 1's artificial turf): 18, 13 and 8 levels
+# from the fairway. The importer lays the overlay on at full strength.
 # The rough has no entry: it keeps the colour of its tall grass.
 GOLF_COLOUR_SRGB: dict[str, tuple[int, int, int]] = {
     "golf_fairway": (54, 79, 36),
-    "golf_tee": (54, 79, 36),
+    "golf_tee": (72, 92, 44),
     "golf_course": (54, 79, 36),        # the unmapped rest of the outline (#606)
-    "golf_green": (58, 87, 39),
+    "golf_green": (72, 92, 44),
     # Sand: a yellow tan, 1.3 times as bright as BeachGrass_01's own (79, 76,
     # 58) and with less blue. A paler, more neutral colour (126, 120, 92)
     # bleached the blades of the beach grass to cream; this one is golden sand
