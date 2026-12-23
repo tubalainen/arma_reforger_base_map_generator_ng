@@ -34,11 +34,13 @@ def _request_lines(caplog) -> list[str]:
 
 @pytest.fixture
 def redacted_httpx():
+    # Put back what was there: main.py installs the filter when it is first
+    # imported, which another test module may already have done in this run.
+    lg = logging.getLogger("httpx")
+    before = list(lg.filters)
     install_url_redaction()
     yield
-    lg = logging.getLogger("httpx")
-    for f in [f for f in lg.filters if isinstance(f, RedactUrlSecretsFilter)]:
-        lg.removeFilter(f)
+    lg.filters[:] = before
 
 
 # The three real providers' parameter names, with the key both last (where a
