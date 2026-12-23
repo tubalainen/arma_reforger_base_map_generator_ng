@@ -25,10 +25,11 @@ from config import (
     OPENTOPOGRAPHY_ENDPOINT,
     OPENTOPOGRAPHY_API_KEY,
 )
+from config.terrain import DEFAULT_GRID_CELL_SIZE
 from services.elevation_border import fill_past_the_border, foreign_polygons
 from services.elevation_coverage import clip_to_coverage, pad_to_bbox
 from services.utils.geo import (
-    bounds_in_crs, estimate_bbox_dimensions_m, fetch_box, transform_bbox_to_crs,
+    bounds_in_crs, estimate_bbox_dimensions_m, fetch_box, grid_box, transform_bbox_to_crs,
 )
 from services.utils.cpu_budget import cpu_budget
 from services.utils.redact import sanitize_url as _sanitize_url
@@ -57,7 +58,7 @@ async def _wcs_request_with_retry(
     Execute a WCS request with retry logic for transient errors.
 
     Retries on 429, 502, 503, 504 status codes with exponential backoff
-    before giving up.
+    before giving up, and once when the request timed out or was cut off.
 
     Args:
         client: httpx AsyncClient instance
@@ -72,6 +73,7 @@ async def _wcs_request_with_retry(
         httpx.HTTPStatusError: On non-retryable HTTP errors or after exhausting retries
     """
     last_exception = None
+    retried = False
 
     for attempt in range(max_retries):
         try:
@@ -118,7 +120,17 @@ async def _wcs_request_with_retry(
             raise
         except Exception as e:
             last_exception = e
-            logger.error(f"WCS request failed with exception: {_sanitize_url(str(e))}")
+            # One more try for a request that timed out or was cut off. Of 36
+            # tiles from Poland's service 2 hung past the 120 s, small ones as
+            # well as large, and one such tile costs the whole national model
+            # (#836). Only one: a dead service must not hold the job up for long.
+            if isinstance(e, httpx.TransportError) and not retried and attempt < max_retries - 1:
+                retried = True
+                logger.warning(f"WCS request failed ({type(e).__name__}), one more try")
+                await asyncio.sleep(WCS_RETRY_WAIT_S)
+                continue
+            logger.error(
+                f"WCS request failed with {type(e).__name__}: {_sanitize_url(str(e))}")
             raise
 
     # If we get here, all retries were exhausted
@@ -324,9 +336,33 @@ async def fetch_elevation_wcs_2_0(
 # Chunked fetch helpers (shared between WCS versions)
 # ---------------------------------------------------------------------------
 
-def _compute_chunks_1d(low: float, high: float, max_span: float) -> list[tuple[float, float]]:
-    """Split a 1-D range [low, high] into chunks no wider than *max_span*."""
+def _whole_metres(span: float, pixels: int | None) -> int:
+    """A pixel's size when ``span`` is ``pixels`` of a whole number of metres, else 0."""
+    cell = span / pixels if pixels else 0.0
+    return round(cell) if abs(cell - round(cell)) < 1e-9 * span else 0
+
+
+def _chunk_pixels(pixels: int, part: float, span: float) -> int:
+    """The pixels of a chunk ``part`` metres wide."""
+    cell = _whole_metres(span, pixels)
+    return max(64, round(part / cell) if cell else int(pixels * part / span))
+
+
+def _compute_chunks_1d(
+    low: float, high: float, max_span: float, pixels: int | None = None,
+) -> list[tuple[float, float]]:
+    """Split a 1-D range [low, high] into chunks no wider than *max_span*.
+
+    Where a pixel of the ``pixels`` asked for is a whole number of metres, the
+    chunks end on pixels. The merge lays each tile on a whole pixel, so a tile
+    that began inside one came out up to a pixel off (#836).
+    """
     span = high - low
+    cell = _whole_metres(span, pixels)
+    if cell:
+        n = math.ceil(pixels / int(max_span // cell))
+        cuts = [low + cell * (pixels * i // n) for i in range(n)] + [high]
+        return list(zip(cuts, cuts[1:]))
     n = math.ceil(span / max_span)
     step = span / n
     chunks = []
@@ -374,7 +410,7 @@ def _merge_chunk_tiles(
     into the ground beside it, and kept in the result.
 
     Every rasterio object is opened and closed here, inside the worker
-    thread, so no dataset handle crosses threads.
+    thread, so no dataset handle crosses threads. ``tile_bytes`` is emptied.
     """
     import rasterio
     from rasterio.transform import from_bounds
@@ -435,13 +471,23 @@ def _merge_chunk_tiles(
             transform=merged_transform,
             count=merged_array.shape[0],
         )
-        output = io.BytesIO()
-        with rasterio.open(output, "w", **profile) as dst:
-            dst.write(merged_array)
-        merged_bytes = output.getvalue()
+        # The tiles are in ``merged_array`` now. On a 32 km map they and the
+        # raster below are over 1 GB each, in memory and not in files (#739),
+        # so the two are not held at the same time (#836).
+        n_tiles = len(tile_bytes)
+        for memfile, ds in tiles:
+            ds.close()
+            memfile.close()
+        del datasets
+        tiles.clear()
+        tile_bytes.clear()
+        with rasterio.MemoryFile() as memfile:
+            with memfile.open(**profile) as dst:
+                dst.write(merged_array)
+            merged_bytes = memfile.read()
 
         logger.info(
-            f"Merged {len(tile_bytes)} {label} tile(s) into {out_w}x{out_h} px GeoTIFF "
+            f"Merged {n_tiles} {label} tile(s) into {out_w}x{out_h} px GeoTIFF "
             f"({len(merged_bytes)} bytes)"
         )
         return merged_bytes
@@ -508,8 +554,8 @@ async def fetch_elevation_wcs_1_0_chunked(
         )
 
     # Compute chunk grid
-    x_chunks = _compute_chunks_1d(x_min, x_max, max_area_m)
-    y_chunks = _compute_chunks_1d(y_min, y_max, max_area_m)
+    x_chunks = _compute_chunks_1d(x_min, x_max, max_area_m, width)
+    y_chunks = _compute_chunks_1d(y_min, y_max, max_area_m, height)
     n_tiles = len(x_chunks) * len(y_chunks)
     logger.info(
         f"WCS 1.0.0 area {x_span:.0f}x{y_span:.0f} m exceeds {max_area_m} m limit — "
@@ -534,8 +580,8 @@ async def fetch_elevation_wcs_1_0_chunked(
             # Per-chunk pixel dimensions — proportional to the caller's
             # desired output (see WCS 2.0.1 chunked fetcher for rationale).
             if width and height:
-                chunk_w = max(64, int(width * (cx_hi - cx_lo) / x_span))
-                chunk_h = max(64, int(height * (cy_hi - cy_lo) / y_span))
+                chunk_w = _chunk_pixels(width, cx_hi - cx_lo, x_span)
+                chunk_h = _chunk_pixels(height, cy_hi - cy_lo, y_span)
             else:
                 chunk_w = min(max_request_px, max(64, int((cx_hi - cx_lo) / resolution_m)))
                 chunk_h = min(max_request_px, max(64, int((cy_hi - cy_lo) / resolution_m)))
@@ -625,8 +671,8 @@ async def fetch_elevation_wcs_2_0_chunked(
         )
 
     # Compute chunk grid
-    x_chunks = _compute_chunks_1d(x_min, x_max, max_area_m)
-    y_chunks = _compute_chunks_1d(y_min, y_max, max_area_m)
+    x_chunks = _compute_chunks_1d(x_min, x_max, max_area_m, width)
+    y_chunks = _compute_chunks_1d(y_min, y_max, max_area_m, height)
     n_tiles = len(x_chunks) * len(y_chunks)
     logger.info(
         f"Area {x_span:.0f}×{y_span:.0f} m exceeds {max_area_m} m limit — "
@@ -657,8 +703,8 @@ async def fetch_elevation_wcs_2_0_chunked(
             # 2049×2049.  Instead, scale pixels proportionally to the
             # chunk's fraction of the total extent.
             if width and height:
-                chunk_w = max(64, int(width * (cx_hi - cx_lo) / x_span))
-                chunk_h = max(64, int(height * (cy_hi - cy_lo) / y_span))
+                chunk_w = _chunk_pixels(width, cx_hi - cx_lo, x_span)
+                chunk_h = _chunk_pixels(height, cy_hi - cy_lo, y_span)
             else:
                 chunk_w = min(max_request_px, max(64, int((cx_hi - cx_lo) / resolution_m)))
                 chunk_h = min(max_request_px, max(64, int((cy_hi - cy_lo) / resolution_m)))
@@ -1162,6 +1208,20 @@ async def fetch_elevation(
                 bounds = bounds_in_crs(bounds, crs, config.native_crs)
             bbox_native, target_w, target_h = fetch_box(
                 bbox_tuple, bounds, config.native_crs, target_w, target_h, native_res)
+            # max_request_size is a limit on one request, and an area too large
+            # for one is fetched in tiles. The raster they are merged into was
+            # held to it too: 5.8 m per pixel from a 1 m model on a 22 km map,
+            # 8.6 m on a 32 km one. It is now as fine as the terrain (#836),
+            # but for Poland (``fine_large_maps``).
+            cell = max(float(DEFAULT_GRID_CELL_SIZE), native_res)
+            cut_down = max(target_w, target_h) == config.max_request_size
+            coarse = max((bbox_native[2] - bbox_native[0]) / target_w,
+                         (bbox_native[3] - bbox_native[1]) / target_h) > 1.01 * cell
+            in_tiles = config.max_area_m > 0 or config.api_type == "stac"
+            if cut_down and coarse and in_tiles and config.fine_large_maps:
+                on_grid = grid_box(bounds, cell)
+                if max_pixels is None or max(on_grid[1:]) <= max_pixels:
+                    bbox_native, target_w, target_h = on_grid
             width_m = bbox_native[2] - bbox_native[0]
             height_m = bbox_native[3] - bbox_native[1]
 
