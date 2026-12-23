@@ -87,6 +87,18 @@ _VILLA_PARTS = (
 )
 ENTRY_PARTS: dict[str, tuple[EntryPart, ...]] = dict.fromkeys(
     (VILLA_BRICK, VILLA_BROWN, VILLA_YELLOW), _VILLA_PARTS)
+# The packs' other models with parts more than 1 m outside their box, by the
+# packs' own bounds: steps, a ramp or a porch whose shape is not known here.
+# They are not checked, but none is given to a villa for its ramp's sake.
+OTHER_MODELS_WITH_PARTS: frozenset[str] = frozenset({
+    "Prefabs/Structures/Houses/Nordic/SO_House_Wooden_E_1I01_Falu.et",
+    "Prefabs/Structures/Industrial/Nordic/Fabrik/SO_Fabrik.et",
+    "Prefabs/Structures/Cultural/Nordic/SO_Kyrka_Landsort.et",
+    "Prefabs/Structures/Houses/BIS_Retex/SFP_Retex_House_Wooden_E_1I01.et",
+    "Prefabs/Structures/Houses/Wooden/House04/House_House04_Front.et",
+    "Prefabs/Structures/Houses/Wooden/House04/House_House04_Yellow_Front.et",
+    "Prefabs/Structures/Agriculture/Hayloft/Hayloft_E_01/Hayloft_E_01_wood_red.et",
+})
 # A part shows where its top is this far above the ground. On a level plot no
 # part does.
 PART_SHOWS_M = 0.25

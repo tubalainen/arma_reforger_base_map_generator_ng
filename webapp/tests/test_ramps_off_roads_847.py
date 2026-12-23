@@ -131,9 +131,9 @@ def _hemmed_in():
 
 def test_another_model_where_there_is_no_room(tr):
     houses, roads = [_villa(Y)], _hemmed_in()
-    stats = clear_roads_of_houses(houses, roads, tr, packs=PACK, ground=falls_south)
+    stats = clear_roads_of_houses(houses, roads, tr, packs=(*PACK, "sfp_objects"), ground=falls_south)
     assert (stats["ramps_swapped"], stats["dropped"]) == (1, 0)
-    assert houses[0]["enfusion_prefab"] not in rules.ENTRY_PARTS
+    assert houses[0]["enfusion_prefab"] not in rules.ENTRY_PARTS.keys() | rules.OTHER_MODELS_WITH_PARTS
     assert houses[0]["off_roads"] == "swapped"
 
 
@@ -170,7 +170,36 @@ def test_the_ground_is_read_from_the_download(tr):
     assert np.isnan(DemGround(raw, tr)(np.array([90000.0]), np.array([0.0])))[0]
 
 
+def test_no_villa_gets_a_model_with_other_parts():
+    """The list holds every pack building with a part outside its box, by the
+    packs' own bounds."""
+    import json
+    from pathlib import Path
+
+    from config.buildings import BUILDING_PREFAB_FOOTPRINT_M as CATALOGUE
+
+    found = set()
+    for name in ("scandi", "sfp"):
+        path = Path(__file__).parent / "fixtures" / f"object_pack_{name}_objects.json"
+        for prefab, b in json.loads(path.read_text(encoding="utf8"))["prefabs"].items():
+            if prefab in CATALOGUE and any(
+                    b["mins"][k] - b["tree_mins"][k] > 1 or b["tree_maxs"][k] - b["maxs"][k] > 1
+                    for k in (0, 2)):
+                found.add(prefab)
+    assert found == set(rules.ENTRY_PARTS) | rules.OTHER_MODELS_WITH_PARTS
+
+
 def test_the_step_counts_and_logs_it(tr):
+    class Falls:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def __call__(self, x, z):
+            return falls_south(x, z)
+
     class Job:
         lines: list = []
 
@@ -178,7 +207,7 @@ def test_the_step_counts_and_logs_it(tr):
             self.lines.append(text)
 
     features = {"buildings": [_villa(Y, prefab=VILLA_YELLOW)], "stats": {}}
-    clear_roads_of_houses_step(features, _roads(_street()), tr, Job(), packs=PACK, ground=falls_south)
+    clear_roads_of_houses_step(features, _roads(_street()), tr, Job(), packs=PACK, ground=Falls())
     assert features["stats"]["off_roads"]["ramps_on_roads"] == 1
     assert "changes" not in features["stats"]["off_roads"]
     assert any("garage ramp" in line for line in Job.lines)

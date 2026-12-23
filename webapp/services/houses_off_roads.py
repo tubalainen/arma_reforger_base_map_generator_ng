@@ -702,6 +702,7 @@ def clear_roads_of_houses(
 def clear_roads_of_houses_step(building_features: Optional[dict], roads, transformer, job=None, **around):
     """``clear_roads_of_houses`` for the pipeline: a failure leaves the
     houses as they were."""
+    import contextlib
     import copy
 
     buildings = (building_features or {}).get("buildings")
@@ -710,7 +711,8 @@ def clear_roads_of_houses_step(building_features: Optional[dict], roads, transfo
     evicted = building_features.get("overlap_evicted")
     before = list(buildings), [dict(b) for b in buildings], copy.copy(evicted)
     try:
-        stats = clear_roads_of_houses(buildings, roads, transformer, evicted=evicted, **around)
+        with around.get("ground") or contextlib.nullcontext():
+            stats = clear_roads_of_houses(buildings, roads, transformer, evicted=evicted, **around)
     except Exception:  # noqa: BLE001 - a step may not fail the job
         logger.warning("Houses could not be kept off the roads", exc_info=True)
         for building, was in zip(before[0], before[1]):

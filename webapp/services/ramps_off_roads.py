@@ -43,36 +43,53 @@ _COUNTS = ("ramps_on_roads", "ramps_turned", "ramps_moved", "ramps_swapped", "ra
 class DemGround:
     """The ground's height at terrain-local points, from the GeoTIFF the
     heightmap will be made of. Only the window asked for is read; NaN where
-    there is no data."""
+    there is no data. The file stays open inside a ``with``."""
 
     def __init__(self, dem_bytes, transformer):
         self.dem_bytes, self.transformer = dem_bytes, transformer
+        self._held = self._dem = self._to_dem = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        for held in (self._dem, self._held):
+            if held is not None:
+                held.close()
+        self._held = self._dem = self._to_dem = None
+
+    def _open(self):
+        if self._dem is None:
+            from pyproj import Transformer
+            from rasterio.io import MemoryFile
+
+            self._held = MemoryFile(self.dem_bytes)
+            self._dem = self._held.open()
+            crs = self._dem.crs.to_wkt() if self._dem.crs else "EPSG:4326"
+            self._to_dem = Transformer.from_crs(self.transformer.crs, crs, always_xy=True)
+        return self._dem
 
     def __call__(self, x, z) -> np.ndarray:
-        from rasterio.io import MemoryFile
-        from rasterio.warp import transform
         from rasterio.windows import Window
+        from scipy.ndimage import map_coordinates
 
         x, z = np.asarray(x, dtype=float), np.asarray(z, dtype=float)
         out = np.full(x.shape, np.nan)
         min_x, min_y, _, _ = self.transformer.terrain_bounds_projected
-        with MemoryFile(self.dem_bytes) as held, held.open() as dem:
-            px, py = transform(self.transformer.crs, dem.crs or "EPSG:4326",
-                               (min_x + x).ravel(), (min_y + z).ravel())[:2]
-            px, py, t = np.asarray(px), np.asarray(py), ~dem.transform
-            col = t.a * px + t.b * py + t.c - 0.5       # from pixel centres
-            row = t.d * px + t.e * py + t.f - 0.5
-            ok = (col >= 0) & (row >= 0) & (col <= dem.width - 1) & (row <= dem.height - 1)
-            if not ok.any():
-                return out
-            c0, r0 = int(col[ok].min()), int(row[ok].min())
-            c1 = min(int(col[ok].max()) + 2, dem.width)
-            r1 = min(int(row[ok].max()) + 2, dem.height)
-            data = dem.read(1, window=Window(c0, r0, c1 - c0, r1 - r0)).astype(float)
-            if dem.nodata is not None:
-                data[data == dem.nodata] = np.nan
-        from scipy.ndimage import map_coordinates
-
+        dem = self._open()
+        px, py = self._to_dem.transform((min_x + x).ravel(), (min_y + z).ravel())
+        t = ~dem.transform
+        col = t.a * px + t.b * py + t.c - 0.5       # from pixel centres
+        row = t.d * px + t.e * py + t.f - 0.5
+        ok = (col >= 0) & (row >= 0) & (col <= dem.width - 1) & (row <= dem.height - 1)
+        if not ok.any():
+            return out
+        c0, r0 = int(col[ok].min()), int(row[ok].min())
+        c1 = min(int(col[ok].max()) + 2, dem.width)
+        r1 = min(int(row[ok].max()) + 2, dem.height)
+        data = dem.read(1, window=Window(c0, r0, c1 - c0, r1 - r0)).astype(float)
+        if dem.nodata is not None:
+            data[data == dem.nodata] = np.nan
         out.ravel()[ok] = map_coordinates(data, [row[ok] - r0, col[ok] - c0], order=1, mode="nearest")
         return out
 
@@ -204,7 +221,7 @@ def _settle(town, i: int, ground, car_only: bool, now: np.ndarray):
 
     done = _turn_or_move(town, i, ground, car_only, now)
     if done is None:
-        done = _swap(town, i, car_only, without=rules.ENTRY_PARTS)
+        done = _swap(town, i, car_only, without=rules.ENTRY_PARTS.keys() | rules.OTHER_MODELS_WITH_PARTS)
         if done is not None:
             done["how"] = "ramp_swapped"
     return done
