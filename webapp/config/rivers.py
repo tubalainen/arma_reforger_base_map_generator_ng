@@ -281,8 +281,8 @@ STREAM_BESIDE_ROAD_MAX_M = 10.0
 # ... with at most this much sideways a metre along, ...
 STREAM_BESIDE_ROAD_EASE = 0.5
 # ... not within this distance of where any water crosses a way or railway
-# (a pipe is often a way of its own): a chain of pipes reaches up to 20 m out, and the water narrows to
-# its mouth from there.
+# (a pipe is often a way of its own): a chain of pipes reaches up to 20 m
+# out, and the water narrows to its mouth from there.
 STREAM_BESIDE_ROAD_CROSSING_M = 30.0
 # ... and not nearer to a building than this (a building in the water is
 # dropped, #622).
