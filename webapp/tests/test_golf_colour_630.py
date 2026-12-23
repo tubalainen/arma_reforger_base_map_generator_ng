@@ -7,8 +7,9 @@ with the base grass's ground texture, and the colour map gave both the same
 colour ((59, 65, 40) against (57, 65, 39)). A surface has one colour, so the
 course's colour is an overlay on the colour map (services.colour_overlay):
 
-* fairway, tee, green and the unmapped rest of the outline are a brighter,
-  more saturated green with little variation; the green a shade lighter;
+* the fairway and the unmapped rest of the outline are a brighter, more
+  saturated green with little variation; green and tee are clearly lighter
+  and more yellow than the fairway;
 * a bunker is sand-coloured;
 * the rough, a grass pitch, a garden's lawn and a beach-volleyball court are
   what they were: the overlay does not touch them.
@@ -164,22 +165,33 @@ class TestColours:
         assert np.abs(lawn - grass).max() <= 2, "the reason for #630: the surfaces' colours do not differ"
         for kind in ("golf_fairway", "golf_tee", "golf_course", "golf_green"):
             r, g, b = GOLF_COLOUR_SRGB[kind]
+            short = kind in ("golf_tee", "golf_green")
             # Brighter, and above all a purer green: less red and blue for its green.
             # (55, 76, 37) had too weak an edge from the air (same day).
             assert g >= grass[1] * 1.2, kind
-            assert g / r > grass[1] / grass[0] * 1.2 and g / b > grass[1] / grass[2] * 1.2, kind
+            # Green and tee are more yellow, so they keep more red.
+            assert g / r > grass[1] / grass[0] * (1.1 if short else 1.2), kind
+            assert g / b > grass[1] / grass[2] * 1.2, kind
             # Not artificial turf: the game shows the colour far stronger than
             # the file, and (50, 86, 34), green (56, 98, 38), was neon in
             # Workbench (owner, 2026-12-19). A fairway no more than 1.3 times
-            # the grass's green, a green 1.4, and red and blue kept near the
-            # lawn's own.
-            assert g <= grass[1] * (1.4 if kind == "golf_green" else 1.3), kind
+            # the grass's green, a green or tee 1.45, and red and blue no lower
+            # than near the lawn's own.
+            assert g <= grass[1] * (1.45 if short else 1.3), kind
             assert r >= lawn[0] - 5 and b >= lawn[2] - 5, kind
 
-    def test_the_green_is_a_shade_lighter_than_the_fairway(self):
-        fairway, green = GOLF_COLOUR_SRGB["golf_fairway"], GOLF_COLOUR_SRGB["golf_green"]
-        assert all(g >= f for g, f in zip(green, fairway)) and green[1] >= fairway[1] + 5
-        assert GOLF_COLOUR_SRGB["golf_tee"] == GOLF_COLOUR_SRGB["golf_course"] == fairway
+    @pytest.mark.parametrize("kind", ["golf_green", "golf_tee"])
+    def test_green_and_tee_stand_out_from_the_fairway(self, kind):
+        """(58, 87, 39) on (54, 79, 36) could not be told apart in an imported
+        course (2026-12-23)."""
+        fairway, short = GOLF_COLOUR_SRGB["golf_fairway"], GOLF_COLOUR_SRGB[kind]
+        assert GOLF_COLOUR_SRGB["golf_course"] == fairway
+        step = np.subtract(short, fairway)
+        assert (step > 0).all() and step.max() >= 15, "lighter, and by enough to see"
+        # More yellow, not a purer green: (56, 98, 38) was artificial turf.
+        assert short[1] / short[0] < fairway[1] / fairway[0] * 0.95
+        # Still grass: green leads, clear of the bunker's tan.
+        assert short[1] >= short[0] * 1.2
 
     def test_the_bunker_is_sand_not_grass(self):
         r, g, b = GOLF_COLOUR_SRGB["golf_bunker"]
