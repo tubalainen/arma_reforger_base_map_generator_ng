@@ -28,9 +28,9 @@ def transformer():
     return CoordinateTransformer(bbox=BBOX, crs="EPSG:3006", terrain_size_m=SIZE)
 
 
-def _run(transformer, roads, lifts, deck):
+def _run(transformer, roads, lifts, deck, over=0.0):
     """Lay ``name -> (class, points)`` flat at 50 m, move ``lifts`` as the
-    deck ending at ``deck`` would, and carry on from there."""
+    deck ending at ``deck`` (reaching ``over`` past it) would, and carry on."""
     feats = [{"type": "Feature",
               "properties": {"osm_id": name, "osm_ids": [name], "highway": highway, "width": "",
                              "bridge": "no", "tunnel": "no"},
@@ -45,7 +45,8 @@ def _run(transformer, roads, lifts, deck):
     for name, lift in lifts.items():
         by[name].profile = by[name].profile + lift
     end = _node_key(transformer.local_to_wgs84(*deck))
-    plan = SimpleNamespace(under=[], height_a=FLAT, node_a=end, node_b=None)
+    plan = SimpleNamespace(under=[], height_a=FLAT, node_a=end, node_b=None,
+                           joint_s=(-over, 0.0), length_m=0.0, merged_ends=[])
     _carry_ramps_on([plan], pieces, before, CELL)
     return by
 
@@ -136,3 +137,24 @@ def test_a_street_across_the_path_ends_what_the_next_one_asks(transformer):
     assert path.profile[0] == pytest.approx(FLAT, abs=1e-6)
     assert np.interp(7.0, path.s, path.profile) == pytest.approx(FLAT - 2.4, abs=0.02)
     assert np.abs(path.profile[path.s >= 7.0] - (FLAT - 2.4)).max() < 0.02
+
+
+def test_a_path_leaves_the_deck_at_its_edge_not_at_the_way_s_end(transformer):
+    """Sandvika, Drammen: the deck reaches past the way's end. The slope began
+    at the end, and the path lay up to 2.1 m under the deck's edge."""
+    roads = {"street": STREET, "path": ("cycleway", [(100.0, 116.0), (100.0, 100.0)])}
+    path = _run(transformer, roads, {"path": 2.5}, (100.0, 116.0), over=6.0)["path"]
+    assert np.abs(path.profile[path.s <= 6.0] - (FLAT + 2.5)).max() < 1e-6
+    assert path.profile[-1] == pytest.approx(FLAT, abs=1e-6)
+    assert _grade(path) == pytest.approx(0.25, abs=0.02)
+
+
+def test_a_path_from_a_junction_under_the_overhang_starts_at_the_deck(transformer):
+    """Drammen: the junction 13 m from the way's end lies under the deck."""
+    roads = {"street": STREET, "path": ("cycleway", [(100.0, 160.0), (100.0, 152.0), (100.0, 130.0)]),
+             "side": ("cycleway", [(100.0, 152.0), (60.0, 152.0), (60.0, 100.0)]),
+             "low": ("residential", [(20.0, 130.0), (100.0, 130.0), (160.0, 130.0)])}
+    by = _run(transformer, roads, {"path": 3.0, "side": 3.0}, (100.0, 160.0), over=10.0)
+    assert np.interp(8.0, by["path"].s, by["path"].profile) == pytest.approx(FLAT + 3.0, abs=1e-6)
+    assert by["side"].profile[0] == pytest.approx(FLAT + 3.0, abs=1e-6)
+    assert by["path"].profile[-1] == pytest.approx(FLAT, abs=1e-6)

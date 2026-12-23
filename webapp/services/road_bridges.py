@@ -2405,6 +2405,30 @@ def _ramps_carried(plans: list[BridgePlan], pieces: list, before: list, gap_m: f
     return len(moved - from_deck), None
 
 
+def _on_overhangs(plans: list[BridgePlan], pieces: list) -> dict[int, list[tuple[float, float]]]:
+    """``index -> [(its station at a deck's node, its station at the deck's
+    edge)]``: a deck reaches past the way's end, and the road under that
+    overhang lies on the deck's line."""
+    over: dict[tuple, float] = {}
+    for plan in plans:
+        if plan.height_a is None:
+            continue
+        first, last = float(plan.joint_s[0]), float(plan.joint_s[-1])
+        for node, past in [(plan.node_a, -first), (plan.node_b, last - plan.length_m)] + [
+                (node, at_s - first if side == "a" else last - at_s)
+                for node, at_s, side in plan.merged_ends]:
+            over[node] = max(over.get(node, 0.0), past)
+    found: dict[int, list[tuple[float, float]]] = {}
+    for index, piece in enumerate(pieces):
+        if piece.rail:
+            continue
+        coords, length = piece.feature["geometry"]["coordinates"], float(piece.s[-1])
+        for node, at, way in ((_node_key(coords[0]), 0.0, 1.0), (_node_key(coords[-1]), length, -1.0)):
+            if node in over:
+                found.setdefault(index, []).append((at, at + way * min(over[node], length)))
+    return found
+
+
 def _under_decks(plans: list[BridgePlan], gap_m: float) -> dict[int, np.ndarray]:
     """``id(piece) -> its stations under a deck`` for what passes under."""
     under: dict[int, np.ndarray] = {}
@@ -2441,6 +2465,7 @@ def _paths_down_to_roads(plans: list[BridgePlan], pieces: list, before: list, ga
     leaves its own ground the other way. Returns the number of places."""
     nodes, under = _road_nodes(pieces), _under_decks(plans, gap_m)
     decks = {key for plan in plans if plan.height_a is not None for key in (plan.node_a, plan.node_b)}
+    overhangs = _on_overhangs(plans, pieces)
     paths = set()
     for index, piece in enumerate(pieces):
         if piece.rail or (piece.feature.get("properties") or {}).get("highway") not in BRIDGE_UNCAPPED_CLASSES:
@@ -2463,9 +2488,17 @@ def _paths_down_to_roads(plans: list[BridgePlan], pieces: list, before: list, ga
         if not on or (key not in decks and len(members) < 2):
             continue
         for index, at in on:
-            stops.setdefault(index, []).append((at, key))
+            # From the deck's edge: the way under its overhang is the deck's.
+            edge = next((e for a, e in overhangs.get(index, ()) if abs(a - at) < 1e-6), at) if key in decks else at
+            stops.setdefault(index, []).append((edge, key))
         if key in decks:
-            held[key] = height(*on[0])
+            index, at = on[0]
+            held[key] = height(index, next((e for a, e in overhangs.get(index, ()) if abs(a - at) < 1e-6), at))
+        elif any(min(a, e) - 1e-6 <= at <= max(a, e) + 1e-6 for index, at in on for a, e in overhangs.get(index, ())):
+            # A junction under a deck's overhang is the deck's too.
+            decks.add(key)
+            held[key] = next(height(index, at) for index, at in on for a, e in overhangs.get(index, ())
+                             if min(a, e) - 1e-6 <= at <= max(a, e) + 1e-6)
         else:
             # Where only moved paths meet, a real step is the lesser one's.
             top = max(others or on, key=lambda arm: pieces[arm[0]].level)
@@ -2515,6 +2548,11 @@ def _paths_down_to_roads(plans: list[BridgePlan], pieces: list, before: list, ga
     # Along one path nothing reaches past a road or a deck that holds it.
     walls = {index: sorted({at for at, key in stops[index] if key in held and key not in beside}) for index in stops}
 
+    spots: dict[tuple, list[tuple[int, float]]] = {}
+    for index, points in stops.items():
+        for at, key in points:
+            spots.setdefault(key, []).append((index, at))
+
     def reach(index, at):
         """The stretch of a path between the holding points round ``at``."""
         return (max((w for w in walls[index] if w < at - 1e-6), default=-math.inf),
@@ -2531,9 +2569,9 @@ def _paths_down_to_roads(plans: list[BridgePlan], pieces: list, before: list, ga
             far[point] = t
             if point != key and point in held:
                 continue
-            for index, at in nodes[point]:
-                first, last = reach(index, at) if index in stops else (0.0, 0.0)
-                for other_at, other in stops.get(index, ()):
+            for index, at in spots[point]:
+                first, last = reach(index, at)
+                for other_at, other in stops[index]:
                     if other not in far and first <= other_at <= last and t + abs(other_at - at) <= _PATH_REACH_M:
                         heapq.heappush(heap, (t + abs(other_at - at), other))
         return far
@@ -2585,7 +2623,10 @@ def _paths_down_to_roads(plans: list[BridgePlan], pieces: list, before: list, ga
                 top, low = np.maximum(top, level - grade * t), np.minimum(low, level + grade * t)
             new = np.clip(piece.profile, low, top)
             new = np.clip(new, np.minimum(before[index], piece.profile), np.maximum(before[index], piece.profile))
-            piece.profile = np.where(piece.valid, new, piece.profile)
+            free = piece.valid.copy()
+            for at, edge in overhangs.get(index, ()):
+                free &= ~((piece.s >= min(at, edge) - 1e-6) & (piece.s <= max(at, edge) + 1e-6))
+            piece.profile = np.where(free, new, piece.profile)
         met += 1
         most = max(most, left)
     if met:
