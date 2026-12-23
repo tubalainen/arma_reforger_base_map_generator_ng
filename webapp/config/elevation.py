@@ -33,6 +33,9 @@ class CountryElevationConfig:
     # neighbour's land. None = nothing seen: Norway had real heights across
     # three borders (2026-12-23), and Sweden tags its nodata.
     nil_value: float | None = None
+    # The service also writes ``nil_value`` in slits inside the country (#798),
+    # so it is looked for on every map and not only near a border.
+    nil_inland: bool = False
     extra_params: dict = field(default_factory=dict)
 
 
@@ -136,6 +139,9 @@ ELEVATION_CONFIGS: dict[str, CountryElevationConfig] = {
         # The envelope lists northing first ("y x"); easting first here.
         coverage_extent=(160828.34326572, 98928.8977745594, 876029.97009323, 796521.669409553),
         nil_value=0.0,
+        # Lines one cell wide where the service scales its data down: at 4 m a
+        # 160 m long trench, 220 m deep, in Kraków; none at 1.7 m (2026-12-23).
+        nil_inland=True,
     ),
     # Latvia: No WCS config - lvmgeoserver.lvm.lv only provides WMS (not WCS) for elevation.
     # The system will automatically fall back to OpenTopography Copernicus DEM 30m.
@@ -178,6 +184,12 @@ HOLE_DEPTH_M = 5.0
 # Copernicus is shifted to meet the national model at the seam; the shift fades
 # to nothing over this distance.
 BORDER_BLEND_M = 600.0
+# Sweden, when Copernicus does not answer: the national model is kept, its edge
+# drawn out over the neighbour's land, while less than this share of the map is
+# without heights; else the 30 m fallback is the better map. Mean error on land,
+# 2026-12-23: 3.4 against 4.6 m at 17 % missing (Svinesund) and 0.9 against 1.8 m
+# at 21 % (Haparanda), but 30.8 against 0.7 m at 79 % (Dalarna).
+UNFILLED_MAX_SHARE = 0.5
 
 # API keys (from environment)
 OPENTOPOGRAPHY_API_KEY = os.getenv("OPENTOPOGRAPHY_API_KEY", "")
