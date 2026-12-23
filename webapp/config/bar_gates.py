@@ -38,13 +38,14 @@ BAR_GATE_NOT_ROADS: frozenset = frozenset({
 # that touches it, is the same barrier, and the national one stands. Measured
 # in the two areas above (483 national points): 38 pairs lie 1.6-30.1 m apart
 # in the Uppsala area and 5 lie 2.6-13.7 m apart in the Visby one, spread
-# evenly; from 30 to 60 m there are a third as many. Two OSM gates on one
-# road are 24 m apart at the least, 3 pairs under 50 m.
+# evenly; from 30 to 60 m they are sparse. The planner merges 37 and 4 of
+# them. Of OSM gates on one road 3 pairs are under 50 m apart, the nearest
+# 23.8 m.
 BAR_GATE_SAME_M = 30.0
 
 # A national point stands this far from its road's line at most. Measured: of
-# 417 points 365 are within 8 m of an OSM road and 1 between 8 and 12; the
-# rest are 18 m off or more, on roads OSM does not have.
+# 417 points 365 are within 8 m of an OSM road; nearly all the rest are far
+# beyond 10 m, on roads OSM does not have.
 BAR_GATE_NATIONAL_SNAP_M = 10.0
 # An OSM node lies on its way; the spline written for the way runs a little
 # beside it (it is simplified).
