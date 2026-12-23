@@ -28,6 +28,11 @@ class CountryElevationConfig:
     # Every value below is the envelope DescribeCoverage gave on 2026-12-23,
     # not the country's outline. None = never cut.
     coverage_extent: tuple[float, float, float, float] | None = None
+    # What the service writes, untagged, where it has no height (#775, #776).
+    # 0.0 is also its sea, so those cells are only read as "no height" on a
+    # neighbour's land. None = nothing seen: Norway had real heights across
+    # three borders (2026-12-23), and Sweden tags its nodata.
+    nil_value: float | None = None
     extra_params: dict = field(default_factory=dict)
 
 
@@ -60,6 +65,7 @@ ELEVATION_CONFIGS: dict[str, CountryElevationConfig] = {
         max_area_m=4000,  # Conservative limit; server MAXSIZE likely 4096px at 1m = ~4 km
         # The envelope lists northing first ("y x"); easting first here.
         coverage_extent=(365000.0, 6375000.0, 740000.0, 6635000.0),
+        nil_value=0.0,
     ),
     "FI": CountryElevationConfig(
         name="Finland",
@@ -75,6 +81,7 @@ ELEVATION_CONFIGS: dict[str, CountryElevationConfig] = {
         max_request_size=5000,  # NLS docs: elevation model max 5000 px width/height
         max_area_m=10000,  # NLS docs: elevation model max 10000 x 10000 m per request
         coverage_extent=(44000.0, 6594000.0, 740000.0, 7782000.0),
+        nil_value=-9999.0,  # DescribeCoverage nilValue
     ),
     "DK": CountryElevationConfig(
         name="Denmark",
@@ -99,6 +106,7 @@ ELEVATION_CONFIGS: dict[str, CountryElevationConfig] = {
         # each tile stays well inside the 120 s client timeout.
         max_area_m=2000,
         coverage_extent=(441000.0, 6049000.0, 894000.0, 6403000.0),
+        nil_value=0.0,
     ),
     "SE": CountryElevationConfig(
         name="Sweden",
@@ -127,6 +135,7 @@ ELEVATION_CONFIGS: dict[str, CountryElevationConfig] = {
         max_area_m=5000,  # Polish geoportal silently truncates responses for large areas; observed limit ~5.5 km
         # The envelope lists northing first ("y x"); easting first here.
         coverage_extent=(160828.34326572, 98928.8977745594, 876029.97009323, 796521.669409553),
+        nil_value=0.0,
     ),
     # Latvia: No WCS config - lvmgeoserver.lvm.lv only provides WMS (not WCS) for elevation.
     # The system will automatically fall back to OpenTopography Copernicus DEM 30m.
@@ -151,12 +160,24 @@ EU_DEM_CONFIG = CountryElevationConfig(
 # Without it the margin was nearest-filled from the DEM edge (#274).
 ELEVATION_FETCH_PAD_M = 100.0
 
-# Past a national model's edge the map is filled as sea only when Copernicus
-# shows sea there (#741): at most this share of the uncovered area above this
-# height. COP30 writes 0 m on the sea; a metre and one percent leave room for
-# its noise and for skerries.
-COVERAGE_GAP_LAND_M = 1.0
-COVERAGE_GAP_MAX_LAND_SHARE = 0.01
+# Where a national model has no heights the map takes them from Copernicus
+# (services/elevation_border.py, #775 and #776).
+# How far from the bundled border another country's land may start: it is off by
+# up to 2.5 km (measured at Flensburg, 2026-12-23). A map further inside the
+# country than this is not looked at.
+BORDER_SEARCH_M = 2500.0
+# A 0 m cell is land when Copernicus is further than this from 0 m, and its area
+# is a neighbour's land when it is wider than BORDER_SLIVER_M. A narrower strip
+# is a shore where the 30 m cells reach over the water.
+COPERNICUS_LAND_M = 1.0
+BORDER_SLIVER_M = 90.0
+# Exact zeros are a hole in the national data when the ground beside them is more
+# than this above them. Lower, and they may be a real ditch near sea level. Within
+# BORDER_SEARCH_M of the border COPERNICUS_LAND_M is enough.
+HOLE_DEPTH_M = 5.0
+# Copernicus is shifted to meet the national model at the seam; the shift fades
+# to nothing over this distance.
+BORDER_BLEND_M = 600.0
 
 # API keys (from environment)
 OPENTOPOGRAPHY_API_KEY = os.getenv("OPENTOPOGRAPHY_API_KEY", "")

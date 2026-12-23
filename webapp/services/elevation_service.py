@@ -25,9 +25,8 @@ from config import (
     OPENTOPOGRAPHY_ENDPOINT,
     OPENTOPOGRAPHY_API_KEY,
 )
-from services.elevation_coverage import (
-    CoverageWindow, clip_to_coverage, gap_is_sea, pad_to_bbox,
-)
+from services.elevation_border import fill_past_the_border, foreign_polygons
+from services.elevation_coverage import clip_to_coverage, pad_to_bbox
 from services.utils.geo import transform_bbox_to_crs, estimate_bbox_dimensions_m
 from services.utils.cpu_budget import cpu_budget
 from services.utils.redact import sanitize_url as _sanitize_url
@@ -351,6 +350,7 @@ def _merge_chunk_tiles(
     width: int | None,
     height: int | None,
     label: str,
+    nil_value: float | None = None,
 ) -> bytes:
     """
     Merge downloaded chunk tiles into one GeoTIFF, resampled to the caller's
@@ -366,6 +366,10 @@ def _merge_chunk_tiles(
     This does NOT make a stuck GDAL call return. The job awaiting it still
     waits, and a thread cannot be cancelled; only the rest of the server is
     spared.
+
+    ``nil_value`` is what the service writes, untagged, where it has no data
+    (#775, #776). It is kept out of the resample, which would otherwise mix it
+    into the ground beside it, and kept in the result.
 
     Every rasterio object is opened and closed here, inside the worker
     thread, so no dataset handle crosses threads.
@@ -387,7 +391,7 @@ def _merge_chunk_tiles(
             tiles.append((memfile, ds))
 
         datasets = [ds for _, ds in tiles]
-        merged_array, merged_transform = rasterio_merge(datasets)
+        merged_array, merged_transform = rasterio_merge(datasets, nodata=nil_value)
 
         # If the caller requested a specific output size, resample
         out_h, out_w = merged_array.shape[1], merged_array.shape[2]
@@ -412,6 +416,8 @@ def _merge_chunk_tiles(
                 src_crs=crs,
                 dst_transform=target_transform,
                 dst_crs=crs,
+                src_nodata=nil_value,
+                dst_nodata=nil_value,
                 resampling=Resampling.bilinear,
                 num_threads=cpu_budget(),
             )
@@ -459,6 +465,7 @@ async def fetch_elevation_wcs_1_0_chunked(
     max_area_m: int = 2000,
     resolution_m: float = 1.0,
     max_request_px: int = 3840,
+    nil_value: float | None = None,
     job=None,
 ) -> bytes:
     """
@@ -480,6 +487,7 @@ async def fetch_elevation_wcs_1_0_chunked(
         max_area_m:     Maximum metres per axis before chunking
         resolution_m:   Native pixel resolution (for computing per-chunk px)
         max_request_px: Maximum pixel dimension per single request
+        nil_value:      What the service writes where it has no data
 
     Returns:
         Merged GeoTIFF bytes
@@ -552,7 +560,7 @@ async def fetch_elevation_wcs_1_0_chunked(
     # Off the event loop: the merge and resample are GDAL calls that froze
     # the whole server while they ran, for good if GDAL blocked (#283).
     return await asyncio.to_thread(
-        _merge_chunk_tiles, tile_bytes, bbox, crs, width, height, "WCS 1.0.0",
+        _merge_chunk_tiles, tile_bytes, bbox, crs, width, height, "WCS 1.0.0", nil_value,
     )
 
 
@@ -573,6 +581,7 @@ async def fetch_elevation_wcs_2_0_chunked(
     max_area_m: int = 10000,
     resolution_m: float = 2.0,
     max_request_px: int = 5000,
+    nil_value: float | None = None,
     job=None,
 ) -> bytes:
     """
@@ -595,6 +604,7 @@ async def fetch_elevation_wcs_2_0_chunked(
         max_area_m:       Maximum metres per SUBSET axis before chunking
         resolution_m:     Native pixel resolution (for computing per-chunk px)
         max_request_px:   Maximum pixel dimension per single request
+        nil_value:        What the service writes where it has no data
 
     Returns:
         Merged GeoTIFF bytes
@@ -675,7 +685,7 @@ async def fetch_elevation_wcs_2_0_chunked(
     # Off the event loop: the merge and resample are GDAL calls that froze
     # the whole server while they ran, for good if GDAL blocked (#283).
     return await asyncio.to_thread(
-        _merge_chunk_tiles, tile_bytes, bbox, crs, width, height, "WCS 2.0.1",
+        _merge_chunk_tiles, tile_bytes, bbox, crs, width, height, "WCS 2.0.1", nil_value,
     )
 
 
@@ -853,6 +863,7 @@ async def _fetch_wcs(
     target_width: int,
     target_height: int,
     auth_params: dict | None,
+    nil_value: float | None = None,
     job=None,
 ) -> Optional[bytes]:
     """One area from a country's WCS, in tiles where the service limits a
@@ -879,6 +890,7 @@ async def _fetch_wcs(
                     max_area_m=config.max_area_m,
                     resolution_m=config.resolution_m,
                     max_request_px=config.max_request_size,
+                    nil_value=nil_value,
                     job=job,
                 )
 
@@ -926,6 +938,7 @@ async def _fetch_wcs(
                     max_area_m=config.max_area_m,
                     resolution_m=config.resolution_m,
                     max_request_px=config.max_request_size,
+                    nil_value=nil_value,
                     job=job,
                 )
 
@@ -1028,29 +1041,27 @@ async def fetch_elevation_for_country(
         if window is None:
             logger.warning(f"The area lies outside the coverage of {config.name}")
             return None
-        if window.bbox != bbox_native and not await gap_is_sea(
-            bbox_wgs84, bbox_native, native_crs, window.bbox,
-        ):
-            # Foreign land past the edge: filling it would invent terrain.
-            # Asked for whole, as before, and the service decides.
-            logger.info(f"There is land past the coverage edge of {config.name}; not filled as sea")
-            window = CoverageWindow(bbox_native, target_width, target_height)
+        # A service that writes 0 m where it has no height writes it on the sea
+        # too. Only near another country is a zero anything but the sea (#775).
+        nil_value, foreign = config.nil_value, []
+        if nil_value == 0.0:
+            foreign = await asyncio.to_thread(
+                foreign_polygons, country_code, bbox_native, native_crs)
+            if not foreign:
+                nil_value = None
 
         data = await _fetch_wcs(
             country_code, config, window.bbox, window.width, window.height,
-            auth_params or None, job,
+            auth_params or None, nil_value, job,
         )
-        if data is None or window.bbox == bbox_native:
+        if data is None or (window.bbox == bbox_native and nil_value is None):
             return data
-
-        share = 1 - window.width * window.height / (target_width * target_height)
-        msg = (f"{config.name}'s elevation model does not reach {share:.0%} of the "
-               f"map (open sea past its edge); filled from the model's edge")
-        logger.info(msg)
-        if job:
-            job.add_log(msg)
-        return await asyncio.to_thread(
-            pad_to_bbox, data, bbox_native, native_crs, target_width, target_height)
+        if window.bbox != bbox_native:
+            data = await asyncio.to_thread(
+                pad_to_bbox, data, bbox_native, native_crs, target_width, target_height,
+                nil_value)
+        return await fill_past_the_border(
+            data, country_code, bbox_native, native_crs, nil_value, foreign, job)
 
     except httpx.HTTPStatusError as e:
         logger.error(f"HTTP error fetching elevation from {config.name}: {e.response.status_code}")

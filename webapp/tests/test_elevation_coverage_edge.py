@@ -4,7 +4,7 @@ A map past the edge of a national DEM keeps the national DEM (#741).
 At Skagen the terrain reached past northing 6403000, where Denmark's coverage
 ends. The WCS answers a tile wholly outside its coverage with an error, and
 that one tile threw away 56 good ones: the job fell back to 30 m. The request
-is now cut to the coverage and the rest is nodata over the full map.
+is now cut to the coverage and the rest comes from Copernicus.
 
 The fake service below behaves as the live ones did on 2026-12-23: an error
 outside the envelope, exact 0 m on the sea inside it, no nodata tag.
@@ -23,13 +23,13 @@ from rasterio.transform import from_bounds
 import services.elevation_service as es
 import services.global_dem.cop30_aws as cop30
 from config import ELEVATION_CONFIGS
-from services.elevation_coverage import clip_to_coverage, gap_land_share, pad_to_bbox
+from services.elevation_coverage import clip_to_coverage, pad_to_bbox
 from services.heightmap_generator import geotiff_to_array
 
 # Grenen, the tip of Skagen: 4.6 x 7.3 km, its north 3 km past the coverage.
 SKAGEN = (10.58, 57.72, 10.66, 57.785)
 DK_NORTH = 6403000.0
-SHORE = 6401000.0  # the fake land ends here
+SHORE = 6402000.0  # the fake land ends here
 W, H = 301, 401
 
 
@@ -79,7 +79,7 @@ def service(monkeypatch):
 
 @pytest.fixture
 def copernicus(monkeypatch):
-    """The global model used to tell sea from land past the edge."""
+    """The global model that fills the area past the edge."""
     state = {"height": 0.0, "calls": 0}
 
     async def fake(bbox, job=None):
@@ -109,12 +109,14 @@ def test_map_past_the_edge_keeps_the_national_model(service, copernicus, cop30_h
     with rasterio.MemoryFile(data) as mem, mem.open() as ds:
         assert (ds.width, ds.height) == (W, H)
         assert tuple(ds.bounds) == pytest.approx(want, abs=0.01)
-        assert np.isnan(ds.nodata)
         z = ds.read(1)
         y = np.array([ds.xy(r, 0)[1] for r in range(H)])
     cell = (want[3] - want[1]) / H
-    # Nodata past the edge and nowhere else, over the whole width.
-    assert np.isnan(z[y > DK_NORTH]).all() and (y > DK_NORTH).sum() > 100
+    # Past the edge: the sea, or nodata (then filled from the 0 m beside it)
+    # when the global model has nothing to say.
+    past = z[y > DK_NORTH]
+    assert len(past) > 100
+    assert (np.isnan(past) if cop30_height is None else past == 0.0).all()
     inside = y < DK_NORTH - cell
     assert not np.isnan(z[inside]).any()
     # The part inside is the service's ground, not moved and not blended.
@@ -123,6 +125,7 @@ def test_map_past_the_edge_keeps_the_national_model(service, copernicus, cop30_h
 
 
 def test_the_heightmap_step_reads_the_gap_as_the_sea_beside_it(service, copernicus):
+    copernicus["height"] = None
     data = _fetch()
     with rasterio.MemoryFile(data) as mem, mem.open() as ds:
         gap = np.isnan(ds.read(1))
@@ -134,12 +137,12 @@ def test_the_heightmap_step_reads_the_gap_as_the_sea_beside_it(service, copernic
 
 
 def test_a_small_unchunked_map_is_cut_too(service, copernicus):
-    data = _fetch((10.60, 57.750, 10.62, 57.763))
+    data = _fetch((10.60, 57.745, 10.62, 57.760))
     assert len(service.requests) == 1
     assert service.requests[0][3] <= DK_NORTH
     with rasterio.MemoryFile(data) as mem, mem.open() as ds:
         assert (ds.width, ds.height) == (W, H)
-        assert np.isnan(ds.read(1)[0]).all()
+        assert (ds.read(1)[0] == 0.0).all()
 
 
 def test_a_map_inside_the_coverage_is_asked_for_whole(service, copernicus):
@@ -176,9 +179,11 @@ def test_a_failure_inside_the_coverage_is_still_a_failure(service, copernicus, f
     assert len(service.requests) > 1
 
 
-def test_land_past_the_edge_is_not_filled_as_sea(service, copernicus):
+def test_land_past_the_edge_is_land(service, copernicus):
     copernicus["height"] = 300.0
-    assert _fetch() is None  # the service's own error, then the 30 m fallback
+    z, _ = geotiff_to_array(_fetch())
+    assert np.abs(z[0] - 300.0).max() < 1.0
+    assert (z[-1] < 30.0).all()
 
 
 def test_a_map_wholly_outside_asks_for_nothing(service, copernicus):
@@ -205,7 +210,7 @@ def test_the_wcs_2_countries_are_cut_too(monkeypatch, copernicus):
     assert asked and min(b[0] for b in asked) >= x0
     with rasterio.MemoryFile(data) as mem, mem.open() as ds:
         z = ds.read(1)
-    assert np.isnan(z[:, 0]).all() and (z[:, -1] == 3.0).all()
+    assert (z[:, 0] == 0.0).all() and (z[:, -1] == 3.0).all()
 
 
 def test_every_wcs_country_has_an_extent_around_its_land():
@@ -238,13 +243,3 @@ def test_padding_moves_no_cell():
         z = ds.read(1)
     assert np.allclose(z[21:79, 11:89], rng, atol=1e-3)
     assert np.isnan(z).sum() == 100 * 100 - rng.size
-
-
-def test_land_share_counts_only_the_gap():
-    # Land everywhere inside the coverage, none past it.
-    z = np.zeros((100, 100))
-    z[50:, :] = 40.0
-    dem = _tiff(z, (600000, 6400000, 603000, 6403000), "EPSG:25832")
-    box = (600000, 6400000, 603000, 6403000)
-    assert gap_land_share(dem, box, "EPSG:25832", (600000, 6400000, 603000, 6401500)) == 0.0
-    assert gap_land_share(dem, box, "EPSG:25832", (600000, 6401500, 603000, 6403000)) == 1.0
