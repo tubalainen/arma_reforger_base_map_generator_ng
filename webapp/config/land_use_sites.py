@@ -332,7 +332,8 @@ FOOTBALL_SPORTS: frozenset[str] = frozenset({"soccer"})
 GOAL_POST = SitePrefab(_PLAY + "GoalPost_01.et", "777E723C6902DB47", "GenericEntity", False,
                        (-3.673, -0.012, -1.092), (3.671, 2.472, 0.359))
 
-# Which pitches get goals. PROVISIONAL, for the owner to decide (#736).
+# Which pitches get goals: roughly rectangular ones of this size (owner,
+# 2026-12-23). The three numbers below the size are the #736 session's.
 # Measured on the 5 177 football pitches OSM maps round Uppsala, Göteborg,
 # Oslo, Tampere and in east Jutland (2026-12-21): 2 453 are within the size.
 PITCH_MIN_AREA_M2 = 2_000.0
@@ -361,7 +362,7 @@ GOAL_ROAD_CLEARANCE_M = 1.0
 GOAL_BUILDING_CLEARANCE_M = 1.0
 GOAL_FENCE_CLEARANCE_M = 0.5
 
-# Not placed, because their boxes are not measured: the ball net
+# Not placed until their boxes are measured (owner, 2026-12-23): the ball net
 # (Walls/Net/FootballNetFence_01/FootballNetFence_01_15m.et) and the stand
 # bench (Props/Furniture/BenchStadium_01.et). Everon's layout, for when they
 # are: one net behind each of the 8 goals, 1.9-5.4 m from the goal's origin
