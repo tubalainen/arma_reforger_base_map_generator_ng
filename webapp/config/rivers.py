@@ -271,3 +271,19 @@ RIVER_POINT_DATA_ID = "{0000000031BA958C}"
 
 # The child's SplineOffsetUp: the spline is written at the water surface.
 RIVER_SPLINE_OFFSET_UP = 0.0
+
+# --- #826: a stream drawn along a road gives way to it. Its line is moved so
+# that it lies this far outside the road's built edge: the channel's cells (up
+# to 3 m from the line) and a level cell beside the carriageway.
+STREAM_BESIDE_ROAD_CLEAR_M = 5.0
+# Never further than this from where the map has it, ...
+STREAM_BESIDE_ROAD_MAX_M = 10.0
+# ... with at most this much sideways a metre along, ...
+STREAM_BESIDE_ROAD_EASE = 0.5
+# ... not within this distance of where any water crosses a way or railway
+# (a pipe is often a way of its own): a chain of pipes reaches up to 20 m
+# out, and the water narrows to its mouth from there.
+STREAM_BESIDE_ROAD_CROSSING_M = 30.0
+# ... and not nearer to a building than this (a building in the water is
+# dropped, #622).
+STREAM_BESIDE_ROAD_BUILDING_M = 4.0

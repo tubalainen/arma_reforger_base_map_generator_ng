@@ -2917,6 +2917,9 @@ def build_metadata(
             # did not. Absent when none was needed.
             **({"lake_rims": heightmap_result["lake_rims"]}
                if heightmap_result.get("lake_rims") else {}),
+            # #826: the streams moved off a road beside them. Absent without one.
+            **({"streams_beside_roads": heightmap_result["streams_beside_roads"]}
+               if heightmap_result.get("streams_beside_roads") else {}),
             # #317: how much ground the road bed moved. None without a bed.
             "road_bed": heightmap_result.get("road_bed"),
             # #324: False when the user switched road levelling off, which
@@ -3621,6 +3624,15 @@ async def _run_pipeline(job: MapGenerationJob):
         road_osm_data = await asyncio.to_thread(
             step_classify_roads, osm_data, primary_country, job,
         )
+        # #826: a stream drawn along a road gives way to it, once, before the
+        # carve, the crossings, the water and the masks read its line.
+        from services.streams_beside_roads import streams_beside_roads_step
+
+        osm_data["water"], streams_beside_roads = await asyncio.to_thread(
+            streams_beside_roads_step, osm_data.get("water"), road_osm_data.get("roads"),
+            transformer, job, railways=osm_data.get("railways"), buildings=building_features,
+        )
+        road_osm_data["water"] = osm_data["water"]
 
         from services.heightmap_generator import ElevationTruncatedError
 
@@ -3746,6 +3758,7 @@ async def _run_pipeline(job: MapGenerationJob):
 
         # #569: where the streams, rivers and canals hold water. Planned once,
         # for the surface masks (their wet bed) and the water layer.
+        heightmap_result["streams_beside_roads"] = streams_beside_roads
         river_stretches, river_plan_stats = await asyncio.to_thread(
             step_plan_river_water, heightmap_result, transformer, job,
         )
