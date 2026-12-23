@@ -4643,6 +4643,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                 self._barrier_keep_out_joined(keep_out),
                 shapely.union_all(existing) if existing else None,
                 **self._pack_playground(), level=self._level_enough,
+                poles=self._mapped_power_poles() if pitches else (),
             )
             if pitch_stats["considered"]:
                 stats["football"] = pitch_stats
@@ -4663,6 +4664,24 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
 
         whole = next((PACK_PLAYGROUND[k] for k in self.object_packs if k in PACK_PLAYGROUND), None)
         return {} if whole is None else {"whole_play": whole}
+
+    def _mapped_power_poles(self) -> list:
+        """The power poles and towers the map's data has, as Points (#784)."""
+        if not self.power_lines or not (self.power_features or {}).get("features"):
+            return []
+        from shapely.geometry import Point
+
+        from services.power_lines import _local_ways
+
+        return [Point(p) for _, pts, supports in _local_ways(self.power_features, self.transformer)
+                for p, mapped in zip(pts, supports) if mapped]
+
+    def _goal_zones(self) -> list:
+        """The football goals and the ground in front of each (#784): no
+        added power pole and no fence there."""
+        from services.football_pitches import goal_zone
+
+        return [goal_zone(o) for plan in self._land_use_site_plans() for o in plan.of_kind("goal")]
 
     def _level_enough(self, obj) -> bool:
         """Whether a site's object can stand on the ground as built there."""
@@ -5925,13 +5944,18 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         keep_out = self._barrier_keep_out()
         result = {"runs": [], "stats": {}}
         if has_osm:
+            joined = self._barrier_keep_out_joined(keep_out)
+            goals = self._goal_zones()      # #784: no fence through a goal
+            if goals:
+                import shapely
+
+                joined = shapely.union_all([*goals, *([joined] if joined is not None else [])])
             try:
                 result = plan_barriers(
                     self.barrier_features, self.transformer, heights,
                     (self.terrain_width, self.terrain_depth),
-                    roads=self._barrier_roads(), keep_out=keep_out,
-                    salt=self.map_name, extra=fences,
-                    joined_keep_out=self._barrier_keep_out_joined(keep_out),
+                    roads=self._barrier_roads(), keep_out=keep_out + goals,
+                    salt=self.map_name, extra=fences, joined_keep_out=joined,
                 )
             except Exception:  # noqa: BLE001 - barriers must never cost the map
                 logger.warning("Planning the barriers failed", exc_info=True)
@@ -6253,6 +6277,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         # Standing water, the railway beds and the decks, as the barriers
         # keep off them.
         keep_out += self._barrier_keep_out()
+        # #784: the football pitches with goals.
+        keep_out += [plan.area for plan in self._land_use_site_plans() if plan.of_kind("goal")]
         # #567: the bus sheds and signs, and the other roadside landmarks.
         keep_out += [g.buffer(LAMP_BUILDING_CLEAR_M) for g in self._landmark_roadside]
         return roads, buildings, land_use, keep_out
@@ -6490,6 +6516,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         water_ids = {id(g) for g in self._water_ground}
         keep_out = [g for g in self._clear_ground if id(g) not in water_ids]
         water = [g for g in self._water_ground if id(g) not in self._wetland_ids]
+        from config.land_use_sites import GOAL_POLE_CLEARANCE_M
+
+        keep_out += [zone.buffer(GOAL_POLE_CLEARANCE_M) for zone in self._goal_zones()]
         try:
             result = plan_power(
                 self.power_features, self.transformer, heights,

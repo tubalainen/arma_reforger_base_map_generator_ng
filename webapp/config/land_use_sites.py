@@ -356,11 +356,17 @@ GOAL_INSET_M = 1.2
 # where either goal still does not fit gets none.
 GOAL_SHIFT_STEP_M = 0.5
 GOAL_MAX_SHIFT_M = 4.0
-# The goal's box keeps this far off a road's edge, a building's box and a
-# mapped fence, wall or hedge.
-GOAL_ROAD_CLEARANCE_M = 1.0
+# The goal's zone: its box and the ground in front of it, this far from its
+# origin (the depth of a goal area). It keeps this far off a road's edge (a
+# lamp and a sign stand 1 m off it, as for the playgrounds), a building's box
+# and a mapped fence, wall or hedge.
+GOAL_FRONT_M = 5.5
+GOAL_ROAD_CLEARANCE_M = 3.0
 GOAL_BUILDING_CLEARANCE_M = 1.0
 GOAL_FENCE_CLEARANCE_M = 0.5
+# A power pole's foot, mapped or added, keeps this far off the zone (#784):
+# the widest pole reaches 3.7 m from its middle.
+GOAL_POLE_CLEARANCE_M = 4.0
 
 # Not placed until their boxes are measured (owner, 2026-12-23): the ball net
 # (Walls/Net/FootballNetFence_01/FootballNetFence_01_15m.et) and the stand

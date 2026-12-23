@@ -10,13 +10,16 @@ from __future__ import annotations
 
 import logging
 import math
+from dataclasses import replace
 
 from config.land_use_sites import (
     FOOTBALL_SPORTS,
     GOAL_BUILDING_CLEARANCE_M,
     GOAL_FENCE_CLEARANCE_M,
+    GOAL_FRONT_M,
     GOAL_INSET_M,
     GOAL_MAX_SHIFT_M,
+    GOAL_POLE_CLEARANCE_M,
     GOAL_POST,
     GOAL_ROAD_CLEARANCE_M,
     GOAL_SHIFT_STEP_M,
@@ -27,7 +30,15 @@ from config.land_use_sites import (
     PITCH_MIN_FILL,
     PITCH_TYPES,
 )
-from services.land_use_sites import FOOTBALL, SiteObject, SitePlan, long_side_bearing, road_cut, union
+from services.land_use_sites import (
+    FOOTBALL,
+    SiteObject,
+    SitePlan,
+    footprint,
+    long_side_bearing,
+    road_cut,
+    union,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -107,15 +118,22 @@ def football_pitches(land_use_features, local_polygon, bounds=None) -> tuple[lis
     return sorted((FOOTBALL, *found[i]) for i in kept), stats
 
 
+def goal_zone(goal: SiteObject):
+    """The ground nothing may stand on for ``goal``: its box, and
+    ``GOAL_FRONT_M`` in front of it."""
+    x1, y1, _ = goal.prefab.maxs
+    return footprint(replace(goal.prefab, maxs=(x1, y1, GOAL_FRONT_M)), goal.x, goal.z, goal.yaw)
+
+
 def plan_football_pitch(key: str, area, roads=(), boxes=(), blocked=None, existing=None,
-                        others=(), level=None) -> SitePlan:
+                        others=(), level=None, poles=()) -> SitePlan:
     """The two goals of one pitch, or none: a goal alone is no pitch.
 
     Each stands on the pitch's long axis, ``GOAL_INSET_M`` inside the
     outline, its whole box on the pitch. Where a road, a building, a mapped
-    fence or hedge (``existing``), ``blocked`` ground, another pitch
-    (``others``) or uneven ground (``level(object)`` is false) is in the way,
-    it moves in by steps, at most ``GOAL_MAX_SHIFT_M``."""
+    fence or hedge (``existing``) or power pole (``poles``, Points),
+    ``blocked`` ground, another pitch (``others``) or uneven ground
+    (``level(object)`` is false) is in its zone (``goal_zone``), it moves in by steps, at most ``GOAL_MAX_SHIFT_M``."""
     from shapely.geometry import LineString
     from shapely.prepared import prep
 
@@ -123,6 +141,7 @@ def plan_football_pitch(key: str, area, roads=(), boxes=(), blocked=None, existi
     plan.stats = {"goals": 0}
     cut = union([b.buffer(GOAL_BUILDING_CLEARANCE_M, join_style="mitre") for b in boxes]
                 + [road_cut(roads, GOAL_ROAD_CLEARANCE_M), blocked, *others]
+                + [p.buffer(GOAL_POLE_CLEARANCE_M) for p in poles]
                 + [existing.buffer(GOAL_FENCE_CLEARANCE_M) if existing is not None else None])
     inside = prep(area.difference(cut) if cut is not None else area)
     bearing = long_side_bearing(area)
@@ -140,7 +159,7 @@ def plan_football_pitch(key: str, area, roads=(), boxes=(), blocked=None, existi
         for step in range(int(round(GOAL_MAX_SHIFT_M / GOAL_SHIFT_STEP_M)) + 1):
             d = sign * (end - GOAL_INSET_M - step * GOAL_SHIFT_STEP_M)
             obj = SiteObject(GOAL_POST, middle.x + d * s, middle.y + d * c, yaw % 360.0, key, "goal")
-            if inside.contains(obj.footprint()) and (level is None or level(obj)):
+            if inside.contains(goal_zone(obj)) and (level is None or level(obj)):
                 goals.append(obj)
                 break
     if len(goals) == 2:

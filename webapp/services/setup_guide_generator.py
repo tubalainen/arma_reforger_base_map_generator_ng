@@ -1958,8 +1958,8 @@ OpenStreetMap maps power lines near this area, but none lies on the terrain.
                 "line would; look at them from street level.")
         if poles.get("blocked_kept"):
             gap_lines.append(
-                f"* {poles['blocked_kept']} pole(s) could not be moved off a road, railway or "
-                "building and stand on it: move them by hand.")
+                f"* {poles['blocked_kept']} pole(s) could not be moved off a road, railway, "
+                "building or sports ground and stand on it: move them by hand.")
         gaps_text = ("\n" + "\n".join(gap_lines) + "\n") if gap_lines else ""
         # Step 2 (#369): stations, junctions and step-downs.
         subs = power.get("substations") or {}
