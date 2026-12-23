@@ -26,6 +26,9 @@ A pack house the pads cannot level gets the base game's (``building_pads
 .base_fallback``), another size again. Where that one would stand on a road, the
 house carries a smaller one, or None to stay as it is, as ``road_fallback``.
 
+A villa's garage ramp and front steps stand out from its box where the ground
+falls away: ``services.ramps_off_roads`` keeps those off the roads too (#847).
+
 A house that reaches no road is not touched.
 """
 
@@ -210,6 +213,7 @@ class _Town:
                 transformer.wgs84_to_local_arrays(lonlat[:, 0], lonlat[:, 1]))
         corners = _corners([b.get("enfusion_prefab") for b in buildings],
                            [b.get("rotation_deg") for b in buildings], self.centres)
+        self.mapped = self.centres.copy()
         self.known = np.isfinite(corners).all(axis=(1, 2))
         self.boxes = np.full(len(buildings), None, dtype=object)
         self.boxes[self.known] = shapely.polygons(corners[self.known])
@@ -506,13 +510,20 @@ def _settle(town: _Town, body: list[int], car_only: bool) -> Optional[dict]:
         for i, box in members.items():
             town.stand(i, box, move)
         return {"how": "moved", "shift_m": math.hypot(*move)}
-    if len(body) > 1 or not _may_swap(town.buildings[body[0]]):
-        return None
-    i, = body
+    return None if len(body) > 1 else _swap(town, body[0], car_only)
+
+
+def _swap(town: _Town, i: int, car_only: bool, without=()) -> Optional[dict]:
+    """Give house ``i`` the largest smaller prefab that stands clear of the
+    roads, none of ``without``: what was done, or None."""
     building = town.buildings[i]
+    if not _may_swap(building):
+        return None
     own = building.get("prefab_category")
     for category, prefab, yaw in _smaller(
             building, town.packs, _road_bearing(town, i), town.boxes[i].area - 1e-6):
+        if prefab in without:
+            continue
         box = town.box_of(prefab, yaw, town.centres[i])
         move = town.shift({i: box}, car_only)
         if move is None:
@@ -575,17 +586,20 @@ def clear_roads_of_houses(
     buildings: Optional[list[dict]], roads: Optional[dict], transformer,
     water: Optional[dict] = None, railways: Optional[dict] = None,
     landmarks: Optional[dict] = None, packs=(), track: bool = False,
-    evicted: Optional[list] = None,
+    evicted: Optional[list] = None, ground=None,
 ) -> Optional[dict]:
     """Move, swap or drop the houses of ``buildings`` (in place) that would
     stand on a road of the classified network ``roads`` (WGS84). Returns the
     counts, or None when no house does.
 
     ``evicted``: the overlap pass's ``(building, evicted_by)`` pairs, which
-    lose the ones that would come back onto a road."""
+    lose the ones that would come back onto a road. ``ground``: (x, z) arrays
+    -> heights (``ramps_off_roads.DemGround``); without it no ramp is looked
+    at."""
     from services.building_overlap import _precedence
     from services.landmarks import hold_claimed_buildings
     from services.railways import bed_tops
+    from services.ramps_off_roads import clear_roads_of_ramps, clear_roads_of_stand_ins
 
     if not buildings or not getattr(transformer, "terrain_size_m", None):
         return None
@@ -660,8 +674,10 @@ def clear_roads_of_houses(
             "how": "kept_on_path", "osm_id": buildings[i].get("osm_id"),
             "prefab": buildings[i]["enfusion_prefab"],
             "at": [round(float(v), 1) for v in town.centres[i]]})
+    ramps, ramp_changes = clear_roads_of_ramps(town, ground)
     fallbacks = _safe_fallbacks(town)
-    if not hits and not fallbacks:
+    stand_ins, stand_in_changes = clear_roads_of_stand_ins(town, ground)
+    if not (hits or fallbacks or ramps["ramps_on_roads"] or stand_ins["stand_ins_on_roads"]):
         return None
 
     how = Counter(c["how"] for c in changes)
@@ -674,9 +690,11 @@ def clear_roads_of_houses(
         "median_shift_m": round(shifts[len(shifts) // 2], 2) if shifts else 0.0,
         "max_shift_m": round(shifts[-1], 2) if shifts else 0.0,
         "smaller_fallbacks": fallbacks,
+        **ramps,
+        **stand_ins,
         "changes": [{**c, **({"shift_m": round(c["shift_m"], 2)} if "shift_m" in c else {}),
                      **{k: c[k].rsplit("/", 1)[-1] for k in ("prefab", "from", "to") if k in c}}
-                    for c in changes],
+                    for c in changes + ramp_changes + stand_in_changes],
     }
     if town.gone:
         buildings[:] = [b for i, b in enumerate(buildings) if i not in town.gone]
@@ -686,6 +704,7 @@ def clear_roads_of_houses(
 def clear_roads_of_houses_step(building_features: Optional[dict], roads, transformer, job=None, **around):
     """``clear_roads_of_houses`` for the pipeline: a failure leaves the
     houses as they were."""
+    import contextlib
     import copy
 
     buildings = (building_features or {}).get("buildings")
@@ -694,7 +713,8 @@ def clear_roads_of_houses_step(building_features: Optional[dict], roads, transfo
     evicted = building_features.get("overlap_evicted")
     before = list(buildings), [dict(b) for b in buildings], copy.copy(evicted)
     try:
-        stats = clear_roads_of_houses(buildings, roads, transformer, evicted=evicted, **around)
+        with around.get("ground") or contextlib.nullcontext():
+            stats = clear_roads_of_houses(buildings, roads, transformer, evicted=evicted, **around)
     except Exception:  # noqa: BLE001 - a step may not fail the job
         logger.warning("Houses could not be kept off the roads", exc_info=True)
         for building, was in zip(before[0], before[1]):
@@ -719,4 +739,13 @@ def clear_roads_of_houses_step(building_features: Optional[dict], roads, transfo
             f"Buildings: {stats['on_roads']} would have stood on a road or path; {stats['moved']} moved "
             f"(at most {stats['max_shift_m']:.1f} m), {stats['swapped']} given a smaller model, "
             f"{stats['dropped']} left out, {stats['kept_on_paths']} still reach a footpath")
+    if job and stats["ramps_on_roads"]:
+        job.add_log(
+            f"Buildings: the garage ramp or steps of {stats['ramps_on_roads']} villa(s) would have stood "
+            f"over a road; {stats['ramps_turned']} turned, {stats['ramps_moved']} moved, "
+            f"{stats['ramps_swapped']} given another model, {stats['ramps_kept']} kept as they are")
+    if job and stats["stand_ins_moved"]:
+        job.add_log(
+            f"Buildings: {stats['stand_ins_moved']} more moved on steep plots, where the base game house "
+            f"that takes their place would have had its steps on a road")
     return stats

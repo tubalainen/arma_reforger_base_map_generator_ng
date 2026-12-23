@@ -244,11 +244,15 @@ def _shifts() -> list[tuple[float, float]]:
                   key=lambda s: (math.hypot(*s), abs(s[1]), s[1]))
 
 
-def _moved_stops(group: list, roads: list, others: list):
+def _moved_stops(group: list, roads: list, others: list, road_tree=None):
     """The stop ``group`` (its shelter first) at every place it may be moved
     to, on its own side of the road (#801). The sign stays at the road's
     edge and only follows along it. Clear of every road, path and of
-    ``others``, and never across a carriageway."""
+    ``others``, and never across a carriageway.
+
+    ``road_tree``: an STRtree over the lines of ``roads``, to ask only the
+    roads near the stop (every road of a city, for each stop, took over a
+    minute)."""
     import shapely
 
     from config.landmarks import BUS_STOP_STANDS_ON, LANDMARK_CLEARANCE_M
@@ -259,6 +263,13 @@ def _moved_stops(group: list, roads: list, others: list):
     face = math.sin(yaw), math.cos(yaw)
     start = footprint(group[0])
     zone = start.buffer(SHELTER_SHIFT_MAX_M + 10.0)
+    if road_tree is not None:
+        # Every road the test below can hit has its box in this one; in the
+        # roads' own order.
+        reach = max((r.half for r in roads), default=0.0) + 1.0
+        west, south, east, north = zone.bounds
+        roads = [roads[i] for i in sorted(road_tree.query(
+            shapely.box(west - reach, south - reach, east + reach, north + reach)).tolist())]
     near = [(r, r.line.buffer(r.half)) for r in roads if r.line.intersects(zone.buffer(r.half))]
     every = [g for _, g in near] + [g for g in others if g.intersects(zone)]
     carriageways = [g for r, g in near if r.highway not in BUS_STOP_STANDS_ON]
@@ -337,6 +348,7 @@ def prepare_ground(
     wide = [replace(r, half=r.half + PREPARED_ROAD_MARGIN_M) for r in roads]
     spots = place_by_roads(use_pack(spots, town, country), wide,
                            [("building", b) for b in boxes], None, {})
+    wide_tree = shapely.STRtree([r.line for r in wide])
     groups: dict[tuple, list] = {}
     for spot in spots:
         groups.setdefault(spot_key(spot), []).append(spot)
@@ -391,7 +403,7 @@ def prepare_ground(
             is_level = settle(group, True)
             if not is_level:
                 others = boxes + rails + [footprint(s) for k, g in groups.items() if k != key for s in g]
-                moved = next((g for g in _moved_stops(group, wide, others) if settle(g, True)), None)
+                moved = next((g for g in _moved_stops(group, wide, others, wide_tree) if settle(g, True)), None)
                 if moved is not None:
                     group, is_level = moved, True
                     groups[key] = group
