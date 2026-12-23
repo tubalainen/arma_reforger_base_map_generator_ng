@@ -316,13 +316,26 @@ def move_streams_off_roads(
     drive_tree, drive_need, drive_arr = _tree(driven, driven_need)
     other_tree, other_need, other_arr = _tree(others, others_need)
 
+    # Every crossing, whatever water it is: a stream under a road is often a
+    # way of its own (``tunnel=culvert``) between two open ones, and the pipes
+    # reach past its ends. A stream is read whole, its ways joined.
+    local = [parts[k] for k in streams]
+    chains = [
+        (chain, [local[k][2][::-1] if back else local[k][2] for k, back in chain])
+        for chain in _chains(local)
+    ]
+    whole = [np.vstack([p[0]] + [q[1:] for q in p[1:]]) for _, p in chains]
+    is_stream = set(streams)
+    at_roads = []
+    for pts in whole + [p for k, (_, _, p) in enumerate(parts) if k not in is_stream]:
+        line = shapely.LineString(pts)
+        at_roads += [line.interpolate(at) for at in _crossed_at(line, line_tree, lines)]
+    crossings = shapely.STRtree(at_roads) if at_roads else None
+
     new: dict[tuple[int, int], np.ndarray] = {}
     moved_nodes: dict[tuple[int, int], np.ndarray] = {}
     stats = {"streams_moved": 0, "moved_m": 0, "max_move_m": 0.0, "no_room_m": 0}
-    local = [parts[k] for k in streams]
-    for chain in _chains(local):
-        pieces = [local[k][2][::-1] if back else local[k][2] for k, back in chain]
-        joined = np.vstack([pieces[0]] + [p[1:] for p in pieces[1:]])
+    for (chain, pieces), joined in zip(chains, whole):
         seg = np.hypot(*np.diff(joined, axis=0).T)
         along = np.concatenate(([0.0], np.cumsum(seg)))
         if along[-1] < 4 * _STEP_M:
@@ -342,8 +355,9 @@ def move_streams_off_roads(
                 parts[w][:2] not in own for w in flow_tree.query(point, predicate="dwithin", distance=5.0))
             if meets:
                 pinned[np.abs(s - near_end) <= _STEP_M] = True
-        for at in _crossed_at(line, line_tree, lines):
-            pinned |= np.abs(s - at) <= STREAM_BESIDE_ROAD_CROSSING_M
+        if crossings is not None:
+            pinned[np.unique(crossings.query(
+                shapely.points(pts), predicate="dwithin", distance=STREAM_BESIDE_ROAD_CROSSING_M)[0])] = True
         # Off the terrain, or in a lake or a river area: nothing to move.
         pinned |= (pts < 0).any(axis=1) | (pts[:, 0] > size[0]) | (pts[:, 1] > size[1])
         if still_tree is not None:

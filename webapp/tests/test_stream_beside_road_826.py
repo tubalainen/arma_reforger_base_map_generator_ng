@@ -207,6 +207,19 @@ class TestTheLine:
         line = shapely.LineString(_local(transformer, out["features"][0]))
         assert line.distance(shapely.Point(250.0, ROAD_Z - APART)) < 0.05
 
+    def test_nor_beside_a_stretch_under_the_road(self, transformer):
+        # The stream goes under a side road as a way of its own, and comes out
+        # beside the road: the pipes reach past that way's ends (Lillehammer).
+        piped = _line(transformer, [(250.0, 236.0), (250.0, ROAD_Z - APART)],
+                      water_type="stream", tunnel="culvert")
+        side = _road(transformer, [(240.0, 242.0), (260.0, 242.0)], "service", 3.0)
+        water = _fc(_line(transformer, [(250.0, ROAD_Z - APART)] + STREAM[3:], water_type="stream"), piped)
+        out, _ = move_streams_off_roads(water, _fc(_road(transformer, ROAD), side), transformer)
+        line = shapely.LineString(_local(transformer, out["features"][0]))
+        for x in range(250, 278, 3):
+            assert line.distance(shapely.Point(x, ROAD_Z - APART)) < 0.05
+        assert line.distance(shapely.Point(298.0, ROAD_Z - APART)) > 2.0
+
     def test_a_split_stream_stays_joined_and_its_tributary_follows(self, transformer):
         first = _line(transformer, STREAM[:3] + [(250.0, ROAD_Z - APART)], water_type="stream")
         second = _line(transformer, [(250.0, ROAD_Z - APART)] + STREAM[3:], water_type="stream")
