@@ -87,6 +87,9 @@ def _validate(instance, schema, root=None, path="$") -> list[str]:
             errors.append(f"{path}: expected type {allowed}, got {type(instance).__name__}")
             return errors
 
+    if "enum" in schema and instance not in schema["enum"]:
+        errors.append(f"{path}: {instance!r} is none of {schema['enum']}")
+
     if isinstance(instance, dict):
         for key in schema.get("required", []):
             if key not in instance:
@@ -96,6 +99,11 @@ def _validate(instance, schema, root=None, path="$") -> list[str]:
             for key in instance:
                 if key not in props:
                     errors.append(f"{path}: unexpected key {key!r}")
+        elif isinstance(schema.get("additionalProperties"), dict):
+            for key in instance:
+                if key not in props:
+                    errors.extend(_validate(
+                        instance[key], schema["additionalProperties"], root, f"{path}.{key}"))
         for key, sub in props.items():
             if key in instance:
                 errors.extend(_validate(instance[key], sub, root, f"{path}.{key}"))
@@ -117,6 +125,8 @@ def _validate(instance, schema, root=None, path="$") -> list[str]:
     if isinstance(instance, (int, float)) and not isinstance(instance, bool):
         if "minimum" in schema and instance < schema["minimum"]:
             errors.append(f"{path}: {instance} < minimum {schema['minimum']}")
+        if "maximum" in schema and instance > schema["maximum"]:
+            errors.append(f"{path}: {instance} > maximum {schema['maximum']}")
         if "exclusiveMinimum" in schema and instance <= schema["exclusiveMinimum"]:
             errors.append(f"{path}: {instance} <= exclusiveMinimum")
 
@@ -405,6 +415,9 @@ class TestSchema:
             (lambda m: m["roads"]["splines"][0].update(road_width_m=0), "road_width_m must be > 0"),
             (lambda m: m["in_game_map"].pop("export_world"), "in_game_map needs its world"),
             (lambda m: m["lakes"].update(with_generator=-1), "lake count must be >= 0"),
+            (lambda m: m["stones"].update(by_class={"forest": "3"}), "a count in a free-key object must be a number"),
+            (lambda m: m["stones"].update(factor_by_class={"forest": 1.5}), "a share is at most 1"),
+            (lambda m: m["stones"].update(blockig_mark={"status": "?", "used": False}), "status outside its enum"),
         ],
     )
     def test_validator_rejects_broken_manifests(self, generated, mutate, why):
