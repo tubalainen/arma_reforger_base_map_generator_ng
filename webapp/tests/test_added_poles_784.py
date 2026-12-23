@@ -155,7 +155,7 @@ class TestTheOtherLayersKeepOff:
         laid = [LineString([(p[0], p[2]) for p in run.points]) for run in generator.barrier_result["runs"]]
         assert laid, "the fence must be laid beside the goals"
         inside = max(line.intersection(z).length for line in laid for z in zones)
-        assert inside < 0.3, f"{inside:.2f} m of fence inside a goal's zone"
+        assert inside < 0.01, f"{inside:.2f} m of fence inside a goal's zone"
 
     def test_a_pole_keeps_its_arms_off_a_goal(self, generator, monkeypatch):
         import services.power_lines as pl
