@@ -575,14 +575,21 @@ class _Taken:
         pairs += [("road", r.line.buffer(r.half)) for r in roads]
         pairs = [(label, g) for label, g in pairs if g is not None and not g.is_empty]
         self.labels = [label for label, _ in pairs]
-        self.geoms = [g for _, g in pairs]
-        self.tree = STRtree(self.geoms) if self.geoms else None
+        geoms = [g for _, g in pairs]
+        self.tree = STRtree(geoms) if geoms else None
+        # What was placed since, in a tree of its own: the first one holds
+        # every road and building of the map and is built once.
+        self.placed: list = []
+        self.placed_tree = None
 
     def what(self, shape) -> Optional[str]:
-        if self.tree is None:
-            return None
-        hit = self.tree.query(shape, predicate="intersects")
-        return self.labels[int(min(hit))] if len(hit) else None
+        if self.tree is not None:
+            hit = self.tree.query(shape, predicate="intersects")
+            if len(hit):
+                return self.labels[int(min(hit))]
+        if self.placed_tree is not None and len(self.placed_tree.query(shape, predicate="intersects")):
+            return "placed"
+        return None
 
     def hits(self, shape) -> bool:
         return self.what(shape) is not None
@@ -590,9 +597,8 @@ class _Taken:
     def add(self, shape) -> None:
         from shapely.strtree import STRtree
 
-        self.labels.append("placed")
-        self.geoms.append(shape)
-        self.tree = STRtree(self.geoms)
+        self.placed.append(shape)
+        self.placed_tree = STRtree(self.placed)
 
 
 # What a left-out object reached, as the left-out count names it.
