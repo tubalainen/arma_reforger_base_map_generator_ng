@@ -215,6 +215,18 @@ def test_low_marsh_past_the_border_is_land_and_the_sea_is_not():
     assert found[200:, :300].all() and not found[200:, 300:].any() and not found[:200].any()
 
 
+def test_low_marsh_is_not_moved_by_a_dyke_at_the_seam():
+    """Tønder: marsh within half a metre of the sea, a 6 m dyke on the border."""
+    z = np.full((100, 100), 6.0, dtype=np.float32)
+    cop = np.full((100, 100), 2.0, dtype=np.float32)
+    cop[50:] = np.linspace(-0.5, 0.5, 100, dtype=np.float32)
+    missing = np.zeros((100, 100), dtype=bool)
+    missing[50:] = True
+    eb.blend_in(z, missing, cop, 10.0)
+    assert np.abs(z[50:] - cop[50:]).max() <= 1.0 + 1e-5
+    assert (z[:50] == 6.0).all()
+
+
 def test_the_bundled_border_finds_the_neighbour():
     to = Transformer.from_crs("EPSG:4326", CRS, always_xy=True)
     x, y = to.transform(9.41, 54.80)    # Flensburg

@@ -157,6 +157,10 @@ def blend_in(z: np.ndarray, missing: np.ndarray, copernicus: np.ndarray, cell_m:
     t = np.minimum(distance / (BORDER_BLEND_M / 4), 1.0)
     shift = shift * (1 - t) + average * t
     fade = np.clip(1.0 - distance / BORDER_BLEND_M, 0.0, 1.0)
+    # Low ground and tidal water are not to be moved by the tree tops or the
+    # dyke at the seam: no more than their own height, or a metre.
+    limit = np.maximum(np.abs(copernicus), COPERNICUS_LAND_M)
+    shift = np.clip(shift, -limit, limit)
     # Copernicus writes the open sea as exactly 0 m; that stays the sea.
     shift[copernicus == 0.0] = 0.0
     z[missing] = (copernicus + shift * fade * fade * (3 - 2 * fade))[missing]
