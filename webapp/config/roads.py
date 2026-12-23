@@ -1034,6 +1034,24 @@ ROAD_BED_JUNCTION_BLEND_M = 15.0
 # margin (#711, road_bed._pieces); only the ground beyond keeps off.
 ROAD_BED_WATER_FEATHER_M = 6.0
 
+# --- Ways side by side on a quay (services/quay_roads.py, #794) --------------
+#
+# The lower of two ways gets the higher one's height where their edges are
+# closer than this: one terrain cell, which cannot hold a wall between them.
+ROAD_QUAY_GAP_M = 2.0
+# Only where the lower one's edge is this near the water, and the two run
+# along each other at least this far. Measured on Gamla stan (quays) against
+# two Lillehammer boxes (river paths that must stay where they are).
+ROAD_QUAY_WATER_M = 4.0
+ROAD_QUAY_RUN_M = 10.0
+# More than this apart they are two terraces, and each keeps its height.
+ROAD_QUAY_MAX_LIFT_M = 3.0
+# The lift is let down along the way at this grade.
+ROAD_QUAY_EASE_GRADE = 0.10
+# The lifted way's bed fills the ground this far past its carriageway, over
+# the edge of broad water too: half a cell, so its edge has ground under it.
+ROAD_QUAY_FILL_M = 1.0
+
 # --- Fords: a path through a small stream (services/path_fords.py, #668) ----
 #
 # A path, footway, bridleway or steps crossing a ditch, a drain or a stream
