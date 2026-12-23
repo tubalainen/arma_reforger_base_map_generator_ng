@@ -185,9 +185,11 @@ def test_track_relaid_for_a_turnout_is_still_in_its_tunnel(transformer):
     assert relaid
 
 
-def test_the_rails_follow_a_road_its_own_bridge_moved(transformer):
+@pytest.mark.parametrize("deck_over_the_rails", [False, True])
+def test_the_rails_follow_a_road_its_own_bridge_moved(transformer, deck_over_the_rails):
     """Sunne: a road bridge 20 m from the crossing moves the road after the
-    rails were brought to it, and the road lay 0.5 m in the rail bed."""
+    rails were brought to it, and the road lay 0.5 m in the rail bed. Rails
+    that also pass under a road deck close by stay as that deck cleared them."""
     from config.roads import ROAD_SURFACE_PROP, ROAD_WIDTH_PROP
     from services.railways import bed_features
     from services.road_bed import build_road_bed
@@ -197,17 +199,20 @@ def test_the_rails_follow_a_road_its_own_bridge_moved(transformer):
 
     ground = np.full((1025, 1025), 40.0, dtype=np.float32)
 
-    def road(z0, z1, **tags):
+    def road(z0, z1, x=1000.0, **tags):
         props = {"highway": "secondary", ROAD_WIDTH_PROP: 7.0, ROAD_SURFACE_PROP: "asphalt",
                  "bridge": "no", "tunnel": "no", **tags}
         zs = [*np.arange(z0, z1, 10.0), z1]
-        return _feature(transformer, [(1000.0, float(v)) for v in zs], props)
+        return _feature(transformer, [(x, float(v)) for v in zs], props)
 
     # The deck is lifted clear of the street under it, and its ramp reaches the crossing.
     under = _feature(transformer, [(float(x), 960.0) for x in range(805, 1200, 10)],
                      {"highway": "residential", ROAD_WIDTH_PROP: 5.0, ROAD_SURFACE_PROP: "asphalt",
                       "bridge": "no", "tunnel": "no"})
     roads = _fc(road(600.0, 940.0), road(940.0, 980.0, bridge="yes"), road(980.0, 1400.0), under)
+    if deck_over_the_rails:
+        roads["features"] += [road(700.0, 985.0, x=1090.0), road(985.0, 1015.0, x=1090.0, bridge="yes"),
+                              road(1015.0, 1300.0, x=1090.0)]
     rail = bed_features(_fc(_straight(transformer)), track=True)
     plans, _ = plan_bridges(roads, transformer)
     assert plans
@@ -220,6 +225,9 @@ def test_the_rails_follow_a_road_its_own_bridge_moved(transformer):
 
     road_y = at(1000.0, Z)
     assert road_y - 40.0 > 2.0                      # presence: the bridge moved the road
+    if deck_over_the_rails:
+        assert max(abs(at(x, Z) - 40.0) for x in (1070.0, 1090.0, 1110.0)) < 0.1
+        return
     assert abs(at(1012.0, Z) - road_y) < 0.5 and abs(at(988.0, Z) - road_y) < 0.5
 
 
