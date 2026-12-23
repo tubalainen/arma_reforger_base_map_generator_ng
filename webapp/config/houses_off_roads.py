@@ -4,6 +4,10 @@ numbers are chosen on Mariefred, Gamla stan, Reimegrend and Knivsta."""
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
+from config.scandi_objects import VILLA_BRICK, VILLA_BROWN, VILLA_YELLOW
+
 # A house's box may reach this far onto a road's surface.
 EDGE_TOLERANCE_M = 0.5
 # No house is moved further than this. Further than that it is no longer the
@@ -49,3 +53,40 @@ NEIGHBOUR_KINDS: dict[str, tuple[str, ...]] = {
 NEVER_SWAPPED: frozenset[str] = frozenset({
     "Building_Hangar", "Building_ControlTower", "Building_Kiosk",
 })
+
+# ---------------------------------------------------------------------------
+# Garage ramps and front steps (#847, ``services.ramps_off_roads``)
+# ---------------------------------------------------------------------------
+
+
+class EntryPart(NamedTuple):
+    """A ramp or a flight of steps that stands out from a prefab's box and
+    shows only where the ground falls away from the floor."""
+
+    x: float                                # its middle along the wall
+    half_width: float
+    z: float                                # where it starts
+    out: int                                # 1: towards +Z, -1: towards -Z
+    y: float                                # its top there, above the origin
+    top: tuple[tuple[float, float], ...]    # (metres out, height above ``y``)
+
+
+# Read 2026-12-23 from the game's models (1.9): ConcreteSlope_01_entry and
+# ConcreteStairs_01_entry_2m. With the sockets below they end at z -12.486 and
+# 12.147, which is what the addon's object list measures for the whole villa.
+_RAMP = ((0.0, 0.0), (0.24, -0.14), (0.57, -0.23), (7.33, -2.66))
+_STEPS = ((0.0, 0.0), (0.3, 0.0), (5.4, -3.22))
+# The villa is the game's House_Village_E_1I04: a garage ramp and front steps
+# on BOTH long sides. Sockets socket_entry_01..04 of its three models agree
+# within 0.01 m. In the prefab's own frame, metres from its origin.
+_VILLA_PARTS = (
+    EntryPart(6.47, 2.3, 4.81, 1, 0.0, _RAMP),
+    EntryPart(6.47, 2.3, -5.15, -1, 0.0, _RAMP),
+    EntryPart(-4.03, 0.85, 4.83, 1, 0.18, _STEPS),
+    EntryPart(-3.97, 0.85, -5.12, -1, 0.18, _STEPS),
+)
+ENTRY_PARTS: dict[str, tuple[EntryPart, ...]] = dict.fromkeys(
+    (VILLA_BRICK, VILLA_BROWN, VILLA_YELLOW), _VILLA_PARTS)
+# A part shows where its top is this far above the ground. On a level plot no
+# part does.
+PART_SHOWS_M = 0.25
