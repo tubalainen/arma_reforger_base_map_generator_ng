@@ -316,8 +316,12 @@ def test_a_clean_polish_map_costs_nothing(inland, monkeypatch):
     assert after == _fetch("PL")
 
 
-def test_the_polish_sea_stays_beside_a_closed_slit(inland):
-    """Here the sea lies under a 50 m cliff, so only Copernicus knows it."""
+def test_the_polish_sea_stays_beside_a_closed_slit(inland, monkeypatch):
+    """Here the sea lies under a 50 m cliff, so only Copernicus knows it, and
+    its 30 m cells put the cliff 60 m out on the water."""
+    cop = _copernicus
+    monkeypatch.setitem(globals(), "_copernicus", lambda x, y: cop(np.where(
+        (x > X0 + 3200.0) & (x < X0 + 3260.0), X0 + 3199.0, x), y))
     z = _read(_fetch("PL"))
     x, y = _xy(BOX, W, H)
     assert (z[x > X0 + 3220.0] == 0.0).all()
