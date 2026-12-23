@@ -310,22 +310,14 @@ def test_every_neighbouring_kind_has_a_model():
 
 
 def test_a_moved_houses_stand_in_keeps_off_its_neighbour_too(tr):
-    """The villa fits between the street and the house behind, its larger
-    base game stand-in does not."""
-    found = 0
-    for kind, w, dep in (("house", 16, 10), ("residential", 18, 11), ("apartments", 24, 13)):
-        for gap in np.arange(16.0, 32.0, 0.5):
-            houses = _houses((kind, 300, STREET_Y + dep / 2 + 2.6, w, dep),
-                             ("house", 300, STREET_Y + gap, 14, 9), pack=PACK)
-            if placed_box(houses[0], tr).intersection(placed_box(houses[1], tr)).area > 0:
-                continue
-            stats = clear_roads_of_houses(houses, _roads(_street()), tr)
-            if not stats or not stats["moved"]:
-                continue
-            found += 1
-            a, b = (placed_box(h, tr) for h in houses)
-            assert a.intersection(b).area <= 0.021 * min(a.area, b.area)
-    assert found
+    """A wooden house, 13.5 x 7.1 m, moved away from a street at its gable;
+    its stand-in is 9.9 x 12.5 m and would then reach a shed beside it."""
+    gable_street = _roads(_way([(293, 200), (293, 400)]))
+    houses = _houses(("house", 300, 300, 8.8, 7.6), ("shed", 309.5, 304, 4, 3.2), pack=PACK)
+    assert placed_box(houses[0], tr).intersection(placed_box(houses[1], tr)).area == 0
+    assert clear_roads_of_houses(houses, gable_street, tr)["moved"] == 1
+    a, b = (placed_box(h, tr) for h in houses)
+    assert a.intersection(b).area <= 0.021 * min(a.area, b.area)
 
 
 def test_the_pipeline_runs_it_on_the_final_roads_and_before_the_ground():
