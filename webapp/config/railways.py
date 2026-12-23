@@ -80,3 +80,5 @@ RAIL_BED_WIDTH_PROP = "rail_bed_width_m"
 # Property stamped on a piece of bed that ends at a bridge (#733): the point
 # on the bridge's other side, ``{"start": [lon, lat], "end": [lon, lat]}``.
 RAIL_BRIDGE_PROP = "rail_bridge_to"
+# The ends of a piece of bed ("start", "end") that meet a tunnel (#804).
+RAIL_TUNNEL_PROP = "rail_tunnel_at"
