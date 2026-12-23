@@ -70,6 +70,17 @@ def fetch_box(
     )
 
 
+def grid_box(terrain: BBox, cell_m: float) -> tuple[BBox, int, int]:
+    """``terrain`` with its margin at ``cell_m`` per pixel, and that raster's
+    size (#836). Half a cell more than the margin, so a pixel's centre lies on
+    every vertex of the terrain and the warp has nothing to interpolate."""
+    pad = ELEVATION_FETCH_PAD_M + cell_m / 2
+    x_min, y_min = terrain[0] - pad, terrain[1] - pad
+    width = math.ceil(round((terrain[2] + pad - x_min) / cell_m, 6))
+    height = math.ceil(round((terrain[3] + pad - y_min) / cell_m, 6))
+    return (x_min, y_min, x_min + width * cell_m, y_min + height * cell_m), width, height
+
+
 def bbox_dict_to_tuple(bbox: dict) -> tuple[float, float, float, float]:
     """Convert bbox dict {west, south, east, north} to tuple (west, south, east, north)."""
     return (bbox["west"], bbox["south"], bbox["east"], bbox["north"])

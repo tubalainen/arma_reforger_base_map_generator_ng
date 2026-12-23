@@ -112,7 +112,7 @@ def test_a_box_that_only_just_holds_the_terrain_is_not_enough(asked):
     terrain = t.terrain_bounds_projected
     assert -20 < _short(_two_corners(env, crs), terrain) < -ELEVATION_MIN_PAD_M
     box, _, _ = _fetch(asked, country, env, (terrain, crs))
-    assert _short(box, terrain) == pytest.approx(-ELEVATION_FETCH_PAD_M)
+    assert _short(box, terrain) == pytest.approx(-ELEVATION_FETCH_PAD_M, abs=1.01)
 
 
 @pytest.mark.parametrize("place", PLACES)
@@ -127,10 +127,10 @@ def test_a_32_km_map_is_no_heavier_to_fetch(asked, place):
     country, crs, t, env = _map(place, 32)
     terrain = t.terrain_bounds_projected
     box, width, height = _fetch(asked, country, env, (terrain, crs))
-    assert box == pytest.approx((terrain[0] - 100, terrain[1] - 100,
-                                 terrain[2] + 100, terrain[3] + 100))
-    limit = ELEVATION_CONFIGS[country].max_request_size
-    assert width <= limit and height <= limit
+    # 100 m of margin, and half a 2 m cell (#836).
+    assert box == pytest.approx((terrain[0] - 101, terrain[1] - 101,
+                                 terrain[2] + 101, terrain[3] + 101))
+    assert max(width, height) <= (max(terrain[2] - terrain[0], terrain[3] - terrain[1]) + 202) / 2 + 1
 
 
 @pytest.mark.parametrize("place", [("SE", 15.2, 59.27), ("DK", 10.2, 56.1), ("NO", 10.75, 59.9)],
