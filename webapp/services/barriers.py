@@ -372,7 +372,7 @@ def _lay_parts(parts, kind: str, family: WallFamily, osm_id, heights, road_lines
 
 
 def plan_barriers(features, transformer, heights, bounds, roads=(), keep_out=(),
-                  salt: str = "", extra=(), joined_keep_out=None) -> dict:
+                  salt: str = "", extra=(), joined_keep_out=None, gates=()) -> dict:
     """Plan every barrier run.
 
     ``extra``: more lines to lay, already in terrain metres, as
@@ -385,7 +385,8 @@ def plan_barriers(features, transformer, heights, bounds, roads=(), keep_out=(),
     decks), already grown by their margins. ``joined_keep_out``:
     ``shapely.union_all(list(keep_out))`` where the caller has it already
     (the whole map's keep-out is 8 s to join on a 16 km map, and the
-    carriageway rails need the same one). ``heights``: ``TerrainHeights``.
+    carriageway rails need the same one). ``gates``: the ground of the bar
+    gates across the roads (#765), an opening each. ``heights``: ``TerrainHeights``.
     Returns ``{"runs": [BarrierRun], "stats": {...}}``.
     """
     import shapely
@@ -406,6 +407,7 @@ def plan_barriers(features, transformer, heights, bounds, roads=(), keep_out=(),
             if pts:
                 openings.append(Point(pts[0]).buffer(BARRIER_OPENING_HALF_M))
     stats["openings"] = len(openings)
+    openings += gates
     opening_area = shapely.union_all(openings) if openings else None
     road_lines = [(line, float(half)) for line, half in roads if line is not None and not line.is_empty]
     road_area = shapely.union_all(

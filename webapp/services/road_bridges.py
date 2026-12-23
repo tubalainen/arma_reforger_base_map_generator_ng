@@ -1132,6 +1132,13 @@ def under_a_deck(plans: list[BridgePlan], x: float, z: float, margin_m: float = 
     return False
 
 
+# #729: a change of a road's height smaller than this is not passed on to the
+# roads that meet it (the terrain's height step is 3 cm).
+_RAMP_ON_MIN_M = 0.02
+# Two roads run along beside each other within this angle.
+_BESIDE_MAX_ANGLE_DEG = 30.0
+
+
 # --- step 2: heights -------------------------------------------------------
 
 def _piece_line(piece) -> np.ndarray:
@@ -1467,7 +1474,8 @@ def pair_step_m(group: list[tuple[BridgePlan, bool]]) -> float:
     return max(max(firsts) - min(firsts), max(lasts) - min(lasts))
 
 
-def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_kind_bed: str) -> dict:
+def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_kind_bed: str,
+                 cell_size_m: Optional[float] = None) -> dict:
     """The decks' heights, and the approaches held on them (step 2).
 
     ``pieces`` are ``road_bed._Piece`` objects, their junctions already
@@ -1486,13 +1494,17 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
     deck holds, or a deck lifted to clear what passes under it.
     Then the carriageways of one crossing are set to one height (#427): each
     end raised to the higher of the two, capped again, lifted together, and
-    their approaches held again."""
+    their approaches held again.
+
+    #729: with ``cell_size_m`` (the terrain's) the ramps then go on past
+    the approaches (:func:`_carry_ramps_on`)."""
     from services.utils.terrain_surface import sample_surface_local
 
     stats = {"lifted": 0, "max_lift_m": 0.0, "unseated_ends": 0, "over_rail": 0, "over_road": 0,
              "slope_capped": 0, "carriageway_pairs": 0, "ends_to_junction": 0}
     if not plans:
         return stats
+    unseated = [np.array(piece.profile, dtype=np.float64) for piece in pieces]
     boxes = _piece_boxes(pieces)
     ends: dict[tuple, list] = {}
     for piece in pieces:
@@ -1748,6 +1760,10 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
         plan.__dict__.pop("_seated_from", None)
     stats["max_end_drift_m"] = drift
     stats["decks_layered"] = _layer_meeting_decks(plans)
+
+    # #729: the roads that go on from an approach, and beside one.
+    if cell_size_m:
+        stats["ramps_carried_on"] = _carry_ramps_on(plans, pieces, unseated, cell_size_m)
 
     # What passes under, as it was laid: its line and its height along it,
     # for the cut under the deck (cut_under_decks). The piece itself is
@@ -2220,6 +2236,193 @@ def _hold_approach(plan: BridgePlan, piece, at_start: bool, side: str, over: flo
     near = t <= over + BRIDGE_ABUTMENT_M
     piece.valid = piece.valid | near
     piece.abutment = near if getattr(piece, "abutment", None) is None else piece.abutment | near
+
+
+def _parallel_beside(piece, other, gap_m: float):
+    """Where ``other`` runs along beside ``piece`` with less than ``gap_m``
+    of ground between the two carriageways: ``(stations of other, the
+    station of piece abreast of each)``, ``None`` when nowhere. Along: the
+    two lines within ``_BESIDE_MAX_ANGLE_DEG`` of each other there."""
+    from scipy.spatial import cKDTree
+
+    if len(piece.s) < 2 or len(other.s) < 2:
+        return None
+    reach = (piece.width + other.width) / 2.0 + gap_m
+    dist, at = cKDTree(np.column_stack([piece.x, piece.z])).query(
+        np.column_stack([other.x, other.z]), distance_upper_bound=reach)
+    hit = np.flatnonzero(np.isfinite(dist))
+    if not hit.size:
+        return None
+    at = at[hit]
+    ax, az = np.gradient(piece.x)[at], np.gradient(piece.z)[at]
+    bx, bz = np.gradient(other.x)[hit], np.gradient(other.z)[hit]
+    norm = np.hypot(ax, az) * np.hypot(bx, bz)
+    cos = np.abs(ax * bx + az * bz) / np.maximum(norm, 1e-12)
+    along = cos >= math.cos(math.radians(_BESIDE_MAX_ANGLE_DEG))
+    return (hit[along], at[along]) if along.any() else None
+
+
+def _carry_ramps_on(plans: list[BridgePlan], pieces: list, before: list, gap_m: float) -> int:
+    """#729: the ramps from the decks go on past the approach.
+
+    The junctions are joined before the decks are seated. An approach held
+    on a deck (``_hold_approach``) that is shorter than its ramp then ends
+    at a junction still above (or below) the other roads there, in a step,
+    and a carriageway beside it stays down where it climbs. So a road that
+    shares a point with one the decks moved takes its height there and goes
+    on from it at ``BRIDGE_RAMP_GRADE`` until it meets its own profile, moved
+    by less with every metre, on through the next junction if need be; and a
+    road that runs along beside
+    a raised one with less than ``gap_m`` (a cell of the terrain) between
+    the carriageways is raised with it, by no more than that one was: the
+    terrain holds no step there.
+
+    A more important road (a footbridge's path meets a street), a station
+    another deck holds, and a road that passes under a deck, unless the
+    ramp ends before the deck (which has its clearance over the road), are
+    left as they are. So is a roundabout that one arm would lift and another
+    lower (#811: a 3.9 m step in the ring at Sandvika). ``before``:
+    each piece's profile before the decks were seated. Returns the number
+    of roads moved."""
+    start = [np.array(piece.profile) for piece in pieces]
+    rings: set[int] = set()
+    while True:
+        moved, torn = _ramps_carried(plans, pieces, before, gap_m, rings)
+        if torn is None:
+            return moved
+        rings.add(torn)
+        for piece, profile in zip(pieces, start):
+            piece.profile = np.array(profile)
+
+
+def _ramps_carried(plans: list[BridgePlan], pieces: list, before: list, gap_m: float,
+                   rings: set[int]) -> tuple[int, Optional[int]]:
+    """One pass of :func:`_carry_ramps_on`, the pieces ``rings`` left as they
+    are: ``(roads moved, None)``, or ``(0, index)`` when a closed road was
+    drawn both up and down."""
+    under: dict[int, np.ndarray] = {}
+    for plan in plans:
+        for u in plan.under:
+            piece = u.get("piece")
+            if piece is not None:
+                there = _near_line(piece, plan.joints, plan.half_width_m + gap_m)
+                under[id(piece)] = under.get(id(piece), False) | there
+    nodes: dict[tuple, list[tuple[int, float]]] = {}
+    for index, piece in enumerate(pieces):
+        if piece.rail:
+            continue
+        for coord, at in zip(piece.feature["geometry"]["coordinates"], piece.vertex_s):
+            nodes.setdefault(_node_key(coord), []).append((index, float(at)))
+    nodes_of: dict[int, list[tuple]] = {}
+    for key, members in nodes.items():
+        if len(members) > 1:
+            for index, at in members:
+                nodes_of.setdefault(index, []).append((key, at))
+    boxes = _piece_boxes(pieces)
+    queue = [i for i, (piece, was) in enumerate(zip(pieces, before))
+             if not piece.rail and np.abs(piece.profile - was).max(initial=0.0) > _RAMP_ON_MIN_M]
+    from_deck = set(queue)
+    moved: set[int] = set()
+    torn: list[int] = []
+
+    def free(index):
+        """The stations of a road the ramps may move."""
+        piece = pieces[index]
+        if piece.rail or index in rings:
+            return None
+        ok = piece.valid if piece.abutment is None else piece.valid & ~piece.abutment
+        return ok if ok.any() else None
+
+    def lay(index, new):
+        piece, ok = pieces[index], free(index)
+        new = np.where(ok, new, piece.profile)
+        change = np.abs(new - piece.profile)
+        if change.max() <= _RAMP_ON_MIN_M:
+            return
+        if id(piece) in under and change[under[id(piece)]].max(initial=0.0) > _RAMP_ON_MIN_M:
+            return
+        lift = new - before[index]
+        coords = piece.feature["geometry"]["coordinates"]
+        if (_node_key(coords[0]) == _node_key(coords[-1])
+                and min(lift.max(), -lift.min()) > BRIDGE_PAIR_LEVEL_OK_M):
+            torn.append(index)
+            return
+        piece.profile = new
+        moved.add(index)
+        queue.append(index)
+
+    # A road is only ever moved further the same way, by less each time it
+    # is passed on; the count is a stop for a network that does not settle.
+    for _ in range(20 * len(pieces)):
+        if torn:
+            return 0, torn[0]
+        if not queue:
+            break
+        index = queue.pop(0)
+        piece, was = pieces[index], before[index]
+        lift = piece.profile - was
+        for key, at in nodes_of.get(index, ()):
+            by = float(np.interp(at, piece.s, lift))
+            if abs(by) <= _RAMP_ON_MIN_M:
+                continue
+            height = float(np.interp(at, piece.s, piece.profile))
+            for other, other_at in nodes[key]:
+                road = pieces[other]
+                # (A ring's two ends are one point: it is carried on to itself.)
+                if (other == index and other_at == at) or road.level > piece.level or free(other) is None:
+                    continue
+                own = float(np.interp(other_at, road.s, road.profile))
+                if (height - own) * by <= 0.0:
+                    continue
+                # On the ramp's grade, and by less with every metre: down a
+                # street steeper than the ramp it would never land.
+                fall = BRIDGE_RAMP_GRADE * np.abs(road.s - other_at)
+                # From its height before the decks: a road moved twice is
+                # moved as far as the further of the two, not by both.
+                base = before[other]
+                step = height - float(np.interp(other_at, road.s, base))
+                if by > 0.0:
+                    lay(other, np.maximum(road.profile, np.minimum(height, base + step) - fall))
+                else:
+                    lay(other, np.minimum(road.profile, np.maximum(height, base + step) + fall))
+        up = lift > _RAMP_ON_MIN_M
+        if not up.any():
+            continue
+        x, z = piece.x[up], piece.z[up]
+        for other in _boxes_near(boxes, x.min(), z.min(), x.max(), z.max(), piece.width + gap_m + 10.0):
+            road = pieces[other]
+            if other == index or road.level > piece.level or free(other) is None:
+                continue
+            pair = _parallel_beside(piece, road, gap_m)
+            if pair is None:
+                continue
+            there, abreast = pair
+            base = before[other]
+            by = np.zeros(len(road.s))
+            by[there] = np.clip(piece.profile[abreast] - base[there], 0.0, np.maximum(lift[abreast], 0.0))
+            # Down from it on the ramp's grade where the two part, in height
+            # as at a junction above: a footway that starts 4 m below the
+            # street beside it was carried up its own bank with the whole
+            # raise of its low end, over the street and the deck (#811).
+            level = np.where(by > 0.0, base + by, -np.inf)
+            lay(other, np.maximum(road.profile, np.minimum(base + _eased_down(road.s, by),
+                                                           _eased_down(road.s, level))))
+    return len(moved - from_deck), None
+
+
+def _near_line(piece, line: np.ndarray, reach_m: float) -> np.ndarray:
+    """The stations of ``piece`` within ``reach_m`` of the polyline ``line``."""
+    from shapely import distance, linestrings, points
+
+    return distance(linestrings(np.asarray(line, dtype=np.float64)), points(piece.x, piece.z)) <= reach_m
+
+
+def _eased_down(s: np.ndarray, by: np.ndarray) -> np.ndarray:
+    """``by`` (a raise per station, 0 and up) eased out to either side of
+    every station at ``BRIDGE_RAMP_GRADE``."""
+    along = np.maximum.accumulate(by + BRIDGE_RAMP_GRADE * s) - BRIDGE_RAMP_GRADE * s
+    back = np.maximum.accumulate((by - BRIDGE_RAMP_GRADE * s)[::-1])[::-1] + BRIDGE_RAMP_GRADE * s
+    return np.maximum(along, back)
 
 
 def _crossing(run: np.ndarray, other: np.ndarray) -> Optional[tuple[float, float]]:

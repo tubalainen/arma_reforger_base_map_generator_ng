@@ -95,8 +95,10 @@ def _along_side(terrain, s, offset=0.0):
 
 @pytest.fixture
 def no_hold(monkeypatch):
-    """v1.51.1: the side road shares the street's height at the point only."""
+    """v1.51.1: the side road shares the street's height at the point only,
+    and the nearer road has the ground between the two whole (#729)."""
     monkeypatch.setattr(road_bed, "_held_span", lambda *a, **k: None)
+    monkeypatch.setattr(road_bed, "_share", lambda mine, theirs: np.ones(len(mine), np.float32))
 
 
 # ---------------------------------------------------------------------------
@@ -236,19 +238,19 @@ class TestTheGround:
         assert fall.max() < 0.11
         assert np.diff(ground).max() < 0.005                       # never back up
 
-    def test_the_streets_own_ground_is_not_moved(self, transformer, monkeypatch):
-        """The more important road's level bed is the same to the millimetre
-        with the hold and without: only its shoulder and the side road move."""
-        roads = _collection(_street(transformer), _side(transformer))
-        with_hold, _ = build_road_bed(_ground(), roads, transformer, CELL)
-        monkeypatch.setattr(road_bed, "_held_span", lambda *a, **k: None)
-        without, _ = build_road_bed(_ground(), roads, transformer, CELL)
+    def test_the_streets_own_ground_is_not_moved(self, transformer):
+        """The more important road's level bed is the same
+        with the side road and without (its very edge to 7 cm): only its
+        shoulder is shared."""
+        street = _street(transformer)
+        alone, _ = build_road_bed(_ground(), _collection(street), transformer, CELL)
+        both, _ = build_road_bed(_ground(), _collection(street, _side(transformer)), transformer, CELL)
         x, _ = _grid()
-        level = np.abs(x - 500.0) <= FLAT
-        moved = np.abs(with_hold - without)
-        assert moved.max() > 0.2                                   # the rule did act
-        assert moved[level].max() < 1e-4
-        assert moved[np.abs(x - 500.0) > FLAT + 4.0 + ROAD_BED_JUNCTION_BLEND_M + SIDE_W + 6.0].max() == 0.0
+        away = np.abs(x - 500.0)
+        moved = np.abs(both - alone)
+        assert moved.max() > 0.2                                   # the side road's bed is there
+        assert moved[away <= FLAT - CELL].max() == 0.0
+        assert moved[away <= FLAT].max() < 0.07                    # the very edge of it
 
 
 # ---------------------------------------------------------------------------
@@ -347,6 +349,7 @@ class TestTheSpline:
         from services.enfusion_project_generator import EnfusionProjectGenerator
 
         monkeypatch.setattr(road_bed, "_held_span", lambda *a, **k: None)
+        monkeypatch.setattr(road_bed, "_share", lambda mine, theirs: np.ones(len(mine), np.float32))
         monkeypatch.setattr(
             EnfusionProjectGenerator, "_sample_near_junctions",
             lambda self, points, local_points, junctions: local_points,
