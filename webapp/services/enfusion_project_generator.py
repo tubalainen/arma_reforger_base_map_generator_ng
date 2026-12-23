@@ -4398,6 +4398,11 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                 "// play equipment on the playgrounds (services/land_use_sites.py,\n"
                 "// issue #566); their walls and fences are in the barriers layer.\n"
             )
+            if self.land_use_site_counts.get("goal"):
+                header += (
+                    "// And the goals of the football pitches, one on each short side\n"
+                    "// (services/football_pitches.py, issue #736).\n"
+                )
         bales = bales + sites
         if not self.road_signs:
             return header + "".join(line + "\n" for line in bales)
@@ -4578,8 +4583,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         return "// #567: buildings whose tower, chimney, silo or tank was left out\n" + "\n".join(lines) + "\n"
 
     def _land_use_site_plans(self) -> list:
-        """The map's cemeteries, allotments and playgrounds, planned once
-        (#566, services.land_use_sites), or []. Off the buildings (their
+        """The map's cemeteries, allotments, playgrounds and football pitches
+        (#736), planned once (#566, services.land_use_sites), or []. Off the buildings (their
         OSM outlines and the placed boxes), the roads as built, standing
         water, the railway beds and the bridge decks; no wall where a
         mapped barrier or hedge already runs."""
@@ -4594,11 +4599,18 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             from shapely.geometry import LineString, Polygon, shape
 
             from services.barriers import _local_line
+            from services.football_pitches import football_pitches
             from services.land_use_sites import plan_sites, site_areas
 
             areas = site_areas(self.land_use_features, self._local_polygon,
                                (self.terrain_width, self.terrain_depth))
+            pitches, pitch_stats = football_pitches(
+                self.land_use_features, self._local_polygon,
+                (self.terrain_width, self.terrain_depth))
+            areas += pitches
             if not areas:
+                if pitch_stats["considered"]:
+                    self.land_use_site_stats = {"football": pitch_stats}
                 return self._site_plans
             boxes = [Polygon(r) for r in self._building_boxes if len(r) >= 3]
             for building in (self.building_data or {}).get("buildings") or []:
@@ -4624,11 +4636,13 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                 areas, self._barrier_roads(), boxes,
                 self._barrier_keep_out_joined(keep_out),
                 shapely.union_all(existing) if existing else None,
-                **self._pack_playground(),
+                **self._pack_playground(), level=self._level_enough,
             )
+            if pitch_stats["considered"]:
+                stats["football"] = pitch_stats
             self._site_plans = plans
             self.land_use_site_stats = stats
-            logger.info(f"Cemeteries, allotments and playgrounds (#566): {stats}")
+            logger.info(f"Cemeteries, allotments, playgrounds (#566) and football pitches (#736): {stats}")
         except Exception:  # noqa: BLE001 - they must never cost the map
             logger.warning("Planning the cemeteries, allotments and playgrounds failed",
                            exc_info=True)
@@ -4637,21 +4651,22 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         return self._site_plans
 
     def _pack_playground(self) -> dict:
-        """#766: the ``whole_play`` arguments of ``plan_sites``: the pack's
-        whole playground and whether the ground is level enough for it."""
+        """#766: the ``whole_play`` argument of ``plan_sites``: the pack's
+        whole playground."""
         from config.scandi_landmarks import PACK_PLAYGROUND
-        from services.land_use_sites import object_height
 
         whole = next((PACK_PLAYGROUND[k] for k in self.object_packs if k in PACK_PLAYGROUND), None)
-        if whole is None:
-            return {}
-        heights = self._built_ground()[0]
-        return {"whole_play": whole,
-                "level": lambda obj: object_height(obj, heights) is not None}
+        return {} if whole is None else {"whole_play": whole}
+
+    def _level_enough(self, obj) -> bool:
+        """Whether a site's object can stand on the ground as built there."""
+        from services.land_use_sites import object_height
+
+        return object_height(obj, self._built_ground()[0]) is not None
 
     def _land_use_site_lines(self) -> list[str]:
-        """#566: the graves, headstones, sheds and play equipment, and the
-        trees and vegetables of the sites, as props.layer blocks. Their
+        """#566: the graves, headstones, sheds, play equipment and goals
+        (#736), and the trees and vegetables of the sites, as props.layer blocks. Their
         ground joins the clear ground, so the trees, stones and lights
         written later keep off them."""
         self.land_use_site_counts = {}
@@ -4671,7 +4686,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
 
             heights = self._built_ground()[0]
             labels = {"grave": "Grave", "headstone": "Headstone", "shed": "Shed",
-                      "play": "Playground"}
+                      "play": "Playground", "goal": "Goal"}
             counts: dict[str, int] = {}
             for plan in plans:
                 counts[plan.kind] = counts.get(plan.kind, 0) + 1

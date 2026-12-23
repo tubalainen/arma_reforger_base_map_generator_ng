@@ -4264,7 +4264,7 @@ async def _run_pipeline(job: MapGenerationJob):
             "placed": dict(getattr(enfusion_gen, "bale_counts", None) or {}),
             **dict(getattr(enfusion_gen, "bale_stats", None) or {}),
         }
-        # #566: cemeteries, allotments and playgrounds; said only when one
+        # #566, #736: cemeteries, allotments, playgrounds and football pitches; said only when one
         # got something.
         site_counts = dict(getattr(enfusion_gen, "land_use_site_counts", None) or {})
         if site_counts:
@@ -4276,7 +4276,7 @@ async def _run_pipeline(job: MapGenerationJob):
             }
             summary = sites_summary(site_counts)
             if summary:
-                job.add_log(f"Cemeteries, allotments and playgrounds: {summary}", "success")
+                job.add_log(f"Cemeteries, allotments, playgrounds and football pitches: {summary}", "success")
         # #490: the names on the map.
         place_block["placed"] = dict(getattr(enfusion_gen, "place_counts", None) or {})
         place_block["left_out"] = dict(getattr(enfusion_gen, "place_stats", None) or {})
