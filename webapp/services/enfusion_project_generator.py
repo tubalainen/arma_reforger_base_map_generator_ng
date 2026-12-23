@@ -138,6 +138,7 @@ from services.closed_spline import untangle_closed_ring
 from services.entity_naming import EntityNamer, expected_surface, terrain_entity_name
 from services.forest_decor_planting import ForestDecorPlanting
 from services.forest_stand_planting import ForestStandPlanting
+from services.bar_gate_layer import BarGateLayer
 from services.military_layer import MilitaryLayer
 from services.power_corridor_planting import PowerCorridorPlanting
 from services.shrub_line_planting import ShrubLinePlanting
@@ -286,7 +287,7 @@ from services.stream_crossings import FORD_HIGHWAYS as _FORD_HIGHWAYS  # noqa: E
 
 
 class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestDecorPlanting,
-                               ForestStandPlanting, MilitaryLayer):
+                               ForestStandPlanting, BarGateLayer, MilitaryLayer):
     """
     Generates all Enfusion Workbench project files from map generation metadata.
 
@@ -332,6 +333,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         landmark_features: Optional[dict] = None,
         place_names: Optional[list] = None,
         military_features: Optional[dict] = None,
+        lm_bar_gates: Optional[list] = None,
         field_features: Optional[dict] = None,
         blockig_polygons: Optional[list] = None,
         bare_rock_polygons: Optional[list] = None,
@@ -507,6 +509,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         # "military"), or None; services.military_layer places them.
         self.military_features = military_features
         self._reset_military()
+        # #765: Lantmäteriet's road barriers (lon, lat, rotation), or None;
+        # OSM's are in barrier_features. services.bar_gate_layer places them.
+        self.lm_bar_gates = lm_bar_gates
+        self._reset_bar_gates()
         # #490: the place names (services.place_names.PlaceName, WGS84) and
         # what locations.layer wrote of them (by kind) and left out.
         # A named stone (PlaceName.stone: "Jättestenen", Kartverket "Stein",
@@ -665,6 +671,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         self._building_boxes = []
         self.forest_splines = []
         self._reset_military()
+        self._reset_bar_gates()
         self._reset_tree_state()
         self._reset_stone_state()
 
@@ -1272,6 +1279,13 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         if military_layer is not None:
             files["military.layer"] = self._write_file(
                 layers_dir / "military.layer", military_layer,
+            )
+
+        # #765: bar_gates.layer exists only when a road barrier is mapped.
+        bar_gates_layer = self._generate_bar_gates_layer()
+        if bar_gates_layer is not None:
+            files["bar_gates.layer"] = self._write_file(
+                layers_dir / "bar_gates.layer", bar_gates_layer,
             )
 
         # #390: landmarks.layer exists only when a mast, tower or boulder
@@ -5836,6 +5850,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         Workbench saves a built wall generator in."""
         from services.barriers import plan_barriers
 
+        from config.bar_gates import BAR_GATE_FENCE_CLEAR_M
         from config.barriers import FAMILIES
 
         self.barrier_result = None
@@ -5876,6 +5891,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                     roads=self._barrier_roads(), keep_out=keep_out,
                     salt=self.map_name, extra=fences,
                     joined_keep_out=self._barrier_keep_out_joined(keep_out),
+                    gates=self._bar_gate_ground(BAR_GATE_FENCE_CLEAR_M),
                 )
             except Exception:  # noqa: BLE001 - barriers must never cost the map
                 logger.warning("Planning the barriers failed", exc_info=True)
@@ -6199,6 +6215,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         keep_out += self._barrier_keep_out()
         # #567: the bus sheds and signs, and the other roadside landmarks.
         keep_out += [g.buffer(LAMP_BUILDING_CLEAR_M) for g in self._landmark_roadside]
+        keep_out += self._bar_gate_ground(LAMP_BARRIER_CLEAR_M)      # #765
         return roads, buildings, land_use, keep_out
 
     def _generate_lights_layer(self) -> Optional[str]:
@@ -6321,6 +6338,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         # keep off them; the bus sheds, signs and other roadside landmarks.
         keep_out += self._barrier_keep_out()
         keep_out += [g.buffer(DELINEATOR_BUILDING_CLEAR_M) for g in self._landmark_roadside]
+        keep_out += self._bar_gate_ground(DELINEATOR_RAIL_CLEAR_M)   # #765
         self._forget_kept_shapes()          # the last layer to ask
         return roads, keep_out
 

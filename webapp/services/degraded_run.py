@@ -250,6 +250,13 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "only the masts OpenStreetMap maps. Download byggnadsverk_sverige.zip "
         "again from Geotorget and replace it.",
     ),
+    "lm_bar_gates_unreadable": (
+        "Lantmäteriet's road barriers could not be read",
+        "The kommunikation_sverige file in the user geodata folder "
+        "(USER_GEODATA_DIR) is there but could not be read, so this map has "
+        "bar gates only where OpenStreetMap maps one. Download "
+        "kommunikation_sverige.zip again from Geotorget and replace it.",
+    ),
     "stream_beds_unavailable": (
         "Rivers and streams have no bed — regenerate",
         "The step that carves river and stream beds along the ground failed, "

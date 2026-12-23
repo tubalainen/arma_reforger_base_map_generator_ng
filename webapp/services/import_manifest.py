@@ -564,6 +564,10 @@ def build_import_manifest(
         manifest["military"] = {"detected": bool(metadata["military"].get("bases")
                                                  or metadata["military"].get("placed")),
                                 **metadata["military"]}
+    # #765: the bar gates across the roads (bar_gates.layer, base game). Only
+    # on a map with a mapped road barrier.
+    if metadata.get("bar_gates"):
+        manifest["bar_gates"] = dict(metadata["bar_gates"])
     return manifest
 
 
