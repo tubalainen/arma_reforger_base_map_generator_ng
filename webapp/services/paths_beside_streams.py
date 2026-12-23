@@ -125,6 +125,7 @@ def move_paths_off_streams(
     # A rail bed is some 5 m wide.
     fixed += [(g, keep + 3.0) for g in rails]
     fixed += [(line, PATH_BESIDE_STREAM_CLEAR_M) for line, _ in flowing]
+    fixed_tree = shapely.STRtree([g for g, _ in fixed])
 
     new: dict[tuple[int, int], np.ndarray] = {}
     stats = {"paths_moved": 0, "moved_m": 0, "max_move_m": 0.0, "no_room_m": 0}
@@ -158,7 +159,7 @@ def move_paths_off_streams(
             continue
 
         near = line.buffer(PATH_BESIDE_STREAM_MAX_M + need + 10.0)
-        around = [(g, half + d) for g, d in fixed if g.intersects(near)]
+        around = [(fixed[g][0], half + fixed[g][1]) for g in fixed_tree.query(near)]
         around += [
             (way_lines[w], half + ways[w][1] / 2.0 + keep)
             for w in way_tree.query(near)
