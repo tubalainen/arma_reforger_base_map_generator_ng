@@ -2635,7 +2635,7 @@ def step_extract_buildings(
     try:
         fronts = face_buildings_to_roads(
             result.get("buildings"), osm_data.get("roads"),
-            osm_data.get("water"), osm_data.get("railways"))
+            osm_data.get("water"), osm_data.get("railways"), osm_data.get("landmarks"))
     except Exception as exc:  # noqa: BLE001 - a step may not fail the job
         logger.warning(f"House entrances not turned to their roads: {exc}")
     else:

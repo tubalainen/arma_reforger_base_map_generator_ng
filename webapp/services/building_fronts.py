@@ -16,6 +16,9 @@ end up on the same side. The box does not move: a half turn about the box
 centre keeps it where it was, so the overlap pass, the pads and the clear
 ground are unchanged.
 
+A petrol station's shop faces its canopy, else the road its price sign
+stands at, and only then the nearest one (``_station_bearings``, #827).
+
 A shop house has its front on a gable, which no half turn moves to a long
 side, so its road is found earlier, on the outline, before the prefab is
 chosen (``mark_shop_house_roads``, issue #588), by the same rule
@@ -153,16 +156,81 @@ def _other_bearings(houses: list[dict], bearings: list, water: Optional[dict],
     return out
 
 
+def _can_face(house: dict, bearing: float) -> bool:
+    """Does one of the house's two yaws turn its entrance to ``bearing``?"""
+    from config.buildings import BUILDING_FRONT_MAX_MISS_DEG, BUILDING_PREFAB_ENTRANCE
+
+    entrance = BUILDING_PREFAB_ENTRANCE[house["enfusion_prefab"]][0]
+    miss = (float(house.get("rotation_deg") or 0.0) + entrance - bearing) % 180.0
+    return min(miss, 180.0 - miss) < BUILDING_FRONT_MAX_MISS_DEG
+
+
+def _sign_street(point, road_features: Optional[dict]):
+    """The street (WGS84) a price sign mapped at ``point`` is placed at:
+    ``services.street_objects.RoadIndex``'s choice, or None."""
+    import shapely
+    from shapely.geometry import Point
+
+    from config.scandi_landmarks import STREET_ROAD_REACH_M
+    from services.prepared_ground import _yes
+    from services.street_objects import NOT_A_STREET
+
+    streets = [f for f in (road_features or {}).get("features") or []
+               if (f.get("properties") or {}).get("highway") not in NOT_A_STREET
+               and not _yes(f["properties"].get("bridge")) and not _yes(f["properties"].get("tunnel"))]
+    scale = (111320.0 * math.cos(math.radians(point[1])), 110540.0)
+    here = Point(point[0] * scale[0], point[1] * scale[1])
+    lines = _access_lines({"features": streets})
+    far = [here.distance(shapely.transform(line, lambda xy: xy * scale)) for line in lines]
+    if not far or min(far) > STREET_ROAD_REACH_M["fuel_sign"]:
+        return None
+    return lines[far.index(min(far))]
+
+
+def _station_bearings(houses: list[dict], bearings: list, landmarks: Optional[dict],
+                      road_features: Optional[dict]) -> list:
+    """``bearings`` with a petrol station's shop given the way to its nearest
+    canopy, else to the road its price sign stands at (#827): the first of
+    them that it can turn to. Any other keeps its own."""
+    from shapely.geometry import Point
+
+    from config.buildings import BUILDING_FRONT_ROAD_REACH_M
+    from config.scandi_objects import FUEL_SHOP
+
+    points: dict[tuple, list] = {}
+    for feature in (landmarks or {}).get("features") or []:
+        props = feature.get("properties") or {}
+        if props.get("station_shop") is not None:
+            points.setdefault((str(props["station_shop"]), props["kind"]), []).append(
+                feature["geometry"]["coordinates"][:2])
+    out = list(bearings)
+    for i, house in enumerate(houses) if points else ():
+        if house["enfusion_prefab"] != FUEL_SHOP:
+            continue
+        key = str(house.get("osm_id"))
+        canopies = [Point(p) for p in points.get((key, "fuel_canopy"), [])]
+        streets = [s for s in (_sign_street(p, road_features) for p in points.get((key, "fuel_sign"), []))
+                   if s is not None]
+        for targets in (canopies, streets):
+            (bearing,) = bearings_to([house["center"][:2]], targets, BUILDING_FRONT_ROAD_REACH_M)
+            if bearing is not None and _can_face(house, bearing):
+                out[i] = bearing
+                break
+    return out
+
+
 def face_buildings_to_roads(buildings: Optional[list[dict]],
                             road_features: Optional[dict],
                             water: Optional[dict] = None,
-                            railways: Optional[dict] = None) -> dict:
+                            railways: Optional[dict] = None,
+                            landmarks: Optional[dict] = None) -> dict:
     """Turn every house with a measured entrance in ``buildings``
     (``extract_building_features`` entries) towards its access road in
     ``road_features``. Sets ``road_bearing_deg`` on each house that has a
     road within ``BUILDING_FRONT_ROAD_REACH_M``, and ``rotation_deg`` when
     the other yaw faces it better. ``water`` and ``railways`` are what a
-    pack's boathouses and stations turn by instead. Returns the counts."""
+    pack's boathouses and stations turn by instead, and ``landmarks`` what a
+    petrol station's shop does. Returns the counts."""
     from config.buildings import (
         BUILDING_FRONT_ROAD_REACH_M,
         BUILDING_PREFAB_ENTRANCE,
@@ -182,6 +250,7 @@ def face_buildings_to_roads(buildings: Optional[list[dict]],
     )
     bearings = _one_bearing_per_row(houses, bearings)
     bearings = _other_bearings(houses, bearings, water, railways)
+    bearings = _station_bearings(houses, bearings, landmarks, road_features)
     for house, bearing in zip(houses, bearings):
         if bearing is None:
             continue
