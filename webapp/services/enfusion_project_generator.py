@@ -2714,7 +2714,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             f"bed where a pipe would lie, {counts['off_terrain']} were off the terrain; "
             f"{counts['stream_pipes']} pipe(s) under {counts['crossings']} road(s) "
             f"over a stream ({counts.get('large_pipes', 0)} large under "
-            f"{counts.get('large_chains', 0)} road(s), {counts.get('large_no_room', 0)} "
+            f"{counts.get('large_chains', 0) + counts.get('large_joined', 0)} road(s), {counts.get('large_no_room', 0)} "
             f"road(s) with no room for the large one); {counts['field_ditch_pipes']} under "
             f"{counts['field_ditch_crossings']} road(s) over a field ditch"
         )

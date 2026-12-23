@@ -2460,8 +2460,10 @@ with one of Bohemia's `PG_PowerLine_*` generators
             )
             if large:
                 # #634: the 2 m pipe under a real road over a stream.
+                # #725: one chain may lie under two (a motorway's carriageways).
+                roads = sum(int(self.culverts.get(k) or 0) for k in ("large_chains", "large_joined"))
                 pipes += (
-                    f" Under {int(self.culverts.get('large_chains') or 0)} real roads over a "
+                    f" Under {roads} real roads over a "
                     f"stream they are {large} of the 2 m `ConcretePipe_01_Large`, set into "
                     "the stream's bed; where the road leaves no room for one "
                     f"({int(self.culverts.get('large_no_room') or 0)} roads), the small pipe."
