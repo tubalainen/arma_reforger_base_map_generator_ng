@@ -110,6 +110,8 @@ def _road_for(barrier: Barrier, point, roads: Sequence[GateRoad], tree) -> Optio
             along = [(d, i) for d, i in near if _angle_off(
                 roads[i].line, point, barrier.bearing) <= BAR_GATE_ROTATION_TOLERANCE_DEG]
             near = along or near
+    # A barrier at a bridge's end belongs on the road leading to it.
+    near = [(d, i) for d, i in near if not roads[i].bridge] or near
     if not near:
         return None
     # A node where a service road leaves a street is on both: of the roads as

@@ -150,6 +150,16 @@ class TestRoom:
         bridge = _road((500, 100), (500, 900), bridge=True)
         assert _plan([_osm(500, 500)], [bridge]).left_out == {"on_bridge": 1}
 
+    @pytest.mark.parametrize("barrier", [_osm(500, 500), _lm(503, 502, bearing=0.0)])
+    def test_at_a_bridge_end_it_stands_on_the_approach(self, barrier):
+        """Uppsala (652496, 6659566): a point as near the bridge way as the
+        road leading to it."""
+        bridge = _road((500, 500), (500, 521), bridge=True)
+        deck = box(495, 499, 505, 522)
+        (gate,) = _plan([barrier], [bridge, _road((500, 100), (500, 500))],
+                        keep_out=[deck]).placements
+        assert not gate.footprint().intersects(deck) and gate.z == pytest.approx(498, abs=1.5)
+
     def test_not_where_the_military_gate_stands(self):
         gate = _plan([_osm(500, 500)]).placements
         plan = _plan([_osm(500, 520), _osm(500, 700, 2)], military_gates=gate)
