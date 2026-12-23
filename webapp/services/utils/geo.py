@@ -43,11 +43,12 @@ def fetch_box(
     and the raster size to ask for (never more than ``width`` x ``height``).
 
     ``bbox_wgs84`` is the terrain's WGS84 envelope, ``width`` x ``height`` the
-    raster size worked out for it, ``resolution_m`` the source's own. The box between the envelope's south-west and
-    north-east corners is what every map was fetched over before #829. Where it
-    holds the terrain with room for the warp it is still used, so those maps do
-    not change. Else the terrain itself is taken: the box around the whole
-    envelope is up to twice its area.
+    raster size worked out for it, ``resolution_m`` the source's own.
+
+    The box between the envelope's south-west and north-east corners is what
+    every map was fetched over before #829. Where it holds the terrain with room
+    for the warp it is still used, so those maps do not change. Else the terrain
+    itself is taken: the box around the whole envelope is up to twice its area.
     """
     west, south, east, north = bbox_wgs84
     to_crs = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
