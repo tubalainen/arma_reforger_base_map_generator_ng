@@ -2010,6 +2010,98 @@ def _open_abutments(lay, protect_mask, pieces, shape, size, cell_size_m):
     return opened
 
 
+# #824: a road keeps its level bed under the track where the two lines meet.
+# The strips they share there reach this far from the point where they cross:
+# half of both widths, over the sine of the angle between them (at least this
+# one: a road that crosses at 10 degrees is beside the line, not across it).
+_RAIL_CROSSING_MIN_SIN = 0.35
+
+
+def _structure_lines(road_features, transformer) -> list[tuple[np.ndarray, float]]:
+    """The roads that have no bed of their own, on a bridge or in a tunnel,
+    as ``(points, built width)`` in the terrain's metres."""
+    out = []
+    for feature in (road_features or {}).get("features") or []:
+        geom, props = feature.get("geometry") or {}, feature.get("properties") or {}
+        coords = geom.get("coordinates") or []
+        if geom.get("type") != "LineString" or len(coords) < 2 or not _is_structure(props):
+            continue
+        width = None if _rail_width_m(feature) is not None else _built_width_m(feature)
+        if width is not None:
+            arr = np.asarray([c[:2] for c in coords], dtype=np.float64)
+            out.append((np.column_stack(transformer.wgs84_to_local_arrays(arr[:, 0], arr[:, 1])), width))
+    return out
+
+
+def _rail_meets(rails: list[_Piece], roads: list[tuple[np.ndarray, float]]) -> tuple[np.ndarray, np.ndarray]:
+    """Where a road's level bed may keep its height inside the top of a rail
+    bed (#824): ``(points, radii)``, terrain-local.
+
+    * where the centre lines cross, with or without a shared point (a street
+      over a removed track). ``roads``, ``(points, width)``, hold the tunnels
+      and bridges too: the road's own bed runs up to the mouth beside the
+      rails, and filling it closed the underpass (Støren);
+    * at the ends of a rail bed that no other rail bed carries on from, a
+      bridge or a tunnel: the road there passes under the line.
+    """
+    from shapely import STRtree, get_parts
+    from shapely.geometry import LineString
+
+    points, radii = [], []
+    rails = [p for p in rails if len(p.s) > 1 and p.valid.any()]
+    if not rails or not roads:
+        return np.zeros((0, 2)), np.zeros(0)
+    lines = [LineString(at) for at, _ in roads]
+    tree = STRtree(lines)
+    widest = max(width for _, width in roads) / 2.0 + ROAD_BED_MARGIN_M
+
+    def heading(line, at):
+        s = line.project(at)
+        a, b = line.interpolate(max(s - 2.0, 0.0)), line.interpolate(s + 2.0)
+        return np.array([b.x - a.x, b.y - a.y]) / max(a.distance(b), 1e-9)
+
+    ends, beds = [], []
+    for index, rail in enumerate(rails):
+        half = rail.width / 2.0 + RAIL_BED_MARGIN_M
+        line = LineString(np.column_stack([rail.x, rail.z]))
+        for k in tree.query(line, predicate="intersects"):
+            road, width = lines[int(k)], roads[int(k)][1]
+            # An overlap (a track in a street) counts along its whole length.
+            for part in get_parts(line.intersection(road)):
+                steps = max(int(part.length // 5.0), 1) if part.length else 0
+                for at in ([part.interpolate(i / steps, normalized=True) for i in range(steps + 1)]
+                           if steps else [part]):
+                    (ax, az), (bx, bz) = heading(line, at), heading(road, at)
+                    sin = max(abs(ax * bz - az * bx), _RAIL_CROSSING_MIN_SIN)
+                    points.append((at.x, at.y))
+                    radii.append((half + width / 2.0 + ROAD_BED_MARGIN_M) / sin)
+        valid = np.concatenate([[False], rail.valid, [False]])
+        for k in np.flatnonzero(rail.valid & (~valid[:-2] | ~valid[2:])):
+            ends.append((float(rail.x[k]), float(rail.z[k]), index, half))
+        beds.append(np.column_stack([rail.x[rail.valid], rail.z[rail.valid]]))
+    owner = np.repeat(np.arange(len(beds)), [len(b) for b in beds])
+    bed_tree = cKDTree(np.concatenate(beds))
+    for x, z, index, half in ends:
+        if any(owner[k] != index for k in bed_tree.query_ball_point((x, z), 1.0)):
+            continue
+        points.append((x, z))
+        radii.append(half + widest)
+    return np.asarray(points, dtype=np.float64).reshape(-1, 2), np.asarray(radii, dtype=np.float64)
+
+
+def _within(points: np.ndarray, meets: tuple[np.ndarray, np.ndarray]) -> np.ndarray:
+    """Which ``points`` lie inside one of the circles of ``_rail_meets``."""
+    centres, radii = meets
+    inside = np.zeros(len(points), dtype=bool)
+    if not len(points) or not len(centres):
+        return inside
+    low, high = points.min(axis=0), points.max(axis=0)
+    near = ((centres + radii[:, None] >= low) & (centres - radii[:, None] <= high)).all(axis=1)
+    for (x, z), radius in zip(centres[near], radii[near]):
+        inside |= np.hypot(points[:, 0] - x, points[:, 1] - z) <= radius
+    return inside
+
+
 def _lay_rail_tier(
     work, members, lines, built, shape, size, cell_size_m, lay, apron, flat, rail,
 ):
@@ -2021,11 +2113,12 @@ def _lay_rail_tier(
     1 in ``RAIL_BED_SIDE_SLOPE`` down to the ground (an embankment) or up to
     it (a cutting), for at most ``RAIL_BED_SLOPE_REACH_M``. The ground the
     slope meets is left as it is. A road's level bed, or a track's laid
-    before, is not buried under a slope: a road beside the line keeps its
-    height (under the track too), and the slope stops at it.
+    before, is not buried under a slope, which stops at it. The top itself is
+    level across its whole width: a road beside the line gives way to it
+    (#824), and keeps its height under the track only where the two meet.
 
     ``rail`` holds the rasters the tier writes into: ``flat`` (the top) and
-    ``touched`` (every cell it changed).
+    ``touched`` (every cell it changed). ``rail["meets"]``: ``_rail_meets``.
     """
     rows, cols = shape
     width_m, depth_m = size
@@ -2042,6 +2135,11 @@ def _lay_rail_tier(
     sz = np.concatenate([m.z[v] for m, v in zip(members, valid)])
     heights = np.concatenate([m.profile[v] for m, v in zip(members, valid)])
     joined = np.concatenate([np.append(np.diff(np.flatnonzero(v)) == 1, False) for v in valid])
+    # An old line without track gives way to a road all along it.
+    gives_way = np.concatenate([
+        np.full(int(v.sum()), (m.feature.get("properties") or {}).get("rail_kind") == RAIL_KIND_BED)
+        for m, v in zip(members, valid)
+    ])
     tree = cKDTree(np.column_stack([sx, sz]))
     for top in range(0, rows, _BAND_ROWS):
         band = slice(top, min(top + _BAND_ROWS, rows))
@@ -2075,12 +2173,17 @@ def _lay_rail_tier(
             off = apron[rr, cc]
             strength[off] = 0.0
             level &= ~off
-        # A road's level bed keeps its height, under the track too: at a
-        # level crossing the two are at one height already, and a road an
-        # old line crosses without a shared point (a street over a removed
-        # track) is not given the track's. A track laid before keeps its
-        # height beside this one's top: the slope stops at it.
-        kept = flat[rr, cc] | (rail["flat"][rr, cc] & (out > 0.0))
+        # A road's level bed keeps its height under the track where the two
+        # meet: at a level crossing they are at one height already, and a
+        # road that crosses without a shared point (a street over a removed
+        # track) is not given the track's. A road that only runs beside the
+        # line keeps its own outside the top (#824: Ringebu's trunk road had
+        # half of it, 1.2 m higher). A track laid before keeps its height
+        # beside this one's top: the slope stops at it.
+        kept = flat[rr, cc]
+        inside = np.flatnonzero(kept & (out <= 0.0) & ~gives_way[station])
+        kept[inside] = _within(points[hit][inside], rail["meets"])
+        kept |= rail["flat"][rr, cc] & (out > 0.0)
         strength[kept] = 0.0
         level &= ~kept
         final = ground + (target - ground) * strength
@@ -2488,6 +2591,10 @@ def build_road_bed(
         rail_cells = {
             "flat": np.zeros(shape, dtype=bool),
             "touched": np.zeros(shape, dtype=bool),
+            "meets": _rail_meets(
+                [p for p in pieces if p.rail],
+                [(np.column_stack([p.x, p.z]), p.width) for p in pieces if not p.rail and len(p.s) > 1]
+                + _structure_lines(road_features, transformer)),
         }
     band_rows = _band_rows(cols)
     # #729/#738: how far each cell lies outside the carriageway of the road

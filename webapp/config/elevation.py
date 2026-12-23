@@ -165,6 +165,10 @@ EU_DEM_CONFIG = CountryElevationConfig(
 # border: two source pixels of the coarsest source (COP30, 30 m) plus slack.
 # Without it the margin was nearest-filled from the DEM edge (#274).
 ELEVATION_FETCH_PAD_M = 100.0
+# The least the fetched box must reach past the terrain (#829): what the cubic
+# warp reads there, in metres and in pixels of the raster asked for.
+ELEVATION_MIN_PAD_M = 10.0
+ELEVATION_MIN_PAD_PX = 4
 
 # Where a national model has no heights the map takes them from Copernicus
 # (services/elevation_border.py, #775 and #776).

@@ -900,11 +900,13 @@ async def step_fetch_elevation(
     primary_country: str,
     job: Optional[MapGenerationJob] = None,
     max_pixels: int | None = None,
+    terrain: tuple | None = None,
 ) -> dict:
     """Step 2: Download elevation data from the best available source."""
     from services.elevation_service import fetch_elevation
 
-    result = await fetch_elevation(bbox, primary_country, job, max_pixels=max_pixels)
+    result = await fetch_elevation(
+        bbox, primary_country, job, max_pixels=max_pixels, terrain=terrain)
     if not result["data"]:
         raise RuntimeError("Failed to fetch elevation data from any source")
     return result
@@ -2641,7 +2643,7 @@ def step_extract_buildings(
     try:
         fronts = face_buildings_to_roads(
             result.get("buildings"), osm_data.get("roads"),
-            osm_data.get("water"), osm_data.get("railways"))
+            osm_data.get("water"), osm_data.get("railways"), osm_data.get("landmarks"))
     except Exception as exc:  # noqa: BLE001 - a step may not fail the job
         logger.warning(f"House entrances not turned to their roads: {exc}")
     else:
@@ -3505,6 +3507,7 @@ async def _run_pipeline(job: MapGenerationJob):
         elevation_result = await until_stopped(job, step_fetch_elevation(
             elevation_bbox, primary_country, job,
             max_pixels=math.ceil(max_vertex * 2 * span_ratio),
+            terrain=(terrain_bounds, country_info["crs"]),
         ))
 
         job.progress = 25
