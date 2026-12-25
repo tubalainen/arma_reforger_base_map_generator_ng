@@ -102,18 +102,116 @@ class TestTheRoom:
         assert (masks["grass"][:, :10] == before["grass"][:, :10]).all()
         assert (masks["clearing"][2 * N + 2, 10:] == 255).all()
 
-    @pytest.mark.parametrize("others,room", [(3, True), (4, False)])
-    def test_never_a_sixth_surface(self, others, room):
-        masks = self._masks(others)
-        assert brown_the_bare_clearings(masks, np.ones((3 * N, 3 * N), dtype=bool))
-        for r in range(3):
-            for c in range(3):
-                assert self._count(masks, r, c) <= MAX_SURFACES_PER_BLOCK
-        middle = masks["clearing"][N:2 * N, N:2 * N]
-        assert middle.any() == room
-        # A full block keeps the pixel round it too: the import blends it in.
-        assert masks["clearing"][N - 1, N:2 * N].any() == room
-        assert masks["clearing"][N - 2, N:2 * N].all()
+    def _full(self, **more):
+        """The middle block with four surfaces beside its grass: one more and
+        the import has to drop one. ``more``: name -> value on its last rows."""
+        masks = self._masks(4)
+        for i, (name, value) in enumerate(more.items()):
+            at = (slice(2 * N - 9 + 2 * i, 2 * N - 7 + 2 * i), slice(N + 4, 2 * N - 4))
+            masks.setdefault(name, np.zeros((3 * N, 3 * N), dtype=np.uint8))[at] = value
+            masks["grass"][at] = 255 - value
+        return masks
+
+    def _middle(self, share):
+        ground = np.zeros((3 * N, 3 * N), dtype=bool)
+        ground[N:N + int(N * share), N:2 * N] = True
+        return ground
+
+    def test_a_full_block_keeps_its_grass_if_most_of_it_stays_grass(self):
+        masks = self._full()
+        before = {n: m.copy() for n, m in masks.items()}
+        ground = self._middle(0.4)
+        ground[:N - 1] = True                       # the row above has room
+        assert brown_the_bare_clearings(masks, ground)
+        assert not masks["clearing"][N - 1:].any() and (masks["clearing"][:N - 1] == 255).all()
+        for n, was in before.items():
+            assert (masks[n][N - 1:] == was[N - 1:]).all(), n
+
+    def test_else_the_grass_beside_it_goes_too(self):
+        masks = self._full()
+        assert brown_the_bare_clearings(masks, self._middle(0.8))
+        middle = (slice(N, 2 * N), slice(N, 2 * N))
+        assert masks["clearing"][middle].any() and not masks["grass"][middle].any()
+        assert self._count(masks, 1, 1) == MAX_SURFACES_PER_BLOCK
+
+    @pytest.mark.parametrize("more, gone", [
+        ({"meadow": 255}, "meadow"), ({"fell": 255}, "fell"), ({"crop": 9}, "crop")])
+    def test_it_makes_room_with_ground_nobody_misses(self, more, gone):
+        masks = self._full(**more)
+        solid = {n: masks[n].copy() for n in ("rock", "gravel", "dirt", "sand")}
+        ground = self._middle(0.7)
+        assert brown_the_bare_clearings(masks, ground)
+        assert (masks["clearing"][N + 1:N + 5, N:2 * N] == 255).all()
+        assert not masks[gone].any()
+        for n, was in solid.items():
+            assert (masks[n] == was).all(), n
+        assert (sum(m.astype(int) for m in masks.values()) == 255).all()
+
+    def test_the_merge_s_limit_holds_too(self):
+        """Tall grass too thin for the merge to count becomes brown ground it
+        does count, while the import drops the same speck of crop as before."""
+        masks = self._masks(3)
+        ground = self._middle(0.4)
+        masks["meadow"][ground], masks["grass"][ground] = 6, masks["grass"][ground] - 6
+        for name in ("rock", "gravel", "dirt"):
+            masks["grass"][masks[name] > 0], masks["meadow"][masks[name] > 0] = 0, 0
+        masks["crop"] = np.zeros((3 * N, 3 * N), dtype=np.uint8)
+        masks["crop"][2 * N - 6, N + 9:N + 11] = 255
+        masks["grass"][masks["crop"] > 0] = 0
+        ground[:N - 1] = True
+        assert brown_the_bare_clearings(masks, ground)
+        inside = (slice(N, 2 * N), slice(N, 2 * N))
+        assert sum(bool((m[inside] > 10).any()) for m in masks.values()) == MAX_SURFACES_PER_BLOCK
+
+    def test_a_trace_makes_room_where_nothing_else_can(self):
+        masks = self._masks(3)
+        masks["crop"] = np.zeros((3 * N, 3 * N), dtype=np.uint8)
+        masks["crop"][2 * N - 6, N + 9:N + 11] = 9
+        masks["grass"][masks["crop"] > 0] = 246
+        assert brown_the_bare_clearings(masks, self._middle(0.4))
+        assert not masks["crop"].any() and (masks["clearing"][N + 1, N:2 * N] == 255).all()
+
+    def test_of_two_floors_the_smaller_gives_way(self):
+        masks = self._masks(2)
+        for name, rows in (("pine_floor", 4), ("forest_floor", 2)):
+            at = (slice(2 * N - 10 + rows, 2 * N - 10 + 2 * rows), slice(N + 4, 2 * N - 4))
+            masks[name] = np.zeros((3 * N, 3 * N), dtype=np.uint8)
+            masks[name][at], masks["grass"][at] = 255, 0
+        both = masks["pine_floor"] + masks["forest_floor"]
+        assert brown_the_bare_clearings(masks, self._middle(0.4))
+        assert (masks["pine_floor"] == both).all() and not masks["forest_floor"].any()
+        assert masks["clearing"][N:2 * N, N:2 * N].any()
+
+    @pytest.mark.parametrize("seed", range(6))
+    def test_no_block_is_worse_off(self, seed):
+        rng = np.random.default_rng(seed)
+        names = ["grass", "meadow", "fell", "pine_floor", "forest_floor", "rock", "gravel", "sand", "crop"]
+        size, cell = 8 * N, 8
+        of = rng.choice(len(names), p=[.45, .1, .05, .1, .1, .05, .05, .05, .05], size=(size // cell,) * 2)
+        of = np.repeat(np.repeat(of, cell, 0), cell, 1)
+        faint = rng.choice([0, 0, 0, 6], size=(size, size)).astype(np.uint8)
+        masks = {n: np.where(of == k, 255 - faint, 0).astype(np.uint8) for k, n in enumerate(names)}
+        masks["rock"] += faint * (rng.random((size, size)) < .01)
+        masks["grass"] += (255 - sum(m.astype(int) for m in masks.values())).astype(np.uint8)
+        ground = np.repeat(np.repeat(rng.random((size // 32,) * 2) < .5, 32, 0), 32, 1)
+        ground = np.roll(ground, 11, (0, 1))
+        before = {n: m.copy() for n, m in masks.items()}
+
+        def seen(at, r, c):
+            place = (slice(max(r * N - 1, 0), (r + 1) * N + 1), slice(max(c * N - 1, 0), (c + 1) * N + 1))
+            paint = {n: int(m[place].sum()) for n, m in at.items() if m[place].any()}
+            merged = sum(bool((m[r * N:(r + 1) * N, c * N:(c + 1) * N] > 10).any()) for m in at.values())
+            return len(paint), merged, set(sorted(paint, key=lambda n: -paint[n])[MAX_SURFACES_PER_BLOCK:])
+
+        assert brown_the_bare_clearings(masks, ground)
+        assert (sum(m.astype(int) for m in masks.values()) == 255).all()
+        for r in range(8):
+            for c in range(8):
+                held, merged, dropped = seen(before, r, c)
+                now_held, now_merged, now_dropped = seen(masks, r, c)
+                assert now_held <= max(held, 5) and now_merged <= max(merged, 5) and now_dropped <= dropped
+        for n in ("rock", "gravel", "sand", "crop"):        # what is solid stays
+            assert (masks[n][before[n] > 10] >= before[n][before[n] > 10]).all(), n
 
     def test_a_scrap_too_small_to_ship_stays_grass(self):
         masks = self._masks(0)

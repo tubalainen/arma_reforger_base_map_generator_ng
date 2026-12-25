@@ -1135,39 +1135,143 @@ def one_floor_where_the_import_counts(
 _CLEARING_TAKES = ("grass", "meadow", "fell")
 
 
+def _clearing_makes_room(at: dict[str, np.ndarray], step: int, threshold: int) -> bool:
+    """The ``step``-th (of ``_CLEARING_STEPS``) thing a full block gives up
+    for the brown ground in it, in place on ``at``, every mask of the block:
+
+    0. surfaces too faint there for the merge to count, to the strongest;
+    1. the tall-grass patches, to the grass;
+    2. the tallest grass, if there is less of it than of the clearing;
+    3. the grass left beside the clearing, on the same terms, to the clearing;
+    4. the smaller of the two forest floors, to the other.
+
+    Returns whether there was such a thing."""
+    size = {name: int(mask.sum()) for name, mask in at.items()}
+
+    def hand(giver: str, taker: str, only_less_than_clearing: bool = False) -> bool:
+        if not size.get(giver) or taker not in at:
+            return False
+        if only_less_than_clearing and size[giver] >= size["clearing"]:
+            return False
+        at[taker] += at[giver]                  # the masks sum to 255
+        at[giver][:] = 0
+        return True
+
+    if step == 0:
+        faint = [name for name in at if size[name] and int(at[name].max()) <= threshold]
+        if faint:
+            names = [name for name in at if name not in faint]
+            strongest = np.argmax([at[name] for name in names], axis=0)
+            left = sum(at[name] for name in faint)
+            for k, name in enumerate(names):
+                at[name] += np.where(strongest == k, left, 0).astype(np.uint8)
+            for name in faint:
+                at[name][:] = 0
+        return bool(faint)
+    if step == 1:
+        return hand("meadow", "grass")
+    if step == 2:
+        return hand("fell", "grass", True)
+    if step == 3:
+        return hand("grass", "clearing", True)
+    return hand(*sorted(("pine_floor", "forest_floor"), key=lambda name: size.get(name, 0)))
+
+
+_CLEARING_STEPS = 5
+
+
 def brown_the_bare_clearings(
     masks: dict[str, np.ndarray],
     ground: Optional[np.ndarray],
     block_size: int = BLOCK_FACE_SIZE,
     max_surfaces: int = MAX_SURFACES_PER_BLOCK,
+    threshold: int = BLOCK_SURFACE_THRESHOLD,
 ) -> int:
     """#750: hand the grass on ``ground`` (bool, the fresh clear-cuts) to the
-    ``clearing`` surface, which is added to ``masks``. Optional, so it gives
-    way: it goes only where every block it would count in, by the terrain
-    import's count, has a place left. Nothing is added when too little is left
-    for the mask to ship: that ground would have no paint at all. Returns the
-    pixels changed."""
+    ``clearing`` surface, which is added to ``masks``.
+
+    It must not cost a block a road, a shore or a rock. So by the merge's
+    count a block may not go over the limit, and the terrain import, which
+    counts any trace and the pixels round the block too, may drop no surface
+    it kept before. A block that would gives up
+    optional ground (``_clearing_makes_room``); one that still would keeps its
+    grass. Nothing is added when the mask would be too small to ship: that
+    ground would have no paint at all. Returns the pixels changed."""
     if ground is None or not ground.any():
         return 0
-    ground = ground.copy()
-    kept_out = []
-    for rows, blocks, paint in _blocks_as_the_import_counts(ground.shape, block_size):
-        wanted = paint(ground) > 0
-        if not wanted.any():
-            continue
-        count = sum((paint(mask) > 0).astype(np.int64) for mask in masks.values())
-        kept_out += [(rows, blocks[i]) for i in np.flatnonzero(wanted & (count >= max_surfaces))]
-    for at in kept_out:
-        ground[at] = False
-    clearing = np.zeros(ground.shape, dtype=np.uint8)
+    height, width = ground.shape
     takes = [masks[name] for name in _CLEARING_TAKES if name in masks]
+    clearing = np.zeros(ground.shape, dtype=np.uint8)
     for mask in takes:
-        np.add(clearing, mask, out=clearing, where=ground)      # the masks sum to 255
-    if not _mask_ships(clearing, clearing.size):
-        return 0
+        np.add(clearing, mask, out=clearing, where=ground)
+
+    def around(block):
+        return tuple(slice(max(b * block_size - 1, 0), min((b + 1) * block_size + 1, n))
+                     for b, n in zip(block, ground.shape))
+
+    def neighbours(block):
+        return [(r, c) for r in range(max(block[0] - 1, 0), block[0] + 2)
+                for c in range(max(block[1] - 1, 0), block[1] + 2)
+                if r * block_size < height and c * block_size < width]
+
+    def surfaces(block):
+        """How many surfaces it holds by the merge's count, and which the
+        import drops by its own: those with the least paint, past the limit."""
+        paint = {}
+        merged = 0
+        place = around(block)
+        inside = tuple(slice(b * block_size, (b + 1) * block_size) for b in block)
+        for name, mask in masks.items():
+            total = int(mask[place].sum())
+            if total:
+                paint[name] = total
+                merged += bool((mask[inside] > threshold).any())
+        by_paint = sorted(paint, key=lambda name: -paint[name])
+        return merged, set(by_paint[max_surfaces:])
+
+    # The blocks with brown ground in them or in the pixels round them, and
+    # those beside, which share those pixels: these can give something up. What
+    # they do reaches one block further. All kept as they were, to go back to.
+    wanted = set()
+    for top, (rows, _, paint) in enumerate(_blocks_as_the_import_counts(ground.shape, block_size)):
+        wanted.update((top, int(c)) for c in np.flatnonzero(paint(clearing)))
+    beside = {block for near in wanted for block in neighbours(near)}
+    before = {block: surfaces(block) for near in beside for block in neighbours(near)}
+    kept = {block: {name: mask[around(block)].copy() for name, mask in masks.items()
+                    if mask[around(block)].any()} for block in before}
+
+    def put_back(block):
+        for name, mask in masks.items():
+            mask[around(block)] = kept[block].get(name, 0)
+        clearing[around(block)] = 0             # not in ``masks`` before
+
     for mask in takes:
         mask[ground] = 0
     masks["clearing"] = clearing
+    step = {block: 0 if block in beside else _CLEARING_STEPS for block in before}
+    to_check = dict.fromkeys(sorted(beside))
+    while to_check:
+        block = next(iter(to_check))
+        del to_check[block]
+        merged, dropped = before[block]
+        now_merged, now_dropped = surfaces(block)
+        if now_merged <= max(merged, max_surfaces) and now_dropped <= dropped:
+            continue
+        at = {name: mask[around(block)] for name, mask in masks.items()}
+        gave = False
+        while not gave and step[block] < _CLEARING_STEPS:
+            gave = _clearing_makes_room(at, step[block], threshold)
+            step[block] += 1
+        if not gave:
+            put_back(block)
+        # Its edge is its neighbours' too. This ends: every block has so many
+        # things to give up, and then goes back to what it was.
+        to_check.update(dict.fromkeys(b for b in neighbours(block) if b in before))
+    if not _mask_ships(clearing, clearing.size):
+        for block in before:
+            put_back(block)
+        del masks["clearing"]
+        return 0
     return int(np.count_nonzero(clearing))
 
 
