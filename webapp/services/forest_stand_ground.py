@@ -7,7 +7,7 @@ are made before any tree is planted, from the same coordinates: this module
 tells them which ground of a forest lies in a young or a clear-felled stand.
 That ground is left out of the forest floor, so the open grass takes it.
 
-It reads the mosaic only. A forest's mapped bare rock and wooded wetland are
+It reads the mosaic, and in Sweden the real growth stages (#750). A forest's mapped bare rock and wooded wetland are
 surfaces of their own in the masks already.
 
 **Which forests.** The planter merges the forests of one type that touch
@@ -52,15 +52,17 @@ def _by_type(forests: Optional[dict]) -> dict[str, dict]:
     return {k: {"type": "FeatureCollection", "features": v} for k, v in out.items()}
 
 
-def grass_stand_grid(forests: Optional[dict], bounds, width: int, height: int
+def grass_stand_grid(forests: Optional[dict], bounds, width: int, height: int, stages=None
                      ) -> Optional[tuple[np.ndarray, int]]:
     """``(grid, step)``: a coarse raster, ``step`` mask cells to a side, True
     where a forest's stand has grass for ground (STAND_GRASS_CLASSES).
 
     ``bounds`` is the masks' rectangle ``(min_x, min_y, max_x, max_y)`` in
     the country's projected metres, the features in the same; row 0 is the
-    north edge. None when there is nothing to do: stands off, no forest of
-    the size, or bounds in degrees (no projection, so no mosaic)."""
+    north edge. ``stages`` (#750): the real growth stages the planter reads
+    too, which hold in a forest of any size. None when there is nothing to do:
+    stands off, no forest of the size, or bounds in degrees (no projection, so
+    no mosaic)."""
     if not FOREST_STANDS or not STAND_GRASS_CLASSES or width <= 0 or height <= 0:
         return None
     west, south, east, north = (float(v) for v in bounds)
@@ -82,6 +84,7 @@ def grass_stand_grid(forests: Optional[dict], bounds, width: int, height: int
     coarse_bounds = (west, north - rows * step * cell_y, west + cols * step * cell_x, north)
     least = STAND_SMALL_FOREST_HA * 1e4 / (step * cell_x * step * cell_y)
     grid = np.zeros((rows, cols), dtype=bool)
+    small = np.zeros((rows, cols), dtype=bool) if stages is not None else None
     for collection in by_type.values():
         forest = rasterize_features_to_mask(collection, cols, rows, coarse_bounds).astype(bool)
         if not forest.any():
@@ -91,8 +94,14 @@ def grass_stand_grid(forests: Optional[dict], bounds, width: int, height: int
             continue
         large = np.bincount(labels.ravel(), minlength=count + 1) >= least
         large[0] = False
-        grid |= large[labels]
+        in_large = large[labels]
+        grid |= in_large
+        if small is not None:
+            small |= forest & ~in_large
         del labels
+    if small is not None:
+        small &= ~grid
+        grid |= small
     if not grid.any():
         return None
     # The centre of each coarse cell, in projected metres.
@@ -104,16 +113,20 @@ def grass_stand_grid(forests: Optional[dict], bounds, width: int, height: int
         if not at_r.size:
             continue
         y = north - ((r0 + at_r) * step + step / 2.0) * cell_y
-        part[at_r, at_c] = np.isin(mosaic_classes(x[at_c], y), grass)
+        hit = np.isin(mosaic_classes(x[at_c], y, stages=stages), grass)
+        if small is not None:
+            # In a small wood only what is real, not what the mosaic deals.
+            hit &= ~small[r0 + at_r, at_c] | (stages.at(x[at_c], y) > 0)
+        part[at_r, at_c] = hit
     return (grid, step) if grid.any() else None
 
 
-def grass_stand_ground(forests: Optional[dict], bounds, width: int, height: int
+def grass_stand_ground(forests: Optional[dict], bounds, width: int, height: int, stages=None
                        ) -> Optional[np.ndarray]:
     """``grass_stand_grid`` at the masks' own size: True for each mask cell
     in a stand whose ground is grass. For tests and small maps; the mask
     step uses ``take_grass_stands``, a strip at a time."""
-    found = grass_stand_grid(forests, bounds, width, height)
+    found = grass_stand_grid(forests, bounds, width, height, stages)
     if found is None:
         return None
     grid, step = found

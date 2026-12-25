@@ -6,7 +6,8 @@ Pure numpy and shapely, no IO, no clock. A stand is a cell of a jittered
 lattice laid over the country's projected coordinates, so the same ground is
 the same stand whatever map it is on. Each cell is dealt a class (mature,
 thinning, young, clear-felled); mapped bare rock and mapped wooded wetland
-overrule it. Within a stand the density drifts a little.
+overrule it. Within a stand the density drifts a little. In Sweden the young
+and the clear-felled ground is real (#750, services.forest_stage_source).
 
 ``ForestStands`` is what the planter is handed for one forest: the level it
 is planted at, and for any point its relative density and its class.
@@ -20,6 +21,7 @@ from typing import Optional, Sequence
 import numpy as np
 
 from config.forest_stands import (
+    CLEARCUT,
     FOREST_LIVE_TREES_PER_HA,
     ROCK,
     STAND_CLASSES,
@@ -30,6 +32,7 @@ from config.forest_stands import (
     STAND_SMALL_FOREST_AS,
     STAND_SMALL_FOREST_HA,
     SWAMP,
+    YOUNG,
 )
 from config.forest_trees import ForestRecipe, TreeKind
 
@@ -121,6 +124,14 @@ def _relative_density() -> np.ndarray:
     return density / float((shares * density).sum())
 
 
+def _grown_remap() -> np.ndarray:
+    """Class to class, with the young and the clear-felled made grown."""
+    remap = np.arange(len(STAND_CLASSES))
+    for a, b in STAND_SMALL_FOREST_AS.items():
+        remap[a] = b
+    return remap
+
+
 def mean_relative_density(small: bool) -> float:
     """What a forest with no mapped rock or wetland is planted at on
     average, relative to the level: 1 for a large one, a little more for a
@@ -133,18 +144,28 @@ def mean_relative_density(small: bool) -> float:
     return float((shares * rel[cls]).sum())
 
 
-def mosaic_classes(x, y, small: bool = False, seed: int = STAND_SEED) -> np.ndarray:
+def mosaic_classes(x, y, small: bool = False, seed: int = STAND_SEED, stages=None) -> np.ndarray:
     """The stand class the mosaic deals each point, ``(x, y)`` in the
     country's projected metres, before any mapped rock or wetland. ``small``:
     as in a forest under STAND_SMALL_FOREST_HA, which has no young and no
-    clear-felled stand."""
+    clear-felled stand.
+
+    ``stages`` (a ``services.forest_stage_source.StageGrid``, #750): where it
+    has data, the young and the clear-felled ground is what it says, in a
+    small forest too, and the mosaic deals mature against thinning only."""
     shares, _ = _mosaic()
-    remap = np.arange(len(STAND_CLASSES))
-    if small:
-        for a, b in STAND_SMALL_FOREST_AS.items():
-            remap[a] = b
+    grown = _grown_remap()
     draw = stand_draw(x, y, STAND_GRAIN_M, seed)
-    return remap[np.searchsorted(np.cumsum(shares)[:-1], draw, side="right")].astype(np.int64)
+    cls = np.searchsorted(np.cumsum(shares)[:-1], draw, side="right")
+    dealt = grown[cls] if small else cls
+    if stages is not None:
+        from services.forest_stage_source import STAGE_CLEARCUT, STAGE_GROWN, STAGE_YOUNG
+
+        code = stages.at(x, y)
+        dealt = np.select(
+            [code == STAGE_GROWN, code == STAGE_YOUNG, code == STAGE_CLEARCUT],
+            [grown[cls], YOUNG, CLEARCUT], default=dealt)
+    return dealt.astype(np.int64)
 
 
 def class_weights(species: Sequence[TreeKind]) -> np.ndarray:
@@ -182,11 +203,13 @@ class ForestStands:
     ``origin`` is the terrain's south-west corner in projected metres (the
     mosaic is anchored there, not to the map); ``rock`` and ``swamp`` are
     shapely geometries in terrain-local metres of the mapped bare rock and
-    wooded wetland that reach this forest, or None.
+    wooded wetland that reach this forest, or None. ``stages`` (#750): the
+    real growth stages, and ``area`` the forest's ground in terrain-local
+    metres, to know how much of each it holds.
     """
 
     def __init__(self, recipe: ForestRecipe, area_ha: float, origin=(0.0, 0.0), rock=None,
-                 swamp=None, seed: int = STAND_SEED):
+                 swamp=None, seed: int = STAND_SEED, stages=None, area=None):
         import shapely
 
         self.objects_per_ha = level_objects_per_ha(recipe)
@@ -194,11 +217,8 @@ class ForestStands:
         self._origin = (float(origin[0]), float(origin[1]))
         self._seed = int(seed)
         self._rel = _relative_density()
-        remap = np.arange(len(STAND_CLASSES))
-        if self.small:
-            for a, b in STAND_SMALL_FOREST_AS.items():
-                remap[a] = b
-        self._remap = remap
+        remap = _grown_remap() if self.small else np.arange(len(STAND_CLASSES))
+        self._stages = stages
         self._rock = rock if rock is not None and not rock.is_empty else None
         self._swamp = swamp if swamp is not None and not swamp.is_empty else None
         for geom in (self._rock, self._swamp):
@@ -208,7 +228,30 @@ class ForestStands:
                           if self._rock is None and self._swamp is None
                           else self._rel.max()) * (1.0 + STAND_CLUMP)
         self.mean = mean_relative_density(self.small)
+        # The share of the forest that is clear-felled ground.
+        shares, _ = _mosaic()
+        self.clearcut_share = 0.0 if self.small else float(shares[CLEARCUT])
+        # #750: the share of it under each code of the stage grid.
+        self.stage_shares: Optional[np.ndarray] = None
+        if stages is not None:
+            self._read_stages(area)
         self._weights: dict[int, np.ndarray] = {}
+
+    def _read_stages(self, area) -> None:
+        """The mean, the peak and the clear-felled share with real stages."""
+        from services.forest_stage_source import (
+            STAGE_CLEARCUT, STAGE_GROWN, STAGE_YOUNG, UNKNOWN,
+        )
+
+        share = self._stages.shares(area, self._origin)
+        self.stage_shares = share
+        self.mean = float(share[UNKNOWN] * self.mean
+                          + share[STAGE_GROWN] * mean_relative_density(True)
+                          + share[STAGE_YOUNG] * self._rel[YOUNG]
+                          + share[STAGE_CLEARCUT] * self._rel[CLEARCUT])
+        self.clearcut_share = float(share[UNKNOWN] * self.clearcut_share + share[STAGE_CLEARCUT])
+        if share[STAGE_YOUNG] > 0:
+            self.peak = max(self.peak, float(self._rel[YOUNG]) * (1.0 + STAND_CLUMP))
 
     def classes(self, x, z) -> np.ndarray:
         """The stand class index at each terrain-local ``(x, z)``."""
@@ -216,7 +259,8 @@ class ForestStands:
 
         x = np.asarray(x, dtype=np.float64)
         z = np.asarray(z, dtype=np.float64)
-        cls = mosaic_classes(x + self._origin[0], z + self._origin[1], self.small, self._seed)
+        cls = mosaic_classes(x + self._origin[0], z + self._origin[1], self.small, self._seed,
+                             self._stages)
         if self._swamp is not None and x.size:
             cls = np.where(shapely.contains_xy(self._swamp, x, z), SWAMP, cls)
         if self._rock is not None and x.size:

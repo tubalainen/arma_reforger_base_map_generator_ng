@@ -14,11 +14,9 @@ from typing import Optional
 
 from config.forest_decor import DECOR_FOREST_GENERATORS
 from config.forest_stands import (
-    CLEARCUT,
     CLEARCUT_RASPBERRIES_PER_HA,
     CLEARCUT_STUMPS_PER_HA,
     FOREST_STANDS,
-    STAND_CLASSES,
 )
 from config.forest_trees import ForestRecipe
 
@@ -32,6 +30,8 @@ class ForestStandPlanting:
         self._wooded_wetland: list = []
         self._stand_ground_index = None
         self.forest_stands_used = 0
+        # #750: hectares of forest under each code of the stage grid.
+        self._stage_ha = [0.0, 0.0, 0.0, 0.0]
 
     def _forest_stands_on(self) -> bool:
         return bool(FOREST_STANDS)
@@ -86,11 +86,28 @@ class ForestStandPlanting:
             forest["recipe"], area.area / 1e4, origin=self._stand_origin(),
             rock=self._stand_shape_over(rock_index, rocks, area),
             swamp=self._stand_shape_over(wet_index, wets, area),
+            stages=self.forest_stages, area=area,
         )
         forest["recipe"] = ForestRecipe(
             objects_per_ha=stands.objects_per_ha, species=forest["recipe"].species)
         self.forest_stands_used += 1
+        if stands.stage_shares is not None:
+            for code, share in enumerate(stands.stage_shares):
+                self._stage_ha[code] += float(share) * area.area / 1e4
         return stands
+
+    def _real_stage_summary(self) -> Optional[dict]:
+        """#750: hectares of planted forest by real growth stage, for
+        metadata.json; None on a map whose stands are the mosaic's."""
+        if self.forest_stages is None or not sum(self._stage_ha):
+            return None
+        from services.forest_stage_source import (
+            STAGE_CLEARCUT, STAGE_GROWN, STAGE_YOUNG, UNKNOWN,
+        )
+
+        return {name: round(self._stage_ha[code], 1) for name, code in (
+            ("clear_felled_ha", STAGE_CLEARCUT), ("young_ha", STAGE_YOUNG),
+            ("grown_ha", STAGE_GROWN), ("no_data_ha", UNKNOWN))}
 
     def _forest_objects_per_ha(self, forest: dict) -> float:
         """What a queued forest wants per plantable hectare, decoration
@@ -100,7 +117,7 @@ class ForestStandPlanting:
         if stands is None:
             return forest["recipe"].objects_per_ha + decor
         felled = 0.0
-        if not stands.small and decor:
-            felled = (STAND_CLASSES[CLEARCUT].share / sum(c.share for c in STAND_CLASSES)
+        if stands.clearcut_share and decor:
+            felled = (stands.clearcut_share
                       * (CLEARCUT_STUMPS_PER_HA + CLEARCUT_RASPBERRIES_PER_HA))
         return stands.objects_per_ha * stands.mean + decor + felled

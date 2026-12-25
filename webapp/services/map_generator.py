@@ -2229,8 +2229,11 @@ def step_generate_surface_masks(
     road_bridges=None,
     golf_photo_path: Optional[Path] = None,
     prepared_ground=None,
+    forest_stages=None,
 ) -> dict:
     """Step 5: Generate surface masks using the elevation array from step 4.
+
+    ``forest_stages`` (#750): the real growth stages of Sweden's forests.
 
     ``golf_photo_path`` (#671): the warped orthophoto, when it is one the
     golf courses can be read from; ``None`` keeps them even lawn.
@@ -2337,6 +2340,7 @@ def step_generate_surface_masks(
         dam_reshaped=dam_reshaped,
         deck_bare_mask=deck_bare_mask,
         golf_photo_path=golf_photo_path,
+        forest_stages=forest_stages,
         deck_way_ids=deck_way_ids,
     )
 
@@ -3872,13 +3876,24 @@ async def _run_pipeline(job: MapGenerationJob):
         else:
             job.add_log("Downloading satellite imagery from Sentinel-2 Cloudless...")
 
-        satellite_result = await until_stopped(job, step_fetch_satellite_imagery(
-            bbox=sat_fetch_bbox,
-            target_size_x=sat_fetch_w,
-            target_size_z=sat_fetch_h,
-            output_dir=output_dir,
-            country_codes=country_info.get("countries", []),
-            job=job,
+        # #750: Sweden's real clear-cuts and young forest, over the terrain
+        # rectangle, alongside the imagery. None elsewhere, and when a
+        # service fails: the forests then keep their made-up stands.
+        from services.forest_stage_source import fetch_forest_stages
+
+        satellite_result, forest_stages = await until_stopped(job, asyncio.gather(
+            step_fetch_satellite_imagery(
+                bbox=sat_fetch_bbox,
+                target_size_x=sat_fetch_w,
+                target_size_z=sat_fetch_h,
+                output_dir=output_dir,
+                country_codes=country_info.get("countries", []),
+                job=job,
+            ),
+            fetch_forest_stages(
+                transformer, primary_country, osm_data.get("forests"),
+                osm_data.get("buildings"), job,
+            ),
         ))
 
         job.progress = 62
@@ -4039,6 +4054,7 @@ async def _run_pipeline(job: MapGenerationJob):
             dam_reshaped=heightmap_result.get("_dam_reshaped"),
             road_bridges=heightmap_result.get("_road_bridges"),
             golf_photo_path=golf_photo_path,
+            forest_stages=forest_stages,
             prepared_ground=heightmap_result.get("_prepared_ground"),
         )
 
@@ -4308,6 +4324,7 @@ async def _run_pipeline(job: MapGenerationJob):
             object_packs=tuple(pack.key for pack in object_packs),
             country=primary_country,
             prepared_ground=heightmap_result.get("_prepared_ground"),
+            forest_stages=forest_stages,
         )
         # generate_all is pure CPU + file IO (shapely unions, RDP, layer
         # writing) and used to run inline on the event loop. On a large map

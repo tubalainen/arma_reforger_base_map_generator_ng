@@ -147,3 +147,83 @@ CLEARCUT_RASPBERRIES_PER_HA = 45.0
 BUSH_DEPTH_WEIGHTS: tuple[tuple[float, float], ...] = (
     (20.0, 3.0), (40.0, 2.0), (60.0, 1.0), (float("inf"), 0.7),
 )
+
+# ---------------------------------------------------------------------------
+# #750: real clear-cuts and young forest (Sweden)
+# ---------------------------------------------------------------------------
+# Where two Swedish agencies say what stage a forest is in, their answer takes
+# the place of the mosaic's young and clear-felled stands. The mosaic still
+# deals mature against thinning, and everything where they have no data (the
+# far side of a border) and in every other country. If either service fails,
+# the whole map keeps the mosaic.
+#
+#   clear-felled   a regeneration felling up to FELLED_CLEARCUT_MAX_YEARS ago
+#   young          a felling up to FELLED_YOUNG_MAX_YEARS ago, or "temporarily
+#                  not forest" in the land cover raster
+#   grown          everything else
+#
+# Checked on two 3 x 3 km areas against orthophotos of spring 2026 and laser
+# height (docs in issue #750): ground felled 13-20 years ago has a median
+# height of 6.5 m, 21-27 years ago 9 m.
+FOREST_REAL_STAGES = True
+FELLED_CLEARCUT_MAX_YEARS = 7
+FELLED_YOUNG_MAX_YEARS = 20
+# An open patch (clear-felled and young together) smaller than this stays
+# grown forest.
+REAL_STAGE_MIN_PATCH_HA = 0.5
+# No young stand this close to a building: thinned ground round a house is
+# "temporarily not forest" to the raster, and would become a thicket.
+YOUNG_BUILDING_CLEAR_M = 50.0
+
+# The raster's own cell, on whole tens of metres in EPSG:3006, and how far
+# past the map it is read, so that a patch on the edge is measured whole.
+STAGE_CELL_M = 10
+STAGE_MARGIN_M = 200
+STAGE_CRS = "EPSG:3006"
+# Raster ground "temporarily not forest" this close to a fresh felling is the
+# rim of the same clearing.
+STAGE_RIM_CELLS = 2
+
+# Naturvårdsverket, Nationella Marktäckedata (NMD): keyless WMS, CC0. A
+# palette GeoTIFF, one colour per class. NMD2023 has no data in much of the
+# northern mountain forest; NMD2018, from the same service, has.
+NMD_WMS_URL = "https://geodata.naturvardsverket.se/inspire/lc-nmd/wms"
+NMD_LAYER = "LC.LandCoverRaster.Bas.2023.v2.x"
+NMD_FALLBACK_LAYER = "LC.LandCoverRaster.Bas.2018"
+NMD_SOURCE = "Naturvårdsverket NMD"
+# The service refuses an image of more than 64 MB at 3 bytes a pixel.
+NMD_MAX_SIDE_PX = 4000
+# Classes by colour, read back from the service with GetFeatureInfo on
+# 2026-12-23. The palette index differs between the layers, and the printed
+# colour table of the product description is off by 1-2 steps.
+# 118 / 128 "temporärt ej skog" on firm ground / on wetland.
+NMD_OPEN_FOREST_COLOURS: tuple[tuple[int, int, int], ...] = ((205, 205, 102), (137, 137, 68))
+# 111-117 / 121-127, the grown forest. Read only to know the palette is still
+# the one these colours came from.
+NMD_GROWN_FOREST_COLOURS: tuple[tuple[int, int, int], ...] = (
+    (110, 140, 5), (45, 95, 0), (78, 112, 0), (56, 168, 0),
+    (76, 230, 0), (170, 255, 0), (151, 230, 0),
+    (89, 140, 85), (48, 94, 80), (35, 115, 90), (67, 136, 112),
+    (137, 205, 155), (165, 245, 120), (171, 205, 120),
+)
+# No data. In NMD2023 also arable land, which NMD2018 has in another colour:
+# only a cell white in both is unknown.
+NMD_NO_DATA_COLOUR = (255, 255, 255)
+
+# Skogsstyrelsen, "Utförda avverkningar": keyless REST, CC0. Polygons of
+# fellings with their date, paged.
+FELLINGS_URL = (
+    "https://geodpags.skogsstyrelsen.se/arcgis/rest/services/Geodataportal/"
+    "GeodataportalVisaUtfordavverkning/MapServer/1/query"
+)
+FELLINGS_SOURCE = "Skogsstyrelsen Utförda avverkningar"
+# The felling that clears a stand; the others are for roads, golf courses...
+FELLINGS_KIND = "Föryngringsavverkning"
+FELLINGS_PAGE = 2000
+# 33 x 33 km in Bergslagen has 5 536. More than this is not a map's answer.
+FELLINGS_MAX = 60_000
+FELLINGS_SIMPLIFY_M = 3
+STAGE_REQUESTS_AT_ONCE = 3
+STAGE_TIMEOUT_S = 60.0
+# For the whole step. 32 x 32 km takes about 10 s; this only stops a hang.
+STAGE_WATCHDOG_S = 180.0
