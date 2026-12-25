@@ -289,7 +289,7 @@ def test_run_generation_queues_the_second_job(pipeline):
 
 def test_queue_time_does_not_count_against_the_timeout(pipeline, monkeypatch):
     gates, started = pipeline
-    monkeypatch.setattr(map_generator, "JOB_TIMEOUT_MINUTES", 0.3 / 60)
+    monkeypatch.setattr(map_generator, "JOB_TIMEOUT_MINUTES", 1.5 / 60)
 
     async def scenario():
         a, b = _job("a"), _job("b")
@@ -297,10 +297,13 @@ def test_queue_time_does_not_count_against_the_timeout(pipeline, monkeypatch):
         ta = asyncio.create_task(map_generator.run_generation(a))
         await asyncio.sleep(FAST * 3)
         tb = asyncio.create_task(map_generator.run_generation(b))
-        await asyncio.sleep(0.2)
-        gates[a.job_id].set()  # a ends before its timeout
+        # Each runs 0.9 s of its 1.5 s: room for a loaded machine. b's wait and
+        # run together are over 1.5 s, so it fails if its wait counts.
+        await asyncio.sleep(0.9)
+        gates[a.job_id].set()
         await ta
-        gates[b.job_id].set()  # b has waited 0.2 s of its 0.3 s already
+        await asyncio.sleep(0.9)
+        gates[b.job_id].set()
         await tb
         assert (a.status, b.status) == ("completed", "completed")
 
