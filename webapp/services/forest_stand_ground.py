@@ -175,6 +175,10 @@ class NeedleShare:
         return np.where((ground & self.TYPED) > 0, self._floor.rows(rows, outline),
                         outline.astype(np.float32))
 
+    def conifer_outline(self) -> np.ndarray:
+        """True under the conifer outlines, whatever stands there."""
+        return (np.asarray(self._ground) & self.CONIFER) > 0
+
     def split(self, floor: np.ndarray, needles: bool) -> None:
         """Take from ``floor`` (float, changed in place) the other floor's
         part."""

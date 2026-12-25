@@ -1036,6 +1036,34 @@ def auto_merge_violations(
     return masks
 
 
+def one_floor_in_full_blocks(
+    masks: dict[str, np.ndarray],
+    block_size: int = BLOCK_FACE_SIZE,
+    threshold: int = BLOCK_SURFACE_THRESHOLD,
+) -> int:
+    """#749: in a block over the limit that holds both forest floors, give
+    the smaller one's ground to the other, in place. Which floor lies under
+    the trees matters less than the rock, shore or road the block merge would
+    take out for it. Returns the blocks changed."""
+    pine, leaf = masks.get("pine_floor"), masks.get("forest_floor")
+    if pine is None or leaf is None:
+        return 0
+    found = check_block_saturation(masks, block_size, threshold)["details"]
+    changed = 0
+    for detail in found:
+        if not {"pine_floor", "forest_floor"} <= set(detail["surface_names"]):
+            continue
+        by, bx = detail["block_y"] * block_size, detail["block_x"] * block_size
+        a = pine[by:by + block_size, bx:bx + block_size]
+        b = leaf[by:by + block_size, bx:bx + block_size]
+        if int(a.sum()) < int(b.sum()):
+            a, b = b, a
+        a[:] = np.minimum(a.astype(np.uint16) + b, 255).astype(a.dtype)
+        b[:] = 0
+        changed += 1
+    return changed
+
+
 # A mask ships (step 7) when this many pixels, 0.1 % of the map, are painted
 # at MEANINGFUL_INTENSITY or more, or MIN_STRONG_SURFACE_PIXELS above
 # STRONG_SURFACE_INTENSITY (#217: a road is thin).
@@ -3224,7 +3252,10 @@ def _generate_surface_masks(
             transition_px=max(1, int(round(CORRIDOR_SURFACE_EDGE_M / cell_size_m))),
         ))
         ground["heather"] = corridor_heath_patches(
-            corridor_binary & coniferous_binary.astype(bool), cell_size_m,
+            # By the outline, as the corridor's plants: the scrub under a
+            # line says nothing of the forest beside it (#749).
+            corridor_binary & (coniferous_binary.astype(bool) if needles is None
+                               else needles.conifer_outline()), cell_size_m,
         )
 
     # The rules of step 4, one pass over the map (``share_the_ground``): the
@@ -3381,6 +3412,11 @@ def _generate_surface_masks(
     # =========================================================================
     if job:
         job.progress = 73
+
+    if needles is not None:
+        folded = one_floor_in_full_blocks(mask_arrays)
+        if folded:
+            logger.info(f"Forest floors: {folded} full block(s) keep one floor of the two")
 
     # Each pass takes one surface out of every over-full block, so a block
     # can need as many passes as there are surfaces over the limit (#391

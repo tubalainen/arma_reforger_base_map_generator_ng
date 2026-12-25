@@ -371,6 +371,40 @@ class TestTheFloor:
         both = typed["pine_floor"] + typed["forest_floor"]
         assert np.abs(both - plain["pine_floor"] - plain["forest_floor"]).max() <= 2
 
+    def test_a_full_block_gives_up_a_floor_and_nothing_else(self):
+        from services.surface_mask_generator import one_floor_in_full_blocks
+
+        names = ("grass", "gravel", "dirt", "heath", "pine_floor", "forest_floor")
+        masks = {n: np.zeros((32, 64), dtype=np.uint8) for n in names}
+        for i, n in enumerate(names):
+            masks[n][i, :] = 255
+        masks["pine_floor"][10:20, :] = 255
+        masks["dirt"][:, 32:] = 0               # the eastern block has room
+        before = {n: m.copy() for n, m in masks.items()}
+        assert one_floor_in_full_blocks(masks) == 1
+        assert not masks["forest_floor"][:, :32].any()
+        assert (masks["pine_floor"][5, :32] == 255).all()
+        for n in names[:4]:
+            assert (masks[n] == before[n]).all()
+        for n in names:
+            assert (masks[n][:, 32:] == before[n][:, 32:]).all()
+
+    def test_the_power_corridors_keep_the_outlines_kind(self):
+        import inspect
+
+        from services import surface_mask_generator
+        from services.forest_stand_ground import type_the_floor
+
+        outline = np.zeros((500, 500), dtype=np.uint8)
+        outline[50:450, 50:450] = 1
+        moved = outline.copy()
+        share = type_the_floor(_grid(np.full((100, 100), BROADLEAF)), self._forests(), self.BOUNDS,
+                               moved, outline)
+        assert not moved.any()
+        assert (share.conifer_outline() == (outline > 0)).all()
+        assert "needles.conifer_outline()" in inspect.getsource(
+            surface_mask_generator._generate_surface_masks)
+
     def test_no_strip_of_grass_between_the_two(self, tmp_path):
         m = self._masks(_halves(SPRUCE, BROADLEAF), tmp_path=tmp_path)
         floor = m["pine_floor"] + m["forest_floor"]
@@ -428,6 +462,10 @@ def test_the_pipeline_hands_the_kinds_to_the_planter_and_the_masks():
 
     from services import map_generator
 
+    from services import surface_mask_generator
+
+    assert "one_floor_in_full_blocks(mask_arrays)" in inspect.getsource(
+        surface_mask_generator._generate_surface_masks)
     assert inspect.getsource(map_generator._run_pipeline).count("forest_types=forest_types") == 2
     for step in (map_generator.step_generate_surface_masks,):
         assert "forest_types=forest_types" in inspect.getsource(step)
