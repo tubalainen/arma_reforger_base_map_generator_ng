@@ -1770,7 +1770,7 @@ def _present_in_blocks(tile: _Tile) -> list[np.ndarray]:
     present = [getattr(tile, name) for name in _SHARING]
     if tile.one_floor:
         present = [getattr(tile, name) for name in _SHARING if name not in ("forest", "pine")]
-        present.append(np.maximum(tile.forest, tile.pine))
+        present.append(np.minimum(tile.forest + tile.pine, 1.0))
     return present + [np.ones(tile.water.shape, dtype=np.float32)]
 
 

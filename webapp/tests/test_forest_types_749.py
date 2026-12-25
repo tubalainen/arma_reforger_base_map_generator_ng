@@ -485,3 +485,46 @@ def test_two_floors_take_the_room_of_one_from_the_optional_grass():
     assert _room_in_blocks(_present_in_blocks(tile), [(patch, tile.meadow)])[0].all()
     tile.one_floor = False                  # two outlines' floors, as before #749
     assert not _room_in_blocks(_present_in_blocks(tile), [(patch, tile.meadow)])[0].any()
+
+
+def test_a_faint_floor_split_in_two_still_counts():
+    from types import SimpleNamespace
+
+    from services.surface_mask_generator import _SHARING, _present_in_blocks
+
+    tile = SimpleNamespace(water=np.zeros((32, 32), dtype=bool), one_floor=True,
+                           **{name: np.zeros((32, 32), dtype=np.float32) for name in _SHARING})
+    tile.pine[:], tile.forest[:] = 0.03, 0.03       # each under the merge's 10 of 255
+    assert _present_in_blocks(tile)[-2].max() == pytest.approx(0.06)
+
+
+@pytest.mark.parametrize("typed", [True, False])
+def test_the_whole_step_counts_one_floor_only_with_kinds(monkeypatch, tmp_path, typed):
+    import sys
+
+    from services import surface_mask_generator as smg
+
+    seen, real = {}, smg._present_in_blocks
+
+    def spy(tile):
+        seen.setdefault(sys._getframe(1).f_code.co_name, set()).add(bool(tile.one_floor))
+        return real(tile)
+
+    monkeypatch.setattr(smg, "_present_in_blocks", spy)
+
+    def polygons(ring, **props):
+        return {"type": "FeatureCollection", "features": [{
+            "type": "Feature", "properties": props,
+            "geometry": {"type": "Polygon", "coordinates": [ring]}}]}
+
+    forest = [[100, 100], [900, 100], [900, 900], [100, 900], [100, 100]]
+    corridor = [[100, 480], [900, 480], [900, 520], [100, 520], [100, 480]]
+    smg.generate_surface_masks(
+        elevation=np.full((500, 500), 10.0, dtype=np.float32),
+        osm_data={"forests": polygons(forest, type="forest", leaf_type="needleleaved"),
+                  "power_corridors": polygons(corridor)},
+        bounds=TestTheFloor.BOUNDS,
+        cell_size_m=2.0, output_dir=tmp_path, country_code="SE", grass_variety=True,
+        forest_types=_halves(SPRUCE, BROADLEAF) if typed else None,
+        forest_stages=StageGrid(codes=np.full((100, 100), 1, dtype=np.uint8), west=0.0, north=NORTH))
+    assert seen == {"_power_corridor_floor": {typed}, "_varieties_take_their_room": {typed}}
