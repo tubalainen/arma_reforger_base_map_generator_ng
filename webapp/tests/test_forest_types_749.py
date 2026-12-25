@@ -469,3 +469,19 @@ def test_the_pipeline_hands_the_kinds_to_the_planter_and_the_masks():
     assert inspect.getsource(map_generator._run_pipeline).count("forest_types=forest_types") == 2
     for step in (map_generator.step_generate_surface_masks,):
         assert "forest_types=forest_types" in inspect.getsource(step)
+
+
+def test_two_floors_take_the_room_of_one_from_the_optional_grass():
+    from types import SimpleNamespace
+
+    from services.surface_mask_generator import _SHARING, _present_in_blocks, _room_in_blocks
+
+    empty = np.zeros((32, 32), dtype=np.float32)
+    tile = SimpleNamespace(water=np.zeros((32, 32), dtype=bool), one_floor=True,
+                           **{name: empty.copy() for name in _SHARING})
+    for i, name in enumerate(("pine", "forest", "gravel", "rock")):
+        getattr(tile, name)[i] = 1.0        # with the grass: five, or four
+    patch = np.ones((32, 32), dtype=np.float32)
+    assert _room_in_blocks(_present_in_blocks(tile), [(patch, tile.meadow)])[0].all()
+    tile.one_floor = False                  # two outlines' floors, as before #749
+    assert not _room_in_blocks(_present_in_blocks(tile), [(patch, tile.meadow)])[0].any()

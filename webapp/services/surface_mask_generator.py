@@ -1764,10 +1764,14 @@ _UNDER_SITE_SAND = (
 
 def _present_in_blocks(tile: _Tile) -> list[np.ndarray]:
     """What ``_room_in_blocks`` counts in a block: the sharing masks, and
-    the grass, which is everywhere."""
-    return [getattr(tile, name) for name in _SHARING] + [
-        np.ones(tile.water.shape, dtype=np.float32)
-    ]
+    the grass, which is everywhere. With ``one_floor`` (#749: the kinds of
+    forest lay two floors in one outline) the two count as one: in a block
+    that comes out too full, ``one_floor_in_full_blocks`` makes them one."""
+    present = [getattr(tile, name) for name in _SHARING]
+    if tile.one_floor:
+        present = [getattr(tile, name) for name in _SHARING if name not in ("forest", "pine")]
+        present.append(np.maximum(tile.forest, tile.pine))
+    return present + [np.ones(tile.water.shape, dtype=np.float32)]
 
 
 def _optional_paints(tile: _Tile) -> None:
@@ -1941,6 +1945,7 @@ def share_the_ground(
     rasters: dict[str, np.ndarray],
     has_river_paint: bool,
     spill: "RasterSpill | None" = None,
+    one_floor: bool = False,
 ) -> tuple[dict[str, np.ndarray], dict[str, int]]:
     """Step 4 of the surface masks, from the soft-edged masks to the masks
     that share every land pixel (they sum to 1 with the grass), in one pass
@@ -1988,6 +1993,7 @@ def share_the_ground(
             "has_crest": bool(rasters["crest"].any()),
             "has_corridor": has_corridor,
             "has_river_paint": bool(has_river_paint),
+            "one_floor": one_floor,
         },
         spill=spill,
         block=BLOCK_FACE_SIZE,
@@ -2013,7 +2019,7 @@ def _varieties_take_their_room(tile: _Tile) -> None:
     # to a block that holds it already or has room for it. A block already at
     # five surfaces keeps its road, rock and crop rather than the merge taking
     # one of them out for a grass. Grass counts as present throughout.
-    present = [getattr(tile, name) for name in _SHARING] + [np.ones_like(tile.grass)]
+    present = _present_in_blocks(tile)
     dry_room, field_room, patch_room = _room_in_blocks(present, [
         (tile.grass * tile.dry, tile.fell),
         (tile.grass * (1.0 - tile.dry) * tile.tall_field, tile.fell),
@@ -2050,6 +2056,7 @@ def vary_the_grass(
     grass_variety: bool,
     patch_weight,
     spill: "RasterSpill | None" = None,
+    one_floor: bool = False,
 ) -> tuple[dict[str, np.ndarray], dict[str, int]]:
     """#449: the open grass varied by place, in three passes over the map
     round the two cuts of the tall-grass patches.
@@ -2079,9 +2086,11 @@ def vary_the_grass(
     if found["dry_tiles"] or patches.any() or found["tall_field_tiles"]:
         names = _SHARING + ("grass", "dry", "tall_field")
         roomed, _ = in_tiles(
-            {**{name: rasters[name] for name in names}, "patches": patches},
+            {**{name: rasters[name] for name in names}, "patches": patches,
+             "water": rasters["water"]},
             [_varieties_take_their_room],
             new=("patch_room", "open_grass"),
+            flags={"one_floor": one_floor},
             spill=spill,
             block=BLOCK_FACE_SIZE,
         )
@@ -3263,7 +3272,8 @@ def _generate_surface_masks(
     # and the power corridors get their grass, the roads, the lawns and the
     # bunkers win their ground, and the masks are normalised, the grass the
     # complement.
-    ground, ground_counts = share_the_ground(ground, has_river_paint, spill)
+    ground, ground_counts = share_the_ground(
+        ground, has_river_paint, spill, one_floor=needles is not None)
     (
         rock_float, forest_float, pine_float, asphalt_float,
         gravel_float, crop_float, dirt_float, sand_float, water_edge_float,
@@ -3326,6 +3336,7 @@ def _generate_surface_masks(
             open_grass, eligible, bounds, cell_size_m, room=room,
         ),
         spill,
+        one_floor=needles is not None,
     )
     fell_float, meadow_float, grass_float = (
         varied_ground["fell"], varied_ground["meadow"], varied_ground["grass"],
