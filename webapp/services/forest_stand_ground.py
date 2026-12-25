@@ -164,12 +164,15 @@ class NeedleShare:
     ``services.forest_types.PineFloor`` says of the ground inside the forests
     with kinds, the outline's own floor elsewhere."""
 
-    def __init__(self, floor, outline: np.ndarray, typed: np.ndarray):
-        self._floor, self._outline, self._typed = floor, outline, typed
+    CONIFER, TYPED = 1, 2       # bits of ``ground``
+
+    def __init__(self, floor, ground: np.ndarray):
+        self._floor, self._ground = floor, ground
 
     def rows(self, rows: slice) -> np.ndarray:
-        outline = self._outline[rows]
-        return np.where(self._typed[rows], self._floor.rows(rows, outline),
+        ground = np.asarray(self._ground[rows])
+        outline = (ground & self.CONIFER) > 0
+        return np.where((ground & self.TYPED) > 0, self._floor.rows(rows, outline),
                         outline.astype(np.float32))
 
     def split(self, floor: np.ndarray, needles: bool) -> None:
@@ -182,13 +185,14 @@ class NeedleShare:
 
 
 def type_the_floor(types, forests: Optional[dict], bounds, coniferous: np.ndarray,
-                   forest: np.ndarray) -> Optional[NeedleShare]:
+                   forest: np.ndarray, park=lambda raster: raster) -> Optional[NeedleShare]:
     """#749: move the line between the needle and the leaf floor to where the
     kinds of forest (``services.forest_types.TypeGrid``) have it. ``coniferous``
     and ``forest`` are the masks' rasters of the ground under the conifer
     outlines and under every outline; ``coniferous`` is changed in place.
     Returns the share of needles for the floors' soft edges, or None when the
-    outlines decide. Scrub and heath keep their ground: they have no kinds."""
+    outlines decide. Scrub and heath keep their ground: they have no kinds.
+    ``park``: the step's ``RasterSpill``, for the one raster this keeps."""
     from services.forest_types import pine_floor
     from services.utils.rasterize import rasterize_features_to_mask
 
@@ -196,12 +200,14 @@ def type_the_floor(types, forests: Optional[dict], bounds, coniferous: np.ndarra
     floor = pine_floor(types, bounds, width, height)
     if floor is None:
         return None
-    typed = np.zeros(forest.shape, dtype=bool)
+    ground = np.zeros(forest.shape, dtype=np.uint8)
     for collection in _by_type(forests).values():
-        typed |= rasterize_features_to_mask(collection, width, height, bounds).astype(bool)
-    if not typed.any():
+        ground[rasterize_features_to_mask(collection, width, height, bounds) > 0] = NeedleShare.TYPED
+    if not ground.any():
         return None
-    share = NeedleShare(floor, coniferous.astype(bool), typed)
+    ground[coniferous > 0] |= NeedleShare.CONIFER
+    ground = park(ground)
+    share = NeedleShare(floor, ground)
     for r0 in range(0, height, _STRIP_ROWS):
         rows = slice(r0, min(r0 + _STRIP_ROWS, height))
         coniferous[rows] = (share.rows(rows) >= 0.5) & forest[rows].astype(bool)

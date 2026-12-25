@@ -21,7 +21,9 @@ if str(WEBAPP_DIR) not in sys.path:
     sys.path.insert(0, str(WEBAPP_DIR))
 
 from config import forest_stands as cfg  # noqa: E402
-from config.forest_decor import CONIFEROUS, DECIDUOUS, MIXED, STUMP_SPECIES  # noqa: E402
+from config.forest_decor import (  # noqa: E402
+    CONIFEROUS, DECIDUOUS, FALLEN_TREES_PER_HA, MIXED, STUMP_SPECIES,
+)
 from config.forest_trees import FOREST_RECIPES  # noqa: E402
 from config.forest_types import (  # noqa: E402
     BROADLEAF, CONIFER_MIX, FOREST_TYPES, MIXED_WOOD, NMD_GROWN_FOREST_TYPES, NO_TYPE, PINE, SPRUCE,
@@ -281,6 +283,33 @@ class TestTheDecoration:
         assert is_pine[x < 500].mean() == pytest.approx(pine[CONIFEROUS], abs=0.03)
         assert is_pine[x >= 500].mean() == pytest.approx(pine[MIXED], abs=0.03)
 
+    def test_a_small_part_gets_its_share_of_fallen_trees(self):
+        codes = np.full((100, 100), BROADLEAF)
+        codes[:, 40:60] = SPRUCE
+        area = _square()
+        trees, recipe, stands = _plant(_grid(codes))
+        x = np.concatenate([self._added(
+            decorate_forest(trees, recipe, CONIFEROUS, area, area, _Flat(), seed, stands=stands),
+            "fallen_trees")[0] for seed in range(30)])
+        # A fifth of the forest; the birch around it has none.
+        assert len(x) == pytest.approx(0.2 * 30 * FALLEN_TREES_PER_HA * 100, rel=0.35)
+        assert ((x >= 390) & (x <= 610)).all()
+
+    def test_dead_trees_are_swapped_in_their_own_part_only(self, monkeypatch):
+        from config.forest_decor import DEAD_SWAP
+
+        dead_ref, (live, _) = next(iter(DEAD_SWAP[CONIFEROUS].items()))
+        shared = next((g for g in (MIXED, DECIDUOUS)
+                       if any(k.reference == dead_ref for k in FOREST_RECIPES[g].species)), None)
+        done, _ = self._decorate(_halves(SPRUCE, MIXED_WOOD if shared == MIXED else BROADLEAF))
+        n = len(done.trees) - len(done.added_what)
+        refs = np.array([k.reference for k in done.recipe.species])[done.trees.kind[:n]]
+        west = done.trees.x[:n] < 500
+        assert not (refs[west] == dead_ref).any()
+        assert (refs[west] == live.reference).any()
+        if shared:
+            assert (refs[~west] == dead_ref).any()
+
     def test_the_budget_counts_the_parts(self):
         from services.forest_decor_planting import ForestDecorPlanting
 
@@ -300,7 +329,7 @@ class TestTheFloor:
             "type": "Feature", "properties": {"type": kind, "leaf_type": leaf},
             "geometry": {"type": "Polygon", "coordinates": [ring]}}]}
 
-    def _masks(self, types, forests=None, tmp_path=None):
+    def _masks(self, types, forests=None, tmp_path=None, stages=None):
         from services.surface_mask_generator import generate_surface_masks
         from PIL import Image
 
@@ -308,8 +337,9 @@ class TestTheFloor:
             elevation=np.full((500, 500), 10.0, dtype=np.float32),
             osm_data={"forests": forests or self._forests()}, bounds=self.BOUNDS, cell_size_m=2.0,
             output_dir=tmp_path, country_code="SE", grass_variety=False, forest_types=types,
-            forest_stages=StageGrid(codes=np.full((100, 100), 1, dtype=np.uint8), west=0.0,
-                                    north=NORTH))
+            forest_stages=StageGrid(
+                codes=np.full((100, 100), 1, dtype=np.uint8) if stages is None else stages,
+                west=0.0, north=NORTH))
         assert out
         found = {n: next(tmp_path.rglob(f"surface_{n}.png"), None)
                  for n in ("pine_floor", "forest_floor")}
@@ -323,6 +353,23 @@ class TestTheFloor:
         pine, leaf = m["pine_floor"], m["forest_floor"]
         assert pine[250, 150] > 200 and leaf[250, 150] == 0
         assert leaf[250, 350] > 200 and pine[250, 350] == 0
+
+    def test_north_is_up(self, tmp_path):
+        codes = np.full((100, 100), BROADLEAF)
+        codes[:30] = PINE                   # the northern 300 m
+        m = self._masks(_grid(codes), tmp_path=tmp_path)
+        assert m["pine_floor"][100, 250] > 200 and m["pine_floor"][300, 250] == 0
+        assert m["forest_floor"][300, 250] > 200 and m["forest_floor"][100, 250] == 0
+
+    def test_a_clearing_has_neither_floor(self, tmp_path):
+        (tmp_path / "a").mkdir(), (tmp_path / "b").mkdir()
+        stages = np.full((100, 100), 1, dtype=np.uint8)
+        stages[40:60, 30:70] = STAGE_CLEARCUT   # across the line between the kinds
+        typed = self._masks(_halves(SPRUCE, BROADLEAF), None, tmp_path / "a", stages)
+        plain = self._masks(None, None, tmp_path / "b", stages)
+        assert plain["pine_floor"][250, 250] == 0 and plain["pine_floor"][250, 80] > 200
+        both = typed["pine_floor"] + typed["forest_floor"]
+        assert np.abs(both - plain["pine_floor"] - plain["forest_floor"]).max() <= 2
 
     def test_no_strip_of_grass_between_the_two(self, tmp_path):
         m = self._masks(_halves(SPRUCE, BROADLEAF), tmp_path=tmp_path)

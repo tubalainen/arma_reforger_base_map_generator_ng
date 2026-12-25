@@ -2499,7 +2499,8 @@ def _generate_surface_masks(
     # a whole outline.
     from services.forest_stand_ground import type_the_floor
 
-    needles = type_the_floor(forest_types, forests, bounds, coniferous_binary, forest_binary)
+    needles = type_the_floor(forest_types, forests, bounds, coniferous_binary, forest_binary,
+                             park=spill)
     # Deciduous = all forest minus coniferous
     deciduous_binary = forest_binary & ~coniferous_binary
     # #769: a young and a clear-felled stand stand on grass, not on the

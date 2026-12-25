@@ -627,9 +627,10 @@ def decorate_forest(
     #    swapped for a live sibling, and the forest gets its snags below.
     for part in parts:
         for dead_ref, live in DEAD_SWAP.get(part.generator, {}).items():
-            i = b.index.get(dead_ref)
-            if i is not None:
-                hit = b.cols["kind"] == i
+            # Two parts' recipes can hold the same prefab, one row each.
+            rows = [i for i, k in enumerate(recipe.species) if k.reference == dead_ref]
+            if rows:
+                hit = np.isin(b.cols["kind"], rows) & part.own(b.cols["x"], b.cols["z"])
                 pick = hit & (rng.uniform(0, 1, hit.size) < live[1])
                 b.cols["kind"][pick] = b.kind_of(live[0])
                 out.dead_swapped_live += int(pick.sum())
@@ -774,7 +775,9 @@ def decorate_forest(
             shapely.prepare(deep)
         wanted = _poisson(rng, FALLEN_TREES_PER_HA * ha * part.share * density_factor)
         placed = 0
-        spots = _uniform_in(deep, wanted * FALLEN_TREE_TRIES, rng) if wanted else (np.zeros(0),) * 2
+        # Over the whole forest, so as many more tries as this part is smaller.
+        tries = int(round(wanted * FALLEN_TREE_TRIES / part.share))
+        spots = _uniform_in(deep, tries, rng) if wanted else (np.zeros(0),) * 2
         here = part.own(*spots)
         for x, z in zip(spots[0][here], spots[1][here]):
             if placed >= wanted:
