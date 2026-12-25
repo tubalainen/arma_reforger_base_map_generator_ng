@@ -1038,6 +1038,15 @@ def auto_merge_violations(
     return masks
 
 
+def leave_out_what_does_not_ship(masks: dict[str, np.ndarray]) -> int:
+    """Empty the masks step 7 will not write and give their ground to another
+    surface of the block (``fill_unpainted``). Returns the pixels filled."""
+    for name, array in masks.items():
+        if name != "grass" and not _mask_ships(array, array.size):
+            array[:] = 0
+    return fill_unpainted(masks)
+
+
 def one_floor_in_full_blocks(
     masks: dict[str, np.ndarray],
     block_size: int = BLOCK_FACE_SIZE,
@@ -3703,10 +3712,7 @@ def _generate_surface_masks(
     # with the default layer (wheat in a stream on SE_632P0). It goes to a
     # surface the block holds instead.
     total_pixels = h * w
-    for name, array in mask_arrays.items():
-        if name != "grass" and not _mask_ships(array, total_pixels):
-            array[:] = 0
-    unpainted_filled = fill_unpainted(mask_arrays)
+    unpainted_filled = leave_out_what_does_not_ship(mask_arrays)
     if unpainted_filled:
         logger.info(f"Unpainted ground: {unpainted_filled} px given to a surface of their block")
 
@@ -3717,6 +3723,7 @@ def _generate_surface_masks(
 
     bare_px = brown_the_bare_clearings(mask_arrays, bare_ground)
     if bare_px:
+        leave_out_what_does_not_ship(mask_arrays)       # it took from other surfaces
         logger.info(f"Fresh clear-cuts: {bare_px * cell_size_m ** 2 / 1e4:.1f} ha of brown ground")
 
     saturation_final = check_block_saturation(mask_arrays)
