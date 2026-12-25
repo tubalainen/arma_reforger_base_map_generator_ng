@@ -38,6 +38,19 @@ def test_a_dense_map_reserves_more_than_an_empty_one_of_its_size():
     assert mb.estimate_with_features(10369, 10369, 70_000, 40_000) > empty + 2 * GB
 
 
+def test_the_reservation_covers_the_measured_maps():
+    usable = int(16 * GB * mb.USABLE_FRACTION)      # the compose file's limit
+    # Bergen 10.5 km ran to its end with a peak of 4.09 GB.
+    bergen = mb.estimate_with_features(5248, 5248, 25_481, 18_597)
+    assert 1.1 * 4.09e9 < bergen < 1.3 * 4.09e9
+    assert 3 * bergen <= usable
+    # Bergen 18 km was killed at 4.97 GB, before its own peak; alone it fits.
+    assert 2 * 4.97e9 < mb.estimate_with_features(10369, 10369, 91_960, 47_755) <= usable
+    # A thinly built map of the smaller one's size reserves little more than before.
+    rural = mb.estimate_with_features(5248, 5248, 2_000, 2_500)
+    assert rural < 1.2 * mb.estimate_peak_bytes(5248, 5248, in_files=True)
+
+
 def test_the_reservation_follows_the_features_and_is_released():
     budget, job = _budget(20), FakeJob()
 

@@ -41,9 +41,14 @@ BYTES_PER_PIXEL = 250
 # the kernel reclaims under the limit, so they are not reserved.
 IN_FILES_BYTES_PER_PIXEL = 24
 # #851: ...and what the map's buildings and roads hold while the project files
-# are written, which no pixel count tells.
-IN_FILES_BYTES_PER_BUILDING = 30_000
-IN_FILES_BYTES_PER_ROAD = 30_000
+# are written, which no pixel count tells. Measured 2026-12-25 on one map, 10.5
+# km of Bergen (5248x5248 px, 25,481 buildings and 18,597 roads as downloaded):
+# a peak of 4.09 GB, 2.35 GB over what its pixels reserve, or 53 kB for each
+# building and road. One map cannot tell the two apart, so both get the same
+# amount, with a third added because nothing larger was run to its end. The
+# peak came while the forests were planted, clear of all of those shapes.
+IN_FILES_BYTES_PER_BUILDING = 70_000
+IN_FILES_BYTES_PER_ROAD = 70_000
 # ...but they need the disk: about what the arrays would have taken in
 # memory at their peak.
 IN_FILES_DISK_BYTES_PER_PIXEL = 250
