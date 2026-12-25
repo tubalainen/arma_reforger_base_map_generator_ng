@@ -159,6 +159,28 @@ def take_grass_stands(found: Optional[tuple[np.ndarray, int]], forest: np.ndarra
     return taken
 
 
+def bare_clearing_ground(stages, forest: np.ndarray, bounds) -> Optional[np.ndarray]:
+    """#750: True for each mask cell of ``forest`` on a clearing so fresh that
+    its ground is brown (``StageGrid.bare``), None when there is none."""
+    bare = getattr(stages, "bare", None)
+    if bare is None:
+        return None
+    height, width = forest.shape
+    west, south, east, north = (float(v) for v in bounds)
+    x = west + (np.arange(width) + 0.5) * (east - west) / width
+    y = north - (np.arange(height) + 0.5) * (north - south) / height
+    col = np.floor((x - stages.west) / stages.cell).astype(np.int64)
+    row = np.floor((stages.north - y) / stages.cell).astype(np.int64)
+    in_col, in_row = (col >= 0) & (col < bare.shape[1]), (row >= 0) & (row < bare.shape[0])
+    col, row = np.clip(col, 0, bare.shape[1] - 1), np.clip(row, 0, bare.shape[0] - 1)
+    out = np.zeros(forest.shape, dtype=bool)
+    for r0 in range(0, height, _STRIP_ROWS):
+        rows = slice(r0, min(r0 + _STRIP_ROWS, height))
+        out[rows] = (bare[np.ix_(row[rows], col)] & in_col & in_row[rows, None]
+                     & forest[rows].astype(bool))
+    return out if out.any() else None
+
+
 class NeedleShare:
     """How much of the forest floor is needles, at the masks' size: what
     ``services.forest_types.PineFloor`` says of the ground inside the forests

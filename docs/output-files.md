@@ -38,6 +38,7 @@ The generated ZIP package is organized into an Enfusion-ready project structure:
 | `surface_grass.png` | 8-bit grayscale PNG | Default grass/meadow surface (always present) |
 | `surface_forest_floor.png` | 8-bit grayscale PNG | Deciduous forest floor (only if present in area) |
 | `surface_pine_floor.png` | 8-bit grayscale PNG | Coniferous forest floor (only if present in area) |
+| `surface_clearing.png` | 8-bit grayscale PNG | Fresh clear-cuts, felled in the last three years (Sweden, only if present in area) |
 | `surface_rock.png` | 8-bit grayscale PNG | Rock/alpine surface (steep slopes + above treeline) |
 | `surface_asphalt.png` | 8-bit grayscale PNG | Paved roads + urban areas |
 | `surface_gravel.png` | 8-bit grayscale PNG | Gravel/unpaved roads |

@@ -29,6 +29,8 @@ SURFACE_CLASSES: dict[str, dict] = {
     "heath":        {"color": 110, "description": "Heath / heather"},
     "fell":         {"color": 120, "description": "Fell, dry hillsides, meadows and hay fields (MountainGrass_01, the tallest grass)"},
     "meadow":       {"color": 105, "description": "Tall-grass patches (Grass_03): taller grass than the base"},
+    # #750
+    "clearing":     {"color": 115, "description": "Fresh clear-cuts: brown ground"},
     # #428
     "lawn":         {"color": 95, "description": "Lawn round the houses"},
 }
