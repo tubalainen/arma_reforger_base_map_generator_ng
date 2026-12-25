@@ -127,6 +127,16 @@ class TestTheRoom:
         for n, was in before.items():
             assert (masks[n][N - 1:] == was[N - 1:]).all(), n
 
+    def test_a_full_block_does_not_hold_its_neighbour_back(self):
+        masks = self._full()
+        for i, name in enumerate(("rock", "gravel", "dirt", "sand")):   # more than the edge
+            at = (slice(N + 9 + 3 * i, N + 12 + 3 * i), slice(N + 5, 2 * N - 5))
+            masks[name][at], masks["grass"][at] = 255, 0
+        ground = self._middle(0)
+        ground[:N] = True                           # its last row is the full block's edge
+        assert brown_the_bare_clearings(masks, ground)
+        assert (masks["clearing"][:N] == 255).all() and not masks["clearing"][N:].any()
+
     def test_else_the_grass_beside_it_goes_too(self):
         masks = self._full()
         assert brown_the_bare_clearings(masks, self._middle(0.8))
@@ -200,16 +210,19 @@ class TestTheRoom:
         def seen(at, r, c):
             place = (slice(max(r * N - 1, 0), (r + 1) * N + 1), slice(max(c * N - 1, 0), (c + 1) * N + 1))
             paint = {n: int(m[place].sum()) for n, m in at.items() if m[place].any()}
-            merged = sum(bool((m[r * N:(r + 1) * N, c * N:(c + 1) * N] > 10).any()) for m in at.values())
-            return len(paint), merged, set(sorted(paint, key=lambda n: -paint[n])[MAX_SURFACES_PER_BLOCK:])
+            merged = {n for n, m in at.items() if (m[r * N:(r + 1) * N, c * N:(c + 1) * N] > 10).any()}
+            return merged, set(sorted(paint, key=lambda n: -paint[n])[MAX_SURFACES_PER_BLOCK:])
 
         assert brown_the_bare_clearings(masks, ground)
         assert (sum(m.astype(int) for m in masks.values()) == 255).all()
         for r in range(8):
             for c in range(8):
-                held, merged, dropped = seen(before, r, c)
-                now_held, now_merged, now_dropped = seen(masks, r, c)
-                assert now_held <= max(held, 5) and now_merged <= max(merged, 5) and now_dropped <= dropped
+                merged, dropped = seen(before, r, c)
+                now_merged, now_dropped = seen(masks, r, c)
+                assert len(now_merged) <= max(len(merged), MAX_SURFACES_PER_BLOCK)
+                # New among the dropped: only the edge of grass or clearing next door.
+                new = now_dropped - dropped
+                assert new <= {"clearing", "grass", "meadow", "fell"} and not new & now_merged
         for n in ("rock", "gravel", "sand", "crop"):        # what is solid stays
             assert (masks[n][before[n] > 10] >= before[n][before[n] > 10]).all(), n
 

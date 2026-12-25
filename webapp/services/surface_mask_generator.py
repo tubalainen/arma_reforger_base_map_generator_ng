@@ -1193,7 +1193,7 @@ def brown_the_bare_clearings(
     It must not cost a block a road, a shore or a rock. So by the merge's
     count a block may not go over the limit, and the terrain import, which
     counts any trace and the pixels round the block too, may drop no surface
-    it kept before. A block that would gives up
+    it kept before, but for the edge of grass or clearing next door. A block that would gives up
     optional ground (``_clearing_makes_room``); one that still would keeps its
     grass. Nothing is added when the mask would be too small to ship: that
     ground would have no paint at all. Returns the pixels changed."""
@@ -1215,17 +1215,18 @@ def brown_the_bare_clearings(
                 if r * block_size < height and c * block_size < width]
 
     def surfaces(block):
-        """How many surfaces it holds by the merge's count, and which the
-        import drops by its own: those with the least paint, past the limit."""
+        """Which surfaces it holds by the merge's count, and which the import
+        drops by its own: those with the least paint, past the limit."""
         paint = {}
-        merged = 0
+        merged = set()
         place = around(block)
         inside = tuple(slice(b * block_size, (b + 1) * block_size) for b in block)
         for name, mask in masks.items():
             total = int(mask[place].sum())
             if total:
                 paint[name] = total
-                merged += bool((mask[inside] > threshold).any())
+                if (mask[inside] > threshold).any():
+                    merged.add(name)
         by_paint = sorted(paint, key=lambda name: -paint[name])
         return merged, set(by_paint[max_surfaces:])
 
@@ -1255,7 +1256,8 @@ def brown_the_bare_clearings(
         del to_check[block]
         merged, dropped = before[block]
         now_merged, now_dropped = surfaces(block)
-        if now_merged <= max(merged, max_surfaces) and now_dropped <= dropped:
+        edges = {"clearing", *_CLEARING_TAKES} - now_merged
+        if len(now_merged) <= max(len(merged), max_surfaces) and now_dropped <= dropped | edges:
             continue
         at = {name: mask[around(block)] for name, mask in masks.items()}
         gave = False
