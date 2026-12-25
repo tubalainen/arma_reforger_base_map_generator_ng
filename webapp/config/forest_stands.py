@@ -168,6 +168,9 @@ BUSH_DEPTH_WEIGHTS: tuple[tuple[float, float], ...] = (
 FOREST_REAL_STAGES = True
 FELLED_CLEARCUT_MAX_YEARS = 7
 FELLED_YOUNG_MAX_YEARS = 20
+# A clearing felled this recently has brown ground (the ``clearing`` surface),
+# an older one has grass.
+FELLED_BARE_MAX_YEARS = 3
 # An open patch (clear-felled and young together) smaller than this stays
 # grown forest.
 REAL_STAGE_MIN_PATCH_HA = 0.5

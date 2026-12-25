@@ -149,6 +149,10 @@ SURFACE_MATERIAL_MAP = {
     "meadow":       f"{SURFACE_MATERIAL_BASE}/Grass_03.emat",
     "heath":        f"{SURFACE_MATERIAL_BASE}/Heather_01.emat",
     "fell":         f"{SURFACE_MATERIAL_BASE}/MountainGrass_01.emat",
+    # #750: the ground of a fresh clear-cut. One surface for every kind of
+    # forest: the leaf variant has the same mean colour, the sources do not say
+    # what stood there, and a second one would take a second of a block's five.
+    "clearing":     f"{SURFACE_MATERIAL_BASE}/ForestClearing_Coniferous_01.emat",
 }
 
 # #448: the colour the vanilla maps paint each surface in their colour map
@@ -275,6 +279,9 @@ SURFACE_MATERIAL_ALTERNATIVES = {
         f"{SURFACE_MATERIAL_BASE}/Heather_01.emat",
         f"{SURFACE_MATERIAL_BASE}/Debris_Rock_01.emat",
     ],
+    "clearing": [
+        f"{SURFACE_MATERIAL_BASE}/ForestClearing_Deciduous_01.emat",
+    ],
 }
 
 # Resource GUID of every material in SURFACE_MATERIAL_MAP (#305), keyed by the
@@ -290,6 +297,7 @@ SURFACE_MATERIAL_GUIDS: dict[str, str] = {
     "Terrains/Common/Surfaces/Crop_Field_02.emat": "59140E36E609115B",
     "Terrains/Common/Surfaces/Dirt_01.emat": "B7455636ABA4F383",
     "Terrains/Common/Surfaces/Dirt_02.emat": "E9AD7F7514297D8C",
+    "Terrains/Common/Surfaces/ForestClearing_Coniferous_01.emat": "B94AC985924177F3",
     "Terrains/Common/Surfaces/ForestDeciduous_01_Base.emat": "1D56AF99835B3D59",
     "Terrains/Common/Surfaces/ForestPine_01_Base.emat": "B065B644DA70652D",
     "Terrains/Common/Surfaces/Grass_01.emat": "5E80F5F438B08C00",
@@ -346,6 +354,8 @@ SURFACE_IMPORT_ORDER = [
     # #425: the airfield, paved like the roads.
     "concrete",
     "gravel", "crop", "row_crop", "dirt", "sand", "water_edge",
+    # #750
+    "clearing",
     # #391: grass-type surfaces after the dirt-type ones (Atlas 2), before
     # the base grass.
     "heath", "fell", "wetland", "meadow",

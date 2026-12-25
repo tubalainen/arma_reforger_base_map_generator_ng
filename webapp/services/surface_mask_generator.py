@@ -1066,6 +1066,24 @@ def one_floor_in_full_blocks(
     return changed
 
 
+def _blocks_as_the_import_counts(shape: tuple[int, int], block_size: int):
+    """For each row of blocks ``(rows, blocks, paint)``: its rows and each
+    block's columns, with the one pixel round a block that the terrain import
+    blends into it, and ``paint(mask)``, a mask's paint in each block."""
+    height, width = shape
+    left = np.maximum(np.arange(0, width, block_size) - 1, 0)
+    right = np.minimum(np.arange(0, width, block_size) + block_size + 1, width)
+    blocks = [slice(int(a), int(b)) for a, b in zip(left, right)]
+    for top in range(0, height, block_size):
+        rows = slice(max(top - 1, 0), min(top + block_size + 1, height))
+
+        def paint(mask, rows=rows):
+            total = np.concatenate(([0], mask[rows].sum(axis=0, dtype=np.int64).cumsum()))
+            return total[right] - total[left]
+
+        yield rows, blocks, paint
+
+
 def one_floor_where_the_import_counts(
     masks: dict[str, np.ndarray],
     block_size: int = BLOCK_FACE_SIZE,
@@ -1084,30 +1102,20 @@ def one_floor_where_the_import_counts(
     pine, leaf = masks.get("pine_floor"), masks.get("forest_floor")
     if pine is None or leaf is None:
         return 0
-    height, width = pine.shape
-    left = np.maximum(np.arange(0, width, block_size) - 1, 0)
-    right = np.minimum(np.arange(0, width, block_size) + block_size + 1, width)
     others = [name for name in masks if name not in ("pine_floor", "forest_floor")]
     full: list[tuple[float, slice, slice]] = []
-    for top in range(0, height, block_size):
-        rows = slice(max(top - 1, 0), min(top + block_size + 1, height))
-
-        def paint(mask):
-            """The strip's paint in each block of it, edge pixels included."""
-            total = np.concatenate(([0], mask[rows].sum(axis=0, dtype=np.int64).cumsum()))
-            return total[right] - total[left]
-
+    for rows, blocks, paint in _blocks_as_the_import_counts(pine.shape, block_size):
         both = (paint(pine) > 0) & (paint(leaf) > 0)
         if not both.any():
             continue
         painted = {name: paint(masks[name]) for name in others}
         count = sum((p > 0).astype(np.int64) for p in painted.values())
-        narrow = np.full(len(left), np.inf)
+        narrow = np.full(len(blocks), np.inf)
         for name in _NARROW_SURFACES:
             if name in painted:
                 narrow = np.where(painted[name] > 0, np.minimum(narrow, painted[name]), narrow)
         for i in np.flatnonzero(both & (count + 2 > max_surfaces)):
-            full.append((float(narrow[i]), rows, slice(int(left[i]), int(right[i]))))
+            full.append((float(narrow[i]), rows, blocks[i]))
     changed = 0
     for _, rows, cols in sorted(full, key=lambda block: -block[0]):
         a, b = pine[rows, cols], leaf[rows, cols]
@@ -1120,6 +1128,47 @@ def one_floor_where_the_import_counts(
         changed += 1
     one_floor_in_full_blocks(masks, block_size)
     return changed
+
+
+# What the brown ground of a fresh clear-cut takes the place of (#750): the
+# grass there and its varieties.
+_CLEARING_TAKES = ("grass", "meadow", "fell")
+
+
+def brown_the_bare_clearings(
+    masks: dict[str, np.ndarray],
+    ground: Optional[np.ndarray],
+    block_size: int = BLOCK_FACE_SIZE,
+    max_surfaces: int = MAX_SURFACES_PER_BLOCK,
+) -> int:
+    """#750: hand the grass on ``ground`` (bool, the fresh clear-cuts) to the
+    ``clearing`` surface, which is added to ``masks``. Optional, so it gives
+    way: it goes only where every block it would count in, by the terrain
+    import's count, has a place left. Nothing is added when too little is left
+    for the mask to ship: that ground would have no paint at all. Returns the
+    pixels changed."""
+    if ground is None or not ground.any():
+        return 0
+    ground = ground.copy()
+    kept_out = []
+    for rows, blocks, paint in _blocks_as_the_import_counts(ground.shape, block_size):
+        wanted = paint(ground) > 0
+        if not wanted.any():
+            continue
+        count = sum((paint(mask) > 0).astype(np.int64) for mask in masks.values())
+        kept_out += [(rows, blocks[i]) for i in np.flatnonzero(wanted & (count >= max_surfaces))]
+    for at in kept_out:
+        ground[at] = False
+    clearing = np.zeros(ground.shape, dtype=np.uint8)
+    takes = [masks[name] for name in _CLEARING_TAKES if name in masks]
+    for mask in takes:
+        np.add(clearing, mask, out=clearing, where=ground)      # the masks sum to 255
+    if not _mask_ships(clearing, clearing.size):
+        return 0
+    for mask in takes:
+        mask[ground] = 0
+    masks["clearing"] = clearing
+    return int(np.count_nonzero(clearing))
 
 
 # A mask ships (step 7) when this many pixels, 0.1 % of the map, are painted
@@ -2178,6 +2227,8 @@ PREVIEW_MASKS = (
 def _preview_part(masks: dict[str, np.ndarray], water: np.ndarray) -> np.ndarray:
     """The preview's colours for a piece of the map: every pixel is its own."""
     preview = np.zeros(water.shape + (3,), dtype=np.uint8)
+    # #750: brown, and only on a map with fresh clear-cuts.
+    clearing = masks["clearing"].astype(np.int16) if "clearing" in masks else 0
     # Green channel = grass + forest blend
     preview[:, :, 1] = np.clip(
         masks["grass"].astype(np.int16)
@@ -2186,7 +2237,8 @@ def _preview_part(masks: dict[str, np.ndarray], water: np.ndarray) -> np.ndarray
         + masks["meadow"].astype(np.int16) * 0.8
         + masks["wetland"].astype(np.int16) * 0.5
         + masks["fell"].astype(np.int16) * 0.6
-        + masks["heath"].astype(np.int16) * 0.3,
+        + masks["heath"].astype(np.int16) * 0.3
+        + clearing * 0.4,
         0, 255,
     ).astype(np.uint8)
     # Red channel = rock + dirt + gravel blend
@@ -2194,7 +2246,8 @@ def _preview_part(masks: dict[str, np.ndarray], water: np.ndarray) -> np.ndarray
         masks["rock"].astype(np.int16) * 0.5
         + masks["heath"].astype(np.int16) * 0.5
         + masks["dirt"].astype(np.int16) * 0.4
-        + masks["gravel"].astype(np.int16) * 0.3,
+        + masks["gravel"].astype(np.int16) * 0.3
+        + clearing * 0.5,
         0, 255,
     ).astype(np.uint8)
     # Blue channel = asphalt + water_edge blend
@@ -2226,7 +2279,8 @@ def surface_preview(mask_arrays: dict[str, np.ndarray], water: np.ndarray) -> np
 
     def strip(r0, r1):
         preview[r0:r1] = _preview_part(
-            {name: mask_arrays[name][r0:r1] for name in PREVIEW_MASKS}, water[r0:r1],
+            {name: mask_arrays[name][r0:r1] for name in (*PREVIEW_MASKS, "clearing")
+             if name in mask_arrays}, water[r0:r1],
         )
 
     # Float64 blends and their int16 terms, a handful alive at once.
@@ -2612,6 +2666,13 @@ def _generate_surface_masks(
             f"clear-felled stands stand on grass "
             f"({stand_grass_px / max(_count_pixels(lambda f: f, forest_binary), 1) * 100:.0f}% of the forest ground)"
         )
+    # #750: and a clearing felled in the last few years on brown ground.
+    from services.forest_stand_ground import bare_clearing_ground
+
+    bare_ground = (bare_clearing_ground(forest_stages, forest_binary, bounds)
+                   if stand_grass_px else None)
+    if bare_ground is not None:
+        bare_ground = spill(bare_ground)
 
     # Water bodies (for sand/shoreline transition).
     if job:
@@ -3547,6 +3608,10 @@ def _generate_surface_masks(
         folded = one_floor_where_the_import_counts(mask_arrays)
         if folded:
             logger.info(f"Forest floors: {folded} more block(s) keep one floor for the import")
+
+    bare_px = brown_the_bare_clearings(mask_arrays, bare_ground)
+    if bare_px:
+        logger.info(f"Fresh clear-cuts: {bare_px * cell_size_m ** 2 / 1e4:.1f} ha of brown ground")
 
     saturation_final = check_block_saturation(mask_arrays)
     if saturation_final["violations"] > 0:

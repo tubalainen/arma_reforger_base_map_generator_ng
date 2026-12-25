@@ -1,0 +1,174 @@
+"""Brown ground on fresh clear-cuts (#750)."""
+
+import numpy as np
+import pytest
+
+import config.forest_stands as cfg
+from config.enfusion import BLOCK_FACE_SIZE, MAX_SURFACES_PER_BLOCK
+from services.forest_stage_source import (
+    NMD_OPEN_FOREST, NMD_OTHER, STAGE_CLEARCUT, STAGE_GROWN, StageGrid, build_stages)
+from services.forest_stand_ground import bare_clearing_ground
+from services.surface_mask_generator import brown_the_bare_clearings, generate_surface_masks
+
+YEAR = 2026
+BOX = (0, 0, 1000, 1000)
+
+
+def _square(x0, y0, x1, y1):
+    return {"type": "Polygon", "coordinates": [[[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]]}
+
+
+def _felling(year, *square):
+    import datetime as dt
+
+    stamp = dt.datetime(year, 7, 1, tzinfo=dt.timezone.utc).timestamp() * 1000
+    return {"properties": {"Avvdatum": stamp}, "geometry": _square(*square)}
+
+
+def _stages(*fellings, nmd=NMD_OTHER):
+    cover = np.full((100, 100), nmd, dtype=np.uint8)
+    return build_stages(cover, cover, list(fellings), BOX, YEAR)
+
+
+class TestTheAge:
+    def test_the_limit(self):
+        assert cfg.FELLED_BARE_MAX_YEARS == 3 < cfg.FELLED_CLEARCUT_MAX_YEARS
+        for age, brown in ((0, True), (3, True), (4, False), (7, False), (8, False)):
+            s = _stages(_felling(YEAR - age, 200, 200, 500, 500))
+            assert (s.bare is not None) == brown, age
+            if brown:
+                assert (s.bare == (s.codes == STAGE_CLEARCUT)).all()
+
+    def test_the_last_felling_decides(self):
+        s = _stages(_felling(YEAR - 1, 200, 200, 400, 400), _felling(YEAR - 6, 200, 200, 600, 400))
+        assert s.bare[70, 30] and not s.bare[70, 50]
+        assert s.codes[70, 50] == STAGE_CLEARCUT
+
+    def test_the_rim_is_as_brown_as_its_clearing(self):
+        s = _stages(_felling(YEAR, 200, 200, 400, 400), nmd=NMD_OPEN_FOREST)
+        assert s.codes[70, 41] == STAGE_CLEARCUT and s.bare[70, 41]
+
+    def test_a_clearing_too_small_is_forest(self):
+        s = _stages(_felling(YEAR, 200, 200, 240, 240))
+        assert (s.codes == STAGE_GROWN).all() and s.bare is None
+
+
+def test_the_ground_lies_where_the_felling_is():
+    bare = np.zeros((100, 100), dtype=bool)
+    bare[10:20, 30:50] = True                       # 100-200 m from the north edge
+    s = StageGrid(codes=np.where(bare, STAGE_CLEARCUT, STAGE_GROWN).astype(np.uint8),
+                  west=0.0, north=1000.0, bare=bare)
+    forest = np.ones((500, 500), dtype=bool)
+    forest[:, 200:] = False
+    ground = bare_clearing_ground(s, forest, (0.0, 0.0, 1000.0, 1000.0))
+    want = np.zeros((500, 500), dtype=bool)
+    want[50:100, 150:200] = True
+    assert (ground == want).all()
+    assert bare_clearing_ground(None, forest, (0, 0, 1000, 1000)) is None
+    assert bare_clearing_ground(StageGrid(codes=s.codes, west=0.0, north=1000.0), forest,
+                                (0, 0, 1000, 1000)) is None
+
+
+N = BLOCK_FACE_SIZE
+
+
+class TestTheRoom:
+    def _masks(self, others):
+        """Three blocks by three: grass, and ``others`` rows of other
+        surfaces in the middle block."""
+        names = ("rock", "gravel", "dirt", "sand", "heath")[:others]
+        masks = {n: np.zeros((3 * N, 3 * N), dtype=np.uint8) for n in ("grass", "meadow", *names)}
+        masks["grass"][:] = 255
+        for i, n in enumerate(names):
+            masks[n][N + 5 + i, N + 5:2 * N - 5] = 255
+            masks["grass"][N + 5 + i, N + 5:2 * N - 5] = 0
+        return masks
+
+    def _count(self, masks, r, c):
+        at = (slice(max(r * N - 1, 0), (r + 1) * N + 1), slice(max(c * N - 1, 0), (c + 1) * N + 1))
+        return sum(bool(m[at].any()) for m in masks.values())
+
+    def test_only_grass_is_taken_and_the_sum_holds(self):
+        masks = self._masks(2)
+        masks["meadow"][:N], masks["grass"][:N] = 55, 200
+        before = {n: m.copy() for n, m in masks.items()}
+        ground = np.ones((3 * N, 3 * N), dtype=bool)
+        ground[:, :10] = False
+        assert brown_the_bare_clearings(masks, ground)
+        assert (sum(m.astype(int) for m in masks.values()) == 255).all()
+        for n in ("rock", "gravel"):
+            assert (masks[n] == before[n]).all()
+        assert not masks["grass"][:, 10:].any() and not masks["meadow"][:, 10:].any()
+        assert (masks["grass"][:, :10] == before["grass"][:, :10]).all()
+        assert (masks["clearing"][2 * N + 2, 10:] == 255).all()
+
+    @pytest.mark.parametrize("others,room", [(3, True), (4, False)])
+    def test_never_a_sixth_surface(self, others, room):
+        masks = self._masks(others)
+        assert brown_the_bare_clearings(masks, np.ones((3 * N, 3 * N), dtype=bool))
+        for r in range(3):
+            for c in range(3):
+                assert self._count(masks, r, c) <= MAX_SURFACES_PER_BLOCK
+        middle = masks["clearing"][N:2 * N, N:2 * N]
+        assert middle.any() == room
+        # A full block keeps the pixel round it too: the import blends it in.
+        assert masks["clearing"][N - 1, N:2 * N].any() == room
+        assert masks["clearing"][N - 2, N:2 * N].all()
+
+    def test_a_scrap_too_small_to_ship_stays_grass(self):
+        masks = self._masks(0)
+        ground = np.zeros((3 * N, 3 * N), dtype=bool)
+        ground[5, 5] = True
+        assert brown_the_bare_clearings(masks, ground) == 0
+        assert "clearing" not in masks and (masks["grass"] == 255).all()
+
+    def test_nothing_without_a_fresh_clearing(self):
+        masks = self._masks(1)
+        assert brown_the_bare_clearings(masks, None) == 0 and "clearing" not in masks
+
+
+class TestTheWholeStep:
+    def _run(self, tmp_path, bare):
+        from PIL import Image
+
+        codes = np.full((100, 100), STAGE_GROWN, dtype=np.uint8)
+        codes[30:70, 30:70] = STAGE_CLEARCUT
+        out = generate_surface_masks(
+            elevation=np.full((500, 500), 10.0, dtype=np.float32),
+            osm_data={"forests": {"type": "FeatureCollection", "features": [{
+                "type": "Feature", "properties": {"type": "forest", "leaf_type": "needleleaved"},
+                "geometry": _square(100, 100, 900, 900)}]}},
+            bounds=(0.0, 0.0, 1000.0, 1000.0), cell_size_m=2.0, output_dir=tmp_path,
+            country_code="SE",
+            forest_stages=StageGrid(codes=codes, west=0.0, north=1000.0,
+                                    bare=(codes == STAGE_CLEARCUT) if bare else None))
+        assert out
+        return {f.stem[8:]: np.asarray(Image.open(f)).astype(int)
+                for f in tmp_path.rglob("surface_*.png") if "preview" not in f.name}
+
+    def test_brown_inside_and_everything_else_as_before(self, tmp_path):
+        (tmp_path / "a").mkdir(), (tmp_path / "b").mkdir()
+        brown, green = self._run(tmp_path / "a", True), self._run(tmp_path / "b", False)
+        assert "clearing" not in green
+        assert (brown["clearing"][200:300, 200:300] > 250).all()
+        assert not brown["clearing"][:140].any() and not brown["clearing"][360:].any()
+        assert (brown["pine_floor"] == green["pine_floor"]).all()
+        assert (sum(brown.values()) == sum(green.values())).all()
+
+
+def test_the_preview_shows_it_brown():
+    from services.surface_mask_generator import PREVIEW_MASKS, _preview_part
+
+    masks = {n: np.zeros((2, 2), dtype=np.uint8) for n in (*PREVIEW_MASKS, "clearing")}
+    masks["clearing"][:] = 255
+    red, green, blue = _preview_part(masks, np.zeros((2, 2), dtype=bool))[0, 0]
+    assert red > green > blue
+
+
+def test_the_material_is_the_game_s():
+    from config.enfusion import SURFACE_IMPORT_ORDER, SURFACE_MATERIAL_MAP, surface_colour, surface_material_resource
+
+    material = SURFACE_MATERIAL_MAP["clearing"]
+    assert surface_material_resource(material) == (
+        "{B94AC985924177F3}Terrains/Common/Surfaces/ForestClearing_Coniferous_01.emat")
+    assert surface_colour(material) and "clearing" in SURFACE_IMPORT_ORDER

@@ -33,6 +33,7 @@ from typing import ClassVar, Optional
 import numpy as np
 
 from config.forest_stands import (
+    FELLED_BARE_MAX_YEARS,
     FELLED_CLEARCUT_MAX_YEARS,
     FELLED_YOUNG_MAX_YEARS,
     FELLINGS_KIND,
@@ -128,8 +129,13 @@ class CodeGrid:
         return counts / counts.sum() if counts.sum() else unknown
 
 
+@dataclass(frozen=True)
 class StageGrid(CodeGrid):
-    """Growth stages on the ground (UNKNOWN ... STAGE_CLEARCUT)."""
+    """Growth stages on the ground (UNKNOWN ... STAGE_CLEARCUT). ``bare``:
+    the clear-felled cells so fresh that the ground is brown (bool, the shape
+    of ``codes``), None for none."""
+
+    bare: Optional[np.ndarray] = None
 
 
 def grid_box(bounds) -> tuple[int, int, int, int]:
@@ -290,6 +296,7 @@ def build_stages(nmd: np.ndarray, nmd_fallback: np.ndarray, fellings: list[dict]
         if age <= FELLED_YOUNG_MAX_YEARS:
             cut.append((age, f["geometry"]))
     cut.sort(key=lambda a: -a[0])
+    bare = None
     if cut:
         # (geometry, value) with the stage as the value; 0 where nothing was felled.
         felled_stage = rasterize(
@@ -302,6 +309,9 @@ def build_stages(nmd: np.ndarray, nmd_fallback: np.ndarray, fellings: list[dict]
         fresh = felled_stage == STAGE_CLEARCUT
         rim = ndimage.binary_dilation(fresh, iterations=STAGE_RIM_CELLS) & (felled_stage == 0)
         codes[rim & (codes == STAGE_YOUNG)] = STAGE_CLEARCUT
+        bare = rasterize([(g, int(age <= FELLED_BARE_MAX_YEARS)) for age, g in cut],
+                         out_shape=codes.shape, transform=transform, dtype="uint8", fill=0) > 0
+        bare |= ndimage.binary_dilation(bare, iterations=STAGE_RIM_CELLS) & rim
 
     if len(buildings):
         import shapely
@@ -321,7 +331,11 @@ def build_stages(nmd: np.ndarray, nmd_fallback: np.ndarray, fellings: list[dict]
         small = np.bincount(labels.ravel(), minlength=count + 1) < least
         small[0] = False
         codes[small[labels]] = STAGE_GROWN
-    return StageGrid(codes=codes, west=float(west), north=float(north))
+    if bare is not None:
+        bare &= codes == STAGE_CLEARCUT
+        if not bare.any():
+            bare = None
+    return StageGrid(codes=codes, west=float(west), north=float(north), bare=bare)
 
 
 def building_shapes(buildings: Optional[dict], transformer) -> list:

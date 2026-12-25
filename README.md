@@ -60,7 +60,7 @@ Full walkthrough, upgrades and image tags: **[docs/setup.md](docs/setup.md)**.
   coniferous, deciduous or mixed forest carries the Forest Generator for its type **and its
   trees**: they are planted by the generator, clear of the map's roads, buildings and water,
   and written into the ZIP, so no forest generator has to be built in Workbench. In Sweden the
-  clear-cuts and the young forest are where they really are, and pine, spruce, mixed and birch
+  clear-cuts (brown ground on the fresh ones) and the young forest are where they really are, and pine, spruce, mixed and birch
   forest are told apart inside one outline. Lakes are ready for a
   Lake Generator prefab.
 - **Buildings** — one positioned prefab per OSM footprint, chosen by footprint size and
