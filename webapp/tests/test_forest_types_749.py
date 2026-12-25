@@ -371,23 +371,72 @@ class TestTheFloor:
         both = typed["pine_floor"] + typed["forest_floor"]
         assert np.abs(both - plain["pine_floor"] - plain["forest_floor"]).max() <= 2
 
+    def _full(self, width):
+        names = ("grass", "gravel", "dirt", "heath", "pine_floor", "forest_floor")
+        masks = {n: np.zeros((32, width), dtype=np.uint8) for n in names}
+        for i, n in enumerate(names):
+            masks[n][i, :] = 255
+        return masks
+
     def test_a_full_block_gives_up_a_floor_and_nothing_else(self):
         from services.surface_mask_generator import one_floor_in_full_blocks
 
-        names = ("grass", "gravel", "dirt", "heath", "pine_floor", "forest_floor")
-        masks = {n: np.zeros((32, 64), dtype=np.uint8) for n in names}
-        for i, n in enumerate(names):
-            masks[n][i, :] = 255
+        masks = self._full(96)
         masks["pine_floor"][10:20, :] = 255
-        masks["dirt"][:, 32:] = 0               # the eastern block has room
+        masks["dirt"][:, 31:] = 0               # the eastern blocks have room
         before = {n: m.copy() for n, m in masks.items()}
         assert one_floor_in_full_blocks(masks) == 1
-        assert not masks["forest_floor"][:, :32].any()
-        assert (masks["pine_floor"][5, :32] == 255).all()
-        for n in names[:4]:
+        assert not masks["forest_floor"][:, :33].any()
+        assert (masks["pine_floor"][5, :33] == 255).all()
+        for n in ("grass", "gravel", "dirt", "heath"):
             assert (masks[n] == before[n]).all()
-        for n in names:
-            assert (masks[n][:, 32:] == before[n][:, 32:]).all()
+        for n in masks:
+            assert (masks[n][:, 33:] == before[n][:, 33:]).all()
+
+    def test_a_trace_of_a_floor_takes_a_place_too(self):
+        """The import counts any weight, and drops the least paint: the road."""
+        from services.surface_mask_generator import one_floor_in_full_blocks
+
+        masks = self._full(32)
+        masks["forest_floor"][:] = 0
+        masks["forest_floor"][8:30] = 2         # below the merge's 10 of 255
+        masks["pine_floor"][10:20] = 253
+        masks["heath"] //= 100                  # any surface's trace counts
+        assert one_floor_in_full_blocks(masks) == 1
+        assert not masks["forest_floor"].any()
+
+    @pytest.mark.parametrize("side", ["west", "east", "north", "south"])
+    def test_a_floor_just_over_the_edge_counts(self, side):
+        from services.surface_mask_generator import one_floor_in_full_blocks
+
+        def turned(mask):                       # the full block lies west as built
+            turns = {"west": 0, "south": 1, "east": 2, "north": 3}[side]
+            return np.rot90(mask, turns)
+
+        masks = self._full(64)
+        masks["pine_floor"][10:20, :] = 255
+        masks["forest_floor"][:, :32] = 0       # only the neighbour has leaves
+        masks["dirt"][:, 31:] = masks["heath"][:, 31:] = 0
+        masks = {n: turned(m).copy() for n, m in masks.items()}
+        assert one_floor_in_full_blocks(masks) == 1
+        back = {"west": 0, "south": -1, "east": -2, "north": -3}[side]
+        leaf = np.rot90(masks["forest_floor"], back)
+        assert not leaf[:, 32].any()
+        assert leaf[5, 33:].all()
+
+    def test_the_block_with_the_smallest_road_gets_the_edge(self):
+        from services.surface_mask_generator import one_floor_in_full_blocks
+
+        for small, kind in ((0, "pine_floor"), (1, "forest_floor")):
+            masks = self._full(64)
+            masks["pine_floor"][10:30, :32] = 255
+            masks["forest_floor"][10:30, 32:] = 255
+            at = slice(small * 32 + 2, small * 32 + 30)
+            masks["gravel"][:, at] = 0
+            one_floor_in_full_blocks(masks)
+            other = "forest_floor" if kind == "pine_floor" else "pine_floor"
+            assert not masks[other][:, 31:33].any(), kind
+            assert masks[kind][15, 31:33].all()
 
     def test_the_power_corridors_keep_the_outlines_kind(self):
         import inspect

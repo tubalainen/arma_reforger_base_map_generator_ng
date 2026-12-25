@@ -905,6 +905,8 @@ MERGE_PROTECTED_SURFACES = ("concrete",)
 # surface no road paints, or the bed itself, instead. A bed must never cost
 # a road its paint (coordinator, 2026-12-16).
 ROAD_SURFACES = ("asphalt", "gravel", "dirt")
+# The surfaces that lie in narrow strips: roads, paths and shores (#749).
+_NARROW_SURFACES = ROAD_SURFACES + ("sand", "water_edge")
 # In such a block, before the beds go: a lawn (Grass_01, merged into the
 # base grass) or any surface no stronger than BED_MERGE_FRINGE of 255 there.
 BED_MERGE_CHEAP = ("lawn",)
@@ -1039,23 +1041,52 @@ def auto_merge_violations(
 def one_floor_in_full_blocks(
     masks: dict[str, np.ndarray],
     block_size: int = BLOCK_FACE_SIZE,
-    threshold: int = BLOCK_SURFACE_THRESHOLD,
+    max_surfaces: int = MAX_SURFACES_PER_BLOCK,
 ) -> int:
     """#749: in a block over the limit that holds both forest floors, give
     the smaller one's ground to the other, in place. Which floor lies under
-    the trees matters less than the rock, shore or road the block merge would
-    take out for it. Returns the blocks changed."""
+    the trees matters less than the rock, shore or road that would go for it.
+    Returns the blocks changed.
+
+    A full block is counted as the terrain import counts it, not as
+    ``check_block_saturation`` does: a surface takes a place by any trace at
+    all, and the import blends half a pixel over the block's edge, so the
+    pixels round the block count, and change, too. It drops the surface with
+    the least paint, a narrow road before a faint floor. Two full blocks side
+    by side with a floor each both want the pixels between them: the one with
+    the smallest road or shore comes last and gets them."""
     pine, leaf = masks.get("pine_floor"), masks.get("forest_floor")
     if pine is None or leaf is None:
         return 0
-    found = check_block_saturation(masks, block_size, threshold)["details"]
-    changed = 0
-    for detail in found:
-        if not {"pine_floor", "forest_floor"} <= set(detail["surface_names"]):
+    height, width = pine.shape
+    left = np.maximum(np.arange(0, width, block_size) - 1, 0)
+    right = np.minimum(np.arange(0, width, block_size) + block_size + 1, width)
+    others = [name for name in masks if name not in ("pine_floor", "forest_floor")]
+    full: list[tuple[float, slice, slice]] = []
+    for top in range(0, height, block_size):
+        rows = slice(max(top - 1, 0), min(top + block_size + 1, height))
+
+        def paint(mask):
+            """The strip's paint in each block of it, edge pixels included."""
+            total = np.concatenate(([0], mask[rows].sum(axis=0, dtype=np.int64).cumsum()))
+            return total[right] - total[left]
+
+        both = (paint(pine) > 0) & (paint(leaf) > 0)
+        if not both.any():
             continue
-        by, bx = detail["block_y"] * block_size, detail["block_x"] * block_size
-        a = pine[by:by + block_size, bx:bx + block_size]
-        b = leaf[by:by + block_size, bx:bx + block_size]
+        painted = {name: paint(masks[name]) for name in others}
+        count = sum((p > 0).astype(np.int64) for p in painted.values())
+        narrow = np.full(len(left), np.inf)
+        for name in _NARROW_SURFACES:
+            if name in painted:
+                narrow = np.where(painted[name] > 0, np.minimum(narrow, painted[name]), narrow)
+        for i in np.flatnonzero(both & (count + 2 > max_surfaces)):
+            full.append((float(narrow[i]), rows, slice(int(left[i]), int(right[i]))))
+    changed = 0
+    for _, rows, cols in sorted(full, key=lambda block: -block[0]):
+        a, b = pine[rows, cols], leaf[rows, cols]
+        if not a.any() or not b.any():
+            continue                            # a neighbour settled it
         if int(a.sum()) < int(b.sum()):
             a, b = b, a
         a[:] = np.minimum(a.astype(np.uint16) + b, 255).astype(a.dtype)
