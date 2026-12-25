@@ -153,6 +153,10 @@ _RAMP_SEARCH_M = 100.0
 _BUMP_MIN_M = 0.5
 _BUMP_BESIDE_M = 4.0
 _BUMP_REACH_M = 25.0
+# Less than this under the bridge nobody passes: what stands there is the
+# bridge. Lower rises are also looked for in the ground this far aside.
+_BUMP_HEADROOM_M = 2.5
+_BUMP_ASIDE_M = 8.0
 # #601: a bridge way's end is met by another way that shares its end node
 # or passes this near it (an approach drawn a hair off the bridge's node).
 _END_MET_M = 1.5
@@ -218,6 +222,8 @@ class BridgePlan:
     # and which way its approach leaves the deck ("a": towards A).
     # Their approaches are held on the deck like this way's own.
     merged_ends: list = field(default_factory=list)
+    # Whether a twin carriageway was merged onto this deck (_merge_twins).
+    twin_merged: bool = False
     # #849: the OSM end nodes of the other roads (no paths) on this deck.
     shared_nodes: set = field(default_factory=set)
 
@@ -646,6 +652,17 @@ def _s_on_way(line: np.ndarray, points: np.ndarray) -> np.ndarray:
     return np.asarray(s) - _WATER_REACH_M
 
 
+def _point_on_way(line: np.ndarray, s: float) -> np.ndarray:
+    """The point at ``s`` along the way ``line``, the way run on straight
+    past its ends (the inverse of :func:`_s_on_way`)."""
+    cum = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(line, axis=0).T))])
+    if s < 0.0:
+        return line[0] + _tangent(line, True) * s
+    if s > cum[-1]:
+        return line[-1] + _tangent(line, False) * (s - cum[-1])
+    return np.array([np.interp(s, cum, line[:, 0]), np.interp(s, cum, line[:, 1])])
+
+
 def _joints_beside(plans: list[BridgePlan], line: np.ndarray, length_m: float) -> tuple:
     """The interior joints of a deck already planned that lies beside this
     way (:func:`_beside`), as ``s`` along this way: its pillars are kept in
@@ -796,7 +813,7 @@ def _twin_fit(a: BridgePlan, b: BridgePlan) -> Optional[tuple[float, float]]:
     fits beside ``a``'s on one wide deck: ``(centre, width)``, the deck's
     centre line sideways off ``a``'s way (along its left normal) and the
     width of road it carries; ``None`` otherwise."""
-    if a.merged_ends or b.merged_ends:
+    if a.twin_merged or b.twin_merged:
         return None
     da, db = a.line[-1] - a.line[0], b.line[-1] - b.line[0]
     la, lb = float(np.hypot(*da)), float(np.hypot(*db))
@@ -869,7 +886,14 @@ def _merge_twins(plans: list[BridgePlan], water) -> int:
             a.relaid_for_water = relaid
             a.shared_ids.extend(x for x in b.osm_ids + b.shared_ids if x is not None)
             a.shared_nodes |= {b.node_a, b.node_b} | b.shared_nodes
-            a.merged_ends = _ends_on(a.line, b.line, b.node_a, b.node_b)
+            # A way that rode on b's deck (#849) rides on this one now.
+            ends = _ends_on(a.line, b.line, b.node_a, b.node_b)
+            same_way = ends[0][2] == "a"
+            a.merged_ends.extend(ends)
+            for node, at, side in b.merged_ends:
+                on_a = float(_s_on_way(a.line, _point_on_way(b.line, at))[0])
+                a.merged_ends.append((node, on_a, side if same_way else "ba"["ab".index(side)]))
+            a.twin_merged = True
             del plans[j]
             merged += 1
         i += 1
@@ -1559,7 +1583,8 @@ def seat_bridges(plans: list[BridgePlan], pieces: list, elevation, size, rail_ki
     if not plans:
         return stats
     boxes = _piece_boxes(pieces)
-    stats["bridges_out_of_roads"] = _take_bridges_out(plans, pieces, boxes)
+    stats["bridges_out_of_roads"] = _take_bridges_out(
+        plans, pieces, boxes, lambda x, z: sample_surface_local(elevation, x, z, size))
     unseated = [np.array(piece.profile, dtype=np.float64) for piece in pieces]
     ends: dict[tuple, list] = {}
     for piece in pieces:
@@ -1966,7 +1991,7 @@ def _arrives_there(plan: BridgePlan, piece, at: float) -> bool:
                for coord, end in ((coords[0], 0.0), (coords[-1], float(piece.s[-1]))))
 
 
-def _take_bridges_out(plans: list[BridgePlan], pieces: list, boxes: np.ndarray) -> int:
+def _take_bridges_out(plans: list[BridgePlan], pieces: list, boxes: np.ndarray, ground) -> int:
     """#849: the bridge taken out of the height of the roads under it.
 
     The elevation model still has some bridges in it, or a part of one. The
@@ -1976,8 +2001,11 @@ def _take_bridges_out(plans: list[BridgePlan], pieces: list, boxes: np.ndarray) 
     ``BRIDGE_RAMP_GRADE``, the road is laid straight between the ground on
     either side. Only where it stands more than ``_BUMP_MIN_M`` over that
     line, rises ``BRIDGE_ROAD_MAX_GRADE`` steeper than it, and meets no other
-    road there. A road is only lowered. Returns the number of places."""
+    road or bridge there; and where it is no crest of the ground's own
+    (:func:`_own_crest`, ``ground``: heights at local x, z). A road is only
+    lowered. Returns the number of places."""
     near: dict[int, np.ndarray] = {}
+    level: dict[int, float] = {}        # the lowest end of the bridges over it
     for plan in plans:
         run = np.asarray(plan.joints, dtype=np.float64)
         reach = plan.half_width_m + _BUMP_BESIDE_M
@@ -1986,7 +2014,10 @@ def _take_bridges_out(plans: list[BridgePlan], pieces: list, boxes: np.ndarray) 
             if piece.rail or len(piece.s) < 3 or _crossing(run, _piece_line(piece)) is None:
                 continue
             near[index] = near.get(index, False) | _near_line(piece, run, reach)
+            ends = np.asarray(ground(plan.line[[0, -1], 0], plan.line[[0, -1], 1]), dtype=np.float64)
+            level[index] = min(level.get(index, math.inf), float(ends.min()))
     nodes = _road_nodes(pieces) if near else {}
+    bridge_ends = {node for plan in plans for node in (plan.node_a, plan.node_b)}
     found = 0
     for index in sorted(near):
         piece = pieces[index]
@@ -1997,7 +2028,7 @@ def _take_bridges_out(plans: list[BridgePlan], pieces: list, boxes: np.ndarray) 
         # Decks side by side are one bridge.
         parts = np.split(under, np.flatnonzero(np.diff(s[under]) > _BUMP_BESIDE_M * 2.0) + 1)
         met = [at for coord, at in zip(piece.feature["geometry"]["coordinates"], piece.vertex_s)
-               if any(i != index for i, _ in nodes[_node_key(coord)])]
+               if _node_key(coord) in bridge_ends or any(i != index for i, _ in nodes[_node_key(coord)])]
         for part in parts:
             first, last = int(part[0]), int(part[-1])
             lo, hi = first, last
@@ -2015,12 +2046,39 @@ def _take_bridges_out(plans: list[BridgePlan], pieces: list, boxes: np.ndarray) 
             rise = np.abs(np.diff(over)) / np.maximum(np.diff(s[lo:hi + 1]), 1e-6)
             if over.max() <= _BUMP_MIN_M or rise.max() <= BRIDGE_ROAD_MAX_GRADE:
                 continue
+            if _own_crest(piece, lo, hi, lo + int(over.argmax()), level[index], ground):
+                continue
             y[lo:hi + 1] = np.minimum(y[lo:hi + 1], line)
             found += 1
             logger.debug("Bridges: way %s lowered by up to %.1f m under a bridge the elevation model still has (#849)",
                          (piece.feature.get("properties") or {}).get("osm_id"), float(over.max()))
         piece.profile = y
     return found
+
+
+def _own_crest(piece, lo: int, hi: int, top: int, bridge_y: float, ground) -> bool:
+    """Whether the rise of a road between its points ``lo`` and ``hi`` is the
+    ground's own: its ``top`` has headroom under the bridge (``bridge_y``),
+    and the ground on both sides of the road rises there too, half as much at
+    least. A bridge's remains end at its abutment on one side or the other,
+    or reach its level."""
+    if bridge_y - float(piece.profile[top]) < _BUMP_HEADROOM_M:
+        return False
+    a, b = max(top - 1, 0), min(top + 1, len(piece.s) - 1)
+    along = np.array([piece.x[b] - piece.x[a], piece.z[b] - piece.z[a]], dtype=np.float64)
+    aside = np.array([-along[1], along[0]]) / max(float(np.hypot(*along)), 1e-9) * _BUMP_ASIDE_M
+    at, s = [lo, top, hi], piece.s
+    share = (s[top] - s[lo]) / (s[hi] - s[lo])
+
+    def rise(first, crest, last) -> float:
+        return float(crest - (first + (last - first) * share))
+
+    least = rise(*np.asarray(piece.profile, dtype=np.float64)[at]) / 2.0
+    for sign in (1.0, -1.0):
+        heights = ground(np.asarray(piece.x)[at] + sign * aside[0], np.asarray(piece.z)[at] + sign * aside[1])
+        if rise(*np.asarray(heights, dtype=np.float64)) < least:
+            return False
+    return True
 
 
 def _room_at_end(arriving: list, over: float, pieces: list, nodes: dict,

@@ -86,6 +86,34 @@ def test_a_low_or_a_gentle_rise_under_a_bridge_is_the_road_s_own(transformer):  
         assert by["under"].profile == pytest.approx(before["under"], abs=1e-6)
 
 
+def test_a_street_that_a_bridge_ends_on_is_not_under_it(transformer):  # noqa: F811
+    """As at Møllendalsveien: the street is at the bridge's height there."""
+    roads = {"in": ("service", [(100.0, 256.0), (180.0, 256.0)]), "deck": ("service", [(180.0, 256.0), (202.0, 256.0)]),
+             "street": ("tertiary", [(202.0, 60.0), (202.0, 256.0), (202.0, 450.0)])}
+    ground = _cutting(5.0)
+    plans, _ = rb.plan_bridges(_features(transformer, roads), transformer)
+    pieces, by = _pieces_of(transformer, {k: v for k, v in roads.items() if k != "deck"}, ground)
+    assert rb._crossing(plans[0].joints, rb._piece_line(by["street"])) is not None
+    assert rb.seat_bridges(plans, pieces, ground, SIZE, "bed", CELL)["bridges_out_of_roads"] == 0
+
+
+def test_a_crest_of_the_ground_s_own_under_a_bridge_stays(transformer):  # noqa: F811
+    """Room under the bridge, and the ground rises on both sides of the road."""
+    x, z = np.arange(N) * CELL, SIZE[1] - np.arange(N) * CELL
+    here = np.clip(1.0 - (np.abs(z - 256.0) - 4.0) / 6.0, 0.0, 1.0)[:, None]
+    for wide, stays in ((True, True), (False, False)):
+        cut = (x > 180.0) & (x < 224.0)
+        crest = cut if wide else (x > 200.0) & (x < 224.0)      # else only the east abutment's foot
+        ground = _flat()
+        ground[:, cut] -= 9.0
+        ground += (3.0 * here * crest[None, :]).astype(np.float32)
+        roads = {"west": ("tertiary", [(20.0, 256.0), (176.0, 256.0)]), "deck": ("tertiary", [(176.0, 256.0), (228.0, 256.0)]),
+                 "east": ("tertiary", [(228.0, 256.0), (480.0, 256.0)]), "under": ("footway", [(202.0, 60.0), (202.0, 450.0)])}
+        _, by, before = _seat(transformer, roads, ground)
+        assert before["under"].max() > FLAT - 8.0
+        assert (by["under"].profile.max() > FLAT - 8.0) == stays
+
+
 def test_a_road_that_meets_another_on_the_rise_is_left(transformer):  # noqa: F811
     _, by, _ = _under_a_bridge(transformer, _cutting(5.0), {
         "under": ("primary", [(202.0, 60.0), (202.0, 256.0), (202.0, 450.0)]),
@@ -107,6 +135,32 @@ def test_the_road_to_the_other_lane_comes_onto_the_deck(transformer):  # noqa: F
     assert len(plan.shared_ids) == 1 and len(plan.merged_ends) == 2
     assert plan.lift_m == 0.0 and not [u for u in plan.under if "below_m" in u]
     assert np.abs(by["lane"].profile - FLAT).max() < 0.2
+
+
+@pytest.mark.parametrize("flip", [False, True])
+@pytest.mark.parametrize("shared_on", ["a", "b"])
+def test_a_shared_deck_still_merges_with_its_twin(transformer, shared_on, flip):  # noqa: F811
+    """#641: two lanes on one deck and the other carriageway beside it, close
+    enough for one wide deck. Every road onto it is held on it."""
+    main = {"a": 256.0, "b": 260.3}
+    twin = "b" if shared_on == "a" else "a"
+    y, other = main[shared_on], main[twin]
+    way = lambda z, back=False: [(190.0, z), (214.0, z)][::-1 if back else 1]  # noqa: E731
+    roads = {"deck_a": ("secondary", way(main["a"])), "deck_b": ("secondary", way(main["b"], flip)),
+             "deck_lane": ("secondary", [(190.0, y), (213.0, y + 0.8 * (1 if shared_on == "b" else -1))]),
+             "w1": ("secondary", [(20.0, y), (190.0, y)]), "e1": ("secondary", [(214.0, y), (480.0, y)]),
+             "w2": ("secondary", [(20.0, other), (190.0, other)]), "e2": ("secondary", [(214.0, other), (480.0, other)]),
+             "e3": ("secondary", [(213.0, y + 0.8 * (1 if shared_on == "b" else -1)), (300.0, 200.0 if y < 258 else 330.0)])}
+    plans, stats = rb.plan_bridges(_features(transformer, roads), transformer)
+    assert stats["shared"] == 1 and stats["twins_merged"] == 1
+    plan, = plans
+    assert plan.wide and len(plan.shared_ids) == 2 and len(plan.merged_ends) == 4
+    # Every end lies where its way ends, on the side it lies.
+    for node, at, side in plan.merged_ends:
+        x, z = transformer.wgs84_to_local(*node)
+        where = float(rb._s_on_way(plan.line, np.array([x, z]))[0])
+        assert at == pytest.approx(where, abs=0.1)
+        assert side == ("a" if where < plan.length_m / 2.0 else "b")
 
 
 def test_a_path_that_meets_the_deck_s_own_path_keeps_its_clearance(transformer):  # noqa: F811
