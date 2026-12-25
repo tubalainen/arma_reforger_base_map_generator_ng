@@ -18,11 +18,13 @@ decides, as before and as in every other country.
 (config.forest_trees). For the conifers the measured spruce-pine recipe is
 shifted between its two species: ``FG_Forest_Pine1`` is no pine heath, it was
 measured at 36 % pine, 37 % hazel and 26 % birch. The base game has no oak
-and no beech, so birch stands in for them (owner's decision 2026-12-25). The
-density is each recipe's own level (config.forest_stands): 350 live trees per
-hectare for the conifers and the mixed wood, 276 for birch, whose recipe has
-no more. The growth stage (#750) is untouched: a felled or a young area keeps
-its stage, the kind only says of which species.
+and no beech, so birch stands in for them. That and the smoothing below are
+the study's proposal (issue #749); the owner has not decided on them.
+
+The density is each recipe's own level (config.forest_stands): 350 live trees
+per hectare for the conifers and the mixed wood, 276 for birch, whose recipe
+has no more. The growth stage (#750) is untouched: a felled or a young area
+keeps its stage, the kind only says of which species.
 """
 
 from __future__ import annotations
@@ -65,7 +67,8 @@ FOREST_TYPES: dict[int, ForestType] = {
 _BY_LAST_DIGIT = (PINE, SPRUCE, CONIFER_MIX, MIXED_WOOD, BROADLEAF, BROADLEAF, BROADLEAF)
 NMD_GROWN_FOREST_TYPES: tuple[int, ...] = _BY_LAST_DIGIT * 2
 
-# Each cell takes the commonest kind of the square this wide around it: single
+# Each cell takes the commonest kind of the square this wide around it (the
+# study's proposal): single
 # cells are too fine (6 000 patches on 9 km2), 50 m gives stands.
 TYPE_SMOOTH_M = 50
 # Forest ground the raster has no kind for, in either year, takes the nearest

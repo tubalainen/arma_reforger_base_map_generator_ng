@@ -148,7 +148,7 @@ def _full(value) -> np.ndarray:
 
 
 class TestTheConfig:
-    def test_the_owners_figures(self):
+    def test_the_proposed_figures(self):
         assert cfg.FELLED_CLEARCUT_MAX_YEARS == 7
         assert cfg.FELLED_YOUNG_MAX_YEARS == 20
         assert cfg.REAL_STAGE_MIN_PATCH_HA == 0.5
