@@ -1041,20 +1041,46 @@ def auto_merge_violations(
 def one_floor_in_full_blocks(
     masks: dict[str, np.ndarray],
     block_size: int = BLOCK_FACE_SIZE,
-    max_surfaces: int = MAX_SURFACES_PER_BLOCK,
+    threshold: int = BLOCK_SURFACE_THRESHOLD,
 ) -> int:
     """#749: in a block over the limit that holds both forest floors, give
     the smaller one's ground to the other, in place. Which floor lies under
-    the trees matters less than the rock, shore or road that would go for it.
-    Returns the blocks changed.
+    the trees matters less than the rock, shore or road the block merge would
+    take out for it. Returns the blocks changed."""
+    pine, leaf = masks.get("pine_floor"), masks.get("forest_floor")
+    if pine is None or leaf is None:
+        return 0
+    found = check_block_saturation(masks, block_size, threshold)["details"]
+    changed = 0
+    for detail in found:
+        if not {"pine_floor", "forest_floor"} <= set(detail["surface_names"]):
+            continue
+        by, bx = detail["block_y"] * block_size, detail["block_x"] * block_size
+        a = pine[by:by + block_size, bx:bx + block_size]
+        b = leaf[by:by + block_size, bx:bx + block_size]
+        if int(a.sum()) < int(b.sum()):
+            a, b = b, a
+        a[:] = np.minimum(a.astype(np.uint16) + b, 255).astype(a.dtype)
+        b[:] = 0
+        changed += 1
+    return changed
 
-    A full block is counted as the terrain import counts it, not as
-    ``check_block_saturation`` does: a surface takes a place by any trace at
-    all, and the import blends half a pixel over the block's edge, so the
-    pixels round the block count, and change, too. It drops the surface with
-    the least paint, a narrow road before a faint floor. Two full blocks side
-    by side with a floor each both want the pixels between them: the one with
-    the smallest road or shore comes last and gets them."""
+
+def one_floor_where_the_import_counts(
+    masks: dict[str, np.ndarray],
+    block_size: int = BLOCK_FACE_SIZE,
+    max_surfaces: int = MAX_SURFACES_PER_BLOCK,
+) -> int:
+    """#749: the same, after the merge, by the terrain import's own count.
+    There a surface takes one of a block's places by any trace at all, and the
+    import blends half a pixel over the block's edge, so the pixels round the
+    block count, and change, too. Of too many it drops the surface with the
+    least paint, a narrow road before a faint floor.
+
+    Two full blocks side by side with a floor each both want the pixels
+    between them: the one with the smallest road or shore comes last and gets
+    them. A neighbour that this fills over the merge's limit
+    (``one_floor_in_full_blocks``) takes them back: that limit always holds."""
     pine, leaf = masks.get("pine_floor"), masks.get("forest_floor")
     if pine is None or leaf is None:
         return 0
@@ -1092,6 +1118,7 @@ def one_floor_in_full_blocks(
         a[:] = np.minimum(a.astype(np.uint16) + b, 255).astype(a.dtype)
         b[:] = 0
         changed += 1
+    one_floor_in_full_blocks(masks, block_size)
     return changed
 
 
@@ -3515,6 +3542,11 @@ def _generate_surface_masks(
     unpainted_filled = fill_unpainted(mask_arrays)
     if unpainted_filled:
         logger.info(f"Unpainted ground: {unpainted_filled} px given to a surface of their block")
+
+    if needles is not None:
+        folded = one_floor_where_the_import_counts(mask_arrays)
+        if folded:
+            logger.info(f"Forest floors: {folded} more block(s) keep one floor for the import")
 
     saturation_final = check_block_saturation(mask_arrays)
     if saturation_final["violations"] > 0:
