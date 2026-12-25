@@ -547,7 +547,7 @@ def test_the_pipeline_hands_the_kinds_to_the_planter_and_the_masks():
 
     masks_step = inspect.getsource(surface_mask_generator._generate_surface_masks)
     before = masks_step.index("one_floor_in_full_blocks(mask_arrays)")
-    filled = masks_step.index("fill_unpainted(mask_arrays)")
+    filled = masks_step.index("leave_out_what_does_not_ship(mask_arrays)")
     after = masks_step.index("one_floor_where_the_import_counts(mask_arrays)")
     assert before < masks_step.index("auto_merge_violations(") < filled < after
     assert inspect.getsource(map_generator._run_pipeline).count("forest_types=forest_types") == 2

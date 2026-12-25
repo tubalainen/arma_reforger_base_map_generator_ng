@@ -28,7 +28,7 @@ from config.terrain import (
 # enfusion_project_generator.py to stamp into every generated file header.
 # Bump here on every release; the README Docker tag pin should match.
 
-APP_VERSION = "3.1.0"
+APP_VERSION = "3.1.1"
 
 # ---------------------------------------------------------------------------
 # Base game dependency
@@ -150,8 +150,8 @@ SURFACE_MATERIAL_MAP = {
     "heath":        f"{SURFACE_MATERIAL_BASE}/Heather_01.emat",
     "fell":         f"{SURFACE_MATERIAL_BASE}/MountainGrass_01.emat",
     # #750: the ground of a fresh clear-cut. One surface for every kind of
-    # forest: the leaf variant has the same mean colour, the sources do not say
-    # what stood there, and a second one would take a second of a block's five.
+    # forest: the leaf variant has the same mean colour, and a second one would
+    # take a second of a block's five places.
     "clearing":     f"{SURFACE_MATERIAL_BASE}/ForestClearing_Coniferous_01.emat",
 }
 
@@ -232,7 +232,6 @@ SURFACE_MATERIAL_ALTERNATIVES = {
     "pine_floor": [
         f"{SURFACE_MATERIAL_BASE}/ForestConiferous_01_Base.emat",
         f"{SURFACE_MATERIAL_BASE}/ForestConiferous_02.emat",
-        f"{SURFACE_MATERIAL_BASE}/ForestClearing_Coniferous_01.emat",
     ],
     "asphalt": [
         f"{SURFACE_MATERIAL_BASE}/Concrete_01.emat",

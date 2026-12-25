@@ -238,6 +238,23 @@ class TestTheRoom:
         assert brown_the_bare_clearings(masks, None) == 0 and "clearing" not in masks
 
 
+def test_ground_taken_from_a_surface_that_then_does_not_ship_is_painted():
+    """The clearing can shrink a surface under what step 7 writes."""
+    from services.surface_mask_generator import leave_out_what_does_not_ship
+
+    masks = {n: np.zeros((4 * N, 4 * N), dtype=np.uint8) for n in ("grass", "meadow", "rock")}
+    masks["meadow"][:, :10] = 255
+    masks["rock"][60:100, 60:100] = 255
+    masks["grass"][:] = 255 - masks["meadow"] - masks["rock"]
+    ground = np.zeros((4 * N, 4 * N), dtype=bool)
+    ground[1:] = True
+    assert brown_the_bare_clearings(masks, ground)
+    assert 0 < np.count_nonzero(masks["meadow"]) == 10
+    leave_out_what_does_not_ship(masks)
+    assert not masks["meadow"].any()
+    assert (sum(m.astype(int) for m in masks.values()) == 255).all()
+
+
 class TestTheWholeStep:
     def _run(self, tmp_path, bare):
         from PIL import Image
@@ -257,7 +274,21 @@ class TestTheWholeStep:
         return {f.stem[8:]: np.asarray(Image.open(f)).astype(int)
                 for f in tmp_path.rglob("surface_*.png") if "preview" not in f.name}
 
-    def test_brown_inside_and_everything_else_as_before(self, tmp_path):
+    def test_brown_inside_and_everything_else_as_before(self, monkeypatch, tmp_path):
+        from services import surface_mask_generator as smg
+
+        step = smg.brown_the_bare_clearings
+
+        def and_leave_a_scrap(masks, ground):
+            """The step, and a surface it left too little of to ship."""
+            changed = step(masks, ground)
+            if changed:
+                scrap = (400, slice(300, 305))
+                masks["heath"][scrap], masks["pine_floor"][scrap] = masks["pine_floor"][scrap], 0
+                assert masks["heath"].any()
+            return changed
+
+        monkeypatch.setattr(smg, "brown_the_bare_clearings", and_leave_a_scrap)
         (tmp_path / "a").mkdir(), (tmp_path / "b").mkdir()
         brown, green = self._run(tmp_path / "a", True), self._run(tmp_path / "b", False)
         assert "clearing" not in green
