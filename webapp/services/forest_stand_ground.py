@@ -10,6 +10,9 @@ That ground is left out of the forest floor, so the open grass takes it.
 It reads the mosaic, and in Sweden the real growth stages (#750). A forest's mapped bare rock and wooded wetland are
 surfaces of their own in the masks already.
 
+Which floor the grown stands stand on follows what they are made of (#749):
+``type_the_floor``.
+
 **Which forests.** The planter merges the forests of one type that touch
 (spline_cleanup, #398), cuts them to the terrain, and gives a forest under
 STAND_SMALL_FOREST_HA no young and no clear-felled stand. Here the same is
@@ -154,3 +157,52 @@ def take_grass_stands(found: Optional[tuple[np.ndarray, int]], forest: np.ndarra
         for floor in floors:
             floor[rows] &= ~hit
     return taken
+
+
+class NeedleShare:
+    """How much of the forest floor is needles, at the masks' size: what
+    ``services.forest_types.PineFloor`` says of the ground inside the forests
+    with kinds, the outline's own floor elsewhere."""
+
+    def __init__(self, floor, outline: np.ndarray, typed: np.ndarray):
+        self._floor, self._outline, self._typed = floor, outline, typed
+
+    def rows(self, rows: slice) -> np.ndarray:
+        outline = self._outline[rows]
+        return np.where(self._typed[rows], self._floor.rows(rows, outline),
+                        outline.astype(np.float32))
+
+    def split(self, floor: np.ndarray, needles: bool) -> None:
+        """Take from ``floor`` (float, changed in place) the other floor's
+        part."""
+        for r0 in range(0, floor.shape[0], _STRIP_ROWS):
+            rows = slice(r0, min(r0 + _STRIP_ROWS, floor.shape[0]))
+            share = self.rows(rows)
+            floor[rows] *= share if needles else 1.0 - share
+
+
+def type_the_floor(types, forests: Optional[dict], bounds, coniferous: np.ndarray,
+                   forest: np.ndarray) -> Optional[NeedleShare]:
+    """#749: move the line between the needle and the leaf floor to where the
+    kinds of forest (``services.forest_types.TypeGrid``) have it. ``coniferous``
+    and ``forest`` are the masks' rasters of the ground under the conifer
+    outlines and under every outline; ``coniferous`` is changed in place.
+    Returns the share of needles for the floors' soft edges, or None when the
+    outlines decide. Scrub and heath keep their ground: they have no kinds."""
+    from services.forest_types import pine_floor
+    from services.utils.rasterize import rasterize_features_to_mask
+
+    height, width = forest.shape
+    floor = pine_floor(types, bounds, width, height)
+    if floor is None:
+        return None
+    typed = np.zeros(forest.shape, dtype=bool)
+    for collection in _by_type(forests).values():
+        typed |= rasterize_features_to_mask(collection, width, height, bounds).astype(bool)
+    if not typed.any():
+        return None
+    share = NeedleShare(floor, coniferous.astype(bool), typed)
+    for r0 in range(0, height, _STRIP_ROWS):
+        rows = slice(r0, min(r0 + _STRIP_ROWS, height))
+        coniferous[rows] = (share.rows(rows) >= 0.5) & forest[rows].astype(bool)
+    return share

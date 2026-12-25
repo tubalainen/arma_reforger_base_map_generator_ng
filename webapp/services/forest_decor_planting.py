@@ -62,6 +62,9 @@ class ForestDecorPlanting:
             return 0.0
         from services.forest_decor import decor_objects_per_ha
 
+        mix = getattr(forest.get("stands"), "mix", None)
+        if mix is not None:         # #749: each part as its own kind of forest
+            return sum(f.share * decor_objects_per_ha(f.generator, f.recipe) for f in mix.families)
         return decor_objects_per_ha(forest.get("generator"), forest.get("recipe"))
 
     def _prepare_forest_decor(self, pending: list[dict]) -> None:

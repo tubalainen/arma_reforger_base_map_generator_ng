@@ -1642,6 +1642,23 @@ generated maps (2 494 and 280 roads):
                 f"  stands within {YOUNG_BUILDING_CLEAR_M:g} m of a building. Which grown forest is "
                 "thinned is made up."
             )
+        types = self.forest_trees.get("real_types")
+        if types:
+            # #749
+            total = max(sum(float(v) for v in types.values()), 1e-9)
+            held = ", ".join(
+                f"{name} {100 * types[key] / total:.0f}%" for key, name in (
+                    ("pine_ha", "pine"), ("spruce_ha", "spruce"),
+                    ("conifer_mix_ha", "spruce and pine"), ("mixed_ha", "birch and spruce"),
+                    ("broadleaf_ha", "birch"), ("by_outline_ha", "as outlined")))
+            origin += (
+                "\n- **Kinds of forest.** What a forest is made of is real too, and changes inside\n"
+                "  one outline: Naturvårdsverket's land cover says at each spot which mix is\n"
+                f"  planted and which forest floor lies there. Here: {held}.\n"
+                "  Birch stands in for oak and beech, which the game does not have. The\n"
+                "  generator under a forest's spline is still the outline's own: rebuilding it\n"
+                "  in Workbench gives one mix throughout."
+            )
         return f"""
 - **Stands.** A forest is not one even carpet. The spruce and pine forests
   keep the canopy of the generators' own build, which is that of a stand of
@@ -3768,7 +3785,7 @@ about any file it does not recognise. You can safely ignore these warnings.
         feature_rows = []
         if self.feature_sources:
             for category in ("roads", "buildings", "water", "forests", "land_use", "fields",
-                             "land_cover_fill", "forest_stages", "trees"):
+                             "land_cover_fill", "forest_stages", "forest_types", "trees"):
                 src = self.feature_sources.get(category)
                 if src:
                     feature_rows.append(f"| {category.replace('_', ' ').title():<10} | {src} |")
@@ -3817,7 +3834,7 @@ about any file it does not recognise. You can safely ignore these warnings.
             attribution_lines.append(
                 "- **Naturvårdsverket** (Nationella Marktäckedata, NMD2023 and NMD2018) and "
                 "**Skogsstyrelsen** (Utförda avverkningar): where Sweden's clear-cuts and young "
-                "forest are; open data under [CC0 1.0]"
+                "forest are, and what its forests are made of; open data under [CC0 1.0]"
                 "(https://creativecommons.org/publicdomain/zero/1.0/)."
             )
         if _matches("Sentinel-2") or _matches("EOX"):

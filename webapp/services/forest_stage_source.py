@@ -1,5 +1,6 @@
 """
-Real clear-cuts and young forest in Sweden (#750, config.forest_stands).
+Real clear-cuts and young forest in Sweden (#750, config.forest_stands), and
+what the forests are made of (#749, services.forest_types).
 
 Two keyless agency services are read for the terrain rectangle:
 Naturvårdsverket's land cover raster (NMD), whose class "temporarily not
@@ -10,9 +11,10 @@ of dealing young and clear-felled stands itself. The planter and the surface
 masks both ask that function, so the trees and the ground agree.
 
 House rules:
-- Never raises. If either service fails, ``None``: the whole map keeps the
+- Never raises. If either service fails, no stages: the whole map keeps the
   mosaic and the run is marked degraded. Half an answer would show the real
-  stands and the made-up ones together.
+  stands and the made-up ones together. The kinds of forest need the raster
+  alone, so they stay when only the fellings fail.
 - 200 OK is not enough. The raster counts only if its palette still has the
   forest colours known here; the fellings only if every one the service
   counted arrived.
@@ -26,7 +28,7 @@ import logging
 import math
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
-from typing import Optional
+from typing import ClassVar, Optional
 
 import numpy as np
 
@@ -59,6 +61,8 @@ from config.forest_stands import (
     YOUNG_BUILDING_CLEAR_M,
 )
 
+from config.forest_types import FOREST_REAL_TYPES, NMD_GROWN_FOREST_TYPES
+
 logger = logging.getLogger(__name__)
 
 # The codes of a StageGrid's cells. UNKNOWN: no data, the mosaic decides.
@@ -70,18 +74,20 @@ class StageBadAnswer(RuntimeError):
 
 
 @dataclass(frozen=True)
-class StageGrid:
-    """Growth stages on the ground: ``codes`` (uint8, row 0 the north edge),
-    ``cell`` metres to a side, its north-west corner at ``(west, north)`` in
-    projected metres."""
+class CodeGrid:
+    """A code for each cell of the ground: ``codes`` (uint8, row 0 the north
+    edge, 0 for no data), ``cell`` metres to a side, its north-west corner at
+    ``(west, north)`` in projected metres."""
 
     codes: np.ndarray
     west: float
     north: float
     cell: float = float(STAGE_CELL_M)
 
+    KINDS: ClassVar[int] = 4        # how many codes there are, 0 included
+
     def at(self, x, y) -> np.ndarray:
-        """The code at each projected ``(x, y)``; UNKNOWN outside."""
+        """The code at each projected ``(x, y)``; 0 outside."""
         x = np.asarray(x, dtype=np.float64)
         y = np.asarray(y, dtype=np.float64)
         col = np.floor((x - self.west) / self.cell).astype(np.int64)
@@ -96,11 +102,11 @@ class StageGrid:
     def shares(self, area, origin=(0.0, 0.0)) -> np.ndarray:
         """The share of ``area`` (shapely, in metres from ``origin``) under
         each code. Cells the outline touches count, and what lies outside
-        the grid is UNKNOWN."""
+        the grid is 0."""
         from rasterio.features import rasterize
         from rasterio.transform import from_origin
 
-        unknown = np.array([1.0, 0.0, 0.0, 0.0])
+        unknown = np.eye(1, self.KINDS)[0]
         if area is None or area.is_empty:
             return unknown
         minx, miny, maxx, maxy = area.bounds
@@ -117,8 +123,13 @@ class StageGrid:
                                   self.north - r0 * self.cell - origin[1],
                                   self.cell, self.cell),
         ).astype(bool)
-        counts = np.bincount(self.codes[r0:r1, c0:c1][inside], minlength=4)[:4].astype(float)
+        counts = np.bincount(self.codes[r0:r1, c0:c1][inside], minlength=self.KINDS)
+        counts = counts[:self.KINDS].astype(float)
         return counts / counts.sum() if counts.sum() else unknown
+
+
+class StageGrid(CodeGrid):
+    """Growth stages on the ground (UNKNOWN ... STAGE_CLEARCUT)."""
 
 
 def grid_box(bounds) -> tuple[int, int, int, int]:
@@ -135,11 +146,13 @@ def grid_box(bounds) -> tuple[int, int, int, int]:
 # ---------------------------------------------------------------------------
 
 NMD_WHITE, NMD_OTHER, NMD_OPEN_FOREST = range(3)
+# Grown forest: this plus its kind (config.forest_types).
+NMD_TYPED = 10
 
 
 def read_nmd(content: bytes, width: int, height: int) -> np.ndarray:
-    """``NMD_WHITE`` / ``NMD_OTHER`` / ``NMD_OPEN_FOREST`` for each cell of a
-    palette GeoTIFF. StageBadAnswer for anything else: an error message as
+    """``NMD_WHITE`` / ``NMD_OTHER`` / ``NMD_OPEN_FOREST``, or ``NMD_TYPED``
+    plus the kind of forest, for each cell of a palette GeoTIFF. StageBadAnswer for anything else: an error message as
     XML, another size, or a palette without the forest colours."""
     import rasterio
 
@@ -159,12 +172,15 @@ def read_nmd(content: bytes, width: int, height: int) -> np.ndarray:
     missing = [c for c in NMD_OPEN_FOREST_COLOURS + NMD_GROWN_FOREST_COLOURS if c not in known]
     if missing:
         raise StageBadAnswer(f"{len(missing)} forest colour(s) are not in the palette")
+    kinds = dict(zip(NMD_GROWN_FOREST_COLOURS, NMD_GROWN_FOREST_TYPES))
     table = np.full(256, NMD_OTHER, dtype=np.uint8)
     for i, colour in palette.items():
         if colour in NMD_OPEN_FOREST_COLOURS:
             table[i] = NMD_OPEN_FOREST
         elif colour == NMD_NO_DATA_COLOUR:
             table[i] = NMD_WHITE
+        elif colour in kinds:
+            table[i] = NMD_TYPED + kinds[colour]
     return table[index]
 
 
@@ -329,63 +345,95 @@ def building_shapes(buildings: Optional[dict], transformer) -> list:
         out, lambda xy: np.column_stack(to_crs.transform(xy[:, 0], xy[:, 1]))))
 
 
-async def _fetch_all(box, year: int, client) -> tuple[np.ndarray, np.ndarray, list]:
-    """Both layers of the raster and the fellings: together once, then those
-    that failed one at a time."""
-    asks = (lambda: _fetch_nmd(client, NMD_LAYER, box),
-            lambda: _fetch_nmd(client, NMD_FALLBACK_LAYER, box),
-            lambda: _fetch_fellings(client, box, year))
+async def _fetch_all(box, year: int, client, fellings: bool) -> list:
+    """``[NMD2023, NMD2018, fellings]``, the exception in place of what could
+    not be had: together once, then those that failed one at a time.
+    ``fellings`` False: they are not asked for (None)."""
+    asks = [lambda: _fetch_nmd(client, NMD_LAYER, box),
+            lambda: _fetch_nmd(client, NMD_FALLBACK_LAYER, box)]
+    if fellings:
+        asks.append(lambda: _fetch_fellings(client, box, year))
     got = await asyncio.gather(*(ask() for ask in asks), return_exceptions=True)
     for i, ask in enumerate(asks):
         if isinstance(got[i], asyncio.CancelledError):
             raise got[i]
         if isinstance(got[i], BaseException):
             logger.info(f"Forest stages: request {i + 1} failed ({type(got[i]).__name__}), once more")
-            got[i] = await ask()
-    return got[0], got[1], got[2]
+            try:
+                got[i] = await ask()
+            except Exception as e:  # noqa: BLE001 - the caller says what it costs
+                got[i] = e
+    return got if fellings else [*got, None]
 
 
-async def fetch_forest_stages(transformer, country: str, forests: Optional[dict],
+def _why(e: BaseException) -> str:
+    return type(e).__name__ + (f": {e}" if isinstance(e, StageBadAnswer) else "")
+
+
+async def fetch_forest_ground(transformer, country: str, forests: Optional[dict],
                               buildings: Optional[dict] = None, job=None, client=None,
-                              year: Optional[int] = None) -> Optional[StageGrid]:
-    """The real growth stages of the terrain's forests, or ``None``: not in
-    Sweden, no forest on the map, or a service failed (then the run is marked
+                              year: Optional[int] = None) -> tuple:
+    """``(stages, types)``: the real growth stages (``StageGrid``, #750) and
+    the kinds of forest (``services.forest_types.TypeGrid``, #749) of the
+    terrain. Each is ``None`` outside Sweden, with no forest on the map, when
+    switched off, and when its source failed (then the run is marked
     degraded). Never raises."""
-    if (not FOREST_REAL_STAGES or country != "SE" or not (forests or {}).get("features")
+    if (not (FOREST_REAL_STAGES or FOREST_REAL_TYPES) or country != "SE"
+            or not (forests or {}).get("features")
             or not getattr(transformer, "_use_pyproj", False)
             or getattr(transformer, "crs", None) != STAGE_CRS):
-        return None
+        return None, None
     from services.degraded_run import mark
+    from services.forest_types import build_types
 
     year = year or date.today().year
+    sources = getattr(job, "feature_sources", None)
+    sources = sources if isinstance(sources, dict) else {}
     try:
         import httpx
 
         box = grid_box(transformer.terrain_bounds_projected)
 
         async def run(c):
-            return await asyncio.wait_for(_fetch_all(box, year, c), STAGE_WATCHDOG_S)
+            return await asyncio.wait_for(
+                _fetch_all(box, year, c, FOREST_REAL_STAGES), STAGE_WATCHDOG_S)
 
         if client is not None:
             nmd, fallback, fellings = await run(client)
         else:
             async with httpx.AsyncClient(timeout=STAGE_TIMEOUT_S, follow_redirects=True) as c:
                 nmd, fallback, fellings = await run(c)
-
-        def build() -> StageGrid:
-            return build_stages(nmd, fallback, fellings, box, year,
-                                building_shapes(buildings, transformer))
-
-        grid = await asyncio.to_thread(build)
     except Exception as e:  # noqa: BLE001 - a national source must never cost the map
-        detail = f": {e}" if isinstance(e, StageBadAnswer) else ""
-        logger.warning(f"Real forest stages could not be fetched ({type(e).__name__}{detail}); "
-                       "the forests keep made-up stands")
-        mark(job, "forest_stages_unavailable")
-        return None
-    if job is not None and isinstance(getattr(job, "feature_sources", None), dict):
-        job.feature_sources["forest_stages"] = f"{NMD_SOURCE} + {FELLINGS_SOURCE}"
-    logger.info(f"Forest stages: {len(fellings)} felling(s) since "
-                f"{year - FELLED_YOUNG_MAX_YEARS}, {grid.codes.shape[1]}x{grid.codes.shape[0]} "
-                f"cells of {STAGE_CELL_M} m")
-    return grid
+        nmd = fallback = fellings = e
+    no_raster = next((a for a in (nmd, fallback) if isinstance(a, BaseException)), None)
+
+    stages = types = None
+    if FOREST_REAL_STAGES:
+        try:
+            for a in (no_raster, fellings):
+                if isinstance(a, BaseException):
+                    raise a
+            stages = await asyncio.to_thread(
+                lambda: build_stages(nmd, fallback, fellings, box, year,
+                                     building_shapes(buildings, transformer)))
+            sources["forest_stages"] = f"{NMD_SOURCE} + {FELLINGS_SOURCE}"
+            logger.info(f"Forest stages: {len(fellings)} felling(s) since "
+                        f"{year - FELLED_YOUNG_MAX_YEARS}, "
+                        f"{stages.codes.shape[1]}x{stages.codes.shape[0]} cells of {STAGE_CELL_M} m")
+        except Exception as e:  # noqa: BLE001
+            stages = None
+            logger.warning(f"Real forest stages could not be fetched ({_why(e)}); "
+                           "the forests keep made-up stands")
+            mark(job, "forest_stages_unavailable")
+    if FOREST_REAL_TYPES:
+        try:
+            if no_raster is not None:
+                raise no_raster
+            types = await asyncio.to_thread(build_types, nmd, fallback, box)
+            sources["forest_types"] = NMD_SOURCE
+        except Exception as e:  # noqa: BLE001
+            types = None
+            logger.warning(f"The kinds of forest could not be fetched ({_why(e)}); "
+                           "each forest is planted as its outline says")
+            mark(job, "forest_types_unavailable")
+    return stages, types

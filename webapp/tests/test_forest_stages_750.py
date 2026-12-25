@@ -28,12 +28,13 @@ from services import forest_stage_source as src  # noqa: E402
 from services.forest_planter import plant_forest  # noqa: E402
 from services.forest_stage_source import (  # noqa: E402
     NMD_OPEN_FOREST, NMD_OTHER, NMD_WHITE, STAGE_CLEARCUT, STAGE_GROWN, STAGE_YOUNG, UNKNOWN,
-    StageBadAnswer, StageGrid, build_stages, fetch_forest_stages, grid_box, read_nmd,
+    StageBadAnswer, StageGrid, build_stages, fetch_forest_ground, grid_box, read_nmd,
 )
 from services.forest_stand_ground import grass_stand_ground  # noqa: E402
 from services.forest_stands import ForestStands, growth_stage, mosaic_classes  # noqa: E402
 
 YEAR = 2026
+SPRUCE_CELL = src.NMD_TYPED + 2      # what GROWN_I is read as
 BOUNDS = (503503.0, 6594001.0, 505551.0, 6596049.0)         # 2 048 m a side
 BOX = grid_box(BOUNDS)
 COLS, ROWS = (BOX[2] - BOX[0]) // 10, (BOX[3] - BOX[1]) // 10
@@ -137,7 +138,7 @@ class _Job:
 
 def _fetch(client, country="SE", forests=FORESTS, buildings=None, terrain=None):
     job = _Job()
-    grid = asyncio.run(fetch_forest_stages(
+    grid, _ = asyncio.run(fetch_forest_ground(
         terrain or _Terrain(), country, forests, buildings, job, client=client, year=YEAR))
     return grid, job
 
@@ -157,12 +158,12 @@ class TestTheConfig:
 class TestReadingTheRaster:
     def test_classes_are_read_by_colour(self):
         index = np.array([[GROWN_I, OPEN_I], [WHITE_I, ROAD_I]])
-        assert read_nmd(_tiff(index), 2, 2).tolist() == [[NMD_OTHER, NMD_OPEN_FOREST],
+        assert read_nmd(_tiff(index), 2, 2).tolist() == [[SPRUCE_CELL, NMD_OPEN_FOREST],
                                                          [NMD_WHITE, NMD_OTHER]]
         # The same colours in another order, as NMD2018 has them.
         turned = COLOURS[::-1]
         index = np.array([[turned.index(COLOURS[i]) for i in row] for row in index.tolist()])
-        assert read_nmd(_tiff(index, turned), 2, 2).tolist() == [[NMD_OTHER, NMD_OPEN_FOREST],
+        assert read_nmd(_tiff(index, turned), 2, 2).tolist() == [[SPRUCE_CELL, NMD_OPEN_FOREST],
                                                                  [NMD_WHITE, NMD_OTHER]]
 
     def test_a_changed_palette_is_refused(self):
@@ -315,7 +316,9 @@ class TestTheFetch:
         assert grid is not None and job.degradations == []
         grid, job = _fetch(_Client(fellings=cut, fail={what: 2}))
         assert grid is None
-        assert [d["key"] for d in job.degradations] == ["forest_stages_unavailable"]
+        # Without the raster the kinds of forest are gone too (#749).
+        assert [d["key"] for d in job.degradations] == ["forest_stages_unavailable"] + (
+            ["forest_types_unavailable"] if what.startswith("nmd") else [])
         assert "forest_stages" not in job.feature_sources
 
     def test_an_error_with_200_ok_is_a_failure(self):
@@ -351,6 +354,7 @@ class TestTheFetch:
             kw["forests"] = {"features": []}
         elif how == "off":
             monkeypatch.setattr(src, "FOREST_REAL_STAGES", False)
+            monkeypatch.setattr(src, "FOREST_REAL_TYPES", False)
         else:
             kw["terrain"] = _Terrain()
             kw["terrain"].crs = "EPSG:25833"

@@ -32,6 +32,8 @@ class ForestStandPlanting:
         self.forest_stands_used = 0
         # #750: hectares of forest under each code of the stage grid.
         self._stage_ha = [0.0, 0.0, 0.0, 0.0]
+        # #749: hectares of forest planted as each kind (config.forest_types).
+        self._type_ha: dict[int, float] = {}
 
     def _forest_stands_on(self) -> bool:
         return bool(FOREST_STANDS)
@@ -87,9 +89,14 @@ class ForestStandPlanting:
             rock=self._stand_shape_over(rock_index, rocks, area),
             swamp=self._stand_shape_over(wet_index, wets, area),
             stages=self.forest_stages, area=area,
+            types=self.forest_types, generator=forest["generator"],
         )
-        forest["recipe"] = ForestRecipe(
-            objects_per_ha=stands.objects_per_ha, species=forest["recipe"].species)
+        species = forest["recipe"].species
+        if stands.mix is not None:
+            species = stands.mix.species
+            for code, share in enumerate(stands.mix.shares):
+                self._type_ha[code] = self._type_ha.get(code, 0.0) + float(share) * area.area / 1e4
+        forest["recipe"] = ForestRecipe(objects_per_ha=stands.objects_per_ha, species=species)
         self.forest_stands_used += 1
         if stands.stage_shares is not None:
             for code, share in enumerate(stands.stage_shares):
@@ -108,6 +115,16 @@ class ForestStandPlanting:
         return {name: round(self._stage_ha[code], 1) for name, code in (
             ("clear_felled_ha", STAGE_CLEARCUT), ("young_ha", STAGE_YOUNG),
             ("grown_ha", STAGE_GROWN), ("no_data_ha", UNKNOWN))}
+
+    def _real_type_summary(self) -> Optional[dict]:
+        """#749: hectares of planted forest by its real kind, for
+        metadata.json; None on a map whose outlines decide."""
+        if not self._type_ha:
+            return None
+        from config.forest_types import FOREST_TYPES, NO_TYPE
+
+        names = {**{k: t.name for k, t in FOREST_TYPES.items()}, NO_TYPE: "by_outline"}
+        return {f"{name}_ha": round(self._type_ha.get(k, 0.0), 1) for k, name in names.items()}
 
     def _forest_objects_per_ha(self, forest: dict) -> float:
         """What a queued forest wants per plantable hectare, decoration

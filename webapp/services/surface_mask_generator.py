@@ -2163,6 +2163,7 @@ def generate_surface_masks(
     deck_way_ids: Optional[frozenset] = None,
     golf_photo_path: Optional[Path] = None,
     forest_stages=None,
+    forest_types=None,
 ) -> dict:
     """
     Generate all surface masks for Enfusion (see ``_generate_surface_masks``).
@@ -2196,6 +2197,7 @@ def generate_surface_masks(
             deck_way_ids=deck_way_ids,
             golf_photo_path=golf_photo_path,
             forest_stages=forest_stages,
+            forest_types=forest_types,
             spill=spill,
         )
     finally:
@@ -2222,6 +2224,7 @@ def _generate_surface_masks(
     deck_way_ids: Optional[frozenset] = None,
     golf_photo_path: Optional[Path] = None,
     forest_stages=None,
+    forest_types=None,
     spill: Optional[RasterSpill] = None,
 ) -> dict:
     """
@@ -2229,6 +2232,8 @@ def _generate_surface_masks(
 
     ``forest_stages`` (#750, services.forest_stage_source): the real young and
     clear-felled ground, which is grass; None where the stands are made up.
+    ``forest_types`` (#749, services.forest_types): the kinds of forest, which
+    say where its floor is needles; None where the outline says it.
 
     ``golf_photo_path`` (#671): the orthophoto, warped onto the terrain
     rectangle, when it is one fine enough to read a golf course from
@@ -2490,6 +2495,11 @@ def _generate_surface_masks(
     forest_binary &= ~not_forest
     coniferous_binary &= ~not_forest
     wetland_binary &= ~forest_binary
+    # #749: the needle floor lies where the conifers really stand, not under
+    # a whole outline.
+    from services.forest_stand_ground import type_the_floor
+
+    needles = type_the_floor(forest_types, forests, bounds, coniferous_binary, forest_binary)
     # Deciduous = all forest minus coniferous
     deciduous_binary = forest_binary & ~coniferous_binary
     # #769: a young and a clear-felled stand stand on grass, not on the
@@ -3010,9 +3020,21 @@ def _generate_surface_masks(
         # Bare rock, scree and quarries (#391), at full weight.
         return np.maximum(rock, rock_cover_float)
 
+    def _shared_floor(needles: bool, share=needles):
+        """#749: one forest floor with one soft edge, towards the open ground,
+        split between the two floors. Each with its own edge would leave a
+        strip of grass along every line between pine and birch."""
+        floor = soft_edge_mask(coniferous_binary | deciduous_binary,
+                               transition_px=forest_transition_px)
+        share.split(floor, needles)
+        return floor
+
     def _compute_forest_floor():
         """Deciduous forest floor."""
-        forest = soft_edge_mask(deciduous_binary, transition_px=forest_transition_px)
+        if needles is None:
+            forest = soft_edge_mask(deciduous_binary, transition_px=forest_transition_px)
+        else:
+            forest = _shared_floor(needles=False)
         in_tiles(
             {"floor": forest, "treeline": treeline_mask, "verge_keep": verge_keep},
             [_floor_below_the_treeline],
@@ -3021,7 +3043,10 @@ def _generate_surface_masks(
 
     def _compute_pine_floor():
         """Coniferous (needleleaved) forest floor."""
-        pine = soft_edge_mask(coniferous_binary, transition_px=forest_transition_px)
+        if needles is None:
+            pine = soft_edge_mask(coniferous_binary, transition_px=forest_transition_px)
+        else:
+            pine = _shared_floor(needles=True)
         in_tiles(
             {"floor": pine, "treeline": treeline_mask, "verge_keep": verge_keep},
             [_floor_below_the_treeline],

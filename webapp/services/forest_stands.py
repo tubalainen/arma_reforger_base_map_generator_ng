@@ -7,7 +7,8 @@ lattice laid over the country's projected coordinates, so the same ground is
 the same stand whatever map it is on. Each cell is dealt a class (mature,
 thinning, young, clear-felled); mapped bare rock and mapped wooded wetland
 overrule it. Within a stand the density drifts a little. In Sweden the young
-and the clear-felled ground is real (#750, services.forest_stage_source).
+and the clear-felled ground is real (#750, services.forest_stage_source), and
+so is what each part of a forest is made of (#749, services.forest_types).
 
 ``ForestStands`` is what the planter is handed for one forest: the level it
 is planted at, and for any point its relative density and its class.
@@ -168,11 +169,12 @@ def mosaic_classes(x, y, small: bool = False, seed: int = STAND_SEED, stages=Non
     return dealt.astype(np.int64)
 
 
-def class_weights(species: Sequence[TreeKind]) -> np.ndarray:
+def class_weights(species: Sequence[TreeKind], shift=()) -> np.ndarray:
     """One row per stand class: the probability of each of ``species`` there.
     The live trees keep their share of the stand; the class moves it between
     growth stages and genera. A class that would leave no tree keeps the
-    recipe's own mix."""
+    recipe's own mix. ``shift``: a further ``(genus, factor)`` for every class
+    (a kind of forest, config.forest_types)."""
     base = np.array([k.weight for k in species], dtype=np.float64)
     stages = [growth_stage(k) for k in species]
     names = [k.path.rsplit("/", 1)[-1].lower() for k in species]
@@ -184,7 +186,7 @@ def class_weights(species: Sequence[TreeKind]) -> np.ndarray:
             if stage is None:
                 continue
             mult[n] = cls.stage[stage]
-            for genus, factor in cls.genus:
+            for genus, factor in (*cls.genus, *shift):
                 if genus in name:
                     mult[n] *= factor
         w = base * mult
@@ -205,11 +207,15 @@ class ForestStands:
     shapely geometries in terrain-local metres of the mapped bare rock and
     wooded wetland that reach this forest, or None. ``stages`` (#750): the
     real growth stages, and ``area`` the forest's ground in terrain-local
-    metres, to know how much of each it holds.
+    metres, to know how much of each it holds. ``types`` (#749, a
+    ``services.forest_types.TypeGrid``): what the forest is made of at each
+    spot; ``generator`` is then its outline's own kind, and ``mix`` holds the
+    recipes it is planted with.
     """
 
     def __init__(self, recipe: ForestRecipe, area_ha: float, origin=(0.0, 0.0), rock=None,
-                 swamp=None, seed: int = STAND_SEED, stages=None, area=None):
+                 swamp=None, seed: int = STAND_SEED, stages=None, area=None,
+                 types=None, generator: Optional[str] = None):
         import shapely
 
         self.objects_per_ha = level_objects_per_ha(recipe)
@@ -235,6 +241,16 @@ class ForestStands:
         self.stage_shares: Optional[np.ndarray] = None
         if stages is not None:
             self._read_stages(area)
+        # #749: the kinds of forest in it, or None: one recipe throughout.
+        self.mix = None
+        if types is not None and generator:
+            shares = types.shares(area, self._origin)
+            if shares[1:].any():
+                from services.forest_types import ForestMix
+
+                self.mix = ForestMix(types, generator, shares, self._origin)
+                self.peak *= float(self.mix.density.max())
+                self.mean *= self.mix.mean
         self._weights: dict[int, np.ndarray] = {}
 
     def _read_stages(self, area) -> None:
@@ -269,7 +285,9 @@ class ForestStands:
 
     def at(self, x, z) -> tuple[np.ndarray, np.ndarray]:
         """``(relative density, class)`` at each ``(x, z)``: the density a
-        point is planted at as a share of the level, and its stand class."""
+        point is planted at as a share of the level, and what ``pick_kinds``
+        picks by: its stand class, plus the number of classes times its kind
+        of forest (0 without #749's kinds)."""
         from services.forest_planter import patch_field
 
         x = np.asarray(x, dtype=np.float64)
@@ -277,13 +295,20 @@ class ForestStands:
         cls = self.classes(x, z)
         drift = patch_field(x + self._origin[0], z + self._origin[1], STAND_CLUMP_GRAIN_M,
                             self._seed ^ 0x9E3779B9)
-        return self._rel[cls] * (1.0 + STAND_CLUMP * (2.0 * drift - 1.0)), cls
+        relative = self._rel[cls] * (1.0 + STAND_CLUMP * (2.0 * drift - 1.0))
+        if self.mix is None:
+            return relative, cls
+        code = self.mix.codes(x, z)
+        return relative * self.mix.density[code], cls + len(STAND_CLASSES) * code
 
     def pick_kinds(self, species: Sequence[TreeKind], cls: np.ndarray, rng) -> np.ndarray:
-        """An index into ``species`` for each point, by its stand class."""
+        """An index into ``species`` for each point, by its stand class (and
+        kind of forest: ``species`` is then the mix's own)."""
         key = id(species)
         if key not in self._weights:
-            self._weights[key] = class_weights(species)
+            self._weights[key] = (
+                class_weights(species) if self.mix is None else
+                np.vstack([self.mix.weights(c) for c in range(len(self.mix.shares))]))
         weights = self._weights[key]
         kind = np.zeros(cls.size, dtype=np.int64)
         for c in np.unique(cls):
