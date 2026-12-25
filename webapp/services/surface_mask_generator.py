@@ -905,6 +905,8 @@ MERGE_PROTECTED_SURFACES = ("concrete",)
 # surface no road paints, or the bed itself, instead. A bed must never cost
 # a road its paint (coordinator, 2026-12-16).
 ROAD_SURFACES = ("asphalt", "gravel", "dirt")
+# The surfaces that lie in narrow strips: roads, paths and shores (#749).
+_NARROW_SURFACES = ROAD_SURFACES + ("sand", "water_edge")
 # In such a block, before the beds go: a lawn (Grass_01, merged into the
 # base grass) or any surface no stronger than BED_MERGE_FRINGE of 255 there.
 BED_MERGE_CHEAP = ("lawn",)
@@ -1034,6 +1036,90 @@ def auto_merge_violations(
             )
 
     return masks
+
+
+def one_floor_in_full_blocks(
+    masks: dict[str, np.ndarray],
+    block_size: int = BLOCK_FACE_SIZE,
+    threshold: int = BLOCK_SURFACE_THRESHOLD,
+) -> int:
+    """#749: in a block over the limit that holds both forest floors, give
+    the smaller one's ground to the other, in place. Which floor lies under
+    the trees matters less than the rock, shore or road the block merge would
+    take out for it. Returns the blocks changed."""
+    pine, leaf = masks.get("pine_floor"), masks.get("forest_floor")
+    if pine is None or leaf is None:
+        return 0
+    found = check_block_saturation(masks, block_size, threshold)["details"]
+    changed = 0
+    for detail in found:
+        if not {"pine_floor", "forest_floor"} <= set(detail["surface_names"]):
+            continue
+        by, bx = detail["block_y"] * block_size, detail["block_x"] * block_size
+        a = pine[by:by + block_size, bx:bx + block_size]
+        b = leaf[by:by + block_size, bx:bx + block_size]
+        if int(a.sum()) < int(b.sum()):
+            a, b = b, a
+        a[:] = np.minimum(a.astype(np.uint16) + b, 255).astype(a.dtype)
+        b[:] = 0
+        changed += 1
+    return changed
+
+
+def one_floor_where_the_import_counts(
+    masks: dict[str, np.ndarray],
+    block_size: int = BLOCK_FACE_SIZE,
+    max_surfaces: int = MAX_SURFACES_PER_BLOCK,
+) -> int:
+    """#749: the same, after the merge, by the terrain import's own count.
+    There a surface takes one of a block's places by any trace at all, and the
+    import blends half a pixel over the block's edge, so the pixels round the
+    block count, and change, too. Of too many it drops the surface with the
+    least paint, a narrow road before a faint floor.
+
+    Two full blocks side by side with a floor each both want the pixels
+    between them: the one with the smallest road or shore comes last and gets
+    them. A neighbour that this fills over the merge's limit
+    (``one_floor_in_full_blocks``) takes them back: that limit always holds."""
+    pine, leaf = masks.get("pine_floor"), masks.get("forest_floor")
+    if pine is None or leaf is None:
+        return 0
+    height, width = pine.shape
+    left = np.maximum(np.arange(0, width, block_size) - 1, 0)
+    right = np.minimum(np.arange(0, width, block_size) + block_size + 1, width)
+    others = [name for name in masks if name not in ("pine_floor", "forest_floor")]
+    full: list[tuple[float, slice, slice]] = []
+    for top in range(0, height, block_size):
+        rows = slice(max(top - 1, 0), min(top + block_size + 1, height))
+
+        def paint(mask):
+            """The strip's paint in each block of it, edge pixels included."""
+            total = np.concatenate(([0], mask[rows].sum(axis=0, dtype=np.int64).cumsum()))
+            return total[right] - total[left]
+
+        both = (paint(pine) > 0) & (paint(leaf) > 0)
+        if not both.any():
+            continue
+        painted = {name: paint(masks[name]) for name in others}
+        count = sum((p > 0).astype(np.int64) for p in painted.values())
+        narrow = np.full(len(left), np.inf)
+        for name in _NARROW_SURFACES:
+            if name in painted:
+                narrow = np.where(painted[name] > 0, np.minimum(narrow, painted[name]), narrow)
+        for i in np.flatnonzero(both & (count + 2 > max_surfaces)):
+            full.append((float(narrow[i]), rows, slice(int(left[i]), int(right[i]))))
+    changed = 0
+    for _, rows, cols in sorted(full, key=lambda block: -block[0]):
+        a, b = pine[rows, cols], leaf[rows, cols]
+        if not a.any() or not b.any():
+            continue                            # a neighbour settled it
+        if int(a.sum()) < int(b.sum()):
+            a, b = b, a
+        a[:] = np.minimum(a.astype(np.uint16) + b, 255).astype(a.dtype)
+        b[:] = 0
+        changed += 1
+    one_floor_in_full_blocks(masks, block_size)
+    return changed
 
 
 # A mask ships (step 7) when this many pixels, 0.1 % of the map, are painted
@@ -1736,10 +1822,14 @@ _UNDER_SITE_SAND = (
 
 def _present_in_blocks(tile: _Tile) -> list[np.ndarray]:
     """What ``_room_in_blocks`` counts in a block: the sharing masks, and
-    the grass, which is everywhere."""
-    return [getattr(tile, name) for name in _SHARING] + [
-        np.ones(tile.water.shape, dtype=np.float32)
-    ]
+    the grass, which is everywhere. With ``one_floor`` (#749: the kinds of
+    forest lay two floors in one outline) the two count as one: in a block
+    that comes out too full, ``one_floor_in_full_blocks`` makes them one."""
+    present = [getattr(tile, name) for name in _SHARING]
+    if tile.one_floor:
+        present = [getattr(tile, name) for name in _SHARING if name not in ("forest", "pine")]
+        present.append(np.minimum(tile.forest + tile.pine, 1.0))
+    return present + [np.ones(tile.water.shape, dtype=np.float32)]
 
 
 def _optional_paints(tile: _Tile) -> None:
@@ -1913,6 +2003,7 @@ def share_the_ground(
     rasters: dict[str, np.ndarray],
     has_river_paint: bool,
     spill: "RasterSpill | None" = None,
+    one_floor: bool = False,
 ) -> tuple[dict[str, np.ndarray], dict[str, int]]:
     """Step 4 of the surface masks, from the soft-edged masks to the masks
     that share every land pixel (they sum to 1 with the grass), in one pass
@@ -1960,6 +2051,7 @@ def share_the_ground(
             "has_crest": bool(rasters["crest"].any()),
             "has_corridor": has_corridor,
             "has_river_paint": bool(has_river_paint),
+            "one_floor": one_floor,
         },
         spill=spill,
         block=BLOCK_FACE_SIZE,
@@ -1985,7 +2077,7 @@ def _varieties_take_their_room(tile: _Tile) -> None:
     # to a block that holds it already or has room for it. A block already at
     # five surfaces keeps its road, rock and crop rather than the merge taking
     # one of them out for a grass. Grass counts as present throughout.
-    present = [getattr(tile, name) for name in _SHARING] + [np.ones_like(tile.grass)]
+    present = _present_in_blocks(tile)
     dry_room, field_room, patch_room = _room_in_blocks(present, [
         (tile.grass * tile.dry, tile.fell),
         (tile.grass * (1.0 - tile.dry) * tile.tall_field, tile.fell),
@@ -2022,6 +2114,7 @@ def vary_the_grass(
     grass_variety: bool,
     patch_weight,
     spill: "RasterSpill | None" = None,
+    one_floor: bool = False,
 ) -> tuple[dict[str, np.ndarray], dict[str, int]]:
     """#449: the open grass varied by place, in three passes over the map
     round the two cuts of the tall-grass patches.
@@ -2051,9 +2144,11 @@ def vary_the_grass(
     if found["dry_tiles"] or patches.any() or found["tall_field_tiles"]:
         names = _SHARING + ("grass", "dry", "tall_field")
         roomed, _ = in_tiles(
-            {**{name: rasters[name] for name in names}, "patches": patches},
+            {**{name: rasters[name] for name in names}, "patches": patches,
+             "water": rasters["water"]},
             [_varieties_take_their_room],
             new=("patch_room", "open_grass"),
+            flags={"one_floor": one_floor},
             spill=spill,
             block=BLOCK_FACE_SIZE,
         )
@@ -2163,6 +2258,7 @@ def generate_surface_masks(
     deck_way_ids: Optional[frozenset] = None,
     golf_photo_path: Optional[Path] = None,
     forest_stages=None,
+    forest_types=None,
 ) -> dict:
     """
     Generate all surface masks for Enfusion (see ``_generate_surface_masks``).
@@ -2196,6 +2292,7 @@ def generate_surface_masks(
             deck_way_ids=deck_way_ids,
             golf_photo_path=golf_photo_path,
             forest_stages=forest_stages,
+            forest_types=forest_types,
             spill=spill,
         )
     finally:
@@ -2222,6 +2319,7 @@ def _generate_surface_masks(
     deck_way_ids: Optional[frozenset] = None,
     golf_photo_path: Optional[Path] = None,
     forest_stages=None,
+    forest_types=None,
     spill: Optional[RasterSpill] = None,
 ) -> dict:
     """
@@ -2229,6 +2327,8 @@ def _generate_surface_masks(
 
     ``forest_stages`` (#750, services.forest_stage_source): the real young and
     clear-felled ground, which is grass; None where the stands are made up.
+    ``forest_types`` (#749, services.forest_types): the kinds of forest, which
+    say where its floor is needles; None where the outline says it.
 
     ``golf_photo_path`` (#671): the orthophoto, warped onto the terrain
     rectangle, when it is one fine enough to read a golf course from
@@ -2490,6 +2590,12 @@ def _generate_surface_masks(
     forest_binary &= ~not_forest
     coniferous_binary &= ~not_forest
     wetland_binary &= ~forest_binary
+    # #749: the needle floor lies where the conifers really stand, not under
+    # a whole outline.
+    from services.forest_stand_ground import type_the_floor
+
+    needles = type_the_floor(forest_types, forests, bounds, coniferous_binary, forest_binary,
+                             park=spill)
     # Deciduous = all forest minus coniferous
     deciduous_binary = forest_binary & ~coniferous_binary
     # #769: a young and a clear-felled stand stand on grass, not on the
@@ -3010,9 +3116,21 @@ def _generate_surface_masks(
         # Bare rock, scree and quarries (#391), at full weight.
         return np.maximum(rock, rock_cover_float)
 
+    def _shared_floor(needles: bool, share=needles):
+        """#749: one forest floor with one soft edge, towards the open ground,
+        split between the two floors. Each with its own edge would leave a
+        strip of grass along every line between pine and birch."""
+        floor = soft_edge_mask(coniferous_binary | deciduous_binary,
+                               transition_px=forest_transition_px)
+        share.split(floor, needles)
+        return floor
+
     def _compute_forest_floor():
         """Deciduous forest floor."""
-        forest = soft_edge_mask(deciduous_binary, transition_px=forest_transition_px)
+        if needles is None:
+            forest = soft_edge_mask(deciduous_binary, transition_px=forest_transition_px)
+        else:
+            forest = _shared_floor(needles=False)
         in_tiles(
             {"floor": forest, "treeline": treeline_mask, "verge_keep": verge_keep},
             [_floor_below_the_treeline],
@@ -3021,7 +3139,10 @@ def _generate_surface_masks(
 
     def _compute_pine_floor():
         """Coniferous (needleleaved) forest floor."""
-        pine = soft_edge_mask(coniferous_binary, transition_px=forest_transition_px)
+        if needles is None:
+            pine = soft_edge_mask(coniferous_binary, transition_px=forest_transition_px)
+        else:
+            pine = _shared_floor(needles=True)
         in_tiles(
             {"floor": pine, "treeline": treeline_mask, "verge_keep": verge_keep},
             [_floor_below_the_treeline],
@@ -3198,7 +3319,10 @@ def _generate_surface_masks(
             transition_px=max(1, int(round(CORRIDOR_SURFACE_EDGE_M / cell_size_m))),
         ))
         ground["heather"] = corridor_heath_patches(
-            corridor_binary & coniferous_binary.astype(bool), cell_size_m,
+            # By the outline, as the corridor's plants: the scrub under a
+            # line says nothing of the forest beside it (#749).
+            corridor_binary & (coniferous_binary.astype(bool) if needles is None
+                               else needles.conifer_outline()), cell_size_m,
         )
 
     # The rules of step 4, one pass over the map (``share_the_ground``): the
@@ -3206,7 +3330,8 @@ def _generate_surface_masks(
     # and the power corridors get their grass, the roads, the lawns and the
     # bunkers win their ground, and the masks are normalised, the grass the
     # complement.
-    ground, ground_counts = share_the_ground(ground, has_river_paint, spill)
+    ground, ground_counts = share_the_ground(
+        ground, has_river_paint, spill, one_floor=needles is not None)
     (
         rock_float, forest_float, pine_float, asphalt_float,
         gravel_float, crop_float, dirt_float, sand_float, water_edge_float,
@@ -3269,6 +3394,7 @@ def _generate_surface_masks(
             open_grass, eligible, bounds, cell_size_m, room=room,
         ),
         spill,
+        one_floor=needles is not None,
     )
     fell_float, meadow_float, grass_float = (
         varied_ground["fell"], varied_ground["meadow"], varied_ground["grass"],
@@ -3356,6 +3482,11 @@ def _generate_surface_masks(
     if job:
         job.progress = 73
 
+    if needles is not None:
+        folded = one_floor_in_full_blocks(mask_arrays)
+        if folded:
+            logger.info(f"Forest floors: {folded} full block(s) keep one floor of the two")
+
     # Each pass takes one surface out of every over-full block, so a block
     # can need as many passes as there are surfaces over the limit (#391
     # took the count from 10 to 14).
@@ -3411,6 +3542,11 @@ def _generate_surface_masks(
     unpainted_filled = fill_unpainted(mask_arrays)
     if unpainted_filled:
         logger.info(f"Unpainted ground: {unpainted_filled} px given to a surface of their block")
+
+    if needles is not None:
+        folded = one_floor_where_the_import_counts(mask_arrays)
+        if folded:
+            logger.info(f"Forest floors: {folded} more block(s) keep one floor for the import")
 
     saturation_final = check_block_saturation(mask_arrays)
     if saturation_final["violations"] > 0:

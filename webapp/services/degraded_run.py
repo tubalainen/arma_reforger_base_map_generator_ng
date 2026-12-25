@@ -354,6 +354,12 @@ _CATALOGUE: dict[str, tuple[str, str]] = {
         "spread by rule instead of standing where they do in reality. "
         "Regenerate to try again.",
     ),
+    "forest_types_unavailable": (
+        "Pine, spruce and birch forest are not told apart — regenerate",
+        "Naturvårdsverket's land cover could not be read, so every forest is "
+        "planted as Marktäcke outlines it: one mix for all conifer and mixed "
+        "forest. Regenerate to try again.",
+    ),
     "fields_sjv_partial": (
         "Some Jordbruksverket field data is missing — regenerate",
         "Part of the Jordbruksverket download (field blocks, crop parcels or "

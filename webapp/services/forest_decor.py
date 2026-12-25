@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Optional, Sequence
+from typing import Callable, Optional, Sequence
 
 import numpy as np
 
@@ -283,6 +283,27 @@ def _patch_rate(generator: str, recipe: ForestRecipe) -> float:
     recipe lacks, at the mean number of stumps a patch gets."""
     stumps = max(STUMPS_PER_HA - _per_ha(recipe, _is_stump), 0.0)
     return stumps * STUMP_PATCH_SHARE / ((PATCH_STUMPS[0] + PATCH_STUMPS[1]) / 2)
+
+
+@dataclass(frozen=True)
+class _Part:
+    """The part of a forest decorated as ``generator``'s: all of it, or with
+    kinds of forest in it (#749) the ground ``own`` says is this part's."""
+
+    generator: str
+    recipe: ForestRecipe
+    share: float
+    own: Callable[[np.ndarray, np.ndarray], np.ndarray]
+
+
+def _parts(generator: str, recipe: ForestRecipe, stands) -> list[_Part]:
+    mix = getattr(stands, "mix", None)
+    if mix is None:
+        return [_Part(generator, recipe, 1.0, lambda x, z: np.ones(np.size(x), dtype=bool))]
+    return [
+        _Part(f.generator, f.recipe, f.share, lambda x, z, n=n: mix.family_at(x, z) == n)
+        for n, f in enumerate(mix.families) if f.share > 0
+    ]
 
 
 def _uniform_in(area, n: int, rng) -> tuple[np.ndarray, np.ndarray]:
@@ -585,7 +606,9 @@ def decorate_forest(
     ``road_zone`` what :func:`fallen_tree_road_zone` gives for them (made
     once by a caller with many forests; made here when left out).
     ``stands`` is the forest's ``ForestStands`` when it was planted in
-    stands: its clear-felled stands get their stumps and raspberry.
+    stands: its clear-felled stands get their stumps and raspberry. Where
+    they hold several kinds of forest (#749) each part is decorated as its
+    own kind.
     """
     import shapely
 
@@ -598,24 +621,30 @@ def decorate_forest(
     shapely.prepare(area)
     debris: list[Debris] = []
     out = DecoratedForest(trees, recipe, EMPTY_DEBRIS)
+    parts = _parts(generator, recipe, stands)
 
     # 1. Standing dead: the recipe's dead kinds that read as dead (G0) are
     #    swapped for a live sibling, and the forest gets its snags below.
-    for dead_ref, live in DEAD_SWAP.get(generator, {}).items():
-        i = b.index.get(dead_ref)
-        if i is not None:
-            hit = b.cols["kind"] == i
-            pick = hit & (rng.uniform(0, 1, hit.size) < live[1])
-            b.cols["kind"][pick] = b.kind_of(live[0])
-            out.dead_swapped_live += int(pick.sum())
+    for part in parts:
+        for dead_ref, live in DEAD_SWAP.get(part.generator, {}).items():
+            # Two parts' recipes can hold the same prefab, one row each.
+            rows = [i for i, k in enumerate(recipe.species) if k.reference == dead_ref]
+            if rows:
+                hit = np.isin(b.cols["kind"], rows) & part.own(b.cols["x"], b.cols["z"])
+                pick = hit & (rng.uniform(0, 1, hit.size) < live[1])
+                b.cols["kind"][pick] = b.kind_of(live[0])
+                out.dead_swapped_live += int(pick.sum())
 
     # 2. Thinning patches.
     live_kind = np.array([_is_live_tree(k) for k in b.species])
-    stumps = STUMP_SPECIES[generator]
-    n_patch = _poisson(rng, _patch_rate(generator, recipe) * ha * density_factor)
-    px, pz = _uniform_in(area, n_patch, rng)
+    spots = []
+    for part in parts:
+        n_patch = _poisson(rng, _patch_rate(part.generator, part.recipe) * ha * density_factor)
+        px, pz = _uniform_in(area, n_patch, rng)
+        here = part.own(px, pz)
+        spots += [(cx, cz, part.generator) for cx, cz in zip(px[here], pz[here])]
     tx, tz = b.cols["x"], b.cols["z"]
-    for cx, cz in zip(px, pz):
+    for cx, cz, patch_generator in spots:
         r = rng.uniform(*PATCH_RADIUS_M)
         near = np.asarray(b._base_tree().query_ball_point((cx, cz), r), dtype=np.int64)
         idx = np.sort(near[b.keep[near] & live_kind[b.cols["kind"][near]]])
@@ -629,14 +658,14 @@ def decorate_forest(
         b.keep[cut] = False
         n_stump = min(int(rng.integers(PATCH_STUMPS[0], PATCH_STUMPS[1] + 1)), cut.size)
         made = cut[:n_stump]
-        b.add(stumps, tx[made], tz[made], "patch_stumps")
+        b.add(STUMP_SPECIES[patch_generator], tx[made], tz[made], "patch_stumps")
         # Branch piles beside the stumps, laid on the ground.
         for _ in range(int(rng.integers(PATCH_BRANCH_PILES[0], PATCH_BRANCH_PILES[1] + 1))):
             s = made[int(rng.integers(made.size))]
             dist = rng.uniform(*PATCH_BRANCH_PILE_FROM_STUMP_M)
             ang = rng.uniform(0, 2 * math.pi)
             bx, bz = tx[s] + dist * math.cos(ang), tz[s] + dist * math.sin(ang)
-            pile = _lay_debris(BRANCH_PILE_KINDS[generator], bx, bz, rng, heights, area, keep_off,
+            pile = _lay_debris(BRANCH_PILE_KINDS[patch_generator], bx, bz, rng, heights, area, keep_off,
                                BRANCH_GROUND_TOLERANCE_M, 0.0)
             if pile is not None and rng.uniform() < debris_factor:
                 if b.clear_of(bx, bz, 1.5)[0]:
@@ -651,7 +680,7 @@ def decorate_forest(
         b.add(RASPBERRY_SPECIES, rx[ok], rz[ok], "patch_raspberry")
 
     # 3. Scattered stumps, standing dead and bushes, kept off the trees.
-    def scatter(species, per_ha, what, zone=None):
+    def scatter(part, species, per_ha, what, zone=None):
         zone = area if zone is None else zone
         if zone is None or zone.is_empty or per_ha <= 0 or not species:
             return
@@ -662,72 +691,95 @@ def decorate_forest(
             if n <= 0:
                 break
             x, z = _uniform_in(zone, n, rng)
+            here = part.own(x, z)
+            drawn, x, z = x.size, x[here], z[here]
             ok = b.clear_of(x, z, TREE_MIN_SPACING_M) & _off(keep_off, x, z)
             b.add(species, x[ok], z[ok], what)
-            n -= int(ok.sum())
+            # What is still missing of this part's own, drawn over the whole
+            # zone again: as many times more as the part is smaller.
+            missed = int(here.sum()) - int(ok.sum())
+            n = missed if x.size == drawn else int(round(missed * drawn / max(x.size, 1)))
 
-    def scatter_by(species, per_ha, what, weight, heaviest):
+    def scatter_by(part, species, per_ha, what, weight, heaviest):
         """As ``scatter`` over the whole forest, the same number of objects,
         but each candidate kept by its ``weight(x, z)`` out of ``heaviest``:
         more of them where the weight is high."""
         if per_ha <= 0 or not species:
             return
-        n = _poisson(rng, per_ha * ha * density_factor)
+        n = _poisson(rng, per_ha * ha * part.share * density_factor)
         share = 0.4                     # of the candidates kept; learnt as it goes
         for _ in range(4):
             if n <= 0:
                 break
             x, z = _uniform_in(area, int(n / share * 1.15) + 32, rng)
-            likely = rng.uniform(0.0, heaviest, x.size) < weight(x, z)
+            likely = (rng.uniform(0.0, heaviest, x.size) < weight(x, z)) & part.own(x, z)
             share = max(float(likely.mean()), 0.05) if x.size else share
             x, z = x[likely][:n], z[likely][:n]
             ok = b.clear_of(x, z, TREE_MIN_SPACING_M) & _off(keep_off, x, z)
             b.add(species, x[ok], z[ok], what)
             n -= int(ok.sum())
 
-    missing = max(STUMPS_PER_HA - _per_ha(recipe, _is_stump), 0.0)
-    scatter(stumps, missing * (1 - STUMP_PATCH_SHARE), "scattered_stumps")
-    scatter(DEAD_SPECIES.get(generator, ()), DEAD_PER_HA.get(generator, 0.0), "standing_dead")
-    bushes = max(BUSHES_PER_HA.get(generator, 0.0) - _per_ha(recipe, _is_bush), 0.0)
-    if bushes > 0:
-        inner = forest.buffer(-RASPBERRY_EDGE_M)
-        edge = area.difference(inner) if not inner.is_empty else area
+    edge = depth_weight = None
+    for part in parts:
+        missing = max(STUMPS_PER_HA - _per_ha(part.recipe, _is_stump), 0.0)
+        scatter(part, STUMP_SPECIES[part.generator], missing * (1 - STUMP_PATCH_SHARE),
+                "scattered_stumps")
+        scatter(part, DEAD_SPECIES.get(part.generator, ()), DEAD_PER_HA.get(part.generator, 0.0),
+                "standing_dead")
+        bushes = max(BUSHES_PER_HA.get(part.generator, 0.0) - _per_ha(part.recipe, _is_bush), 0.0)
+        if bushes <= 0:
+            continue
+        if edge is None:
+            inner = forest.buffer(-RASPBERRY_EDGE_M)
+            edge = area.difference(inner) if not inner.is_empty else area
+            depth_weight = _bush_depth_weight(forest)
         edge_share = edge.area / max(area.area, 1e-9)
         # Raspberry in the edge strip. Hazel over the whole forest, as many
         # as before but most of them towards the edge, as on Arland and
         # Everon (config.forest_stands.BUSH_DEPTH_WEIGHTS).
         if edge_share > 0:
-            scatter(RASPBERRY_SPECIES, bushes * RASPBERRY_SHARE / edge_share, "edge_raspberry", zone=edge)
-        depth_weight = _bush_depth_weight(forest)
-        scatter_by(HAZEL_SPECIES, bushes * (1 - RASPBERRY_SHARE), "hazel", depth_weight,
+            scatter(part, RASPBERRY_SPECIES, bushes * RASPBERRY_SHARE / edge_share,
+                    "edge_raspberry", zone=edge)
+        scatter_by(part, HAZEL_SPECIES, bushes * (1 - RASPBERRY_SHARE), "hazel", depth_weight,
                    max(w for _, w in BUSH_DEPTH_WEIGHTS))
 
     # 3b. A clear-felled stand: the stumps of what was felled, and raspberry,
     #     at their density per hectare of such stand.
     if stands is not None and stands.clearcut_share > 0:
-        for species, per_ha, what in (
-            (stumps, CLEARCUT_STUMPS_PER_HA, "clearcut_stumps"),
-            (RASPBERRY_SPECIES, CLEARCUT_RASPBERRIES_PER_HA, "clearcut_raspberry"),
-        ):
-            x, z = _uniform_in_class(area, per_ha * ha * density_factor, rng, stands, CLEARCUT)
-            ok = b.clear_of(x, z, TREE_MIN_SPACING_M) & _off(keep_off, x, z)
-            b.add(species, x[ok], z[ok], what)
+        x, z = _uniform_in_class(area, CLEARCUT_STUMPS_PER_HA * ha * density_factor, rng, stands,
+                                 CLEARCUT)
+        ok = b.clear_of(x, z, TREE_MIN_SPACING_M) & _off(keep_off, x, z)
+        x, z = x[ok], z[ok]
+        for part in parts:
+            here = part.own(x, z)
+            b.add(STUMP_SPECIES[part.generator], x[here], z[here], "clearcut_stumps")
+        x, z = _uniform_in_class(area, CLEARCUT_RASPBERRIES_PER_HA * ha * density_factor, rng,
+                                 stands, CLEARCUT)
+        ok = b.clear_of(x, z, TREE_MIN_SPACING_M) & _off(keep_off, x, z)
+        b.add(RASPBERRY_SPECIES, x[ok], z[ok], "clearcut_raspberry")
 
     # 4. Fallen whole trees, deep in the stand and away from the roads.
-    lying = FALLEN_TREE_KINDS.get(generator, ())
-    if lying:
-        deep = area.intersection(forest.buffer(-FALLEN_TREE_EDGE_M))
-        if roads is not None and not roads.is_empty and not deep.is_empty:
-            # ``road_zone``: the same buffer made once for the map. Made here
-            # per forest it was the whole road network grown again each time
-            # (158 s of a 16 km export).
-            deep = deep.difference(
-                road_zone if road_zone is not None else fallen_tree_road_zone(roads))
-        shapely.prepare(deep)
-        wanted = _poisson(rng, FALLEN_TREES_PER_HA * ha * density_factor)
+    deep = None
+    for part in parts:
+        lying = FALLEN_TREE_KINDS.get(part.generator, ())
+        if not lying:
+            continue
+        if deep is None:
+            deep = area.intersection(forest.buffer(-FALLEN_TREE_EDGE_M))
+            if roads is not None and not roads.is_empty and not deep.is_empty:
+                # ``road_zone``: the same buffer made once for the map. Made here
+                # per forest it was the whole road network grown again each time
+                # (158 s of a 16 km export).
+                deep = deep.difference(
+                    road_zone if road_zone is not None else fallen_tree_road_zone(roads))
+            shapely.prepare(deep)
+        wanted = _poisson(rng, FALLEN_TREES_PER_HA * ha * part.share * density_factor)
         placed = 0
-        spots = _uniform_in(deep, wanted * FALLEN_TREE_TRIES, rng) if wanted else (np.zeros(0),) * 2
-        for x, z in zip(*spots):
+        # Over the whole forest, so as many more tries as this part is smaller.
+        tries = int(round(wanted * FALLEN_TREE_TRIES / part.share))
+        spots = _uniform_in(deep, tries, rng) if wanted else (np.zeros(0),) * 2
+        here = part.own(*spots)
+        for x, z in zip(spots[0][here], spots[1][here]):
             if placed >= wanted:
                 break
             x, z = np.array([x]), np.array([z])

@@ -78,6 +78,25 @@ stand is planted within 50 m of a building. The limits are in `webapp/config/for
 If either service fails, the map keeps the made-up stands every other country has, and the
 results panel says so.
 
+### Pine, spruce, mixed and birch forest in Sweden
+
+Marktäcke draws the forests' outlines but has one class for all conifer and mixed forest. The
+same NMD raster says what stands at each spot inside them. Each 10 m cell takes the commonest
+class of the 50 m around it; where NMD2023 has no forest class (felled ground, much of the
+northern mountains) NMD2018's is used.
+
+| NMD class | Planted as |
+|-----------|------------|
+| Pine (111, 121) | The spruce-pine mix, shifted to about 88 % pine |
+| Spruce (112, 122) | The same mix, about 89 % spruce |
+| Conifer mix (113, 123) | The same mix, about half of each |
+| Conifer and broadleaf (114, 124) | Birch and spruce |
+| Broadleaf, oak and beech (115-117, 125-127) | Birch (the game has no oak or beech) |
+
+The forest floor, stumps and bushes follow the same raster. The table is in
+`webapp/config/forest_types.py`. If the service fails, every forest is planted as Marktäcke
+outlines it, and the results panel says so.
+
 ### Power lines from national registers
 
 OpenStreetMap's power lines come first. Where OpenStreetMap has no line, a national register
