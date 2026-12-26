@@ -37,9 +37,6 @@ class BalePrefab:
     # The prefab carries EntityFlags.RELATIVE_Y: a layer's coords Y is the
     # height above the terrain.
     relative_y: bool
-    # How far the origin sits above the box's bottom (-mins Y): an absolute-Y
-    # bale is written this far above the lowest ground under it.
-    origin_above_bottom: float
     # Added to a row's bearing to give the yaw: the bale's local axis that
     # lies along the row is +Z at 0 and +X at -90.
     yaw_to_row: float
@@ -52,17 +49,21 @@ class BalePrefab:
 # The round bale lies on its curved side, 2.0 m across (X and Y), its axis
 # along Z (1.58 m). Out of a baler it rolls along the row, axis across it, so
 # its X lies along the row. The big square bale is long in Z, along the row.
+# The origin is the ground line: the box reaching below it (0.36 m on the
+# square bale) is not the hay's underside, so never add -mins Y to the height.
+# Until v3.1.1 it was added, and every bale floated 0.36 m. Everon and Arland
+# put the origin on the ground: median 0.00 m over 304 big square bales.
 BALE_PREFABS: dict[str, BalePrefab] = {
     "round": BalePrefab(
         path="Prefabs/Props/Agriculture/Farm/HayBale_01.et", guid="6A8D0F8B78685E0A",
         cls="GenericEntity", size_x=2.002, size_z=1.579, height=2.001,
-        centre_x=0.0, centre_z=0.0025, relative_y=False, origin_above_bottom=0.038,
+        centre_x=0.0, centre_z=0.0025, relative_y=False,
         yaw_to_row=-90.0,
     ),
     "square": BalePrefab(
         path="Prefabs/Props/Agriculture/Farm/HayBale_01_square_big.et", guid="24DE47095BD6BE7B",
         cls="GenericEntity", size_x=1.742, size_z=3.160, height=1.758,
-        centre_x=-0.028, centre_z=-0.05, relative_y=False, origin_above_bottom=0.359,
+        centre_x=-0.028, centre_z=-0.05, relative_y=False,
         yaw_to_row=0.0,
     ),
 }

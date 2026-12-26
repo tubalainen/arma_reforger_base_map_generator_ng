@@ -169,7 +169,7 @@ def plan_bales(fields, keep_out=None, stats: dict | None = None) -> list[BaleSpo
 def bale_entities(spots: list[BaleSpot], heights=None) -> list[dict]:
     """``{"path", "guid", "cls", "coords", "yaw", "spot"}`` per bale. A
     RELATIVE_Y prefab is written at y 0 (on the ground); an absolute one
-    with its bottom on the lowest ground under its box, which ``heights``
+    with its origin on the lowest ground under its box, which ``heights``
     gives, so no corner hangs in the air on a slope."""
     out = []
     for spot in spots:
@@ -181,7 +181,7 @@ def bale_entities(spots: list[BaleSpot], heights=None) -> list[dict]:
                 continue
             xs, zs = footprint(spot).exterior.coords.xy
             y = float(np.min(heights.at(np.append(np.asarray(xs), spot.x),
-                                        np.append(np.asarray(zs), spot.z)))) + p.origin_above_bottom
+                                        np.append(np.asarray(zs), spot.z))))
             if not math.isfinite(y):
                 continue
         out.append({"path": p.path, "guid": p.guid, "cls": p.cls,
