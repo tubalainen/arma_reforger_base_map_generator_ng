@@ -30,7 +30,13 @@ from config.buildings import (
     local_to_world,
     select_building_prefab,
 )
-from config.surfaces import BUILDING_BED_M, LAWN_CATEGORIES, LAWN_REACH_M, YARD_SURFACES
+from config.surfaces import (
+    BUILDING_BED_M,
+    FOREST_CLEARING_M,
+    LAWN_CATEGORIES,
+    LAWN_REACH_M,
+    YARD_SURFACES,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -61,8 +67,9 @@ DWELLING_PREFABS: frozenset[str] = _dwelling_prefabs()
 # (enfusion_project_generator, #308).
 _UNMEASURED_BOX_M = (12.0, 12.0)
 
-# The surfaces a yard can be, and the gravel bed under a building (#549).
-YARD_KINDS = ("lawn", "asphalt", "dirt", "bed")
+# The surfaces a yard can be, the gravel bed under a building (#549), and the
+# ground round it that has no forest floor (#861).
+YARD_KINDS = ("lawn", "asphalt", "dirt", "bed", "clearing")
 
 
 def use_category(building: dict) -> str:
@@ -94,18 +101,29 @@ def drawn_as_house(building: dict) -> bool:
     return (building.get("enfusion_prefab") or "") in DWELLING_PREFABS
 
 
-def lawn_reach_m(building: dict) -> float:
-    """How far a house's lawn reaches from its walls: its own value in
-    ``LAWN_REACH_M``, the same every run. Seeded by the building's id, or
-    by its centre when it has none."""
+def _own_reach_m(building: dict, salt: str, reach: tuple[float, float]) -> float:
+    """The building's own value in ``reach``, the same every run. Seeded by
+    its id, or by its centre when it has none."""
     key = building.get("osm_id")
     if key is None:
         centre = building.get("center") or (0.0, 0.0)
         key = f"{float(centre[0]):.6f},{float(centre[1]):.6f}"
-    digest = hashlib.sha256(f"lawn:{key}".encode()).digest()
+    digest = hashlib.sha256(f"{salt}:{key}".encode()).digest()
     share = int.from_bytes(digest[:8], "big") / float(1 << 64)
-    low, high = LAWN_REACH_M
+    low, high = reach
     return low + (high - low) * share
+
+
+def lawn_reach_m(building: dict) -> float:
+    """How far a house's lawn reaches from its walls: its own value in
+    ``LAWN_REACH_M``."""
+    return _own_reach_m(building, "lawn", LAWN_REACH_M)
+
+
+def forest_clearing_m(building: dict) -> float:
+    """How far from its walls a building keeps the forest floor off (#861):
+    its own value in ``FOREST_CLEARING_M``."""
+    return _own_reach_m(building, "clearing", FOREST_CLEARING_M)
 
 
 def yard_of(building: dict) -> Optional[tuple[str, float]]:
@@ -152,6 +170,9 @@ def yard_features(buildings: Optional[list[dict]], transformer) -> dict[str, dic
     there. A building with an asphalt or dirt yard has no bed: the yard
     covers its box already.
 
+    ``clearing`` (#861) is the ground round every building where the masks
+    paint no forest floor.
+
     Only buildings the layer places: a building without a prefab gets
     nothing. Empty collections without a projected transformer.
     """
@@ -173,6 +194,13 @@ def yard_features(buildings: Optional[list[dict]], transformer) -> dict[str, dic
             continue
         ring = [(x + origin_x, z + origin_z) for x, z in building_box_ring(placed, prefab)]
         box = Polygon(ring)
+        clearing = forest_clearing_m(building)
+        out["clearing"]["features"].append({
+            "type": "Feature",
+            "geometry": mapping(box.buffer(clearing, quad_segs=4)),
+            "properties": {"surface": "clearing", "reach_m": round(clearing, 2),
+                           "osm_id": building.get("osm_id")},
+        })
         if yard is None or yard[0] == "lawn":
             # Mitred: the bed keeps the box's square corners.
             bed = box.buffer(BUILDING_BED_M, join_style="mitre")

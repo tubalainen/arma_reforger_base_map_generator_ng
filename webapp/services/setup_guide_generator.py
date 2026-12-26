@@ -31,6 +31,7 @@ from config.object_packs import SCANDI_OBJECTS
 from config.forests import FOREST_GENERATOR_MEASURED, KNOWN_FOREST_PREFABS
 from config.forest_trees import (
     FOREST_RECIPES,
+    TALL_TREE_BUILDING_CLEARANCE_M,
     TREE_BUILDING_CLEARANCE_M,
     TREE_NOT_PLANTED_REASONS,
     TREE_ROAD_CLEARANCE_M,
@@ -2702,7 +2703,8 @@ How they were placed:
   width, and the sea and lake beds carved into the heightmap. Mapped
   wetland is ground and is planted. That ground is cut out before
   anything is planted, with
-  {TREE_ROAD_CLEARANCE_M:g} m to spare beside a road, {TREE_BUILDING_CLEARANCE_M:g} m around a building and
+  {TREE_ROAD_CLEARANCE_M:g} m to spare beside a road, {TREE_BUILDING_CLEARANCE_M:g} m around a building
+  ({TALL_TREE_BUILDING_CLEARANCE_M:g} m for a forest's medium and grown trees) and
   {TREE_WATER_CLEARANCE_M:g} m at the water. (The engine's own build put about 4 % of its
   trees and bushes on roads on the same map.)
 - **Height.** Each tree is written at the ground height of this map's

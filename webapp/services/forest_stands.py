@@ -35,8 +35,9 @@ from config.forest_stands import (
     SWAMP,
     YOUNG,
 )
-from config.forest_trees import ForestRecipe, TreeKind
+from config.forest_trees import TALL_TREE_STAGE, ForestRecipe, TreeKind
 
+_TALL = re.compile(r"_(\d)[a-z]*\.et$")
 _STAGE = re.compile(r"t_[a-z_]+?_(\d)[a-z]*\.et$")
 _MASK = np.uint64(0xFFFFFFFFFFFFFFFF)
 
@@ -50,6 +51,17 @@ def growth_stage(kind: TreeKind) -> Optional[int]:
         return None
     m = _STAGE.match(name)
     return min(int(m.group(1)), 3) if m else None
+
+
+def is_tall_tree(kind: TreeKind) -> bool:
+    """Whether ``kind`` is a medium or grown tree standing up, live or dead
+    (#861). By the prefab's name alone: the dead trees lie outside the folder
+    ``growth_stage`` reads, and have no stage there."""
+    name = kind.path.lower().rsplit("/", 1)[-1]
+    if not name.startswith("t_") or "stump" in name or "fallen" in name:
+        return False
+    m = _TALL.search(name)
+    return bool(m) and int(m.group(1)) >= TALL_TREE_STAGE
 
 
 def live_trees_per_ha(recipe: ForestRecipe) -> float:

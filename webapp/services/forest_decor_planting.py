@@ -152,6 +152,11 @@ class ForestDecorPlanting:
         rows = PlantedForest(trees.kind, trees.x, np.zeros(len(trees)), trees.z,
                              trees.pitch, trees.yaw, trees.roll, np.arange(len(trees), dtype=np.float64))
         kept = self._keep_trees_off_stones(rows).scale.astype(np.int64)
+        # #861: a standing dead tree, or a dead one swapped for a live.
+        near = self._near_a_wall(trees, done.recipe.species)
+        if near.any():
+            self.trees_kept_off_walls += int(near[kept].sum())
+            kept = kept[~near[kept]]
         tree_hit, debris_keep = self._lying_on_stones(trees, done.recipe.species, debris)
         if tree_hit:
             kept = kept[~np.isin(kept, list(tree_hit))]

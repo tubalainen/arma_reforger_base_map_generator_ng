@@ -3449,6 +3449,15 @@ def _generate_surface_masks(
         sand_float = future_sand.result()
         water_edge_float = future_water_edge.result()
 
+    # #861: no forest floor close round a building; the grass takes its place,
+    # being the complement below. Whatever else is painted there stays.
+    clearing_float = _yard_float("clearing")
+    if clearing_float.any():
+        np.subtract(1.0, clearing_float, out=clearing_float)
+        forest_float *= clearing_float
+        pine_float *= clearing_float
+    del clearing_float
+
     # =========================================================================
     # Step 4: Normalize all masks to sum to 1.0 at every pixel
     # =========================================================================
@@ -3987,7 +3996,7 @@ def _generate_surface_masks(
         "river_bank": river_bank_stats,
         # #428: how many lawns and yards were painted, by surface.
         "yards": {kind: len((yards.get(kind) or {}).get("features") or [])
-                  for kind in ("lawn", "asphalt", "dirt", "bed")},
+                  for kind in ("lawn", "asphalt", "dirt", "bed", "clearing")},
         "block_saturation": {
             "violations": saturation_final["violations"],
             "total_blocks": saturation_final["total_blocks"],
