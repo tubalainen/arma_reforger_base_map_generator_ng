@@ -28,7 +28,7 @@ from config.terrain import (
 # enfusion_project_generator.py to stamp into every generated file header.
 # Bump here on every release; the README Docker tag pin should match.
 
-APP_VERSION = "3.1.3"
+APP_VERSION = "3.1.4"
 
 # ---------------------------------------------------------------------------
 # Base game dependency
@@ -603,6 +603,15 @@ SCENARIO_WORLD_PREFIX = "GM_"
 # and every vanilla GM header write it (a localisation key, not plain text).
 SCENARIO_GAME_MODE_NAME = "#AR-Scenario_GameMode_GameMaster"
 SCENARIO_PLAYER_COUNT = 64
+
+# The world systems a Game Master scenario runs with. This is what turns saving
+# on: SCR_PersistenceSystem is in no other config a GM world loads, neither
+# ChimeraSystemsConfig.conf (the default) nor the game mode prefab. Every
+# vanilla GM header (21_GM_Eden, 22_GM_Arland, 27_GM_Cain) names this file; the
+# Game Mode Setup plugin's header template does not, so a header copied from
+# the template gives a scenario that cannot save its placed objects.
+SCENARIO_SYSTEMS_CONFIG = "Configs/Systems/GameMasterSystems.conf"
+SCENARIO_SYSTEMS_CONFIG_GUID = "8DDC2A311929D52F"
 
 # Navmesh ceiling (#319, contract §11.28). Every NavmeshWorldComponent of
 # SCR_AIWorld.et carries `WorldSettings NavmeshWorldParams { MapMaxY 1000 }`,
