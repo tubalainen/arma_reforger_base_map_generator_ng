@@ -650,6 +650,7 @@ class TestCountsAreWhatStands:
         gen.stones = [object()]
         gen._large_stones_cache = (np.array(xz), np.full(len(xz), 0.6))
         gen.trees_kept_off_stones = 0
+        gen._building_boxes = []
         planted, debris, by_prefab, counts = gen._decor_off_stones(done)
         lying_before = len(ends)
         _, _, after = fd.lying_axes(planted, done.recipe.species, debris)

@@ -219,6 +219,12 @@ YARD_EDGE_M = 2.0
 # every cell a wall crosses is gravel.
 BUILDING_BED_M = 0.75
 
+# #861: round every building the forest floor gives way to the map's grass,
+# this far from the walls (each building its own reach in the range, the same
+# every run). Only the forest floor: a yard, a lawn, a field or a road keeps
+# its own surface, and the trees past TALL_TREE_BUILDING_CLEARANCE_M stay.
+FOREST_CLEARING_M: tuple[float, float] = (8.0, 10.0)
+
 
 # ---------------------------------------------------------------------------
 # #449: grass varied by place. Owner, 2026-12-13, from the census of Everon's

@@ -276,7 +276,7 @@ class TestYardOf:
 def test_presence(scene, bare):
     assert "lawn" not in bare["masks"]
     # #549: a bed under the five lawn houses and the two sheds.
-    assert scene["result"]["yards"] == {"lawn": 5, "asphalt": 1, "dirt": 1, "bed": 7}
+    assert scene["result"]["yards"] == {"lawn": 5, "asphalt": 1, "dirt": 1, "bed": 7, "clearing": 9}
     assert int((_mask(scene, "lawn") >= 250).sum()) > 400
     # The control keeps forest floor where the forest house's lawn goes.
     near = _distance_to_box(scene, 4) < LAWN_REACH_M[0] - 1.0

@@ -585,6 +585,11 @@ TREE_MIN_SPACING_M = 1.2
 # the building's measured box, the water outline.
 TREE_ROAD_CLEARANCE_M = 1.5
 TREE_BUILDING_CLEARANCE_M = 2.0
+# #861: a medium or grown tree of a forest (growth stage TALL_TREE_STAGE or
+# more, standing dead ones too) keeps this far from a wall, so its crown does
+# not reach over the roof. Saplings and bushes keep the clearance above.
+TALL_TREE_BUILDING_CLEARANCE_M = 5.0
+TALL_TREE_STAGE = 2
 TREE_WATER_CLEARANCE_M = 1.0
 
 # Mapped wetland whose OSM ``wetland=*`` subtag is listed here is kept free

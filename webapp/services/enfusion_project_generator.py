@@ -114,6 +114,7 @@ from config.forest_trees import (
     TREE_LINE_PREFAB_GUIDS,
     TREE_LINE_PREFABS,
     TREE_LINE_RECIPES,
+    TALL_TREE_BUILDING_CLEARANCE_M,
     TREE_BUILDING_CLEARANCE_M,
     TREE_ENTITY_CLASS,
     TREE_MAX_OBJECTS,
@@ -593,6 +594,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         # #389: each placed building prefab's measured box, as a ring in
         # terrain metres (buildings.layer).
         self._building_boxes: list[list[tuple[float, float]]] = []
+        # #861: (number of boxes, STRtree of them), and the trees it kept off.
+        self._wall_index: Optional[tuple] = None
+        self.trees_kept_off_walls: int = 0
         # One entry per forest spline written to vegetation.layer, with the
         # generator it carries (#308). Same reason as road_splines: only the
         # generator knows what reached the layer after merging and clipping.
@@ -683,6 +687,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         self._road_lines_written = []
         self._reset_spline_check()
         self._building_boxes = []
+        self._wall_index = None
+        self.trees_kept_off_walls = 0
         self.forest_splines = []
         self._reset_military()
         self._reset_bar_gates()
@@ -3129,6 +3135,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                     stands=forest.get("stands"),
                 )
                 trees = self._keep_trees_off_stones(trees)
+                trees = self._keep_tall_trees_off_walls(trees, forest["recipe"].species)
                 trees, recipe = self._decorate(forest, trees, heights, water_beds,
                                                self.tree_density_factor)
                 if not len(trees):
@@ -3161,7 +3168,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         logger.info(
             f"Planted {total} trees and bushes in {len(planted)} of "
             f"{len(pending)} forest(s) (density x{self.tree_density_factor:.2f}, "
-            f"{len(clear)} clear-ground shape(s))"
+            f"{len(clear)} clear-ground shape(s), {self.trees_kept_off_walls} "
+            f"tall tree(s) kept off walls)"
         )
         return planted
 
@@ -5313,6 +5321,40 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         if not hasattr(self, "_stone_index_cache"):
             self._stone_index_cache = stone_index(xz)
         return xz, radius, self._stone_index_cache
+
+    def _near_a_wall(self, trees, species) -> np.ndarray:
+        """Which of ``trees`` (a PlantedForest of ``species``) are medium or
+        grown and stand within TALL_TREE_BUILDING_CLEARANCE_M of a building's
+        placed box (#861)."""
+        import shapely
+
+        from services.forest_stands import is_tall_tree
+
+        near = np.zeros(len(trees), dtype=bool)
+        tall = np.array([is_tall_tree(k) for k in species], dtype=bool)
+        rows = np.flatnonzero(tall[trees.kind]) if len(trees) and tall.any() else near.nonzero()[0]
+        boxes = [r for r in self._building_boxes if len(r) >= 3]
+        if not rows.size or not boxes:
+            return near
+        if self._wall_index is None or self._wall_index[0] != len(boxes):
+            self._wall_index = (len(boxes), shapely.STRtree([shapely.Polygon(r) for r in boxes]))
+        hit = self._wall_index[1].query(
+            shapely.points(trees.x[rows], trees.z[rows]), predicate="dwithin",
+            distance=TALL_TREE_BUILDING_CLEARANCE_M,
+        )[0]
+        near[rows[np.unique(hit)]] = True
+        return near
+
+    def _keep_tall_trees_off_walls(self, trees, species):
+        """``trees`` without those whose crown would reach a roof (#861)."""
+        from services.forest_planter import PlantedForest
+
+        near = self._near_a_wall(trees, species)
+        if not near.any():
+            return trees
+        self.trees_kept_off_walls += int(near.sum())
+        return PlantedForest(*(getattr(trees, f)[~near] for f in (
+            "kind", "x", "y", "z", "pitch", "yaw", "roll", "scale")))
 
     def _keep_trees_off_stones(self, trees):
         """``trees`` (a PlantedForest) without the trees that stand on a
