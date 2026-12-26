@@ -142,7 +142,7 @@ def test_entities_carry_the_measured_prefab_and_height_rule():
     for e in ents:
         p = BALE_PREFABS[e["spot"].prefab]
         assert (e["path"], e["guid"], e["cls"]) == (p.path, p.guid, p.cls)
-        assert math.isclose(e["coords"][1], 0.0 if p.relative_y else 42.0 + p.origin_above_bottom)
+        assert math.isclose(e["coords"][1], 0.0 if p.relative_y else 42.0)
         assert math.isclose(e["coords"][0], e["spot"].x)
 
 
@@ -197,8 +197,9 @@ def test_props_layer_writes_bales_for_a_cut_field(tmp_path):
 
 def test_an_absolute_y_bale_sits_on_the_heightmap_at_its_spot():
     """Absolute Y (#306's trap the other way round): Y is the terrain height,
-    sampled where the bale lies, plus the origin's height above the box's
-    bottom; on a slope the lowest ground under the box, so no corner floats."""
+    sampled where the bale lies, with nothing added for the box's depth below
+    the origin (bales floated 0.36 m until v3.1.1, vanilla's do not); on a
+    slope the lowest ground under the box, so no corner floats."""
     import numpy as np
 
     class Slope:          # height = 50 + 0.1 * x + 0.05 * z
@@ -215,9 +216,9 @@ def test_an_absolute_y_bale_sits_on_the_heightmap_at_its_spot():
         here = 50.0 + 0.1 * x + 0.05 * z
         corners = footprint(s).exterior.coords
         lowest = min(50.0 + 0.1 * cx + 0.05 * cz for cx, cz in corners)
-        assert math.isclose(y, min(lowest, here) + p.origin_above_bottom, abs_tol=1e-6)
+        assert math.isclose(y, min(lowest, here), abs_tol=1e-6)
         # Within the box's half-diagonal drop of the ground at the bale's own spot.
-        assert here - 0.4 <= y - p.origin_above_bottom <= here
+        assert here - 0.4 <= y <= here
 
 
 def test_only_what_reaches_into_a_field_is_joined_and_the_bales_are_the_same(monkeypatch):
