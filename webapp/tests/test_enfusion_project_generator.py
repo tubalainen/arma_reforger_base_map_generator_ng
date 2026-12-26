@@ -92,6 +92,19 @@ class TestGuidUniqueness:
             "mission.conf must not use project_guid as a resource reference"
         )
 
+    def test_mission_conf_loads_the_game_master_systems(self):
+        """Without this line the scenario has no SCR_PersistenceSystem, and a
+        server cannot save what a Game Master places. Same place and form as
+        the vanilla 21_GM_Eden.conf."""
+        conf = _make_gen()._generate_mission_conf()
+        assert conf.count("SystemsConfig") == 1
+        assert conf.splitlines()[2] == (
+            ' SystemsConfig "{8DDC2A311929D52F}'
+            'Configs/Systems/GameMasterSystems.conf"'
+        )
+        # A header that sets m_eSaveTypes to 0 turns persistence off again.
+        assert "m_eSaveTypes" not in conf
+
     def test_guids_are_deterministic(self):
         gen1 = _make_gen()
         gen2 = _make_gen()

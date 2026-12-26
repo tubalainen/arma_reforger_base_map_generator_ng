@@ -50,6 +50,8 @@ from config.enfusion import (
     SCENARIO_WORLD_PREFIX,
     SCENARIO_GAME_MODE_NAME,
     SCENARIO_PLAYER_COUNT,
+    SCENARIO_SYSTEMS_CONFIG,
+    SCENARIO_SYSTEMS_CONFIG_GUID,
     NAVMESH_PROJECTS,
     NAVMESH_DEFAULT_MAP_MAX_Y,
     navmesh_map_max_y,
@@ -8340,11 +8342,13 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
 
         It pointed at the base world until #319; Bohemia's plugin and every
         vanilla Game Master header point at the scenario sub-scene. Fields
-        are the plugin template's; ``SystemsConfig`` (vanilla GM headers carry
-        one) is left out until its effect is measured.
+        are the plugin template's plus ``SystemsConfig``, which every vanilla
+        GM header carries: it loads the persistence system, without which a
+        server cannot save what a Game Master places.
         """
         return f'''SCR_MissionHeader {{
  World "{{{self.scenario_ent_guid}}}Worlds/{self.scenario_name}.ent"
+ SystemsConfig "{{{SCENARIO_SYSTEMS_CONFIG_GUID}}}{SCENARIO_SYSTEMS_CONFIG}"
  m_sName "{self.map_name}"
 {self._mission_image_lines()} m_sGameMode "{SCENARIO_GAME_MODE_NAME}"
  m_iPlayerCount {SCENARIO_PLAYER_COUNT}
