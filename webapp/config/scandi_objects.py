@@ -9,7 +9,7 @@ and houses. This module holds the measured rows only; which category and
 size gets which of them is the catalogue in ``config.buildings``, as for
 every other pack.
 
-Provenance, addon version 1.0.0, Tools and game 1.9: path, GUID, class,
+Provenance, addon versions 1.0.0 and 1.0.6, Tools and game 1.9: path, GUID, class,
 RELATIVE_Y and box from the addon's own object list of 2026-12-22
 (``tests/fixtures/object_pack_scandi_objects.json``), which
 ``test_object_pack_scandi.py`` holds every number here to. Floors were
@@ -33,6 +33,14 @@ door. Where the list does not say whether there are steps (``None`` below),
 the building is not set into the ground (#541): for the sills within a step
 of the ground it makes no difference, and the terrace (0.30 m) and the
 station (0.53 m) were walked into in the addon's own play test.
+
+Version 1.0.6 of the addon turned the models whose front was on local -Z half
+a turn about their origin, so that the front is on +Z, where the editor's
+arrow points. Their rows here and in ``config.scandi_landmarks`` are the 1.0.0
+measurements turned the same way. Paths and GUIDs are unchanged, so a project
+opened with an older version of the addon has those buildings back to front.
+Not turned: the 1960s villas (entrances on both long sides), the shed and the
+wood shed, which are built on the base game's own models.
 """
 
 from __future__ import annotations
@@ -89,8 +97,8 @@ ROWS: dict[str, tuple[str, tuple[float, float], tuple[float, float], float, floa
     VILLA_BRICK: ("A4B9C0AAA313755E", (20.1, 11.1), (-0.53, -0.17), 5.05, 0.00),
     VILLA_BROWN: ("B7C31F3E19B06706", (21.1, 11.1), (-0.02, -0.17), 5.05, 0.00),
     VILLA_YELLOW: ("68FB207482759D6D", (21.1, 11.1), (-0.02, -0.17), 5.05, 0.00),
-    FLATS: ("F812A0AD63E4A48A", (25.0, 13.5), (0.00, 0.35), 0.50, 0.45),
-    TERRACE: ("1B3F8776164164AA", (27.4, 17.1), (0.00, 0.62), 0.60, 0.30),
+    FLATS: ("F812A0AD63E4A48A", (25.0, 13.5), (0.00, -0.35), 0.50, 0.45),
+    TERRACE: ("1B3F8776164164AA", (27.4, 17.1), (0.00, -0.62), 0.60, 0.30),
     GARAGE_WHITE: ("93E6A88CE0F9BFA4", (4.9, 9.9), (0.01, 0.56), 1.21, 0.00),
     GARAGE_YELLOW: ("B27CDD3B44BE5CF1", (4.9, 9.9), (0.01, 0.56), 1.21, 0.00),
     CARPORT: ("8E0972EA7C9F9901", (4.2, 6.6), (0.00, 0.00), 0.30, 0.00),
@@ -98,22 +106,22 @@ ROWS: dict[str, tuple[str, tuple[float, float], tuple[float, float], float, floa
     SHED: ("B514AEC87CC1CFB2", (3.5, 2.6), (-0.01, -0.01), 1.87, 0.11),
     SHED_SMALL: ("318B247608829855", (3.6, 2.7), (0.08, -0.06), 1.42, 0.03),
     WOOD_SHED: ("3515DA87B3274E18", (6.8, 3.9), (0.00, 0.00), 1.02, 0.00),
-    COWSHED: ("774F86EF952F39EB", (27.9, 14.5), (-0.58, 0.00), 0.50, 0.15),
+    COWSHED: ("774F86EF952F39EB", (27.9, 14.5), (0.58, 0.00), 0.50, 0.15),
     HALL_RED: ("249B16DA5CD44EE5", (41.3, 19.2), (0.17, 1.34), 3.95, -0.13),
     HALL_GREY: ("9A5B6402C5BE54E6", (41.3, 19.2), (0.17, 1.34), 3.95, -0.13),
     FACTORY: ("9E523441E4539C22", (39.3, 26.2), (-0.35, 5.25), 3.90, 0.10),
     CHURCH: ("CB21B3CCDE70A55C", (15.5, 22.3), (0.00, -1.64), 1.94, 0.19),
     SCHOOL: ("562A77BEFF50A5F9", (53.7, 17.7), (0.13, 1.11), 6.02, 0.18),
-    GROCERY: ("1987DCCD622E0AC2", (23.2, 19.4), (0.00, -0.90), 1.00, 0.16),
-    STATION: ("49B10C32EF765876", (40.0, 16.6), (0.00, 1.21), 0.80, 0.53),
-    STATION_RED: ("F3F8D8EBC0E694D8", (40.0, 16.6), (0.00, 1.21), 0.80, 0.53),
-    KIOSK: ("CDE788908E08EECF", (6.0, 4.2), (0.55, -0.58), 0.50, 0.15),
-    OUTHOUSE: ("A24C427DE1FF027F", (2.0, 2.4), (0.00, -0.11), 0.40, 0.22),
-    BOATHOUSE_RED: ("27C6B551D1388454", (5.7, 10.2), (0.00, -0.80), 3.20, 0.16),
-    BOATHOUSE_YELLOW: ("715375215A044190", (5.7, 10.2), (0.00, -0.80), 3.20, 0.16),
-    BOATHOUSE_GREY: ("830B751A70973D59", (5.7, 10.2), (0.00, -0.80), 3.20, 0.16),
-    BOATHOUSE_WHITE: ("49F3C7564C3634A6", (5.7, 10.2), (0.00, -0.80), 3.20, 0.16),
-    FUEL_SHOP: ("DF53ECD63C6C54A6", (16.1, 14.3), (0.16, -0.15), 0.50, 0.15),
+    GROCERY: ("1987DCCD622E0AC2", (23.2, 19.4), (0.00, 0.90), 1.00, 0.16),
+    STATION: ("49B10C32EF765876", (40.0, 16.6), (0.00, -1.21), 0.80, 0.53),
+    STATION_RED: ("F3F8D8EBC0E694D8", (40.0, 16.6), (0.00, -1.21), 0.80, 0.53),
+    KIOSK: ("CDE788908E08EECF", (6.0, 4.2), (-0.55, 0.58), 0.50, 0.15),
+    OUTHOUSE: ("A24C427DE1FF027F", (2.0, 2.4), (0.00, 0.11), 0.40, 0.22),
+    BOATHOUSE_RED: ("27C6B551D1388454", (5.7, 10.2), (0.00, 0.80), 3.20, 0.16),
+    BOATHOUSE_YELLOW: ("715375215A044190", (5.7, 10.2), (0.00, 0.80), 3.20, 0.16),
+    BOATHOUSE_GREY: ("830B751A70973D59", (5.7, 10.2), (0.00, 0.80), 3.20, 0.16),
+    BOATHOUSE_WHITE: ("49F3C7564C3634A6", (5.7, 10.2), (0.00, 0.80), 3.20, 0.16),
+    FUEL_SHOP: ("DF53ECD63C6C54A6", (16.1, 14.3), (-0.16, 0.15), 0.50, 0.15),
 }
 
 # The one prefab here placed at an altitude rather than above the ground,
@@ -130,37 +138,37 @@ FRONTS: dict[str, tuple[float, bool | None]] = {
     VILLA_BRICK: (180.0, True),
     VILLA_BROWN: (180.0, True),
     VILLA_YELLOW: (180.0, True),
-    FLATS: (180.0, True),
-    TERRACE: (180.0, None),
+    FLATS: (0.0, True),
+    TERRACE: (0.0, None),
     GARAGE_WHITE: (0.0, False),
     GARAGE_YELLOW: (0.0, False),
-    CARPORT: (180.0, False),
+    CARPORT: (0.0, False),
     CABIN: (0.0, None),
     SHED: (270.0, None),
     SHED_SMALL: (0.0, None),
     WOOD_SHED: (180.0, False),
-    COWSHED: (180.0, False),
+    COWSHED: (0.0, False),
     HALL_RED: (0.0, None),
     HALL_GREY: (0.0, None),
     FACTORY: (0.0, None),
     SCHOOL: (0.0, None),
-    GROCERY: (180.0, None),
+    GROCERY: (0.0, None),
     # The street side; the track is on the other.
-    STATION: (180.0, None),
-    STATION_RED: (180.0, None),
-    KIOSK: (180.0, None),
-    OUTHOUSE: (180.0, None),
+    STATION: (0.0, None),
+    STATION_RED: (0.0, None),
+    KIOSK: (0.0, None),
+    OUTHOUSE: (0.0, None),
     # The side towards the water.
-    BOATHOUSE_RED: (180.0, None),
-    BOATHOUSE_YELLOW: (180.0, None),
-    BOATHOUSE_GREY: (180.0, None),
-    BOATHOUSE_WHITE: (180.0, None),
-    FUEL_SHOP: (180.0, None),
+    BOATHOUSE_RED: (0.0, None),
+    BOATHOUSE_YELLOW: (0.0, None),
+    BOATHOUSE_GREY: (0.0, None),
+    BOATHOUSE_WHITE: (0.0, None),
+    FUEL_SHOP: (0.0, None),
 }
 
 # What the garden fence leaves open before the front, besides its gate (#466),
-# as (from, to) along local X from the origin (+X is to the right for someone
-# facing the front): every door of the terrace, and the villas' garage and
+# as (from, to) along local X from the origin (for the villas +X is to the right
+# for someone facing the front): every door of the terrace, and the villas' garage and
 # front doors. The villas' door frames were measured in all three variants
 # (#773): the garage 4.43 to 8.51, the front door -4.8 to -3.2. The openings
 # reach 0.4 m or more past them, as a fence's last piece may stand 0.3 m past

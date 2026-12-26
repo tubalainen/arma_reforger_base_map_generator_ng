@@ -15,7 +15,7 @@ What a map with the pack gets beside its buildings (``config.scandi_objects``):
 Provenance: as ``config.scandi_objects``; every row is checked against
 ``tests/fixtures/object_pack_scandi_objects.json``. The petrol station as a
 whole and its pump have been measured but not yet tried in play
-(addon version 1.0.0).
+(addon version 1.0.0); those turned in 1.0.6 are described there.
 """
 
 from __future__ import annotations
@@ -36,11 +36,11 @@ def _row(path: str, guid: str, cls: str, relative_y: bool,
 
 SCANDI_LANDMARKS: dict[str, LandmarkPrefab] = {
     "SO_Vattentorn_Svamp": _row("Structures/Industrial/Nordic/Vattentorn/SO_Vattentorn_Svamp.et", "BBF7B41DC920F06B",
-        "SCR_DestructibleBuildingEntity", True, (-10.86, -0.6, -11.23), (10.86, 31.6, 10.86)),
+        "SCR_DestructibleBuildingEntity", True, (-10.86, -0.6, -10.86), (10.86, 31.6, 11.23)),
     "SO_Vattentorn_Tegel": _row("Structures/Industrial/Nordic/Vattentorn/SO_Vattentorn_Tegel.et", "1FB8B526DDDB4F8E",
         "SCR_DestructibleBuildingEntity", True, (-5.16, -0.6, -5.16), (5.16, 28.152, 5.16)),
     "SO_Bensinstation_Mackapar": _row("Structures/Commercial/Nordic/SO_Bensinstation_Mackapar.et", "43B183B7A4F5C96C",
-        "SCR_DestructibleBuildingEntity", True, (-14.1, -0.5, -22.1), (14.1, 1.55, 9.6)),
+        "SCR_DestructibleBuildingEntity", True, (-14.1, -0.5, -9.6), (14.1, 1.55, 22.1)),
     "SO_Bensinstation_Skarmtak": _row("Structures/Commercial/Nordic/SO_Bensinstation_Skarmtak.et", "D2C2903BE8533077",
         "SCR_DestructibleBuildingEntity", True, (-8.02, -0.5, -4.52), (8.02, 5.6, 4.52)),
     "SO_Bensinstation_Prisskylt": _row("Structures/Commercial/Nordic/SO_Bensinstation_Prisskylt.et", "3563739CB818DE80",
@@ -126,7 +126,7 @@ FUEL_PUMP = "SO_Bensinpump_01"
 SWEDISH_ONLY: frozenset[str] = frozenset({"post_box"})
 
 # The side turned to the road, as a compass bearing in the prefab's own frame.
-STREET_FRONT_DEG: dict[str, float] = {"fuel": 180.0, "telephone": 180.0}
+STREET_FRONT_DEG: dict[str, float] = {"fuel": 0.0, "telephone": 0.0}
 # How far the road may be for the object to face it, and to be moved by it.
 STREET_ROAD_REACH_M: dict[str, float] = {"fuel": 60.0, "fuel_sign": 60.0}
 STREET_ROAD_REACH_DEFAULT_M = 30.0
