@@ -1,7 +1,7 @@
 """Issue #766: Arma Scandinavian Objects, the second object pack.
 
 Every catalogued row is held to the addon's own object list
-(``fixtures/object_pack_scandi_objects.json``, addon version 1.0.6). The rest
+(``fixtures/object_pack_scandi_objects.json``, addon version 1.0.7). The rest
 is what the pack changes: it leads and SFP Objects fills in, each has its own
 switch, the Swedish road signs stay, and a map without it is as it was.
 """
@@ -105,7 +105,7 @@ def test_a_row_matches_its_measurement(path):
 
 
 def test_every_front_is_where_the_editors_arrow_points_but_for_those_not_turned():
-    """Addon version 1.0.6 has the front on local +Z."""
+    """Addon version 1.0.7 has the front on local +Z."""
     other = {path: front for path, (front, _steps) in SO.FRONTS.items() if front != 0.0}
     assert other == {SO.VILLA_BRICK: 180.0, SO.VILLA_BROWN: 180.0, SO.VILLA_YELLOW: 180.0,
                      SO.SHED: 270.0}

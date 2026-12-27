@@ -15,7 +15,7 @@ What a map with the pack gets beside its buildings (``config.scandi_objects``):
 Provenance: as ``config.scandi_objects``; every row is checked against
 ``tests/fixtures/object_pack_scandi_objects.json``. The petrol station as a
 whole and its pump have been measured but not yet tried in play
-(addon version 1.0.0); those turned in 1.0.6 are described there.
+(addon version 1.0.0); those turned in 1.0.7 are described there.
 """
 
 from __future__ import annotations

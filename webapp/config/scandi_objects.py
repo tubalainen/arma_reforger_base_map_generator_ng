@@ -9,7 +9,7 @@ and houses. This module holds the measured rows only; which category and
 size gets which of them is the catalogue in ``config.buildings``, as for
 every other pack.
 
-Provenance, addon versions 1.0.0 and 1.0.6, Tools and game 1.9: path, GUID, class,
+Provenance, addon versions 1.0.0 and 1.0.7, Tools and game 1.9: path, GUID, class,
 RELATIVE_Y and box from the addon's own object list of 2026-12-22
 (``tests/fixtures/object_pack_scandi_objects.json``), which
 ``test_object_pack_scandi.py`` holds every number here to. Floors were
@@ -34,7 +34,7 @@ the building is not set into the ground (#541): for the sills within a step
 of the ground it makes no difference, and the terrace (0.30 m) and the
 station (0.53 m) were walked into in the addon's own play test.
 
-Version 1.0.6 of the addon turned the models whose front was on local -Z half
+Version 1.0.7 of the addon turned the models whose front was on local -Z half
 a turn about their origin, so that the front is on +Z, where the editor's
 arrow points. Their rows here and in ``config.scandi_landmarks`` are the 1.0.0
 measurements turned the same way. Paths and GUIDs are unchanged, so a project
