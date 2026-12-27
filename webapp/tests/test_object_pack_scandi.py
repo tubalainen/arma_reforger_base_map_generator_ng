@@ -108,7 +108,7 @@ def test_every_front_is_where_the_editors_arrow_points_but_for_those_not_turned(
     """Addon version 1.0.6 has the front on local +Z."""
     other = {path: front for path, (front, _steps) in SO.FRONTS.items() if front != 0.0}
     assert other == {SO.VILLA_BRICK: 180.0, SO.VILLA_BROWN: 180.0, SO.VILLA_YELLOW: 180.0,
-                     SO.WOOD_SHED: 180.0, SO.SHED: 270.0}
+                     SO.SHED: 270.0}
     assert {o["front"] for o in FIXTURE["objects"].values()} <= {0, None}
 
 

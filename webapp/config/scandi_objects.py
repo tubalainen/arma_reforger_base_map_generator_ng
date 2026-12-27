@@ -39,8 +39,9 @@ a turn about their origin, so that the front is on +Z, where the editor's
 arrow points. Their rows here and in ``config.scandi_landmarks`` are the 1.0.0
 measurements turned the same way. Paths and GUIDs are unchanged, so a project
 opened with an older version of the addon has those buildings back to front.
-Not turned: the 1960s villas (entrances on both long sides), the shed and the
-wood shed, which are built on the base game's own models.
+Not turned: the 1960s villas (entrances on both long sides) and the shed,
+which is built on the base game's own model. So is the wood shed, a roof on
+four posts, open all round: only what stands in it was turned.
 """
 
 from __future__ import annotations
@@ -146,7 +147,7 @@ FRONTS: dict[str, tuple[float, bool | None]] = {
     CABIN: (0.0, None),
     SHED: (270.0, None),
     SHED_SMALL: (0.0, None),
-    WOOD_SHED: (180.0, False),
+    WOOD_SHED: (0.0, False),
     COWSHED: (0.0, False),
     HALL_RED: (0.0, None),
     HALL_GREY: (0.0, None),
