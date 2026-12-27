@@ -3097,7 +3097,9 @@ the station, a food shop from the foodstore's size `SO_Lanthandel_01`, a kiosk o
 snack bar `SO_Korvkiosk_01`, a petrol station's shop `SO_Bensinstation_Butik`,
 a `boathouse` `SO_Sjobod_01` with its front to the water (one that would stand in
 the water is left out), and a terrace long enough one or more `SO_Radhus_4`
-(four homes each)."""
+(four homes each).
+Get version {pack.measured_version} or later of the addon: in an older one
+many of these buildings stand back to front."""
         elif len(self.object_pack_keys) > 1:
             what = f"""Where the first pack has nothing of that
 kind and size, houses come from the Workshop addon **{pack.name}**

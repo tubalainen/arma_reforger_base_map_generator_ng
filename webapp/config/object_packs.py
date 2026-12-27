@@ -63,7 +63,7 @@ SCANDI_OBJECTS = ObjectPack(
     name="Arma Scandinavian Objects",
     addon_id="SkandinaviskaObjekt",
     addon_guid="4011137F1A614505",
-    measured_version="1.0.0",
+    measured_version="1.0.7",
     countries=frozenset({"SE", "NO", "DK"}),
 )
 
