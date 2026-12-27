@@ -34,8 +34,9 @@ def _house(osm_id, x, z, yaw=0.0, prefab=SO.TERRACE):
             "at": PlacedBuilding(prefab, x, z, 0.0, yaw)}
 
 
-def _fences(houses, road_z=-60.0):
-    """The plots' edges, cut as the project generator cuts them."""
+def _fences(houses, road_z=60.0):
+    """The plots' edges, cut as the project generator cuts them. The road is
+    by default before the front of a terrace at yaw 0."""
     road = LineString([(-300.0, road_z), (300.0, road_z)])
     plots = garden_plots(houses, _Local(), [(road, 3.0)])
     return [e.line for e in plot_edges(plots, [road.buffer(4.0)] + [p.box.buffer(1.5) for p in plots])]
@@ -92,7 +93,7 @@ def test_the_fence_of_a_house_next_door_is_open_before_the_end_home():
 
 @pytest.mark.parametrize("ids", [(1, 2), (2, 1)])
 def test_the_back_fence_of_the_row_across_stays_closed(ids):
-    houses = [_house(ids[0], 0.0, 0.0), _house(ids[1], 0.0, -34.0)]
+    houses = [_house(ids[0], 0.0, 0.0), _house(ids[1], 0.0, 34.0)]
     back = _way(houses[1], 0.0, -13.0)
     assert any(back.intersects(f) for f in _fences(houses))
 
