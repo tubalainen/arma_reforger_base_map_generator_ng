@@ -1,4 +1,4 @@
-"""#766: the landmarks and street objects of Arma Scandinavian Objects, its
+"""#766: the landmarks and street objects of Swedish Objects, its
 petrol stations, playground and boathouses. A map without the pack is as it
 was."""
 

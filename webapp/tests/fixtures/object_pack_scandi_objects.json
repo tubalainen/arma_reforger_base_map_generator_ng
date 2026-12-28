@@ -1,5 +1,5 @@
 {
- "addon": {"name": "Arma Scandinavian Objects", "id": "SkandinaviskaObjekt", "guid": "4011137F1A614505", "version": "1.0.7"},
+ "addon": {"name": "Swedish Objects", "id": "SkandinaviskaObjekt", "guid": "4011137F1A614505", "version": "1.0.7"},
  "prefabs": {
   "Prefabs/Structures/Houses/Nordic/SO_House_Wooden_E_1I01_Falu.et": {"guid": "A18AEA5F5DA4A39C", "class": "SCR_DestructibleBuildingEntity", "relative_y": true, "mins": [-5.889, -1.928, -3.597], "maxs": [7.609, 8.388, 3.532], "tree_mins": [-5.889, -2.856, -3.597], "tree_maxs": [7.609, 8.388, 6.134], "floor": 1.16, "front": 0, "steps": true},
   "Prefabs/Structures/Houses/Nordic/SO_FarmHouse_E_1L01_Falu.et": {"guid": "77A8DF4F6E76EB29", "class": "SCR_DestructibleBuildingEntity", "relative_y": true, "mins": [-10.315, -4.504, -9.534], "maxs": [5.868, 11.254, 11.677], "tree_mins": [-10.315, -4.504, -9.534], "tree_maxs": [5.868, 11.254, 11.677], "floor": 0.09, "front": 0, "steps": true},

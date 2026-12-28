@@ -1,4 +1,4 @@
-"""#773: the faults left after the second Workbench check of Arma Scandinavian
+"""#773: the faults left after the second Workbench check of Swedish
 Objects. No fence before a home where two terraces meet, the 1960s villas'
 fence open before the doors where they were measured, and level ground under
 the shop of a petrol station in parts."""

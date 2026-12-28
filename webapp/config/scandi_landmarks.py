@@ -1,5 +1,5 @@
 """
-Landmarks and street objects of Arma Scandinavian Objects (issue #766).
+Landmarks and street objects of Swedish Objects (issue #766).
 
 What a map with the pack gets beside its buildings (``config.scandi_objects``):
 

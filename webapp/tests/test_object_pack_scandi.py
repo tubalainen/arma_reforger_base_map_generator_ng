@@ -1,4 +1,4 @@
-"""Issue #766: Arma Scandinavian Objects, the second object pack.
+"""Issue #766: Swedish Objects, the second object pack.
 
 Every catalogued row is held to the addon's own object list
 (``fixtures/object_pack_scandi_objects.json``, addon version 1.0.7). The rest
@@ -436,7 +436,7 @@ def test_the_guide_names_both_addons_and_how_to_turn_each_off():
         assert f"version {pack.measured_version}" in banner
     assert '"scandi_objects": "none"' in banner and '"none"`)' in banner
     text = gen._phase_vegetation_water()
-    assert "Object pack: Arma Scandinavian Objects" in text and "Object pack: SFP Objects" in text
+    assert "Object pack: Swedish Objects" in text and "Object pack: SFP Objects" in text
     row = next(l for l in text.splitlines() if l.startswith("| `apartments`"))
     assert "`SO_Lamellhus_3van` from ~" in row
     assert "`SO_Garage_Vit`" in next(l for l in text.splitlines() if l.startswith("| `garage`"))

@@ -1,6 +1,6 @@
 """#812: Lantmäteriet has no roofs on posts, so a petrol station's canopy is
 OpenStreetMap's ``building=roof``, kept when Lantmäteriet's buildings replace
-OSM's. Without Arma Scandinavian Objects nothing of it is seen."""
+OSM's. Without Swedish Objects nothing of it is seen."""
 
 from __future__ import annotations
 
