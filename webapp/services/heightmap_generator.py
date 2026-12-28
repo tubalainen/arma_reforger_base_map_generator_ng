@@ -574,7 +574,7 @@ def warp_dem_to_terrain(
     dst_crs = transformer.crs or "EPSG:4326"
 
     # #395 (audit L13): a DEM that does not lie under the terrain warps to
-    # zeros, which _fill_edge_nodata then leaves (or smears) — a flat or
+    # nothing, which _fill_edge_nodata then leaves (or smears) — a flat or
     # meaningless heightmap with no error. Raised as truncation, so the
     # caller falls back to Copernicus and flags the run.
     overlap = dem_terrain_overlap(src_bounds, src_crs, (min_x, min_y, max_x, max_y), dst_crs)
@@ -614,13 +614,16 @@ def warp_dem_to_terrain(
         src_crs=CRS.from_string(src_crs),
         dst_transform=dst_transform,
         dst_crs=CRS.from_string(dst_crs),
+        src_nodata=np.nan,
+        dst_nodata=np.nan,
         resampling=Resampling.cubic,
         num_threads=cpu_budget(),
     )
 
     # The terrain can extend past the DEM (snap-up margin, or a DEM that only
-    # just covers the drawn box). reproject leaves those cells at 0, which
-    # would read as sea level; fill them from the nearest real value instead.
+    # just covers the drawn box). Those cells come out NaN and get the nearest
+    # real value. Not 0: that is the open sea in most models, and filling it
+    # raised the whole sea to the height of the nearest shore.
     filled = _fill_edge_nodata(dst)
 
     metadata = dict(metadata)
@@ -638,12 +641,15 @@ def warp_dem_to_terrain(
 
 
 def _fill_edge_nodata(arr):
-    """Replace exact-zero cells left by a warp with the nearest real value."""
+    """Replace the NaN cells a warp left past the DEM with the nearest real
+    value. An exact 0 m is a height (the open sea) and is kept."""
     import numpy as np
 
-    holes = arr == 0.0
-    if not holes.any() or holes.all():
+    holes = np.isnan(arr)
+    if not holes.any():
         return arr
+    if holes.all():
+        return np.zeros_like(arr)
     try:
         from scipy.ndimage import distance_transform_edt
 
@@ -653,7 +659,7 @@ def _fill_edge_nodata(arr):
         return arr[tuple(idx)]
     except Exception as exc:  # noqa: BLE001
         logger.warning(f"Edge nodata fill failed ({exc}); leaving zeros")
-        return arr
+        return np.nan_to_num(arr, nan=0.0)
 
 
 def dem_bbox_wgs84(metadata: dict) -> tuple[float, float, float, float] | None:
