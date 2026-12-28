@@ -6,7 +6,7 @@ pack is the one decided exception: a named Workshop addon whose buildings
 replace the base game's on maps of the countries it was made for. There are
 two, both on by default on Scandinavian maps and each with its own switch:
 
-* **Arma Scandinavian Objects** (#766), first in line: houses, flats,
+* **Swedish Objects** (#766), first in line: houses, flats,
   terraces, garages and sheds, a church, a school, farm and industrial
   buildings, a grocery, a station and a kiosk;
 * **SFP Objects** (decision 2026-12-06), Swedish houses and barns, where the
@@ -60,7 +60,7 @@ SFP_OBJECTS = ObjectPack(
 
 SCANDI_OBJECTS = ObjectPack(
     key="scandi_objects",
-    name="Arma Scandinavian Objects",
+    name="Swedish Objects",
     addon_id="SkandinaviskaObjekt",
     addon_guid="4011137F1A614505",
     measured_version="1.0.7",
@@ -93,7 +93,7 @@ def resolve_object_packs(options: dict | None, country_code: str | None) -> tupl
       is SFP Objects where ``country_code`` (the map's primary country) is
       one of its countries, ``"none"`` is no SFP Objects, and a pack key
       forces that pack, and only that one, on any country.
-    * ``scandi_objects``: ``"auto"`` is Arma Scandinavian Objects in its
+    * ``scandi_objects``: ``"auto"`` is Swedish Objects in its
       countries, ``"none"`` is without it, its key forces it on any country.
       **Missing**, it follows ``object_pack``: a request written before it
       existed still gets the base game alone for ``"none"`` and one pack

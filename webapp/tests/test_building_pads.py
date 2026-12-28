@@ -702,7 +702,7 @@ _BLOCK_RE = re.compile(
 @pytest.mark.parametrize("scandi", [False, True])
 def test_the_pad_lies_under_the_box_the_layer_text_describes(monkeypatch, scandi):
     """One building of each measured prefab (the base game and SFP Objects, then
-    Arma Scandinavian Objects: together they outgrow the terrain, #766), each at its own yaw, each
+    Swedish Objects: together they outgrow the terrain, #766), each at its own yaw, each
     given a foundation too shallow for the slope. The heightmap is levelled,
     the real emitter writes buildings.layer, and each box is rebuilt from the
     layer's own ``coords`` and ``angles``. The ground under every one of them

@@ -2528,7 +2528,7 @@ async def step_fetch_satellite_imagery(
 
 
 async def step_street_objects(osm_data: dict, bbox: dict, object_packs, job=None) -> Optional[dict]:
-    """#766: with Arma Scandinavian Objects, the petrol stations, recycling
+    """#766: with Swedish Objects, the petrol stations, recycling
     stations, post boxes and other small objects of the area join the
     landmarks, and a petrol station's shop is marked before the buildings
     are extracted. With Lantmäteriet's buildings, the stations' canopies are
@@ -2564,7 +2564,7 @@ async def step_street_objects(osm_data: dict, bbox: dict, object_packs, job=None
         kind = point["properties"]["street_object"]
         counts[kind] = counts.get(kind, 0) + 1
     if job:
-        job.add_log("Street objects for Arma Scandinavian Objects: "
+        job.add_log("Street objects for Swedish Objects: "
                     + ", ".join(f"{n} {kind.replace('_', ' ')}" for kind, n in sorted(counts.items()))
                     + (f"; {fuel['shops']} petrol station shop(s) among the buildings"
                        if fuel["shops"] else ""))

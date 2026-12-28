@@ -72,14 +72,14 @@ Full walkthrough, upgrades and image tags: **[docs/setup.md](docs/setup.md)**.
   must be ordered for your API user on Geotorget; without it the map uses OpenStreetMap buildings
   and the results panel says so.
 - **Scandinavian buildings** — maps of Sweden, Norway and Denmark use two Workshop addons by
-  default: **Arma Scandinavian Objects** (`4011137F1A614505`: houses, flats, terraces, garages,
+  default: **Swedish Objects** (`4011137F1A614505`: houses, flats, terraces, garages,
   sheds, boathouses, churches, schools, farm and industrial buildings, and beside them petrol
   stations, water towers, bus shelters, playgrounds, recycling stations, post boxes, telephone
   boxes, notice boards and flagpoles) first, then **SFP Objects**
   (`5D54C511D0AF8D9B`: cottages and villas, and Sweden's road signs) where the first has nothing
   of the size, then the base game. The project depends on each addon something was placed from and
   **does not open without it**; the setup guide says so first. Each has its own switch: untick
-  *Arma Scandinavian Objects* (or send `"scandi_objects": "none"`) or *Regional buildings*
+  *Swedish Objects* (or send `"scandi_objects": "none"`) or *Regional buildings*
   (`"object_pack": "none"`). `"object_pack": "none"` on its own still means base-game buildings only.
 - **Satellite imagery** — Sentinel-2 worldwide, Lantmäteriet orthophotos at 0.16 m/px in Sweden.
 - **National power lines** — where OpenStreetMap maps no line, Norway's come from NVE (NLOD 2.0,
@@ -116,7 +116,7 @@ environment variables and the Sweden-specific extras are in
 The ZIP is a pre-configured Enfusion project. The high-level workflow:
 
 1. Copy the addon folder into your Workbench addons directory (for a Scandinavian map, get the
-   **Arma Scandinavian Objects** and **SFP Objects** addons from the Workshop first; the setup
+   **Swedish Objects** and **SFP Objects** addons from the Workshop first; the setup
    guide names those the map uses)
 2. Open the `.gproj` — the terrain entity and world layers are already configured
 3. Import `heightmap.asc` via Terrain Tools → Import Heightmap

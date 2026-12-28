@@ -2619,7 +2619,7 @@ SIGN_ROAD_VALUES = (
 )
 
 
-# What a map with Arma Scandinavian Objects places beside its buildings and
+# What a map with Swedish Objects places beside its buildings and
 # has no use for otherwise (#766), so it is its own query, asked with the pack
 # only: tag -> the kind of config.scandi_landmarks.STREET_OBJECTS.
 _STREET_OBJECT_KINDS: tuple[tuple[str, str, str], ...] = (

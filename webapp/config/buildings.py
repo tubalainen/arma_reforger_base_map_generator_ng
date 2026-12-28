@@ -2053,7 +2053,7 @@ BUILDING_PREFAB_ENTRANCE.update({
 
 
 # ---------------------------------------------------------------------------
-# Object pack: Arma Scandinavian Objects (issue #766)
+# Object pack: Swedish Objects (issue #766)
 # ---------------------------------------------------------------------------
 # The measured rows live in config.scandi_objects; here is what each category
 # and size gets on a map with the pack. It is the first pack on Scandinavian

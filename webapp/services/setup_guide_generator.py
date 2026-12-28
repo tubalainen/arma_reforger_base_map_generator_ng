@@ -441,7 +441,7 @@ class SetupGuideGenerator:
         if any(not dep.get("rail_pieces") for dep in self.required_addons):
             if SCANDI_OBJECTS.key in self.object_pack_keys:
                 off.append(
-                    "To generate the same map without\n> Arma Scandinavian Objects, untick its "
+                    "To generate the same map without\n> Swedish Objects, untick its "
                     "switch on the generator page (API:\n> `\"scandi_objects\": \"none\"`); without "
                     "SFP Objects, untick **Regional\n> buildings** (API: `\"object_pack\": "
                     "\"none\"`). With both off the map has the\n> base game's buildings only."
@@ -2153,7 +2153,7 @@ with one of Bohemia's `PG_PowerLine_*` generators
         from config.scandi_landmarks import SCANDI_LANDMARKS
         if set(placed) & set(SCANDI_LANDMARKS):
             lines.append(
-                "* The `SO_` prefabs are Arma Scandinavian Objects'. They stand in for the base "
+                "* The `SO_` prefabs are Swedish Objects'. They stand in for the base "
                 "game's bus shelter (glass where buildings stand close, wood elsewhere), stop "
                 "sign (Swedish maps) and water tower (the mushroom from a 15 m wide outline, else brick; the "
                 "base game's on a slope). From OpenStreetMap also: `amenity=fuel` (a mapped "

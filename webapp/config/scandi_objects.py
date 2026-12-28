@@ -1,7 +1,7 @@
 """
-Buildings of the object pack Arma Scandinavian Objects (issue #766).
+Buildings of the object pack Swedish Objects (issue #766).
 
-Swedish buildings from the Workshop addon **Arma Scandinavian Objects**
+Swedish buildings from the Workshop addon **Swedish Objects**
 (``config.object_packs.SCANDI_OBJECTS``): the kinds SFP Objects has none of
 (a block of flats, a terrace, a church, a school, garages and a carport,
 sheds, a cowshed, industrial halls, a grocery, a station, a hot-dog kiosk)

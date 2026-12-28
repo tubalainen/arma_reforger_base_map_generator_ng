@@ -1,4 +1,4 @@
-"""Petrol stations of a map with Arma Scandinavian Objects (issue #766).
+"""Petrol stations of a map with Swedish Objects (issue #766).
 
 OpenStreetMap maps ``amenity=fuel`` as a point, as the forecourt or on the
 shop itself, with the canopy (``building=roof``) and the shop as buildings of
