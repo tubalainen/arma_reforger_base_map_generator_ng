@@ -40,7 +40,11 @@ from config.jordbruksverket import (
 from config.surfaces import (
     CROP_EDGE_PX,
     CROP_STAGE_LAND_USE,
+    CLIFF_BLOCK_MIN_FACES,
+    EXPOSED_ROCK_KEPT,
+    EXPOSED_ROCK_SHARE,
     GRASS_VARIETY_EXCLUDED,
+    OUTCROP_BUILDING_CLEAR_M,
     FIELD_MARGIN_FOREST_M,
     FIELD_MARGIN_MAX_LOSS,
     FIELD_MARGIN_MIN_FIELD_M2,
@@ -922,6 +926,7 @@ def auto_merge_violations(
     merged: dict[str, int] | None = None,
     bed: np.ndarray | None = None,
     wet_bed: np.ndarray | None = None,
+    cliff: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
     """
     Auto-merge surfaces in blocks that exceed the 5-surface limit.
@@ -942,6 +947,12 @@ def auto_merge_violations(
     not taken out while another surface can be: with it gone, the stream
     bed took the default layer (standing wheat in the water on SE_632P0).
     Nor is a road surface while a surface no road paints can be.
+
+    ``cliff`` (#878) marks the faces whose ground the rock won: a steep
+    natural wall, or mapped bare rock. In a block with at least
+    ``CLIFF_BLOCK_MIN_FACES`` of them the rock is not taken out while another
+    land cover can be, nor a road for its sake; of equally strong covers the
+    one with the least paint goes.
 
     Args:
         masks: Dict mapping surface name to uint8 mask array.
@@ -980,6 +991,8 @@ def auto_merge_violations(
             n for n in detail["surface_names"]
             if n != default_surface and n not in MERGE_PROTECTED_SURFACES
         ]
+        land_cover = [n for n in candidates if n != "rock" and n not in ROAD_SURFACES]
+        has_rock = "rock" in candidates
         if bed is not None:
             block_bed = bed[by:by + block_size, bx:bx + block_size]
             if block_bed.any():
@@ -1011,6 +1024,18 @@ def auto_merge_violations(
                 # bed) no road loses its paint while a land cover can go.
                 keep = [n for n in candidates if n != "gravel"] or candidates
                 candidates = [n for n in keep if n not in ROAD_SURFACES] or keep
+        on_cliff = (
+            cliff is not None and has_rock
+            and np.count_nonzero(cliff[by:by + block_size, bx:bx + block_size])
+            >= CLIFF_BLOCK_MIN_FACES
+        )
+        if on_cliff:
+            # Only roads beside it: they win over the rock, as on the ground.
+            candidates = (
+                [n for n in candidates if n in land_cover] or land_cover or ["rock"]
+            )
+            candidates.sort(key=lambda n: int(
+                masks[n][by:by + block_size, bx:bx + block_size].sum()))
 
         for name in candidates:
             if block_max is not None and name in order:
@@ -1025,6 +1050,10 @@ def auto_merge_violations(
                 min_max_val = max_val
                 min_surface = name
 
+        # #878: rock never costs a block its road, nor a building its bed:
+        # stronger than it was, it would leave their paint the weakest.
+        if min_surface in ROAD_SURFACES and has_rock:
+            min_surface = "rock"
         if min_surface:
             # Zero out the weakest surface in this block
             masks[min_surface][by:by + block_size, bx:bx + block_size] = 0
@@ -1036,6 +1065,26 @@ def auto_merge_violations(
             )
 
     return masks
+
+
+def faint_rock_gives_way(
+    masks: dict[str, np.ndarray],
+    block_size: int = BLOCK_FACE_SIZE,
+    threshold: int = BLOCK_SURFACE_THRESHOLD,
+) -> int:
+    """#878: take the rock out of the blocks where the merge does not count it,
+    in place. The blur of a cliff leaves traces of a few hundredths round it,
+    and the terrain import gives any trace one of a block's five places: of
+    too many surfaces it drops the one with the least paint, a road's too.
+    ``fill_unpainted`` gives the ground back. Returns the blocks changed."""
+    rock = masks.get("rock")
+    if rock is None:
+        return 0
+    most = _block_max(rock, block_size)
+    faint = np.argwhere((most > 0) & (most <= threshold))
+    for by, bx in faint * block_size:
+        rock[by:by + block_size, bx:bx + block_size] = 0
+    return len(faint)
 
 
 def leave_out_what_does_not_ship(masks: dict[str, np.ndarray]) -> int:
@@ -1311,8 +1360,10 @@ def fill_unpainted(
     common surface (Crop_Field_01 on a farmland map), whatever stands round
     the pixel. The shortfall goes to the strongest surface at the pixel that
     its block counts already (over ``threshold``), else to the block's
-    strongest surface, so no block gains a surface. Returns the pixels
-    filled; the masks are changed in place."""
+    strongest surface, so no block gains a surface. The rock of a cliff does
+    not spread over the ground beside it (#878): it takes a shortfall only
+    where it has at least half the pixel, or is alone in the block. Returns
+    the pixels filled; the masks are changed in place."""
     names = [n for n in masks if n != "concrete"]
     if not names:
         return 0
@@ -1328,6 +1379,10 @@ def fill_unpainted(
     block_max = np.stack(_side_by_side(lambda n: _block_max(masks[n], block_size), names))
     br, bc = rows // block_size, cols // block_size
     counted = block_max[:, br, bc] > threshold
+    if "rock" in names:
+        i = names.index("rock")
+        others = np.delete(counted, i, axis=0).any(axis=0)
+        counted[i] &= (vals[i] >= 128) | ~others
     at_pixel = np.where(counted, vals, -1)
     in_block = np.where(counted, block_max[:, br, bc].astype(np.int32), -1)
     pick = np.where(at_pixel.max(axis=0) > 0, at_pixel.argmax(axis=0), in_block.argmax(axis=0))
@@ -1915,6 +1970,18 @@ def _rock_before_the_blur(tile: _Tile) -> None:
     cover_claim = np.maximum.reduce([tile.heath, tile.fell, tile.meadow, tile.wetland])
     rock = slope_ramp_mask(tile.slope, start_deg=25.0, full_deg=40.0)
     rock[tile.carved_banks] = 0.0
+    if getattr(tile, "has_walls", False):
+        # #878: a wall that was there before the water was carved is rock down
+        # to the shore. As steep as the source has it: a bank cut into a
+        # hillside is no cliff. The road beds and the dams stay out of it.
+        wall = slope_ramp_mask(
+            np.minimum(tile.slope, tile.natural_walls), start_deg=25.0, full_deg=40.0,
+        )
+        wall[tile.earthworks] = 0.0
+        rock = np.maximum(rock, wall)
+    else:
+        wall = rock
+    tile.wall = wall.astype(np.float32)
     tile.rock = np.maximum(rock, tile.treeline * (1.0 - cover_claim))
 
 
@@ -1969,10 +2036,14 @@ _OFF_WATER = (
     "heath", "fell", "meadow", "wetland", "row_crop", "lawn", "yard_asphalt", "yard_dirt",
     "bed", "site_gravel", "site_sand",
 )
-# The land cover a road clears under itself, a lawn, and a bunker.
+# The land cover a road clears under itself, a cliff, a lawn, and a bunker.
 _UNDER_ROAD = (
     "rock", "forest", "pine", "crop", "sand", "water_edge",
     "heath", "fell", "meadow", "wetland", "row_crop", "lawn",
+)
+_UNDER_ROCK = (
+    "forest", "pine", "crop", "sand", "water_edge",
+    "heath", "fell", "meadow", "wetland", "row_crop",
 )
 _UNDER_LAWN = (
     "rock", "forest", "pine", "crop", "sand", "water_edge",
@@ -2103,6 +2174,41 @@ def _power_corridor_floor(tile: _Tile) -> None:
     tile.corridor_kept = (tile.corridor - painted).clip(min=0.0) * floor
 
 
+def _outcrops_take_their_room(tile: _Tile) -> None:
+    # #878: the rock patches of the weaker classes are optional, like the tall
+    # grass of a river bank: in a full block the land cover stays as it was.
+    if not tile.has_rock_ground or not tile.rock_patch.any():
+        return
+    room = _room_in_blocks(_present_in_blocks(tile), [(tile.rock_patch, tile.rock)])[0]
+    tile.rock_patch *= room
+    tile.rock_patch[tile.water] = 0.0
+    tile.rock = np.maximum(tile.rock, tile.rock_patch)
+    under_patch = 1.0 - tile.rock_patch
+    for name in _UNDER_ROCK:
+        cover = getattr(tile, name)
+        cover *= under_patch
+
+
+def _rock_wins_its_ground(tile: _Tile) -> None:
+    # #878: a cliff and mapped bare rock win their ground over the land cover,
+    # as a road does (#271). Normalised against a forest floor at full weight,
+    # rock was at most half of a wall. Before the roads, the lawns and the
+    # bunkers, which then take theirs from the rock too.
+    if not tile.has_rock_ground or not tile.rock_ground.any():
+        return
+    under_rock = 1.0 - tile.rock_ground
+    for name in _UNDER_ROCK:
+        cover = getattr(tile, name)
+        cover *= under_rock
+
+
+def _mark_the_cliffs(tile: _Tile) -> None:
+    # #878, for the block merge: the faces where the rock holds the ground it
+    # won, no road, lawn or water having taken it.
+    if tile.has_rock_ground:
+        tile.cliff_cells = (tile.rock_ground >= 0.5) & (tile.rock >= 0.5) & ~tile.water
+
+
 def _roads_win_their_footprint(tile: _Tile) -> None:
     # Roads win their own footprint (#271). Land cover is cleared under a road
     # in proportion to the road's weight there, before the normalisation
@@ -2177,12 +2283,15 @@ def share_the_ground(
     ``yard_dirt``, ``bed``, ``site_gravel``, ``site_sand``, ``river_bank``;
     the boolean ``water``, ``merge_bed``, ``river_bed``, ``bed_binary``,
     ``crest``; and, on a map with a power line's corridor through forest,
-    the float ``corridor`` and the boolean ``heather``. They are changed in
-    place (``in_tiles``).
+    the float ``corridor`` and the boolean ``heather``; and the float
+    ``rock_ground`` and ``rock_patch`` (#878), the share of the rock that wins
+    its ground over the land cover everywhere, and where a block has room.
+    They are changed in place (``in_tiles``).
 
     Returns the rasters after, with ``grass``, ``bed_cells`` and
     ``wet_bed_cells`` (and ``to_meadow``, ``to_heath``, ``corridor_kept``
-    with a corridor), and the counts ``fringe_cells`` and ``grass_cells``.
+    with a corridor, ``cliff_cells`` with a ``rock_ground``), and the counts
+    ``fringe_cells`` and ``grass_cells``.
     """
     # What was asked of a whole raster stays asked of the whole raster.
     _, found = in_tiles(
@@ -2191,6 +2300,7 @@ def share_the_ground(
         tally=("site_gravel_tiles", "site_sand_tiles", "river_bank_tiles"),
     )
     has_corridor = "corridor" in rasters
+    has_rock_ground = "rock_ground" in rasters
     return in_tiles(
         rasters,
         [
@@ -2198,15 +2308,18 @@ def share_the_ground(
             _yards_and_beds_join_the_roads,
             _river_bank_grass,
             _power_corridor_floor,
+            _outcrops_take_their_room,
+            _rock_wins_its_ground,
             _roads_win_their_footprint,
             _lawns_win_the_land_cover,
             _site_sand_wins,
             _normalise_and_leave_the_grass,
+            _mark_the_cliffs,
             _count_river_paint,
         ],
         new=("grass", "bed_cells", "wet_bed_cells") + (
             ("to_meadow", "to_heath", "corridor_kept") if has_corridor else ()
-        ),
+        ) + (("cliff_cells",) if has_rock_ground else ()),
         tally=("fringe_cells", "grass_cells"),
         flags={
             "has_site_gravel": found["site_gravel_tiles"] > 0,
@@ -2214,6 +2327,7 @@ def share_the_ground(
             "has_river_bank": found["river_bank_tiles"] > 0,
             "has_crest": bool(rasters["crest"].any()),
             "has_corridor": has_corridor,
+            "has_rock_ground": has_rock_ground,
             "has_river_paint": bool(has_river_paint),
             "one_floor": one_floor,
         },
@@ -2428,6 +2542,7 @@ def generate_surface_masks(
     golf_photo_path: Optional[Path] = None,
     forest_stages=None,
     forest_types=None,
+    natural_walls: Optional[np.ndarray] = None,
 ) -> dict:
     """
     Generate all surface masks for Enfusion (see ``_generate_surface_masks``).
@@ -2462,6 +2577,7 @@ def generate_surface_masks(
             golf_photo_path=golf_photo_path,
             forest_stages=forest_stages,
             forest_types=forest_types,
+            natural_walls=natural_walls,
             spill=spill,
         )
     finally:
@@ -2489,6 +2605,7 @@ def _generate_surface_masks(
     golf_photo_path: Optional[Path] = None,
     forest_stages=None,
     forest_types=None,
+    natural_walls: Optional[np.ndarray] = None,
     spill: Optional[RasterSpill] = None,
 ) -> dict:
     """
@@ -2498,6 +2615,15 @@ def _generate_surface_masks(
     clear-felled ground, which is grass; None where the stands are made up.
     ``forest_types`` (#749, services.forest_types): the kinds of forest, which
     say where its floor is needles; None where the outline says it.
+
+    ``natural_walls`` (#878, ``services.natural_walls``): the source
+    elevation's slope on its natural walls, per face; a wall down to a lake
+    is rock there, though the water's banks are not (#411). None: the walls
+    are those of ``elevation`` off the carved banks.
+    ``osm_data["exposed_rock"]`` (#878): mapped bedrock from any source beside
+    the land cover, each feature with a ``rock_class`` of
+    ``config.surfaces.EXPOSED_ROCK_SHARE``: painted whole, as an OSM
+    ``natural=bare_rock`` is, or in patches (``services.exposed_rock``).
 
     ``golf_photo_path`` (#671): the orthophoto, warped onto the terrain
     rectangle, when it is one fine enough to read a golf course from
@@ -2707,7 +2833,18 @@ def _generate_surface_masks(
         osm_data.get("fields"), bounds, w, h,
         filter_tags={"crop_group": sorted(TALL_GRASS_CROP_GROUPS)},
     )
+    # #878: mapped bedrock from the other sources, by class. An outline that
+    # is the rock itself is land cover like OSM's bare rock.
+    exposed_rock = {
+        name: _rasterize_polygons(
+            osm_data.get("exposed_rock"), bounds, w, h, filter_tags={"rock_class": [name]},
+        ).astype(bool)
+        for name in EXPOSED_ROCK_SHARE
+    } if (osm_data.get("exposed_rock") or {}).get("features") else {}
     rock_cover_binary = _land_cover_binary("rock")
+    for name, binary in exposed_rock.items():
+        if EXPOSED_ROCK_SHARE[name] >= 1.0:
+            rock_cover_binary = rock_cover_binary | binary
     sand_cover_binary = _land_cover_binary("sand")
     wetland_binary = _rasterize_polygons(
         _wetland_polygons(osm_data.get("water")), bounds, w, h,
@@ -3265,32 +3402,88 @@ def _generate_surface_masks(
     # onto the land beside it either; the shore's sand and water-edge rings
     # (or the wetland, or grass) take the share. Mapped rock and the treeline
     # still paint rock there.
-    carved_banks = carved_water_banks(osm_data.get("water"), bounds, w, h, cell_size_m)
+    water_banks = carved_water_banks(osm_data.get("water"), bounds, w, h, cell_size_m)
+    earthworks = np.zeros((h, w), dtype=bool)
     # #434: so are the road bed's own earthworks: its fills, shoulders and
     # ditch walls. One pixel wider, so the blur of a wall does not reach
     # past it either.
     bed_faces = _vertices_to_faces(road_bed_reshaped, (h, w), min_corners=1)
     if bed_faces.any():
-        carved_banks = carved_banks | ndimage.binary_dilation(bed_faces, iterations=1)
+        earthworks |= ndimage.binary_dilation(bed_faces, iterations=1)
     # #605: the dams' embankments, the same way.
     dam_faces = _vertices_to_faces(dam_reshaped, (h, w), min_corners=1)
     crest_faces = _vertices_to_faces(dam_crest, (h, w), min_corners=2)
     if dam_faces.any():
-        carved_banks = carved_banks | ndimage.binary_dilation(dam_faces, iterations=1)
+        earthworks |= ndimage.binary_dilation(dam_faces, iterations=1)
+    carved_banks = water_banks | earthworks
+    del water_banks
+    if natural_walls is not None and natural_walls.shape != (h, w):
+        logger.warning(
+            f"The natural walls are {natural_walls.shape}, not {(h, w)}: not used"
+        )
+        natural_walls = None
+
+    # #878: the rest of the mapped bedrock, in patches: off the water, the
+    # pipeline's own earthworks, the crop fields, the wetlands, the lawns and
+    # yards, and the ground beside a building.
+    outcrops: dict[str, np.ndarray] = {}
+    if exposed_rock:
+        try:
+            from services.exposed_rock import outcrops_by_class
+
+            settled = _rasterize_polygons(osm_data.get("buildings"), bounds, w, h).astype(bool)
+            if settled.any():
+                settled = ndimage.distance_transform_edt(~settled) * cell_size_m <= (
+                    OUTCROP_BUILDING_CLEAR_M)
+            for ground in (lawn_float, yard_asphalt_float, yard_dirt_float):
+                settled |= ground > 0
+            outcrops = outcrops_by_class(
+                exposed_rock,
+                ~(water_binary | sea_binary | carved_banks | farmland_binary.astype(bool)
+                  | row_crop_binary.astype(bool) | wetland_binary.astype(bool)
+                  | wetland_open_binary.astype(bool) | settled),
+                elevation, slope, bounds, cell_size_m, park=spill,
+            )
+        except Exception:  # noqa: BLE001 - the steep faces are painted all the same
+            logger.warning("The mapped bedrock could not be painted in patches", exc_info=True)
+        exposed_rock_stats = {
+            name: {
+                "mapped_ha": round(float(binary.sum()) * cell_size_m ** 2 / 1e4, 2),
+                "share": EXPOSED_ROCK_SHARE[name],
+            } for name, binary in exposed_rock.items() if binary.any()
+        }
+        logger.info(f"Mapped bedrock beside the land cover: {exposed_rock_stats}")
+    else:
+        exposed_rock_stats = {}
+    rock_patch = np.zeros((h, w), dtype=np.float32)
+    for name, weight in outcrops.items():
+        if name not in EXPOSED_ROCK_KEPT:
+            np.maximum(rock_patch, weight, out=rock_patch)
+    rock_patch = spill(rock_patch)
 
     def _compute_rock():
-        rock = in_tiles(
+        walls = {} if natural_walls is None else {
+            "natural_walls": natural_walls, "earthworks": earthworks,
+        }
+        steep = in_tiles(
             {
                 "slope": slope, "carved_banks": carved_banks, "treeline": treeline_mask,
                 "heath": heath_float, "fell": fell_float, "meadow": meadow_float,
-                "wetland": wetland_float,
+                "wetland": wetland_float, **walls,
             },
             [_rock_before_the_blur],
-            new=("rock",),
-        )[0]["rock"]
-        rock = ndimage.gaussian_filter(rock, sigma=sigma)
-        # Bare rock, scree and quarries (#391), at full weight.
-        return np.maximum(rock, rock_cover_float)
+            new=("rock", "wall"),
+            flags={"has_walls": natural_walls is not None},
+        )[0]
+        rock = ndimage.gaussian_filter(steep["rock"], sigma=sigma)
+        # Bare rock, scree and quarries (#391), at full weight; and the walls
+        # (#878): the blur softens the ground beside a wall, but took nearly
+        # half the rock off one two or three faces wide.
+        ground = np.maximum(steep["wall"], rock_cover_float)
+        for name, weight in outcrops.items():
+            if name in EXPOSED_ROCK_KEPT:
+                np.maximum(ground, weight, out=ground)
+        return np.maximum(rock, ground), spill(ground)
 
     def _shared_floor(needles: bool, share=needles):
         """#749: one forest floor with one soft edge, towards the open ground,
@@ -3423,7 +3616,8 @@ def _generate_surface_masks(
     def _in_share(compute):
         def task():
             with share_of_cpus(workers):
-                return spill(compute())
+                made = compute()
+                return made if isinstance(made, tuple) else spill(made)
         return task
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -3438,7 +3632,8 @@ def _generate_surface_masks(
         future_sand = pool.submit(_in_share(_compute_sand))
         future_water_edge = pool.submit(_in_share(_compute_water_edge))
 
-        rock_float = future_rock.result()
+        rock_float, rock_ground = future_rock.result()
+        rock_float = spill(rock_float)
         forest_float = future_forest.result()
         pine_float = future_pine.result()
         asphalt_float = future_asphalt.result()
@@ -3494,8 +3689,8 @@ def _generate_surface_masks(
         "wetland": wetland_float, "row_crop": row_crop_float, "lawn": lawn_float,
         "yard_asphalt": yard_asphalt_float, "yard_dirt": yard_dirt_float,
         "bed": bed_float, "site_gravel": site_gravel_float, "site_sand": site_sand_float,
-        "river_bank": river_bank_float,
-        "water": water_mask_bool, "merge_bed": merge_bed_binary,
+        "river_bank": river_bank_float, "rock_ground": rock_ground,
+        "rock_patch": rock_patch, "water": water_mask_bool, "merge_bed": merge_bed_binary,
         "river_bed": river_bed_binary, "bed_binary": bed_binary, "crest": crest_faces,
     }
     if corridor_binary.any():
@@ -3527,6 +3722,8 @@ def _generate_surface_masks(
     # For the block merge: a building's bed (ROAD_SURFACES), and the wet bed
     # under water and in the channel, whose gravel stays (#688).
     bed_cells, wet_bed_cells = ground["bed_cells"], ground["wet_bed_cells"]
+    # #878: and the cliffs, whose rock stays.
+    cliff_cells = ground["cliff_cells"]
     if "corridor" in ground:
         cell_m2 = cell_size_m * cell_size_m
         power_corridor_stats = {
@@ -3656,7 +3853,8 @@ def _generate_surface_masks(
         wetland_float, heath_float, fell_float, meadow_float, lawn_float,
         yard_asphalt_float, yard_dirt_float, bed_float, site_gravel_float,
         site_sand_float, river_bank_float, river_paint, asphalt_cover, median_cover,
-        gravel_cover, dirt_cover, treeline_mask, slope,
+        gravel_cover, dirt_cover, treeline_mask, slope, rock_ground, natural_walls, earthworks,
+        rock_patch, outcrops, exposed_rock,
         rock_cover_float, not_rock_cover, sea_distance, verge_keep,
         elevation,
     )
@@ -3671,6 +3869,8 @@ def _generate_surface_masks(
         folded = one_floor_in_full_blocks(mask_arrays)
         if folded:
             logger.info(f"Forest floors: {folded} full block(s) keep one floor of the two")
+
+    faint_rock_gives_way(mask_arrays)
 
     # Each pass takes one surface out of every over-full block, so a block
     # can need as many passes as there are surfaces over the limit (#391
@@ -3714,6 +3914,7 @@ def _generate_surface_masks(
             merged=merged_by_surface,
             bed=bed_cells,
             wet_bed=wet_bed_cells,
+            cliff=cliff_cells,
         )
 
     # #688: what the merge took out, and a mask too faint to ship (step 7),
@@ -3986,6 +4187,8 @@ def _generate_surface_masks(
         "power_corridor": power_corridor_stats,
         # #449: how much of the open grass the dry slopes and patches took.
         "grass_variety": variety,
+        # #878: the mapped bedrock beside the land cover, by class.
+        "exposed_rock": exposed_rock_stats,
         # #450: how many fields stand and how many are cut.
         "crop_stage": crop_stage,
         # #569: the mask cells painted as a river's wet gravel bed.

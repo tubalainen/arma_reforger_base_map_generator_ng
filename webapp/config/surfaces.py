@@ -307,3 +307,54 @@ CROP_EDGE_PX = 3
 # The land-use types a field's stage applies to: the fields, not a farmyard,
 # allotments or an orchard.
 CROP_STAGE_LAND_USE: frozenset[str] = frozenset({"farmland"})
+
+
+# --- Bedrock on cliffs (#878) -------------------------------------------------
+#
+# A natural wall is ground that is steep in the source elevation, before the
+# pipeline carves, fills or levels anything, and part of a real height
+# difference: at least NATURAL_WALL_RELIEF_M within NATURAL_WALL_WINDOW_M.
+# Measured on Garphyttan and Ugglarp (1 m lidar, 2026-12-29): 97 % of the faces
+# of 35 degrees or more pass; a ditch, a dug pond's bank or a road's shoulder
+# (2-5 m) does not.
+NATURAL_WALL_RELIEF_M = 6.0
+NATURAL_WALL_WINDOW_M = 16.0
+# A block with this many faces of rock ground (48 m2 at 2 m) holds a real
+# cliff, and the block merge takes out another land cover before its rock.
+CLIFF_BLOCK_MIN_FACES = 12
+
+# Bedrock need not be a wall. A source of mapped rock, from any country, gives
+# its polygons one of these classes (``osm_data["exposed_rock"]``, property
+# ``rock_class``), and the class says how much of the ground is painted rock:
+#
+#   exposed     the outline is the rock itself (OSM bare_rock and scree, read
+#               from the land cover): all of it
+#   outcrops    rock in the day drawn at a small scale, with soil and trees
+#               between (Lantmäteriet Topografi 50, Berg i dagen)
+#   shallow     a soil map's bedrock with no soil cover mapped on it
+#   thin_cover  a soil map's bedrock under a mapped thin cover
+#
+# A share under 1 is laid as patches where the ground is convex and steep
+# (services.exposed_rock). The shares are chosen by eye in the hand trial on
+# Garphyttan (2026-12-29), not measured.
+EXPOSED_ROCK_SHARE: dict[str, float] = {
+    "exposed": 1.0, "outcrops": 0.5, "shallow": 0.38, "thin_cover": 0.12,
+}
+# The classes a full terrain block keeps, like a cliff; the others give way to
+# what the block holds already.
+EXPOSED_ROCK_KEPT = ("exposed", "outcrops")
+# The class of Topografi 50's Berg i dagen.
+BERG_I_DAGEN_ROCK_CLASS = "outcrops"
+# No patch this near a building; nor on a lawn, a yard, a field or a wetland,
+# whatever the source says.
+OUTCROP_BUILDING_CLEAR_M = 10.0
+# How a patch finds its place: the height over the ground round it (between
+# two smoothings, metres), the slope (degrees) and an irregular noise.
+OUTCROP_FINE_M = 2.0
+OUTCROP_COARSE_M = 16.0
+OUTCROP_CONVEX_WEIGHT = 0.7           # per metre
+OUTCROP_CONVEX_RANGE_M = (-2.0, 3.0)
+OUTCROP_SLOPE_WEIGHT = 1.0 / 18.0     # per degree
+OUTCROP_NOISE_WEIGHT = 1.6            # over the noise's whole range
+OUTCROP_NOISE_WAVELENGTHS_M = ((24.0, 0.65), (8.0, 0.35))
+OUTCROP_EDGE = 0.25                   # half the soft edge, in the same score

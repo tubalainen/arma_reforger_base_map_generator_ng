@@ -3481,6 +3481,12 @@ def generate_heightmap(
             elevation, metadata, target_resolution_m, target_size,
         )
 
+    # #878: the cliffs of the ground as it was, before a lake, a road bed or
+    # a plot is cut into it, for the surface masks.
+    from services.natural_walls import natural_walls_step
+
+    natural_walls = natural_walls_step(elevation, target_resolution_m)
+
     # Kept for step 5a: whether any road was drawn at all.
     road_mask: np.ndarray | None = None
 
@@ -4137,6 +4143,10 @@ def generate_heightmap(
         # bed step moved (bed, shoulders, ditches, fills); None without one.
         # The surface masks paint no slope rock on it.
         "_road_bed_reshaped": bed_reshaped,
+        # #878: uint8, one less than _elevation_array on each axis (faces):
+        # the source elevation's slope in degrees on its natural walls, 0
+        # elsewhere (``natural_walls``); None when it could not be read.
+        "_natural_walls": natural_walls,
         # #605: bool, the shape of _elevation_array: the dams' crests and
         # every cell their embankments raised; None without a dam. #646:
         # _dam_reshaped also holds the cells the lake banks raised.

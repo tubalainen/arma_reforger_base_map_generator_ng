@@ -245,6 +245,9 @@ class TestSplitElementsByCategory:
         # `way["leisure"=...]` and `way["natural"~grassland]` have no
         # relation counterpart.
         elements = [_relation(2, leisure="park"), _relation(3, natural="grassland")]
+        # #878: mapped rock has one.
+        rock = [_relation(4, natural="bare_rock"), _relation(5, natural="scree")]
+        assert [e["id"] for e in split_elements_by_category(rock)["land_use"]] == [4, 5]
         buckets = split_elements_by_category(elements)
         assert not buckets["forests"]
         assert not buckets["land_use"]

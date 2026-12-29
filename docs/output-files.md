@@ -39,7 +39,7 @@ The generated ZIP package is organized into an Enfusion-ready project structure:
 | `surface_forest_floor.png` | 8-bit grayscale PNG | Deciduous forest floor (only if present in area) |
 | `surface_pine_floor.png` | 8-bit grayscale PNG | Coniferous forest floor (only if present in area) |
 | `surface_clearing.png` | 8-bit grayscale PNG | Fresh clear-cuts, felled in the last three years (Sweden, only if present in area) |
-| `surface_rock.png` | 8-bit grayscale PNG | Rock/alpine surface (steep slopes + above treeline) |
+| `surface_rock.png` | 8-bit grayscale PNG | Bedrock and alpine surface: natural walls that are steep in the source elevation (they win over forest floor and other land cover, down to the shore; roads win over them), steep slopes elsewhere, OSM bare rock and scree, Lantmäteriet's Berg i dagen in Sweden when its file is supplied (as patches), and ground above the treeline (#878) |
 | `surface_asphalt.png` | 8-bit grayscale PNG | Paved roads + urban areas |
 | `surface_gravel.png` | 8-bit grayscale PNG | Gravel/unpaved roads |
 | `surface_dirt.png` | 8-bit grayscale PNG | Farmland and dirt paths |
