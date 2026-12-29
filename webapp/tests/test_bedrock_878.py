@@ -223,6 +223,17 @@ def test_a_road_weaker_than_the_rock_is_not_taken_out():
     assert masks["dirt"].any() and not masks["rock"].any()
 
 
+def test_much_rock_does_not_go_for_a_faint_road():
+    """Rock above the treeline is no cliff here, but it is the ground."""
+    masks, cliff = _full_block(0)
+    masks["pine_floor"][10:20] = 0
+    masks["rock"][10:20] = 255
+    masks["pine_floor"][30:32], masks["dirt"][30:32] = 255, 0
+    masks["dirt"][masks["dirt"] > 0] = 30
+    smg.auto_merge_violations(masks, cliff=cliff)
+    assert (masks["rock"][10:20] == 255).all() and not masks["dirt"].any()
+
+
 def test_a_building_keeps_its_bed_when_the_cliff_brings_a_sixth_surface():
     """On Ugglarp a block lost the bed of its houses, the row crop was spared."""
     masks, cliff = _full_block(40)

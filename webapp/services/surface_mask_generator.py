@@ -1050,10 +1050,13 @@ def auto_merge_violations(
                 min_max_val = max_val
                 min_surface = name
 
-        # #878: rock never costs a block its road, nor a building its bed:
-        # stronger than it was, it would leave their paint the weakest.
+        # #878: a little rock, stronger than it was, does not cost a block its
+        # road or a building its bed. Of the two, the one with less paint goes,
+        # as in the terrain import.
         if min_surface in ROAD_SURFACES and has_rock:
-            min_surface = "rock"
+            block = np.s_[by:by + block_size, bx:bx + block_size]
+            if masks["rock"][block].sum() < masks[min_surface][block].sum():
+                min_surface = "rock"
         if min_surface:
             # Zero out the weakest surface in this block
             masks[min_surface][by:by + block_size, bx:bx + block_size] = 0
@@ -3424,8 +3427,8 @@ def _generate_surface_masks(
         natural_walls = None
 
     # #878: the rest of the mapped bedrock, in patches: off the water, the
-    # pipeline's own earthworks, the crop fields, the wetlands, the lawns and
-    # yards, and the ground beside a building.
+    # wetlands and the pipeline's own earthworks (both in ``carved_banks``),
+    # the crop fields, the lawns and yards, and the ground beside a building.
     outcrops: dict[str, np.ndarray] = {}
     if exposed_rock:
         try:
@@ -3433,15 +3436,16 @@ def _generate_surface_masks(
 
             settled = _rasterize_polygons(osm_data.get("buildings"), bounds, w, h).astype(bool)
             if settled.any():
-                settled = ndimage.distance_transform_edt(~settled) * cell_size_m <= (
-                    OUTCROP_BUILDING_CLEAR_M)
+                settled = ndimage.binary_dilation(
+                    settled, np.ones((3, 3), dtype=bool),
+                    iterations=max(1, int(round(OUTCROP_BUILDING_CLEAR_M / cell_size_m))),
+                )
             for ground in (lawn_float, yard_asphalt_float, yard_dirt_float):
                 settled |= ground > 0
             outcrops = outcrops_by_class(
                 exposed_rock,
                 ~(water_binary | sea_binary | carved_banks | farmland_binary.astype(bool)
-                  | row_crop_binary.astype(bool) | wetland_binary.astype(bool)
-                  | wetland_open_binary.astype(bool) | settled),
+                  | row_crop_binary.astype(bool) | settled),
                 elevation, slope, bounds, cell_size_m, park=spill,
             )
         except Exception:  # noqa: BLE001 - the steep faces are painted all the same

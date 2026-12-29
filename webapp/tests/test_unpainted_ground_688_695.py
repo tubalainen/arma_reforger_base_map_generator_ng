@@ -70,9 +70,8 @@ class TestFillUnpainted:
 class TestMergeKeepsTheWetBed:
     def _block(self):
         """One block with six surfaces; the gravel (a stream bed) is the
-        weakest by its maximum, so the merge would take it. No rock: it
-        gives way to a bed (#878)."""
-        names = ("grass", "pine_floor", "sand", "dirt", "meadow", "gravel")
+        weakest by its maximum, so the merge would take it."""
+        names = ("grass", "pine_floor", "rock", "dirt", "meadow", "gravel")
         masks = {n: _blank(32) for n in names}
         for i, n in enumerate(names[:-1]):
             masks[n][i, :] = 255
