@@ -51,9 +51,9 @@ class TestOsmTags:
     def test_other_buildings_unchanged(self):
         # The guard is tested against a populated case above; here the
         # untouched path keeps its old values.
-        assert _building_properties({"building": "transportation"}, 1, "way")["building_type"] == "transportation"
+        assert _building_properties({"building": "transportation"}, 1, "way")["building_type"] == "train_station"  # #880
         assert _building_properties({"building": "yes", "amenity": "school"}, 1, "way")["building_type"] == "school"
-        assert _building_properties({"building": "yes", "man_made": "tower"}, 1, "way")["building_type"] == "yes"
+        assert _building_properties({"building": "yes", "man_made": "tower"}, 1, "way")["building_type"] == "tower"  # #880
 
     def test_tower_point_keeps_its_deciding_tags(self):
         feats = _process_landmark_elements([

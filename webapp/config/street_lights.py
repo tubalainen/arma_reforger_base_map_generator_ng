@@ -139,6 +139,8 @@ LIT_BUILDING_TYPES: frozenset = DWELLING_TYPES | frozenset({
     "cathedral", "supermarket", "kiosk", "train_station",
     "police", "courthouse", "library", "community_centre", "post_office",
     "clinic", "doctors",
+    # #880
+    "religious", "pub", "restaurant",
 })
 # A residential or living street is a street with housing: two such
 # buildings within the window light it. The other classes need

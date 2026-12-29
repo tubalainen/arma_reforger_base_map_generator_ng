@@ -15,8 +15,8 @@ from services.forest_planter import TerrainHeights
 from services.gardens import garden_plots, has_garden, plan_gardens, plant_garden, plot_edges
 
 
-def _houses(types=None, at=None):
-    """Houses measured by the real extractor (12 x 9 m footprints), as in
+def _houses(types=None, at=None, size=(12.0, 9.0)):
+    """Houses measured by the real extractor (``size`` m footprints), as in
     test_forest_planter; ``types`` sets each one's building type."""
     from services.feature_extractor import extract_building_features
 
@@ -25,7 +25,7 @@ def _houses(types=None, at=None):
     features = []
     for idx, ((lon, lat), kind) in enumerate(zip(at, types)):
         m_lon = 111320.0 * math.cos(math.radians(lat))
-        dx, dy = 6.0 / m_lon, 4.5 / 110540.0
+        dx, dy = size[0] / 2 / m_lon, size[1] / 2 / 110540.0
         features.append({
             "type": "Feature",
             "geometry": {"type": "Polygon", "coordinates": [[

@@ -149,7 +149,9 @@ def mark_military_buildings(osm_data: dict, job=None) -> dict:
         if props.get("in_aerodrome"):
             stats["kept_airfield"] += 1
             continue
-        if btype not in MILITARY_RETAG_TYPES:
+        # #880: or the mapper's own word for it (transportation, storage).
+        if (btype not in MILITARY_RETAG_TYPES
+                and props.get("osm_building_value") not in MILITARY_RETAG_TYPES):
             stats["kept_civilian"] += 1
             continue
         props["building_type_osm"] = btype

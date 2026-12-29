@@ -370,12 +370,14 @@ def extract_building_features(
 
     buildings = []
     skipped_open_roofs = 0
+    skipped_types: dict[str, int] = {}
     # #588: shop houses given up because their gable cannot face the road.
     shop_house_fallbacks = {"no_road": 0, "long_side_to_road": 0}
 
     # Building type -> prefab category: config.buildings.BUILDING_TYPE_CATEGORY,
     # the one table every source of a building's use extends (#388).
     # Asked with the outline's size below: a pack has types of its own (#766).
+    from config.building_types import BUILDING_SKIP_REASONS
     from config.buildings import building_type_category, pack_terrace_row
 
     # #574: terrace units that share a wall become one row first.
@@ -445,7 +447,11 @@ def extract_building_features(
         if type_category is None:
             # #564: a roof on posts (building=roof, carport) is not a closed
             # building; no prefab is placed for it, unless a pack has one.
-            skipped_open_roofs += 1
+            # #880: nor for a greenhouse, a ruin, a grandstand and the like.
+            if building_type in BUILDING_SKIP_REASONS:
+                skipped_types[building_type] = skipped_types.get(building_type, 0) + 1
+            else:
+                skipped_open_roofs += 1
             continue
 
         merged_row = props.get(ROW_KEY)
@@ -475,6 +481,12 @@ def extract_building_features(
             # one prefab's size takes the generic ladder or the large stock.
             from config.buildings import lm_size_fallback
             prefab_category = lm_size_fallback(prefab_category, footprint_bbox, object_pack)
+        else:
+            # #880: an OSM works or warehouse far from the office's size.
+            from config.buildings import not_a_farm_category, works_size_fallback
+            prefab_category = works_size_fallback(prefab_category, footprint_bbox, object_pack)
+            prefab_category = not_a_farm_category(
+                prefab_category, building_type, footprint_bbox, object_pack)
         # #564 (owner, 2026-12-16): a large shop is a closed hall, from any source.
         from config.buildings import large_shop_fallback
         prefab_category = large_shop_fallback(prefab_category, building_type, footprint_bbox)
@@ -572,6 +584,12 @@ def extract_building_features(
         # #564: only present when a roof or carport was skipped, so a map
         # without one has exactly the stats it had.
         stats["skipped_open_roofs"] = skipped_open_roofs
+    if skipped_types:
+        # #880: only present when there is one, as above.
+        stats["skipped_types"] = skipped_types
+        logger.info(
+            "Buildings not placed, no prefab stands for them (#880): "
+            + ", ".join(f"{k} {n}" for k, n in sorted(skipped_types.items(), key=lambda t: -t[1])))
     if any(shop_house_fallbacks.values()):
         # #588: only present when a shop house was given up.
         stats["shop_house_fallbacks"] = shop_house_fallbacks
