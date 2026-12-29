@@ -873,7 +873,7 @@
       }
     },
     "edge_barriers": {
-      "description": "Barriers across the roads that leave the map (#893), present only on a map a road leaves: granite cliffs (base game, Prefabs/Rocks/Granite/GraniteCliff_01..03, SCR_IndestructibleEnvironmentalEntity, NOT RELATIVE_Y: coords Y is the lowest ground under the piece, turned with angles) in edge_barriers.layer. roads counts the places a driven road leaves the map; runs the straight stretches of barrier (at_edge: along the terrain's edge where a road crosses it; at_road_end: across a road that stops short of the edge, in the margin round the drawn box); pieces the cliffs written and by_piece their prefabs; by_class the roads by OSM class; left_out why a road or a piece got none (foot_or_cycle_path, bridge, painted_only, off_the_terrain, occupied, no_ground). No importer step: the layer is loaded like any other.",
+      "description": "Barriers across the roads that leave the map (#893), present only on a map a road leaves: granite cliffs (base game, Prefabs/Rocks/Granite/GraniteCliff_01..03, SCR_IndestructibleEnvironmentalEntity, NOT RELATIVE_Y: coords Y is the lowest ground under the piece, turned with angles) in edge_barriers.layer. roads counts the places a driven road leaves the map; runs the straight stretches of barrier (at_edge: along the terrain's edge where a road crosses it; at_road_end: across a road that stops short of the edge, in the margin round the drawn box); pieces the cliffs written and by_piece their prefabs; by_class the roads by OSM class; left_out why a road or a piece got none (foot_or_cycle_path, bridge, painted_only, off_the_terrain, occupied, no_ground); kept_on_the_road the pieces that stand in water or against a building or a rail bed and were kept because they are on the road itself (only when there is one). No importer step: the layer is loaded like any other.",
       "type": "object",
       "required": ["detected"],
       "additionalProperties": false,
@@ -889,6 +889,7 @@
         "by_class": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
         "by_piece": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
         "left_out": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+        "kept_on_the_road": { "type": "integer", "minimum": 1 },
         "layer": { "type": "string" }
       }
     },

@@ -128,6 +128,14 @@ EDGE_BARRIER_MAX_SKEW: float = 3.0
 # edge, and a barrier at the edge would then be hundreds of metres on. The
 # deepest piece's near side is this far past the road's last point.
 EDGE_BARRIER_ROAD_END_GAP_M: float = 3.0
+# ... unless the road is heading for the edge and stops this close to it.
+# Then there is no room for a run past its end (gap + the deepest piece + the
+# inset is 18.4 m, more at an angle), and the road is treated as crossing the
+# edge where its own line reaches it. Found on the first real map (a 1.8 km
+# box at Garphyttan, margin 41 to 62 m): a track stopped 3 m inside the north
+# edge and a service road 18 m inside the east one, and both runs lost their
+# pieces as off the terrain.
+EDGE_BARRIER_END_TO_EDGE_M: float = 30.0
 
 # Neighbouring pieces overlap by this much along the run. Two boxes that
 # touch are not two rocks that touch: the rock is smaller than its box.

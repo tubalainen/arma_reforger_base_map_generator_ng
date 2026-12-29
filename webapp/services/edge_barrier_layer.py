@@ -156,6 +156,10 @@ class EdgeBarrierLayer:
         }
         if stats.get("no_ground"):
             block["left_out"]["no_ground"] = stats["no_ground"]
+        if stats.get("kept_on_the_road"):
+            # On the road itself, so kept although a building, water or a
+            # rail bed is under the piece (services.edge_barriers).
+            block["kept_on_the_road"] = stats["kept_on_the_road"]
         if self.edge_barriers_written:
             block["layer"] = f"Worlds/{self.map_name}_Layers/{EDGE_BARRIER_LAYER_NAME}"
         return block

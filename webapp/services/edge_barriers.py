@@ -15,7 +15,9 @@ Two kinds of run, by how the road ends (``edge_exits`` on a clipped road,
 * The road stops short of the edge, in the margin the terrain has round the
   drawn box (``kind: "end"``). The run stands **across the road** just past
   its end. Such a road may run along the edge, so a barrier at the edge
-  could be hundreds of metres further on.
+  could be hundreds of metres further on. One that is heading for the edge
+  and stops within ``EDGE_BARRIER_END_TO_EDGE_M`` of it has no room for that
+  run and is taken as crossing the edge (:func:`ends_at_the_edge`).
 
 Either way the run reaches ``EDGE_BARRIER_FLANK_M`` past the road on both
 sides, so a driver cannot simply steer round it.
@@ -32,11 +34,12 @@ from __future__ import annotations
 
 import math
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Iterable, Optional, Sequence
 
 from config.edge_barriers import (
     EDGE_BARRIER_END_INSET_M,
+    EDGE_BARRIER_END_TO_EDGE_M,
     EDGE_BARRIER_FLANK_M,
     EDGE_BARRIER_FOOT_CLASSES,
     EDGE_BARRIER_INSET_M,
@@ -127,6 +130,7 @@ def _empty_stats() -> dict:
         "at_edge": 0, "at_road_end": 0,
         "by_class": {}, "by_piece": {},
         "skipped": 0, "skipped_by": {},
+        "kept_on_the_road": 0,
     }
 
 
@@ -183,6 +187,55 @@ def road_exits(roads: Iterable[dict], stats: Optional[dict] = None) -> list[Road
                 osm_id=road.get("osm_id"), highway=road.get("highway_type") or "",
                 name=road.get("name") or "",
             ))
+    return out
+
+
+def _ray_to_edge(x: float, z: float, heading: float,
+                 bounds: Sequence[float]) -> Optional[tuple[float, str, float, float]]:
+    """``(distance, side, x, z)`` where a line from ``(x, z)`` on bearing
+    ``heading`` reaches the terrain's edge; None from outside the terrain."""
+    width, depth = float(bounds[0]), float(bounds[1])
+    if not (0.0 <= x <= width and 0.0 <= z <= depth):
+        return None
+    dx, dz = math.sin(math.radians(heading)), math.cos(math.radians(heading))
+    hits = []
+    if dx > 1e-9:
+        hits.append(((width - x) / dx, "E"))
+    elif dx < -1e-9:
+        hits.append((x / -dx, "W"))
+    if dz > 1e-9:
+        hits.append(((depth - z) / dz, "N"))
+    elif dz < -1e-9:
+        hits.append((z / -dz, "S"))
+    if not hits:
+        return None
+    distance, side = min(hits)
+    at_x = min(max(x + dx * distance, 0.0), width)
+    at_z = min(max(z + dz * distance, 0.0), depth)
+    if side in ("E", "W"):
+        at_x = width if side == "E" else 0.0
+    else:
+        at_z = depth if side == "N" else 0.0
+    return distance, side, at_x, at_z
+
+
+def ends_at_the_edge(exits: Sequence[RoadExit], bounds: Sequence[float],
+                     reach_m: float = EDGE_BARRIER_END_TO_EDGE_M) -> list[RoadExit]:
+    """Road ends that are all but at the edge, as crossings of it.
+
+    A road that stops within ``reach_m`` of the edge it is heading for has
+    no room for a run across it past its end. It becomes an ``"edge"`` exit
+    where its own line reaches the edge, and its run lies along the edge as
+    for a road the clip cut. Every other exit is passed on unchanged.
+    """
+    out = []
+    for exit_ in exits:
+        if exit_.kind == KIND_ROAD_END:
+            hit = _ray_to_edge(exit_.x, exit_.z, exit_.heading, bounds)
+            if hit is not None and hit[0] <= reach_m:
+                _, side, at_x, at_z = hit
+                exit_ = replace(exit_, kind=KIND_EDGE, edge=side, x=at_x, z=at_z)
+        out.append(exit_)
     return out
 
 
@@ -282,6 +335,25 @@ def road_end_runs(exits: Sequence[RoadExit], pieces: Sequence[EdgeBarrierPiece])
     return runs
 
 
+def road_strip(exit_: RoadExit, pieces: Sequence[EdgeBarrierPiece]):
+    """The carriageway where the barrier crosses it: the road's own width
+    from the exit back through the depth of the run (ahead of the road's end
+    for a ``"end"`` exit). A piece standing on it is the barrier itself, the
+    rest of the run only keeps a driver from steering round it."""
+    from shapely.geometry import LineString
+
+    deepest = max(p.size_z for p in pieces)
+    if exit_.kind == KIND_EDGE:
+        # At a flat angle the road is inside the run's depth for longer.
+        reach = (EDGE_BARRIER_INSET_M + deepest) * math.hypot(1.0, _skew(exit_))
+        bearing = math.radians(exit_.heading + 180.0)
+    else:
+        reach = EDGE_BARRIER_ROAD_END_GAP_M + deepest
+        bearing = math.radians(exit_.heading)
+    far = (exit_.x + math.sin(bearing) * reach, exit_.z + math.cos(bearing) * reach)
+    return LineString([(exit_.x, exit_.z), far]).buffer(max(exit_.half_width, 0.5), cap_style="flat")
+
+
 def piece_yaw(inward: float) -> float:
     """Bearing of a piece's local +Z with its local -Z side toward the map
     (the side the crash test hit, config.edge_barriers)."""
@@ -341,19 +413,21 @@ def lay_run(run: EdgeRun, index: int, bounds: Sequence[float],
     placed = lay(first)
     if run.kind == KIND_ROAD_END:
         # A road that stops beside the edge: slide the chain along itself
-        # until it stands on the terrain, by no more than the flank (the
-        # ground it gives up on the far side is off the map anyway).
-        slide = _slide_onto_terrain(placed, run.along, bounds)
+        # until it stands on the terrain. The ground it gives up on the far
+        # side is off the map, so it may slide until the road's own middle
+        # is at the chain's end (half the chain), not just by the flank: a
+        # road 2 m inside the edge is itself half off the terrain.
+        slide = _slide_onto_terrain(placed, run.along, bounds, covered / 2.0)
         if slide:
             placed = lay(first + slide)
     return placed
 
 
 def _slide_onto_terrain(pieces: Sequence[EdgePiece], along: float,
-                        bounds: Sequence[float]) -> float:
+                        bounds: Sequence[float], most_m: float = EDGE_BARRIER_FLANK_M) -> float:
     """How far along bearing ``along`` a chain has to move to stand inside
     the terrain's inset; 0.0 when it does already or when no move of at most
-    the flank can put it there."""
+    ``most_m`` can put it there."""
     boxes = [p.footprint().bounds for p in pieces]
     min_x, min_z = min(b[0] for b in boxes), min(b[1] for b in boxes)
     max_x, max_z = max(b[2] for b in boxes), max(b[3] for b in boxes)
@@ -370,7 +444,7 @@ def _slide_onto_terrain(pieces: Sequence[EdgePiece], along: float,
     if not slides:
         return 0.0
     slide = max(slides, key=abs)
-    return slide if abs(slide) <= EDGE_BARRIER_FLANK_M else 0.0
+    return slide if abs(slide) <= most_m else 0.0
 
 
 def inside_terrain(piece: EdgePiece, bounds: Sequence[float], inset_m: float = 0.0) -> bool:
@@ -391,10 +465,16 @@ def plan_edge_barriers(roads: Iterable[dict], bounds: Sequence[float],
     ``keep_out`` are shapes a piece must not stand in (buildings, standing
     water): a piece whose box meets one is left out and counted. The run is
     not moved or closed round it, since what stands there is in the way too.
+
+    **Not the pieces on the road itself** (:func:`road_strip`). They are the
+    barrier; one left out leaves the road open, which is the one thing this
+    layer is for. They stay and are counted in ``kept_on_the_road``. Found
+    on the first real map: a stream beside a track took both pieces that
+    stood on the track.
     """
     plan = EdgeBarrierPlan(stats=_empty_stats())
     stats = plan.stats
-    exits = road_exits(roads, stats)
+    exits = ends_at_the_edge(road_exits(roads, stats), bounds)
     stats["exits"] = len(exits)
     if not exits or not pieces:
         return plan
@@ -412,6 +492,7 @@ def plan_edge_barriers(roads: Iterable[dict], bounds: Sequence[float],
         tree = STRtree(shapes)
 
     for index, run in enumerate(plan.runs):
+        strips = [road_strip(exit_, pieces) for exit_ in run.exits] if tree is not None else []
         for piece in lay_run(run, index, bounds, pieces, overlap_m, seed):
             if not inside_terrain(piece, bounds, EDGE_BARRIER_INSET_M
                                   if run.kind == KIND_ROAD_END else 0.0):
@@ -420,8 +501,10 @@ def plan_edge_barriers(roads: Iterable[dict], bounds: Sequence[float],
             if tree is not None:
                 ground = piece.footprint()
                 if any(shapes[int(i)].intersects(ground) for i in tree.query(ground)):
-                    _skip(stats, "occupied")
-                    continue
+                    if not any(strip.intersects(ground) for strip in strips):
+                        _skip(stats, "occupied")
+                        continue
+                    stats["kept_on_the_road"] += 1
             plan.pieces.append(piece)
             stats["by_piece"][piece.prefab.key] = stats["by_piece"].get(piece.prefab.key, 0) + 1
         stats["at_edge" if run.kind == KIND_EDGE else "at_road_end"] += 1

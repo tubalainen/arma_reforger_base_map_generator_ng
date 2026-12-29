@@ -302,6 +302,8 @@ def edge_barriers_log(block: Optional[dict]) -> Optional[tuple[str, str]]:
             f"{block['roads']} road(s) that leave the map"
             + (f" ({block['at_road_end']} at a road that stops short of the edge)"
                if block.get("at_road_end") else "")
+            + (f"; {block['kept_on_the_road']} stand in water or against a building, kept because "
+               "they are on the road" if block.get("kept_on_the_road") else "")
             + (f"; left out: {left}" if left else ""), "success")
 
 

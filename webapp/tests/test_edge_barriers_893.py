@@ -405,21 +405,114 @@ class TestAcrossARoadEnd:
         low, high = _span(plan.pieces, "x")
         assert low <= 21.0 - 2.25 and high >= 21.0 + 2.25 + FLANK      # the road is still covered
 
+    @pytest.mark.parametrize("at, heading, edge, on_edge", [
+        ((500.0, 2044.7), 334.5, "N", (500.0 - 3.3 * math.tan(math.radians(25.5)), 2048.0)),
+        ((500.0, 18.0), 180.0, "S", (500.0, 0.0)),
+        ((1006.4, 900.0), 110.5, "E", (1024.0, 900.0 - 17.6 / math.tan(math.radians(69.5)))),
+        ((12.0, 900.0), 270.0, "W", (0.0, 900.0)),
+    ])
+    def test_an_end_just_inside_the_edge_is_taken_as_crossing_it(self, at, heading, edge, on_edge):
+        """The first real map: a track stopped 3.3 m inside the north edge
+        and a service road 17.6 m inside the east one. A run past the end
+        has no room there, and every piece was left out as off the terrain."""
+        plan = _plan(_end_road(*at, heading))
+        (run,) = plan.runs
+        assert (run.kind, run.edge) == ("edge", edge)
+        (exit_,) = run.exits
+        assert (exit_.x, exit_.z) == (pytest.approx(on_edge[0], abs=0.05), pytest.approx(on_edge[1], abs=0.05))
+        assert plan.stats["at_edge"] == 1 and plan.stats["at_road_end"] == 0 and plan.stats["skipped"] == 0
+        assert len(plan.pieces) >= 2 and all(eb.inside_terrain(p, BOUNDS) for p in plan.pieces)
+        # The road's own line, carried on to the edge, goes through the run.
+        from shapely.geometry import LineString
+        assert any(p.footprint().intersects(LineString([at, on_edge])) for p in plan.pieces)
+
+    def test_only_an_end_that_is_heading_for_a_near_edge(self):
+        reach = cfg.EDGE_BARRIER_END_TO_EDGE_M
+        far = eb.RoadExit(500.0, reach + 1.0, 180.0, 4.0, kind="end")          # just out of reach
+        near = eb.RoadExit(500.0, reach - 1.0, 180.0, 4.0, kind="end")
+        away = eb.RoadExit(500.0, 5.0, 0.0, 4.0, kind="end")                   # 5 m inside, heading in
+        along = eb.RoadExit(500.0, 5.0, 90.0, 4.0, kind="end")                 # running along the edge
+        cut = eb.RoadExit(500.0, 0.0, 180.0, 4.0, kind="edge", edge="S")
+        out = eb.ends_at_the_edge([far, near, away, along, cut], BOUNDS)
+        assert [(e.kind, e.edge) for e in out] == [
+            ("end", ""), ("edge", "S"), ("end", ""), ("end", ""), ("edge", "S")]
+        assert out[0] is far and out[4] is cut
+        assert (out[1].x, out[1].z, out[1].heading, out[1].half_width) == (500.0, 0.0, 180.0, 4.0)
+        # Just out of reach there is room for the run past the end.
+        plan = _plan(_end_road(500.0, reach + 1.0, 180.0))
+        assert plan.runs[0].kind == "end" and plan.pieces and plan.stats["skipped"] == 0
+        assert all(eb.inside_terrain(p, BOUNDS, cfg.EDGE_BARRIER_INSET_M) for p in plan.pieces)
+
+    def test_along_the_edge_and_half_off_it_the_chain_slides_all_the_way_in(self):
+        # Running along the south edge 2 m inside it: the run across the road
+        # would reach 26 m outside, more than the flank. The ground given up
+        # is off the map, so the chain slides until it stands on the terrain.
+        plan = _plan(_end_road(500.0, 2.0, 90.0))
+        assert plan.runs[0].kind == "end" and plan.stats["skipped"] == 0
+        assert plan.pieces and all(eb.inside_terrain(p, BOUNDS, cfg.EDGE_BARRIER_INSET_M) for p in plan.pieces)
+        low, high = _span(plan.pieces, "z")
+        assert low == pytest.approx(cfg.EDGE_BARRIER_INSET_M, abs=1e-6) and high >= 2.0 + 4.0 + FLANK
+        assert any(p.footprint().contains(Point(510.0, 3.0)) for p in plan.pieces)   # the road ahead
+
     def test_a_piece_that_cannot_stand_on_the_terrain_is_left_out(self):
-        # Heading straight at the edge 2 m away: there is no room past the end.
-        plan = _plan(_end_road(500.0, 2.0, 180.0))
-        assert not plan.pieces and plan.stats["skipped_by"].get("off_the_terrain", 0) >= 1
+        # A terrain narrower than the run is long: no slide can fit it.
+        plan = _plan(_end_road(500.0, 20.0, 90.0), bounds=(1024.0, 40.0))
+        assert plan.runs[0].kind == "end"
+        assert plan.stats["skipped_by"].get("off_the_terrain", 0) >= 1
+        assert all(eb.inside_terrain(p, (1024.0, 40.0), cfg.EDGE_BARRIER_INSET_M) for p in plan.pieces)
 
 
 class TestKeepOut:
-    def test_a_piece_on_a_building_is_left_out_and_counted(self):
+    @staticmethod
+    def _beside_and_on(plan):
+        """One piece clear of the road and one on it (the road is at x 500)."""
+        strip = box(497.0, 0.0, 503.0, 40.0)
+        beside = [p for p in plan.pieces if not p.footprint().intersects(strip)]
+        on = [p for p in plan.pieces if p.footprint().intersects(strip)]
+        assert beside and on
+        return beside[0], on[0]
+
+    def test_a_piece_beside_the_road_on_a_building_is_left_out_and_counted(self):
         free = _plan(_exit_road(500.0, 0.0, "S", 180.0))
-        victim = free.pieces[0]
-        house = box(victim.cx - 2, victim.cz - 2, victim.cx + 2, victim.cz + 2)
+        victim, _ = self._beside_and_on(free)
+        house = box(victim.cx - 1, victim.cz - 1, victim.cx + 1, victim.cz + 1)
+        assert not house.intersects(box(490.0, 0.0, 510.0, 40.0))
         plan = _plan(_exit_road(500.0, 0.0, "S", 180.0), keep_out=[house, None])
         assert len(plan.pieces) == len(free.pieces) - 1
-        assert plan.stats["skipped_by"] == {"occupied": 1}
+        assert plan.stats["skipped_by"] == {"occupied": 1} and plan.stats["kept_on_the_road"] == 0
         assert not any(p.footprint().intersects(house) for p in plan.pieces)
+
+    def test_a_piece_on_the_road_is_never_left_out(self):
+        """The first real map: a stream beside a track took both pieces that
+        stood on the track, and the road was open."""
+        free = _plan(_exit_road(500.0, 0.0, "S", 180.0))
+        beside, on = self._beside_and_on(free)
+        stream = box(on.cx - 1, 0.0, on.cx + 1, 40.0)                 # through the piece on the road
+        house = box(beside.cx - 1, beside.cz - 1, beside.cx + 1, beside.cz + 1)
+        plan = _plan(_exit_road(500.0, 0.0, "S", 180.0), keep_out=[stream, house])
+        assert plan.stats["kept_on_the_road"] >= 1
+        assert plan.stats["skipped_by"].get("occupied") == 1          # the one beside the road still goes
+        road = box(497.0, 0.0, 503.0, 20.0)
+        assert any(p.footprint().intersects(road) for p in plan.pieces)
+        low, high = _span([p for p in plan.pieces if p.footprint().intersects(road)], "x")
+        assert low <= 497.0 and high >= 503.0                          # the whole carriageway
+
+    def test_the_road_strip(self):
+        square = eb.road_strip(eb.RoadExit(500.0, 0.0, 180.0, 3.0, edge="S"), PIECES)
+        assert square.bounds == (pytest.approx(497.0), pytest.approx(0.0), pytest.approx(503.0),
+                                 pytest.approx(cfg.EDGE_BARRIER_INSET_M + DEEPEST))
+        flat = eb.road_strip(eb.RoadExit(500.0, 0.0, 120.0, 3.0, edge="S"), PIECES)     # comes in from the west
+        assert flat.bounds[0] < 480.0 and flat.bounds[3] >= cfg.EDGE_BARRIER_INSET_M + DEEPEST - 1.0
+        ahead = eb.road_strip(eb.RoadExit(500.0, 900.0, 90.0, 4.0, kind="end"), PIECES)
+        assert ahead.bounds == (pytest.approx(500.0), pytest.approx(896.0),
+                                pytest.approx(500.0 + cfg.EDGE_BARRIER_ROAD_END_GAP_M + DEEPEST), pytest.approx(904.0))
+
+    def test_at_a_road_end_too(self):
+        free = _plan(_end_road(500.0, 900.0, 90.0))
+        pond = box(505.0, 899.0, 507.0, 901.0)                         # just past the road's end
+        plan = _plan(_end_road(500.0, 900.0, 90.0), keep_out=[pond])
+        assert len(plan.pieces) == len(free.pieces) and plan.stats["kept_on_the_road"] >= 1
+        assert plan.stats["skipped"] == 0
 
 
 # ---------------------------------------------------------------------------
@@ -489,15 +582,21 @@ class TestLayer:
         for name in ("_light_inputs", "_delineator_inputs", "_generate_barriers_layer"):
             assert "_edge_barrier_ground(" in inspect.getsource(getattr(epg.EnfusionProjectGenerator, name))
 
-    def test_not_on_a_building(self, transformer):  # noqa: F811
+    def test_not_on_a_building_beside_the_road(self, transformer):  # noqa: F811
         free = _gen(transformer, SOUTH)
-        victim = free._edge_barriers_for_map().pieces[0]
+        pieces = free._edge_barriers_for_map().pieces
+        road = box(497.0, 0.0, 503.0, 40.0)
+        victim = next(p for p in pieces if not p.footprint().intersects(road))
+        on_road = next(p for p in pieces if p.footprint().intersects(road))
         gen = _gen(transformer, SOUTH)
-        gen._barrier_keep_out = lambda: [box(victim.cx - 2, victim.cz - 2, victim.cx + 2, victim.cz + 2)]
+        gen._barrier_keep_out = lambda: [box(victim.cx - 1, victim.cz - 1, victim.cx + 1, victim.cz + 1),
+                                         box(on_road.cx - 1, 0.0, on_road.cx + 1, 30.0)]
         gen._generate_edge_barriers_layer()
         block = gen.edge_barriers_block()
         assert block["left_out"] == {"occupied": 1}
-        assert block["pieces"] == len(free._edge_barriers_for_map().pieces) - 1
+        assert block["kept_on_the_road"] >= 1                      # the stream on the road takes nothing
+        assert block["pieces"] == len(pieces) - 1
+        assert "kept_on_the_road" not in free.edge_barriers_block()
 
     def test_nothing_where_no_road_leaves(self, transformer):  # noqa: F811
         gen = _gen(transformer, {"osm_id": 1, "highway_type": "tertiary", "width_m": 6.0})
@@ -529,6 +628,18 @@ class TestLayer:
         assert gen._generate_edge_barriers_layer() is None
         assert gen.edge_barriers_block() == {"detected": False, "failed": True, "pieces": 0}
         assert gen._edge_barrier_ground(1.0) == []
+
+    def test_the_project_holds_the_layer_only_where_a_road_leaves(self, transformer, tmp_path):  # noqa: F811
+        gen = _gen(transformer, SOUTH)
+        files = gen.generate_all(tmp_path / "with")
+        assert "edge_barriers.layer" in files
+        written = (tmp_path / "with" / "Worlds" / "T_Layers" / "edge_barriers.layer")
+        layers = list((tmp_path / "with").rglob("edge_barriers.layer"))
+        assert len(layers) == 1 and layers[0].read_text(encoding="utf-8").count("GraniteCliff_0") >= 4, written
+        assert gen.edge_barriers_block()["layer"].endswith(layers[0].parent.name + "/edge_barriers.layer")
+        none = _gen(transformer, {"osm_id": 1, "highway_type": "tertiary", "width_m": 6.0})
+        assert "edge_barriers.layer" not in none.generate_all(tmp_path / "without")
+        assert not list((tmp_path / "without").rglob("edge_barriers.layer"))
 
     def test_the_layer_is_written_before_the_lamps_and_the_posts(self):
         from services import enfusion_project_generator as epg
@@ -581,7 +692,8 @@ class TestReported:
     BLOCK = {"detected": True, "failed": False, "pieces": 9, "runs": 3, "at_edge": 2, "at_road_end": 1,
              "roads": 3, "length_m": 140.0, "by_class": {"tertiary": 2, "track": 1},
              "by_piece": {"GraniteCliff_01": 4, "GraniteCliff_03": 5},
-             "left_out": {"foot_or_cycle_path": 4}, "layer": "Worlds/T_Layers/edge_barriers.layer"}
+             "left_out": {"foot_or_cycle_path": 4, "occupied": 2}, "kept_on_the_road": 1,
+             "layer": "Worlds/T_Layers/edge_barriers.layer"}
 
     def test_log_line(self):
         from services.map_generator import edge_barriers_log
@@ -589,6 +701,7 @@ class TestReported:
         text, level = edge_barriers_log(self.BLOCK)
         assert level == "success" and "9 granite cliff(s) in 3 run(s) across 3 road(s)" in text
         assert "1 at a road that stops short" in text and "foot or cycle path 4" in text
+        assert "1 stand in water or against a building, kept because they are on the road" in text
         assert edge_barriers_log(None) is None
         assert edge_barriers_log({"failed": True})[1] == "warning"
         quiet = edge_barriers_log({"pieces": 0, "left_out": {"foot_or_cycle_path": 2}})
@@ -602,6 +715,8 @@ class TestReported:
         assert "1 track, 2 tertiary" in guide or "2 tertiary, 1 track" in guide
         assert "stops short of the edge" in guide and "Foot and cycle paths are left open (4 here)" in guide
         assert '"edge_barriers": false' in guide
+        assert "2 piece(s) beside a road were left out" in guide
+        assert "1 piece(s) stand in water or against a building" in guide and "on the road itself" in guide
         assert SetupGuideGenerator("T", {})._edge_barriers_section() == ""
         failed = SetupGuideGenerator("T", {"edge_barriers": {"failed": True}})._edge_barriers_section()
         assert "not placed" in failed

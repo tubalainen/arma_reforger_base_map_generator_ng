@@ -2249,8 +2249,14 @@ with one of Bohemia's `PG_PowerLine_*` generators
         if left.get("occupied") or left.get("off_the_terrain") or left.get("no_ground"):
             gaps = sum(left.get(key, 0) for key in ("occupied", "off_the_terrain", "no_ground"))
             notes.append(
-                f"* {gaps} piece(s) were left out where a building, water or a railway is in the "
-                "way, or where the piece would not stand on the terrain: look at those runs.")
+                f"* {gaps} piece(s) beside a road were left out where a building, water or a railway "
+                "is in the way, or where the piece would not stand on the terrain: a driver could "
+                "steer round the barrier there. Look at those runs.")
+        if block.get("kept_on_the_road"):
+            notes.append(
+                f"* {block['kept_on_the_road']} piece(s) stand in water or against a building or a "
+                "railway: they are on the road itself and were kept, since without them the road "
+                "is open. Look at them and move what is in the way.")
         notes.append(
             "* Each run reaches about 20 m past the road on both sides. It stops a vehicle that "
             "follows the road; it does not fence the map, and the ground beside it is open.")
