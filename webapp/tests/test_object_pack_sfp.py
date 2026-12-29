@@ -249,7 +249,9 @@ def test_a_farm_building_is_a_small_barn_or_the_red_one():
     assert B.select_building_prefab("Building_Barn", 120, pack=PACK).endswith(
         "Barn_E_03_closed.et")
     assert B.select_building_prefab("Building_Barn", 400, pack=PACK) == RED_BARN
-    assert B.select_building_prefab("Building_Barn", 400).endswith("Barn_E_03_closed.et")
+    # #880: a base game barn of that size is a cowshed, a small one the barn.
+    assert B.select_building_prefab("Building_Barn", 300).endswith("Barn_E_03_closed.et")
+    assert B.select_building_prefab("Building_Barn", 400).endswith("CowShed_E_01_short.et")
 
 
 def test_colours_are_stable_and_all_of_them_appear():
@@ -526,7 +528,8 @@ def test_the_guide_of_a_map_without_the_pack_does_not_mention_it():
         assert "Workshop addon" not in text
         assert "SFP" not in text and "sfp_house" not in text
         barn = next(l for l in text.splitlines() if l.startswith("| `barn`"))
-        assert barn.split("|")[2].strip() == "`Barn_E_03_closed`"
+        # #880: the base game's barn, and its cowsheds for the large ones.
+        assert "`Barn_E_03_closed` under ~" in barn and "`CowShed_E_01_long` from ~" in barn
 
 
 def test_a_selected_pack_that_placed_nothing_asks_for_no_addon():

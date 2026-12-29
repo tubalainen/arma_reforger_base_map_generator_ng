@@ -71,10 +71,11 @@ BUILDING_SIZE_CLASS_TAGS = {
     "Building_Generic": "`yes` (no detail)",
     # #397: Lantmäteriet's outbuildings, farm buildings and other small
     # structures on Swedish maps.
-    "Building_Outbuilding": "`outbuilding` / `cowshed` / `stable` / `sty` (Sweden: Lantmäteriet outbuildings)",
+    "Building_Outbuilding": "`outbuilding` / `cowshed` / `stable` / `sty` / `farm_auxiliary` / `toilets` / `tomb` (Sweden: Lantmäteriet outbuildings)",
+    "Building_Barn": "`barn`",
     # #564: the church ladder and the technical buildings.
     "Building_Church": "`church` / `chapel` / `cathedral`",
-    "Building_Service": "`service` / `transformer_tower`",
+    "Building_Service": "`service` / `transformer_tower` / `tower` / `silo` / `storage_tank`",
     # Plan 5 C (#572): tagged military buildings and those inside a base.
     "Building_Military": "`military` / `barracks` (and buildings inside a military area)",
     "Building_Bunker": "`bunker`",
@@ -2945,22 +2946,23 @@ OSM `building=<type>` tags are mapped to verified stock Reforger prefabs:
 |--------------------------|-----------------|
 | {BUILDING_SIZE_CLASS_TAGS["Building_House"]} | by size: {building_size_class_cell("Building_House", self.object_pack_keys)} |
 | {BUILDING_SIZE_CLASS_TAGS["Building_Residential"]} | by size: {building_size_class_cell("Building_Residential", self.object_pack_keys)} |
-| `apartments`             | {self._pack_cell("Building_Apartments", "`Villa_E_2I01`")} |
+| `apartments` / `dormitory` | {self._pack_cell("Building_Apartments", "`Villa_E_2I01`")} |
 | `terrace` / `semidetached_house` / `bungalow` / `cabin` / `hut` / `allotment_house` | the house ladder; a terrace longer than two houses is a row of them (below) |
 | {BUILDING_SIZE_CLASS_TAGS["Building_Church"]} | by size: {building_size_class_cell("Building_Church", self.object_pack_keys)} |
-| `commercial` / `retail` / `office` / `supermarket` / `kiosk` / `hotel` | `ShopModern_E_01` (a large shop: a hall, below) |
+| `commercial` / `retail` / `office` / `supermarket` / `kiosk` / `hotel` / `pub` / `restaurant` | `ShopModern_E_01` (a large shop: a hall, below) |
 | `school` / `kindergarten` / `college` / `university` | {self._pack_cell("Building_School", "`MunicipalOffice_E_01_school` (or `_school_v2`)")} |
-| `hospital` / `civic` / `public` / `government` / `townhall` / `train_station` / `prison` / `courthouse` / `library` / `community_centre` / `post_office` / `clinic` / `doctors` | `MunicipalOffice_E_01` (or `_beige`) |
+| `hospital` / `civic` / `public` / `government` / `townhall` / `train_station` / `prison` / `courthouse` / `library` / `community_centre` / `post_office` / `clinic` / `doctors` / `religious` (a mosque, a temple, a synagogue) | `MunicipalOffice_E_01` (or `_beige`) |
 | `fire_station`           | `FireStation_E_01` (or `_white`) |
 | `police` (Sweden: Lantmäteriet Polisstation) | `Villa_E_2I01_Police`, at any size |
-| `industrial` / `warehouse` | {self._pack_cell("Building_Industrial", "`Office_E_01`")} |
+| `industrial` / `warehouse` / `factory` / `manufacture` | {self._pack_cell("Building_Industrial", "`Office_E_01`")}; over twice the office's size a closed hall, a small one `HouseAddon_Garage_E_01` or `Shed_01` |
 | `garage` / `garages`     | {self._pack_cell("Building_Garage", "`HouseAddon_Garage_E_01`")} |
 | `farm` (the farmhouse)   | {self._farmhouse_cell()} |
 | `barn`                   | {self._barn_cell()} |
-| `farm_auxiliary` / `shed` / `boathouse` | {self._pack_cell("Building_Shed", "`Shed_01`")} |
+| `shed` / `boathouse` | {self._pack_cell("Building_Shed", "`Shed_01`")} |
 | {BUILDING_SIZE_CLASS_TAGS["Building_Outbuilding"]} | by size: {building_size_class_cell("Building_Outbuilding", self.object_pack_keys)} |
 | {BUILDING_SIZE_CLASS_TAGS["Building_Service"]} | by size: {building_size_class_cell("Building_Service", self.object_pack_keys)} |
 | `roof` / `carport`       | not placed: a roof on posts has no prefab of its size |
+| `greenhouse` / `ruins` / `grandstand` / `stadium` / `slurry_tank` / `proposed` | not placed: no prefab stands for them |
 | {BUILDING_SIZE_CLASS_TAGS["Building_Military"]} | by size: {building_size_class_cell("Building_Military", self.object_pack_keys)} |
 | {BUILDING_SIZE_CLASS_TAGS["Building_Bunker"]} | by size: {building_size_class_cell("Building_Bunker", self.object_pack_keys)} |
 | {BUILDING_SIZE_CLASS_TAGS["Building_Generic"]} | by size: {building_size_class_cell("Building_Generic", self.object_pack_keys)} |
@@ -3041,10 +3043,9 @@ of one building — and are version-specific.
         return f"by size: {cell}" if cell else "`FarmHouse_E_1L01`"
 
     def _barn_cell(self) -> str:
-        """The barn row: one prefab in the base catalogue, a size class in a
-        pack that has a second barn (#309)."""
-        cell = building_size_class_cell("Building_Barn", self.object_pack_keys)
-        return f"by size: {cell}" if cell else "`Barn_E_03_closed`"
+        """The barn row: the base game's barn and cowsheds (#880), or a
+        pack's own barns (#309), by size."""
+        return f"by size: {building_size_class_cell('Building_Barn', self.object_pack_keys)}"
 
     def _pack_cell(self, category: str, base_text: str) -> str:
         """A row whose base-game cell is ``base_text``: the packs' prefabs

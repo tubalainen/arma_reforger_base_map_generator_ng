@@ -263,7 +263,7 @@ def test_a_carport_is_skipped_unless_a_pack_has_one_of_its_size():
 
 def test_a_public_toilet_block_is_no_outhouse():
     out = _extract(_feature("toilets", 8, 5), _feature("toilets", 2.4, 2, osm_id=2))["buildings"]
-    assert [b["prefab_category"] for b in out] == ["Building_Generic", "Building_Toilet"]
+    assert [b["prefab_category"] for b in out] == ["Building_Outbuilding", "Building_Toilet"]
 
 
 # --- shops ------------------------------------------------------------------------

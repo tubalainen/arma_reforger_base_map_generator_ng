@@ -21,6 +21,7 @@ if str(WEBAPP_DIR) not in sys.path:
     sys.path.insert(0, str(WEBAPP_DIR))
 
 from config.buildings import (  # noqa: E402
+    BUILDING_HALL_STOCK,
     BUILDING_LARGE_STOCK,
     BUILDING_PREFAB_CLASS,
     BUILDING_PREFAB_FOOTPRINT_M,
@@ -155,8 +156,9 @@ class TestOnlyGenericBuildings:
 
     @pytest.mark.parametrize("building_type,expected", [
         ("house", TOWN),                                  # house ladder has no large stock
-        ("barn", KNOWN_BUILDING_PREFABS["Building_Barn"]),
-        ("industrial", KNOWN_BUILDING_PREFABS["Building_Industrial"]),
+        # #880: a large barn is a cowshed, a large works a closed hall.
+        ("barn", COWSHED_SHORT),
+        ("industrial", BUILDING_HALL_STOCK[1]),
     ])
     def test_tagged_large_buildings_keep_their_category(self, building_type, expected):
         got = _extract(_footprint(20, 60.3, 18.5, building_type=building_type))
@@ -197,8 +199,9 @@ class TestLargeStockCatalogue:
 
     def test_large_stock_is_not_a_category_default(self):
         assert not LARGE & set(KNOWN_BUILDING_PREFABS.values())
-        for ladder in BUILDING_SIZE_CLASSES.values():
-            assert not LARGE & set(ladder)
+        for category, ladder in BUILDING_SIZE_CLASSES.items():
+            if category != "Building_Barn":  # #880: a large barn is a cowshed
+                assert not LARGE & set(ladder), category
 
     def test_snapshot_carries_the_large_stock(self):
         from tests.vanilla_resources import collect_config_references, load_snapshot

@@ -51,6 +51,18 @@ LANDMARK_MAN_MADE_VALUES: tuple[str, ...] = (
     # #567:
     "water_tower", "lighthouse", "chimney", "silo", "storage_tank", "water_well",
 )
+# #880: a ``building=*`` value that is one of these objects, for the outlines
+# with no man_made tag. The object stands on the outline as a mapped one does
+# (services.landmarks.claim_buildings).
+LANDMARK_BUILDING_MAN_MADE: dict[str, str] = {
+    "silo": "silo",
+    "storage_tank": "storage_tank",
+    "digester": "storage_tank",
+    "gasometer": "storage_tank",
+    "water_tower": "water_tower",
+    "lighthouse": "lighthouse",
+    "chimney": "chimney",
+}
 # #567: wayside crosses and shrines (nodes and ways).
 LANDMARK_HISTORIC_VALUES: tuple[str, ...] = ("wayside_cross", "wayside_shrine")
 # #567: bus stops. Nodes only: a stop is a point beside the road (a

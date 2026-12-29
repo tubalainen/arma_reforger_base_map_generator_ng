@@ -527,7 +527,7 @@ class TestExtract:
     def test_no_untagged_building_becomes_a_shop(self, pack):
         sizes = (15, 25, 60, 120, 200, 260, 300, 400, 600, 900, 1200)
         for t in B.BUILDING_TYPE_CATEGORY:
-            if t in ("kiosk", "hotel", "supermarket", "booth"):
+            if t in ("kiosk", "hotel", "supermarket", "booth", "pub", "restaurant"):
                 continue
             for s in sizes:
                 side = math.sqrt(s)

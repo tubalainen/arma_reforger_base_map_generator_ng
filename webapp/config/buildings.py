@@ -75,7 +75,8 @@ KNOWN_BUILDING_PREFABS: dict[str, str] = {
         "Prefabs/Structures/Houses/Town/"
         "House_Town_E_2I01/House_Town_E_2I01.et"
     ),
-    # Apartments: Reforger 1.x doesn't ship a dedicated multi-unit block, so
+    # Apartments: the base game's blocks of flats (ApartmentBuilding_USSR_5I01,
+    # ApartmentPrefab_USSR_5I01) are not measured yet (#885), so
     # the larger 2-floor "Villa" variant is the closest stand-in. Workbench
     # users can swap to a custom apartments prefab in the editor.
     "Building_Apartments": (
@@ -163,9 +164,8 @@ BUILDING_TYPE_CATEGORY: dict[str, str] = {
     "garages": "Building_Garage",
     "barn": "Building_Barn",
     # building=farm is the farmhouse, a dwelling; the farm's barns are
-    # building=barn or farm_auxiliary (#388).
+    # building=barn or farm_auxiliary (#388; its row: #880).
     "farm": "Building_Farmhouse",
-    "farm_auxiliary": "Building_Shed",
     "shed": "Building_Shed",
     # Public buildings (#388), the owner's choice 2026-12-12: schools
     # get the base game's school, a hospital the municipal office (the
@@ -1547,6 +1547,50 @@ BUILDING_LARGE_STOCK["Building_Service"] = BUILDING_LARGE_STOCK["Building_Generi
 # where a carport stands is worse than nothing: skipped, and counted.
 BUILDING_SKIP_TYPES: frozenset[str] = frozenset({"roof", "carport"})
 
+# --- The rest of the world's building values (#880) ----------------------------
+# Rows for types that had none; what the other OSM values and tags mean, and
+# which of them get no building, is config.building_types.
+from config.building_types import (  # noqa: E402
+    BUILDING_SKIP_REASONS,
+    BUILDING_TYPE_ROWS,
+)
+
+BUILDING_TYPE_CATEGORY.update(BUILDING_TYPE_ROWS)
+
+# A barn over the size between Barn_E_03 (130 m²) and the short cowshed
+# (913 m²) was still the one small barn: it is a cowshed. The packs' own
+# barn ladders replace this one.
+#   cuts: sqrt(129.8 * 912.6) = 344 m², as on the outbuilding ladder, and
+#   the two cowsheds' geometric mean.
+BUILDING_SIZE_CLASSES["Building_Barn"] = (_BARN, _COWSHED_SHORT, _COWSHED_LONG)
+
+
+def works_size_fallback(category: str, footprint_bbox_m2: float,
+                        pack: str | Sequence[str] | None = None) -> str:
+    """The category of an OSM industrial building or warehouse by its size
+    (#880). They all were Office_E_01 (255 m² box), a 5 000 m² warehouse as
+    well as a 20 m² pump house. Over twice that box: a closed hall by shape,
+    as a large shop is (#564), or ``pack``'s own works. A small one: a garage
+    or a shed, cut at the geometric means as on the ladders. Never the
+    outbuilding ladder: its barn would make a small works a farm, with a
+    farm's planting and no works fence (#479, #562). Lantmäteriet's have the
+    owner's rule of #397 (``lm_size_fallback``). An unknown size (0) keeps
+    the category."""
+    if category != "Building_Industrial" or not footprint_bbox_m2:
+        return category
+    width, depth = BUILDING_PREFAB_FOOTPRINT_M[KNOWN_BUILDING_PREFABS[category]]
+    box = width * depth
+    shed, garage = (prefab_footprint_m2(KNOWN_BUILDING_PREFABS[c])
+                    for c in ("Building_Shed", "Building_Garage"))
+    if footprint_bbox_m2 ** 2 < shed * garage:
+        return "Building_Shed"
+    if footprint_bbox_m2 ** 2 < garage * box:
+        return "Building_Garage"
+    if (footprint_bbox_m2 > LM_SIZE_FALLBACK_LARGE_SHARE * box
+            and category not in building_catalogue(pack)[2]):
+        return "Building_Hall"
+    return category
+
 
 # --- Terrace rows ------------------------------------------------------------
 # A terrace (OSM building=terrace, Lantmäteriet Småhus radhus and kedjehus)
@@ -1884,6 +1928,8 @@ SHOP_GROUP_FROM_BUILDING: dict[str, str] = {
     "supermarket": "supermarket",
     "kiosk": "kiosk",
     "hotel": "hotel",
+    "pub": "pub",                    # #880
+    "restaurant": "restaurant",
 }
 
 
@@ -2101,10 +2147,6 @@ PACK_BUILDING_TYPE_CATEGORY: dict[str, dict[str, str]] = {
         "toilets": "Building_Toilet",
         "boathouse": "Building_Boathouse",
         "train_station": "Building_Station",
-        "manufacture": "Building_Industrial",
-        "factory": "Building_Industrial",
-        # The base game has one shed for these; the pack has farm buildings.
-        "farm_auxiliary": "Building_Outbuilding",
     },
 }
 # Types whose pack prefab has one size: a building larger than this is not
@@ -2122,14 +2164,14 @@ def building_type_category(building_type: str, footprint_bbox_m2: float = 0.0,
     """The prefab category of a building type of this size: the first of
     ``pack``'s own (``PACK_BUILDING_TYPE_CATEGORY``), else
     ``BUILDING_TYPE_CATEGORY``. None for a type that gets no building
-    (``BUILDING_SKIP_TYPES``)."""
+    (``BUILDING_SKIP_TYPES``, ``BUILDING_SKIP_REASONS``)."""
     limit = PACK_BUILDING_TYPE_MAX_M2.get(building_type)
     if limit is None or 0 < footprint_bbox_m2 <= limit:
         for key in pack_keys(pack):
             category = PACK_BUILDING_TYPE_CATEGORY.get(key, {}).get(building_type)
             if category:
                 return category
-    if building_type in BUILDING_SKIP_TYPES:
+    if building_type in BUILDING_SKIP_TYPES or building_type in BUILDING_SKIP_REASONS:
         return None
     return BUILDING_TYPE_CATEGORY.get(building_type, "Building_Generic")
 

@@ -30,7 +30,8 @@ FAR_APART = [(1.10, 1.15), (1.30, 1.15)]
 
 
 def _works(at=ALONE, kinds=None):
-    return _houses(kinds or ["industrial"] * len(at), at=at)
+    # The size of the office they are drawn as: a smaller works is a garage (#880).
+    return _houses(kinds or ["industrial"] * len(at), at=at, size=(17.0, 15.0))
 
 
 @pytest.fixture
@@ -63,6 +64,12 @@ class TestWhichBuildings:
     @pytest.mark.parametrize("kind", ["industrial", "warehouse"])
     def test_a_works_is_one(self, kind):
         assert is_works(_works(kinds=[kind])[0])
+
+    def test_a_small_works_is_one_and_no_farm(self):
+        # #880: 12 x 9 m is a garage, not the outbuildings' barn.
+        (small,) = _houses(["industrial"], at=ALONE)
+        assert small["enfusion_prefab"].endswith("HouseAddon_Garage_E_01.et")
+        assert is_works(small)
 
     @pytest.mark.parametrize("kind", ["house", "farm", "barn", "retail", "apartments"])
     def test_other_buildings_are_not(self, kind):

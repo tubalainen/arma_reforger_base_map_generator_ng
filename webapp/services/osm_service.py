@@ -55,10 +55,11 @@ from config.sites import (
     PEDESTRIAN_AREA_HIGHWAY, PEDESTRIAN_AREA_TYPE,
 )
 from config.military import MILITARY_LANDUSE, MILITARY_POINT_VALUES
+from config.building_types import building_type_of, normalise_value
 from config.buildings import SHOP_GROUP_FROM_AMENITY, shop_group_of
 from config.landmarks import (
     AEROWAY_AREA_VALUES, AEROWAY_WAY_VALUES, LANDMARK_AEROWAY_VALUES, LANDMARK_MAN_MADE_VALUES, LANDMARK_NATURAL_VALUES,
-    LANDMARK_BUS_PLATFORM_VALUE, LANDMARK_HIGHWAY_NODE_VALUES, LANDMARK_HISTORIC_VALUES,
+    LANDMARK_BUILDING_MAN_MADE, LANDMARK_BUS_PLATFORM_VALUE, LANDMARK_HIGHWAY_NODE_VALUES, LANDMARK_HISTORIC_VALUES,
 )
 from config.place_names import (
     OSM_LANDUSE_KINDS as _PLACE_LANDUSE_KINDS,
@@ -155,6 +156,7 @@ _AEROWAY_VALUES = "|".join(AEROWAY_WAY_VALUES)
 _AEROWAY_AREA_VALUES = "|".join(AEROWAY_AREA_VALUES)
 _LANDMARK_AEROWAY_VALUES = "|".join(LANDMARK_AEROWAY_VALUES)
 _LANDMARK_MAN_MADE_VALUES = "|".join(LANDMARK_MAN_MADE_VALUES)
+_LANDMARK_BUILDING_VALUES = "|".join(LANDMARK_BUILDING_MAN_MADE)
 _LANDMARK_NATURAL_VALUES = "|".join(LANDMARK_NATURAL_VALUES)
 _LANDMARK_HISTORIC_VALUES = "|".join(LANDMARK_HISTORIC_VALUES)
 _LANDMARK_HIGHWAY_NODE_VALUES = "|".join(LANDMARK_HIGHWAY_NODE_VALUES)
@@ -267,6 +269,8 @@ CATEGORY_SELECTORS: dict[str, list[str]] = {
     "landmarks": [
         f'node["man_made"~"^({_LANDMARK_MAN_MADE_VALUES})$"];',
         f'way["man_made"~"^({_LANDMARK_MAN_MADE_VALUES})$"];',
+        # #880: the same objects mapped as a building value alone.
+        f'way["building"~"^({_LANDMARK_BUILDING_VALUES})$"];',
         f'node["natural"~"^({_LANDMARK_NATURAL_VALUES})$"];',
         f'way["natural"~"^({_LANDMARK_NATURAL_VALUES})$"];',
         # #424: control towers.
@@ -491,6 +495,7 @@ def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
             return True
         return elem_type in ("node", "way") and (
             tags.get("man_made", "") in _LANDMARK_MAN_MADE_SET
+            or (elem_type == "way" and tags.get("building", "") in LANDMARK_BUILDING_MAN_MADE)
             or natural in _LANDMARK_NATURAL_SET
             or tags.get("aeroway", "") in _LANDMARK_AEROWAY_SET
             or tags.get("amenity", "") == "hunting_stand"
@@ -1427,42 +1432,6 @@ def _process_water_elements(elements: list, dropped: Optional[list] = None) -> l
     return features
 
 
-# ``building=yes`` refined by the amenity drawn on the same outline: the
-# building that IS the church, the school, the fire station. Each value has
-# its own prefab choice in services.feature_extractor (#388).
-_BUILDING_FROM_AMENITY = {
-    "place_of_worship": "church",
-    "school": "school",
-    "kindergarten": "kindergarten",
-    "college": "college",
-    "university": "university",
-    "hospital": "hospital",
-    "townhall": "townhall",
-    "fire_station": "fire_station",
-    # #564 (owner, 2026-12-16): police stations and the public services
-    # that had no row; each type has its row in config.buildings.
-    "police": "police",
-    "prison": "prison",
-    "courthouse": "courthouse",
-    "library": "library",
-    "community_centre": "community_centre",
-    "post_office": "post_office",
-    "clinic": "clinic",
-    "doctors": "doctors",
-}
-
-# #413: ``building=yes`` drawn as a sports hall or a swimming bath. A
-# sports_centre outline is usually the hall itself; on a whole complex it
-# is not a building outline and never gets here.
-_BUILDING_FROM_LEISURE = {
-    "sports_hall": "sports_hall",
-    "sports_centre": "sports_hall",
-    "ice_rink": "sports_hall",
-    "swimming_pool": "sports_hall",
-    "water_park": "sports_hall",
-}
-
-
 # #424: the building of an airfield, by what OSM says it is. The aeroway tag
 # wins over the building tag (the Karlstad terminal is
 # building=transportation + aeroway=terminal). A control tower is an
@@ -1500,28 +1469,9 @@ def _building_properties(tags: dict, osm_id, osm_type: str) -> dict:
         except ValueError:
             pass
 
-    building_type = tags.get("building", "yes")
-    airfield = _airfield_building_type(tags)
-    if airfield:
-        building_type = airfield
-    elif building_type == "yes":
-        if tags.get("military") in ("barracks", "bunker"):
-            # Military areas: a building mapped as barracks or a bunker
-            # (config.buildings military rows, services.military).
-            building_type = tags["military"]
-        elif tags.get("amenity") in _BUILDING_FROM_AMENITY:
-            building_type = _BUILDING_FROM_AMENITY[tags["amenity"]]
-        elif tags.get("leisure") in _BUILDING_FROM_LEISURE:
-            building_type = _BUILDING_FROM_LEISURE[tags["leisure"]]
-        elif tags.get("amenity") in SHOP_GROUP_FROM_AMENITY:
-            # #578: a pharmacy, pub, restaurant, cafe or snack bar is a shop.
-            building_type = "commercial"
-        elif tags.get("tourism") == "hotel":
-            building_type = "hotel"                  # #578
-        elif tags.get("shop"):
-            building_type = "commercial"
-        elif tags.get("office"):
-            building_type = "office"
+    # What OSM calls it, or for building=yes what its other tags say it is
+    # (#388, #413, #564, #578, #880): config.building_types.
+    building_type = _airfield_building_type(tags) or building_type_of(tags, SHOP_GROUP_FROM_AMENITY)
 
     props = {
         "osm_id": osm_id,
@@ -1535,6 +1485,9 @@ def _building_properties(tags: dict, osm_id, osm_type: str) -> dict:
         "material": tags.get("building:material", ""),
         "roof_shape": tags.get("roof:shape", ""),
     }
+    value = normalise_value(tags.get("building", "yes"))
+    if value not in ("yes", building_type):
+        props["osm_building_value"] = value      # #880: the mapper's own word
     # #578: what the shop sells; kept so that a Lantmäteriet building that
     # replaces this one can borrow it (merge_with_osm). Only when tagged.
     for key in ("shop", "amenity", "tourism"):
@@ -2088,6 +2041,9 @@ def _process_landmark_elements(elements: list) -> list:
     features = []
     for elem in elements:
         tags = elem.get("tags", {}) or {}
+        # #880: building=silo and the like, with no man_made tag beside it.
+        man_made = (tags.get("man_made")
+                    or LANDMARK_BUILDING_MAN_MADE.get(tags.get("building", ""), ""))
         diameter = ""
         if elem.get("type") == "node":
             if "lat" not in elem or "lon" not in elem:
@@ -2110,7 +2066,7 @@ def _process_landmark_elements(elements: list) -> list:
             "properties": {
                 "osm_id": elem["id"],
                 "osm_type": elem.get("type"),
-                "man_made": tags.get("man_made", ""),
+                "man_made": man_made,
                 "natural": tags.get("natural", ""),
                 "tower_type": tags.get("tower:type", ""),
                 "aeroway": tags.get("aeroway", ""),
@@ -2126,7 +2082,7 @@ def _process_landmark_elements(elements: list) -> list:
                 "public_transport": tags.get("public_transport", ""),
                 "bus": tags.get("bus", ""),
                 "diameter_m": diameter,
-                "kind": (tags.get("man_made") or tags.get("natural") or tags.get("aeroway")
+                "kind": (man_made or tags.get("natural") or tags.get("aeroway")
                          or tags.get("historic") or tags.get("highway")
                          or tags.get("amenity") or tags.get("public_transport", "")),
             },

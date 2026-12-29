@@ -96,6 +96,7 @@ LM_ANDAMAL_BUILDING_TYPE: dict[str, str] = {
     "Samhällsfunktion;Ridhus": "sports_hall",
     # #564: a station building is a public building (the municipal office).
     "Samhällsfunktion;Järnvägsstation": "train_station",
+    "Samhällsfunktion;Busstation": "train_station",       # #880
     # Samfund: see LM_CHURCH_NAME_RE.
     "Samhällsfunktion;Samfund": "public",
     "Verksamhet;": "commercial",
@@ -133,5 +134,6 @@ OSM_ROOF_SAME_OUTLINE = 0.6
 # supermarket drawn as such. A business building drawn as building=retail
 # becomes retail, the same shop as before, sized by the same rules.
 OSM_SHOP_TAGS = ("shop", "amenity", "tourism")
-OSM_SHOP_BUILDING_TYPES = frozenset({"retail", "supermarket", "kiosk", "hotel"})
+OSM_SHOP_BUILDING_TYPES = frozenset({
+    "retail", "supermarket", "kiosk", "hotel", "pub", "restaurant"})
 LM_RETAIL_FROM_OSM_TYPES = frozenset({"commercial"})
