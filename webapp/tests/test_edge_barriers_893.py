@@ -507,12 +507,22 @@ class TestKeepOut:
         assert ahead.bounds == (pytest.approx(500.0), pytest.approx(896.0),
                                 pytest.approx(500.0 + cfg.EDGE_BARRIER_ROAD_END_GAP_M + DEEPEST), pytest.approx(904.0))
 
-    def test_at_a_road_end_too(self):
+    def test_not_at_a_road_end(self):
+        """A road that stops in the margin may be a real dead end, and a house
+        or a lake just past it is then what it leads to: no cliff through it."""
         free = _plan(_end_road(500.0, 900.0, 90.0))
-        pond = box(505.0, 899.0, 507.0, 901.0)                         # just past the road's end
-        plan = _plan(_end_road(500.0, 900.0, 90.0), keep_out=[pond])
-        assert len(plan.pieces) == len(free.pieces) and plan.stats["kept_on_the_road"] >= 1
-        assert plan.stats["skipped"] == 0
+        house = box(505.0, 899.0, 507.0, 901.0)                        # just past the road's end
+        plan = _plan(_end_road(500.0, 900.0, 90.0), keep_out=[house])
+        assert plan.stats["kept_on_the_road"] == 0 and plan.stats["skipped_by"] == {"occupied": 1}
+        assert len(plan.pieces) == len(free.pieces) - 1
+        assert not any(p.footprint().intersects(house) for p in plan.pieces)
+
+    def test_an_end_taken_as_a_crossing_keeps_its_pieces(self):
+        # The real case: the track that stops 3.3 m inside the edge, a stream beside it.
+        stream = box(499.0, 2020.0, 501.0, 2048.0)
+        plan = _plan(_end_road(500.0, 2044.7, 0.0), keep_out=[stream])
+        assert plan.runs[0].kind == "edge" and plan.stats["kept_on_the_road"] >= 1
+        assert any(p.footprint().contains(Point(500.0, 2040.0)) for p in plan.pieces)
 
 
 # ---------------------------------------------------------------------------
@@ -716,7 +726,7 @@ class TestReported:
         assert "stops short of the edge" in guide and "Foot and cycle paths are left open (4 here)" in guide
         assert '"edge_barriers": false' in guide
         assert "2 piece(s) beside a road were left out" in guide
-        assert "1 piece(s) stand in water or against a building" in guide and "on the road itself" in guide
+        assert "1 piece(s) stand in water or against a building" in guide and "crosses the edge" in guide
         assert SetupGuideGenerator("T", {})._edge_barriers_section() == ""
         failed = SetupGuideGenerator("T", {"edge_barriers": {"failed": True}})._edge_barriers_section()
         assert "not placed" in failed

@@ -2255,8 +2255,8 @@ with one of Bohemia's `PG_PowerLine_*` generators
         if block.get("kept_on_the_road"):
             notes.append(
                 f"* {block['kept_on_the_road']} piece(s) stand in water or against a building or a "
-                "railway: they are on the road itself and were kept, since without them the road "
-                "is open. Look at them and move what is in the way.")
+                "railway: they are on a road that crosses the edge and were kept, since without "
+                "them the road is open. Look at them and move what is in the way.")
         notes.append(
             "* Each run reaches about 20 m past the road on both sides. It stops a vehicle that "
             "follows the road; it does not fence the map, and the ground beside it is open.")

@@ -466,11 +466,15 @@ def plan_edge_barriers(roads: Iterable[dict], bounds: Sequence[float],
     water): a piece whose box meets one is left out and counted. The run is
     not moved or closed round it, since what stands there is in the way too.
 
-    **Not the pieces on the road itself** (:func:`road_strip`). They are the
-    barrier; one left out leaves the road open, which is the one thing this
-    layer is for. They stay and are counted in ``kept_on_the_road``. Found
-    on the first real map: a stream beside a track took both pieces that
-    stood on the track.
+    **Not the pieces on a road that crosses the edge** (:func:`road_strip`).
+    They are the barrier; one left out leaves the road open, which is the
+    one thing this layer is for. They stay and are counted in
+    ``kept_on_the_road``. Found on the first real map: a stream beside a
+    track took both pieces that stood on the track.
+
+    A run across a road's END keeps the plain rule. Such a road may be a real
+    dead end (config.roads), and a house or a lake just past it is then what
+    the road leads to: a cliff through the farmhouse is worse than none.
     """
     plan = EdgeBarrierPlan(stats=_empty_stats())
     stats = plan.stats
@@ -492,7 +496,8 @@ def plan_edge_barriers(roads: Iterable[dict], bounds: Sequence[float],
         tree = STRtree(shapes)
 
     for index, run in enumerate(plan.runs):
-        strips = [road_strip(exit_, pieces) for exit_ in run.exits] if tree is not None else []
+        strips = ([road_strip(exit_, pieces) for exit_ in run.exits]
+                  if tree is not None and run.kind == KIND_EDGE else [])
         for piece in lay_run(run, index, bounds, pieces, overlap_m, seed):
             if not inside_terrain(piece, bounds, EDGE_BARRIER_INSET_M
                                   if run.kind == KIND_ROAD_END else 0.0):
