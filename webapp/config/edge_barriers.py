@@ -131,6 +131,11 @@ EDGE_BARRIER_ROAD_END_GAP_M: float = 3.0
 
 # Neighbouring pieces overlap by this much along the run. Two boxes that
 # touch are not two rocks that touch: the rock is smaller than its box.
+# Tested (second run, same day): every ordered pair of the three cliffs side
+# by side at this overlap, the UAZ at 36 m/s at the joint and 1.5 m to either
+# side of it, the UAZ at 12 m/s and the BTR at 60 m/s. 45 of 45 stopped, the
+# deepest nose 3.9 m into a 14.4 m box. Three pairs with no overlap also held
+# (15 of 15, deepest 5.2 m); the overlap is margin, not a need found.
 EDGE_BARRIER_OVERLAP_M: float = 3.0
 
 # A piece stands with its origin on the LOWEST ground under its box, so no

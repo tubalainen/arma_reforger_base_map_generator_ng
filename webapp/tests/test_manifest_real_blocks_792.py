@@ -75,8 +75,20 @@ def built(transformer, tmp_path_factory):  # noqa: F811
     prep = {"buildings_dropped": 0}
     metadata["railways"] = mg._railways_block(osm, transformer, prep, {})
 
+    # #893: a road that leaves the map through the east edge.
+    east = [(1700.0, 900.0), (1900.0, 900.0), (2047.0, 900.0)]
+    leaving = {
+        "osm_id": 9, "name": "", "highway_type": "tertiary", "surface": "asphalt", "width_m": 6.0,
+        "built_width_m": 6.0, "road_kind": "", "is_bridge": False, "is_tunnel": False,
+        "enfusion_prefab": "RG_Road_Asphalt_E_01_Narrow", "paint_only": False,
+        "spline_points": [dict(zip("xy", transformer.local_to_wgs84(x, z)), z=0) for x, z in east],
+        "point_count": len(east),
+        "edge_exits": [{"x": 2048.0, "z": 900.0, "edge": "E", "heading": 90.0}],
+    }
+
     gen = EnfusionProjectGenerator(
         map_name="T", metadata=metadata, transformer=transformer, elevation_array=ground,
+        road_data={"roads": [leaving], "stats": {}},
         forest_features=forests, land_use_features=land_use, rail_features=osm["railways"],
         rail_track=True, power_features=osm["power"], power_lines=True,
         barrier_features=osm["barriers"], landmark_features=osm["landmarks"],
@@ -107,6 +119,7 @@ def built(transformer, tmp_path_factory):  # noqa: F811
     metadata["military"] = gen.military_block()
     metadata["street_lights"] = gen.lights_block()
     metadata["road_delineators"] = gen.delineators_block()
+    metadata["edge_barriers"] = gen.edge_barriers_block()
     manifest = build_import_manifest("T", metadata, gen.road_splines, gen.forest_splines)
     return metadata, json.loads(json.dumps(manifest))
 
@@ -114,7 +127,8 @@ def built(transformer, tmp_path_factory):  # noqa: F811
 def test_the_map_has_something_in_the_blocks(built):
     """Presence first: a block of an empty map says little about its keys."""
     _, manifest = built
-    for name in ("railways", "powerlines", "landmarks", "stones", "place_names", "military", "barriers"):
+    for name in ("railways", "powerlines", "landmarks", "stones", "place_names", "military", "barriers",
+                 "edge_barriers"):
         assert manifest[name]["detected"] is True, name
     assert manifest["railways"]["track"]["pieces"] > 0
     assert manifest["rivers"]["barriers"]

@@ -618,7 +618,7 @@ ROAD_CLIP_MARGIN_M: float = 1.0
 #
 # A real dead end in the margin gets a barrier too: the two cannot be told
 # apart from the data. The cure is to fetch features for the whole terrain
-# (the elevation already is, #274); this rule is then to be removed, since
+# (#897; the elevation already is, #274). This rule is then to be removed:
 # every road leaving the map will be cut by the clip.
 ROAD_EDGE_BOX_SLACK_M: float = 3.0
 ROAD_EDGE_JOIN_M: float = 2.0

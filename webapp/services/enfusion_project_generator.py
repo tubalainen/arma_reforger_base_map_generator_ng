@@ -558,6 +558,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         self.rock_groups = bool(rock_groups)
         # #893: cliffs across the roads that leave the map (features.edge_barriers).
         self.edge_barriers = bool(edge_barriers)
+        self._reset_edge_barriers()
         self._landmark_stone_xz: list = []
         self._landmark_stone_ids: set = set()
         self._reset_stone_state()
