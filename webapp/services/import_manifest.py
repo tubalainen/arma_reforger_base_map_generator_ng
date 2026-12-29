@@ -568,6 +568,10 @@ def build_import_manifest(
     # on a map with a mapped road barrier.
     if metadata.get("bar_gates"):
         manifest["bar_gates"] = dict(metadata["bar_gates"])
+    # #893: the cliffs across the roads that leave the map
+    # (edge_barriers.layer, base game). Only on a map a road leaves.
+    if metadata.get("edge_barriers"):
+        manifest["edge_barriers"] = dict(metadata["edge_barriers"])
     return manifest
 
 

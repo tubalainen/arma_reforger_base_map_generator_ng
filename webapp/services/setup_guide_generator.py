@@ -1240,7 +1240,7 @@ Bohemia moved the files and kept the GUIDs, so both spellings resolve.)
    Bridges, tunnels, roads at the water's edge and the ground under
    buildings are left as they are. A wider prefab than the suggested
    one reaches past the levelled strip.
-{self._ditch_note()}{self._stream_crossing_note()}{self._bridge_note()}{self._railways_section()}{self._powerlines_section()}{self._barriers_section()}{self._landmarks_section()}{self._military_section()}{self._bar_gates_section()}{self._place_names_section()}{self._stones_section()}{self._forest_furniture_section()}{self._lights_section()}{self._delineators_section()}
+{self._ditch_note()}{self._stream_crossing_note()}{self._bridge_note()}{self._railways_section()}{self._powerlines_section()}{self._barriers_section()}{self._landmarks_section()}{self._military_section()}{self._bar_gates_section()}{self._edge_barriers_section()}{self._place_names_section()}{self._stones_section()}{self._forest_furniture_section()}{self._lights_section()}{self._delineators_section()}
 ### Step 5.2: {step}
 
 {self._road_build_steps()}
@@ -2219,6 +2219,54 @@ with one of Bohemia's `PG_PowerLine_*` generators
             "* Training areas, danger areas and military airfields are left as the other "
             "layers make them.")
         return "\n### Step 5.1k: Military areas (base game)\n\n" + "\n".join(lines) + "\n"
+
+    def _edge_barriers_section(self) -> str:
+        """#893: the cliffs across the roads that leave the map. Empty
+        without."""
+        block = self.metadata.get("edge_barriers") or {}
+        if block.get("failed"):
+            return (
+                "\n### Step 5.1m: Map-edge barriers (not placed)\n\n"
+                "Planning the barriers where roads leave the map failed; the map is "
+                "otherwise complete, but a road can be followed off the terrain.\n"
+            )
+        if not block.get("pieces"):
+            return ""
+        kinds = ", ".join(f"{count} {name}" for name, count in sorted((block.get("by_class") or {}).items()))
+        left = block.get("left_out") or {}
+        notes = []
+        if block.get("at_road_end"):
+            notes.append(
+                f"* {block['at_road_end']} run(s) stand across a road that stops short of the edge: "
+                "the terrain is a little larger than the area you drew, and the road data ends "
+                "in that margin. A real dead end there gets a barrier too.")
+        if left.get("foot_or_cycle_path"):
+            notes.append(
+                f"* Foot and cycle paths are left open ({left['foot_or_cycle_path']} here): "
+                "nobody arrives on one at speed.")
+        if left.get("bridge"):
+            notes.append(f"* A road on a bridge deck gets none ({left['bridge']} here).")
+        if left.get("occupied") or left.get("off_the_terrain") or left.get("no_ground"):
+            gaps = sum(left.get(key, 0) for key in ("occupied", "off_the_terrain", "no_ground"))
+            notes.append(
+                f"* {gaps} piece(s) were left out where a building, water or a railway is in the "
+                "way, or where the piece would not stand on the terrain: look at those runs.")
+        notes.append(
+            "* Each run reaches about 20 m past the road on both sides. It stops a vehicle that "
+            "follows the road; it does not fence the map, and the ground beside it is open.")
+        notes.append(
+            "* Do not want them? Delete the layer, or generate with "
+            "`\"features\": {\"edge_barriers\": false}`.")
+        notes_text = "\n".join(notes)
+        return f"""
+### Step 5.1m: Barriers where roads leave the map (base game)
+
+`edge_barriers.layer` holds **{block['pieces']}** granite cliff(s) (`GraniteCliff_01`-`03`,
+about 22 m tall) in **{block['runs']}** run(s), across the **{block['roads']}** road(s) that leave
+the map ({kinds}), so a vehicle cannot follow a road off the terrain. There is nothing to do.
+
+{notes_text}
+"""
 
     def _bar_gates_section(self) -> str:
         """#765: the bar gates at the mapped road barriers. Empty without."""

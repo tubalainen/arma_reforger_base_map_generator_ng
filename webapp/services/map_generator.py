@@ -279,6 +279,32 @@ def bar_gates_log(block: Optional[dict]) -> Optional[tuple[str, str]]:
             + (f"; left out: {left}" if left else ""), "success" if block["placed"] else "info")
 
 
+def edge_barriers_requested(options) -> bool:
+    """#893: cliffs across the roads that leave the map. Sent as
+    ``options["features"]["edge_barriers"]``; missing counts as yes, only an
+    explicit ``False`` turns it off."""
+    features = options.get("features") if isinstance(options, dict) else None
+    if not isinstance(features, dict):
+        return True
+    return features.get("edge_barriers", True) is not False
+
+
+def edge_barriers_log(block: Optional[dict]) -> Optional[tuple[str, str]]:
+    """#893: the job-log line for the map-edge barriers, or None."""
+    if not block:
+        return None
+    if block.get("failed"):
+        return ("Map-edge barriers: planning failed; none was placed", "warning")
+    left = ", ".join(f"{k.replace('_', ' ')} {n}" for k, n in sorted((block.get("left_out") or {}).items()))
+    if not block.get("pieces"):
+        return (f"Map-edge barriers: none placed (left out: {left})", "info") if left else None
+    return (f"Map-edge barriers: {block['pieces']} granite cliff(s) in {block['runs']} run(s) across "
+            f"{block['roads']} road(s) that leave the map"
+            + (f" ({block['at_road_end']} at a road that stops short of the edge)"
+               if block.get("at_road_end") else "")
+            + (f"; left out: {left}" if left else ""), "success")
+
+
 def forest_decor_requested(options) -> bool:
     """Does the run dress the forests with dead wood and understory (forest
     decoration plan, phase 1)? Sent as ``options["features"]["forest_decor"]``;
@@ -4324,6 +4350,7 @@ async def _run_pipeline(job: MapGenerationJob):
             blockig_polygons=blockig_local,
             bare_rock_polygons=bare_rock_local,
             rock_groups=rock_groups_requested(job.options),
+            edge_barriers=edge_barriers_requested(job.options),
             road_tags=road_tags_by_way(osm_data.get("roads")),
             forest_furniture=forest_furniture_requested(job.options),
             object_packs=tuple(pack.key for pack in object_packs),
@@ -4557,6 +4584,14 @@ async def _run_pipeline(job: MapGenerationJob):
             bar_gates_msg = bar_gates_log(bar_gates)
             if bar_gates_msg:
                 job.add_log(*bar_gates_msg)
+        # #893: the cliffs across the roads that leave the map. Only where
+        # a road does.
+        edge_barriers = enfusion_gen.edge_barriers_block()
+        if edge_barriers is not None:
+            metadata["edge_barriers"] = edge_barriers
+            edge_barriers_msg = edge_barriers_log(edge_barriers)
+            if edge_barriers_msg:
+                job.add_log(*edge_barriers_msg)
         # #467: the street lights and yard lights placed.
         metadata["street_lights"] = enfusion_gen.lights_block()
         lights_msg = lights_log(metadata["street_lights"])
