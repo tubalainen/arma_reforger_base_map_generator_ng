@@ -1551,6 +1551,7 @@ BUILDING_SKIP_TYPES: frozenset[str] = frozenset({"roof", "carport"})
 # Rows for types that had none; what the other OSM values and tags mean, and
 # which of them get no building, is config.building_types.
 from config.building_types import (  # noqa: E402
+    BUILDING_NEVER_A_BARN,
     BUILDING_SKIP_REASONS,
     BUILDING_TYPE_ROWS,
 )
@@ -1563,6 +1564,24 @@ BUILDING_TYPE_CATEGORY.update(BUILDING_TYPE_ROWS)
 #   cuts: sqrt(129.8 * 912.6) = 344 m², as on the outbuilding ladder, and
 #   the two cowsheds' geometric mean.
 BUILDING_SIZE_CLASSES["Building_Barn"] = (_BARN, _COWSHED_SHORT, _COWSHED_LONG)
+
+
+def not_a_farm_category(category: str, building_type: str, footprint_bbox_m2: float,
+                        pack: str | Sequence[str] | None = None) -> str:
+    """The category of an OSM building that is never a farm building
+    (``BUILDING_NEVER_A_BARN``, #880) once its ladder would make it one: over
+    the cut between the garage and the barn (86 m²) it is sized as a works. A
+    large toilet block was a barn, and a car park a town house. A tomb is a
+    public building there. ``pack``'s own category (its toilet) is kept."""
+    ladders = ("Building_Outbuilding", "Building_Service", "Building_Hall", "Building_Generic")
+    if not footprint_bbox_m2 or category not in ladders:
+        return category
+    small = footprint_bbox_m2 ** 2 < prefab_footprint_m2(_GARAGE) * prefab_footprint_m2(_BARN)
+    if building_type == "tomb":
+        return category if small else small_public_fallback("Building_Civic", footprint_bbox_m2)
+    if building_type not in BUILDING_NEVER_A_BARN or (small and building_type != "parking"):
+        return category
+    return works_size_fallback("Building_Industrial", footprint_bbox_m2, pack)
 
 
 def works_size_fallback(category: str, footprint_bbox_m2: float,

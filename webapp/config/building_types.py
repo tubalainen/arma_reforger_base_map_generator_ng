@@ -31,7 +31,7 @@ def _words(target: str, values: str) -> dict[str, str]:
 # form: lower case, words joined by ``_``.
 BUILDING_TYPE_ALIASES: dict[str, str] = {
     # --- dwellings
-    **_words("house", "dwelling_house dwelling residence villa manor_house townhouse_detached "
+    **_words("house", "gatehouse dwelling_house dwelling residence villa manor_house townhouse_detached "
                       "presbytery parsonage rectory vicarage parish houses family_house"),
     **_words("detached", "detached_house single_family_house tiny_house"),
     **_words("semidetached_house", "semi semi_detached semidetached duplex double_house twin_house "
@@ -50,7 +50,7 @@ BUILDING_TYPE_ALIASES: dict[str, str] = {
                      "containers kitchen sheds shack garden_house garden_hut garden_shed garbage_shed "
                      "trash_shed bicycle_shed tool_shed woodshed cot bathroom sauna storage_locker "
                      "poolhouse doghouse kennel playhouse porta_potties changing_rooms"),
-    **_words("outbuilding", "annexe annex coachhouse carriage_shed guardhouse gatehouse security_booth "
+    **_words("outbuilding", "annexe annex coachhouse carriage_shed guardhouse security_booth "
                             "security checkpoint toll_booth reception wine_cellar cellar wine_press_house "
                             "bakehouse dovecote windmill watermill mill smithy lavoir kiln gauge_house"),
     **_words("garages", "car_repair car_wash car_port_row"),
@@ -174,6 +174,11 @@ BUILDING_TYPE_ROWS: dict[str, str] = {
     "pub": "Building_Commercial",
     "restaurant": "Building_Commercial",
 }
+
+# No farm building stands for these, though the ladder their row names holds a
+# barn: over the garage's size they are sized as a works (a garage, an
+# office, a closed hall). ``config.buildings.not_a_farm_category``.
+BUILDING_NEVER_A_BARN = frozenset({"toilets", "parking", "tower", "silo", "storage_tank"})
 
 # No building is placed for these. ``roof`` and ``carport`` are
 # ``BUILDING_SKIP_TYPES`` of config.buildings (#564).
@@ -360,6 +365,8 @@ def _use_of_yes(tags: dict, shop_amenities) -> str:
         return _SHOP_STORES.get(shop, "commercial")
     if amenity == "shelter":
         return "roof" if tags.get("shelter_type") in _SHELTER_OPEN else "shed"
+    if tags.get("tower:type") == "pagoda":
+        return "religious"
     if tags.get("man_made") == "tower" and tags.get("tower:type") in ("bell_tower", "campanile"):
         return "chapel"
     found = _lookup(tags, _THEN)

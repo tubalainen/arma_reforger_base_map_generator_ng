@@ -122,6 +122,7 @@ def test_a_value_is_normalised(value, expected):
     ({"historic": "wayside_shrine", "religion": "shinto"}, "tomb"),
     ({"building": "wayside_shrine", "religion": "hindu"}, "tomb"),
     ({"building": "chapel", "religion": "muslim"}, "chapel"),
+    ({"man_made": "tower", "tower__type": "pagoda", "religion": "buddhist"}, "religious"),
     ({"man_made": "reservoir_covered"}, "slurry_tank"),
     ({"power": "substation"}, "service"),
     ({"power": "generator", "generator__source": "solar"}, "yes"),
@@ -181,6 +182,15 @@ def test_the_mappers_word_is_kept_beside_the_type():
     ({"building": "manufacture"}, 17, 15, "Office_E_01.et"),
     ({"building": "toilets"}, 8, 5, "HouseAddon_Garage_E_01.et"),
     ({"building": "livestock"}, 90, 15, "CowShed_E_01_long.et"),
+    # Nara, 2026-12-29: toilet blocks were barns, car parks town houses.
+    ({"building": "toilets"}, 14, 8, "HouseAddon_Garage_E_01.et"),
+    ({"building": "toilets"}, 24, 16, "Office_E_01.et"),
+    ({"building": "toilets"}, 4, 3, "Shed_01.et"),
+    ({"building": "parking"}, 10, 9, "HouseAddon_Garage_E_01.et"),
+    ({"building": "parking"}, 20, 17, "Office_E_01.et"),
+    ({"building": "parking"}, 41, 19, "Warehouse_01.et"),
+    ({"building": "storage_tank"}, 13, 13, "Office_E_01.et"),
+    ({"building": "tower"}, 4, 4, "TransformerSubstation_01.et"),
 ])
 def test_prefabs_on_a_base_game_map(tags, w, h, expected):
     assert _prefab(tags, w, h) == expected
@@ -237,3 +247,12 @@ def test_a_swedish_bus_station_is_a_station():
     from services.lantmateriet.byggnader_service import lm_building_type
 
     assert lm_building_type(2063, "Samhällsfunktion;Busstation") == ("train_station", True)
+
+
+@pytest.mark.parametrize("value", sorted(T.BUILDING_NEVER_A_BARN | {"tomb", "industrial", "warehouse"}))
+@pytest.mark.parametrize("pack", [None, SCANDI])
+def test_no_farm_building_stands_for_these(value, pack):
+    placed = [_extract({"building": value}, w, w * 0.8, pack)["buildings"][0]["enfusion_prefab"]
+              for w in range(3, 60, 3)]
+    assert len(set(placed)) >= 3
+    assert not [p for p in placed if "/Agriculture/" in p]

@@ -483,8 +483,10 @@ def extract_building_features(
             prefab_category = lm_size_fallback(prefab_category, footprint_bbox, object_pack)
         else:
             # #880: an OSM works or warehouse far from the office's size.
-            from config.buildings import works_size_fallback
+            from config.buildings import not_a_farm_category, works_size_fallback
             prefab_category = works_size_fallback(prefab_category, footprint_bbox, object_pack)
+            prefab_category = not_a_farm_category(
+                prefab_category, building_type, footprint_bbox, object_pack)
         # #564 (owner, 2026-12-16): a large shop is a closed hall, from any source.
         from config.buildings import large_shop_fallback
         prefab_category = large_shop_fallback(prefab_category, building_type, footprint_bbox)
