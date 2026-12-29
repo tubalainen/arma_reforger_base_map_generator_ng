@@ -177,6 +177,26 @@ ELEVATION_FETCH_PAD_M = 100.0
 ELEVATION_MIN_PAD_M = 10.0
 ELEVATION_MIN_PAD_PX = 4
 
+# Copernicus GLO-30: the land tiles the AWS bucket does not have (#884).
+# The bucket holds the first public release, which left out 25 one-degree cells
+# over Armenia and Azerbaijan; Copernicus released them in version 2023_1. A
+# missing tile reads as open ocean, so these cells are named here and read from
+# OpenTopography's open copy of that version instead. (lat, lon) of each cell's
+# south-west corner. Measured 2026-12-29: the bucket's tileList.txt has 26 450
+# tiles and the 90 m bucket's, which lacks none, 26 475; all 25 answered 404 on
+# AWS and 200 on OpenTopography.
+COP30_TILES_NOT_ON_AWS = frozenset(
+    [(38, lon) for lon in (45, 46, 48, 49)]
+    + [(39, lon) for lon in range(44, 50)]
+    + [(40, lon) for lon in range(43, 51)]
+    + [(41, lon) for lon in range(43, 50)]
+)
+# One flat folder, no key. The same pixels as the AWS tile where both have one
+# (difference 0.0 m on N40 E042), on the same grid with one more row to the
+# south and one more column to the east. Its terms ask that OpenTopography is
+# named beside the data source, which the elevation source label does.
+COP30_OPENTOPOGRAPHY_BASE = "https://opentopography.s3.sdsc.edu/raster/COP30/COP30_hh"
+
 # Where a national model has no heights the map takes them from Copernicus
 # (services/elevation_border.py, #775 and #776).
 # How far from the bundled border another country's land may start: it is off by

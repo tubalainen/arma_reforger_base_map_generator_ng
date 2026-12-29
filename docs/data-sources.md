@@ -36,6 +36,12 @@ Data bucket `copernicus-dem-30m` — anonymous reads, no rate limit, no
 registration. This is the default for every country except the six with
 high-resolution national APIs below.
 
+That bucket has no tile for 25 one-degree cells of land over Armenia and
+Azerbaijan. A map there reads the same 30 m model from OpenTopography's open
+bucket (`opentopography.s3.sdsc.edu`), also without a key, and only the part
+of each tile that the map needs. The elevation source in the generated files
+then names OpenTopography.
+
 ## Optional backup: OpenTopography
 
 Used only if AWS Open Data is unavailable. Same Copernicus DEM 30m data

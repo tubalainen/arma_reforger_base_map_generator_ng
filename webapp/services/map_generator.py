@@ -3723,12 +3723,12 @@ async def _run_pipeline(job: MapGenerationJob):
 
             # Prefer AWS Open Data (no API key) and fall back to OpenTopography
             # if that fails — both serve identical COP30 data.
-            from services.global_dem.cop30_aws import fetch_elevation_cop30_aws
+            from services.global_dem.cop30_aws import cop30_hosts, fetch_elevation_cop30_aws
             from services.elevation_service import fetch_elevation_opentopography
 
             fallback_data = await until_stopped(
                 job, fetch_elevation_cop30_aws(elevation_bbox, job=job))
-            fallback_source_label = "AWS Open Data"
+            fallback_source_label = cop30_hosts(elevation_bbox)
             if not fallback_data:
                 fallback_data = await until_stopped(
                     job, fetch_elevation_opentopography(elevation_bbox, "COP30"))

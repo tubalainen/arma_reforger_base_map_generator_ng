@@ -1261,7 +1261,7 @@ async def fetch_elevation(
     # Fallback 1: COP30 directly from AWS Open Data — same data as OpenTopography
     # serves, but no API key and no rate limit. Try this first; if it fails,
     # fall through to OpenTopography (different infrastructure, same dataset).
-    from services.global_dem.cop30_aws import fetch_elevation_cop30_aws
+    from services.global_dem.cop30_aws import cop30_hosts, fetch_elevation_cop30_aws
 
     logger.info("Trying Copernicus DEM 30 m directly from AWS Open Data...")
     if job:
@@ -1270,7 +1270,8 @@ async def fetch_elevation(
     data = await fetch_elevation_cop30_aws(bbox, job=job)
     if data:
         result["data"] = data
-        result["source"] = "Copernicus DEM GLO-30 (AWS Open Data)"
+        # Named after who served it: OpenTopography asks for that (#884).
+        result["source"] = f"Copernicus DEM GLO-30 ({cop30_hosts(bbox)})"
         result["resolution_m"] = 30
         result["crs"] = "EPSG:4326"
         if job:
