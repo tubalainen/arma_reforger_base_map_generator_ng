@@ -2232,6 +2232,45 @@ def power_corridor_polygons_projected(power: Optional[dict], transformer, origin
         return None
 
 
+def exposed_rock_features(exposed_rock: list, bounds) -> Optional[dict]:
+    """#878: ``(rock class, terrain-local polygons)`` pairs as features in the
+    masks' projected bounds; None (no such rock) when they cannot be read."""
+    try:
+        from shapely.affinity import translate
+        from shapely.geometry import mapping
+
+        return {"type": "FeatureCollection", "features": [
+            {"type": "Feature", "properties": {"rock_class": rock_class},
+             "geometry": mapping(translate(part, bounds[0], bounds[1]))}
+            for rock_class, polygons in exposed_rock
+            for polygon in polygons
+            for part in getattr(polygon, "geoms", [polygon])
+            if part.geom_type in ("Polygon", "MultiPolygon")
+        ]}
+    except Exception:  # noqa: BLE001 - the masks are made without it
+        logger.warning("The mapped bedrock could not be painted", exc_info=True)
+        return None
+
+
+async def step_load_blockig(country_codes, transformer) -> tuple:
+    """Lantmäteriet's Blockig mark (#422) and Berg i dagen (#510), from the
+    operator's file: ``(result, Berg i dagen in terrain-local metres)``. Read
+    once, for the surface masks (#878) and for the stones and the trees."""
+    from services.user_geodata import load_blockig, sweref_box, to_terrain_local
+
+    codes = country_codes or []
+    result = await asyncio.to_thread(
+        load_blockig, codes, sweref_box(transformer) if "SE" in codes else None,
+    )
+    bare_rock: list = []
+    if result.bare_rock:
+        try:
+            bare_rock = await asyncio.to_thread(to_terrain_local, result.bare_rock, transformer)
+        except Exception:  # noqa: BLE001 - a map is always built
+            logger.warning("Berg i dagen could not be laid on the terrain", exc_info=True)
+    return result, bare_rock
+
+
 def step_generate_surface_masks(
     elevation_array,
     osm_data: dict,
@@ -2254,8 +2293,16 @@ def step_generate_surface_masks(
     prepared_ground=None,
     forest_stages=None,
     forest_types=None,
+    natural_walls=None,
+    exposed_rock: Optional[list] = None,
 ) -> dict:
     """Step 5: Generate surface masks using the elevation array from step 4.
+
+    ``natural_walls`` (#878, the heightmap step's): the cliffs of the source
+    elevation. ``exposed_rock`` (#878): mapped bedrock from any source beside
+    the land cover, ``(rock class, polygons)`` pairs, the class of
+    ``config.surfaces.EXPOSED_ROCK_SHARE`` and the polygons shapely in
+    terrain-local metres (``user_geodata.to_terrain_local``).
 
     ``forest_stages`` (#750), ``forest_types`` (#749): the real growth stages
     and kinds of Sweden's forests.
@@ -2331,6 +2378,8 @@ def step_generate_surface_masks(
             )
         if power_corridors:
             osm_data["power_corridors"] = power_corridors
+        if exposed_rock:
+            osm_data["exposed_rock"] = exposed_rock_features(exposed_rock, bounds)
     else:
         bounds = (bbox["west"], bbox["south"], bbox["east"], bbox["north"])
 
@@ -2368,6 +2417,7 @@ def step_generate_surface_masks(
         forest_stages=forest_stages,
         forest_types=forest_types,
         deck_way_ids=deck_way_ids,
+        natural_walls=natural_walls,
     )
 
 
@@ -2992,6 +3042,7 @@ def build_metadata(
             "power_corridor": surface_result.get("power_corridor"),
             "yards": surface_result.get("yards"),
             "grass_variety": surface_result.get("grass_variety"),
+            "exposed_rock": surface_result.get("exposed_rock"),
             "crop_stage": surface_result.get("crop_stage"),
             # #630: colour_overlay.png, the golf courses' colours, or None.
             "colour_overlay": surface_result.get("colour_overlay"),
@@ -4059,6 +4110,15 @@ async def _run_pipeline(job: MapGenerationJob):
         hm_w, hm_h = (int(p) for p in hm_dims_str.split("x"))
         mask_dims = (hm_w - 1, hm_h - 1)
 
+        # #422, #878: Lantmäteriet's Blockig mark and Berg i dagen, from the
+        # operator's file: the bare rock is painted here, and both are the
+        # stones' in step 11.
+        from config.surfaces import BERG_I_DAGEN_ROCK_CLASS
+
+        blockig_result, bare_rock_terrain = await step_load_blockig(
+            country_info.get("countries"), transformer,
+        )
+
         # `road_osm_data` (classified before step 4) feeds the masks here and
         # the splines in step 8, so a road's paint and its spline agree (#265).
         surface_result = await asyncio.to_thread(
@@ -4084,6 +4144,8 @@ async def _run_pipeline(job: MapGenerationJob):
             forest_stages=forest_stages,
             forest_types=forest_types,
             prepared_ground=heightmap_result.get("_prepared_ground"),
+            natural_walls=heightmap_result.pop("_natural_walls", None),
+            exposed_rock=[(BERG_I_DAGEN_ROCK_CLASS, bare_rock_terrain)],
         )
 
         job.progress = 75
@@ -4256,23 +4318,16 @@ async def _run_pipeline(job: MapGenerationJob):
         road_signs = await step_plan_road_signs(
             bbox, primary_country, object_packs, transformer, job,
         )
-        # #422: Lantmäteriet's Blockig mark, from the operator's file.
-        from services.user_geodata import load_blockig, sweref_box, to_terrain_local
+        # #422: Lantmäteriet's Blockig mark, read before the masks.
+        from services.user_geodata import sweref_box, to_terrain_local
 
-        blockig_result = await asyncio.to_thread(
-            load_blockig, country_info.get("countries", []),
-            sweref_box(transformer) if "SE" in (country_info.get("countries") or []) else None,
-        )
         blockig_meta = note_blockig(job, blockig_result)
         blockig_local = (
             await asyncio.to_thread(to_terrain_local, blockig_result.polygons, transformer)
             if blockig_result.polygons else []
         )
         # Owner answer 4 on #510: Berg i dagen (bare rock) from the same file.
-        bare_rock_local = (
-            await asyncio.to_thread(to_terrain_local, blockig_result.bare_rock, transformer)
-            if blockig_result.bare_rock and rock_groups_requested(job.options) else []
-        )
+        bare_rock_local = bare_rock_terrain if rock_groups_requested(job.options) else []
 
         # Forest decoration phase 3: Lantmäteriet's springs (Topografi 10,
         # else 50) join the OSM landmark points as natural=spring.

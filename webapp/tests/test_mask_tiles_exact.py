@@ -732,7 +732,7 @@ def test_step_3_in_tiles_is_the_whole_maps(seed, budget, elevation_dtype, monkey
         {**{name: r[name] for name in ("slope", "carved_banks", "heath", "fell", "meadow", "wetland")},
          "treeline": treeline_mask},
         [smg._rock_before_the_blur],
-        new=("rock",),
+        new=("rock", "wall"),
     )[0]["rock"]
     for name in ("forest", "pine"):
         smg.in_tiles(

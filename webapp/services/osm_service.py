@@ -143,6 +143,9 @@ _LANDUSE_VALUES = (
 )
 _LEISURE_VALUES = "park|garden|pitch|playground|golf_course"
 _NATURAL_LANDUSE_VALUES = "beach|sand|bare_rock|scree|grassland|fell"
+# #878: of those, the ones fetched as multipolygon relations too: a rock with
+# woods or water in it is drawn as one.
+_NATURAL_ROCK_VALUES = "bare_rock|scree"
 # #355: the railways that get a bed. Razed, proposed and construction lines
 # are left out by the selector itself.
 _RAILWAY_VALUES = "|".join(RAILWAY_VALUES)
@@ -234,6 +237,7 @@ CATEGORY_SELECTORS: dict[str, list[str]] = {
         f'relation["landuse"~"^({_LANDUSE_VALUES})$"];',
         f'way["leisure"~"^({_LEISURE_VALUES})$"];',
         f'way["natural"~"^({_NATURAL_LANDUSE_VALUES})$"];',
+        f'relation["natural"~"^({_NATURAL_ROCK_VALUES})$"];',
     ],
     # #355: railway lines. A map without one is left exactly as it was: the
     # pipeline drops the category when it comes back empty.
@@ -364,6 +368,7 @@ _WATERWAY_SET = set(_WATERWAY_VALUES.split("|"))
 _LANDUSE_SET = set(_LANDUSE_VALUES.split("|"))
 _LEISURE_SET = set(_LEISURE_VALUES.split("|"))
 _NATURAL_LANDUSE_SET = set(_NATURAL_LANDUSE_VALUES.split("|"))
+_NATURAL_ROCK_SET = set(_NATURAL_ROCK_VALUES.split("|"))
 _RAILWAY_SET = set(RAILWAY_VALUES)
 _POWER_LINE_SET = set(POWER_LINE_VALUES)
 _POWER_SUPPORT_SET = set(POWER_SUPPORT_VALUES)
@@ -451,7 +456,7 @@ def _matches_category(category: str, elem_type: str, tags: dict) -> bool:
 
     if category == "land_use":
         if elem_type == "relation":
-            return landuse in _LANDUSE_SET
+            return landuse in _LANDUSE_SET or natural in _NATURAL_ROCK_SET
         if elem_type == "way":
             return (
                 landuse in _LANDUSE_SET
