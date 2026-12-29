@@ -249,6 +249,12 @@ def collect_config_references() -> dict[str, str | None]:
 
     add(road_delineators.DELINEATOR_PREFAB.path, road_delineators.DELINEATOR_PREFAB.guid)
 
+    # #893: the cliffs across the roads that leave the map.
+    from config import edge_barriers
+
+    for piece in edge_barriers.EDGE_BARRIER_PIECES:
+        add(piece.path, piece.guid)
+
     # #375: the bridge decks and the pillars under their joints.
     from config import bridges
 

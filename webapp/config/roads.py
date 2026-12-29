@@ -593,6 +593,37 @@ URBAN_LAND_USE_TYPES: tuple[str, ...] = (
 # files cannot disagree about which vertices exist.
 ROAD_CLIP_MARGIN_M: float = 1.0
 
+# --- Roads that stop short of the terrain's edge (#893) --------------------
+#
+# The terrain is larger than the drawn box: the grid rounds up, and the
+# surplus is a margin of up to ~127 m on each side. Features are fetched for
+# the drawn box, and Overpass returns only ways that touch it. So a road whose
+# way ends in the margin, where the next way lies wholly outside the box,
+# stops there, some metres before the edge, with no vertex ever dropped by the
+# clip. On Garphyttan (9216 m, margin 113-129 m) that is the secondary road
+# (118 m short of the south edge) and a tertiary one (78 m short): the two
+# fastest roads on the map.
+#
+# Such an end counts as a road leaving the map when all of these hold:
+# * it is the road's own end, not one the clip made by dropping vertices;
+# * it lies outside the drawn box, or within ROAD_EDGE_BOX_SLACK_M inside it
+#   (a source that cuts its lines at the box leaves the end on the box);
+# * no other road comes within ROAD_EDGE_JOIN_M of it (it is not a junction).
+# Which way the road is heading does not matter: Garphyttan's secondary road
+# runs along the south edge where it stops, and would reach the edge only
+# 500 m further on. The barrier therefore stands across the road at its end
+# (config.edge_barriers), not at the edge.
+# The road's bearing there is taken over its last ROAD_EDGE_HEADING_M, so a
+# kink in its final metres does not turn the barrier.
+#
+# A real dead end in the margin gets a barrier too: the two cannot be told
+# apart from the data. The cure is to fetch features for the whole terrain
+# (#897; the elevation already is, #274). This rule is then to be removed:
+# every road leaving the map will be cut by the clip.
+ROAD_EDGE_BOX_SLACK_M: float = 3.0
+ROAD_EDGE_JOIN_M: float = 2.0
+ROAD_EDGE_HEADING_M: float = 15.0
+
 # (surface, width_class) → Atlas 2 prefab. Used by road_processor whenever the
 # OSM_ROAD_TAGS prefab for a highway type paints a different surface than the
 # road was classified as (#266) — e.g. a gravel `residential` street — and for

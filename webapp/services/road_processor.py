@@ -9,6 +9,7 @@ Processes OSM road data into Arma Reforger spline data:
 """
 
 import logging
+import math
 from typing import Optional
 
 import numpy as np
@@ -31,6 +32,9 @@ from config.roads import (
     ROAD_ASPHALT_MINOR_PREFAB,
     ROAD_MINOR_PREFAB_ONLY_CLASSES,
     ROAD_CLIP_MARGIN_M,
+    ROAD_EDGE_BOX_SLACK_M,
+    ROAD_EDGE_HEADING_M,
+    ROAD_EDGE_JOIN_M,
     ROAD_LANES_SHOULDER_M,
     ROAD_TAGGED_WIDTH_FLOOR_M,
     ROAD_PREFAB_BY_CLASS,
@@ -949,6 +953,145 @@ def build_road_stats(roads: list[dict]) -> dict:
     return stats
 
 
+def _edge_exit(
+    inside: tuple[float, float],
+    outside: tuple[float, float],
+    width_m: float,
+    depth_m: float,
+) -> dict:
+    """Where a road leaves the terrain between a kept vertex and a dropped
+    one (#893), in local metres.
+
+    ``x``/``z`` is the point on the terrain's edge, ``edge`` the side it is
+    on (``"W"``, ``"E"``, ``"S"`` or ``"N"``: x = 0, x = width, z = 0,
+    z = depth) and ``heading`` the compass bearing of the road going out.
+    The kept vertex may itself sit in the clip margin, just outside the
+    rectangle: the point is then that vertex moved onto the edge.
+    """
+    ax, az = inside
+    bx, bz = outside
+    dx, dz = bx - ax, bz - az
+
+    # The first side the segment reaches going out, as a share of its length.
+    reach: list[tuple[float, str]] = []
+    if dx > 0:
+        reach.append(((width_m - ax) / dx, "E"))
+    elif dx < 0:
+        reach.append(((0.0 - ax) / dx, "W"))
+    if dz > 0:
+        reach.append(((depth_m - az) / dz, "N"))
+    elif dz < 0:
+        reach.append(((0.0 - az) / dz, "S"))
+    # Only the sides the dropped vertex is beyond can be the way out.
+    beyond = {
+        "E": bx > width_m, "W": bx < 0.0, "N": bz > depth_m, "S": bz < 0.0,
+    }
+    way_out = [(t, side) for t, side in reach if beyond[side]]
+    if way_out:
+        t, edge = min(way_out)
+    else:
+        # The dropped vertex is inside the rectangle's sides but in no way
+        # beyond them: it cannot happen with a positive margin, so fall back
+        # to the nearest side rather than fail a whole road network.
+        t = 1.0
+        edge = min(
+            (("W", bx), ("E", width_m - bx), ("S", bz), ("N", depth_m - bz)),
+            key=lambda side: side[1],
+        )[0]
+    t = min(1.0, max(0.0, t))
+    x = min(width_m, max(0.0, ax + dx * t))
+    z = min(depth_m, max(0.0, az + dz * t))
+    heading = math.degrees(math.atan2(dx, dz)) % 360.0 if (dx or dz) else 0.0
+    return {
+        "x": round(x, 3),
+        "z": round(z, 3),
+        "edge": edge,
+        "heading": round(heading, 1),
+    }
+
+
+def _add_road_end_exits(
+    roads: list[dict],
+    own_ends: list[tuple[bool, bool]],
+    transformer,
+    width_m: float,
+    depth_m: float,
+) -> int:
+    """Stamp ``edge_exits`` on the roads that stop in the terrain's margin
+    (#893, config.roads ROAD_EDGE_*): an end of the road's own, outside the
+    drawn box and joined to no other road. Returns how many were found.
+
+    Such an exit has ``kind: "end"`` and is the road's last point, with the
+    bearing the road has there; an exit the clip found is the point on the
+    terrain's edge. A failure here leaves the roads as they are: the map is
+    still a map without its edge barriers.
+    """
+    bbox = getattr(transformer, "bbox", None)
+    if not roads or not bbox:
+        return 0
+    try:
+        import shapely
+        from shapely.strtree import STRtree
+
+        west, south = float(bbox["west"]), float(bbox["south"])
+        east, north = float(bbox["east"]), float(bbox["north"])
+        # The slack in degrees, from the terrain's own scale at its middle.
+        mid_lat = math.radians((south + north) / 2.0)
+        slack_lat = ROAD_EDGE_BOX_SLACK_M / 111_320.0
+        slack_lon = ROAD_EDGE_BOX_SLACK_M / (111_320.0 * max(math.cos(mid_lat), 0.01))
+
+        def beyond_box(point: dict) -> bool:
+            return not (west + slack_lon < point["x"] < east - slack_lon
+                        and south + slack_lat < point["y"] < north - slack_lat)
+
+        local = [
+            [transformer.wgs84_to_local(p["x"], p["y"]) for p in road["spline_points"]]
+            for road in roads
+        ]
+        lines = [shapely.LineString(coords) for coords in local]
+        tree = STRtree(lines)
+
+        found = 0
+        for index, road in enumerate(roads):
+            coords = local[index]
+            points = road["spline_points"]
+            for is_own, end, step in (
+                (own_ends[index][0], 0, 1),
+                (own_ends[index][1], len(coords) - 1, -1),
+            ):
+                if not is_own or not beyond_box(points[end]):
+                    continue
+                x, z = coords[end]
+                if not (0.0 <= x <= width_m and 0.0 <= z <= depth_m):
+                    continue   # in the clip's slack, already past the edge
+                here = shapely.Point(x, z)
+                near = tree.query(here.buffer(ROAD_EDGE_JOIN_M))
+                if any(int(other) != index
+                       and lines[int(other)].distance(here) < ROAD_EDGE_JOIN_M
+                       for other in near):
+                    continue   # a junction
+                # The road's direction over its last metres, going out.
+                back = end
+                while 0 <= back + step < len(coords):
+                    back += step
+                    if math.hypot(coords[back][0] - x, coords[back][1] - z) >= ROAD_EDGE_HEADING_M:
+                        break
+                dx, dz = x - coords[back][0], z - coords[back][1]
+                if math.hypot(dx, dz) < 1e-6:
+                    continue
+                road.setdefault("edge_exits", []).append({
+                    "x": round(x, 3),
+                    "z": round(z, 3),
+                    "kind": "end",
+                    "heading": round(math.degrees(math.atan2(dx, dz)) % 360.0, 1),
+                })
+                found += 1
+        return found
+    except Exception as exc:  # noqa: BLE001 - never fail the road step for this
+        logger.warning("Roads stopping short of the map's edge were not looked for: %s", exc)
+        return 0
+
+
 def clip_roads_to_terrain(
     processed_roads: dict,
     transformer,
@@ -973,6 +1116,14 @@ def clip_roads_to_terrain(
     layer's own test — so a vertex cannot be kept by one path and dropped by
     the other.
 
+    Where the line crosses the terrain's edge is kept on the clipped road as
+    ``edge_exits`` (#893, :func:`_edge_exit`): the clip drops vertices, it
+    does not cut the line at the edge, so nothing downstream can tell a road
+    that leaves the map from one that ends near its edge. A road that stops
+    in the terrain's margin, outside the drawn box, is in the same list with
+    ``kind: "end"`` (:func:`_add_road_end_exits`). The key is absent on a
+    road that stays inside.
+
     Returns a new dict; ``processed_roads`` is not mutated. Returns it
     unchanged when the transformer carries no terrain size, since then there
     are no bounds to clip to.
@@ -985,17 +1136,28 @@ def clip_roads_to_terrain(
     clipped_roads: list[dict] = []
     dropped_vertices = 0
     dropped_roads = 0
+    own_ends: list[tuple[bool, bool]] = []
 
     for road in processed_roads.get("roads", []):
         points = road.get("spline_points", [])
         kept = []
+        exits: list[dict] = []
+        before = None   # (x, z, inside) of the vertex before this one
         for p in points:
             local_x, local_z = transformer.wgs84_to_local(p["x"], p["y"])
             local_x = round(local_x, 3)
             local_z = round(local_z, 3)
-            if (-margin <= local_x <= width_m + margin
-                    and -margin <= local_z <= depth_m + margin):
+            inside = (-margin <= local_x <= width_m + margin
+                      and -margin <= local_z <= depth_m + margin)
+            if inside:
                 kept.append(p)
+            if before is not None and before[2] != inside:
+                here = (local_x, local_z)
+                if inside:
+                    exits.append(_edge_exit(here, before[:2], width_m, depth_m))
+                else:
+                    exits.append(_edge_exit(before[:2], here, width_m, depth_m))
+            before = (local_x, local_z, inside)
 
         dropped_vertices += len(points) - len(kept)
         if len(kept) < 2:
@@ -1005,7 +1167,13 @@ def clip_roads_to_terrain(
         clipped = dict(road)
         clipped["spline_points"] = kept
         clipped["point_count"] = len(kept)
+        if exits:
+            clipped["edge_exits"] = exits
         clipped_roads.append(clipped)
+        # An end the clip did not make: the road's own first or last vertex.
+        own_ends.append((kept[0] is points[0], kept[-1] is points[-1]))
+
+    _add_road_end_exits(clipped_roads, own_ends, transformer, width_m, depth_m)
 
     result = dict(processed_roads)
     result["roads"] = clipped_roads
