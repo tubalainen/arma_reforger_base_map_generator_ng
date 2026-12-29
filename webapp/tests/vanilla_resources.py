@@ -221,6 +221,14 @@ def collect_config_references() -> dict[str, str | None]:
         resolved = buildings.building_prefab_reference(path)
         add(path, resolved[1] if resolved else None)
 
+    # #883: the ruins "Ruins only" writes in place of the buildings. The
+    # base game's only; a pack's ruins are that addon's resources.
+    from config import building_ruins
+
+    for path, guid in building_ruins.BUILDING_RUIN_GUIDS.items():
+        if path not in building_ruins.BUILDING_RUIN_ADDON:
+            add(path, guid)
+
     for name in roads.KNOWN_ROAD_PREFABS:
         reference = roads.fully_qualified_road_prefab(name)
         if reference is None:
@@ -496,15 +504,22 @@ def compare(references: dict[str, str | None], truth: dict[str, str]) -> list[st
     return problems
 
 
-def read_pak_files(game_dir: Path | str, wanted: set[str]) -> dict[str, bytes]:
+def read_pak_files(game_dir: Path | str, wanted: set[str],
+                   fold_case: bool = False) -> dict[str, bytes]:
     """The base game's files at the ``wanted`` paths, read out of its
     ``addons/data/*.pak`` (FORM/PAC1: a ``FILE`` chunk holds the tree; a dir
     entry is ``u8 0, u8 len, name, u32 count``, a file entry ``u8 1, u8 len,
     name, u32 offset, u32 csize, u32 usize`` and 12 more bytes; zlib when
-    ``csize != usize``). Read-only, standard library only."""
+    ``csize != usize``). Read-only, standard library only.
+
+    ``fold_case``: match the paths without regard to case and key the result
+    by the lower-case path (a prefab names its parent as its author typed
+    it, which is not always how the file is stored)."""
     import mmap
     import zlib
 
+    if fold_case:
+        wanted = {path.lower() for path in wanted}
     found: dict[str, bytes] = {}
     for pak in sorted((Path(game_dir) / "addons" / "data").glob("*.pak")):
         with open(pak, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as m:
@@ -526,9 +541,10 @@ def read_pak_files(game_dir: Path | str, wanted: set[str]) -> dict[str, bytes]:
                         p = walk(p, full)
                     return p
                 o, cs, us = struct.unpack("<3I", tree[p:p + 12])
-                if full in wanted:
+                key = full.lower() if fold_case else full
+                if key in wanted:
                     data = m[o:o + cs]
-                    found[full] = data if cs == us else zlib.decompress(data)
+                    found[key] = data if cs == us else zlib.decompress(data)
                 return p + 24
 
             walk(0, "")
@@ -568,6 +584,84 @@ def road_entity_children(game_dir: Path | str, prefabs: dict[str, str]) -> dict:
             out[name] = f"{base[name]} has no RoadEntity child with an ID and two points"
             continue
         out[name] = (ident.group(1), tuple(names[:2]))
+    return out
+
+
+_PREFAB_HEAD = re.compile(r'^(\w+)\s*(?::\s*"\{[0-9A-F]{16}\}([^"]+)")?\s*\{')
+_ENTITY_FLAGS = re.compile(r"^ Flags (\S+) (\S+)", re.M)
+_RUINS_PREFAB = re.compile(r'm_sRuinsPrefab "\{([0-9A-F]{16})\}([^"]+)"')
+ENTITY_FLAG_RELATIVE_Y = 0x80000
+
+
+def prefab_chains(game_dir: Path | str, paths: set[str]) -> dict[str, list[tuple[str, str, str]]]:
+    """For each prefab path, its chain of ``.et`` texts in the base game,
+    the prefab first and its root last: ``[(path, class, text), ...]``. A
+    chain stops short at a file the game's paks do not hold."""
+    texts: dict[str, str] = {}
+    todo = {path.lower() for path in paths}
+    while todo:
+        got = read_pak_files(game_dir, todo, fold_case=True)
+        todo = set()
+        for low, data in got.items():
+            texts[low] = data.decode("utf-8", errors="replace")
+            head = _PREFAB_HEAD.match(texts[low])
+            parent = head.group(2).lower() if head and head.group(2) else None
+            if parent and parent not in texts:
+                todo.add(parent)
+        todo -= set(texts)
+    chains: dict[str, list[tuple[str, str, str]]] = {}
+    for path in paths:
+        chain, at, seen = [], path, set()
+        while at and at.lower() in texts and at.lower() not in seen:
+            seen.add(at.lower())
+            head = _PREFAB_HEAD.match(texts[at.lower()])
+            if not head:
+                break
+            chain.append((at, head.group(1), texts[at.lower()]))
+            at = head.group(2)
+        chains[path] = chain
+    return chains
+
+
+def chain_relative_y(chain: list[tuple[str, str, str]]) -> bool:
+    """Whether a prefab ends up with ``EntityFlags.RELATIVE_Y``: each file's
+    entity-level ``Flags <set> <clear>`` applied from the root down."""
+    flags = 0
+    for _path, _cls, text in reversed(chain):
+        found = _ENTITY_FLAGS.search(text)
+        if found:
+            flags |= int(found.group(1), 0)
+            flags &= ~int(found.group(2), 0)
+    return bool(flags & ENTITY_FLAG_RELATIVE_Y)
+
+
+def building_ruins_in_game(game_dir: Path | str, buildings: set[str]) -> dict[str, dict | None]:
+    """What the installed game says a building leaves when it collapses
+    (#883): for each building prefab, ``{"ruin", "guid", "class",
+    "relative_y"}`` of the ``SCR_TimedPrefab.m_sRuinsPrefab`` nearest in its
+    own chain, or ``None`` for a building with none. ``ruin`` is spelled as
+    the game stores the file."""
+    chains = prefab_chains(game_dir, buildings)
+    named: dict[str, tuple[str, str] | None] = {}
+    for path, chain in chains.items():
+        named[path] = next(
+            ((m.group(2), m.group(1)) for _p, _c, text in chain
+             if (m := _RUINS_PREFAB.search(text))), None)
+    ruin_paths = {ruin for ruin in (n[0] for n in named.values() if n)}
+    ruin_chains = prefab_chains(game_dir, ruin_paths)
+    stored = {path.lower(): path for path in parse_rdb(Path(game_dir) / RDB_RELATIVE_PATH)}
+    out: dict[str, dict | None] = {}
+    for path, ref in named.items():
+        if ref is None:
+            out[path] = None
+            continue
+        chain = ruin_chains[ref[0]]
+        out[path] = {
+            "ruin": stored.get(ref[0].lower(), ref[0]),
+            "guid": ref[1],
+            "class": chain[0][1] if chain else None,
+            "relative_y": chain_relative_y(chain) if chain else None,
+        }
     return out
 
 

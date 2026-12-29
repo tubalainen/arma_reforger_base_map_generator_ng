@@ -929,6 +929,20 @@
         }
       }
     },
+    "building_ruins": {
+      "description": "Ruins only (#883), off by default: every building of buildings.layer written as its ruin, the prefab the game itself leaves when that building collapses (SCR_TimedPrefab.m_sRuinsPrefab), at the building's own origin and yaw. A ruin is a StaticModelEntity without RELATIVE_Y, so its layer Y is an altitude, where a building's is a height above the terrain. ruins counts the entities written as ruins, stand_ins those of them whose own model has no ruin and that got the ruin of the model nearest in size (box centre on box centre), kept the buildings left standing because no ruin fits (a concrete bunker). by_prefab counts the ruins by prefab file name. detected is false when the option is off or no building was written as a ruin.",
+      "type": "object",
+      "required": ["detected"],
+      "additionalProperties": false,
+      "properties": {
+        "detected": { "type": "boolean" },
+        "enabled": { "type": "boolean" },
+        "ruins": { "type": "integer", "minimum": 0 },
+        "stand_ins": { "type": "integer", "minimum": 0 },
+        "kept": { "type": "integer", "minimum": 0 },
+        "by_prefab": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } }
+      }
+    },
     "forest_decor": {
       "description": "Dead wood and understory in the planted forests (forest decoration plan, phase 1; base game). Stumps, standing dead, fallen whole trees, hazel and raspberry go under the forest generators in vegetation.layer and are counted in the trees' tree_count (tree_objects); logs and branch piles are top-level GenericEntity objects in layer (absolute Y, not RELATIVE_Y), debris_count of them. by_prefab counts every object added by prefab file name; placed counts them by what placed them. detected is false when nothing was added.",
       "type": "object",

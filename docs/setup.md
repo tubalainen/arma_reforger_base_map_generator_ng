@@ -125,6 +125,9 @@ Docker will automatically pull the latest image from `ghcr.io/tubalainen/arma_re
    - **Map Name** — letters, numbers, underscores (used as the Enfusion project folder name)
    - **Features** — toggle roads, water, forests, buildings and surface masks, plus road
      flattening and water levelling
+   - **Ruins only** (off by default) — for a war-zone map: every building is written as the
+     ruin the game itself leaves when that building collapses, on the same spot. Needs
+     Buildings on
    - The terrain grid is **derived from the shape you drew** — cell size is fixed at 2 m
      (the Arma Reforger standard) and each axis snaps independently to a whole number of
      128-face tiles, up to 16384 faces (32.768 km) **per axis**. There is nothing to pick.

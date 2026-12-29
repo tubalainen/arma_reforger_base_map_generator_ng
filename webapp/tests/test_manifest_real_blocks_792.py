@@ -58,6 +58,22 @@ def built(transformer, tmp_path_factory):  # noqa: F811
         "places": _fc(feature("Point", [(500, 500)], name="Byn", tags={"place": "village"}, osm_id=6)),
     }
     land_use = _fc(square(1200, 200, 400, type="bare_rock", natural="bare_rock", osm_id=7))
+
+    def house(x, z, prefab, osm_id):
+        """A building as the pipeline hands it over, 10 m square at (x, z)."""
+        ring = square(x - 5, z - 5, 10)["geometry"]
+        return {"osm_id": osm_id, "name": "", "building_type": "house", "height_m": 6,
+                "center": list(transformer.local_to_wgs84(float(x), float(z))),
+                "rotation_deg": 0.0, "footprint_area_m2": 100, "geometry": ring,
+                "prefab_category": "Building_House", "enfusion_prefab": prefab}
+
+    # #883: a house with a ruin of its own, one that borrows a ruin and one
+    # that is left standing, so every key of ``building_ruins`` is written.
+    buildings = {"buildings": [
+        house(700, 420, "Prefabs/Structures/Houses/Village/House_Village_E_1I01/House_Village_E_1I01.et", 20),
+        house(760, 420, "Prefabs/Structures/Houses/Wooden/House01/sfp_house_01_Red.et", 21),
+        house(820, 420, "Prefabs/Structures/Military/Bunkers/Bunker_01/Bunker_01_1fp.et", 22),
+    ]}
     forests = _fc(square(100, 1650, 300, leaf_type="needleleaved", osm_id=8))
     ground = np.full((N, N), 40.0, dtype=np.float32)
     ground[0, 0] = 0.0
@@ -82,6 +98,7 @@ def built(transformer, tmp_path_factory):  # noqa: F811
         barrier_features=osm["barriers"], landmark_features=osm["landmarks"],
         military_features=osm["military"], place_names=names,
         river_stretches=[], river_plan_stats=river_stats,
+        building_data=buildings, ruins_only=True,
     )
     gen.generate_all(tmp_path_factory.mktemp("blocks"))
 
@@ -90,6 +107,7 @@ def built(transformer, tmp_path_factory):  # noqa: F811
     mg.note_stones(job, metadata, gen.stone_summary(), blockig)
     metadata["forest_decor"] = gen.forest_decor_summary()
     metadata["forest_furniture"] = gen.forest_furniture_summary()
+    metadata["building_ruins"] = gen.building_ruins_summary()
     mg.note_bridges(job, metadata, gen.bridge_summary())
     metadata["road_spline_check"] = gen.spline_check_summary()
     metadata["railways"]["disused_ruins"] = 0
@@ -117,6 +135,9 @@ def test_the_map_has_something_in_the_blocks(built):
     for name in ("railways", "powerlines", "landmarks", "stones", "place_names", "military", "barriers"):
         assert manifest[name]["detected"] is True, name
     assert manifest["railways"]["track"]["pieces"] > 0
+    ruins = manifest["building_ruins"]
+    assert ruins["detected"] is True and ruins["enabled"] is True
+    assert (ruins["ruins"], ruins["stand_ins"], ruins["kept"]) == (2, 1, 1) and len(ruins["by_prefab"]) == 2
     assert manifest["rivers"]["barriers"]
     assert manifest["stones"]["rock_groups"]["enabled"] is True and manifest["stones"]["ditch_banks"]
 

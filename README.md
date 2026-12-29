@@ -81,6 +81,12 @@ Full walkthrough, upgrades and image tags: **[docs/setup.md](docs/setup.md)**.
   **does not open without it**; the setup guide says so first. Each has its own switch: untick
   *Swedish Objects* (or send `"scandi_objects": "none"`) or *Regional buildings*
   (`"object_pack": "none"`). `"object_pack": "none"` on its own still means base-game buildings only.
+- **Ruins only** (off by default) — for a war-zone map. Every building is written as its
+  ruin: the prefab the game itself leaves when that building collapses, on the same spot and
+  turned the same way, so nothing has to be torn down by hand. Works with the base game's
+  buildings and with Swedish Objects, which has ruins of its own; a model without a ruin (the
+  SFP villa, a carport) gets the ruin of the nearest model of its kind, and concrete bunkers
+  stay. Tick *Ruins only* or send `"features": {"ruins_only": true}`.
 - **Satellite imagery** — Sentinel-2 worldwide, Lantmäteriet orthophotos at 0.16 m/px in Sweden.
 - **National power lines** — where OpenStreetMap maps no line, Norway's come from NVE (NLOD 2.0,
   fetched live) and Sweden's from Lantmäteriet Topografi 50, version 2026.05 (CC0), bundled in

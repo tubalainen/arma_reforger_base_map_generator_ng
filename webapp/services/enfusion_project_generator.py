@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import re
+import zlib
 from pathlib import Path
 from typing import Optional
 
@@ -28,6 +29,7 @@ from config.buildings import (
     BUILDING_PREFAB_ADDON, BUILDING_PREFAB_FOOTPRINT_M, building_layer_y,
     building_prefab_reference, local_to_world,
 )
+from config.building_ruins import building_ruin, ruin_layer_y, ruin_placement
 from config.enfusion import (
     APP_VERSION,
     ARMA_REFORGER_GUID,
@@ -182,6 +184,19 @@ _CLEAR_RING_CUT_VERTICES = 100_000
 # ---------------------------------------------------------------------------
 # Utilities
 # ---------------------------------------------------------------------------
+
+def _merge_ruin_tally(first: dict, second: dict) -> dict:
+    """Two passes of the buildings layer counted as one (#883)."""
+    merged = {key: first.get(key, 0) + second.get(key, 0)
+              for key in ("ruins", "stand_ins", "kept")
+              if key in first or key in second}
+    by_prefab = dict(first.get("by_prefab") or {})
+    for name, n in (second.get("by_prefab") or {}).items():
+        by_prefab[name] = by_prefab.get(name, 0) + n
+    if by_prefab:
+        merged["by_prefab"] = by_prefab
+    return merged
+
 
 def sanitize_project_name(name: str) -> str:
     """
@@ -348,6 +363,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         rock_groups: bool = True,
         forest_decor: bool = True,
         forest_furniture: bool = True,
+        ruins_only: bool = False,
         river_stretches: Optional[list] = None,
         river_plan_stats: Optional[dict] = None,
         river_area_level=None,
@@ -484,6 +500,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         # #369: invent low-voltage feeders to villages no line serves
         # (off by default, owner decision D5 = A).
         self.power_feeders = bool(power_feeders)
+        # #883: "Ruins only": every building is written as its ruin (off by
+        # default). The tally of the last buildings.layer written.
+        self.ruins_only = bool(ruins_only)
+        self._building_ruin_tally: dict = {}
         # Forest decoration, phase 1: dead wood and understory in the forests.
         self.forest_decor = bool(forest_decor)
         self._reset_forest_decor()
@@ -4638,6 +4658,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             return ""
         data = self.building_data or {}
         usage = dict(self.object_pack_usage)
+        ruin_tally = self._building_ruin_tally
         self.building_data = {**data, "buildings": back}
         try:
             text = self._generate_buildings_layer()
@@ -4648,6 +4669,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             for key, n in self.object_pack_usage.items():
                 usage[key] = usage.get(key, 0) + n
             self.object_pack_usage = usage
+            self._building_ruin_tally = _merge_ruin_tally(ruin_tally, self._building_ruin_tally)
             self.building_data = {**data, "buildings": list(data.get("buildings") or []) + back}
         lines = text.splitlines()
         while lines and lines[0].startswith("//"):
@@ -6865,10 +6887,20 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             "// because nested-child syntax inside SplineShapeEntity has\n"
             "// hung Workbench at 4% on world load — see issue #85).\n"
             "// Buildings overlapping asphalt roads are dropped (L12).\n"
+            + (
+                "// RUINS ONLY (#883): each building is written as its ruin, the\n"
+                "// prefab the game leaves when that building collapses\n"
+                "// (config/building_ruins.py), at the building's own origin and\n"
+                "// yaw. A ruin is a StaticModelEntity without RELATIVE_Y: its\n"
+                "// `coords` Y is an altitude, the ground under its origin plus\n"
+                "// what its building would stand above the ground.\n"
+                if self.ruins_only else ""
+            ) +
             "// Source data: Reference/osm_buildings.geojson and features.json.\n"
         )
 
         self.object_pack_usage = {}
+        self._building_ruin_tally = {}
         if not self.transformer:
             return header + "// (Coordinate transformer unavailable — buildings cannot be placed.)\n"
         if not self.building_data:
@@ -6942,22 +6974,50 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             prefab_ref = building_prefab_reference(prefab_path)
             if prefab_ref:
                 entity_class, prefab_guid = prefab_ref
-                # `angles 0 <yaw> 0` form verified against shipped community
-                # building layers (DarcMods town01.layer, Overthrow, Coalition).
-                # Skip the line for cardinal-aligned buildings to match the
-                # convention in those files — keeps the output diff-friendly.
-                # The yaw is `written_yaw_deg`: 0 within 0.05 degrees.
-                extra_lines = (
-                    [f' angles 0 {placed.yaw_deg:.2f} 0']
-                    if placed.yaw_deg
-                    else None
-                )
                 # #302: a prefab's origin is not the centre of its box (the
                 # long cowshed's is 10 m from it). Shift the origin so the
                 # box centre lands on the footprint centroid, rotating the
                 # offset by the same yaw the entity gets (terrain x = east,
                 # z = north).
                 coord_x, coord_z = placed.origin
+                written_path, written_yaw = prefab_path, placed.yaw_deg
+                pack_key = BUILDING_PREFAB_ADDON.get(prefab_path)
+                # #306: `coords` Y is a height above the terrain for a
+                # RELATIVE_Y prefab (most of them) and an altitude for the
+                # rest. Writing the altitude for all of them put every
+                # RELATIVE_Y building one terrain height up in the air. An
+                # absolute prefab keeps the centroid's elevation: that is
+                # the ground under the building's centre once it is there.
+                layer_y = building_layer_y(prefab_path, origin["y"])
+                # #883: "Ruins only". The building has been chosen, turned
+                # and given its ground as ever; only what is written
+                # changes, to the ruin the game leaves of it.
+                # A model without a ruin of its own draws from two, by
+                # where the house stands: the same on every run and pass.
+                ruin = building_ruin(prefab_path, zlib.crc32(
+                    f"{placed.centre_x:.1f}|{placed.centre_z:.1f}".encode()
+                )) if self.ruins_only else None
+                if self.ruins_only:
+                    self._tally_ruin(prefab_path, ruin)
+                if ruin is not None:
+                    entity_class, prefab_guid = ruin.entity_class, ruin.guid
+                    written_path, pack_key = ruin.path, ruin.addon
+                    written_yaw, (coord_x, coord_z) = ruin_placement(
+                        ruin, prefab_path, placed.yaw_deg, placed.origin,
+                        (placed.centre_x, placed.centre_z))
+                    layer_y = ruin_layer_y(
+                        ruin, self._ground_altitude(coord_x, coord_z, origin["y"]))
+                    comment += " | ruin of another model" if ruin.stand_in else " | ruin"
+                # `angles 0 <yaw> 0` form verified against shipped community
+                # building layers (DarcMods town01.layer, Overthrow, Coalition).
+                # Skip the line for cardinal-aligned buildings to match the
+                # convention in those files — keeps the output diff-friendly.
+                # The yaw is `written_yaw_deg`: 0 within 0.05 degrees.
+                extra_lines = (
+                    [f' angles 0 {written_yaw:.2f} 0']
+                    if written_yaw
+                    else None
+                )
                 # #308: no tree inside the house. The measured box, turned
                 # as the building is, plus a strip of clear ground.
                 box_w, box_d = BUILDING_PREFAB_FOOTPRINT_M.get(prefab_path, (12.0, 12.0))
@@ -6987,23 +7047,17 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                 # #389: the prefab's own box, which can reach past the OSM
                 # footprint: no fence or wall runs into the house.
                 self._building_boxes.append(box_ring)
-                pack_key = BUILDING_PREFAB_ADDON.get(prefab_path)
+                # The dependency follows what is written: a pack's house
+                # whose ruin is the base game's asks for no addon.
                 if pack_key:
                     self.object_pack_usage[pack_key] = (
                         self.object_pack_usage.get(pack_key, 0) + 1
                     )
-                # #306: `coords` Y is a height above the terrain for a
-                # RELATIVE_Y prefab (most of them) and an altitude for the
-                # rest. Writing the altitude for all of them put every
-                # RELATIVE_Y building one terrain height up in the air. An
-                # absolute prefab keeps the centroid's elevation: that is
-                # the ground under the building's centre once it is there.
-                layer_y = building_layer_y(prefab_path, origin["y"])
                 entities.append(
                     self._render_prefab_instance(
                         cls=entity_class,
                         guid=prefab_guid,
-                        path=prefab_path,
+                        path=written_path,
                         coords=(coord_x, layer_y, coord_z),
                         inline_comment=comment,
                         extra_lines=extra_lines,
@@ -7049,6 +7103,50 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         if not entities:
             return header + "// No buildings remained after L12 filtering.\n"
         return header + "\n".join(entities) + "\n"
+
+    def _ground_altitude(self, x: float, z: float, fallback: float) -> float:
+        """The ground at local ``(x, z)`` as Enfusion builds it from the
+        heightmap, or ``fallback`` where that is not known. For an entity
+        whose layer Y is an altitude and whose origin is not the point the
+        fallback was read at (#883: a ruin's origin is its building's, up to
+        10 m from the footprint's centre)."""
+        heights, _reason = self._built_ground()
+        if heights is None:
+            return fallback
+        try:
+            value = float(np.asarray(heights.at(x, z)).reshape(-1)[0])
+        except Exception:  # noqa: BLE001 - then the centre's height, as before
+            return fallback
+        return value if math.isfinite(value) else fallback
+
+    def _tally_ruin(self, prefab_path: str, ruin) -> None:
+        """Count one building of a "Ruins only" map (#883): written as its
+        own ruin, as another model's (a stand-in), or left standing."""
+        tally = self._building_ruin_tally
+        if ruin is None:
+            tally["kept"] = tally.get("kept", 0) + 1
+            return
+        tally["ruins"] = tally.get("ruins", 0) + 1
+        if ruin.stand_in:
+            tally["stand_ins"] = tally.get("stand_ins", 0) + 1
+        by_prefab = tally.setdefault("by_prefab", {})
+        name = ruin.path.rsplit("/", 1)[-1][:-len(".et")]
+        by_prefab[name] = by_prefab.get(name, 0) + 1
+
+    def building_ruins_summary(self) -> dict:
+        """The ``building_ruins`` block of the metadata and the manifest
+        (#883): whether "Ruins only" was on, and what the last
+        buildings.layer written holds because of it."""
+        tally = self._building_ruin_tally
+        if not self.ruins_only:
+            return {"enabled": False}
+        return {
+            "enabled": True,
+            "ruins": int(tally.get("ruins", 0)),
+            "stand_ins": int(tally.get("stand_ins", 0)),
+            "kept": int(tally.get("kept", 0)),
+            "by_prefab": dict(sorted((tally.get("by_prefab") or {}).items())),
+        }
 
     def _build_road_exclusion_zone(self):
         """

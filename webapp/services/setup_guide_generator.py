@@ -2992,7 +2992,7 @@ party walls with as many of those houses as fit in its length; a row bent at
 an angle becomes two rows (issue #574). Buildings drawn in OpenStreetMap as multipolygon
 relations (a block round a courtyard, a building of several wings) are placed
 too, one prefab per outline (issue #388).
-{self._object_pack_note()}{self._building_pads_note()}
+{self._object_pack_note()}{self._building_ruins_note()}{self._building_pads_note()}
 Every path **and its resource GUID** was read off a Workbench-saved
 `.layer` file in public Reforger mod source on GitHub — see the docstring at
 [`webapp/config/buildings.py`](../webapp/config/buildings.py) for the sourcing
@@ -3188,6 +3188,39 @@ prefab by hand where you want one at the water.
             "unless OSM puts a stop or traffic signals there. The pack has no "
             "place-name sign, so town names are not signed."
         )
+
+    def _building_ruins_note(self) -> str:
+        """What "Ruins only" did to the buildings layer (#883), or ""."""
+        block = self.metadata.get("building_ruins") or {}
+        if not block.get("enabled"):
+            return ""
+        ruins = int(block.get("ruins") or 0)
+        stand_ins = int(block.get("stand_ins") or 0)
+        kept = int(block.get("kept") or 0)
+        text = f"""
+**Ruins only: {ruins} building(s) are written as ruins.** The option was on
+for this map, so the table above says what each building *was*: the layer
+holds its ruin instead, the prefab the game itself leaves when that building
+collapses (`.../Dst/<building>_Ruin.et`), on the same spot and turned the
+same way. A ruin is a `StaticModelEntity`: it cannot be destroyed again, has
+no doors or rooms, and its `coords` Y is an altitude, not a height above the
+terrain: a ruin you move in the World Editor does not follow the ground by
+itself. The ground was levelled, the yards painted and the fences laid as
+for the standing buildings. Towers, chimneys, silos and tanks placed as
+landmarks still stand."""
+        if stand_ins:
+            text += (
+                f" {stand_ins} of the ruins are another model's: the "
+                "building's own model has no ruin in the game (or names one "
+                "of a different size), so it got the ruin of the nearest "
+                "model of its kind, centred on its footprint."
+            )
+        if kept:
+            text += (
+                f" {kept} building(s) are left standing: a concrete bunker "
+                "has no ruin in the game."
+            )
+        return text + "\n"
 
     def _building_pads_note(self) -> str:
         """How much ground was moved to seat buildings (#309)."""
