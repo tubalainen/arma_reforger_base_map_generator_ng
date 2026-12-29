@@ -672,6 +672,8 @@ async function startGeneration() {
             power_lines: document.getElementById('opt-power-lines').checked,
             // #369: invented LV feeders to villages; off by default (D5).
             power_feeders: document.getElementById('opt-power-feeders').checked,
+            // #883: every building as its ruin; off by default.
+            ruins_only: document.getElementById('opt-ruins-only').checked,
             // Forest decoration, phase 1: dead wood and understory.
             forest_decor: document.getElementById('opt-forest-decor').checked,
         },

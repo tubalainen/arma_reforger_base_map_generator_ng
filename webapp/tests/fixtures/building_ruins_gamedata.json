@@ -1,0 +1,532 @@
+{
+ "note": "Read from the prefab texts, not measured in Workbench: each building's own chain of .et files (the game's addons/data/*.pak, the packs' data.pak) up to the SCR_TimedPrefab.m_sRuinsPrefab its SCR_DestructibleBuildingComponent names. GUIDs as referenced there, equal to the resourceDatabase.rdb of the game or the pack. Every ruin is a StaticModelEntity whose chain ends in Prefabs/Structures/Core/BuildingRuin_base.et and sets no entity Flags (so no RELATIVE_Y).",
+ "game_version": "1.9.0.42",
+ "pack_versions": {
+  "scandi_objects": "1.0.10",
+  "sfp_objects": "0.0.17"
+ },
+ "ruins": {
+  "Prefabs/Structures/Agriculture/Barn/Barn_E_03/Barn_E_03_closed.et": {
+   "ruin": "Prefabs/Structures/Agriculture/Barn/Barn_E_03/Dst/Barn_E_03_Ruin.et",
+   "guid": "B3042E0FAB266A4B",
+   "addon": null
+  },
+  "Prefabs/Structures/Agriculture/CowShed/CowShed_E_01/CowShed_E_01_long.et": {
+   "ruin": "Prefabs/Structures/Agriculture/CowShed/CowShed_E_01/Dst/CowShed_E_01_ruin_long.et",
+   "guid": "658A1D4743B7D555",
+   "addon": null
+  },
+  "Prefabs/Structures/Agriculture/CowShed/CowShed_E_01/CowShed_E_01_short.et": {
+   "ruin": "Prefabs/Structures/Agriculture/CowShed/CowShed_E_01/Dst/CowShed_E_01_ruin_short.et",
+   "guid": "0EECC1F3DBA9CBD2",
+   "addon": null
+  },
+  "Prefabs/Structures/Agriculture/Hayloft/Hayloft_E_01/Hayloft_E_01_wood_red.et": {
+   "ruin": "Prefabs/Structures/Agriculture/Hayloft/Hayloft_E_01/Dst/Hayloft_E_01_wood_Ruin.et",
+   "guid": "2C6D4BD051219A71",
+   "addon": null
+  },
+  "Prefabs/Structures/Agriculture/Nordic/Ladugard/SO_Ladugard_01.et": {
+   "ruin": "Prefabs/Structures/Agriculture/Nordic/Ladugard/Dst/SO_Ladugard_01_Ruin.et",
+   "guid": "6D468FF5E83037A0",
+   "addon": "scandi_objects"
+  },
+  "Prefabs/Structures/Airport/ControlTower_01/ControlTower_01.et": {
+   "ruin": "Prefabs/Structures/Airport/ControlTower_01/Dst/ControlTower_01_Ruin.et",
+   "guid": "4D2600AFD91B0F39",
+   "addon": null
+  },
+  "Prefabs/Structures/Airport/Hangar_01/Hangar_01.et": {
+   "ruin": "Prefabs/Structures/Airport/Hangar_01/Dst/Hangar_01_Ruin.et",
+   "guid": "F4E24B84685A2F15",
+   "addon": null
+  },
+  "Prefabs/Structures/Commercial/Booth/NewspaperBooth_E_01/NewspaperBooth_E_01_grey.et": {
+   "ruin": "Prefabs/Structures/Commercial/Booth/NewspaperBooth_E_01/BoothNews_E_01_ruin_grey.et",
+   "guid": "BB84552B70777F87",
+   "addon": null
+  },
+  "Prefabs/Structures/Commercial/Booth/NewspaperBooth_E_01/NewspaperBooth_E_01_redwhite.et": {
+   "ruin": "Prefabs/Structures/Commercial/Booth/NewspaperBooth_E_01/BoothNews_E_01_ruin_redwhite.et",
+   "guid": "CCDC86B4709DD13F",
+   "addon": null
+  },
+  "Prefabs/Structures/Commercial/Booth/NewspaperBooth_E_01/NewspaperBooth_E_01_redyellow.et": {
+   "ruin": "Prefabs/Structures/Commercial/Booth/NewspaperBooth_E_01/BoothNews_E_01_ruin.et",
+   "guid": "9790E8BDE3B6C430",
+   "addon": null
+  },
+  "Prefabs/Structures/Commercial/Nordic/SO_Bensinstation_Butik.et": {
+   "ruin": "Prefabs/Structures/Commercial/Nordic/Dst/SO_Bensinstation_Butik_Ruin.et",
+   "guid": "B21A8994E83D287C",
+   "addon": "scandi_objects"
+  },
+  "Prefabs/Structures/Commercial/Nordic/SO_Korvkiosk_01.et": {
+   "ruin": "Prefabs/Structures/Commercial/Nordic/Dst/SO_Korvkiosk_01_Ruin.et",
+   "guid": "06500D95ABBDDDCE",
+   "addon": "scandi_objects"
+  },
+  "Prefabs/Structures/Commercial/Nordic/SO_Lanthandel_01.et": {
+   "ruin": "Prefabs/Structures/Commercial/Nordic/Dst/SO_Lanthandel_01_Ruin.et",
+   "guid": "7F66B072F757FCF1",
+   "addon": "scandi_objects"
+  },
+  "Prefabs/Structures/Commercial/Pubs/PubVillage_E_1L01/PubVillage_E_1L01.et": {
+   "ruin": "Prefabs/Structures/Commercial/Pubs/PubVillage_E_1L01/PubVillage_E_1L01_Ruin.et",
+   "guid": "E5D8C019DF9A31A2",
+   "addon": null
+  },
+  "Prefabs/Structures/Commercial/Pubs/PubVillage_E_2L01/PubVillage_E_2L01_V1.et": {
+   "ruin": "Prefabs/Structures/Commercial/Pubs/PubVillage_E_2L01/Dst/PubVillage_E_2L01_Ruin.et",
+   "guid": "C9D82387C8E5510E",
+   "addon": null
+  },
+  "Prefabs/Structures/Commercial/Pubs/PubVillage_E_2L01/PubVillage_E_2L01_V2.et": {
+   "ruin": "Prefabs/Structures/Commercial/Pubs/PubVillage_E_2L01/Dst/PubVillage_E_2L01_Ruin.et",
+   "guid": "C9D82387C8E5510E",
+   "addon": null
+  },
+  "Prefabs/Structures/Commercial/Pubs/PubVillage_E_2L01/PubVillage_E_2L01_V3_UCeperu.et": {
+   "ruin": "Prefabs/Structures/Commercial/Pubs/PubVillage_E_2L01/Dst/PubVillage_E_2L01_Ruin.et",
+   "guid": "C9D82387C8E5510E",
+   "addon": null
+  },
+  "Prefabs/Structures/Commercial/Pubs/PubVillage_E_2L01/PubVillage_E_2L01_V4_UGrocha.et": {
+   "ruin": "Prefabs/Structures/Commercial/Pubs/PubVillage_E_2L01/Dst/PubVillage_E_2L01_Ruin.et",
+   "guid": "C9D82387C8E5510E",
+   "addon": null
+  },
+  "Prefabs/Structures/Commercial/Pubs/PubVillage_E_2L01/PubVillage_E_2L01_V5_Mortonka.et": {
+   "ruin": "Prefabs/Structures/Commercial/Pubs/PubVillage_E_2L01/Dst/PubVillage_E_2L01_Ruin.et",
+   "guid": "C9D82387C8E5510E",
+   "addon": null
+  },
+  "Prefabs/Structures/Commercial/Pubs/PubVillage_E_2L01/PubVillage_E_2L01_V6_Upirata.et": {
+   "ruin": "Prefabs/Structures/Commercial/Pubs/PubVillage_E_2L01/Dst/PubVillage_E_2L01_Ruin.et",
+   "guid": "C9D82387C8E5510E",
+   "addon": null
+  },
+  "Prefabs/Structures/Commercial/Pubs/PubVillage_E_2L01/PubVillage_E_2L01_V8_ProgresBar.et": {
+   "ruin": "Prefabs/Structures/Commercial/Pubs/PubVillage_E_2L01/Dst/PubVillage_E_2L01_Ruin.et",
+   "guid": "C9D82387C8E5510E",
+   "addon": null
+  },
+  "Prefabs/Structures/Commercial/Shops/ShopHouse_E_2l01/ShopHouse_E_2I01t_clothesstore.et": {
+   "ruin": "Prefabs/Structures/Commercial/Shops/ShopHouse_E_2l01/Dst/Ruins/ShopHouse_E_2I01t_Ruin.et",
+   "guid": "267989BFDBA860CA",
+   "addon": null
+  },
+  "Prefabs/Structures/Commercial/Shops/ShopHouse_E_2l01/ShopHouse_E_2I01t_drugstore.et": {
+   "ruin": "Prefabs/Structures/Commercial/Shops/ShopHouse_E_2l01/Dst/Ruins/ShopHouse_E_2I01t_Ruin.et",
+   "guid": "267989BFDBA860CA",
+   "addon": null
+  },
+  "Prefabs/Structures/Commercial/Shops/ShopHouse_E_2l01/ShopHouse_E_2I01t_foodstore.et": {
+   "ruin": "Prefabs/Structures/Commercial/Shops/ShopHouse_E_2l01/Dst/Ruins/ShopHouse_E_2I01t_Ruin.et",
+   "guid": "267989BFDBA860CA",
+   "addon": null
+  },
+  "Prefabs/Structures/Commercial/Shops/ShopHouse_E_2l01/ShopHouse_E_2I01t_householdwares.et": {
+   "ruin": "Prefabs/Structures/Commercial/Shops/ShopHouse_E_2l01/Dst/Ruins/ShopHouse_E_2I01t_Ruin.et",
+   "guid": "267989BFDBA860CA",
+   "addon": null
+  },
+  "Prefabs/Structures/Commercial/Shops/ShopHouse_E_2l01/ShopHouse_E_2I01t_shoestore.et": {
+   "ruin": "Prefabs/Structures/Commercial/Shops/ShopHouse_E_2l01/Dst/Ruins/ShopHouse_E_2I01t_Ruin.et",
+   "guid": "267989BFDBA860CA",
+   "addon": null
+  },
+  "Prefabs/Structures/Commercial/Shops/ShopModern_E_01/ShopModern_E_01.et": {
+   "ruin": "Prefabs/Structures/Commercial/Shops/ShopModern_E_01/Dst/ShopModern_E_01_Ruin.et",
+   "guid": "3F74605EA9D458C2",
+   "addon": null
+  },
+  "Prefabs/Structures/Cultural/Chapels/Chapel_01/Chapel_01_pink.et": {
+   "ruin": "Prefabs/Structures/Cultural/Chapels/Chapel_01/Dst/Chapel_01_Ruin.et",
+   "guid": "2AD59DA15EFBA7D3",
+   "addon": null
+  },
+  "Prefabs/Structures/Cultural/Chapels/Chapel_01/Chapel_01_white.et": {
+   "ruin": "Prefabs/Structures/Cultural/Chapels/Chapel_01/Dst/Chapel_01_Ruin.et",
+   "guid": "2AD59DA15EFBA7D3",
+   "addon": null
+  },
+  "Prefabs/Structures/Cultural/Chapels/Chapel_01/Chapel_01_yellow.et": {
+   "ruin": "Prefabs/Structures/Cultural/Chapels/Chapel_01/Dst/Chapel_01_Ruin.et",
+   "guid": "2AD59DA15EFBA7D3",
+   "addon": null
+  },
+  "Prefabs/Structures/Cultural/Churches/ChurchSmall_E_01/ChurchSmall_E_01.et": {
+   "ruin": "Prefabs/Structures/Cultural/Churches/ChurchSmall_E_01/Dst/ChurchSmall_E_01_Ruin.et",
+   "guid": "15C3FA7DE0985361",
+   "addon": null
+  },
+  "Prefabs/Structures/Cultural/Churches/Church_01/Church_01_blue.et": {
+   "ruin": "Prefabs/Structures/Cultural/Churches/Church_01/Dst/Church_01_ruin.et",
+   "guid": "526CAAF8900F4692",
+   "addon": null
+  },
+  "Prefabs/Structures/Cultural/Churches/Church_01/Church_01_red.et": {
+   "ruin": "Prefabs/Structures/Cultural/Churches/Church_01/Dst/Church_01_ruin.et",
+   "guid": "526CAAF8900F4692",
+   "addon": null
+  },
+  "Prefabs/Structures/Cultural/Churches/Church_01/Church_01_white.et": {
+   "ruin": "Prefabs/Structures/Cultural/Churches/Church_01/Dst/Church_01_ruin.et",
+   "guid": "526CAAF8900F4692",
+   "addon": null
+  },
+  "Prefabs/Structures/Cultural/Churches/Church_01/Church_01_yellow.et": {
+   "ruin": "Prefabs/Structures/Cultural/Churches/Church_01/Dst/Church_01_ruin.et",
+   "guid": "526CAAF8900F4692",
+   "addon": null
+  },
+  "Prefabs/Structures/Cultural/Nordic/SO_Kyrka_Landsort.et": {
+   "ruin": "Prefabs/Structures/Cultural/Nordic/Dst/SO_Kyrka_Landsort_Ruin.et",
+   "guid": "DDB884CFCE667286",
+   "addon": "scandi_objects"
+  },
+  "Prefabs/Structures/Houses/BIS_Retex/SFP_Retex_House_Wooden_E_1I01.et": {
+   "ruin": "Prefabs/Structures/Houses/Wooden/House_Wooden_E_1I01/Dst/House_Wooden_E_1I01_Ruin.et",
+   "guid": "5CB8A53DA9559013",
+   "addon": null
+  },
+  "Prefabs/Structures/Houses/Farm/FarmHouse_E_1L01/FarmHouse_E_1L01.et": {
+   "ruin": "Prefabs/Structures/Houses/Farm/FarmHouse_E_1L01/Dst/FarmHouse_E_1L01_Ruin.et",
+   "guid": "AE32E09A3E9BD8E5",
+   "addon": null
+  },
+  "Prefabs/Structures/Houses/Farm/FarmHouse_E_1L01/FarmHouse_E_1L01_Green.et": {
+   "ruin": "Prefabs/Structures/Houses/Farm/FarmHouse_E_1L01/Dst/FarmHouse_E_1L01_Ruin.et",
+   "guid": "AE32E09A3E9BD8E5",
+   "addon": null
+  },
+  "Prefabs/Structures/Houses/Farm/FarmHouse_E_1L01/FarmHouse_E_1L01_Wood.et": {
+   "ruin": "Prefabs/Structures/Houses/Farm/FarmHouse_E_1L01/Dst/FarmHouse_E_1L01_Ruin.et",
+   "guid": "AE32E09A3E9BD8E5",
+   "addon": null
+  },
+  "Prefabs/Structures/Houses/Nordic/Dass/SO_Dass_01.et": {
+   "ruin": "Prefabs/Structures/Houses/Nordic/Dass/Dst/SO_Dass_01_Ruin.et",
+   "guid": "C569E01F61D84A9B",
+   "addon": "scandi_objects"
+  },
+  "Prefabs/Structures/Houses/Nordic/Radhus/SO_Radhus_4.et": {
+   "ruin": "Prefabs/Structures/Houses/Nordic/Radhus/Dst/SO_Radhus_4_Ruin.et",
+   "guid": "348C2D1DD295806B",
+   "addon": "scandi_objects"
+  },
+  "Prefabs/Structures/Houses/Nordic/SO_FarmHouse_E_1L01_Falu.et": {
+   "ruin": "Prefabs/Structures/Houses/Farm/FarmHouse_E_1L01/Dst/FarmHouse_E_1L01_Ruin.et",
+   "guid": "AE32E09A3E9BD8E5",
+   "addon": null
+  },
+  "Prefabs/Structures/Houses/Nordic/SO_House_Wooden_E_1I01_Falu.et": {
+   "ruin": "Prefabs/Structures/Houses/Nordic/Dst/SO_House_Wooden_E_1I01_Ruin_Falu.et",
+   "guid": "6FD0CF51BA0E2CCE",
+   "addon": "scandi_objects"
+  },
+  "Prefabs/Structures/Houses/Nordic/SO_Lamellhus_3van.et": {
+   "ruin": "Prefabs/Structures/Houses/Nordic/Dst/SO_Lamellhus_3van_Ruin.et",
+   "guid": "3C4B55EA636F8450",
+   "addon": "scandi_objects"
+  },
+  "Prefabs/Structures/Houses/Nordic/SO_Skola_Tegel.et": {
+   "ruin": "Prefabs/Structures/Houses/Nordic/Dst/SO_Skola_Tegel_Ruin.et",
+   "guid": "0F38631E34BD2574",
+   "addon": "scandi_objects"
+  },
+  "Prefabs/Structures/Houses/Nordic/Smahus/SO_Forrad_Liten_Falu.et": {
+   "ruin": "Prefabs/Structures/Houses/Nordic/Smahus/Dst/SO_Forrad_Liten_Falu_Ruin.et",
+   "guid": "BDC3FE5D44794216",
+   "addon": "scandi_objects"
+  },
+  "Prefabs/Structures/Houses/Nordic/Smahus/SO_Garage_Gul.et": {
+   "ruin": "Prefabs/Structures/Houses/Nordic/Smahus/Dst/SO_Garage_Gul_Ruin.et",
+   "guid": "EFC38B51973D1F2F",
+   "addon": "scandi_objects"
+  },
+  "Prefabs/Structures/Houses/Nordic/Smahus/SO_Garage_Vit.et": {
+   "ruin": "Prefabs/Structures/Houses/Nordic/Smahus/Dst/SO_Garage_Vit_Ruin.et",
+   "guid": "F9A47769ECFABFEA",
+   "addon": "scandi_objects"
+  },
+  "Prefabs/Structures/Houses/Nordic/Smahus/SO_Vedbod_Falu.et": {
+   "ruin": "Prefabs/Structures/Houses/Shed/Shed_03/Dst/Shed_03_Ruin.et",
+   "guid": "C1D03F7CBD90D33E",
+   "addon": null
+  },
+  "Prefabs/Structures/Houses/Nordic/Villa60/SO_Villa60_PanelBrun.et": {
+   "ruin": "Prefabs/Structures/Houses/Nordic/Villa60/Dst/SO_Villa60_PanelBrun_Ruin.et",
+   "guid": "F8EC8D6961C1C841",
+   "addon": "scandi_objects"
+  },
+  "Prefabs/Structures/Houses/Nordic/Villa60/SO_Villa60_PanelGul.et": {
+   "ruin": "Prefabs/Structures/Houses/Nordic/Villa60/Dst/SO_Villa60_PanelGul_Ruin.et",
+   "guid": "7518F474163E4D2A",
+   "addon": "scandi_objects"
+  },
+  "Prefabs/Structures/Houses/Nordic/Villa60/SO_Villa60_TegelRod.et": {
+   "ruin": "Prefabs/Structures/Houses/Nordic/Villa60/Dst/SO_Villa60_TegelRod_Ruin.et",
+   "guid": "F80703BE9480782C",
+   "addon": "scandi_objects"
+  },
+  "Prefabs/Structures/Houses/Shed/Shed_01/Shed_01.et": {
+   "ruin": "Prefabs/Structures/Houses/Shed/Shed_01/Dst/Shed_01_Ruin.et",
+   "guid": "BE34698CFA200F28",
+   "addon": null
+  },
+  "Prefabs/Structures/Houses/Town/House_Town_E_2I01/House_Town_E_2I01.et": {
+   "ruin": "Prefabs/Structures/Houses/Town/House_Town_E_2I01/Dst/House_Town_E_2I01_Ruin.et",
+   "guid": "5BB8BEE485D9CFF5",
+   "addon": null
+  },
+  "Prefabs/Structures/Houses/Town/House_Town_E_2I01/House_Town_E_2I01_orange.et": {
+   "ruin": "Prefabs/Structures/Houses/Town/House_Town_E_2I01/Dst/House_Town_E_2I01_Ruin.et",
+   "guid": "5BB8BEE485D9CFF5",
+   "addon": null
+  },
+  "Prefabs/Structures/Houses/Villa/Villa_E_2I01/Villa_E_2I01.et": {
+   "ruin": "Prefabs/Structures/Houses/Villa/Villa_E_2I01/Dst/Villa_E_2I01_Ruin.et",
+   "guid": "5AB1675A279FB6F4",
+   "addon": null
+  },
+  "Prefabs/Structures/Houses/Villa/Villa_E_2I01/Villa_E_2I01_Police.et": {
+   "ruin": "Prefabs/Structures/Houses/Villa/Villa_E_2I01/Dst/Villa_E_2I01_Ruin.et",
+   "guid": "5AB1675A279FB6F4",
+   "addon": null
+  },
+  "Prefabs/Structures/Houses/Village/HouseAddon_Garage_E_01/HouseAddon_Garage_E_01.et": {
+   "ruin": "Prefabs/Structures/Houses/Village/HouseAddon_Garage_E_01/Dst/HouseAddon_Garage_E_01_Ruin.et",
+   "guid": "D184E9B1FB43DDFB",
+   "addon": null
+  },
+  "Prefabs/Structures/Houses/Village/House_Village_E_1I01/House_Village_E_1I01.et": {
+   "ruin": "Prefabs/Structures/Houses/Village/House_Village_E_1I01/Dst/House_Village_E_1I01_ruin.et",
+   "guid": "4F6DFCD4A15BEAFD",
+   "addon": null
+  },
+  "Prefabs/Structures/Houses/Wooden/House04/House_House04_Front.et": {
+   "ruin": "Prefabs/Structures/Houses/Village/House_Village_E_1I03/Dst/House_Village_E_1I03_Ruin.et",
+   "guid": "D9EAAFD792F340DD",
+   "addon": null
+  },
+  "Prefabs/Structures/Houses/Wooden/House04/House_House04_Yellow_Front.et": {
+   "ruin": "Prefabs/Structures/Houses/Village/House_Village_E_1I03/Dst/House_Village_E_1I03_Ruin.et",
+   "guid": "D9EAAFD792F340DD",
+   "addon": null
+  },
+  "Prefabs/Structures/Industrial/Houses/FactoryHall_E_01/FactoryHall_E_01.et": {
+   "ruin": "Prefabs/Structures/Industrial/Houses/FactoryHall_E_01/Dst/FactoryHall_E_01_Ruin.et",
+   "guid": "735A5F89B907F214",
+   "addon": null
+  },
+  "Prefabs/Structures/Industrial/Houses/Office_E_01/Office_E_01.et": {
+   "ruin": "Prefabs/Structures/Industrial/Houses/Office_E_01/Dst/Office_E_01_Ruin.et",
+   "guid": "39E1D4814E11730C",
+   "addon": null
+  },
+  "Prefabs/Structures/Industrial/Houses/Warehouse_01/Warehouse_01.et": {
+   "ruin": "Prefabs/Structures/Industrial/Houses/Warehouse_01/Dst/Warehouse_01_Ruin.et",
+   "guid": "7F96B9CA8347BD28",
+   "addon": null
+  },
+  "Prefabs/Structures/Industrial/Nordic/Fabrik/SO_Fabrik.et": {
+   "ruin": "Prefabs/Structures/Industrial/Nordic/Fabrik/Dst/SO_Fabrik_Ruin.et",
+   "guid": "75748C5E956FC600",
+   "addon": "scandi_objects"
+  },
+  "Prefabs/Structures/Industrial/Nordic/Maskinhall/SO_Maskinhall_Falu.et": {
+   "ruin": "Prefabs/Structures/Industrial/Nordic/Maskinhall/Dst/SO_Maskinhall_Falu_Ruin.et",
+   "guid": "7378B74C627D61CB",
+   "addon": "scandi_objects"
+  },
+  "Prefabs/Structures/Industrial/Nordic/Maskinhall/SO_Maskinhall_Ljusgra.et": {
+   "ruin": "Prefabs/Structures/Industrial/Nordic/Maskinhall/Dst/SO_Maskinhall_Ljusgra_Ruin.et",
+   "guid": "1EFB844ECE4C53BA",
+   "addon": "scandi_objects"
+  },
+  "Prefabs/Structures/Infrastructure/Nordic/Sjobod/SO_Sjobod_01.et": {
+   "ruin": "Prefabs/Structures/Infrastructure/Nordic/Sjobod/Dst/SO_Sjobod_01_Ruin.et",
+   "guid": "05D270C885E35F45",
+   "addon": "scandi_objects"
+  },
+  "Prefabs/Structures/Infrastructure/Nordic/Sjobod/SO_Sjobod_01_Gra.et": {
+   "ruin": "Prefabs/Structures/Infrastructure/Nordic/Sjobod/Dst/SO_Sjobod_01_Gra_Ruin.et",
+   "guid": "656D4438F2FFAB34",
+   "addon": "scandi_objects"
+  },
+  "Prefabs/Structures/Infrastructure/Nordic/Sjobod/SO_Sjobod_01_Gul.et": {
+   "ruin": "Prefabs/Structures/Infrastructure/Nordic/Sjobod/Dst/SO_Sjobod_01_Gul_Ruin.et",
+   "guid": "6BD3AB02BF946ED7",
+   "addon": "scandi_objects"
+  },
+  "Prefabs/Structures/Infrastructure/Nordic/Sjobod/SO_Sjobod_01_Vit.et": {
+   "ruin": "Prefabs/Structures/Infrastructure/Nordic/Sjobod/Dst/SO_Sjobod_01_Vit_Ruin.et",
+   "guid": "AEDF48021913B282",
+   "addon": "scandi_objects"
+  },
+  "Prefabs/Structures/Infrastructure/Nordic/Station/SO_Station_01.et": {
+   "ruin": "Prefabs/Structures/Infrastructure/Nordic/Station/Dst/SO_Station_01_Ruin.et",
+   "guid": "947A20BD720C1690",
+   "addon": "scandi_objects"
+  },
+  "Prefabs/Structures/Infrastructure/Nordic/Station/SO_Station_01_Rod.et": {
+   "ruin": "Prefabs/Structures/Infrastructure/Nordic/Station/Dst/SO_Station_01_Ruin.et",
+   "guid": "947A20BD720C1690",
+   "addon": "scandi_objects"
+  },
+  "Prefabs/Structures/Infrastructure/Power/TransformerSubstation_01/TransformerSubstation_01.et": {
+   "ruin": "Prefabs/Structures/Infrastructure/Power/TransformerSubstation_01/Dst/TransformerSubstation_01_Ruin.et",
+   "guid": "735496DA6313B528",
+   "addon": null
+  },
+  "Prefabs/Structures/Military/Bunkers/ShelterMilitary_E_01/ShelterMilitary_E_01.et": {
+   "ruin": "Prefabs/Structures/Military/Bunkers/ShelterMilitary_E_01/ShelterMilitary_E_01_Ruin.et",
+   "guid": "027A182FB4459430",
+   "addon": null
+  },
+  "Prefabs/Structures/Military/Bunkers/ShelterMilitary_E_01/ShelterMilitary_E_01_long.et": {
+   "ruin": "Prefabs/Structures/Military/Bunkers/ShelterMilitary_E_01/ShelterMilitary_E_01_long_Ruin.et",
+   "guid": "39DF21654D4BACDE",
+   "addon": null
+  },
+  "Prefabs/Structures/Military/Houses/Barracks_01/Barracks_01_military_camo.et": {
+   "ruin": "Prefabs/Structures/Military/Houses/Barracks_01/Barracks_01_Ruin.et",
+   "guid": "72B7F3D93EE8863C",
+   "addon": null
+  },
+  "Prefabs/Structures/Military/Houses/Barracks_01/Barracks_01_military_white.et": {
+   "ruin": "Prefabs/Structures/Military/Houses/Barracks_01/Barracks_01_Ruin.et",
+   "guid": "72B7F3D93EE8863C",
+   "addon": null
+  },
+  "Prefabs/Structures/Military/Houses/Barracks_01/Barracks_01_military_yellow.et": {
+   "ruin": "Prefabs/Structures/Military/Houses/Barracks_01/Barracks_01_Ruin.et",
+   "guid": "72B7F3D93EE8863C",
+   "addon": null
+  },
+  "Prefabs/Structures/Military/Houses/Barracks_E_02/Barracks_E_02.et": {
+   "ruin": "Prefabs/Structures/Military/Houses/Barracks_E_02/Dst/Barracks_E_02_Ruin.et",
+   "guid": "FB10F7B4A3758303",
+   "addon": null
+  },
+  "Prefabs/Structures/Military/Houses/Barracks_E_02/Barracks_E_02_camo.et": {
+   "ruin": "Prefabs/Structures/Military/Houses/Barracks_E_02/Dst/Barracks_E_02_Ruin.et",
+   "guid": "FB10F7B4A3758303",
+   "addon": null
+  },
+  "Prefabs/Structures/Military/Houses/Cafeteria_E_01/Cafeteria_E_01_camo.et": {
+   "ruin": "Prefabs/Structures/Military/Houses/Cafeteria_E_01/Dst/Cafeteria_E_01_Ruin.et",
+   "guid": "EE6FAE703FF35ED2",
+   "addon": null
+  },
+  "Prefabs/Structures/Military/Houses/Cafeteria_E_01/Cafeteria_E_01_white.et": {
+   "ruin": "Prefabs/Structures/Military/Houses/Cafeteria_E_01/Dst/Cafeteria_E_01_Ruin.et",
+   "guid": "EE6FAE703FF35ED2",
+   "addon": null
+  },
+  "Prefabs/Structures/Military/Houses/Cafeteria_E_01/Cafeteria_E_01_yellow.et": {
+   "ruin": "Prefabs/Structures/Military/Houses/Cafeteria_E_01/Dst/Cafeteria_E_01_Ruin.et",
+   "guid": "EE6FAE703FF35ED2",
+   "addon": null
+  },
+  "Prefabs/Structures/Military/Houses/ClubMilitary_01/ClubMilitary_E_01.et": {
+   "ruin": "Prefabs/Structures/Military/Houses/ClubMilitary_01/Dst/ClubMilitary_01_Ruin.et",
+   "guid": "C4EB729F1DF5EB3F",
+   "addon": null
+  },
+  "Prefabs/Structures/Military/Houses/GarageMilitary_E_01/GarageMilitary_E_01.et": {
+   "ruin": "Prefabs/Structures/Military/Houses/GarageMilitary_E_01/GarageMilitary_E_01_Ruin.et",
+   "guid": "2294CE3A915EE335",
+   "addon": null
+  },
+  "Prefabs/Structures/Military/Houses/GarageMilitary_E_01/GarageMilitary_E_01_V1.et": {
+   "ruin": "Prefabs/Structures/Military/Houses/GarageMilitary_E_01/GarageMilitary_E_01_Ruin.et",
+   "guid": "2294CE3A915EE335",
+   "addon": null
+  },
+  "Prefabs/Structures/Military/Houses/GarageMilitary_E_01/GarageMilitary_E_01_V2.et": {
+   "ruin": "Prefabs/Structures/Military/Houses/GarageMilitary_E_01/GarageMilitary_E_01_Ruin.et",
+   "guid": "2294CE3A915EE335",
+   "addon": null
+  },
+  "Prefabs/Structures/Military/Houses/GuardHouse_01/GuardHouse_01.et": {
+   "ruin": "Prefabs/Structures/Military/Houses/GuardHouse_01/GuardHouse_01_Ruin.et",
+   "guid": "E3C07F15B8DCA63B",
+   "addon": null
+  },
+  "Prefabs/Structures/Military/Houses/GuardHouse_01/GuardHouse_01_beige.et": {
+   "ruin": "Prefabs/Structures/Military/Houses/GuardHouse_01/GuardHouse_01_Ruin.et",
+   "guid": "E3C07F15B8DCA63B",
+   "addon": null
+  },
+  "Prefabs/Structures/Military/Houses/GuardHouse_02/GuardHouse_02.et": {
+   "ruin": "Prefabs/Structures/Military/Houses/GuardHouse_02/GuardHouse_02_Ruin.et",
+   "guid": "48DA20662860804D",
+   "addon": null
+  },
+  "Prefabs/Structures/Military/Houses/ShedMilitary_01/ShedMilitary_E_01.et": {
+   "ruin": "Prefabs/Structures/Military/Houses/ShedMilitary_01/Dst/ShedMilitary_E_01_Ruin.et",
+   "guid": "2DBAD11AD8B5589D",
+   "addon": null
+  },
+  "Prefabs/Structures/Recreation/Gym_02/Gym_E_02.et": {
+   "ruin": "Prefabs/Structures/Recreation/Gym_02/Dst/Gym_E_02_ruin.et",
+   "guid": "9B25960A8C0281C3",
+   "addon": null
+  },
+  "Prefabs/Structures/Services/Fire/FireStation_E_01/FireStation_E_01.et": {
+   "ruin": "Prefabs/Structures/Services/Fire/FireStation_E_01/FireStation_E_01_Ruin.et",
+   "guid": "35E0B98A93BF8EEA",
+   "addon": null
+  },
+  "Prefabs/Structures/Services/Fire/FireStation_E_01/FireStation_E_01_white.et": {
+   "ruin": "Prefabs/Structures/Services/Fire/FireStation_E_01/FireStation_E_01_Ruin.et",
+   "guid": "35E0B98A93BF8EEA",
+   "addon": null
+  },
+  "Prefabs/Structures/Services/Government/MunicipalOffice_E_01/MunicipalOffice_E_01.et": {
+   "ruin": "Prefabs/Structures/Services/Government/MunicipalOffice_E_01/Dst/MunicipalOffice_E_01_Ruin.et",
+   "guid": "9200E0218B1F3E0F",
+   "addon": null
+  },
+  "Prefabs/Structures/Services/Government/MunicipalOffice_E_01/MunicipalOffice_E_01_beige.et": {
+   "ruin": "Prefabs/Structures/Services/Government/MunicipalOffice_E_01/Dst/MunicipalOffice_E_01_Ruin.et",
+   "guid": "9200E0218B1F3E0F",
+   "addon": null
+  },
+  "Prefabs/Structures/Services/Government/MunicipalOffice_E_01/MunicipalOffice_E_01_school.et": {
+   "ruin": "Prefabs/Structures/Services/Government/MunicipalOffice_E_01/Dst/MunicipalOffice_E_01_Ruin.et",
+   "guid": "9200E0218B1F3E0F",
+   "addon": null
+  },
+  "Prefabs/Structures/Services/Government/MunicipalOffice_E_01/MunicipalOffice_E_01_school_v2.et": {
+   "ruin": "Prefabs/Structures/Services/Government/MunicipalOffice_E_01/Dst/MunicipalOffice_E_01_Ruin.et",
+   "guid": "9200E0218B1F3E0F",
+   "addon": null
+  },
+  "Prefabs/Structures/Services/Hotels/MountainHotel_01/MountainHotel_01_green.et": {
+   "ruin": "Prefabs/Structures/Services/Hotels/MountainHotel_01/Dst/MountainHotel_01_Ruin.et",
+   "guid": "8CC79D53627C3947",
+   "addon": null
+  },
+  "Prefabs/Structures/Services/Hotels/MountainHotel_01/MountainHotel_01_red.et": {
+   "ruin": "Prefabs/Structures/Services/Hotels/MountainHotel_01/Dst/MountainHotel_01_Ruin.et",
+   "guid": "8CC79D53627C3947",
+   "addon": null
+  }
+ },
+ "no_ruin": [
+  "Prefabs/Structures/Houses/Nordic/Smahus/SO_Carport_01.et",
+  "Prefabs/Structures/Houses/Nordic/Smahus/SO_Forrad_Falu.et",
+  "Prefabs/Structures/Houses/Nordic/Smahus/SO_Friggebod_Falu.et",
+  "Prefabs/Structures/Houses/Wooden/House01/sfp_house_01_Blue.et",
+  "Prefabs/Structures/Houses/Wooden/House01/sfp_house_01_Gray.et",
+  "Prefabs/Structures/Houses/Wooden/House01/sfp_house_01_Pink.et",
+  "Prefabs/Structures/Houses/Wooden/House01/sfp_house_01_Red.et",
+  "Prefabs/Structures/Houses/Wooden/House01/sfp_house_01_White.et",
+  "Prefabs/Structures/Houses/Wooden/House01/sfp_house_01_Yellow.et",
+  "Prefabs/Structures/Military/Bunkers/Bunker_01/Bunker_01_1fp.et"
+ ]
+}

@@ -542,6 +542,8 @@ def build_import_manifest(
         "road_bridges": _road_bridges(metadata.get("bridges")),
         # #422: the stones scattered over the land (base game).
         "stones": _stones(metadata.get("stones")),
+        # #883: "Ruins only": the buildings written as ruins.
+        "building_ruins": _building_ruins(metadata.get("building_ruins")),
         # Forest decoration, phase 1: stumps, snags, fallen trees and bushes
         # under the forest generators (in their tree_count), logs and branch
         # piles in forest_decor.layer (base game).
@@ -625,6 +627,12 @@ def _stones(block: Optional[dict]) -> dict:
     """#422: ``detected`` is true when stones.layer holds a stone."""
     block = dict(block or {})
     return {"detected": bool(block.get("stone_count")), **block}
+
+
+def _building_ruins(block: Optional[dict]) -> dict:
+    """``detected`` is true when a building was written as a ruin (#883)."""
+    block = dict(block or {})
+    return {"detected": bool(block.get("ruins")), **block}
 
 
 def _forest_decor(block: Optional[dict], map_name: str) -> dict:

@@ -323,6 +323,29 @@ def power_feeders_requested(options) -> bool:
     return features.get("power_feeders") is True and power_lines_requested(options)
 
 
+def ruins_only_requested(options) -> bool:
+    """Did the user tick "Ruins only" (#883)? Sent as
+    ``options["features"]["ruins_only"]``; off unless sent as true (the
+    owner, 2026-12-29: off by default). The buildings are then written as
+    their ruins (``config.building_ruins``)."""
+    features = (options or {}).get("features") if isinstance(options, dict) else None
+    if not isinstance(features, dict):
+        return False
+    return features.get("ruins_only") is True
+
+
+def building_ruins_log(block: dict) -> str:
+    """The activity-log line for a "Ruins only" map, or "" when it is off."""
+    if not block.get("enabled"):
+        return ""
+    line = f"Ruins only: {block.get('ruins', 0)} building(s) written as ruins"
+    if block.get("stand_ins"):
+        line += f", {block['stand_ins']} of them the ruin of another model (theirs has none)"
+    if block.get("kept"):
+        line += f"; {block['kept']} left standing (no ruin fits)"
+    return line
+
+
 def powerlines_block(osm_data: dict, job, enfusion_gen=None) -> dict:
     """The ``powerlines`` block of the metadata and the import manifest
     (#361). ``{"detected": false, "fetched": true}`` states a map without
@@ -4313,6 +4336,7 @@ async def _run_pipeline(job: MapGenerationJob):
             power_lines=power_lines_requested(job.options),
             power_feeders=power_feeders_requested(job.options),
             forest_decor=forest_decor_requested(job.options),
+            ruins_only=ruins_only_requested(job.options),
             barrier_features=osm_data.get("barriers"),
             road_bridges=heightmap_result.get("_road_bridges"),
             road_bridge_plan_stats=heightmap_result.get("_road_bridge_plan_stats"),
@@ -4357,6 +4381,11 @@ async def _run_pipeline(job: MapGenerationJob):
         furniture_message = forest_furniture_log(metadata["forest_furniture"])
         if furniture_message:
             job.add_log(furniture_message, "success")
+        # #883: the buildings written as ruins ("Ruins only").
+        metadata["building_ruins"] = enfusion_gen.building_ruins_summary()
+        ruins_message = building_ruins_log(metadata["building_ruins"])
+        if ruins_message:
+            job.add_log(ruins_message, "success")
         # #334: the pipes under the ditch entrances.
         note_culverts(job, metadata, enfusion_gen.culvert_summary())
         # #375: the bridge decks.

@@ -284,6 +284,48 @@ class TestAgainstInstalledGame:
             f"{vr.read_game_version(GAME_DIR)} (game, config): {wrong}"
         )
 
+    def test_building_ruins_match_the_installed_game(self):
+        """#883: "Ruins only" writes the ruin each building's own prefab
+        names (``SCR_TimedPrefab.m_sRuinsPrefab``). A game update that gives
+        a building another ruin, a ruin another class, or sets RELATIVE_Y on
+        one would put the wrong rubble, or rubble in the air, on every map."""
+        from config import building_ruins as br
+        from config.buildings import BUILDING_PREFAB_ADDON, BUILDING_PREFAB_GUIDS
+
+        base = {p for p in BUILDING_PREFAB_GUIDS if p not in BUILDING_PREFAB_ADDON}
+        assert len(base) >= 72
+        game = vr.building_ruins_in_game(GAME_DIR, base)
+        assert {p for p in base if game[p] is None} == {
+            p for p in base if p not in br.BUILDING_OWN_RUIN}
+        wrong = {}
+        for path in sorted(base):
+            if game[path] is None:
+                continue
+            ruin = br.BUILDING_OWN_RUIN[path]
+            config = {"ruin": ruin, "guid": br.BUILDING_RUIN_GUIDS[ruin],
+                      "class": br.BUILDING_RUIN_CLASS[ruin],
+                      "relative_y": br.BUILDING_RUIN_RELATIVE_Y[ruin]}
+            if game[path] != config:
+                wrong[path] = (game[path], config)
+        assert not wrong, (
+            f"config.building_ruins disagrees with Arma Reforger "
+            f"{vr.read_game_version(GAME_DIR)} (game, config): {wrong}"
+        )
+
+    def test_building_flags_read_from_the_game_match_the_measured_table(self):
+        """The reading the ruins' RELATIVE_Y rests on (entity ``Flags`` down
+        the prefab chain), checked where a Workbench measurement exists:
+        every base-game building."""
+        from config.buildings import (
+            BUILDING_PREFAB_ADDON, BUILDING_PREFAB_GUIDS, BUILDING_PREFAB_RELATIVE_Y,
+        )
+
+        base = {p for p in BUILDING_PREFAB_GUIDS if p not in BUILDING_PREFAB_ADDON}
+        chains = vr.prefab_chains(GAME_DIR, base)
+        assert all(chains[p] for p in base)
+        assert {p for p in base if vr.chain_relative_y(chains[p])} == {
+            p for p in base if BUILDING_PREFAB_RELATIVE_Y[p]}
+
     def test_snapshot_is_current(self, database):
         fresh = vr.build_snapshot(GAME_DIR)
         stored = vr.load_snapshot()
