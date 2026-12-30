@@ -743,6 +743,22 @@
         "overlap_removed_m2": {
           "description": "Area of Lake Generator rings that lay under a ring written before them and was cut away: no sheet of water lies over another (#903).",
           "type": "number", "minimum": 0
+        },
+        "ring_max_points": {
+          "description": "The most points a Lake Generator's spline may be written with, the repeated closing point counted (#906): from a spline of more, Workbench builds no water and logs 'Too many points to generate, terminating' (measured in Workbench 1.9.0.42: 128 points wet, 129 dry).",
+          "type": "integer", "minimum": 3
+        },
+        "rings_fitted": {
+          "description": "Lake Generator rings that, with their tongues, graded points and untangling points, came out over the limit and were written in fewer points (#906): first with the same water (the points along a tongue's sides left out, the ring graded less closely), then with points of the lake's own outline given up, then with tongues left out.",
+          "type": "integer", "minimum": 0
+        },
+        "mouths_left_out": {
+          "description": "Stream and river ends that met a lake and got no tongue of its water, because the ring would not have fitted the Lake Generator's limit with it (#906). The narrowest streams' go first.",
+          "type": "integer", "minimum": 0
+        },
+        "rings_capped": {
+          "description": "Lake Generator rings the spline writer itself had to simplify to fit the limit (#906). 0 in a healthy package: every ring is built to fit before it gets there.",
+          "type": "integer", "minimum": 0
         }
       }
     },

@@ -32,7 +32,8 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Iterable, Optional
+import logging
+from typing import Iterable, NamedTuple, Optional
 
 import numpy as np
 
@@ -42,11 +43,21 @@ from config.lakes import (
     LAKE_MOUTH_REACH_M,
     LAKE_MOUTH_SIDE_M,
     LAKE_MOUTH_STEP_M,
+    LAKE_RING_FIT_TRIES,
+    LAKE_RING_LOOSER_RATIOS,
+    LAKE_RING_MIN_OWN_POINTS,
+    LAKE_RING_MIN_OWN_SHARE,
     LAKE_RING_SPIKE_MAX_M2,
     LAKE_SHEET_MIN_NECK_M,
     LAKE_SHEET_MIN_PIECE_M2,
     LAKE_SHEET_SEAM_M,
 )
+
+logger = logging.getLogger(__name__)
+
+# ``ring_points`` with this many allowed keeps every point of the outline.
+_EVERY_POINT = 1_000_000
+
 
 class Sheets:
     """The sheets of water written so far, found by where they lie: a map
@@ -127,33 +138,52 @@ def stretch_ends(stretches: Optional[Iterable]) -> list[WaterEnd]:
     return ends
 
 
-def reach_river_ends(poly, water_y: float, ends: Iterable[WaterEnd]):
-    """``poly`` (a lake's ring) with a tongue out to the end of every
-    stream that meets this lake, and how many it took.
+def _meeting(poly, water_y: float, ends: Iterable[WaterEnd], reach: float):
+    """``(end, its distance from the ring)`` for every end that meets the
+    lake ``poly``: within ``reach`` of the ring, its water within
+    ``LAKE_MOUTH_STEP_M`` of the lake's. An end far off costs no geometry."""
+    from shapely.geometry import Point
 
-    An end meets the lake where it lies within ``LAKE_MOUTH_REACH_M`` of
-    the ring and its water within ``LAKE_MOUTH_STEP_M`` of the lake's: a
-    stream that comes in over a fall, or leaves below the bank, ends
-    further off in height and keeps its own end. The tongue is as wide as
-    the stream's water there plus ``LAKE_MOUTH_SIDE_M`` a side, and lies
-    ``LAKE_MOUTH_OVERLAP_M`` over the ribbon's end, as a tributary's water
-    lies over the river it joins (``RIVER_JOIN_OVERLAP_M``)."""
-    from shapely.geometry import LineString, Point
-    from shapely.ops import nearest_points, unary_union
-
-    tongues = []
     x0, z0, x1, z1 = poly.bounds
-    x0, z0 = x0 - LAKE_MOUTH_REACH_M, z0 - LAKE_MOUTH_REACH_M
-    x1, z1 = x1 + LAKE_MOUTH_REACH_M, z1 + LAKE_MOUTH_REACH_M
+    x0, z0, x1, z1 = x0 - reach, z0 - reach, x1 + reach, z1 + reach
     for end in ends:
         if abs(end.y - water_y) > LAKE_MOUTH_STEP_M:
             continue
         if not (x0 <= end.x <= x1 and z0 <= end.z <= z1):
             continue
-        here = Point(end.x, end.z)
-        gap = poly.distance(here)
-        if gap > LAKE_MOUTH_REACH_M:
+        gap = poly.distance(Point(end.x, end.z))
+        if gap > reach:
             continue
+        yield end, gap
+
+
+def meeting_ends(
+    poly, water_y: float, ends: Iterable[WaterEnd], reach: float = LAKE_MOUTH_REACH_M,
+) -> list[WaterEnd]:
+    """The ends in ``ends`` that meet the lake ``poly`` (``_meeting``)."""
+    return [end for end, _gap in _meeting(poly, water_y, ends, reach)]
+
+
+def reach_river_ends(
+    poly, water_y: float, ends: Iterable[WaterEnd], reach: float = LAKE_MOUTH_REACH_M,
+):
+    """``poly`` (a lake's ring) with a tongue out to the end of every
+    stream that meets this lake, and how many it took.
+
+    An end meets the lake where it lies within ``reach``
+    (``LAKE_MOUTH_REACH_M``) of the ring and its water within
+    ``LAKE_MOUTH_STEP_M`` of the lake's: a stream that comes in over a
+    fall, or leaves below the bank, ends further off in height and keeps
+    its own end. The tongue is as wide as the stream's water there plus
+    ``LAKE_MOUTH_SIDE_M`` a side, and lies ``LAKE_MOUTH_OVERLAP_M`` over
+    the ribbon's end, as a tributary's water lies over the river it joins
+    (``RIVER_JOIN_OVERLAP_M``)."""
+    from shapely.geometry import LineString, Point
+    from shapely.ops import nearest_points, unary_union
+
+    tongues = []
+    for end, gap in _meeting(poly, water_y, ends, reach):
+        here = Point(end.x, end.z)
         back = (
             end.x - end.out_x * LAKE_MOUTH_OVERLAP_M,
             end.z - end.out_z * LAKE_MOUTH_OVERLAP_M,
@@ -263,23 +293,25 @@ def _merged(coords: list, within: float = 0.1) -> list:
     return kept
 
 
-def grade_ring(points: list[dict]) -> list[dict]:
+def grade_ring(points: list[dict], max_ratio: Optional[float] = None) -> list[dict]:
     """A closed ring (no closing point) with points added on its long
-    edges so that no edge is more than ``spline_spacing.MAX_SEGMENT_RATIO``
-    times a neighbour: Enfusion draws a uniform Catmull-Rom curve through
-    the points, and beside the short edges of a tongue or of a trimmed
-    corner a long edge's curve swings wide of the ring, or crosses it. Every
-    new point lies on the edge it splits. The seam is graded too: the ring
-    is graded twice, the second time cut open half way round."""
-    from services.spline_spacing import grade_spacing
+    edges so that no edge is more than ``max_ratio`` times a neighbour
+    (``spline_spacing.MAX_SEGMENT_RATIO`` when not given): Enfusion draws a
+    uniform Catmull-Rom curve through the points, and beside the short
+    edges of a tongue or of a trimmed corner a long edge's curve swings
+    wide of the ring, or crosses it. Every new point lies on the edge it
+    splits. The seam is graded too: the ring is graded twice, the second
+    time cut open half way round."""
+    from services.spline_spacing import MAX_SEGMENT_RATIO, grade_spacing
 
     if len(points) < 3:
         return points
+    ratio = MAX_SEGMENT_RATIO if max_ratio is None else max_ratio
     first = points[0]
-    once = grade_spacing(points + [first])[:-1]
+    once = grade_spacing(points + [first], ratio)[:-1]
     half = len(once) // 2
     turned = once[half:] + once[:half]
-    twice = grade_spacing(turned + [turned[0]])[:-1]
+    twice = grade_spacing(turned + [turned[0]], ratio)[:-1]
     at = next(i for i, q in enumerate(twice) if q is first)
     return twice[at:] + twice[:at]
 
@@ -336,3 +368,246 @@ def simple_ring(points: list[dict], max_pts: int, name: str = "") -> list[dict]:
     if ring_crossings(_xz(out)):
         out = untangle_closed_ring(points, max_pts, name=name)
     return out
+
+
+def thinned(poly, max_points: int):
+    """``poly`` with at most ``max_points`` points in its outline; as it
+    is when it has no more. The point that goes is each time the one whose
+    triangle with its two neighbours is smallest, the one the outline
+    loses least by (Visvalingam), as long as the outline stays a valid
+    polygon. Where that does not get there, the outline is simplified by
+    growing tolerances."""
+    from shapely.geometry import Polygon
+
+    coords = [tuple(c[:2]) for c in poly.exterior.coords[:-1]]
+    if len(coords) <= max_points:
+        return poly
+    stuck: set = set()
+    while len(coords) > max(max_points, 3):
+        xy = np.asarray(coords, dtype=np.float64)
+        before, after = np.roll(xy, 1, axis=0), np.roll(xy, -1, axis=0)
+        area = 0.5 * np.abs(
+            (xy[:, 0] - before[:, 0]) * (after[:, 1] - before[:, 1])
+            - (after[:, 0] - before[:, 0]) * (xy[:, 1] - before[:, 1])
+        )
+        for k in np.argsort(area, kind="stable"):
+            if coords[k] in stuck:
+                continue
+            left = coords[:k] + coords[k + 1:]
+            if Polygon(left).is_valid:
+                coords = left
+                break
+            stuck.add(coords[k])
+        else:
+            break
+    if len(coords) <= max_points:
+        return Polygon(coords)
+    tol = 0.1
+    while tol <= 1024.0:
+        out = poly.simplify(tol, preserve_topology=True)
+        if (
+            out.geom_type == "Polygon" and not out.is_empty
+            and 3 <= len(out.exterior.coords) - 1 <= max_points
+        ):
+            return _shell(out)
+        tol *= 1.5
+    return Polygon(coords)
+
+
+def capped_ring(points: list[dict], cap: int) -> list[dict]:
+    """``points`` (a ring, no closing point) as at most ``cap`` points: as
+    they are when they fit, else the ring simplified until it does. The
+    last net under every Lake Generator's ring (#906): one point too many
+    and the lake has no water."""
+    if len(points) <= cap:
+        return points
+    y = points[0]["y"]
+    poly = sheet_polygon(points)
+    if poly is not None:
+        out = ring_points(thinned(poly, cap), y, cap)
+        if 3 <= len(out) <= cap:
+            return out
+    return points[:: math.ceil(len(points) / max(cap, 3))]
+
+
+class WrittenRing(NamedTuple):
+    """What ``written_ring`` settles on."""
+
+    points: list          # the ring's points, no closing point
+    mouths: int           # stream ends the ring reaches out to
+    polygon: object       # the polygon the ring was made from
+    fitted: bool = False  # written in fewer points to fit the Lake Generator
+    mouths_left_out: int = 0
+
+
+def written_ring(
+    part, water_y: float, ends: Iterable[WaterEnd], others: Iterable, cap: int,
+    untouched: Optional[list[dict]] = None, name: str = "",
+) -> WrittenRing:
+    """The ring one Lake Generator is written with, for ``part`` of a
+    lake's water: with its tongues out to the streams that meet it
+    (``reach_river_ends``), clear of the sheets in ``others``, graded and
+    with a curve that does not cross itself (``simple_ring``), and of at
+    most ``cap`` points all told (#906).
+
+    ``untouched`` is the lake's ring as it was simplified before, written
+    as it is where no stream and no other sheet touches ``part``.
+
+    A ring that comes out over the cap is written, of these, as the first
+    kind that fits:
+
+    1. with the same water exactly, in fewer points: the points along a
+       tongue's straight sides left out, the ring graded less closely
+       (``LAKE_RING_LOOSER_RATIOS``) or not at all. Of those that fit,
+       the first whose drawn curve does not cross itself, else the one
+       with the fewest crossings (the water lies inside the straight
+       lines either way; the grading and the untangling are for the
+       curve);
+    2. with points of the lake's own outline given up, those it loses
+       least by first (``thinned``), down to ``LAKE_RING_MIN_OWN_SHARE``
+       of them (the streams that met the lake still get their tongues,
+       however far the thinned shore has moved);
+    3. with fewer tongues, the widest streams keeping theirs;
+    4. as the lake's ring alone, as it was written before #903.
+
+    A curve that crosses itself is a flaw in the spline as drawn, a shore
+    moved or a tongue left out is bare bed or water over a bank, and a
+    ring over the cap is a lake with no water."""
+    from services.closed_spline import ring_crossings, untangle_closed_ring
+
+    meet = meeting_ends(part, water_y, ends)
+
+    def grown_from(base, kept):
+        grown, mouths = reach_river_ends(base, water_y, kept, reach=math.inf)
+        if mouths:
+            # The tongue is this water's; it gives way to a ring already
+            # written as the ring itself does.
+            again, _ = clear_of(grown, others)
+            grown = again[0] if again else base
+        return grown, mouths
+
+    def corners(poly):
+        out = poly.simplify(0.01, preserve_topology=True)
+        return out if out.geom_type == "Polygon" and not out.is_empty else poly
+
+    grown, mouths = grown_from(part, meet)
+    as_it_was = untouched is not None and grown is part
+    plain = untouched if as_it_was else ring_points(grown, water_y, _EVERY_POINT)
+    if len(plain) < 3:
+        return WrittenRing(plain, mouths, grown)
+    pts = plain if as_it_was else grade_ring(plain)
+    if len(pts) <= cap:
+        # Room to untangle with added points alone; the cap is read below.
+        pts = simple_ring(pts, 4 * cap, name=name)
+        if len(pts) <= cap:
+            return WrittenRing(pts, mouths, grown)
+    full = len(pts)
+
+    tried: list[tuple] = []  # (crossings left, points, mouths, polygon, what was given up)
+
+    def attempt(points, count, poly, what) -> Optional[int]:
+        """Untangle ``points`` within the cap and note the outcome: the
+        crossings its curve is left with, None for a ring over the cap."""
+        if not 3 <= len(points) <= cap:
+            return None
+        out = untangle_closed_ring(
+            points, cap, name=name,
+            spike_max_area_m2=LAKE_RING_SPIKE_MAX_M2, quiet=True,
+        )
+        if not 3 <= len(out) <= cap:
+            return None
+        left = len(ring_crossings([(p["x"], p["z"]) for p in out]))
+        tried.append((left, out, count, poly, what))
+        return left
+
+    def written():
+        left, out, count, poly, what = min(tried, key=lambda t: t[0])
+        log = logger.warning if (left or count < mouths) else logger.info
+        log(
+            f"{name}: lake ring of {full} points written with {len(out)} to "
+            f"fit the Lake Generator's limit, without {what} (#906)"
+            + (f"; {mouths - count} of {mouths} stream mouth(s) left out" if count < mouths else "")
+            + (f"; its drawn curve crosses itself in {left} place(s)" if left else "")
+        )
+        return WrittenRing(out, count, poly, True, max(mouths - count, 0))
+
+    smallest = [0]  # points of the leanest ring last tried, over the cap or not
+
+    def kinds(poly, count, less=""):
+        """The rings that hold ``poly``'s water in fewer points, noted in
+        ``tried``; True as soon as one fits with a simple curve."""
+        cornered = ring_points(corners(poly), water_y, _EVERY_POINT)
+        smallest[0] = len(cornered)
+        if len(cornered) > cap:
+            return False
+        ways = [(grade_ring(cornered), "the points along its tongues")]
+        ways += [
+            (grade_ring(cornered, ratio), "the points along its tongues and some of its graded points")
+            for ratio in LAKE_RING_LOOSER_RATIOS
+        ]
+        ways += [
+            (ring_points(poly, water_y, _EVERY_POINT), "its graded points"),
+            (cornered, "its graded points and the points along its tongues"),
+        ]
+        for points, what in ways:
+            if attempt(points, count, poly, what + less) == 0:
+                return True
+        return False
+
+    if kinds(grown, mouths) or tried:
+        return written()
+
+    own = len(part.exterior.coords) - 1
+    least = max(LAKE_RING_MIN_OWN_POINTS, int(math.ceil(own * LAKE_RING_MIN_OWN_SHARE)))
+    base, count = part, own
+    for _ in range(LAKE_RING_FIT_TRIES):
+        # As many points fewer as the leanest ring was over, and two more:
+        # the tongues stand a little differently on a thinned shore.
+        budget = count - max(smallest[0] - cap, 0) - 2
+        if budget < least:
+            break
+        base = thinned(part, budget)
+        if len(base.exterior.coords) - 1 >= count:
+            break
+        count = len(base.exterior.coords) - 1
+        thin, thin_mouths = grown_from(base, meet)
+        if kinds(thin, thin_mouths, f" and {own - count} of its outline's {own} points") or tried:
+            return written()
+    else:
+        base = thinned(part, least)
+
+    # Fewer tongues, on the outline thinned as far as it goes: the widest
+    # streams keep theirs, as many as fit (found by halving).
+    widest = sorted(meet, key=lambda e: -e.width_m)
+    low, high, best = 1, len(widest) - 1, None
+    while low <= high:
+        keep = (low + high) // 2
+        fewer, fewer_mouths = grown_from(base, widest[:keep])
+        points = ring_points(corners(fewer), water_y, _EVERY_POINT)
+        if 3 <= len(points) <= cap:
+            best = (points, fewer_mouths, fewer, keep)
+            low = keep + 1
+        else:
+            high = keep - 1
+    if best is not None:
+        points, fewer_mouths, fewer, keep = best
+        attempt(grade_ring(points), fewer_mouths, fewer, f"{len(widest) - keep} of its {len(widest)} tongues")
+        if not tried or tried[-1][0]:
+            attempt(
+                points, fewer_mouths, fewer,
+                f"its graded points and {len(widest) - keep} of its {len(widest)} tongues",
+            )
+        if tried:
+            return written()
+
+    # The lake itself before its mouths: the ring without a tongue is the
+    # water as it was written before #903, bare bed at a stream's end and
+    # all, and that is less to lose than the lake.
+    bare = untouched if untouched is not None else ring_points(part, water_y, _EVERY_POINT)
+    if attempt(capped_ring(bare, cap), 0, part, "its tongues") is not None:
+        return written()
+    logger.warning(
+        f"{name}: lake ring of {full} points simplified to the "
+        f"Lake Generator's {cap} (#906)"
+    )
+    return WrittenRing(capped_ring(bare, cap), 0, part, True, mouths)
