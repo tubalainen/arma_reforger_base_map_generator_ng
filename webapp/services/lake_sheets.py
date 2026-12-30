@@ -48,6 +48,7 @@ from config.lakes import (
     LAKE_RING_MIN_OWN_POINTS,
     LAKE_RING_MIN_OWN_SHARE,
     LAKE_RING_SPIKE_MAX_M2,
+    LAKE_RING_THIN_WATER_WEIGHT,
     LAKE_SHEET_MIN_NECK_M,
     LAKE_SHEET_MIN_PIECE_M2,
     LAKE_SHEET_SEAM_M,
@@ -372,25 +373,32 @@ def simple_ring(points: list[dict], max_pts: int, name: str = "") -> list[dict]:
 
 def thinned(poly, max_points: int):
     """``poly`` with at most ``max_points`` points in its outline; as it
-    is when it has no more. The point that goes is each time the one whose
-    triangle with its two neighbours is smallest, the one the outline
-    loses least by (Visvalingam), as long as the outline stays a valid
-    polygon. Where that does not get there, the outline is simplified by
-    growing tolerances."""
+    is when it has no more. The point that goes is each time the one the
+    lake loses least by, as long as the outline stays a valid polygon: the
+    one whose triangle with its two neighbours is smallest (Visvalingam),
+    a triangle of water counted ``LAKE_RING_THIN_WATER_WEIGHT`` times one
+    of bank. Without a hollow corner the ring lies further out over the
+    bank, where it fills nothing that is not below the water; without an
+    outward one a strip of the lake's own bed lies bare. Where that does
+    not get there, the outline is simplified by growing tolerances."""
     from shapely.geometry import Polygon
 
     coords = [tuple(c[:2]) for c in poly.exterior.coords[:-1]]
     if len(coords) <= max_points:
         return poly
+    turn = 1.0 if poly.exterior.is_ccw else -1.0
     stuck: set = set()
     while len(coords) > max(max_points, 3):
         xy = np.asarray(coords, dtype=np.float64)
         before, after = np.roll(xy, 1, axis=0), np.roll(xy, -1, axis=0)
-        area = 0.5 * np.abs(
+        cross = (
             (xy[:, 0] - before[:, 0]) * (after[:, 1] - before[:, 1])
             - (after[:, 0] - before[:, 0]) * (xy[:, 1] - before[:, 1])
         )
-        for k in np.argsort(area, kind="stable"):
+        # An outward corner (the outline turns the polygon's own way at
+        # it): the triangle is water, and goes with the point.
+        cost = 0.5 * np.abs(cross) * np.where(cross * turn > 0.0, LAKE_RING_THIN_WATER_WEIGHT, 1.0)
+        for k in np.argsort(cost, kind="stable"):
             if coords[k] in stuck:
                 continue
             left = coords[:k] + coords[k + 1:]

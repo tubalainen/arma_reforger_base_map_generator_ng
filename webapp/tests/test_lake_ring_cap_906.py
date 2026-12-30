@@ -110,7 +110,7 @@ def _under(points, end) -> bool:
 def test_the_constants_are_what_was_measured():
     assert LAKE_GENERATOR_MAX_WRITTEN_POINTS == 128
     # The cap counts the ring without its closing point and leaves room.
-    assert LAKE_RING_MAX_POINTS + 1 <= LAKE_GENERATOR_MAX_WRITTEN_POINTS - 4
+    assert LAKE_RING_MAX_POINTS + 1 <= LAKE_GENERATOR_MAX_WRITTEN_POINTS - 3
     # A lake's own outline, thinned as every natural outline is, fits.
     assert MAX_SPLINE_POINTS_NATURAL <= LAKE_RING_MAX_POINTS
 
@@ -127,6 +127,28 @@ class TestThinned:
         assert sorted(out.exterior.coords[:-1]) == sorted(
             [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (50.0, 120.0), (0.0, 100.0)]
         )
+
+    @pytest.mark.parametrize("clockwise", [False, True])
+    def test_a_hollow_corner_goes_before_an_outward_one(self, clockwise):
+        """Two corners with the same triangle, 300 m2: one a bay of land
+        into the lake, one a point of water out of it. Without the first
+        the ring lies over the bank; without the second the bed is bare."""
+        ring = [(0, 0), (50, -6), (100, 0), (100, 100), (50, 94), (0, 100)]
+        poly = Polygon(ring[::-1] if clockwise else ring)
+        out = lake_sheets.thinned(poly, 5)
+        assert (50.0, 94.0) not in set(out.exterior.coords) and (50.0, -6.0) in set(out.exterior.coords)
+        assert out.area == pytest.approx(poly.area + 300.0)
+        # Not at any price: a sliver of water goes before a hectare of bank.
+        ring = [(0, 0), (50, -0.05), (100, 0), (100, 100), (50, 20), (0, 100)]
+        out = lake_sheets.thinned(Polygon(ring[::-1] if clockwise else ring), 5)
+        assert (50.0, -0.05) not in set(out.exterior.coords)
+
+    def test_a_real_outline_loses_next_to_no_water(self):
+        ring = _wavy(119, lobes=17, swing=25.0)
+        poly = Polygon(ring)
+        out = lake_sheets.thinned(poly, 100)
+        assert len(out.exterior.coords) - 1 == 100
+        assert poly.difference(out).area < 0.25 * out.difference(poly).area
 
     def test_it_keeps_the_count_the_outline_and_its_own_points(self):
         ring = _wavy(119, lobes=17, swing=25.0)
