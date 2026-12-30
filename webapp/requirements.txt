@@ -35,7 +35,7 @@ pytest-asyncio==1.5.0
 anyio==4.16.0          # via starlette, httpx
 certifi==2026.11.20    # via httpx
 idna==3.22             # via httpx, anyio
-pygments==2.21.0       # via pytest
+pygments==2.21.1       # via pytest
 
 # opentelemetry-api is required by fastapi 0.165 itself (not an extra), and
 # its native telemetry runs on every request. Pinned to 1.45.3, the last
