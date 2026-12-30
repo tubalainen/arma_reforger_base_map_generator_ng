@@ -61,8 +61,9 @@ Full walkthrough, upgrades and image tags: **[docs/setup.md](docs/setup.md)**.
   trees**: they are planted by the generator, clear of the map's roads, buildings and water,
   and written into the ZIP, so no forest generator has to be built in Workbench. In Sweden the
   clear-cuts (brown ground on the fresh ones) and the young forest are where they really are, and pine, spruce, mixed and birch
-  forest are told apart inside one outline. Lakes are ready for a
-  Lake Generator prefab.
+  forest are told apart inside one outline. Every lake carries its Lake Generator
+  (`LG_Lake_01`) and every stream and river its river water; a lake's water lies half a
+  metre under its shore and meets the stream's with no gap.
 - **Buildings** — one positioned prefab per OSM footprint, chosen by footprint size and
   rotation-aligned to the longest wall. Where a building's foundation is shallower than the
   slope under it, the heightmap is levelled under it so no wall hangs in the air.
@@ -129,7 +130,8 @@ The ZIP is a pre-configured Enfusion project. The high-level workflow:
 4. Batch-import the `surface_*.png` masks via Terrain Tools → Import Surface Mask
 5. Import `colour_map.png` via Terrain Tools → Import Satellite Map (not `satellite_map.png`:
    the game tints grass and wheat with that map, and a photo turns them white)
-6. Drag a Lake Generator (`LG_*`) onto each lake spline. Every road spline already carries its
+6. Build the lake water: each lake spline already carries its Lake Generator, which draws its
+   water once built (move one point a little and back). Every road spline already carries its
    road generator with the road built under it, so the roads are there when the map opens (see
    the guide, Phase 6). The forests are already planted and stand on the ground once the
    heightmap is imported and the world saved and reopened (see the guide, Phase 7)

@@ -176,14 +176,78 @@ KNOWN_LAKE_PREFABS: dict[str, str] = {
 }
 
 # The water surface (#492). The heightmap gives every connected standing-water
-# region one level and carves the bed below it (flatten_water_in_heightmap);
-# the lake spline is written flat at that level, so the generator's water
-# sits exactly on it whether or not it flattens by the bottom plane (it does
-# not move the terrain either way: measured, no change at 30 samples on five
-# lakes). A ring with no levelled pixel under it gets no generator.
+# region one level (flatten_water_in_heightmap); the lake spline is written
+# flat, LAKE_SURFACE_BELOW_LEVEL_M under that level, and the generator's
+# water sits on the spline whether or not it flattens by the bottom plane (it
+# does not move the terrain either way: measured, no change at 30 samples on
+# five lakes). A ring with no levelled pixel under it gets no generator.
 #
 # The level is read at the ring's interior points, at most this many.
 LAKE_LEVEL_MAX_SAMPLES = 400
+
+# #903 (owner, 2026-12-30): the water of a lake, a pond and a river area
+# carved flat lies this far below the level its shore is shaped to, and its
+# bed is carved that much deeper. The sheet reaches the ring, 3 m outside the
+# shoreline at 2 m cells, and was hidden there by LAKE_RIM_LIP_M (0.2 m) of
+# ground beside a bed that falls a metre a cell on a small lake. Redrawn from
+# every 2nd / 4th / 8th vertex, as terrain is at a distance, that ground
+# dropped below the sheet over 33 % / 56 % / 56 % of the strip round the 37
+# lakes under 5000 m2 of one 9 km map (13 % / 27 % / 44 % round all 82), and
+# the water showed through the bank in straight-edged patches that changed as
+# one walked round the lake. With the sheet 0.5 m lower: 0.8 % / 23 % / 37 %
+# (1.0 m: 0.6 % / 6.8 % / 20 %). Not more than this: a stream's channel is
+# STREAM_DEPTH_M (1.03 m) deep where it meets the lake, and the lake's water
+# has to stand in it.
+LAKE_SURFACE_BELOW_LEVEL_M = 0.5
+# A stream or river meets that water at its own height: its surface is no
+# higher than this far under the lake's water where it enters or leaves it,
+# and comes down to it over its last metres upstream, this much steeper than
+# it ran (0.4 m in 13 m). Downstream of a lake it stays at the lake's water
+# until its own profile falls below it.
+LAKE_MOUTH_BELOW_WATER_M = 0.05
+LAKE_MOUTH_SLOPE_M_PER_M = 0.03
+# Where that stream's water ends and the lake's begins there must be no bare
+# bed (#903): the stream's ribbon ends square where the raster says the ring
+# is, the ring is the shoreline simplified to a few points, and a straight-
+# edged patch of carved channel lay between them under no water (28 of 82
+# lakes on a 9 km map). So the lake's ring grows a tongue out to every end of
+# river water that lies within LAKE_MOUTH_REACH_M of it in plan and within
+# LAKE_MOUTH_STEP_M of its water in height (an end over a fall is further off
+# and keeps its own end). The tongue is the stream's water wide there and
+# LAKE_MOUTH_SIDE_M more on each side, and lies LAKE_MOUTH_OVERLAP_M over the
+# ribbon's end, as a tributary's water lies over the river it joins
+# (RIVER_JOIN_OVERLAP_M). Every mouth measured lay within 2.8 m of its ring.
+LAKE_MOUTH_REACH_M = 8.0
+LAKE_MOUTH_STEP_M = 0.25
+LAKE_MOUTH_OVERLAP_M = 1.0
+LAKE_MOUTH_SIDE_M = 0.3
+# The tongue's outline carries a point every this many metres. The water is
+# laid inside the straight lines between a ring's points; the spline itself is
+# drawn as a uniform Catmull-Rom curve through them (closed_spline), and
+# through a tongue's four corners alone that curve swings a third of the
+# tongue's width off it and crosses the ring.
+LAKE_MOUTH_POINT_SPACING_M = 2.0
+# No Lake Generator's ring lies over another's (#903): a lake's ring is 3 m
+# outside its shore and a flat river area's a cell and a metre outside its
+# own, so where the two bodies touch they overlapped over a strip, two sheets
+# 4 to 16 mm apart in height over 80 to 330 m2. The ring written later gives
+# way; a piece of it smaller than LAKE_SHEET_MIN_PIECE_M2 is not written, and
+# a spike of it thinner than LAKE_SHEET_MIN_NECK_M goes too.
+LAKE_SHEET_MIN_PIECE_M2 = 4.0
+LAKE_SHEET_MIN_NECK_M = 1.5
+# The two rings are not cut to one line: the later one keeps this much of the
+# strip, so the sheets lap by a hand's breadth and no hairline of bed shows
+# between them. The line it is cut to is the earlier water's edge as the Lake
+# Generator lays it: the straight lines between that ring's points
+# (lake_sheets.sheet_polygon). Cut to the curve the spline is drawn as, a
+# river area's ring stood 0.7 m off a lake's water along a 15 m edge, and the
+# bed between them lay bare (seen in Workbench, 2026-12-30).
+LAKE_SHEET_SEAM_M = 0.2
+# Where the curve Enfusion draws through a ring crosses itself, a point of the
+# ring is dropped only if the triangle it spans is at most this big; otherwise
+# points are added until the curve follows the ring. (A forest's outline may
+# lose a zig-zag of up to 1500 m2; a tarn's ring is its water.)
+LAKE_RING_SPIKE_MAX_M2 = 0.5
 
 
 def validate_lake_prefab(water_type: str | None) -> str | None:

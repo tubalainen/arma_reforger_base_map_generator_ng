@@ -135,11 +135,13 @@ from config.forest_trees import (
 )
 from config.lakes import (
     LAKE_LEVEL_MAX_SAMPLES,
+    LAKE_SURFACE_BELOW_LEVEL_M,
     LAKE_RING_CLOSE_M,
     lake_ring_buffer_m,
     validate_lake_prefab,
 )
 from services.closed_spline import untangle_closed_ring
+from services import lake_sheets
 from services.entity_naming import EntityNamer, expected_surface, terrain_entity_name
 from services.forest_decor_planting import ForestDecorPlanting
 from services.forest_stand_planting import ForestStandPlanting
@@ -459,6 +461,10 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         self.river_area_stats = {"with_generator": 0, "no_level": 0}
         self._drop_unlevelled_rings = False
         self._ring_level_source = None
+        # #903: the rings written with a Lake Generator so far, in plan, and
+        # the ends of the river water (None until the water layer reads them).
+        self._lake_sheets = lake_sheets.Sheets()
+        self._river_ends: Optional[list] = None
         # #332: the vertices the road bed cut as a ditch, same shape, or None.
         self.ditch_mask = ditch_mask
         # #334: the field and forest entrances across the ditches
@@ -4083,8 +4089,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         header = (
             "// Water layer — lakes/ponds/reservoirs as closed splines,\n"
             "// rivers/streams/canals as open splines.\n"
-            "// Every lake spline lies flat at the water level the heightmap\n"
-            "// carved it below, with an LG_Lake_01 Lake Generator child (#492):\n"
+            "// Every lake spline lies flat, %.1f m under the level the heightmap\n"
+            "// shaped its shore to, with an LG_Lake_01 Lake Generator child (#492):\n"
+            % LAKE_SURFACE_BELOW_LEVEL_M +
             "// water in game, and water on the in-game map.\n"
             "// Streams, rivers and canals hold water where the carved channel\n"
             "// does: an R_RiverMedium_01 RiverEntity child on a spline at the\n"
@@ -4103,6 +4110,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         # Only standing water goes into the union: a lake that touches a
         # wetland or a river area was merged with it, took its properties
         # and lost its spline (9 of 50 lakes on an 8 km Lillehammer map, #318).
+        self._lake_sheets = lake_sheets.Sheets()
+        self._river_ends = None
         standing_values = ("lake", "pond", "reservoir", "water")
         water_in = self.water_features
         if water_in and water_in.get("features"):
@@ -6213,6 +6222,17 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             "layer": f"Worlds/{self.map_name}_Layers/water.layer",
             "with_generator": int(self.lake_stats.get("with_generator", 0)),
             "without_level": int(self.lake_stats.get("no_level", 0)),
+            # #903: the water stands this far under the level its shore was
+            # shaped to; stream ends a lake's or a flat river area's sheet
+            # reaches out to; ring area taken away because it lay under
+            # another Lake Generator's ring.
+            "surface_below_level_m": LAKE_SURFACE_BELOW_LEVEL_M,
+            "mouths": int(self.lake_stats.get("mouths", 0))
+            + int(self.river_area_stats.get("mouths", 0)),
+            "overlap_removed_m2": round(
+                float(self.lake_stats.get("overlap_m2", 0.0))
+                + float(self.river_area_stats.get("overlap_m2", 0.0)), 1,
+            ),
         }
 
     def _industrial_sites_block(self, runs) -> dict:
@@ -7983,9 +8003,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                 )
             piece_child = child_prefab
             if naming_kind == "Lake" and child_prefab:
-                # #492: the spline lies flat at the level the heightmap
-                # carved this water below, so the generator's water sits on
-                # it. No levelled ground under the ring, no generator.
+                # #492: the spline lies flat, so the generator's water sits
+                # on it. No levelled ground under the ring, no generator.
                 level = self._lake_level_for_ring(simplified)
                 if (
                     level is not None and self._ring_level_source is not None
@@ -8005,8 +8024,31 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                         # its carved bed does not show already.
                         continue
                 else:
-                    simplified = [{**p, "y": level} for p in simplified]
-                    self.lake_stats["with_generator"] += 1
+                    # #903: LAKE_SURFACE_BELOW_LEVEL_M under the level the
+                    # shore is shaped to and held at (the test above reads
+                    # the shore against the level itself); the heightmap's
+                    # bed lies deeper by as much, a lake's and a flat river
+                    # area's alike.
+                    water = round(level - LAKE_SURFACE_BELOW_LEVEL_M, 3)
+                    simplified = [{**p, "y": water} for p in simplified]
+                    sheets = self._lake_sheet_rings(
+                        simplified, water, f"{entity_prefix}_{index + len(entities)}",
+                    )
+                    for sheet in sheets:
+                        self.lake_stats["with_generator"] += 1
+                        entities.append(
+                            self._render_closed_spline(
+                                sheet,
+                                entity_prefix,
+                                index + len(entities),
+                                comment_suffix=comment_suffix,
+                                child_prefab=piece_child,
+                                naming_kind=naming_kind,
+                                feature_properties=feature_properties,
+                                holes_local=holes_local,
+                            )
+                        )
+                    continue
             entities.append(
                 self._render_closed_spline(
                     simplified,
@@ -8020,6 +8062,69 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                 )
             )
         return entities
+
+    def _lake_sheet_rings(self, ring_pts: list[dict], water: float, name: str) -> list[list[dict]]:
+        """#903: the ring of one Lake Generator as it is written, in one or
+        more pieces:
+
+        - without what lies under a ring already written (no sheet of water
+          over another, but for a seam);
+        - with a tongue out to the end of every stream that meets this
+          water (no bare bed between the two);
+        - with points enough that the curve the spline is drawn as does
+          not cross itself (the water lies inside the straight lines
+          between the points either way).
+
+        A ring none of this touches comes back as it is. Counted in
+        ``lake_stats``: ``mouths`` and ``overlap_m2``."""
+        try:
+            from shapely.geometry import Polygon
+
+            poly = Polygon([(p["x"], p["z"]) for p in ring_pts])
+            if not poly.is_valid or poly.is_empty:
+                return [ring_pts]
+            parts, overlap = lake_sheets.clear_of(poly, self._lake_sheets)
+            if self._river_ends is None:
+                self._river_ends = lake_sheets.stretch_ends(self.river_stretches)
+            out: list[list[dict]] = []
+            for part in parts:
+                grown, mouths = lake_sheets.reach_river_ends(part, water, self._river_ends)
+                if mouths:
+                    # The tongue is this water's; it gives way to a ring
+                    # already written as the ring itself does.
+                    again, _ = lake_sheets.clear_of(grown, self._lake_sheets)
+                    grown = again[0] if again else part
+                pts = ring_pts
+                if grown is not poly:
+                    # A ring with tongues holds more points than a
+                    # natural outline is simplified to: up to a road's
+                    # MAX_SPLINE_POINTS, and the graded ones on top, as on
+                    # a road (#598).
+                    pts = lake_sheets.ring_points(grown, water, MAX_SPLINE_POINTS)
+                    if len(pts) < 3:
+                        continue
+                    pts = lake_sheets.grade_ring(pts)
+                # No lake's curve crosses itself as drawn (12 of 82 rings
+                # did): repaired with added points, so the ring stays the
+                # water's own outline.
+                pts = lake_sheets.simple_ring(pts, 2 * MAX_SPLINE_POINTS, name=name)
+                out.append(pts)
+                # What a later ring gives way to is this water as the Lake
+                # Generator lays it: inside the straight lines between the
+                # points written, not inside the curve the spline is drawn
+                # as (seen in Workbench: a ring cut to the curve left a
+                # wedge of bare bed 0.7 m wide along a 15 m edge).
+                self._lake_sheets.append(lake_sheets.sheet_polygon(pts) or grown)
+                if mouths:
+                    self.lake_stats["mouths"] = self.lake_stats.get("mouths", 0) + mouths
+            if overlap > 0.0:
+                self.lake_stats["overlap_m2"] = (
+                    self.lake_stats.get("overlap_m2", 0.0) + overlap
+                )
+            return out
+        except Exception as exc:  # noqa: BLE001 - the ring as it was is a valid lake
+            logger.warning(f"{name}: lake sheet left as its ring ({exc})")
+            return [ring_pts]
 
     def _ring_holds_water(self, ring_pts: list[dict], level: float) -> bool:
         """#633: whether the finished ground along a river area's ring holds
