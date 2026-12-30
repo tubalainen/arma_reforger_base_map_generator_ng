@@ -29,6 +29,7 @@ from config.lakes import (  # noqa: E402
     LAKE_MOUTH_SIDE_M,
     LAKE_MOUTH_STEP_M,
     LAKE_SHEET_MIN_NECK_M,
+    LAKE_SHEET_MAX_LAP_M,
     LAKE_SHEET_MIN_PIECE_M2,
     LAKE_SHEET_SEAM_M,
     LAKE_SURFACE_BELOW_LEVEL_M,
@@ -198,12 +199,10 @@ class TestTheRingAsItIsWritten:
         """Enfusion draws a curve through the points. Through the ring as
         written (a point every 2 m round the tongue, graded into the ring's
         long edges, untangled) it holds the stream's end and the tongue."""
-        from services.closed_spline import untangle_closed_ring
-
         grown, count = lake_sheets.reach_river_ends(TARN, WATER, [_end(x)])
         assert count == 1
         pts = lake_sheets.grade_ring(lake_sheets.ring_points(grown, WATER, 200))
-        pts = untangle_closed_ring(pts, 400, name="tarn")
+        pts = lake_sheets.simple_ring(pts, 400, name="tarn")
         assert not ring_crossings([(p["x"], p["z"]) for p in pts])
         drawn = lake_sheets.drawn_polygon(pts)
         assert drawn.contains(LineString([(x, 18.05), (x, 21.95)]))
@@ -240,14 +239,11 @@ class TestNoLakesCurveCrossesItself:
     ]
 
     def test_it_is_repaired_with_added_points_only(self):
-        from config.lakes import LAKE_RING_SPIKE_MAX_M2
         from services.closed_spline import untangle_closed_ring
 
         ring = [{"x": x, "y": 3.0, "z": z} for x, z in self.RING]
         assert len(ring_crossings(self.RING)) == 3
-        fixed = untangle_closed_ring(
-            ring, 400, name="Lake_SE_001", spike_max_area_m2=LAKE_RING_SPIKE_MAX_M2,
-        )
+        fixed = lake_sheets.simple_ring(ring, 400, name="Lake_SE_001")
         assert not ring_crossings([(p["x"], p["z"]) for p in fixed])
         # The water's outline is what it was: every point kept, the new
         # ones on its edges.
@@ -262,6 +258,36 @@ class TestNoLakesCurveCrossesItself:
         assert len(dropped) < len(ring)
         assert Polygon([(p["x"], p["z"]) for p in dropped]).symmetric_difference(before).area > 50.0
 
+    # Lake_RiverArea_SE_004 of the same map, 27 points: adding points where
+    # the curve crosses does not untangle this one; graded first, it does.
+    ARM = [
+        (0.0, 0.0), (-13.2, -1.6), (-20.3, 5.2), (-27.5, 143.9), (-24.1, 157.9),
+        (-31.2, 195.1), (-25.0, 266.7), (12.8, 463.9), (26.8, 461.1), (28.5, 447.2),
+        (-6.4, 254.0), (-4.6, 246.3), (150.1, 267.9), (175.3, 278.3), (211.3, 313.1),
+        (236.4, 319.1), (256.5, 335.9), (266.0, 337.1), (274.4, 322.2), (286.5, 313.0),
+        (282.6, 290.2), (256.1, 312.5), (218.2, 303.2), (202.4, 276.6), (156.2, 251.4),
+        (-3.9, 231.1), (-7.5, 183.0),
+    ]
+
+    def test_a_ring_that_added_points_alone_do_not_untangle_is_graded_first(self):
+        from config.lakes import LAKE_RING_SPIKE_MAX_M2
+        from services.closed_spline import untangle_closed_ring
+
+        ring = [{"x": x, "y": 3.0, "z": z} for x, z in self.ARM]
+        assert len(ring_crossings(self.ARM)) == 1
+        alone = untangle_closed_ring(
+            ring, 400, name="alone", spike_max_area_m2=LAKE_RING_SPIKE_MAX_M2,
+        )
+        assert ring_crossings([(p["x"], p["z"]) for p in alone]), "the scene needs the grading"
+        fixed = lake_sheets.simple_ring(ring, 400, name="Lake_RiverArea_SE_004")
+        assert not ring_crossings([(p["x"], p["z"]) for p in fixed])
+        after = Polygon([(p["x"], p["z"]) for p in fixed])
+        assert after.symmetric_difference(Polygon(self.ARM)).area < 1e-6
+
+    def test_a_ring_with_a_simple_curve_is_not_touched(self):
+        ring = lake_sheets.ring_points(TARN, WATER, 200)
+        assert lake_sheets.simple_ring(ring, 400) is ring
+
     def test_the_layer_writes_it_so(self):
         from tests.test_river_water import _fc, _gen, _polygon_feature
 
@@ -273,6 +299,44 @@ class TestNoLakesCurveCrossesItself:
         )
         ((pts, _y),) = _rings(gen._generate_water_layer()).values()
         assert not ring_crossings(pts)
+
+
+class TestTheDrawnWaterKeepsOffTheOther:
+    # A sparse ring beside another sheet: its chords stop 0.2 m short of the
+    # other, the curve through its four corners bulges 5 m over it.
+    OTHER = box(40.2, -20.0, 100.0, 60.0)
+    RING = [{"x": x, "y": WATER, "z": z} for x, z in ((0.0, 0.0), (40.0, 0.0), (40.0, 40.0), (0.0, 40.0))]
+
+    def test_points_are_added_where_the_curve_lies_over_it(self):
+        before = lake_sheets.drawn_polygon(self.RING).intersection(self.OTHER).area
+        assert before > 50.0
+        held = lake_sheets.keep_off(self.RING, [self.OTHER], 400, name="ring")
+        after = lake_sheets.drawn_polygon(held).intersection(self.OTHER).area
+        assert after < 1.0
+        # The outline is where it was, every point of it kept.
+        assert Polygon([(p["x"], p["z"]) for p in held]).symmetric_difference(box(0, 0, 40, 40)).area < 1e-6
+        assert all(any(q is p for q in held) for p in self.RING)
+        assert len(self.RING) < len(held) <= 400
+        assert not ring_crossings([(p["x"], p["z"]) for p in held])
+
+    def test_a_ring_clear_of_it_is_not_touched(self):
+        far = [box(60.0, -20.0, 100.0, 60.0)]
+        assert lake_sheets.keep_off(self.RING, far, 400) is self.RING
+        assert lake_sheets.keep_off(self.RING, [], 400) is self.RING
+
+    def test_a_seam_is_left_alone(self):
+        # A dense ring that laps the other by the seam only.
+        ring = lake_sheets.ring_points(box(0.0, 0.0, 40.0 + 0.2 + LAKE_SHEET_SEAM_M, 40.0).segmentize(1.5), WATER, 400)
+        assert lake_sheets.keep_off(ring, [self.OTHER], 400) is ring
+
+    def test_it_keeps_to_the_point_cap(self):
+        # Too many at 1.5 m: wider apart, and still less of a lap.
+        before = lake_sheets.drawn_polygon(self.RING).intersection(self.OTHER).area
+        few = lake_sheets.keep_off(self.RING, [self.OTHER], 20)
+        assert len(self.RING) < len(few) <= 20
+        assert lake_sheets.drawn_polygon(few).intersection(self.OTHER).area < 0.2 * before
+        # No room for any: the ring as it was.
+        assert lake_sheets.keep_off(self.RING, [self.OTHER], 6) is self.RING
 
 
 # --- the water layer -------------------------------------------------------
@@ -389,6 +453,76 @@ class TestTheWaterLayer:
         assert not drawn.contains(Point(north[0], north[2]))
         assert gen.lakes_block()["mouths"] == 1
         assert not ring_crossings(lake)
+
+    def test_a_small_lakes_tongue_is_graded_into_its_ring(self):
+        """A tarn 120 m across, 16 points round it. The curve through the
+        ring with its tongue crosses nothing, graded or not; ungraded it
+        swings wide beside the tongue's short edges and leaves bed bare
+        in it."""
+        from tests.test_river_water import _fc, _gen, _polygon_feature
+
+        radius = 60.0
+        ring = [
+            [(1500.0 + radius * math.cos(2 * math.pi * k / 16)) / 1000.0,
+             (1500.0 + radius * math.sin(2 * math.pi * k / 16)) / 1000.0]
+            for k in range(16)
+        ]
+        ring.append(ring[0])
+        water = 7.25 - LAKE_SURFACE_BELOW_LEVEL_M
+        end = (1500.0 + radius + lake_ring_buffer_m(2.0) + 5.0, water - LAKE_MOUTH_BELOW_WATER_M, 1500.0)
+        stream = RiverStretch("stream", "", 4.0, [(1700.0, 9.0, 1500.0), (1640.0, 8.0, 1500.0), end])
+        gen = _gen(
+            _fc(_polygon_feature([ring], water_type="lake")),
+            lake_level=_disc_level(1500.0, 1500.0, radius, 7.25),
+            river_stretches=[stream], river_plan_stats={"wet_km": 0.1},
+        )
+        ((pts, _y),) = _rings(gen._generate_water_layer()).values()
+        assert gen.lakes_block()["mouths"] == 1
+        drawn = _drawn(pts)
+        tongue = box(1500.0 + radius + lake_ring_buffer_m(2.0) + 0.5, 1498.0, end[0] + 0.9, 1502.0)
+        assert tongue.difference(drawn).area < 0.6
+        # No edge is more than three times the one beside it.
+        closed = pts + [pts[0]]
+        edges = [math.dist(a, b) for a, b in zip(closed, closed[1:])]
+        worst = max(max(a, b) / min(a, b) for a, b in zip(edges, edges[1:] + edges[:1]))
+        assert worst <= MAX_SEGMENT_RATIO + 0.01
+
+    def test_a_ring_cut_in_two_is_written_as_two_lakes(self):
+        """A lake that lies across a flat river area: the area's ring is
+        cut in two, and each half is a spline of its own with its own
+        name and its own Lake Generator."""
+        from tests.test_river_water import _area_level, _fc, _gen, _polygon_feature
+
+        band = [[2.2, 1.0], [2.3, 1.0], [2.3, 2.0], [2.2, 2.0], [2.2, 1.0]]
+        gen = _gen(
+            _fc(
+                _polygon_feature([band], water_type="lake"),
+                _polygon_feature([self.AREA_RING], water_type="river"),
+            ),
+            lake_level=_area_level((1048, 1549, 1100, 1151, 7.25)),
+            river_area_level=_area_level((1198, 1399, 900, 1401, 7.25)),
+        )
+        layer = gen._generate_water_layer()
+        rings = _rings(layer)
+        assert len(rings) == 3, sorted(rings)
+        assert layer.count("LakeGeneratorEntity") == 3
+        assert len(set(re.findall(r"(?m)^SplineShapeEntity (\S+)", layer))) == layer.count("SplineShapeEntity ")
+        # One lake, and two splines for the one river area.
+        assert gen.lakes_block()["with_generator"] == 1
+        assert gen.river_area_stats["with_generator"] == 2
+        west, lake, east = sorted(
+            (pts for pts, _y in rings.values()), key=lambda pts: Polygon(pts).centroid.x,
+        )
+        sheets = [_drawn(lake), _drawn(west), _drawn(east)]
+        assert sheets[1].centroid.x < 2200.0 < 2300.0 < sheets[2].centroid.x
+        # The halves hold the area on each side of the lake, and lie over
+        # the lake by no more than a seam.
+        assert sheets[1].contains(box(1802.0, 1302.0, 2180.0, 1698.0))
+        assert sheets[2].contains(box(2320.0, 1302.0, 2798.0, 1698.0))
+        for half in sheets[1:]:
+            assert half.intersection(sheets[0]).buffer(-LAKE_SHEET_MAX_LAP_M / 2.0).is_empty
+        for pts in (lake, west, east):
+            assert not ring_crossings(pts)
 
     def test_a_lake_nothing_meets_is_written_as_before(self):
         gen = self._lake_only()

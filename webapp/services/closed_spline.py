@@ -147,7 +147,7 @@ def untangle_closed_ring(
 
     ``spike_max_area_m2``: the largest triangle a vertex may span with its
     neighbours and still be dropped. A forest loses nothing that shows with
-    a 279 m2 zig-zag; a tarn's ring is its water (#903), so the lake writer
+    a zig-zag of up to 1500 m2; a tarn's ring is its water (#903), so the lake writer
     passes a small one and its rings are repaired with added points instead.
     """
     if len(ring) < 3:

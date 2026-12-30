@@ -135,7 +135,6 @@ from config.forest_trees import (
 )
 from config.lakes import (
     LAKE_LEVEL_MAX_SAMPLES,
-    LAKE_RING_SPIKE_MAX_M2,
     LAKE_SURFACE_BELOW_LEVEL_M,
     LAKE_RING_CLOSE_M,
     lake_ring_buffer_m,
@@ -8106,10 +8105,11 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                     pts = lake_sheets.grade_ring(pts)
                 # No lake's curve crosses itself as drawn (12 of 82 rings
                 # did): repaired with added points, so the ring stays the
-                # water's own outline.
-                pts = untangle_closed_ring(
-                    pts, 2 * MAX_SPLINE_POINTS, name=name,
-                    spike_max_area_m2=LAKE_RING_SPIKE_MAX_M2,
+                # water's own outline. And where that curve still lies
+                # over a sheet written before, it is held to the ring.
+                pts = lake_sheets.simple_ring(pts, 2 * MAX_SPLINE_POINTS, name=name)
+                pts = lake_sheets.keep_off(
+                    pts, self._lake_sheets, 2 * MAX_SPLINE_POINTS, name=name,
                 )
                 out.append(pts)
                 # What a later ring gives way to is this water as drawn:

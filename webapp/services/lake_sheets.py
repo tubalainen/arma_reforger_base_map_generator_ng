@@ -32,6 +32,11 @@ from config.lakes import (
     LAKE_MOUTH_REACH_M,
     LAKE_MOUTH_SIDE_M,
     LAKE_MOUTH_STEP_M,
+    LAKE_RING_SPIKE_MAX_M2,
+    LAKE_SHEET_FIT_REACH_M,
+    LAKE_SHEET_FIT_ROUNDS,
+    LAKE_SHEET_FIT_SPACING_M,
+    LAKE_SHEET_MAX_LAP_M,
     LAKE_SHEET_MIN_NECK_M,
     LAKE_SHEET_MIN_PIECE_M2,
     LAKE_SHEET_SEAM_M,
@@ -252,3 +257,109 @@ def drawn_polygon(points: list[dict]):
         return None
     # A few centimetres' worth of points: what a later ring is cut to.
     return poly.simplify(_DRAWN_TOLERANCE_M, preserve_topology=True)
+
+
+def _xz(points: list[dict]) -> list[tuple]:
+    return [(q["x"], q["z"]) for q in points]
+
+
+def simple_ring(points: list[dict], max_pts: int, name: str = "") -> list[dict]:
+    """``points`` (a lake's ring, no closing point) such that the curve
+    Enfusion draws through them does not cross itself. A ring whose curve
+    is simple comes back as it is.
+
+    Otherwise the ring is graded and then untangled with
+    ``LAKE_RING_SPIKE_MAX_M2``: points are added on its edges, so the water
+    keeps its outline (12 of 82 rings on one map crossed themselves; all 12
+    come out with no area changed, and two of them only when graded first).
+    Should that leave a crossing, the ring is repaired as a forest's is, by
+    dropping the zig-zag: a sliver of water less, and no crossing."""
+    from services.closed_spline import ring_crossings, untangle_closed_ring
+
+    if len(points) < 4 or not ring_crossings(_xz(points)):
+        return points
+    out = grade_ring(points)
+    if ring_crossings(_xz(out)):
+        out = untangle_closed_ring(
+            out, max_pts, name=name, spike_max_area_m2=LAKE_RING_SPIKE_MAX_M2,
+        )
+    if ring_crossings(_xz(out)):
+        out = untangle_closed_ring(points, max_pts, name=name)
+    return out
+
+
+def _lap(points: list[dict], others: list):
+    """Where the water drawn through ``points`` lies over ``others`` in a
+    piece wider than ``LAKE_SHEET_MAX_LAP_M``, a little enlarged; None
+    where it does not."""
+    from shapely.ops import unary_union
+
+    drawn = drawn_polygon(points)
+    if drawn is None:
+        return None
+    near = [o for o in others if o is not None and o.intersects(drawn)]
+    if not near:
+        return None
+    over = unary_union([drawn.intersection(o) for o in near])
+    core = over.buffer(-LAKE_SHEET_MAX_LAP_M / 2.0)
+    if core.is_empty:
+        return None
+    return core.buffer(LAKE_SHEET_MAX_LAP_M / 2.0)
+
+
+def keep_off(points: list[dict], others: list, max_pts: int, name: str = "") -> list[dict]:
+    """``points`` with more of them where the water drawn through them
+    still lies over ``others`` (sheets written before, as drawn) by more
+    than a seam: a point every ``LAKE_SHEET_FIT_SPACING_M`` along the ring
+    within ``LAKE_SHEET_FIT_REACH_M`` of such a piece, so the curve keeps
+    to the ring there (twice or four times as far apart where that many
+    would pass ``max_pts``). Checked again up to ``LAKE_SHEET_FIT_ROUNDS``
+    times; a round that does not make the lap smaller is not taken. The
+    ring's outline is not moved."""
+    if not others:
+        return points
+    lap = _lap(points, others)
+    for _ in range(LAKE_SHEET_FIT_ROUNDS):
+        if lap is None:
+            break
+        dense = None
+        for spacing in (LAKE_SHEET_FIT_SPACING_M, 2 * LAKE_SHEET_FIT_SPACING_M, 4 * LAKE_SHEET_FIT_SPACING_M):
+            cand = _with_points_near(points, lap, spacing)
+            if len(cand) == len(points):
+                break
+            cand = simple_ring(grade_ring(cand), max_pts, name=name)
+            if len(cand) <= max_pts:
+                dense = cand
+                break
+        if dense is None:
+            break
+        after = _lap(dense, others)
+        if after is not None and after.area >= lap.area:
+            break
+        points, lap = dense, after
+    return points
+
+
+def _with_points_near(points: list[dict], where, spacing: float) -> list[dict]:
+    """``points`` with a point every ``spacing`` on the stretches of the
+    ring that lie within ``LAKE_SHEET_FIT_REACH_M`` of ``where``."""
+    from shapely.geometry import LineString, Point
+
+    out: list[dict] = []
+    count = len(points)
+    for i, a in enumerate(points):
+        b = points[(i + 1) % count]
+        out.append(a)
+        length = math.hypot(b["x"] - a["x"], b["z"] - a["z"])
+        if length <= spacing:
+            continue
+        edge = LineString([(a["x"], a["z"]), (b["x"], b["z"])])
+        if edge.distance(where) > LAKE_SHEET_FIT_REACH_M:
+            continue
+        pieces = int(math.ceil(length / spacing))
+        for k in range(1, pieces):
+            t = k / pieces
+            x, z = a["x"] + (b["x"] - a["x"]) * t, a["z"] + (b["z"] - a["z"]) * t
+            if Point(x, z).distance(where) <= LAKE_SHEET_FIT_REACH_M:
+                out.append({"x": x, "y": a["y"], "z": z})
+    return out

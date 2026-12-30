@@ -241,8 +241,18 @@ LAKE_SHEET_SEAM_M = 0.2
 # Where the curve Enfusion draws through a ring crosses itself, a point of the
 # ring is dropped only if the triangle it spans is at most this big; otherwise
 # points are added until the curve follows the ring. (A forest's outline may
-# lose a 1500 m2 zig-zag; a tarn's ring is its water.)
+# lose a zig-zag of up to 1500 m2; a tarn's ring is its water.)
 LAKE_RING_SPIKE_MAX_M2 = 0.5
+# A ring cut to another water's edge is checked as drawn: where its curve
+# still lies over that water in a piece wider than LAKE_SHEET_MAX_LAP_M (the
+# seam is 0.2 m), the ring gets a point every LAKE_SHEET_FIT_SPACING_M on its
+# edges within LAKE_SHEET_FIT_REACH_M of the piece, and is checked again, at
+# most LAKE_SHEET_FIT_ROUNDS times. (A 21 m by 3.4 m bulge of a river area's
+# curve lay over the lake beside it; one round took it away.)
+LAKE_SHEET_MAX_LAP_M = 0.7
+LAKE_SHEET_FIT_SPACING_M = 1.5
+LAKE_SHEET_FIT_REACH_M = 6.0
+LAKE_SHEET_FIT_ROUNDS = 3
 
 
 def validate_lake_prefab(water_type: str | None) -> str | None:
