@@ -221,9 +221,11 @@ LAKE_MOUTH_REACH_M = 8.0
 LAKE_MOUTH_STEP_M = 0.25
 LAKE_MOUTH_OVERLAP_M = 1.0
 LAKE_MOUTH_SIDE_M = 0.3
-# The tongue's outline carries a point every this many metres. Enfusion draws
-# a uniform Catmull-Rom curve through a ring's points (closed_spline); through
-# a tongue's four corners alone the curve left a quarter of it uncovered.
+# The tongue's outline carries a point every this many metres. The water is
+# laid inside the straight lines between a ring's points; the spline itself is
+# drawn as a uniform Catmull-Rom curve through them (closed_spline), and
+# through a tongue's four corners alone that curve swings a third of the
+# tongue's width off it and crosses the ring.
 LAKE_MOUTH_POINT_SPACING_M = 2.0
 # No Lake Generator's ring lies over another's (#903): a lake's ring is 3 m
 # outside its shore and a flat river area's a cell and a metre outside its
@@ -234,25 +236,18 @@ LAKE_MOUTH_POINT_SPACING_M = 2.0
 LAKE_SHEET_MIN_PIECE_M2 = 4.0
 LAKE_SHEET_MIN_NECK_M = 1.5
 # The two rings are not cut to one line: the later one keeps this much of the
-# strip, so the sheets lap by a hand's breadth. Each is drawn as its own curve
-# through its own points, and cut to the same line the two curves left
-# hairline slivers of bed between them.
+# strip, so the sheets lap by a hand's breadth and no hairline of bed shows
+# between them. The line it is cut to is the earlier water's edge as the Lake
+# Generator lays it: the straight lines between that ring's points
+# (lake_sheets.sheet_polygon). Cut to the curve the spline is drawn as, a
+# river area's ring stood 0.7 m off a lake's water along a 15 m edge, and the
+# bed between them lay bare (seen in Workbench, 2026-12-30).
 LAKE_SHEET_SEAM_M = 0.2
 # Where the curve Enfusion draws through a ring crosses itself, a point of the
 # ring is dropped only if the triangle it spans is at most this big; otherwise
 # points are added until the curve follows the ring. (A forest's outline may
 # lose a zig-zag of up to 1500 m2; a tarn's ring is its water.)
 LAKE_RING_SPIKE_MAX_M2 = 0.5
-# A ring cut to another water's edge is checked as drawn: where its curve
-# still lies over that water in a piece wider than LAKE_SHEET_MAX_LAP_M (the
-# seam is 0.2 m), the ring gets a point every LAKE_SHEET_FIT_SPACING_M on its
-# edges within LAKE_SHEET_FIT_REACH_M of the piece, and is checked again, at
-# most LAKE_SHEET_FIT_ROUNDS times. (A 21 m by 3.4 m bulge of a river area's
-# curve lay over the lake beside it; one round took it away.)
-LAKE_SHEET_MAX_LAP_M = 0.7
-LAKE_SHEET_FIT_SPACING_M = 1.5
-LAKE_SHEET_FIT_REACH_M = 6.0
-LAKE_SHEET_FIT_ROUNDS = 3
 
 
 def validate_lake_prefab(water_type: str | None) -> str | None:

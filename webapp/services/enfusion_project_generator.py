@@ -8071,8 +8071,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
           over another, but for a seam);
         - with a tongue out to the end of every stream that meets this
           water (no bare bed between the two);
-        - with points enough that the curve Enfusion draws through them
-          follows the ring and does not cross itself.
+        - with points enough that the curve the spline is drawn as does
+          not cross itself (the water lies inside the straight lines
+          between the points either way).
 
         A ring none of this touches comes back as it is. Counted in
         ``lake_stats``: ``mouths`` and ``overlap_m2``."""
@@ -8105,16 +8106,15 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                     pts = lake_sheets.grade_ring(pts)
                 # No lake's curve crosses itself as drawn (12 of 82 rings
                 # did): repaired with added points, so the ring stays the
-                # water's own outline. And where that curve still lies
-                # over a sheet written before, it is held to the ring.
+                # water's own outline.
                 pts = lake_sheets.simple_ring(pts, 2 * MAX_SPLINE_POINTS, name=name)
-                pts = lake_sheets.keep_off(
-                    pts, self._lake_sheets, 2 * MAX_SPLINE_POINTS, name=name,
-                )
                 out.append(pts)
-                # What a later ring gives way to is this water as drawn:
-                # inside the curve through the points written.
-                self._lake_sheets.append(lake_sheets.drawn_polygon(pts) or grown)
+                # What a later ring gives way to is this water as the Lake
+                # Generator lays it: inside the straight lines between the
+                # points written, not inside the curve the spline is drawn
+                # as (seen in Workbench: a ring cut to the curve left a
+                # wedge of bare bed 0.7 m wide along a 15 m edge).
+                self._lake_sheets.append(lake_sheets.sheet_polygon(pts) or grown)
                 if mouths:
                     self.lake_stats["mouths"] = self.lake_stats.get("mouths", 0) + mouths
             if overlap > 0.0:
