@@ -731,7 +731,19 @@
         "generator_fq": {"type": "string"},
         "layer": {"type": "string"},
         "with_generator": {"type": "integer", "minimum": 0},
-        "without_level": {"type": "integer", "minimum": 0}
+        "without_level": {"type": "integer", "minimum": 0},
+        "surface_below_level_m": {
+          "description": "How far under the level its shore is shaped to a lake's water is written (#903). The bed is carved deeper by as much, and stream water is eased down to it at a mouth.",
+          "type": "number", "minimum": 0
+        },
+        "mouths": {
+          "description": "Stream and river ends a lake's ring was drawn out to, so that no bare bed lies between the two waters (#903).",
+          "type": "integer", "minimum": 0
+        },
+        "overlap_removed_m2": {
+          "description": "Area of Lake Generator rings that lay under a ring written before them and was cut away: no sheet of water lies over another (#903).",
+          "type": "number", "minimum": 0
+        }
       }
     },
     "rivers": {

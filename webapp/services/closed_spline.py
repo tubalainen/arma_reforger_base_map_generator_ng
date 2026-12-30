@@ -135,6 +135,7 @@ def untangle_closed_ring(
     ring: list[dict],
     max_pts: int,
     name: str = "",
+    spike_max_area_m2: float = SPIKE_MAX_AREA_M2,
 ) -> list[dict]:
     """Return *ring* changed so the curve drawn through it does not cross itself.
 
@@ -143,6 +144,11 @@ def untangle_closed_ring(
     list). A ring that cannot be cleared within :data:`MAX_REPAIR_STEPS` is
     logged as an error and returned with as few crossings as were reached;
     it is never dropped.
+
+    ``spike_max_area_m2``: the largest triangle a vertex may span with its
+    neighbours and still be dropped. A forest loses nothing that shows with
+    a 279 m2 zig-zag; a tarn's ring is its water (#903), so the lake writer
+    passes a small one and its rings are repaired with added points instead.
     """
     if len(ring) < 3:
         return ring
@@ -156,7 +162,7 @@ def untangle_closed_ring(
         crossings = ring_crossings(xz.tolist())
         if not crossings:
             break
-        step = _repair_step(xz, ys, crossings, max_pts)
+        step = _repair_step(xz, ys, crossings, max_pts, spike_max_area_m2)
         if step is None:
             break
         xz, ys = step
@@ -186,7 +192,10 @@ def _span(n: int, a: int, b: int) -> list[int]:
     return [(b + k) % n for k in range(n - fwd + 1)]
 
 
-def _repair_step(xz: np.ndarray, ys: list, crossings, max_pts: int):
+def _repair_step(
+    xz: np.ndarray, ys: list, crossings, max_pts: int,
+    spike_max_area_m2: float = SPIKE_MAX_AREA_M2,
+):
     """One repair of the first crossing; None when nothing helps."""
     n = len(xz)
     written = n + 1  # with the closing point
@@ -204,7 +213,7 @@ def _repair_step(xz: np.ndarray, ys: list, crossings, max_pts: int):
     if n > 3:
         for k in involved:
             tri = np.array([xz[k - 1], xz[k], xz[(k + 1) % n]])
-            if _area(tri) > SPIKE_MAX_AREA_M2:
+            if _area(tri) > spike_max_area_m2:
                 continue
             cand = np.delete(xz, k, axis=0)
             if not _valid(cand):

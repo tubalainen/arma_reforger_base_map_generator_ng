@@ -21,6 +21,7 @@ from pathlib import Path
 
 from services.entity_naming import terrain_entity_name
 from config.roads import ROAD_DITCH_DEPTH_M, ROAD_DITCH_DEPTH_RANGE_M
+from config.lakes import LAKE_SURFACE_BELOW_LEVEL_M
 from config.buildings import (
     BUILDING_STREAM_GAP_MIN_AREA_M2,
     building_catalogue,
@@ -2929,14 +2930,21 @@ beds, wet meadows and salt marshes are kept free of trees.{self._forest_edge_sen
 Your terrain has **{lakes}** lakes/ponds/reservoirs and **{rivers}** rivers/streams.
 
 **Lakes (closed splines)**: The water layer contains one closed `SplineShapeEntity`
-per lake/pond/reservoir. Each lies **flat, half a metre under the level the
-heightmap shaped that lake's shore to** (the bank hides the water's edge), and carries an `LG_Lake_01` Lake Generator child
+per lake/pond/reservoir. Each lies **flat, {LAKE_SURFACE_BELOW_LEVEL_M:g} m under the level the
+heightmap shaped that lake's shore to** (the bank hides the water's edge, and
+the bed is carved deeper by as much), and carries an `LG_Lake_01` Lake Generator child
 (`LakeGeneratorEntity`), so the lake has water in game and on the in-game map
 (Phase 10). Like a forest generator, it is built when Workbench calls
 `OnShapeChanged`: move one point of the spline a little and back, or let the
 importer build it. A lake whose ring has no levelled ground under it (a sliver
 smaller than the heightmap's cells) stays an outline: the water would float
 above the shore. `import_manifest.json` counts both under `lakes`.
+
+Where a stream or river ends at a lake, the lake's spline reaches out over the
+stream's end, so one water meets the other with no bare bed between them, and
+no lake spline lies over another lake's: the later one stops at the first
+(`lakes.mouths` and `lakes.overlap_removed_m2` in the manifest). A stream's
+water sinks to the lake's over its last metres.
 
 > Keep the spline flat. The water surface follows the spline's height, and
 > the bed below it is already carved into the heightmap. The spline is the

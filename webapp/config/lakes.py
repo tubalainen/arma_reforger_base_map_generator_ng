@@ -206,6 +206,43 @@ LAKE_SURFACE_BELOW_LEVEL_M = 0.5
 # until its own profile falls below it.
 LAKE_MOUTH_BELOW_WATER_M = 0.05
 LAKE_MOUTH_SLOPE_M_PER_M = 0.03
+# Where that stream's water ends and the lake's begins there must be no bare
+# bed (#903): the stream's ribbon ends square where the raster says the ring
+# is, the ring is the shoreline simplified to a few points, and a straight-
+# edged patch of carved channel lay between them under no water (28 of 82
+# lakes on a 9 km map). So the lake's ring grows a tongue out to every end of
+# river water that lies within LAKE_MOUTH_REACH_M of it in plan and within
+# LAKE_MOUTH_STEP_M of its water in height (an end over a fall is further off
+# and keeps its own end). The tongue is the stream's water wide there and
+# LAKE_MOUTH_SIDE_M more on each side, and lies LAKE_MOUTH_OVERLAP_M over the
+# ribbon's end, as a tributary's water lies over the river it joins
+# (RIVER_JOIN_OVERLAP_M). Every mouth measured lay within 2.8 m of its ring.
+LAKE_MOUTH_REACH_M = 8.0
+LAKE_MOUTH_STEP_M = 0.25
+LAKE_MOUTH_OVERLAP_M = 1.0
+LAKE_MOUTH_SIDE_M = 0.3
+# The tongue's outline carries a point every this many metres. Enfusion draws
+# a uniform Catmull-Rom curve through a ring's points (closed_spline); through
+# a tongue's four corners alone the curve left a quarter of it uncovered.
+LAKE_MOUTH_POINT_SPACING_M = 2.0
+# No Lake Generator's ring lies over another's (#903): a lake's ring is 3 m
+# outside its shore and a flat river area's a cell and a metre outside its
+# own, so where the two bodies touch they overlapped over a strip, two sheets
+# 4 to 16 mm apart in height over 80 to 330 m2. The ring written later gives
+# way; a piece of it smaller than LAKE_SHEET_MIN_PIECE_M2 is not written, and
+# a spike of it thinner than LAKE_SHEET_MIN_NECK_M goes too.
+LAKE_SHEET_MIN_PIECE_M2 = 4.0
+LAKE_SHEET_MIN_NECK_M = 1.5
+# The two rings are not cut to one line: the later one keeps this much of the
+# strip, so the sheets lap by a hand's breadth. Each is drawn as its own curve
+# through its own points, and cut to the same line the two curves left
+# hairline slivers of bed between them.
+LAKE_SHEET_SEAM_M = 0.2
+# Where the curve Enfusion draws through a ring crosses itself, a point of the
+# ring is dropped only if the triangle it spans is at most this big; otherwise
+# points are added until the curve follows the ring. (A forest's outline may
+# lose a 1500 m2 zig-zag; a tarn's ring is its water.)
+LAKE_RING_SPIKE_MAX_M2 = 0.5
 
 
 def validate_lake_prefab(water_type: str | None) -> str | None:
