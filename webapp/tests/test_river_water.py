@@ -19,7 +19,7 @@ WEBAPP_DIR = Path(__file__).parent.parent
 if str(WEBAPP_DIR) not in sys.path:
     sys.path.insert(0, str(WEBAPP_DIR))
 
-from config.lakes import lake_ring_buffer_m  # noqa: E402
+from config.lakes import LAKE_SURFACE_BELOW_LEVEL_M, lake_ring_buffer_m  # noqa: E402
 from config.rivers import (  # noqa: E402
     RIVER_GAP_FILL_M,
     RIVER_GENERATOR_PATH,
@@ -483,14 +483,18 @@ AREA = _fc(_polygon_feature([AREA_RING], water_type="river"))
 
 
 class TestRiverAreas:
-    def test_a_flat_river_area_gets_a_lake_generator_at_its_level(self):
+    def test_a_flat_river_area_gets_a_lake_generator_below_its_level(self):
         level = _area_level((1024, 1537, 500, 1001, 7.25))
         gen = _gen(AREA, river_area_level=level)
         out = gen._generate_water_layer()
         assert out.count("LakeGeneratorEntity") == 1
         # #633: the ring is the area's own outline plus a cell and a metre
         # (the cells the carve cut), not the lakes' five.
-        assert "coords %.3f 7.250 %.3f" % (1000.0 - 1.0 - gen.cell_size, 2000.0 + 1.0 + gen.cell_size) in out
+        # #903: the water lies LAKE_SURFACE_BELOW_LEVEL_M under the level.
+        assert "coords %.3f %.3f %.3f" % (
+            1000.0 - 1.0 - gen.cell_size, 7.25 - LAKE_SURFACE_BELOW_LEVEL_M,
+            2000.0 + 1.0 + gen.cell_size,
+        ) in out
         block = gen.rivers_block()
         assert block["areas_with_generator"] == 1
         # Counted apart from the lakes.

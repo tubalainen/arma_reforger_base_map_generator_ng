@@ -80,7 +80,13 @@ from config.rivers import (
     STREAM_WIDTH_TYPES,
     WET_WATER_TYPES,
 )
-from config.lakes import lake_ring_buffer_m
+from config.lakes import (
+    LAKE_MOUTH_BELOW_WATER_M,
+    LAKE_MOUTH_SLOPE_M_PER_M,
+    LAKE_RIM_MOUTH_TOLERANCE_M,
+    LAKE_SURFACE_BELOW_LEVEL_M,
+    lake_ring_buffer_m,
+)
 from services.utils.terrain_surface import sample_surface
 
 logger = logging.getLogger(__name__)
@@ -694,6 +700,71 @@ def _any_at(mask: np.ndarray, rc: np.ndarray, cc: np.ndarray, offsets) -> np.nda
     return out
 
 
+def _level_at(levels: np.ndarray, rc: np.ndarray, cc: np.ndarray, offsets) -> np.ndarray:
+    """A finite value of ``levels`` found at an offset round each (row,
+    col); NaN where there is none."""
+    h, w = levels.shape
+    out = np.full(len(rc), np.nan)
+    for dr, dc in zip(*offsets):
+        found = levels[np.clip(rc + dr, 0, h - 1), np.clip(cc + dc, 0, w - 1)]
+        out = np.where(np.isnan(out), found, out)
+    return out
+
+
+def meet_standing_water(
+    surface: np.ndarray, along_m: np.ndarray, in_body: np.ndarray, body_water: np.ndarray,
+) -> np.ndarray:
+    """#903: a line's water where it enters and leaves a lake or a flat
+    river area, whose own water is written below its level.
+
+    ``surface``: the line's water per sample, downstream order.
+    ``in_body``: the samples in such a body's water or within its ring's
+    reach. ``body_water``: that body's water as written (NaN elsewhere).
+
+    Per body the line passes: its samples there lie no higher than
+    ``LAKE_MOUTH_BELOW_WATER_M`` under the body's water; upstream the line
+    comes down to that over its last metres, ``LAKE_MOUTH_SLOPE_M_PER_M``
+    steeper than it ran; downstream it stays there until its own surface
+    falls below it (it never rises on the way).
+    The water is only ever lowered, and only water that met the body at its
+    level: a line that comes in over a fall, more than
+    ``LAKE_RIM_MOUTH_TOLERANCE_M`` above the level, is left as it is."""
+    out = np.asarray(surface, dtype=np.float64).copy()
+    n = len(out)
+    # The line's water lies RIVER_SURFACE_BELOW_LEVEL_M under its own level.
+    most = (
+        LAKE_SURFACE_BELOW_LEVEL_M + LAKE_MOUTH_BELOW_WATER_M + LAKE_RIM_MOUTH_TOLERANCE_M
+        - RIVER_SURFACE_BELOW_LEVEL_M
+    )
+    for a, b in _runs(np.asarray(in_body, dtype=bool)):
+        water = np.asarray(body_water[a:b], dtype=np.float64)
+        water = water[np.isfinite(water)]
+        if not water.size:
+            continue
+        cap = float(np.median(water)) - LAKE_MOUTH_BELOW_WATER_M
+        here = out[a:b]
+        out[a:b] = np.where(here - cap <= most, np.minimum(here, cap), here)
+        # Upstream: what the last sample before the body is lowered by is
+        # taken off the samples above it, less with every metre (a ramp
+        # against the line's own surface: against the level alone it would
+        # never end on a stream steeper than the slope).
+        i = a - 1
+        first = float(surface[i] - cap) if i >= 0 else 0.0
+        while i >= 0 and not in_body[i] and 0.0 < first <= most:
+            lower = first - LAKE_MOUTH_SLOPE_M_PER_M * float(along_m[a - 1] - along_m[i])
+            if lower <= 0.0:
+                break
+            out[i] = min(out[i], float(surface[i]) - lower)
+            i -= 1
+        i = b if b < n and surface[b] - cap <= most else n
+        while i < n and not in_body[i] and out[i] > cap:
+            if surface[i] > surface[i - 1] + 1e-6:
+                break       # the line climbs (a barrier): not this water's
+            out[i] = cap
+            i += 1
+    return out
+
+
 def _min_at(raster: np.ndarray, rc: np.ndarray, cc: np.ndarray, half: int) -> np.ndarray:
     """The lowest value of ``raster`` in the (2*half+1)^2 window round each
     (row, col) -- a minimum filter read at the samples only, which costs
@@ -811,8 +882,10 @@ def plan_river_water(
     # Standing water (lakes, ponds, reservoirs, flat river areas) and the
     # sea, read within the reach of their own water round each sample.
     standing = np.zeros((h, w), dtype=bool)
+    lake_levels = area_levels = None        # #903: read where a line meets them
     if lake_level is not None and np.shape(lake_level) == (h, w):
-        standing |= np.isfinite(np.asarray(lake_level, dtype=np.float64))
+        lake_levels = np.asarray(lake_level, dtype=np.float64)
+        standing |= np.isfinite(lake_levels)
     if sea_mask is not None and np.shape(sea_mask) == (h, w):
         standing |= np.asarray(sea_mask, dtype=bool)
     # #622: as far as the lake's own ring lies outside it (it was 5 m).
@@ -823,7 +896,8 @@ def plan_river_water(
     # (#626).
     flat_area = np.zeros((h, w), dtype=bool)
     if river_area_level is not None and np.shape(river_area_level) == (h, w):
-        flat_area = np.isfinite(np.asarray(river_area_level, dtype=np.float64))
+        area_levels = np.asarray(river_area_level, dtype=np.float64)
+        flat_area = np.isfinite(area_levels)
     flat_offsets = _disk_offsets((RIVER_AREA_RING_BUFFER_M + cell_m) / cell_m)
     has_flat = bool(flat_area.any())
     sloping = None
@@ -1077,6 +1151,20 @@ def plan_river_water(
             else np.zeros(n, dtype=bool)
         )
         dry_standing = dry_standing | dry_flat
+        # #903: the Lake Generators' water lies below their level, and the
+        # line meets it there.
+        if LAKE_SURFACE_BELOW_LEVEL_M > 0 and dry_standing.any():
+            at = np.flatnonzero(dry_standing)
+            body = np.full(n, np.nan)
+            for raster, offsets in ((area_levels, flat_offsets), (lake_levels, standing_offsets)):
+                if raster is None:
+                    continue
+                found = _level_at(raster, rc[at], cc[at], offsets)
+                body[at] = np.where(np.isfinite(found), found, body[at])
+            surface = meet_standing_water(
+                surface, np.concatenate(([0.0], np.cumsum(step))), dry_standing,
+                body - LAKE_SURFACE_BELOW_LEVEL_M,
+            )
 
         # 1b. Step 2: a river area with no single level. Its floor is carved
         # across the whole area, so the water spans it: at each sample, from

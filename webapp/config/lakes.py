@@ -176,14 +176,36 @@ KNOWN_LAKE_PREFABS: dict[str, str] = {
 }
 
 # The water surface (#492). The heightmap gives every connected standing-water
-# region one level and carves the bed below it (flatten_water_in_heightmap);
-# the lake spline is written flat at that level, so the generator's water
-# sits exactly on it whether or not it flattens by the bottom plane (it does
-# not move the terrain either way: measured, no change at 30 samples on five
-# lakes). A ring with no levelled pixel under it gets no generator.
+# region one level (flatten_water_in_heightmap); the lake spline is written
+# flat, LAKE_SURFACE_BELOW_LEVEL_M under that level, and the generator's
+# water sits on the spline whether or not it flattens by the bottom plane (it
+# does not move the terrain either way: measured, no change at 30 samples on
+# five lakes). A ring with no levelled pixel under it gets no generator.
 #
 # The level is read at the ring's interior points, at most this many.
 LAKE_LEVEL_MAX_SAMPLES = 400
+
+# #903 (owner, 2026-12-30): the water of a lake, a pond and a river area
+# carved flat lies this far below the level its shore is shaped to, and its
+# bed is carved that much deeper. The sheet reaches the ring, 3 m outside the
+# shoreline at 2 m cells, and was hidden there by LAKE_RIM_LIP_M (0.2 m) of
+# ground beside a bed that falls a metre a cell on a small lake. Redrawn from
+# every 2nd / 4th / 8th vertex, as terrain is at a distance, that ground
+# dropped below the sheet over 33 % / 56 % / 56 % of the strip round the 37
+# lakes under 5000 m2 of one 9 km map (13 % / 27 % / 44 % round all 82), and
+# the water showed through the bank in straight-edged patches that changed as
+# one walked round the lake. With the sheet 0.5 m lower: 0.8 % / 23 % / 37 %
+# (1.0 m: 0.6 % / 6.8 % / 20 %). Not more than this: a stream's channel is
+# STREAM_DEPTH_M (1.03 m) deep where it meets the lake, and the lake's water
+# has to stand in it.
+LAKE_SURFACE_BELOW_LEVEL_M = 0.5
+# A stream or river meets that water at its own height: its surface is no
+# higher than this far under the lake's water where it enters or leaves it,
+# and comes down to it over its last metres upstream, this much steeper than
+# it ran (0.4 m in 13 m). Downstream of a lake it stays at the lake's water
+# until its own profile falls below it.
+LAKE_MOUTH_BELOW_WATER_M = 0.05
+LAKE_MOUTH_SLOPE_M_PER_M = 0.03
 
 
 def validate_lake_prefab(water_type: str | None) -> str | None:

@@ -2929,8 +2929,8 @@ beds, wet meadows and salt marshes are kept free of trees.{self._forest_edge_sen
 Your terrain has **{lakes}** lakes/ponds/reservoirs and **{rivers}** rivers/streams.
 
 **Lakes (closed splines)**: The water layer contains one closed `SplineShapeEntity`
-per lake/pond/reservoir. Each lies **flat at the water level the heightmap
-carved that lake below** and carries an `LG_Lake_01` Lake Generator child
+per lake/pond/reservoir. Each lies **flat, half a metre under the level the
+heightmap shaped that lake's shore to** (the bank hides the water's edge), and carries an `LG_Lake_01` Lake Generator child
 (`LakeGeneratorEntity`), so the lake has water in game and on the in-game map
 (Phase 10). Like a forest generator, it is built when Workbench calls
 `OnShapeChanged`: move one point of the spline a little and back, or let the

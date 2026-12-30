@@ -240,14 +240,17 @@ class TestLakeGeneratorChild:
         assert gen.generator_children.get("LakeGeneratorEntity") == 1
         assert f"${{{_ARMA_GUID}}}" not in out
 
-    def test_lake_spline_is_flat_at_the_level(self):
+    def test_lake_spline_is_flat_below_the_level(self):
+        # #903: LAKE_SURFACE_BELOW_LEVEL_M under the level the shore holds.
         import re
+        from config.lakes import LAKE_SURFACE_BELOW_LEVEL_M
         _, out = self._water(
             _poly_feature([_RING], water_type="lake"), lake_level=_lake_levels(12.5),
         )
         block = out[out.index("SplineShapeEntity Lake_"):]
         coords = re.search(r" coords (\S+) (\S+) (\S+)", block)
-        assert float(coords.group(2)) == pytest.approx(12.5)
+        assert LAKE_SURFACE_BELOW_LEVEL_M > 0
+        assert float(coords.group(2)) == pytest.approx(12.5 - LAKE_SURFACE_BELOW_LEVEL_M)
         ys = [float(m.group(1)) for m in re.finditer(r"Position \S+ (\S+) \S+", block)]
         assert len(ys) >= 4
         assert all(y == 0.0 for y in ys)

@@ -37,6 +37,7 @@ from config.lakes import (
     LAKE_MAX_DEPTH_M,
     LAKE_SHORE_BLEND_PX,
     LAKE_SHORE_SLOPE_M_PER_M,
+    LAKE_SURFACE_BELOW_LEVEL_M,
     SEA_DROPOFF_SLOPE_M_PER_M,
     SEA_FULL_DEPTH_DISTANCE_M,
     SEA_MAX_DEPTH_M,
@@ -939,13 +940,16 @@ def flatten_water_in_heightmap(
     region_depth_map: dict[int, float] | None = None,
     level_out: np.ndarray | None = None,
     keep_mask: np.ndarray | None = None,
+    surface_drop_m: float = 0.0,
 ) -> np.ndarray:
     """
     Set water-surface level per region and carve a depth bowl below it.
 
     ``level_out`` (#492), when given, is a C-ordered float array the shape of
-    ``elevation``: every water pixel is set to its region's water level, the
-    height the lake spline and its Lake Generator are written at.
+    ``elevation``: every water pixel is set to its region's level, the
+    height its shore is shaped to. ``surface_drop_m`` (#903): the water is
+    written that far below the level (``LAKE_SURFACE_BELOW_LEVEL_M``), so the
+    bowl is carved that much deeper; the level and the shore are not moved.
 
     For each connected water region we compute a single water-surface elevation
     (10th percentile of the region's source-DEM elevations — robust against
@@ -1053,7 +1057,7 @@ def flatten_water_in_heightmap(
     valid = max_dist > 0
     safe_max_dist = np.where(valid, max_dist, 1.0)
     norm = dist_sorted / safe_max_dist[labs]   # 0 at shore, 1 at deepest pt
-    carved = levels[labs] - region_max_depth[labs] * norm
+    carved = levels[labs] - float(surface_drop_m) - region_max_depth[labs] * norm
 
     result = elevation.copy()
     write = valid[labs]
@@ -2193,6 +2197,10 @@ def _carve_flowing_areas(
 
         shore = ndimage.distance_transform_edt(own) * pixel_size_m
         depth = np.minimum(FLOW_MAX_DEPTH_M, shore * FLOW_SHORE_SLOPE_M_PER_M)
+        if flat:
+            # #903: its Lake Generator's water is written below the level,
+            # as a lake's is, and the bed lies that much deeper.
+            depth = depth + LAKE_SURFACE_BELOW_LEVEL_M
         target = np.where(own, level - depth, np.inf)
 
         in_bank = (~own) & (outside <= bank_px)
@@ -3754,6 +3762,8 @@ def generate_heightmap(
                     shore_slope_m_per_m=slope,
                     level_out=level_out,
                     keep_mask=flow_band if mask is wetland_mask else None,
+                    # #903: a lake's water is written below its level.
+                    surface_drop_m=LAKE_SURFACE_BELOW_LEVEL_M if mask is lake_mask else 0.0,
                 )
 
     if flat_area_level is not None and lake_level is not None:

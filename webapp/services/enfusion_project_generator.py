@@ -135,6 +135,7 @@ from config.forest_trees import (
 )
 from config.lakes import (
     LAKE_LEVEL_MAX_SAMPLES,
+    LAKE_SURFACE_BELOW_LEVEL_M,
     LAKE_RING_CLOSE_M,
     lake_ring_buffer_m,
     validate_lake_prefab,
@@ -4083,8 +4084,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         header = (
             "// Water layer — lakes/ponds/reservoirs as closed splines,\n"
             "// rivers/streams/canals as open splines.\n"
-            "// Every lake spline lies flat at the water level the heightmap\n"
-            "// carved it below, with an LG_Lake_01 Lake Generator child (#492):\n"
+            "// Every lake spline lies flat, %.1f m under the level the heightmap\n"
+            "// shaped its shore to, with an LG_Lake_01 Lake Generator child (#492):\n"
+            % LAKE_SURFACE_BELOW_LEVEL_M +
             "// water in game, and water on the in-game map.\n"
             "// Streams, rivers and canals hold water where the carved channel\n"
             "// does: an R_RiverMedium_01 RiverEntity child on a spline at the\n"
@@ -7983,9 +7985,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                 )
             piece_child = child_prefab
             if naming_kind == "Lake" and child_prefab:
-                # #492: the spline lies flat at the level the heightmap
-                # carved this water below, so the generator's water sits on
-                # it. No levelled ground under the ring, no generator.
+                # #492: the spline lies flat, so the generator's water sits
+                # on it. No levelled ground under the ring, no generator.
                 level = self._lake_level_for_ring(simplified)
                 if (
                     level is not None and self._ring_level_source is not None
@@ -8005,7 +8006,13 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                         # its carved bed does not show already.
                         continue
                 else:
-                    simplified = [{**p, "y": level} for p in simplified]
+                    # #903: LAKE_SURFACE_BELOW_LEVEL_M under the level the
+                    # shore is shaped to and held at (the test above reads
+                    # the shore against the level itself); the heightmap's
+                    # bed lies deeper by as much, a lake's and a flat river
+                    # area's alike.
+                    water = round(level - LAKE_SURFACE_BELOW_LEVEL_M, 3)
+                    simplified = [{**p, "y": water} for p in simplified]
                     self.lake_stats["with_generator"] += 1
             entities.append(
                 self._render_closed_spline(
