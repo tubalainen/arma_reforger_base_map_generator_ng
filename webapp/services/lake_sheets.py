@@ -26,6 +26,8 @@ import math
 from dataclasses import dataclass
 from typing import Iterable, Optional
 
+import numpy as np
+
 from config.lakes import (
     LAKE_MOUTH_OVERLAP_M,
     LAKE_MOUTH_POINT_SPACING_M,
@@ -45,6 +47,46 @@ from config.lakes import (
 # Samples of the drawn curve per ring edge, for the area a sheet covers.
 _DRAWN_SAMPLES = 12
 _DRAWN_TOLERANCE_M = 0.05
+
+
+class Sheets:
+    """The sheets of water written so far, found by where they lie: a map
+    of lakeland has thousands, and each new ring asks which of them it
+    touches. A list that answers ``near`` from the sheets' bounding boxes."""
+
+    def __init__(self) -> None:
+        self._polys: list = []
+        self._bounds = np.empty((64, 4), dtype=np.float64)
+
+    def __len__(self) -> int:
+        return len(self._polys)
+
+    def __iter__(self):
+        return iter(self._polys)
+
+    def append(self, poly) -> None:
+        count = len(self._polys)
+        if count == len(self._bounds):
+            self._bounds = np.concatenate([self._bounds, np.empty_like(self._bounds)])
+        self._bounds[count] = poly.bounds
+        self._polys.append(poly)
+
+    def near(self, geom, pad: float = 0.0) -> list:
+        """The sheets whose bounding box meets ``geom``'s, ``pad`` wider."""
+        count = len(self._polys)
+        if not count:
+            return []
+        x0, z0, x1, z1 = geom.bounds
+        b = self._bounds[:count]
+        hit = (b[:, 0] <= x1 + pad) & (b[:, 2] >= x0 - pad) & (b[:, 1] <= z1 + pad) & (b[:, 3] >= z0 - pad)
+        return [self._polys[i] for i in np.flatnonzero(hit)]
+
+
+def _near(others, geom) -> list:
+    """``others`` (a ``Sheets`` or a plain list) that may meet ``geom``."""
+    if isinstance(others, Sheets):
+        return others.near(geom)
+    return [o for o in others if o is not None]
 
 
 @dataclass(frozen=True)
@@ -101,8 +143,13 @@ def reach_river_ends(poly, water_y: float, ends: Iterable[WaterEnd]):
     from shapely.ops import nearest_points, unary_union
 
     tongues = []
+    x0, z0, x1, z1 = poly.bounds
+    x0, z0 = x0 - LAKE_MOUTH_REACH_M, z0 - LAKE_MOUTH_REACH_M
+    x1, z1 = x1 + LAKE_MOUTH_REACH_M, z1 + LAKE_MOUTH_REACH_M
     for end in ends:
         if abs(end.y - water_y) > LAKE_MOUTH_STEP_M:
+            continue
+        if not (x0 <= end.x <= x1 and z0 <= end.z <= z1):
             continue
         here = Point(end.x, end.z)
         gap = poly.distance(here)
@@ -148,15 +195,17 @@ def reach_river_ends(poly, water_y: float, ends: Iterable[WaterEnd]):
 def clear_of(poly, others: Iterable) -> tuple[list, float]:
     """``poly`` without what lies under the sheets in ``others``: its
     pieces of at least ``LAKE_SHEET_MIN_PIECE_M2`` (largest first) and the
-    square metres taken away. Untouched, it comes back as it is."""
+    square metres taken away. Untouched, it comes back as it is.
+
+    A sheet that lies wholly inside the ring stays under it: a closed
+    spline has no hole to leave for it."""
     from shapely.ops import unary_union
 
-    near = [o for o in others if o is not None and not o.is_empty and o.intersects(poly)]
+    near = [o for o in _near(others, poly) if not o.is_empty and o.intersects(poly)]
     if not near:
         return [poly], 0.0
     taken = unary_union(near)
-    overlap = float(poly.intersection(taken).area)
-    if overlap <= 0.0:
+    if float(poly.intersection(taken).area) <= 0.0:
         return [poly], 0.0
     # LAKE_SHEET_SEAM_M of the strip stays, so the two sheets lap a little.
     left = poly.difference(taken.buffer(-LAKE_SHEET_SEAM_M))
@@ -170,7 +219,10 @@ def clear_of(poly, others: Iterable) -> tuple[list, float]:
     ]
     parts = [_shell(g) for g in parts if g.area >= LAKE_SHEET_MIN_PIECE_M2]
     parts.sort(key=lambda g: -g.area)
-    return parts, overlap
+    removed = float(poly.area - sum(g.area for g in parts))
+    if len(parts) == 1 and removed < 0.01:
+        return [poly], 0.0
+    return parts, max(removed, 0.0)
 
 
 def _shell(poly):
@@ -297,7 +349,7 @@ def _lap(points: list[dict], others: list):
     drawn = drawn_polygon(points)
     if drawn is None:
         return None
-    near = [o for o in others if o is not None and o.intersects(drawn)]
+    near = [o for o in _near(others, drawn) if o.intersects(drawn)]
     if not near:
         return None
     over = unary_union([drawn.intersection(o) for o in near])
@@ -316,8 +368,18 @@ def keep_off(points: list[dict], others: list, max_pts: int, name: str = "") -> 
     would pass ``max_pts``). Checked again up to ``LAKE_SHEET_FIT_ROUNDS``
     times; a round that does not make the lap smaller is not taken. The
     ring's outline is not moved."""
-    if not others:
+    if not len(others):
         return points
+    if isinstance(others, Sheets):
+        # Only the sheets this ring's curve can reach: it swings no further
+        # outside the ring's own box than half its longest edge.
+        from shapely.geometry import MultiPoint
+
+        xz = _xz(points)
+        longest = max(math.dist(a, b) for a, b in zip(xz, xz[1:] + xz[:1]))
+        others = others.near(MultiPoint(xz), pad=longest / 2.0)
+        if not others:
+            return points
     lap = _lap(points, others)
     for _ in range(LAKE_SHEET_FIT_ROUNDS):
         if lap is None:

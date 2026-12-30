@@ -463,7 +463,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         self._ring_level_source = None
         # #903: the rings written with a Lake Generator so far, in plan, and
         # the ends of the river water (None until the water layer reads them).
-        self._lake_sheets: list = []
+        self._lake_sheets = lake_sheets.Sheets()
         self._river_ends: Optional[list] = None
         # #332: the vertices the road bed cut as a ditch, same shape, or None.
         self.ditch_mask = ditch_mask
@@ -4110,7 +4110,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         # Only standing water goes into the union: a lake that touches a
         # wetland or a river area was merged with it, took its properties
         # and lost its spline (9 of 50 lakes on an 8 km Lillehammer map, #318).
-        self._lake_sheets = []
+        self._lake_sheets = lake_sheets.Sheets()
         self._river_ends = None
         standing_values = ("lake", "pond", "reservoir", "water")
         water_in = self.water_features

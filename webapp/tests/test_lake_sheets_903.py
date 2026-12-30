@@ -127,7 +127,8 @@ class TestNoSheetLiesOverAnother:
     def test_the_later_ring_gives_way(self):
         other = box(30.0, -10.0, 80.0, 50.0)
         parts, overlap = lake_sheets.clear_of(LAKE, [other])
-        assert overlap == pytest.approx(400.0)
+        # What was taken away: the 400 m2 under the other, less the seam.
+        assert overlap == pytest.approx(400.0 - LAKE_SHEET_SEAM_M * 40.0)
         (part,) = parts
         # All but a seam of LAKE_SHEET_SEAM_M along the 40 m they share.
         assert part.intersection(other).area == pytest.approx(LAKE_SHEET_SEAM_M * 40.0)
@@ -136,6 +137,18 @@ class TestNoSheetLiesOverAnother:
     def test_a_ring_nothing_touches_is_itself(self):
         parts, overlap = lake_sheets.clear_of(LAKE, [box(100.0, 0.0, 140.0, 40.0), None])
         assert overlap == 0.0 and parts == [LAKE] and parts[0] is LAKE
+
+    def test_a_sheet_wholly_inside_the_ring_stays_under_it(self):
+        """A closed spline has no hole: the ring is written as it is, and
+        nothing is counted as taken away."""
+        island = box(10.0, 10.0, 20.0, 20.0)
+        parts, overlap = lake_sheets.clear_of(LAKE, [island])
+        assert parts == [LAKE] and parts[0] is LAKE and overlap == 0.0
+        # With one across its edge as well, only that one is cut out.
+        parts, overlap = lake_sheets.clear_of(LAKE, [island, box(30.0, -10.0, 80.0, 50.0)])
+        (part,) = parts
+        assert overlap == pytest.approx(400.0 - LAKE_SHEET_SEAM_M * 40.0)
+        assert part.contains(island) and not part.interiors
 
     def test_a_scrap_is_not_written_and_two_real_pieces_are(self):
         # A band across the lake leaves two halves; a band along its edge a
@@ -299,6 +312,43 @@ class TestNoLakesCurveCrossesItself:
         )
         ((pts, _y),) = _rings(gen._generate_water_layer()).values()
         assert not ring_crossings(pts)
+
+
+class TestTheSheetsWrittenSoFar:
+    def test_near_gives_the_sheets_whose_box_meets_the_ring(self):
+        sheets = lake_sheets.Sheets()
+        assert len(sheets) == 0 and sheets.near(LAKE) == []
+        boxes = [box(100.0 * k, 0.0, 100.0 * k + 40.0, 40.0) for k in range(200)]
+        for b in boxes:
+            sheets.append(b)
+        assert len(sheets) == 200 and list(sheets) == boxes
+        assert sheets.near(box(130.0, 10.0, 210.0, 20.0)) == [boxes[1], boxes[2]]
+        assert sheets.near(box(141.0, 10.0, 199.0, 20.0)) == []
+        assert sheets.near(box(141.0, 10.0, 199.0, 20.0), pad=1.5) == [boxes[1], boxes[2]]
+
+    def test_the_cut_is_the_same_from_the_index_as_from_a_list(self):
+        others = [box(30.0, -5.0, 60.0, 45.0), box(500.0, 500.0, 600.0, 600.0)]
+        sheets = lake_sheets.Sheets()
+        for o in others:
+            sheets.append(o)
+        a, over_a = lake_sheets.clear_of(LAKE, others)
+        b, over_b = lake_sheets.clear_of(LAKE, sheets)
+        assert over_a == over_b > 0 and [g.wkt for g in a] == [g.wkt for g in b]
+        ring = TestTheDrawnWaterKeepsOffTheOther.RING
+        other = TestTheDrawnWaterKeepsOffTheOther.OTHER
+        one = lake_sheets.Sheets()
+        one.append(other)
+        assert lake_sheets.keep_off(ring, one, 400) == lake_sheets.keep_off(ring, [other], 400) != ring
+
+    def test_a_stream_end_far_from_the_lake_costs_no_geometry(self, monkeypatch):
+        from shapely.geometry import Polygon as P
+
+        asked = []
+        real = P.distance
+        monkeypatch.setattr(P, "distance", lambda self, other: asked.append(1) or real(self, other))
+        far = [WaterEnd(5000.0 + k, 20.0, -1.0, 0.0, 4.0, WATER - 0.05) for k in range(50)]
+        grown, count = lake_sheets.reach_river_ends(LAKE, WATER, far + [_end(46.0)])
+        assert count == 1 and len(asked) == 1
 
 
 class TestTheDrawnWaterKeepsOffTheOther:
