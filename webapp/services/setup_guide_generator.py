@@ -2957,6 +2957,17 @@ water sinks to the lake's over its last metres.
 > manifest counts those that had to give up points for it). If you add
 > points to a lake's spline by hand, keep it under that.
 
+> **One lake can be several splines.** A Lake Generator lays exactly the
+> water of its spline only when each side of the spline runs one way from
+> west to east: where a shore turns back, it can lay water outside the
+> spline, and where two neighbouring points have the same x it leaves water
+> out. So a lake with bays is written as pieces that meet along straight
+> cuts, each with its own Lake Generator, named after the lake with `_p02`,
+> `_p03` and so on (`lakes.splines` and `lakes.rings_split` in the
+> manifest). The pieces share the points along a cut. If you reshape a
+> shore, move a shared point in both pieces, and keep each piece running
+> one way in x.
+
 > Keep the spline flat. The water surface follows the spline's height, and
 > the bed below it is already carved into the heightmap. The spline is the
 > water's edge: it lies one terrain cell and a metre outside the mapped

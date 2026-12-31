@@ -4639,6 +4639,13 @@ async def _run_pipeline(job: MapGenerationJob):
             job.add_log(
                 f"Lakes: {lakes['with_generator']} with water (Lake Generator)"
                 + (
+                    # #905: a ring that turns back in x is written as
+                    # pieces that do not, a Lake Generator each.
+                    f", {lakes['rings_split']} of the water sheets cut into "
+                    f"one-way pieces ({lakes['splines']} lake splines in all)"
+                    if lakes.get("rings_split") else ""
+                )
+                + (
                     f", {lakes['without_level']} too small for the heightmap to level: outline only"
                     if lakes["without_level"] else ""
                 ),

@@ -291,6 +291,22 @@ LAKE_RING_MIN_OWN_POINTS = 8
 # shore: more bare bed than the tongues were made to cover.
 LAKE_RING_THIN_WATER_WEIGHT = 8.0
 
+# #905: a Lake Generator lays exactly its ring's water only when each of the
+# ring's two sides runs strictly one way in x (the entity's own x), from the
+# westmost point to the eastmost. Measured in Workbench 1.9.0.42, 2026-12-31
+# (contract 11.92; services/lake_monotone.py).
+#
+# Two neighbours on one written x lose water: 1 mm apart was enough on every
+# test ring, 1 cm is written, well clear of what a 32-bit float holds 32 km
+# from the map's corner. A long run of such points (a shore cut by the
+# map's west or east edge, graded) is spread over LAKE_RING_PART_MAX_M at
+# the most, a millimetre a point at the least.
+LAKE_RING_PART_STEP_M = 0.01
+LAKE_RING_PART_MAX_M = 0.05
+# A cut between two of the ring's points makes them neighbours in both
+# pieces, so it never joins two points closer in x than this.
+LAKE_RING_CUT_MIN_DX_M = 0.01
+
 
 def validate_lake_prefab(water_type: str | None) -> str | None:
     """

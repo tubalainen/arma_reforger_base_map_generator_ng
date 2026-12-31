@@ -68,6 +68,12 @@ def written_points(layer: str) -> dict:
     return out
 
 
+def _lakes(counts: dict) -> int:
+    """Sheets of water among the splines of ``written_points``: one lake
+    is one spline or several, ``Name``, ``Name_p02``, ... (#905)."""
+    return len({re.sub(r"_p\d\d$", "", name) for name in counts})
+
+
 def assert_every_lake_ring_fits(layer: str) -> dict:
     counts = written_points(layer)
     over = {n: c for n, c in counts.items() if c > LAKE_GENERATOR_MAX_WRITTEN_POINTS}
@@ -301,8 +307,8 @@ class TestTheWaterLayer:
     def test_a_lake_with_five_mouths_is_written_under_the_limit(self, monkeypatch):
         gen, ends = _lake_scene()
         layer = gen._generate_water_layer()
-        ((name, count),) = assert_every_lake_ring_fits(layer).items()
-        assert count <= LAKE_RING_MAX_POINTS + 1
+        counts = assert_every_lake_ring_fits(layer)
+        assert _lakes(counts) == 1 and max(counts.values()) <= LAKE_RING_MAX_POINTS + 1
         block = gen.lakes_block()
         assert block["ring_max_points"] == 128
         assert block["mouths"] == 5 and block["mouths_left_out"] == 0
@@ -314,16 +320,22 @@ class TestTheWaterLayer:
 
         monkeypatch.setattr(epg, "LAKE_RING_MAX_POINTS", 10**6)
         monkeypatch.setattr(epg, "LAKE_GENERATOR_MAX_WRITTEN_POINTS", 10**6)
+        # (Read before the ring is cut into one-way pieces, #905: a piece
+        # is shorter than its ring.)
+        monkeypatch.setattr(
+            epg.lake_monotone, "monotone_pieces",
+            lambda pts, name="": epg.lake_monotone.Pieces(pts[0], [pts], 0, 0),
+        )
         again, _ = _lake_scene()
         ((_, uncapped),) = written_points(again._generate_water_layer()).items()
         assert uncapped > LAKE_GENERATOR_MAX_WRITTEN_POINTS
 
     def test_every_mouth_is_still_under_the_lakes_water(self):
-        from tests.test_lake_sheets_903 import _rings, _water
+        from tests.test_lake_sheets_903 import _sheet_water, _sheets
 
         gen, ends = _lake_scene()
-        ((pts, _y),) = _rings(gen._generate_water_layer()).values()
-        sheet = _water(pts)
+        ((pieces, _y),) = _sheets(gen._generate_water_layer()).values()
+        sheet = _sheet_water(pieces).buffer(0.001)  # an end on a cut is under the water
         assert all(sheet.contains(Point(x, z)) for x, _y, z in ends)
 
     def test_a_lake_that_fits_is_not_counted(self):
@@ -349,7 +361,7 @@ class TestTheWaterLayer:
             river_stretches=stretches, river_plan_stats={"wet_km": 0.1},
         )
         counts = assert_every_lake_ring_fits(gen._generate_water_layer())
-        assert len(counts) == 1
+        assert _lakes(counts) == 1
         block = gen.lakes_block()
         assert block["rings_fitted"] == 1
         assert block["mouths"] + block["mouths_left_out"] == 40 and block["mouths"] > 0
