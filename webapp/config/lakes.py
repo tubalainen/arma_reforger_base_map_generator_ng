@@ -249,6 +249,48 @@ LAKE_SHEET_SEAM_M = 0.2
 # lose a zig-zag of up to 1500 m2; a tarn's ring is its water.)
 LAKE_RING_SPIKE_MAX_M2 = 0.5
 
+# #906: a Lake Generator whose spline is written with more than 128 points,
+# the repeated closing point counted, builds no water at all. Workbench logs
+# one line, "ENTITY (E): Too many points to generate, terminating", and the
+# carved bed lies bare. Measured in Workbench 1.9.0.42 (2026-12-30) on nine
+# rings over one bed: 126, 127 and 128 points wet (circles of 8 m and a
+# rectangle), 129, 130, 131, 132 and 141 dry, a 3 m circle among them, so
+# the size of the lake does not enter into it.
+LAKE_GENERATOR_MAX_WRITTEN_POINTS = 128
+# What a lake's ring is held to, closing point not counted, with the points
+# of its tongues, the graded ones and the untangling ones all in: 125
+# written, three under the generator's own limit. The limit was measured to
+# the point, so the room is for what was not measured, not for the count.
+# 120 (the cap natural outlines have, MAX_SPLINE_POINTS_NATURAL) was tried
+# first: on the 82 lake rings of a 9 km map it sent two more rings down the
+# fitting path, left one drawn curve crossing itself and took 190 m2 more
+# off Bjorktjarnen's outline than 124 does.
+LAKE_RING_MAX_POINTS = 124
+# A ring over the cap is first written with the same water in fewer points
+# (lake_sheets.written_ring): without the points along its tongues' straight
+# sides, and graded less closely. A ring's edges are graded so that none is
+# more than 3 times its neighbour (spline_spacing.MAX_SEGMENT_RATIO); these
+# looser ratios are tried next. On Tysslingen (2.2 km2, 46 points, six
+# stream mouths) the ring is 162 points graded at 3 and 113 at 6, its drawn
+# curve simple both times.
+LAKE_RING_LOOSER_RATIOS = (6.0, 12.0)
+# Should it still not fit, the lake's own outline is thinned by as many
+# points as the ring is over, at most LAKE_RING_FIT_TRIES times, down to
+# LAKE_RING_MIN_OWN_SHARE of its points and never under
+# LAKE_RING_MIN_OWN_POINTS. Past that tongues are left out, the narrowest
+# streams' first: a shore thinned further leaves more bed bare than a
+# stream's mouth does.
+LAKE_RING_FIT_TRIES = 6
+LAKE_RING_MIN_OWN_SHARE = 2.0 / 3.0
+LAKE_RING_MIN_OWN_POINTS = 8
+# Which outline point goes first: the one with the smallest triangle to its
+# neighbours, a triangle of water (an outward corner) counted this many
+# times one of bank (a hollow corner). On Bjorktjarnen (111 points, four
+# mouths, 13 points to give up) even weights cut five pieces of 67 to
+# 136 m2 off the lake, up to 7.6 m in from a ring that lies 3 m outside the
+# shore: more bare bed than the tongues were made to cover.
+LAKE_RING_THIN_WATER_WEIGHT = 8.0
+
 
 def validate_lake_prefab(water_type: str | None) -> str | None:
     """

@@ -136,6 +136,7 @@ def untangle_closed_ring(
     max_pts: int,
     name: str = "",
     spike_max_area_m2: float = SPIKE_MAX_AREA_M2,
+    quiet: bool = False,
 ) -> list[dict]:
     """Return *ring* changed so the curve drawn through it does not cross itself.
 
@@ -149,6 +150,9 @@ def untangle_closed_ring(
     neighbours and still be dropped. A forest loses nothing that shows with
     a zig-zag of up to 1500 m2; a tarn's ring is its water (#903), so the lake writer
     passes a small one and its rings are repaired with added points instead.
+
+    ``quiet``: log the outcome at debug level only, for a caller that tries
+    several rings and reports the one it writes (#906).
     """
     if len(ring) < 3:
         return ring
@@ -168,7 +172,12 @@ def untangle_closed_ring(
         xz, ys = step
 
     left = _count(xz)
-    if left:
+    if quiet:
+        logger.debug(
+            "Spline %s: %d of %d self-crossing(s) left (%d -> %d points).",
+            name or "?", left, start_count, len(ring), len(xz),
+        )
+    elif left:
         logger.error(
             "Spline %s: %d of %d self-crossing(s) of its drawn curve could "
             "not be removed; the in-game map may miss forest there (#555).",

@@ -21,7 +21,11 @@ from pathlib import Path
 
 from services.entity_naming import terrain_entity_name
 from config.roads import ROAD_DITCH_DEPTH_M, ROAD_DITCH_DEPTH_RANGE_M
-from config.lakes import LAKE_SURFACE_BELOW_LEVEL_M
+from config.lakes import (
+    LAKE_GENERATOR_MAX_WRITTEN_POINTS,
+    LAKE_RING_MAX_POINTS,
+    LAKE_SURFACE_BELOW_LEVEL_M,
+)
 from config.buildings import (
     BUILDING_STREAM_GAP_MIN_AREA_M2,
     building_catalogue,
@@ -2945,6 +2949,13 @@ stream's end, so one water meets the other with no bare bed between them, and
 no lake spline lies over another lake's: the later one stops at the first
 (`lakes.mouths` and `lakes.overlap_removed_m2` in the manifest). A stream's
 water sinks to the lake's over its last metres.
+
+> A Lake Generator builds no water from a spline of more than
+> **{LAKE_GENERATOR_MAX_WRITTEN_POINTS} points** (the repeated closing point counted): Workbench logs
+> `Too many points to generate, terminating` and the bed lies bare. Every
+> lake spline here is written with at most {LAKE_RING_MAX_POINTS + 1} (`lakes.rings_fitted` in the
+> manifest counts those that had to give up points for it). If you add
+> points to a lake's spline by hand, keep it under that.
 
 > Keep the spline flat. The water surface follows the spline's height, and
 > the bed below it is already carved into the heightmap. The spline is the

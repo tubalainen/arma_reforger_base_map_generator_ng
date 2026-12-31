@@ -135,6 +135,9 @@ from config.forest_trees import (
 )
 from config.lakes import (
     LAKE_LEVEL_MAX_SAMPLES,
+    LAKE_GENERATOR_CLASS,
+    LAKE_GENERATOR_MAX_WRITTEN_POINTS,
+    LAKE_RING_MAX_POINTS,
     LAKE_SURFACE_BELOW_LEVEL_M,
     LAKE_RING_CLOSE_M,
     lake_ring_buffer_m,
@@ -6213,7 +6216,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         the standing-water splines that got a Lake Generator (flat at their
         carved level) and those that got none (no levelled ground under
         them)."""
-        from config.lakes import LAKE_GENERATOR_CLASS, LAKE_GENERATOR_PATH, LAKE_PREFAB_GUIDS
+        from config.lakes import LAKE_GENERATOR_PATH, LAKE_PREFAB_GUIDS
+        stats = (self.lake_stats, self.river_area_stats)
         return {
             "generator_entity_class": LAKE_GENERATOR_CLASS,
             "generator_fq": (
@@ -6233,6 +6237,16 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                 float(self.lake_stats.get("overlap_m2", 0.0))
                 + float(self.river_area_stats.get("overlap_m2", 0.0)), 1,
             ),
+            # #906: a Lake Generator builds no water from a spline of more
+            # points than this, closing point counted. Rings that had to be
+            # written in fewer points than their tongues and grading asked
+            # for, stream ends that got no tongue for it, and rings the
+            # writer itself had to shorten (0 unless something upstream
+            # went wrong).
+            "ring_max_points": LAKE_GENERATOR_MAX_WRITTEN_POINTS,
+            "rings_fitted": sum(int(d.get("fitted", 0)) for d in stats),
+            "mouths_left_out": sum(int(d.get("mouths_left_out", 0)) for d in stats),
+            "rings_capped": sum(int(d.get("capped", 0)) for d in stats),
         }
 
     def _industrial_sites_block(self, runs) -> dict:
@@ -8076,7 +8090,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
           between the points either way).
 
         A ring none of this touches comes back as it is. Counted in
-        ``lake_stats``: ``mouths`` and ``overlap_m2``."""
+        ``lake_stats``: ``mouths`` and ``overlap_m2``, and for #906 ``fitted``
+        (rings written in fewer points to fit the Lake Generator's limit)
+        and ``mouths_left_out``."""
         try:
             from shapely.geometry import Polygon
 
@@ -8088,26 +8104,23 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                 self._river_ends = lake_sheets.stretch_ends(self.river_stretches)
             out: list[list[dict]] = []
             for part in parts:
-                grown, mouths = lake_sheets.reach_river_ends(part, water, self._river_ends)
-                if mouths:
-                    # The tongue is this water's; it gives way to a ring
-                    # already written as the ring itself does.
-                    again, _ = lake_sheets.clear_of(grown, self._lake_sheets)
-                    grown = again[0] if again else part
-                pts = ring_pts
-                if grown is not poly:
-                    # A ring with tongues holds more points than a
-                    # natural outline is simplified to: up to a road's
-                    # MAX_SPLINE_POINTS, and the graded ones on top, as on
-                    # a road (#598).
-                    pts = lake_sheets.ring_points(grown, water, MAX_SPLINE_POINTS)
-                    if len(pts) < 3:
-                        continue
-                    pts = lake_sheets.grade_ring(pts)
-                # No lake's curve crosses itself as drawn (12 of 82 rings
-                # did): repaired with added points, so the ring stays the
-                # water's own outline.
-                pts = lake_sheets.simple_ring(pts, 2 * MAX_SPLINE_POINTS, name=name)
+                # #906: tongues, graded points and untangling points all
+                # count against the Lake Generator's limit; over it the lake
+                # has no water. The ring is built to fit (written_ring).
+                ring = lake_sheets.written_ring(
+                    part, water, self._river_ends, self._lake_sheets,
+                    LAKE_RING_MAX_POINTS,
+                    untouched=ring_pts if part is poly else None, name=name,
+                )
+                pts, mouths, grown = ring.points, ring.mouths, ring.polygon
+                if len(pts) < 3:
+                    continue
+                if ring.fitted:
+                    self.lake_stats["fitted"] = self.lake_stats.get("fitted", 0) + 1
+                if ring.mouths_left_out:
+                    self.lake_stats["mouths_left_out"] = (
+                        self.lake_stats.get("mouths_left_out", 0) + ring.mouths_left_out
+                    )
                 out.append(pts)
                 # What a later ring gives way to is this water as the Lake
                 # Generator lays it: inside the straight lines between the
@@ -8124,7 +8137,7 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             return out
         except Exception as exc:  # noqa: BLE001 - the ring as it was is a valid lake
             logger.warning(f"{name}: lake sheet left as its ring ({exc})")
-            return [ring_pts]
+            return [lake_sheets.capped_ring(ring_pts, LAKE_RING_MAX_POINTS)]
 
     def _ring_holds_water(self, ring_pts: list[dict], level: float) -> bool:
         """#633: whether the finished ground along a river area's ring holds
@@ -8406,6 +8419,22 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         holes_local: Optional[list] = None,
     ) -> str:
         """Render a closed SplineShapeEntity from a local-metre ring."""
+        reference = generator_child_reference(child_prefab) if child_prefab else None
+        if (
+            reference and reference[0] == LAKE_GENERATOR_CLASS
+            and len(ring_pts) + 1 > LAKE_GENERATOR_MAX_WRITTEN_POINTS
+        ):
+            # #906: one point over the limit and the lake has no water. No
+            # ring should come here that long (written_ring builds them to
+            # fit); this is the net under every path that writes one.
+            logger.warning(
+                f"{entity_prefix}_{index}: lake ring of {len(ring_pts)} points "
+                f"simplified to fit the Lake Generator (#906)"
+            )
+            ring_pts = lake_sheets.capped_ring(
+                ring_pts, LAKE_GENERATOR_MAX_WRITTEN_POINTS - 1,
+            )
+            self.lake_stats["capped"] = self.lake_stats.get("capped", 0) + 1
         # Close the spline: append a final ShapePoint that repeats the origin
         local_points = ring_pts + [ring_pts[0]]
 
@@ -8422,7 +8451,6 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             )
 
         child_block = ""
-        reference = generator_child_reference(child_prefab) if child_prefab else None
         if reference:
             # The generator hangs under its shape in an anonymous child
             # block, in the form Workbench itself saves (contract §11.22):
