@@ -23,10 +23,17 @@ then the same text in both, and what is strict here is strict as written.
 
 No water is added and none is dropped: the cuts run between the ring's
 own points, the pieces' union is the ring's polygon, and two pieces meet
-along a whole edge of each. Points are then added along the cuts, the same
-ones in both pieces a cut parts (``grade_pieces``), and a piece may start
-at another of its points than the ring did (``simple_pieces``): both for
-the curve Workbench draws the spline as, neither moves any water.
+along a whole edge of each.
+
+The rest is for the curve Workbench draws each spline as, which is what
+the in-game map fills a lake from (``pin_cuts``): points are added at the
+ends of the cuts and along them, the same ones in both pieces a cut parts
+(``pin_cuts``, ``grade_pieces``); a piece may start at another of its
+points than the ring did, and edges whose curves cross are halved
+(``simple_pieces``); a piece left with no room for its points is cut in
+two (``halve``). None of it moves any water. On the 82 rings of a 9 km
+map: 353 pieces, none with a curve that crosses itself, and the curves of
+two pieces part by 6 m2 in all along the cuts (510 m2 with the cuts bare).
 """
 from __future__ import annotations
 
@@ -36,6 +43,7 @@ from typing import NamedTuple
 
 from config.lakes import (
     LAKE_RING_CUT_MIN_DX_M,
+    LAKE_RING_CUT_PIN_M,
     LAKE_RING_MAX_POINTS,
     LAKE_RING_PART_MAX_M,
     LAKE_RING_PART_STEP_M,
@@ -52,8 +60,10 @@ _MAX_GRADE_POINTS = 1500
 # An edge shorter than this is not graded from (spline_spacing's rule).
 _MIN_EDGE_MM = 50.0
 # How many times the edges of a piece whose drawn curve crosses itself are
-# halved before it is written as it is.
-_MAX_UNTANGLE_ROUNDS = 6
+# halved, and graded from, before it is written as it is.
+_MAX_UNTANGLE_ROUNDS = 8
+# How many times a lake's full pieces are cut in two and the lake done again.
+_MAX_HALVINGS = 6
 
 Point = tuple[int, int]  # (x, z) in whole millimetres from the lake's origin
 
@@ -231,6 +241,44 @@ def split_one_way(pts: list[Point], min_dx: int) -> list[list[Point]]:
     return done
 
 
+def halve(pts: list[Point], min_dx: int):
+    """A one-way piece cut in two along its shortest diagonal that leaves
+    each half at least a third of its points, or failing that the most
+    even one; None when no diagonal will do. Any diagonal of a piece that
+    runs one way in x, its ends ``min_dx`` apart in x, parts it into two
+    that do.
+
+    For a piece that has no room left for the points its cuts need: the
+    open body of a lake with many bays has every one of their cuts on it,
+    and a cut is pinned and graded in both of its pieces or in neither
+    (``pin_cuts``, ``grade_pieces``)."""
+    from shapely.geometry import LineString, Polygon
+
+    n = len(pts)
+    if n < 6:
+        return None
+    poly = Polygon(pts)
+    ranked = sorted(
+        (
+            (
+                0 if min(j - i, n - (j - i)) + 1 >= n / 3.0 else 1,
+                -(min(j - i, n - (j - i))) if min(j - i, n - (j - i)) + 1 < n / 3.0 else 0,
+                (pts[j][0] - pts[i][0]) ** 2 + (pts[j][1] - pts[i][1]) ** 2,
+                i, j,
+            )
+            for i in range(n) for j in range(i + 2, n)
+            if (j - i) != n - 1 and abs(pts[j][0] - pts[i][0]) >= min_dx
+        ),
+    )
+    for _, _, _, i, j in ranked[:4000]:
+        if not LineString([pts[i], pts[j]]).relate_pattern(poly, "TFF******"):
+            continue
+        halves = [pts[i:j + 1], pts[j:] + pts[:i + 1]]
+        if all(one_way([p[0] for p in half]) for half in halves):
+            return halves
+    return None
+
+
 def _insert(pieces: list[list[Point]], a: Point, b: Point, new: Point) -> None:
     """``new`` between ``a`` and ``b`` in every piece that has that edge:
     a point added on a cut is added to both pieces it parts."""
@@ -260,7 +308,63 @@ def _on_edge(a: Point, b: Point, dist: float):
     return new
 
 
-def grade_pieces(pieces: list[list[Point]], ratio: float, cap: int) -> list[list[Point]]:
+def _holders(pieces: list[list[Point]], a: Point, b: Point) -> list[list[Point]]:
+    """The pieces that have the edge between ``a`` and ``b``."""
+    return [
+        ring for ring in pieces
+        if any({ring[j], ring[(j + 1) % len(ring)]} == {a, b} for j in range(len(ring)))
+    ]
+
+
+def pin_cuts(pieces: list[list[Point]], dist: float, cap: int) -> tuple[list[list[Point]], set]:
+    """``pieces`` with a point ``dist`` mm from each end of every cut: on
+    the cut, and on the shore edge to either side of it. With them, the
+    edges grading has to start from (``grade_pieces``): the cuts' own and
+    the shore's beside them.
+
+    The in-game map fills a lake from the curve Workbench draws through
+    each spline's points, not from the straight lines between them
+    (measured on the exported map of a test world, 2026-12-31: its water
+    was 445 m2 off the drawn curve of Sodra Annabosjon's ring and 2 564 m2
+    off its polygon). The curve leaves a point half way between the
+    directions of the two edges that meet there, and at the end of a cut
+    the two pieces come in along different stretches of shore: one piece's
+    curve leans into the cut and the other's away from it, and between
+    them the map showed a lens of land or of doubled water as long as the
+    cut's first stretch, up to 2.5 m wide. Past a point both pieces have
+    on the cut, both curves run along the cut and are the same curve. So
+    the lens is held to ``dist``; the shore's points keep the curve from
+    swinging wide where it now meets a short edge. Every point lies on the
+    edge it splits: no water moves. No piece is taken over ``cap``."""
+    pieces = [list(ring) for ring in pieces]
+    seen: dict = {}
+    for ring in pieces:
+        for k in range(len(ring)):
+            edge = frozenset((ring[k], ring[(k + 1) % len(ring)]))
+            seen[edge] = seen.get(edge, 0) + 1
+    fresh = {edge for edge, count in seen.items() if count > 1}
+    for end in sorted({p for edge in fresh for p in edge}):
+        beside = []
+        for ring in pieces:
+            if end in ring:
+                k = ring.index(end)
+                beside += [ring[k - 1], ring[(k + 1) % len(ring)]]
+        for other in sorted(set(beside)):
+            if math.dist(end, other) <= 2.0 * dist:
+                fresh.add(frozenset((end, other)))
+                continue
+            new = _on_edge(end, other, dist)
+            if new is None or any(len(r) >= cap for r in _holders(pieces, end, other)):
+                continue
+            _insert(pieces, end, other, new)
+            fresh.discard(frozenset((end, other)))
+            fresh.update((frozenset((end, new)), frozenset((new, other))))
+    return pieces, fresh
+
+
+def grade_pieces(
+    pieces: list[list[Point]], ratio: float, cap: int, fresh: set | None = None,
+) -> list[list[Point]]:
     """``pieces`` with points added along their cuts, so that in no piece
     a stretch of a cut is more than ``ratio`` times the edge before or
     after it, nor any edge more than ``ratio`` times a stretch beside it
@@ -285,8 +389,9 @@ def grade_pieces(pieces: list[list[Point]], ratio: float, cap: int) -> list[list
         for k in range(len(ring)):
             edge = frozenset((ring[k], ring[(k + 1) % len(ring)]))
             seen[edge] = seen.get(edge, 0) + 1
-    # The edges grading starts from: the cuts, and then whatever it makes.
-    fresh = {edge for edge, count in seen.items() if count > 1}
+    # The edges grading starts from: the cuts and ``fresh``, and then
+    # whatever it makes.
+    fresh = {edge for edge, count in seen.items() if count > 1} | set(fresh or ())
     if not fresh:
         return pieces
     stuck: set = set()
@@ -343,6 +448,14 @@ def grade_pieces(pieces: list[list[Point]], ratio: float, cap: int) -> list[list
     return pieces
 
 
+def _at_seam(crossings: list, n: int) -> bool:
+    """Whether any of ``crossings`` (``closed_spline.ring_crossings`` of a
+    ring of ``n`` points) lies where the ring's start shapes its curve:
+    the stretch into the closing point, the closing point's own, and the
+    stretch out of the first."""
+    return any(pos < 1.0 or pos >= n - 1.0 for pair in crossings for pos in pair)
+
+
 def simple_seam(ring: list[Point]) -> tuple[list[Point], bool]:
     """``ring`` started at a point from which the curve Workbench draws
     through it does not cross itself (``closed_spline``, #555), and whether
@@ -351,60 +464,88 @@ def simple_seam(ring: list[Point]) -> tuple[list[Point], bool]:
     there: a piece that starts in a sharp corner between a cut and the
     shore can loop over itself, and the same piece started elsewhere does
     not (8 of 367 pieces on a 9 km map, every one cured this way). The
-    piece and its water are the same wherever it starts."""
+    piece and its water are the same wherever it starts.
+
+    Only a crossing at the start is looked for a cure this way, and a few
+    points spread round the ring are tried, not every one (a lake of 17
+    pieces took 25 s with every point tried; on the 82 rings of a 9 km map
+    the result is the same)."""
     from services.closed_spline import ring_crossings
 
-    if len(ring) < 4 or not ring_crossings(ring):
+    n = len(ring)
+    if n < 4:
         return ring, True
-    for k in range(1, len(ring)):
+    crossings = ring_crossings(ring)
+    if not crossings:
+        return ring, True
+    if not _at_seam(crossings, n):
+        return ring, False
+    starts = [round(n * odd / part) % n for part in (2, 4, 8) for odd in range(1, part, 2)]
+    for k in dict.fromkeys(k for k in starts if k):
         turned = ring[k:] + ring[:k]
         if not ring_crossings(turned):
             return turned, True
     return ring, False
 
 
-def simple_pieces(pieces: list[list[Point]], cap: int) -> tuple[list[list[Point]], int]:
-    """``pieces`` such that the curve Workbench draws through each does
-    not cross itself, and how many still do. A piece is first started at
-    another of its points (``simple_seam``). Where none will do, the edges
-    that cross get a point half way along, in every piece that has the
-    edge, and the curve follows them more closely; that is tried
-    ``_MAX_UNTANGLE_ROUNDS`` times, and takes no piece over ``cap``
-    points. No water moves either way."""
+def simple_pieces(
+    pieces: list[list[Point]], cap: int, mend: bool = True,
+) -> tuple[list[list[Point]], int, set]:
+    """One round of making the curve Workbench draws through each of
+    ``pieces`` not cross itself: the pieces, how many still cross, and the
+    edges this round made. A piece is first started at another of its
+    points (``simple_seam``). Where none will do and ``mend`` is set, the
+    edges that cross get a point half way along, in every piece that has
+    the edge. The halves are for ``grade_pieces`` to grade from before the
+    next round: a curve loops where a short edge meets a long one, and
+    halving the short one alone makes that worse (Tysslingen, a 445 m
+    shore edge into a corner 4.6 m from a cut). No piece is taken over
+    ``cap`` points, and no water moves either way."""
     from services.closed_spline import ring_crossings
 
     pieces = [list(ring) for ring in pieces]
     left = 0
+    made: set = set()
+    for idx in range(len(pieces)):
+        pieces[idx], ok = simple_seam(pieces[idx])
+        if ok:
+            continue
+        left += 1
+        if not mend:
+            continue
+        ring = pieces[idx]
+        n = len(ring)
+        edges = {
+            int(pos) for pair in ring_crossings(ring) for pos in pair if int(pos) < n
+        }
+        for a, b in [(ring[k], ring[(k + 1) % n]) for k in sorted(edges)]:
+            new = _on_edge(a, b, math.dist(a, b) / 2.0)
+            if new is None or any(len(r) >= cap for r in _holders(pieces, a, b)):
+                continue
+            _insert(pieces, a, b, new)
+            made.update((frozenset((a, new)), frozenset((new, b))))
+        # (``ring`` is pieces[idx] itself: the points went into it.)
+    return pieces, left, made
+
+
+def dress_pieces(
+    bare: list[list[Point]], pin: float, ratio: float, cap: int,
+) -> tuple[list[list[Point]], int]:
+    """The cut pieces ``bare`` as they are written, and how many of them
+    still have a drawn curve that crosses itself: the cuts' ends pinned
+    (``pin_cuts``), then graded (``grade_pieces``) and untangled
+    (``simple_pieces``) in turns, each round grading from the edges the
+    last one halved. The same pieces in the same order, the same water."""
+    rings, fresh = pin_cuts(bare, pin, cap)
+    crossing = 0
     for attempt in range(_MAX_UNTANGLE_ROUNDS + 1):
-        left = 0
-        added = False
-        for idx in range(len(pieces)):
-            pieces[idx], ok = simple_seam(pieces[idx])
-            if ok:
-                continue
-            left += 1
-            if attempt == _MAX_UNTANGLE_ROUNDS:
-                continue
-            ring = pieces[idx]
-            n = len(ring)
-            edges = {
-                int(pos) for pair in ring_crossings(ring) for pos in pair if int(pos) < n
-            }
-            for k in sorted(edges, reverse=True):
-                a, b = ring[k], ring[(k + 1) % n]
-                holders = [
-                    r for r in pieces
-                    if any({r[j], r[(j + 1) % len(r)]} == {a, b} for j in range(len(r)))
-                ]
-                new = _on_edge(a, b, math.dist(a, b) / 2.0)
-                if new is None or any(len(r) >= cap for r in holders):
-                    continue
-                _insert(pieces, a, b, new)
-                added = True
-            # (``ring`` is pieces[idx] itself: the points went into it.)
-        if not left or not added:
+        rings = grade_pieces(rings, ratio, cap, fresh)
+        rings, crossing, fresh = simple_pieces(
+            rings, cap, mend=attempt < _MAX_UNTANGLE_ROUNDS,
+        )
+        if not fresh:
             break
-    return pieces, left
+    return rings, crossing
 
 
 def monotone_pieces(points: list[dict], name: str = "") -> Pieces:
@@ -444,17 +585,29 @@ def monotone_pieces(points: list[dict], name: str = "") -> Pieces:
     step = max(1, round(LAKE_RING_PART_STEP_M * _MM))
     most = max(step, round(LAKE_RING_PART_MAX_M * _MM))
     parted, moved = part_equal_x(mm, step, most)
-    rings = split_one_way(parted, max(1, round(LAKE_RING_CUT_MIN_DX_M * _MM)))
-    crossing = 0
-    if len(rings) > 1:
-        # Graded, then untangled; an edge halved to untangle a curve is
-        # graded from in its turn.
-        for _ in range(3):
-            rings = grade_pieces(rings, MAX_SEGMENT_RATIO, LAKE_RING_MAX_POINTS)
-            count = sum(len(ring) for ring in rings)
-            rings, crossing = simple_pieces(rings, LAKE_RING_MAX_POINTS)
-            if sum(len(ring) for ring in rings) == count:
-                break
+    min_dx = max(1, round(LAKE_RING_CUT_MIN_DX_M * _MM))
+    bare = split_one_way(parted, min_dx)
+    rings, crossing = bare, 0
+    for _ in range(_MAX_HALVINGS + 1):
+        if len(bare) < 2:
+            break
+        rings, crossing = dress_pieces(
+            bare, LAKE_RING_CUT_PIN_M * _MM, MAX_SEGMENT_RATIO, LAKE_RING_MAX_POINTS,
+        )
+        # A piece that came out full may have kept points from its cuts,
+        # and from the pieces across them: it is cut in two, and all of it
+        # done again.
+        again, parted_more = [], False
+        for was, ring in zip(bare, rings):
+            halves = halve(was, min_dx) if len(ring) >= LAKE_RING_MAX_POINTS else None
+            if halves:
+                again += halves
+                parted_more = True
+            else:
+                again.append(was)
+        if not parted_more:
+            break
+        bare = again
     if crossing:
         logger.warning(
             f"{name}: the drawn curve of {crossing} of {len(rings)} piece(s) "

@@ -29,14 +29,16 @@ from config.lakes import (  # noqa: E402
     LAKE_GENERATOR_MAX_WRITTEN_POINTS,
     LAKE_GENERATOR_PATH,
     LAKE_RING_CUT_MIN_DX_M,
+    LAKE_RING_CUT_PIN_M,
+    LAKE_RING_MAX_POINTS,
     LAKE_RING_PART_MAX_M,
     LAKE_RING_PART_STEP_M,
 )
 from services import lake_monotone  # noqa: E402
-from services.closed_spline import ring_crossings  # noqa: E402
+from services.closed_spline import drawn_curve, ring_crossings  # noqa: E402
 from services.lake_monotone import (  # noqa: E402
-    grade_pieces, monotone_pieces, one_way, part_equal_x, simple_pieces, simple_seam,
-    split_one_way,
+    dress_pieces, grade_pieces, halve, monotone_pieces, one_way, part_equal_x, pin_cuts,
+    simple_pieces, simple_seam, split_one_way,
 )
 
 WATER = 6.75
@@ -308,6 +310,147 @@ class TestGradingTheCuts:
         assert grade_pieces([self.NORTH], 3.0, 124) == [self.NORTH]
 
 
+def _drawn(ring):
+    """The area inside the curve Workbench draws through ``ring``."""
+    return Polygon(drawn_curve(list(ring) + [ring[0]], 32)).buffer(0)
+
+
+def _doubled(pieces):
+    """Square metres that lie inside the drawn curve of two of ``pieces``
+    (millimetres): what the in-game map would fill twice."""
+    curves = [_drawn(ring) for ring in pieces]
+    return sum(a.intersection(b).area for k, a in enumerate(curves) for b in curves[k + 1:]) / 1e6
+
+
+class TestPinningTheCuts:
+    """The in-game map fills a lake from each spline's drawn curve. At the
+    end of a cut its two pieces come in along different shores, and their
+    curves part along the cut's first stretch."""
+
+    NORTH = TestGradingTheCuts.NORTH
+    SOUTH = TestGradingTheCuts.SOUTH
+    PIN = 5000.0
+
+    def test_each_end_of_a_cut_gets_a_point_in_both_its_pieces(self):
+        (north, south), _ = pin_cuts([self.NORTH, self.SOUTH], self.PIN, 124)
+        for end in ((0, 0), (60000, 3000)):
+            for ring in (north, south):
+                k = ring.index(end)
+                near = [ring[k - 1], ring[(k + 1) % len(ring)]]
+                on_cut = [p for p in near if abs(p[1] - p[0] * 0.05) <= 1 and 0 < p[0] < 60000]
+                assert len(on_cut) == 1
+                assert math.dist(end, on_cut[0]) == pytest.approx(self.PIN, abs=1.5)
+        added = lambda ring, was: sorted(set(ring) - set(was))  # noqa: E731
+        on_cut = [p for p in added(north, self.NORTH) if abs(p[1] - p[0] * 0.05) <= 1]
+        assert len(on_cut) == 2 and on_cut == [p for p in added(south, self.SOUTH) if abs(p[1] - p[0] * 0.05) <= 1]
+
+    def test_the_shore_beside_a_cut_is_pinned_too(self):
+        (north, south), fresh = pin_cuts([self.NORTH, self.SOUTH], self.PIN, 124)
+        # NORTH's shore edge at the cut's west end is 1 m: left as it is,
+        # and graded from. Its other three shore edges at the cut's ends,
+        # and SOUTH's, are long: a point 5 m along each.
+        assert len(north) == len(self.NORTH) + 2 + 1
+        assert len(south) == len(self.SOUTH) + 2 + 2
+        assert frozenset(((0, 0), (-800, 600))) in fresh
+        for ring in (north, south):
+            for end in ((0, 0), (60000, 3000)):
+                k = ring.index(end)
+                for other in (ring[k - 1], ring[(k + 1) % len(ring)]):
+                    assert math.dist(end, other) <= self.PIN + 1.5
+                    assert frozenset((end, other)) in fresh
+
+    def test_a_cut_under_twice_the_distance_is_left_for_the_grading(self):
+        west = [(0, 0), (9000, 500), (8000, 30000), (-500, 28000)]
+        east = [(9000, 500), (0, 0), (500, -30000), (9500, -29000)]
+        (a, b), fresh = pin_cuts([west, east], self.PIN, 124)
+        assert a.index((9000, 500)) - a.index((0, 0)) == 1, "no point on the cut"
+        assert frozenset(((0, 0), (9000, 500))) in fresh
+
+    def test_pinning_moves_no_water_and_keeps_every_piece_one_way(self):
+        pinned, _ = pin_cuts([self.NORTH, self.SOUTH], self.PIN, 124)
+        for before, after in zip((self.NORTH, self.SOUTH), pinned):
+            assert set(before) <= set(after)
+            assert Polygon(after).symmetric_difference(Polygon(before)).area < 1.0 * Polygon(before).length
+            assert one_way([x for x, _ in after])
+
+    def test_a_full_piece_gets_no_point(self):
+        pinned, _ = pin_cuts([self.NORTH, self.SOUTH], self.PIN, 4)
+        assert pinned == [self.NORTH, self.SOUTH]
+
+    def test_the_two_curves_keep_together_along_a_pinned_cut(self):
+        graded = grade_pieces([self.NORTH, self.SOUTH], 3.0, 124)
+        pinned, fresh = pin_cuts([self.NORTH, self.SOUTH], self.PIN, 124)
+        pinned = grade_pieces(pinned, 3.0, 124, fresh)
+        assert _doubled(graded) > 20.0, "graded alone, the curves lie 28 m2 over each other"
+        assert _doubled(pinned) < _doubled(graded) / 10.0
+
+    def test_lakes_with_bays_are_drawn_closer_to_one_area(self):
+        for lobes, swing, points in ((11, 80.0, 124), (7, 30.0, 60)):
+            bare = split_one_way(_mm_ring(_bays(points=points, lobes=lobes, swing=swing)), 10)
+            graded = grade_pieces(bare, 3.0, 124)
+            dressed, crossing = dress_pieces(bare, self.PIN, 3.0, 124)
+            assert crossing == 0
+            assert _doubled(graded) > 100.0
+            assert _doubled(dressed) < _doubled(graded) / 5.0
+
+
+class TestHalvingAFullPiece:
+    """The open body of a lake with many bays has every one of their cuts
+    on it. A cut is pinned and graded in both its pieces or in neither, so
+    a body with no room left keeps points from all of them."""
+
+    def test_a_piece_is_cut_in_two_that_each_run_one_way(self):
+        ring = _mm_ring(_bays(lobes=0, swing=0.0, points=40))
+        halves = halve(ring, 10)
+        assert halves and len(halves) == 2
+        assert all(one_way([x for x, _ in half]) for half in halves)
+        assert min(len(half) for half in halves) >= len(ring) / 3.0
+        a, b = (Polygon(half) for half in halves)
+        assert a.intersection(b).area == 0.0
+        assert a.union(b).symmetric_difference(Polygon(ring)).area < 1.0
+        # Along its shortest even diagonal: nothing of the ring is added.
+        assert set(halves[0]) | set(halves[1]) == set(ring)
+
+    def test_the_cut_stays_inside_the_piece(self):
+        # A crescent: the straight line between most of its points leaves it.
+        outer = [(round(100000 * math.cos(a)), round(100000 * math.sin(a))) for a in (0.31 + k * 0.2 for k in range(12))]
+        inner = [(round(80000 * math.cos(a)), round(80000 * math.sin(a))) for a in (0.31 + k * 0.2 for k in range(11, -1, -1))]
+        ring = outer + inner
+        assert one_way([x for x, _ in ring])
+        halves = halve(ring, 10)
+        assert halves
+        a, b = (Polygon(half) for half in halves)
+        assert a.is_valid and b.is_valid and a.intersection(b).area == 0.0
+        assert a.union(b).symmetric_difference(Polygon(ring)).area < 1.0
+
+    def test_a_piece_too_small_is_left(self):
+        assert halve([(0, 0), (1000, 10), (900, 1000), (10, 900)], 10) is None
+
+    @pytest.mark.parametrize("lobes,swing,radius", [(23, 40.0, 400.0), (20, 150.0, 1200.0)])
+    def test_no_piece_of_a_lake_with_many_bays_comes_out_full(self, lobes, swing, radius, monkeypatch):
+        ring = _bays(points=124, lobes=lobes, swing=swing, radius=radius)
+
+        def crossing(got):
+            return sum(
+                1 for r in got.rings
+                if ring_crossings([(round((p["x"] - got.origin["x"]) * 1000), round((p["z"] - got.origin["z"]) * 1000)) for p in r])
+            )
+
+        got = monotone_pieces(_dicts(ring), "Lake_Many")
+        assert got.turning == 0
+        assert max(len(r) for r in got.rings) < LAKE_RING_MAX_POINTS
+        assert crossing(got) == 0
+        whole = unary_union([Polygon(_xz(r)) for r in got.rings])
+        assert whole.symmetric_difference(Polygon(ring)).area < 0.001 * Polygon(ring).length
+        # The control: with the body left whole it fills up, its cuts go
+        # ungraded and the pieces' curves cross.
+        monkeypatch.setattr(lake_monotone, "halve", lambda *a: None)
+        whole_body = monotone_pieces(_dicts(ring), "Lake_Many")
+        assert max(len(r) for r in whole_body.rings) == LAKE_RING_MAX_POINTS
+        assert len(whole_body.rings) < len(got.rings)
+        assert crossing(whole_body) >= 5
+
+
 class TestTheSeam:
     """The closing point a spline is written with is a control point of
     its own: where a piece starts shapes the curve drawn through it."""
@@ -345,7 +488,11 @@ class TestTheSeam:
         for pieces in self._pieces():
             crossing += sum(1 for ring in pieces if ring_crossings(ring))
             stubborn += sum(1 for ring in pieces if not simple_seam(ring)[1])
-            out, left = simple_pieces(pieces, 124)
+            out, left = pieces, 0
+            for _ in range(9):
+                out, left, made = simple_pieces(grade_pieces(out, 3.0, 124, made if _ else None), 124)
+                if not made:
+                    break
             assert left == 0 and not any(ring_crossings(ring) for ring in out)
             # The same pieces, the same water, each still one way in x.
             assert len(out) == len(pieces)
@@ -355,6 +502,59 @@ class TestTheSeam:
                 assert one_way([x for x, _ in after])
         assert crossing >= 5, "the scenes have curves that cross themselves"
         assert stubborn >= 1, "and one that no start cures: its edges are halved"
+
+
+class TestUntanglingInRounds:
+    """A curve loops where a short edge meets a long one. Halving the
+    edges that cross makes one of them shorter: the long edge beside it
+    has to be graded before the next round, or the loop grows."""
+
+    def test_a_round_gives_the_edges_it_made(self):
+        crossing = 0
+        for lobes, swing in ((13, 100.0), (17, 110.0)):
+            bare = split_one_way(_mm_ring(_bays(points=124, lobes=lobes, swing=swing)), 10)
+            out, left, made = simple_pieces(bare, 124)
+            crossing += left
+            assert bool(made) == bool(left)
+            added = {p for ring in out for p in ring} - {p for ring in bare for p in ring}
+            assert {p for edge in made for p in edge} >= added
+            for edge in made:
+                a, b = tuple(edge)
+                assert any(
+                    {ring[k], ring[(k + 1) % len(ring)]} == {a, b}
+                    for ring in out for k in range(len(ring))
+                ), "an edge of the pieces as they are now"
+            still, left_again, made_again = simple_pieces(bare, 124, mend=False)
+            assert left_again == left and not made_again
+            assert sorted(map(sorted, still)) == sorted(map(sorted, bare)), "only started elsewhere"
+        assert crossing >= 1, "the scenes have a curve no start cures"
+
+    def test_grading_starts_from_the_edges_it_is_given_as_well(self):
+        # A piece alone: no cut to grade from. Given its 1 m edge, the
+        # long edges either side of it are graded.
+        ring = [(0, 0), (1000, 0), (60000, 30000), (-50000, 40000)]
+        assert grade_pieces([ring], 3.0, 124) == [ring]
+        (graded,) = grade_pieces([ring], 3.0, 124, {frozenset(((0, 0), (1000, 0)))})
+        assert len(graded) > len(ring) + 4
+        lengths = _edges(graded)
+        k = graded.index((0, 0))
+        assert lengths[k - 1] <= 3.0 * 1000.0 + 2.0
+        assert lengths[(k + 1) % len(graded)] <= 3.0 * 1000.0 + 2.0
+
+    def test_a_long_shore_edge_into_a_corner_beside_a_cut(self):
+        """Tysslingen's case: a 445 m shore edge ends in a corner, and a
+        cut passes 4.6 m from it. The curve swings wide of the corner and
+        over the cut. Halving alone took the short edge to 10 cm and left
+        the 445 m beside it."""
+        sliver = [(0, 0), (-437400, 27500), (-2850, 124700), (3800, 265000)]
+        body = [(3800, 265000), (0, 0), (250000, -40000), (300000, 200000)]
+        assert all(one_way([x for x, _ in r]) for r in (sliver, body))
+        assert ring_crossings(grade_pieces([sliver, body], 3.0, 124)[0])
+        out, crossing = dress_pieces([sliver, body], 5000.0, 3.0, 124)
+        assert crossing == 0 and not any(ring_crossings(r) for r in out)
+        assert min(_edges(out[0])) >= 400.0, "no edge was halved down to centimetres"
+        for before, after in zip((sliver, body), out):
+            assert Polygon(after).symmetric_difference(Polygon(before)).area < 1.0 * Polygon(before).length
 
 
 # --- a ring as it is written -----------------------------------------------

@@ -306,6 +306,11 @@ LAKE_RING_PART_MAX_M = 0.05
 # A cut between two of the ring's points makes them neighbours in both
 # pieces, so it never joins two points closer in x than this.
 LAKE_RING_CUT_MIN_DX_M = 0.01
+# Every cut gets a point this far from each of its ends, in both pieces, and
+# so does the shore edge to either side: the in-game map fills a lake from
+# each spline's drawn curve, and without them the curves of two pieces part
+# along the cut's first stretch (services/lake_monotone.pin_cuts).
+LAKE_RING_CUT_PIN_M = 5.0
 
 
 def validate_lake_prefab(water_type: str | None) -> str | None:
