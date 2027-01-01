@@ -4644,6 +4644,15 @@ async def _run_pipeline(job: MapGenerationJob):
                 ),
                 "success",
             )
+        if lakes.get("rings_split"):
+            # #905: a ring that turns back in x is written as pieces that
+            # do not, a Lake Generator each. Lakes and river areas together.
+            job.add_log(
+                f"Lake Generator splines: {lakes['splines']}. "
+                f"{lakes['rings_split']} lake or river-area outline(s) turn back from "
+                f"west to east and are written as pieces that do not",
+                "info",
+            )
         # #389: the fences, walls and guard rails laid.
         metadata["barriers"] = barriers_block(osm_data, enfusion_gen)
         barriers_msg = barriers_log(metadata["barriers"])

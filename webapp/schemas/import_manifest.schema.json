@@ -759,6 +759,26 @@
         "rings_capped": {
           "description": "Lake Generator rings the spline writer itself had to simplify to fit the limit (#906). 0 in a healthy package: every ring is built to fit before it gets there.",
           "type": "integer", "minimum": 0
+        },
+        "splines": {
+          "description": "SplineShapeEntity with a Lake Generator child written to the water layer, lakes and flat river areas together (#905). A Lake Generator lays exactly its ring's water only when each side of the ring runs strictly one way in x, so a sheet of water is written as pieces that do: `with_generator` and `rivers.areas_with_generator` count the sheets, this counts the splines. Pieces after a sheet's first are named after it with `_pNN`, and all pieces of a sheet are written at one `coords`.",
+          "type": "integer", "minimum": 0
+        },
+        "rings_split": {
+          "description": "Sheets of lake or river-area water whose ring turned back in x and was cut, along diagonals between its own points, into more than one spline (#905).",
+          "type": "integer", "minimum": 0
+        },
+        "points_parted": {
+          "description": "Ring points moved in x, a centimetre as a rule, because a neighbouring point had the same written x (#905): a Lake Generator loses water where two neighbours share an x.",
+          "type": "integer", "minimum": 0
+        },
+        "pieces_turning": {
+          "description": "Lake Generator splines that still turn back in x because no cut was found for them (#905). 0 in a healthy package; where it is not, Workbench may lay water outside that spline.",
+          "type": "integer", "minimum": 0
+        },
+        "pieces_hollow": {
+          "description": "Lake Generator splines that still have a hollow corner (#911): the lake rings are cut into pieces that have none, because a Lake Generator lays water twice, and outside the ring, at such a corner, and dark triangles then show on the water from some views. 0 in a healthy package.",
+          "type": "integer", "minimum": 0
         }
       }
     },

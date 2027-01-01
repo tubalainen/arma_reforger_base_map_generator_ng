@@ -236,7 +236,7 @@ class TestLakeGeneratorChild:
             _poly_feature([_RING], water_type="lake"), lake_level=_lake_levels(),
         )
         assert f"LakeGeneratorEntity : {self._FQ}" in out
-        assert gen.lake_stats == {"with_generator": 1, "no_level": 0}
+        assert gen.lake_stats["with_generator"] == 1 and gen.lake_stats["no_level"] == 0
         assert gen.generator_children.get("LakeGeneratorEntity") == 1
         assert f"${{{_ARMA_GUID}}}" not in out
 

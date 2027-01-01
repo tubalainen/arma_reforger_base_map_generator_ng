@@ -144,6 +144,7 @@ from config.lakes import (
     validate_lake_prefab,
 )
 from services.closed_spline import untangle_closed_ring
+from services import lake_monotone
 from services import lake_sheets
 from services.entity_naming import EntityNamer, expected_surface, terrain_entity_name
 from services.forest_decor_planting import ForestDecorPlanting
@@ -447,6 +448,9 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         self.lake_level = lake_level
         # #492: how the lake splines came out, for the manifest and the log.
         self.lake_stats = {"with_generator": 0, "no_level": 0}
+        # #905: the name the last closed spline was written with (a lake's
+        # pieces after the first are named after it).
+        self._last_spline_name: Optional[str] = None
         # #569: the stretches of the rivers, streams and canals that hold
         # water (services.river_water.plan_river_water), or None when no
         # plan was made: then every flowing line is a bare spline, as before.
@@ -6247,6 +6251,25 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             "rings_fitted": sum(int(d.get("fitted", 0)) for d in stats),
             "mouths_left_out": sum(int(d.get("mouths_left_out", 0)) for d in stats),
             "rings_capped": sum(int(d.get("capped", 0)) for d in stats),
+            # #905: a Lake Generator lays exactly its ring's water only
+            # when each side of the ring runs strictly one way in x. So a
+            # sheet is written as pieces that do, one spline and one Lake
+            # Generator a piece: `splines` of them in all (lakes and river
+            # areas; `with_generator` still counts the sheets), from
+            # `rings_split` sheets that needed a cut. `points_parted` ring
+            # points were moved a centimetre in x off a neighbour's x, and
+            # `pieces_turning` pieces still turn back in x because no cut
+            # was found (0 unless something went wrong).
+            "splines": sum(int(d.get("splines", 0)) for d in stats),
+            "rings_split": sum(int(d.get("split", 0)) for d in stats),
+            "points_parted": sum(int(d.get("parted", 0)) for d in stats),
+            "pieces_turning": sum(int(d.get("turning", 0)) for d in stats),
+            # #911: a Lake Generator lays water twice, and outside its
+            # ring, where the ring has a hollow corner; dark triangles
+            # then show on the lake from some views. So the pieces have
+            # none. `pieces_hollow` pieces have one all the same (0 unless
+            # a ring could not be cut that way).
+            "pieces_hollow": sum(int(d.get("hollow", 0)) for d in stats),
         }
 
     def _industrial_sites_block(self, runs) -> dict:
@@ -8050,8 +8073,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                     )
                     for sheet in sheets:
                         self.lake_stats["with_generator"] += 1
-                        entities.append(
-                            self._render_closed_spline(
+                        entities.extend(
+                            self._render_lake_sheet(
                                 sheet,
                                 entity_prefix,
                                 index + len(entities),
@@ -8076,6 +8099,60 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                 )
             )
         return entities
+
+    def _render_lake_sheet(
+        self, ring_pts: list[dict], entity_prefix: str, index: int, **spline,
+    ) -> list[str]:
+        """#905, #911: one sheet of lake water as the splines it is written
+        with, a Lake Generator under each: the ring's neighbours parted in
+        x and the ring cut into pieces with no hollow corner, each of
+        which runs strictly one way in x (``lake_monotone``). That is the
+        only kind of ring a Lake Generator lays exactly and once. Every
+        piece is written from one origin, so a point two pieces share is
+        the same text in both; the first piece has the lake's name, the
+        others that name and ``_pNN``.
+
+        Counted in ``lake_stats``: ``splines`` (pieces written),
+        ``split`` (sheets written as more than one), ``parted`` (points
+        moved in x), ``turning`` (pieces that still turn back in x) and
+        ``hollow`` (pieces that still have a hollow corner). A ring that
+        cannot be cut is written whole, as before."""
+        stats = self.lake_stats
+        try:
+            pieces = lake_monotone.monotone_pieces(
+                ring_pts, name=f"{entity_prefix}_{index}",
+            )
+        except Exception as exc:  # noqa: BLE001 - the ring as it was is a valid lake
+            logger.warning(
+                f"{entity_prefix}_{index}: lake ring written whole, not as "
+                f"pieces ({exc})"
+            )
+            stats["turning"] = stats.get("turning", 0) + 1
+            stats["hollow"] = stats.get("hollow", 0) + 1
+            stats["splines"] = stats.get("splines", 0) + 1
+            return [self._render_closed_spline(ring_pts, entity_prefix, index, **spline)]
+        stats["splines"] = stats.get("splines", 0) + len(pieces.rings)
+        stats["parted"] = stats.get("parted", 0) + pieces.parted
+        stats["turning"] = stats.get("turning", 0) + pieces.turning
+        stats["hollow"] = stats.get("hollow", 0) + pieces.hollow
+        if len(pieces.rings) > 1:
+            stats["split"] = stats.get("split", 0) + 1
+        out: list[str] = []
+        first_name = None
+        for k, ring in enumerate(pieces.rings):
+            out.append(
+                self._render_closed_spline(
+                    ring, entity_prefix, index + k, origin=pieces.origin,
+                    entity_name=None if k == 0 else f"{first_name}_p{k + 1:02d}",
+                    # No tree in the water: the whole sheet once, with the
+                    # lake's islands, not piece by piece.
+                    keep_clear_ring=ring_pts if k == 0 else [],
+                    **spline,
+                )
+            )
+            if k == 0:
+                first_name = self._last_spline_name
+        return out
 
     def _lake_sheet_rings(self, ring_pts: list[dict], water: float, name: str) -> list[list[dict]]:
         """#903: the ring of one Lake Generator as it is written, in one or
@@ -8417,8 +8494,17 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         naming_kind: Optional[str] = None,
         feature_properties: Optional[dict] = None,
         holes_local: Optional[list] = None,
+        origin: Optional[dict] = None,
+        entity_name: Optional[str] = None,
+        keep_clear_ring: Optional[list[dict]] = None,
     ) -> str:
-        """Render a closed SplineShapeEntity from a local-metre ring."""
+        """Render a closed SplineShapeEntity from a local-metre ring.
+
+        ``origin`` is where the entity is written (the ring's first point
+        when None); ``entity_name`` names it outright; ``keep_clear_ring``
+        is the ring trees keep clear of when it is not ``ring_pts`` itself
+        (empty for none). The three are for a lake written as several
+        pieces (#905, ``_render_lake_sheet``)."""
         reference = generator_child_reference(child_prefab) if child_prefab else None
         if (
             reference and reference[0] == LAKE_GENERATOR_CLASS
@@ -8438,7 +8524,8 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         # Close the spline: append a final ShapePoint that repeats the origin
         local_points = ring_pts + [ring_pts[0]]
 
-        origin = local_points[0]
+        if origin is None:
+            origin = local_points[0]
         point_defs = []
         for j, pt in enumerate(local_points):
             rel_x = pt["x"] - origin["x"]
@@ -8522,12 +8609,13 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         # so callers that haven't migrated still get a valid file.
         comment_extra = comment_suffix or ""
         if naming_kind and self._namer is not None:
-            entity_name = self._namer.make_name(
-                naming_kind,
-                properties=feature_properties or {},
-                x_local=origin["x"],
-                z_local=origin["z"],
-            )
+            if entity_name is None:
+                entity_name = self._namer.make_name(
+                    naming_kind,
+                    properties=feature_properties or {},
+                    x_local=origin["x"],
+                    z_local=origin["z"],
+                )
             paints = expected_surface(naming_kind, feature_properties or {})
             if paints:
                 self._record_surface(entity_name, paints)
@@ -8536,15 +8624,18 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
                     comment_extra + paints_token if comment_extra
                     else paints_token
                 )
-        else:
+        elif entity_name is None:
             entity_name = f"{entity_prefix}_{index}"
+        self._last_spline_name = entity_name
 
         if naming_kind == "Lake":
             # #308: no tree in the water.
-            self._keep_clear_ring(
-                [(p["x"], p["z"]) for p in ring_pts], TREE_WATER_CLEARANCE_M,
-                holes=holes_local,
-            )
+            clear = ring_pts if keep_clear_ring is None else keep_clear_ring
+            if clear:
+                self._keep_clear_ring(
+                    [(p["x"], p["z"]) for p in clear], TREE_WATER_CLEARANCE_M,
+                    holes=holes_local,
+                )
 
         if naming_kind == "Forest":
             # For import_manifest.json. `generator_fq` is null for a type

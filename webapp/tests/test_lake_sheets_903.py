@@ -21,6 +21,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from shapely.geometry import LineString, Point, Polygon, box
+from shapely.ops import unary_union
 
 _WEBAPP = Path(__file__).resolve().parent.parent
 if str(_WEBAPP) not in sys.path:
@@ -300,7 +301,7 @@ class TestNoLakesCurveCrossesItself:
         ring = lake_sheets.ring_points(TARN, WATER, 200)
         assert lake_sheets.simple_ring(ring, 400) is ring
 
-    def test_the_layer_writes_it_so(self):
+    def test_the_layer_writes_it_so(self, whole_rings):
         from tests.test_river_water import _fc, _gen, _polygon_feature
 
         ring = [[(1500.0 + x) / 1000.0, (1800.0 + z) / 1000.0] for x, z in self.RING]
@@ -385,6 +386,18 @@ class TestTheLaterRingMeetsTheEarliersWater:
 # --- the water layer -------------------------------------------------------
 
 
+@pytest.fixture
+def whole_rings(monkeypatch):
+    """The rings as they are before they are cut into pieces (#905, #911):
+    a tongue is a piece of its own once cut."""
+    import services.enfusion_project_generator as epg
+
+    monkeypatch.setattr(
+        epg.lake_monotone, "monotone_pieces",
+        lambda pts, name="": epg.lake_monotone.Pieces(pts[0], [pts], 0, 0),
+    )
+
+
 def _rings(layer: str) -> dict:
     """name -> (points (x, z) without the closing one, y) of every closed
     spline with a Lake Generator in a water layer."""
@@ -406,6 +419,29 @@ def _rings(layer: str) -> dict:
 def _water(points):
     """What a written ring's Lake Generator covers: inside its straight lines."""
     return lake_sheets.sheet_polygon([{"x": x, "z": z} for x, z in points])
+
+
+def _sheets(layer: str) -> dict:
+    """lake name -> (the rings it is written as, y). Since #905 a sheet of
+    water is one spline or several (``Name``, ``Name_p02``, ...), each
+    running one way in x."""
+    out: dict = {}
+    for name, (pts, y) in _rings(layer).items():
+        base = re.sub(r"_p\d\d$", "", name)
+        out.setdefault(base, ([], y))[0].append(pts)
+    return out
+
+
+def _sheet_water(pieces):
+    """What a lake's pieces cover together."""
+    return unary_union([_water(pts) for pts in pieces])
+
+
+def _outline(pieces) -> list:
+    """The points round what a lake's pieces cover together."""
+    whole = _sheet_water(pieces)
+    assert whole.geom_type == "Polygon", "the pieces of one lake are one water"
+    return list(whole.exterior.coords)[:-1]
 
 
 def _disc_level(cx, cz, radius, value, shape=(2049, 2049), cell=2.0):
@@ -454,10 +490,10 @@ class TestTheWaterLayer:
 
     def test_a_lake_and_the_river_area_beside_it_do_not_overlap(self):
         gen = self._scene()
-        rings = _rings(gen._generate_water_layer())
-        assert len(rings) == 2
-        lake, area = sorted((pts for pts, _y in rings.values()), key=lambda p: min(x for x, _ in p))
-        a, b = _water(lake), _water(area)
+        sheets = _sheets(gen._generate_water_layer())
+        assert len(sheets) == 2
+        lake, area = sorted((pieces for pieces, _y in sheets.values()), key=lambda p: min(x for r in p for x, _ in r))
+        a, b = _sheet_water(lake), _sheet_water(area)
         # What the area's ring had under the lake's: the piece of it
         # inside the lake's shore and the 3 m of the lake's ring.
         area_ring = box(1800.0, 1300.0, 2800.0, 1700.0).buffer(RIVER_AREA_RING_BUFFER_M + 2.0)
@@ -476,7 +512,7 @@ class TestTheWaterLayer:
         assert block["surface_below_level_m"] == LAKE_SURFACE_BELOW_LEVEL_M
         assert block["mouths"] == 0
         # The curve through each ring written does not cross itself.
-        assert not ring_crossings(lake) and not ring_crossings(area)
+        assert not any(ring_crossings(pts) for pts in lake + area)
 
     def test_no_bed_lies_bare_beside_a_sparse_lake_ring(self):
         """A lake whose ring is six points, 400 m apart: the curve its
@@ -497,10 +533,11 @@ class TestTheWaterLayer:
             lake_level=_disc_level(self.CX, self.CZ, self.R, 7.25),
             river_area_level=_area_level((1198, 1399, 900, 1401, 7.25)),
         )
-        rings = _rings(gen._generate_water_layer())
-        assert len(rings) == 2
-        lake, area = sorted((pts for pts, _y in rings.values()), key=lambda p: min(x for x, _ in p))
-        a, b = _water(lake), _water(area)
+        sheets = _sheets(gen._generate_water_layer())
+        assert len(sheets) == 2
+        lake, area = sorted((pieces for pieces, _y in sheets.values()), key=lambda p: min(x for r in p for x, _ in r))
+        a, b = _sheet_water(lake), _sheet_water(area)
+        (lake,) = lake  # six points round a hexagon: one way in x as it is
         curve = Polygon(drawn_curve(lake + [lake[0]], 12)).buffer(0)
         reach = box(1802.0, 1302.0, 2798.0, 1698.0)
         assert curve.difference(a).intersection(reach).area > 100.0, "the scene has a curve well outside the ring"
@@ -510,7 +547,7 @@ class TestTheWaterLayer:
         lap = a.intersection(b)
         assert lap.buffer(-LAKE_SHEET_SEAM_M / 2.0 - 0.01).is_empty and lap.area > 10.0
 
-    def test_the_lake_reaches_out_to_a_streams_end(self):
+    def test_the_lake_reaches_out_to_a_streams_end(self, whole_rings):
         water = 7.25 - LAKE_SURFACE_BELOW_LEVEL_M
         ring_edge = self.CX - self.R - lake_ring_buffer_m(2.0)
         # A stream from the west that ends 2 m short of the ring, its water
@@ -530,7 +567,7 @@ class TestTheWaterLayer:
         assert gen.lakes_block()["mouths"] == 1
         assert not ring_crossings(lake)
 
-    def test_a_small_lakes_tongue_is_graded_into_its_ring(self):
+    def test_a_small_lakes_tongue_is_graded_into_its_ring(self, whole_rings):
         """A tarn 120 m across, 16 points round it: the tongue's points 2 m
         apart are graded into the ring's 23 m edges, and the water written
         holds the tongue."""
@@ -603,12 +640,13 @@ class TestTheWaterLayer:
 
     def test_a_lake_nothing_meets_is_written_as_before(self):
         gen = self._lake_only()
-        ((pts, y),) = _rings(gen._generate_water_layer()).values()
+        ((pieces, y),) = _sheets(gen._generate_water_layer()).values()
         assert y == pytest.approx(7.25 - LAKE_SURFACE_BELOW_LEVEL_M)
+        pts = _outline(pieces)
         assert len(pts) <= 32
         shore = Point(self.CX, self.CZ).buffer(self.R + lake_ring_buffer_m(2.0))
         assert Polygon(pts).symmetric_difference(shore).area < 0.02 * shore.area
-        assert gen.lake_stats == {"with_generator": 1, "no_level": 0}
+        assert gen.lake_stats["with_generator"] == 1 and gen.lake_stats["no_level"] == 0
         block = gen.lakes_block()
         assert block["overlap_removed_m2"] == 0.0 and block["mouths"] == 0
 
