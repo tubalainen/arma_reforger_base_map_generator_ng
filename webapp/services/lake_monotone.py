@@ -1,25 +1,37 @@
-"""A lake's ring as pieces the Lake Generator lays exactly (#905).
+"""A lake's ring as pieces the Lake Generator lays exactly, and once
+(#905, #911).
 
-Measured in Workbench 1.9.0.42 (2026-12-31, 65 test rings and one real
-lake; contract 11.92): a Lake Generator lays exactly the water of its ring
-only when each of the ring's two sides, from its westmost point to its
-eastmost, runs **strictly one way in x**, x being the entity's own axis.
+Measured in Workbench 1.9.0.42 (2026-12-31 and 2027-01-01, 65 test rings
+and one real lake; contract 11.92):
 
-- **Two neighbouring points with the same written x lose water.** A square
-  along the axes got none at all; one north-south edge cost a seven-point
-  ring a sixth of its water. A millimetre between the two cures it.
-- **A ring that turns back in x gets a hollow filled, or does not**, by how
-  many points it has, and nothing short of the generator's own
-  triangulation tells which. On a real lake that was 100 m2 of water over
-  the tip of a headland.
-- The same ring cut along diagonals between its own points into pieces that
-  each run one way in x, one spline and one Lake Generator a piece, got
-  exactly its water, with no seam to be seen in a still picture.
+- **Two neighbouring points with the same written x lose water** (x being
+  the entity's own axis). A square along the axes got none at all; one
+  north-south edge cost a seven-point ring a sixth of its water. A
+  millimetre between the two cures it.
+- **A ring that turns back in x gets a hollow filled, or does not**, by
+  how many points it has. On a real lake that was 100 m2 of water over the
+  tip of a headland.
+- **At a hollow corner the generator's mesh is not the ring's** (#911).
+  Top-down wireframe pictures of a real lake's piece, which ran one way in
+  x, show water laid over the land in a hollow corner, and small fans of
+  triangles lying over the big ones beside it: one sheet, its water twice
+  in one plane. In Play a dark band then lies across the lake from some
+  views, and 1 degree of pitch switches it on and off. Which points the
+  generator fans from could not be predicted (four rules tried).
+- **A ring with no hollow corner showed none of that**: the same lake as
+  40 such pieces, the same 45 views in Play: no band in any, where the
+  whole ring of v3.2.2 had one in 16 and the one-way pieces in 25.
 
-So a ring is written as such pieces. Everything here is done in the
-coordinates the layer is written in: whole millimetres from one origin,
-which every piece of the lake shares. A point two pieces have in common is
-then the same text in both, and what is strict here is strict as written.
+So a ring is written as pieces with no hollow corner (``split_convex``):
+whatever triangles a generator makes of one, they cover it once. Such a
+piece also runs one way in x, but for a cut between two points on one x,
+which has an end moved a centimetre (``part_cuts``). One spline and one
+Lake Generator a piece.
+
+Everything here is done in the coordinates the layer is written in: whole
+millimetres from one origin, which every piece of the lake shares. A point
+two pieces have in common is then the same text in both, and what is
+strict here is strict as written.
 
 No water is added and none is dropped: the cuts run between the ring's
 own points, the pieces' union is the ring's polygon, and two pieces meet
@@ -31,9 +43,10 @@ ends of the cuts and along them, the same ones in both pieces a cut parts
 (``pin_cuts``, ``grade_pieces``); a piece may start at another of its
 points than the ring did, and edges whose curves cross are halved
 (``simple_pieces``); a piece left with no room for its points is cut in
-two (``halve``). None of it moves any water. On the 82 rings of a 9 km
-map: 353 pieces, none with a curve that crosses itself, and the curves of
-two pieces part by 6 m2 in all along the cuts (510 m2 with the cuts bare).
+two (``halve``). None of it moves any water, and a point put on an edge
+makes no corner (``convex`` allows the millimetre it is rounded to). On
+the 82 rings of a 9 km map: 940 pieces (8 a lake at the median, 39 at the
+most), none with a hollow corner or a curve that crosses itself.
 """
 from __future__ import annotations
 
@@ -65,6 +78,14 @@ _MAX_UNTANGLE_ROUNDS = 8
 # How many times a lake's full pieces are cut in two and the lake done again.
 _MAX_HALVINGS = 6
 
+# How many cuts of one ring may have an end moved in x because the two ends
+# shared one (``part_cuts``).
+_MAX_CUT_PARTINGS = 12
+# A corner this far (mm) on the hollow side of the line between its two
+# neighbours is no hollow: the points grading and pinning put on an edge
+# are on the millimetre, so up to 0.7 mm off it (``convex``).
+_CONVEX_SLACK_MM = 2.0
+
 Point = tuple[int, int]  # (x, z) in whole millimetres from the lake's origin
 
 
@@ -75,6 +96,7 @@ class Pieces(NamedTuple):
     rings: list         # each a ring of point dicts, no closing point
     parted: int         # points moved in x to part neighbours that shared one
     turning: int        # pieces that still turn back in x (0 unless no cut was found)
+    hollow: int = 0     # pieces with a hollow corner left (0 unless the convex cut failed)
 
 
 def _sign(v: int) -> int:
@@ -239,6 +261,182 @@ def split_one_way(pts: list[Point], min_dx: int) -> list[list[Point]]:
         todo.append(ring[i:j + 1])
         todo.append(ring[j:] + ring[:i + 1])
     return done
+
+
+def _area2(a: Point, b: Point, c: Point) -> int:
+    return (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
+
+
+def _hollow(a: Point, b: Point, c: Point, sign: int) -> bool:
+    """Whether the ring turns the wrong way at ``b``, between ``a`` and
+    ``c``, by more than ``_CONVEX_SLACK_MM``; ``sign`` is +1 for a ring
+    that runs counter-clockwise and -1 for one that runs clockwise."""
+    cross = _area2(a, b, c) * sign
+    if cross >= 0:
+        return False
+    base = math.dist(a, c)
+    return (-cross / base if base else math.dist(a, b)) > _CONVEX_SLACK_MM
+
+
+def convex(ring: list[Point]) -> bool:
+    """Whether ``ring`` has no hollow corner: every corner turns the way
+    the ring runs, or lies on the line between its neighbours (within
+    ``_CONVEX_SLACK_MM``)."""
+    n = len(ring)
+    if n < 3:
+        return False
+    twice = sum(
+        ring[k][0] * ring[(k + 1) % n][1] - ring[(k + 1) % n][0] * ring[k][1]
+        for k in range(n)
+    )
+    if not twice:
+        return False
+    sign = 1 if twice > 0 else -1
+    return not any(
+        _hollow(ring[k - 1], ring[k], ring[(k + 1) % n], sign) for k in range(n)
+    )
+
+
+def split_convex(pts: list[Point], min_dx: int, cap: int):
+    """``pts`` cut into pieces with no hollow corner (``convex``), along
+    diagonals between its own points: the ring is cut into triangles, and
+    every diagonal is then taken away again whose two pieces make a piece
+    with no hollow corner together (Hertel and Mehlhorn; at most four
+    times the fewest pieces there could be). The diagonals whose ends are
+    under ``min_dx`` mm apart in x go first, for such a cut would be a
+    piece's whole west or east end (``one_way``), then the longest. No
+    piece is joined past ``cap`` points. A ring without a hollow corner
+    comes back as it is.
+
+    None when the pieces cannot be made or do not add up to the ring: the
+    caller cuts the ring another way."""
+    import shapely
+    from shapely.geometry import Polygon
+
+    n = len(pts)
+    if n < 4 or convex(pts):
+        return [list(pts)]
+    poly = Polygon(pts)
+    sign = 1 if poly.exterior.is_ccw else -1
+    index = {p: k for k, p in enumerate(pts)}
+    if len(index) != n:
+        return None
+    pieces: dict[int, list[int]] = {}
+    try:
+        for g in shapely.constrained_delaunay_triangles(poly).geoms:
+            tri = [index[(round(x), round(z))] for x, z in list(g.exterior.coords)[:3]]
+            turn = _area2(*(pts[k] for k in tri)) * sign
+            if turn == 0:
+                return None
+            pieces[len(pieces)] = tri if turn > 0 else tri[::-1]
+    except (KeyError, AttributeError, shapely.errors.GEOSException):
+        return None
+    owner = {
+        (a, b): k for k, ring in pieces.items() for a, b in zip(ring, ring[1:] + ring[:1])
+    }
+    cuts = sorted(
+        {(min(a, b), max(a, b)) for a, b in owner if (b, a) in owner},
+        key=lambda e: (
+            abs(pts[e[0]][0] - pts[e[1]][0]) >= min_dx,
+            -math.dist(pts[e[0]], pts[e[1]]),
+            e,
+        ),
+    )
+
+    def sound(ring: list[int], k: int) -> bool:
+        return not _hollow(
+            pts[ring[k - 1]], pts[ring[k]], pts[ring[(k + 1) % len(ring)]], sign,
+        )
+
+    again = True
+    while again:
+        again = False
+        for a, b in cuts:
+            p, q = owner.get((a, b)), owner.get((b, a))
+            if p is None or q is None or p == q:
+                continue
+            one, two = pieces[p], pieces[q]
+            if len(one) + len(two) - 2 > cap:
+                continue
+            i, j = one.index(a), two.index(b)
+            # ``one`` from b round to a, then ``two``'s points between them.
+            ring = one[i + 1:] + one[:i + 1] + (two[j + 1:] + two[:j + 1])[1:-1]
+            if not (sound(ring, ring.index(a)) and sound(ring, ring.index(b))):
+                continue
+            pieces[p] = ring
+            del pieces[q], owner[(a, b)], owner[(b, a)]
+            for u, v in zip(ring, ring[1:] + ring[:1]):
+                owner[(u, v)] = p
+            again = True
+    out = [[pts[k] for k in ring] for ring in pieces.values()]
+
+    def twice(ring: list[Point]) -> int:
+        return sum(
+            ring[k][0] * ring[(k + 1) % len(ring)][1] - ring[(k + 1) % len(ring)][0] * ring[k][1]
+            for k in range(len(ring))
+        )
+
+    # Every piece runs the way the ring does, so their areas add up to the
+    # ring's exactly when they cover it once and nothing else.
+    if sum(twice(ring) for ring in out) != twice(pts) or not all(_valid(r) for r in out):
+        return None
+    return out
+
+
+def _cut_edges(pieces: list[list[Point]]) -> list[tuple[Point, Point]]:
+    """The edges two of ``pieces`` share: the cuts."""
+    seen: dict = {}
+    for ring in pieces:
+        for k in range(len(ring)):
+            edge = frozenset((ring[k], ring[(k + 1) % len(ring)]))
+            seen[edge] = seen.get(edge, 0) + 1
+    return sorted(tuple(sorted(edge)) for edge, count in seen.items() if count > 1)
+
+
+def part_cuts(pts: list[Point], min_dx: int, cap: int):
+    """``pts`` cut into pieces with no hollow corner (``split_convex``),
+    with the ends of a cut parted in x where they shared one: the ring as
+    it is then, its pieces (None when it could not be cut) and how many
+    points were moved.
+
+    A cut is an edge of both its pieces, and one that runs due north is
+    the whole west end of one and the whole east end of the other: two
+    neighbours on one x, which is what loses a Lake Generator its water
+    (``one_way``). Some cuts have to be made all the same: the tongue a
+    lake reaches out to a stream's end with leaves it between two points
+    on one x. One end of such a cut is then moved ``min_dx`` mm in x, the
+    way that leaves the fewest pieces standing still, and the ring is cut
+    again."""
+    pieces = split_convex(pts, min_dx, cap)
+    moved = 0
+    for _ in range(_MAX_CUT_PARTINGS):
+        if pieces is None:
+            break
+        still = sum(1 for ring in pieces if not one_way([p[0] for p in ring]))
+        tight = [(a, b) for a, b in _cut_edges(pieces) if abs(a[0] - b[0]) < min_dx]
+        if not still or not tight:
+            break
+        best = None
+        for a, b in tight:
+            for point, other in ((b, a), (a, b)):
+                for way in (1, -1):
+                    new = (other[0] + way * min_dx, point[1])
+                    trial = [new if p == point else p for p in pts]
+                    if len(set(trial)) != len(trial) or not _valid(trial):
+                        continue
+                    got = split_convex(trial, min_dx, cap)
+                    if got is None:
+                        continue
+                    left = sum(1 for ring in got if not one_way([p[0] for p in ring]))
+                    if best is None or left < best[0]:
+                        best = (left, trial, got)
+            if best is not None and best[0] < still:
+                break
+        if best is None or best[0] >= still:
+            break
+        _, pts, pieces = best
+        moved += 1
+    return pts, pieces, moved
 
 
 def halve(pts: list[Point], min_dx: int):
@@ -551,12 +749,15 @@ def dress_pieces(
 def monotone_pieces(points: list[dict], name: str = "") -> Pieces:
     """The ring ``points`` (dicts with x, y, z in local metres, no closing
     point, flat) as the rings one Lake Generator each is written with:
-    neighbours parted in x, then cut into pieces that run strictly one way
-    in x (module docstring). Every piece is written from ``origin``.
+    neighbours parted in x, then cut into pieces with no hollow corner,
+    each of which runs strictly one way in x (module docstring). Every
+    piece is written from ``origin``.
 
-    A ring that already runs one way comes back as one piece, its points
-    on the millimetre they are written at. Several pieces are graded along
-    their cuts and started where their drawn curve is simple."""
+    A ring with no hollow corner comes back as one piece, its points on
+    the millimetre they are written at. Several pieces are graded along
+    their cuts and started where their drawn curve is simple. A ring that
+    cannot be cut into pieces with no hollow corner is cut into pieces
+    that run one way in x, as #905 had it, and ``hollow`` counts them."""
     origin = {
         "x": round(points[0]["x"], 3),
         "y": points[0]["y"],
@@ -586,7 +787,14 @@ def monotone_pieces(points: list[dict], name: str = "") -> Pieces:
     most = max(step, round(LAKE_RING_PART_MAX_M * _MM))
     parted, moved = part_equal_x(mm, step, most)
     min_dx = max(1, round(LAKE_RING_CUT_MIN_DX_M * _MM))
-    bare = split_one_way(parted, min_dx)
+    parted, bare, moved_more = part_cuts(parted, min_dx, LAKE_RING_MAX_POINTS)
+    moved += moved_more
+    if bare is None:
+        logger.warning(
+            f"{name}: this lake's ring could not be cut into pieces without "
+            f"a hollow corner; it is cut into pieces that run one way in x (#911)"
+        )
+        bare = split_one_way(parted, min_dx)
     rings, crossing = bare, 0
     for _ in range(_MAX_HALVINGS + 1):
         if len(bare) < 2:
@@ -621,4 +829,11 @@ def monotone_pieces(points: list[dict], name: str = "") -> Pieces:
             f"still turn back in x; the Lake Generator may lay water "
             f"outside it there (#905)"
         )
-    return Pieces(origin, [back(ring) for ring in rings], moved, turning)
+    hollow = sum(1 for ring in rings if not convex(ring))
+    if hollow:
+        logger.warning(
+            f"{name}: {hollow} of {len(rings)} piece(s) of this lake's ring "
+            f"have a hollow corner; the Lake Generator may lay water twice "
+            f"there, and dark triangles may show on the lake from some views (#911)"
+        )
+    return Pieces(origin, [back(ring) for ring in rings], moved, turning, hollow)

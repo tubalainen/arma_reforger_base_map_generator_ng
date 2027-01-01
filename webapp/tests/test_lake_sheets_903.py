@@ -301,7 +301,7 @@ class TestNoLakesCurveCrossesItself:
         ring = lake_sheets.ring_points(TARN, WATER, 200)
         assert lake_sheets.simple_ring(ring, 400) is ring
 
-    def test_the_layer_writes_it_so(self):
+    def test_the_layer_writes_it_so(self, whole_rings):
         from tests.test_river_water import _fc, _gen, _polygon_feature
 
         ring = [[(1500.0 + x) / 1000.0, (1800.0 + z) / 1000.0] for x, z in self.RING]
@@ -384,6 +384,18 @@ class TestTheLaterRingMeetsTheEarliersWater:
 
 
 # --- the water layer -------------------------------------------------------
+
+
+@pytest.fixture
+def whole_rings(monkeypatch):
+    """The rings as they are before they are cut into pieces (#905, #911):
+    a tongue is a piece of its own once cut."""
+    import services.enfusion_project_generator as epg
+
+    monkeypatch.setattr(
+        epg.lake_monotone, "monotone_pieces",
+        lambda pts, name="": epg.lake_monotone.Pieces(pts[0], [pts], 0, 0),
+    )
 
 
 def _rings(layer: str) -> dict:
@@ -535,7 +547,7 @@ class TestTheWaterLayer:
         lap = a.intersection(b)
         assert lap.buffer(-LAKE_SHEET_SEAM_M / 2.0 - 0.01).is_empty and lap.area > 10.0
 
-    def test_the_lake_reaches_out_to_a_streams_end(self):
+    def test_the_lake_reaches_out_to_a_streams_end(self, whole_rings):
         water = 7.25 - LAKE_SURFACE_BELOW_LEVEL_M
         ring_edge = self.CX - self.R - lake_ring_buffer_m(2.0)
         # A stream from the west that ends 2 m short of the ring, its water
@@ -555,7 +567,7 @@ class TestTheWaterLayer:
         assert gen.lakes_block()["mouths"] == 1
         assert not ring_crossings(lake)
 
-    def test_a_small_lakes_tongue_is_graded_into_its_ring(self):
+    def test_a_small_lakes_tongue_is_graded_into_its_ring(self, whole_rings):
         """A tarn 120 m across, 16 points round it: the tongue's points 2 m
         apart are graded into the ring's 23 m edges, and the water written
         holds the tongue."""

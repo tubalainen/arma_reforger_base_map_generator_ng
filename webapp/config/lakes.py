@@ -295,6 +295,9 @@ LAKE_RING_THIN_WATER_WEIGHT = 8.0
 # ring's two sides runs strictly one way in x (the entity's own x), from the
 # westmost point to the eastmost. Measured in Workbench 1.9.0.42, 2026-12-31
 # (contract 11.92; services/lake_monotone.py).
+# #911: and it lays that water once only where the ring has no hollow
+# corner, so a ring is written as pieces that have none (2027-01-01). Such
+# a piece runs one way in x as it is, but for the two rules below.
 #
 # Two neighbours on one written x lose water: 1 mm apart was enough on every
 # test ring, 1 cm is written, well clear of what a 32-bit float holds 32 km

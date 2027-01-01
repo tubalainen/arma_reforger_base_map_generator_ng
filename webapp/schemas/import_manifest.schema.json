@@ -775,6 +775,10 @@
         "pieces_turning": {
           "description": "Lake Generator splines that still turn back in x because no cut was found for them (#905). 0 in a healthy package; where it is not, Workbench may lay water outside that spline.",
           "type": "integer", "minimum": 0
+        },
+        "pieces_hollow": {
+          "description": "Lake Generator splines that still have a hollow corner (#911): the lake rings are cut into pieces that have none, because a Lake Generator lays water twice, and outside the ring, at such a corner, and dark triangles then show on the water from some views. 0 in a healthy package.",
+          "type": "integer", "minimum": 0
         }
       }
     },

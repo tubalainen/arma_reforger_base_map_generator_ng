@@ -6264,6 +6264,12 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
             "rings_split": sum(int(d.get("split", 0)) for d in stats),
             "points_parted": sum(int(d.get("parted", 0)) for d in stats),
             "pieces_turning": sum(int(d.get("turning", 0)) for d in stats),
+            # #911: a Lake Generator lays water twice, and outside its
+            # ring, where the ring has a hollow corner; dark triangles
+            # then show on the lake from some views. So the pieces have
+            # none. `pieces_hollow` pieces have one all the same (0 unless
+            # a ring could not be cut that way).
+            "pieces_hollow": sum(int(d.get("hollow", 0)) for d in stats),
         }
 
     def _industrial_sites_block(self, runs) -> dict:
@@ -8097,19 +8103,20 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
     def _render_lake_sheet(
         self, ring_pts: list[dict], entity_prefix: str, index: int, **spline,
     ) -> list[str]:
-        """#905: one sheet of lake water as the splines it is written with,
-        a Lake Generator under each: the ring's neighbours parted in x and
-        the ring cut into pieces that each run strictly one way in x
-        (``lake_monotone``), which is the only kind of ring a Lake
-        Generator lays exactly. Every piece is written from one origin, so
-        a point two pieces share is the same text in both; the first piece
-        has the lake's name, the others that name and ``_pNN``.
+        """#905, #911: one sheet of lake water as the splines it is written
+        with, a Lake Generator under each: the ring's neighbours parted in
+        x and the ring cut into pieces with no hollow corner, each of
+        which runs strictly one way in x (``lake_monotone``). That is the
+        only kind of ring a Lake Generator lays exactly and once. Every
+        piece is written from one origin, so a point two pieces share is
+        the same text in both; the first piece has the lake's name, the
+        others that name and ``_pNN``.
 
         Counted in ``lake_stats``: ``splines`` (pieces written),
         ``split`` (sheets written as more than one), ``parted`` (points
-        moved in x) and ``turning`` (pieces no cut was found for, which
-        still turn back in x). A ring that cannot be cut is written whole,
-        as before."""
+        moved in x), ``turning`` (pieces that still turn back in x) and
+        ``hollow`` (pieces that still have a hollow corner). A ring that
+        cannot be cut is written whole, as before."""
         stats = self.lake_stats
         try:
             pieces = lake_monotone.monotone_pieces(
@@ -8118,14 +8125,16 @@ class EnfusionProjectGenerator(ShrubLinePlanting, PowerCorridorPlanting, ForestD
         except Exception as exc:  # noqa: BLE001 - the ring as it was is a valid lake
             logger.warning(
                 f"{entity_prefix}_{index}: lake ring written whole, not as "
-                f"one-way pieces ({exc})"
+                f"pieces ({exc})"
             )
             stats["turning"] = stats.get("turning", 0) + 1
+            stats["hollow"] = stats.get("hollow", 0) + 1
             stats["splines"] = stats.get("splines", 0) + 1
             return [self._render_closed_spline(ring_pts, entity_prefix, index, **spline)]
         stats["splines"] = stats.get("splines", 0) + len(pieces.rings)
         stats["parted"] = stats.get("parted", 0) + pieces.parted
         stats["turning"] = stats.get("turning", 0) + pieces.turning
+        stats["hollow"] = stats.get("hollow", 0) + pieces.hollow
         if len(pieces.rings) > 1:
             stats["split"] = stats.get("split", 0) + 1
         out: list[str] = []

@@ -37,7 +37,7 @@ from config.lakes import (  # noqa: E402
 from services import lake_monotone  # noqa: E402
 from services.closed_spline import drawn_curve, ring_crossings  # noqa: E402
 from services.lake_monotone import (  # noqa: E402
-    dress_pieces, grade_pieces, halve, monotone_pieces, one_way, part_equal_x, pin_cuts,
+    dress_pieces, grade_pieces, halve, monotone_pieces, one_way, part_cuts, part_equal_x, pin_cuts,
     simple_pieces, simple_seam, split_one_way,
 )
 
@@ -588,7 +588,7 @@ class TestMonotonePieces:
         a drawn curve that crosses itself and its cuts are bare edges up
         to 14 times the shore edge beside them."""
         ring = _bays(points=124, lobes=13, swing=100.0)
-        bare = split_one_way(_mm_ring(ring), 10)
+        _, bare, _ = part_cuts(_mm_ring(ring), 10, LAKE_RING_MAX_POINTS)
         assert sum(1 for p in bare if ring_crossings(p)) >= 2
         got = monotone_pieces(_dicts(ring), "Lake_Thirteen")
         assert len(got.rings) == len(bare) and got.turning == 0
@@ -832,5 +832,5 @@ class TestTheWaterLayer:
         assert block["splines"] >= 4, "the block has pieces to describe"
         assert _validate(block, lakes, root=schema) == []
         assert _validate({**block, "splines": -1}, lakes, root=schema), "the check reads the new fields"
-        for key in ("splines", "rings_split", "points_parted", "pieces_turning"):
+        for key in ("splines", "rings_split", "points_parted", "pieces_turning", "pieces_hollow"):
             assert key in lakes["properties"]
